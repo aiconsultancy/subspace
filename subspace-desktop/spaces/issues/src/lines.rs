@@ -7,8 +7,8 @@ use gpui_kit::SharedString;
 use subspace_api_client::model::IssueListItem;
 use subspace_framework::dashboard::{Glyph, Group, Row, Tone};
 
-use crate::listing::{IssueGroup, More};
 use crate::model::{StateKind, SubIssues};
+use subspace_issues_core::listing::{IssueGroup, More};
 
 const GROUP: &str = "group:";
 const ISSUE: &str = "issue:";

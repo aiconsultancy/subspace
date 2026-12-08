@@ -11,8 +11,9 @@ use subspace_framework::dashboard::{ListDashboard as _, prefs};
 use super::{click, parameters};
 use crate::Issues;
 use crate::model::{SubIssues, Tab};
-use crate::tests::offline::{Offline, board_with_hub, offline, offline_with, row, settle_board};
+use crate::tests::offline::{Offline, board_with_hub, offline, offline_with, settle_board};
 use crate::tests::{has, label, labelled, listed, render, row_shown};
+use subspace_issues_core::test_support::row;
 
 /// The status bar's line for the board.
 fn status(board: &Entity<Issues>, cx: &mut VisualTestContext) -> String {
@@ -24,7 +25,7 @@ fn my_issues_count(board: &Entity<Issues>, cx: &mut VisualTestContext) -> Option
     cx.update(|_, cx| {
         let board = board.read(cx);
         let current = crate::navigator::View::current(board.tab, board.activity.visible);
-        crate::navigator::views(current, board.listing.my_issues_count)
+        crate::navigator::views(current, board.listing.my_issues_count())
             .into_iter()
             .next()
             .and_then(|entry| entry.count)
@@ -36,7 +37,8 @@ fn real_hub_counts_show_in_the_navigator_the_switch_and_the_status_bar(cx: &mut 
     let fixture = offline();
     let (board, cx) = board_with_hub(&fixture, cx);
     settle_board(&board, cx, |board| {
-        board.listing.hidden_subissues_count.is_some() && board.listing.my_issues_count.is_some()
+        board.listing.hidden_subissues_count().is_some()
+            && board.listing.my_issues_count().is_some()
     });
     render(cx);
     assert_eq!(
@@ -65,7 +67,7 @@ fn failed_counts_are_omitted_without_hiding_the_list(cx: &mut TestAppContext) {
     fixture.switches.fail_counts.store(true, Ordering::Relaxed);
     let (board, cx) = board_with_hub(&fixture, cx);
     settle_board(&board, cx, |board| {
-        board.listing.content.is_some()
+        board.listing.content().is_some()
             && fixture
                 .mock
                 .requests()
@@ -89,8 +91,7 @@ fn failed_counts_are_omitted_without_hiding_the_list(cx: &mut TestAppContext) {
 fn changing_the_list_clears_old_counts_and_status_filters(cx: &mut TestAppContext) {
     let (board, cx) = listed(cx);
     board.update(cx, |board, cx| {
-        board.listing.my_issues_count = Some(8);
-        board.listing.hidden_subissues_count = Some(12);
+        subspace_issues_core::test_support::set_counts(&mut board.listing, Some(12), Some(8));
         board.filters.states = vec!["state-started".into()];
         board.set_tab(crate::model::Tab::Backlog, cx);
     });
@@ -108,7 +109,8 @@ fn my_issues_count_shows_on_its_navigator_row(cx: &mut TestAppContext) {
     let (board, cx) = listed(cx);
     for count in [0, 1, 2] {
         board.update(cx, |board, cx| {
-            board.listing.my_issues_count = Some(count);
+            let hidden = board.listing.hidden_subissues_count();
+            subspace_issues_core::test_support::set_counts(&mut board.listing, hidden, Some(count));
             cx.notify();
         });
         render(cx);
@@ -158,13 +160,13 @@ fn my_issues_with_hidden_matches<'a>(
     cx: &'a mut TestAppContext,
 ) -> (Entity<Issues>, &'a mut VisualTestContext) {
     let (board, cx) = board_with_hub(fixture, cx);
-    settle_board(&board, cx, |board| board.listing.content.is_some());
+    settle_board(&board, cx, |board| board.listing.content().is_some());
     board.update(cx, |board, cx| {
         board.filters.priorities = vec![2];
         board.set_tab(Tab::MyIssues, cx);
     });
     settle_board(&board, cx, |board| {
-        board.listing.hidden_subissues_count == Some(1)
+        board.listing.hidden_subissues_count() == Some(1)
     });
     (board, cx)
 }
@@ -236,7 +238,7 @@ fn a_new_filter_waits_for_its_own_hidden_count(cx: &mut TestAppContext) {
 
     release_count.send(()).unwrap();
     settle_board(&board, cx, |board| {
-        board.listing.hidden_subissues_count == Some(0)
+        board.listing.hidden_subissues_count() == Some(0)
     });
     render(cx);
     assert_eq!(my_issues_count(&board, cx).as_deref(), Some("9"));
@@ -245,16 +247,16 @@ fn a_new_filter_waits_for_its_own_hidden_count(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn hidden_count_only_offers_recovery_for_a_settled_list(cx: &mut TestAppContext) {
-    use std::time::Instant;
-
-    use crate::listing::Failure;
+    use subspace_issues_core::listing::Failure;
 
     let (board, cx) = listed(cx);
     board.update(cx, |board, _| {
-        board.listing.loaded(Vec::new(), Instant::now());
+        let list = subspace_issues_core::test_support::list_snapshot(&board.listing, Vec::new());
+        board.listing.apply_snapshot(list, "", |_| false, |_| None);
         assert_eq!(board.hidden_subissue_recovery(), None);
 
-        board.listing.hidden_subissues_count = Some(1);
+        let my_issues = board.listing.my_issues_count();
+        subspace_issues_core::test_support::set_counts(&mut board.listing, Some(1), my_issues);
         assert_eq!(board.hidden_subissue_recovery(), Some(1));
 
         board.listing.start_read();

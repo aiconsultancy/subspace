@@ -1,6 +1,8 @@
 use subspace_api_client::issue_writes::{IssueChanges, IssueProperty};
+use subspace_issues_core::model::teams;
 
-use super::{Field, IssueEditor};
+use super::IssueEditor;
+use subspace_issues_core::properties::Field;
 
 #[derive(Clone, Copy)]
 pub(super) enum TrackerConfirmation {
@@ -17,7 +19,7 @@ pub(super) struct ChildChanges {
 impl ChildChanges {
     pub(super) fn confirmation(&self, editor: &IssueEditor) -> Option<TrackerConfirmation> {
         let properties = &editor.properties;
-        if crate::pickers::teams() || !editor.editing_existing() || !properties.tracker() {
+        if teams() || !editor.editing_existing() || !properties.tracker() {
             return None;
         }
         if self.assign_children.is_none()

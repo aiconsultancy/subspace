@@ -63,7 +63,7 @@ pub(crate) fn panel(
 /// The file's glyph, name and size, and Close.
 fn header(viewer: &TextViewer, tokens: &Tokens, cx: &mut Context<Issues>) -> Div {
     let media = &viewer.media;
-    let size = crate::markdown::format_file_size(media.size_bytes.max(0) as u64);
+    let size = subspace_issues_core::markdown::format_file_size(media.size_bytes.max(0) as u64);
     h_flex()
         .flex_shrink_0()
         .min_h(tokens.toolbar_height)

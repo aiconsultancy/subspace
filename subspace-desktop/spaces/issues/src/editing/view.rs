@@ -26,8 +26,9 @@ use subspace_framework::lucide::IconName;
 
 pub(crate) use actions_view::{edit_button, new_button};
 
-use super::{Field, IssueEditor, Phase};
+use super::{IssueEditor, Phase};
 use crate::Issues;
+use subspace_issues_core::properties::Field;
 
 actions!(issue_editor, [CancelIssueEditor, SubmitIssueEditor]);
 const EDITOR_CONTEXT: &str = "IssueEditor";
@@ -207,7 +208,7 @@ fn form(board: &Issues, editor: &IssueEditor, tokens: &Tokens, cx: &mut Context<
 }
 
 fn scope(board: &Issues, tokens: &Tokens) -> Div {
-    let scope = crate::scope::scope_line(board.profile_name(), &board.access);
+    let scope = subspace_issues_core::scope::scope_line(board.profile_name(), &board.access);
     div().text_color(tokens.muted).text_sm().child(scope)
 }
 
@@ -236,7 +237,7 @@ fn properties(
                     })
                     .map(|field| {
                         reveal_focus::scope(
-                            field.facts().0,
+                            field.id(),
                             &editor.scroll,
                             picker::render(board, editor, field, locked, cx),
                         )

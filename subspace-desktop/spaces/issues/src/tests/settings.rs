@@ -1,7 +1,8 @@
 use super::{CONNECTION_NOTE, IssuesSettings};
-use crate::{listing::Failure, scope::Access};
 use gpui_kit::TestAppContext;
 use subspace_framework::dashboard::settings::BoardSettingsEditor as _;
+use subspace_issues_core::listing::Failure;
+use subspace_issues_core::scope::Access;
 #[gpui_kit::test]
 fn settings_have_no_inputs_or_saved_connection_choices(cx: &mut TestAppContext) {
     let mut settings = IssuesSettings::new();

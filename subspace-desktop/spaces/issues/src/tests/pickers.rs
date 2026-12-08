@@ -1,5 +1,6 @@
 use super::{project_label, project_options};
-use crate::{fixtures::project, model::ProjectScope};
+use crate::model::ProjectScope;
+use subspace_issues_core::test_support::project;
 #[test]
 fn picker_lists_active_projects_and_all_projects() {
     let projects = [

@@ -8,15 +8,17 @@ fn properties_follow_api_scope_and_explain_absent_names_without_ids() {
     value["estimate"] = json!(0);
     value["milestoneId"] = json!("private-id");
     value["cycle"] = json!({"id":"cycle", "number":3, "state":"active"});
-    value["assignee"] = crate::fixtures::person("Jo Fixture");
+    value["assignee"] = subspace_issues_core::test_support::person("Jo Fixture");
     value["assignee"]["isFormerMember"] = json!(true);
-    value["owner"] = crate::fixtures::person("Rosa Fixture");
+    value["owner"] = subspace_issues_core::test_support::person("Rosa Fixture");
     value["owner"]["isFormerMember"] = json!(true);
     value["parentId"] = json!("missing-parent");
     let detail: IssueDetail = serde_json::from_value(value).unwrap();
     let rows: Vec<_> = facts(
         &detail.fields,
-        &[crate::fixtures::project("SUB", "Subspace", false)],
+        &[subspace_issues_core::test_support::project(
+            "SUB", "Subspace", false,
+        )],
         &LinkedNames::default(),
     )
     .into_iter()

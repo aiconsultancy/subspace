@@ -385,6 +385,7 @@ spaces/space-lab/crates/mxc-worker subspace-mxc-worker     MXC Seatbelt worker a
 spaces/irc                  subspace-irc-board             IRC networks, channels and private messages ([docs](docs/irc.md))
 spaces/irc/crates/core      subspace-irc-core              UI-free Channels state: networks, buffers, transcript lines and request status
 spaces/issues               subspace-issues-board          Subspace issues, activity, comments and attachments
+spaces/issues/crates/core   subspace-issues-core           the Issues Space's logic without a UI, shared with the app
 spaces/decisions            subspace-decisions-board       Subspace decisions and revision history
 spaces/web                  subspace-web-board             web pages and installed web Spaces in a native web view
 clients/irc                 subspace-client-irc            IRC and IRCv3 protocol, connections and runtime

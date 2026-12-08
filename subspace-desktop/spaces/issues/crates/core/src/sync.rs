@@ -2,59 +2,78 @@
 //! board reads a snapshot only when the hub's version changes, and never
 //! drains the hub's events; everything here is pure.
 
-use std::time::Instant;
-
 use subspace_api_client::hub::{HubSnapshot, HubStatus, LiveStatus, ReadError};
 use subspace_api_client::model::{IssueGroups, Project};
 
-use crate::listing::{Failure, IssueGroup, ListId, More, Status};
+use crate::listing::{Failure, IssueGroup, ListId, ListSnapshot, More, Status};
 use crate::model::StateKind;
 use crate::scope::Access;
 
 /// The board's state from one snapshot.
+///
+/// Its fields are private and only [`view`] builds one. The list's groups and
+/// the paging identity that read them travel together in
+/// [`ListSnapshot`], which the list takes whole.
 #[derive(Debug, Clone)]
-pub(crate) struct HubView {
+pub struct HubView {
     pub(crate) profile_name: String,
     pub(crate) access: Access,
     pub(crate) projects: Vec<Project>,
-    pub(crate) groups: Option<Vec<IssueGroup>>,
-    pub(crate) list_project: Option<String>,
-    pub(crate) read_at: Option<Instant>,
-    /// Which grouped list the groups come from.
-    pub(crate) list: Option<ListId>,
-    pub(crate) request_revision: u64,
-    pub(crate) status: Status,
-    pub(crate) hidden_subissues_count: Option<u32>,
-    pub(crate) my_issues_count: Option<u32>,
+    pub(crate) list: ListSnapshot,
     pub(crate) live: LiveStatus,
 }
 
-pub(crate) fn view(snapshot: &HubSnapshot) -> HubView {
+impl HubView {
+    /// The snapshot's parts, taken by the board that applies it.
+    pub fn into_parts(self) -> HubViewParts {
+        HubViewParts {
+            profile_name: self.profile_name,
+            access: self.access,
+            projects: self.projects,
+            live: self.live,
+            list: self.list,
+        }
+    }
+}
+
+/// One snapshot's parts: the connection and the list it carried.
+#[derive(Debug, Clone)]
+pub struct HubViewParts {
+    pub profile_name: String,
+    pub access: Access,
+    pub projects: Vec<Project>,
+    pub live: LiveStatus,
+    pub list: ListSnapshot,
+}
+
+pub fn view(snapshot: &HubSnapshot) -> HubView {
     let pages = |index| (snapshot.page_loading(index), snapshot.page_failed(index));
     HubView {
         profile_name: snapshot.profile_name().to_owned(),
         access: access(snapshot.status(), snapshot.me()),
         projects: snapshot.projects().to_vec(),
-        groups: snapshot
-            .list()
-            .map(|list| groups(list, snapshot.projects(), pages)),
-        list_project: snapshot.list_project().map(str::to_owned),
-        read_at: snapshot.updated_at(),
-        list: snapshot.list_id().map(|installation| ListId {
-            generation: snapshot.generation(),
-            installation,
-        }),
-        request_revision: snapshot.list_revision(),
-        status: list_status(snapshot.status(), snapshot.list_loading()),
-        hidden_subissues_count: snapshot.hidden_subissues_count(),
-        my_issues_count: snapshot.my_issues_count(),
+        list: ListSnapshot {
+            groups: snapshot
+                .list()
+                .map(|list| groups(list, snapshot.projects(), pages)),
+            list_project: snapshot.list_project().map(str::to_owned),
+            read_at: snapshot.updated_at(),
+            list: snapshot.list_id().map(|installation| ListId {
+                generation: snapshot.generation(),
+                installation,
+            }),
+            request_revision: snapshot.list_revision(),
+            status: list_status(snapshot.status(), snapshot.list_loading()),
+            hidden_subissues_count: snapshot.hidden_subissues_count(),
+            my_issues_count: snapshot.my_issues_count(),
+        },
         live: snapshot.live(),
     }
 }
 
 /// The board's words for a refused or failed read. Nothing from a response
 /// body reaches them.
-pub(crate) fn failure(error: &ReadError) -> Failure {
+pub fn failure(error: &ReadError) -> Failure {
     match error {
         ReadError::SignInNeeded => Failure::Edge,
         ReadError::Forbidden => Failure::Forbidden,
@@ -64,7 +83,7 @@ pub(crate) fn failure(error: &ReadError) -> Failure {
     }
 }
 
-pub(crate) fn access(status: &HubStatus, me: Option<&subspace_api_client::model::Me>) -> Access {
+pub fn access(status: &HubStatus, me: Option<&subspace_api_client::model::Me>) -> Access {
     match status {
         HubStatus::Error(error) if me.is_some() && !failure(error).is_account_level() => {
             Access::Ready {

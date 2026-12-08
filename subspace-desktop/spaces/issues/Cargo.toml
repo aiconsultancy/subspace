@@ -11,15 +11,16 @@ subspace-framework.workspace = true
 chrono.workspace = true
 gpui-kit.workspace = true
 image.workspace = true
-markdown = "=1.0.0"
 serde_json.workspace = true
 subspace-api-client.workspace = true
+subspace-issues-core.workspace = true
 url.workspace = true
 
 [dev-dependencies]
 regex.workspace = true
 subspace-framework = { workspace = true, features = ["test-support"] }
 subspace-api-client = { workspace = true, features = ["test-support"] }
+subspace-issues-core = { workspace = true, features = ["test-support"] }
 gpui-kit = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 

@@ -1,12 +1,13 @@
 use super::{CREATE_SUMMARY, open_editor, patch_bodies};
 use crate::tests::{
     has,
-    offline::{board_with_hub, offline_with, row, settle_board},
+    offline::{board_with_hub, offline_with, settle_board},
     render,
 };
 use gpui_kit::{TestAppContext, test::TestWindowExt as _};
 use serde_json::{Value, json};
 use subspace_api_client::issue_writes::SUMMARY_LIMIT;
+use subspace_issues_core::test_support::row;
 
 #[gpui_kit::test]
 fn create_refuses_missing_and_overlong_summary_and_sends_a_valid_single_line(

@@ -9,11 +9,11 @@ use gpui_kit::test::TestWindowExt as _;
 use subspace_framework::dashboard::{Dashboard as _, ListDashboard as _};
 
 use super::{choice, connected, design_groups, listed, mount, press, render, requests, selected};
-use crate::fixtures::{issue, project};
-use crate::listing::More;
 use crate::model::{ProjectScope, SubIssues, Tab};
 use crate::requests::Request;
 use crate::view::lanes::more_retry_id;
+use subspace_issues_core::listing::{More, PageRead};
+use subspace_issues_core::test_support::{issue, project};
 
 #[gpui_kit::test]
 fn a_ready_profile_reads_the_active_list_with_the_default_project(cx: &mut TestAppContext) {
@@ -49,9 +49,10 @@ fn unfolding_done_reads_its_rows_and_remembers_the_fold(cx: &mut TestAppContext)
     });
     assert_eq!(
         requests(&board, cx),
-        [Request::Group {
-            group: "state-done".into()
-        }]
+        [Request::Group(PageRead {
+            group: "state-done".into(),
+            index: 2,
+        })]
     );
     board.update(cx, |board, cx| {
         let mut groups = design_groups();
@@ -62,7 +63,7 @@ fn unfolding_done_reads_its_rows_and_remembers_the_fold(cx: &mut TestAppContext)
             serde_json::json!({}),
         )];
         groups[2].more = More::None;
-        board.show_groups(groups, true, cx);
+        super::show_groups(board, groups, cx);
     });
     render(cx);
     assert_eq!(
@@ -83,15 +84,16 @@ fn selecting_near_a_groups_end_reads_its_next_page(cx: &mut TestAppContext) {
     });
     assert_eq!(
         requests(&board, cx),
-        [Request::More {
-            group: "state-todo".into()
-        }]
+        [Request::More(PageRead {
+            group: "state-todo".into(),
+            index: 1,
+        })]
     );
     board.update(cx, |board, cx| {
         let mut groups = design_groups();
         groups[1].more = More::Failed;
         groups[2].more = More::None;
-        board.show_groups(groups, true, cx);
+        super::show_groups(board, groups, cx);
     });
     render(cx);
     cx.update(|_, cx| {
@@ -109,9 +111,10 @@ fn selecting_near_a_groups_end_reads_its_next_page(cx: &mut TestAppContext) {
     board.update(cx, |board, cx| board.read_more("state-todo", cx));
     assert_eq!(
         requests(&board, cx),
-        [Request::More {
-            group: "state-todo".into()
-        }],
+        [Request::More(PageRead {
+            group: "state-todo".into(),
+            index: 1,
+        })],
         "Retry reads the page again"
     );
 }
@@ -172,9 +175,10 @@ fn activation_reads_again_only_after_a_minute(cx: &mut TestAppContext) {
     cx.update(|window, cx| board.update(cx, |board, cx| board.activate(window, cx)));
     assert!(requests(&board, cx).is_empty(), "read moments ago");
     board.update(cx, |board, _| {
-        if let Some(content) = board.listing.content.as_mut() {
-            content.read_at = Instant::now() - Duration::from_secs(61);
-        }
+        subspace_issues_core::test_support::set_read_at(
+            &mut board.listing,
+            Instant::now() - Duration::from_secs(61),
+        );
     });
     cx.update(|window, cx| board.update(cx, |board, cx| board.activate(window, cx)));
     assert_eq!(
@@ -199,6 +203,6 @@ fn reload_reads_the_visible_list_and_keeps_its_rows(cx: &mut TestAppContext) {
     cx.update(|_, cx| {
         let board = board.read(cx);
         assert!(board.busy(cx));
-        assert!(board.listing.content.is_some(), "Reload keeps the rows");
+        assert!(board.listing.content().is_some(), "Reload keeps the rows");
     });
 }

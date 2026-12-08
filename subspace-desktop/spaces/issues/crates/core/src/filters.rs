@@ -2,25 +2,25 @@
 
 use subspace_api_client::ListQuery;
 
-pub(crate) const MAX_PRIORITY: u8 = 4;
+pub const MAX_PRIORITY: u8 = 4;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Filters {
-    pub(crate) assignee: Option<String>,
-    pub(crate) priorities: Vec<u8>,
-    pub(crate) states: Vec<String>,
-    pub(crate) state_types: Vec<String>,
-    pub(crate) kind: Option<String>,
-    pub(crate) due: Option<String>,
-    pub(crate) archived: bool,
+pub struct Filters {
+    pub assignee: Option<String>,
+    pub priorities: Vec<u8>,
+    pub states: Vec<String>,
+    pub state_types: Vec<String>,
+    pub kind: Option<String>,
+    pub due: Option<String>,
+    pub archived: bool,
 }
 
-pub(crate) fn is_active(filters: &Filters) -> bool {
+pub fn is_active(filters: &Filters) -> bool {
     filters != &Filters::default()
 }
 
 impl Filters {
-    pub(crate) fn apply(&self, query: ListQuery) -> ListQuery {
+    pub fn apply(&self, query: ListQuery) -> ListQuery {
         query
             .assignee(self.assignee.as_deref())
             .priorities(&self.priorities)
@@ -37,12 +37,12 @@ impl Filters {
             .include_archived(self.archived)
     }
 
-    pub(crate) fn clear_status(&mut self) {
+    pub fn clear_status(&mut self) {
         self.states.clear();
         self.state_types.clear();
     }
 
-    pub(crate) fn has_more(&self) -> bool {
+    pub fn has_more(&self) -> bool {
         !self.states.is_empty()
             || !self.state_types.is_empty()
             || self.kind.is_some()
@@ -50,7 +50,7 @@ impl Filters {
             || self.archived
     }
 
-    pub(crate) fn pick(&mut self, value: &str) {
+    pub fn pick(&mut self, value: &str) {
         let (key, value) = value.split_once(':').unwrap_or((value, ""));
         match key {
             "assignee" => self.assignee = optional(value),

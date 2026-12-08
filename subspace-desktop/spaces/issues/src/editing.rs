@@ -4,11 +4,9 @@ mod confirmation;
 mod draft;
 mod entry;
 mod leave;
-mod properties;
 mod saving;
 mod state_change;
 pub(crate) use entry::EditTarget;
-pub(crate) use properties::{Field, ready_for_agents_reason};
 mod target;
 mod text;
 pub(crate) mod view;
@@ -24,7 +22,7 @@ use subspace_api_client::{
 
 use crate::Issues;
 use confirmation::{ChildChanges, TrackerConfirmation};
-use properties::Properties;
+use subspace_issues_core::properties::Properties;
 use target::{NewSubissue, editable_detail};
 use text::{TextValues, input, input_changed};
 

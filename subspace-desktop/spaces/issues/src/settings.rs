@@ -1,11 +1,11 @@
 //! Settings › Board › Issues shows the connection without credential inputs.
 mod hub;
 mod view;
-use crate::scope::Access;
 use gpui_kit::{App, AppContext as _, Context, Task, Window};
 use serde_json::{Map, Value};
 use subspace_api_client::hub::Hub;
 use subspace_framework::dashboard::settings::{BoardSettingsEditor, SettingsEditor};
+use subspace_issues_core::scope::Access;
 
 pub(crate) const CONNECTION_NOTE: &str = "Sign in under Settings › Account.";
 
@@ -57,11 +57,11 @@ impl IssuesSettings {
         match &self.access {
             Access::Ready { display_name } => format!("Signed in as {display_name}"),
             Access::Starting => "Connecting…".into(),
-            Access::Failed(crate::listing::Failure::Edge) => {
+            Access::Failed(subspace_issues_core::listing::Failure::Edge) => {
                 subspace_api_client::sign_in_state().0.into()
             }
-            Access::Failed(crate::listing::Failure::Organisation) => {
-                crate::scope::NoOrganisation::current()
+            Access::Failed(subspace_issues_core::listing::Failure::Organisation) => {
+                subspace_issues_core::scope::NoOrganisation::current()
                     .settings_line()
                     .into()
             }

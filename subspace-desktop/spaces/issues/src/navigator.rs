@@ -59,7 +59,7 @@ impl View {
 
     pub(crate) fn icon(self) -> SvgIcon {
         match self {
-            View::Tab(tab) => tab.spec().icon,
+            View::Tab(tab) => crate::model::tab_icon(tab),
             View::Activity => IconName::Activity,
         }
     }

@@ -157,7 +157,7 @@ fn document_markdown(
     let media: Vec<_> = images
         .iter()
         .map(|image| {
-            crate::markdown::Media::new(
+            subspace_issues_core::markdown::Media::new(
                 &image.media_id,
                 &image.file_name,
                 &image.content_type,
@@ -165,8 +165,10 @@ fn document_markdown(
             )
         })
         .collect();
-    let source =
-        crate::markdown::prepare_markdown(content, &crate::markdown::Options::new(&media, &[]));
+    let source = subspace_issues_core::markdown::prepare_markdown(
+        content,
+        &subspace_issues_core::markdown::Options::new(&media, &[]),
+    );
     let body = rich("document-content".into(), link_markdown(&source), cx).chat(MenuChat::Off);
     crate::media::plugin::document(body, &cx.weak_entity())
 }

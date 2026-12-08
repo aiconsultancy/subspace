@@ -10,10 +10,11 @@ use subspace_framework::client_test_support::Request;
 use crate::{
     Issues,
     board::SearchFallback,
-    listing::Status,
     model::{SubIssues, Tab},
-    tests::offline::{Offline, board_with_hub, offline_with, row, settle_board, wait_for},
+    tests::offline::{Offline, board_with_hub, offline_with, settle_board, wait_for},
 };
+use subspace_issues_core::listing::Status;
+use subspace_issues_core::test_support::row;
 
 mod tracker_matches;
 
@@ -85,7 +86,7 @@ fn open<'a>(
 ) -> (Entity<Issues>, &'a mut VisualTestContext) {
     let (board, cx) = board_with_hub(offline, cx);
     settle_board(&board, cx, |board| {
-        board.listing.status == Status::Idle && board.listing.content.is_some()
+        *board.listing.status() == Status::Idle && board.listing.content().is_some()
     });
     (board, cx)
 }
@@ -190,7 +191,7 @@ fn no_matches_or_a_failed_probe_keeps_the_search_in_active(cx: &mut TestAppConte
         });
         board.update(cx, |board, _| {
             assert_eq!(board.tab, Tab::Active);
-            assert_eq!(board.listing.status, Status::Idle);
+            assert_eq!(*board.listing.status(), Status::Idle);
         });
     }
     let requests = offline.mock.requests();

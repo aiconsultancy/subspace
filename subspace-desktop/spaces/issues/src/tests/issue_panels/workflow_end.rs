@@ -11,8 +11,9 @@ use subspace_api_client::hub::IssueStatus;
 use subspace_framework::dashboard::DashboardEvent;
 
 use crate::Issues;
-use crate::tests::offline::{DONE, Offline, board_with_hub, offline_with, row, settle_board};
+use crate::tests::offline::{DONE, Offline, board_with_hub, offline_with, settle_board};
 use crate::tests::{has, label, press, render};
+use subspace_issues_core::test_support::row;
 
 const STARTED: (&str, &str, &str) = ("state-started", "In Progress", "started");
 const CANCELLED: (&str, &str, &str) = ("state-cancelled", "Cancelled", "canceled");

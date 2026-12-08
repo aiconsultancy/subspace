@@ -68,7 +68,8 @@ both comparison states before marking UI evidence complete.
 ## Latest validation
 
 - `mise exec -- cargo test -p subspace-issues-board`: 90 passed, two client-behaviour regressions remain. `tests::detail::child_paging_recovers_and_offline_keeps_only_the_open_issue` loses the cached detail on `Hub::reload_issue`; `tests::first_pages::cursor_recovery_reads_dones_first_page_again` waits for recovery after a 400 cursor response. Keep both assertions and fix the client in Part A.
-- `mise exec -- cargo test -p subspace-issues-board --test markdown --test prepared`: all six passed.
+- `mise exec -- cargo test -p subspace-issues-core --test markdown`: passed.
+- `mise exec -- cargo test -p subspace-issues-board --test prepared`: passed.
 - `mise exec -- cargo clippy -p subspace-issues-board --tests -- -D warnings`: passed.
 - `mise exec -- cargo fmt -p subspace-issues-board -- --check`: passed.
 - `mise run audit`: passed for all three lockfiles (accepted-advisory warnings only).

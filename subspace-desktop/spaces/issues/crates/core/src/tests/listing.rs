@@ -2,31 +2,9 @@ use std::time::{Duration, Instant};
 
 use subspace_api_client::hub::ScopeGeneration;
 
-use super::{Failure, IssueGroup, ListId, Listing, More, STALE_AFTER, Status, updated};
-use crate::fixtures::issue;
+use super::{Failure, ListId, Listing, More, STALE_AFTER, Status, updated};
 use crate::model::StateKind;
-use serde_json::json;
-
-pub(crate) fn group(key: &str, name: &str, kind: StateKind, rows: usize) -> IssueGroup {
-    IssueGroup {
-        index: 0,
-        key: key.into(),
-        name: name.into(),
-        kind,
-        total: Some(rows as u32),
-        rows: (0..rows)
-            .map(|n| {
-                issue(
-                    &format!("SUB-{}", 100 + n),
-                    "Sample issue",
-                    (name, "started"),
-                    json!({}),
-                )
-            })
-            .collect(),
-        more: More::None,
-    }
-}
+use crate::test_support::group;
 
 #[test]
 fn a_network_failure_keeps_the_content_this_session_read() {

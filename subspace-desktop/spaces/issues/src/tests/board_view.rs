@@ -1,7 +1,9 @@
 use super::{has, listed, listed_at, mount, render, row_name, row_shown};
-use crate::{Issues, listing::Failure, scope::Access};
+use crate::Issues;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 use subspace_framework::dashboard::{Dashboard as _, ListDashboard as _};
+use subspace_issues_core::listing::{Failure, Status};
+use subspace_issues_core::scope::Access;
 const TRACKER: &str = "issue:id-SUB-955";
 
 /// The status bar's line for the board.
@@ -85,7 +87,9 @@ fn first_load_and_edge_failure_show_recovery_without_sign_in_controls(cx: &mut T
 #[gpui_kit::test]
 fn offline_keeps_rows_and_narrow_windows_keep_issue_identity(cx: &mut TestAppContext) {
     let (board, cx) = listed_at(cx, 900.);
-    board.update(cx, |board, cx| board.show_failure(Failure::Offline, cx));
+    board.update(cx, |board, cx| {
+        board.show_status(Status::Failed(Failure::Network), cx)
+    });
     render(cx);
     assert!(row_shown(cx, TRACKER));
     assert_eq!(

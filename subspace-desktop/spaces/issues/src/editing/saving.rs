@@ -4,8 +4,9 @@ use subspace_api_client::{
     issue_writes::{CreateKey, IssueChanges, IssueSave, IssueSaveError},
 };
 
-use super::{Field, IssueEditor, Phase, confirmation::ChildChanges};
+use super::{IssueEditor, Phase, confirmation::ChildChanges};
 use crate::Issues;
+use subspace_issues_core::properties::Field;
 
 enum Target {
     Create { project: String, key: CreateKey },

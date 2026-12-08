@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 use subspace_framework::dashboard::{Dashboard as _, ListDashboard as _};
+use subspace_issues_core::listing::Status;
 
 use super::offline::{DONE, Offline, board_with_hub, fixture_hub, offline, settle_board, wait_for};
 use super::{press, render, row_name, row_shown};
@@ -18,7 +19,7 @@ fn a_cancelled_first_page_is_read_again_after_an_offline_reload(cx: &mut TestApp
     let offline = offline();
     offline.switches.hold_pages.store(true, Ordering::Relaxed);
     let (board, cx) = board_with_hub(&offline, cx);
-    settle_board(&board, cx, |board| board.listing.content.is_some());
+    settle_board(&board, cx, |board| board.listing.content().is_some());
     unfold_done(&board, cx);
     wait_for(|| done_reads(&offline) == 1);
     offline
@@ -29,7 +30,7 @@ fn a_cancelled_first_page_is_read_again_after_an_offline_reload(cx: &mut TestApp
     let more = release_page_after_offline_reload(&board, &offline, cx);
     assert_ne!(
         more,
-        crate::listing::More::None,
+        subspace_issues_core::listing::More::None,
         "cancellation is not an empty completion"
     );
     settle_board(&board, cx, |board| done_rows(board) == Some(1));
@@ -40,7 +41,7 @@ fn a_cancelled_first_page_is_read_again_after_an_offline_reload(cx: &mut TestApp
 fn unfolding_during_a_failed_reload_does_not_complete_an_unqueued_page(cx: &mut TestAppContext) {
     let offline = offline();
     let (board, cx) = board_with_hub(&offline, cx);
-    settle_board(&board, cx, |board| board.listing.content.is_some());
+    settle_board(&board, cx, |board| board.listing.content().is_some());
     offline.switches.hold_lists.store(true, Ordering::Relaxed);
     offline.switches.hold_pages.store(true, Ordering::Relaxed);
     offline
@@ -53,9 +54,32 @@ fn unfolding_during_a_failed_reload_does_not_complete_an_unqueued_page(cx: &mut 
     assert_eq!(done_reads(&offline), 0, "the reload refused a page read");
     offline.switches.hold_lists.store(false, Ordering::Relaxed);
     let more = release_page_after_offline_reload(&board, &offline, cx);
-    assert_ne!(more, crate::listing::More::None, "no page completed");
+    assert_ne!(
+        more,
+        subspace_issues_core::listing::More::None,
+        "no page completed"
+    );
     settle_board(&board, cx, |board| done_rows(board) == Some(1));
     assert_eq!(done_reads(&offline), 1, "the open group can still be read");
+}
+
+#[gpui_kit::test]
+fn a_failed_reload_still_asks_for_a_cancelled_nested_first_page(cx: &mut TestAppContext) {
+    let offline = offline();
+    let (board, cx) = board_with_hub(&offline, cx);
+    settle_board(&board, cx, |board| board.listing.content().is_some());
+    offline.switches.hold_pages.store(true, Ordering::Relaxed);
+    board.update(cx, |board, cx| board.toggle_sub_issues(cx));
+    settle_board(&board, cx, |_| done_reads(&offline) == 1);
+    offline.switches.fail_lists.store(true, Ordering::Relaxed);
+    board.update(cx, |board, cx| board.reload_list(cx));
+    settle_board(&board, cx, |board| {
+        matches!(board.listing.status(), Status::Failed(_)) && board.listing.content().is_none()
+    });
+    offline.switches.hold_pages.store(false, Ordering::Relaxed);
+    // The failed snapshot still carried the hub's groups: the page the
+    // reload cancelled is asked for before the failure clears the rows.
+    settle_board(&board, cx, |_| done_reads(&offline) == 2);
 }
 
 #[gpui_kit::test]
@@ -66,7 +90,7 @@ fn nested_view_loads_done_children_under_an_open_parent(cx: &mut TestAppContext)
         .nested_done_child
         .store(true, Ordering::Relaxed);
     let (board, cx) = board_with_hub(&offline, cx);
-    settle_board(&board, cx, |board| board.listing.content.is_some());
+    settle_board(&board, cx, |board| board.listing.content().is_some());
     assert_eq!(done_reads(&offline), 0);
     board.update(cx, |board, cx| board.toggle_sub_issues(cx));
     settle_board(&board, cx, |board| done_rows(board) == Some(1));
@@ -88,9 +112,9 @@ fn release_page_after_offline_reload(
     board: &Entity<Issues>,
     offline: &Offline,
     cx: &mut VisualTestContext,
-) -> crate::listing::More {
+) -> subspace_issues_core::listing::More {
     settle_board(board, cx, |board| board.listing.offline().is_some());
-    let more = cx.update(|_, cx| board.read(cx).listing.content.as_ref().unwrap().groups[1].more);
+    let more = cx.update(|_, cx| board.read(cx).listing.content().unwrap().groups()[1].more);
     offline.switches.hold_pages.store(false, Ordering::Relaxed);
     more
 }
@@ -106,7 +130,7 @@ fn done_reads(offline: &Offline) -> usize {
 
 /// The Done group's rows, once the board has its content.
 fn done_rows(board: &Issues) -> Option<usize> {
-    Some(board.listing.content.as_ref()?.groups.get(1)?.rows.len())
+    Some(board.listing.content()?.groups().get(1)?.rows.len())
 }
 
 /// Unfolds Done with Enter, as the list does.
@@ -132,10 +156,11 @@ fn done_empty<'a>(
 ) -> (Entity<Issues>, &'a mut VisualTestContext) {
     offline.switches.empty_pages.store(true, Ordering::Relaxed);
     let (board, cx) = board_with_hub(offline, cx);
-    settle_board(&board, cx, |board| board.listing.content.is_some());
+    settle_board(&board, cx, |board| board.listing.content().is_some());
     unfold_done(&board, cx);
     settle_board(&board, cx, |board| {
-        board.listing.content.as_ref().unwrap().groups[1].more == crate::listing::More::None
+        board.listing.content().unwrap().groups()[1].more
+            == subspace_issues_core::listing::More::None
     });
     assert_eq!(cx.update(|_, cx| done_rows(board.read(cx))), Some(0));
     offline.switches.empty_pages.store(false, Ordering::Relaxed);
@@ -240,4 +265,23 @@ fn reload_reads_a_once_empty_group_again(cx: &mut TestAppContext) {
     offline.switches.hold_lists.store(false, Ordering::Relaxed);
     settle_board(&board, cx, |board| done_rows(board) == Some(1));
     cx.update(|_, cx| assert!(!board.read(cx).busy(cx)));
+}
+
+#[gpui_kit::test]
+fn a_nested_empty_first_page_is_not_asked_again_on_the_next_snapshot(cx: &mut TestAppContext) {
+    let offline = offline();
+    offline.switches.empty_pages.store(true, Ordering::Relaxed);
+    let (board, cx) = board_with_hub(&offline, cx);
+    settle_board(&board, cx, |board| board.listing.content().is_some());
+    board.update(cx, |board, cx| board.toggle_sub_issues(cx));
+    settle_board(&board, cx, |board| {
+        board.listing.content().is_some_and(|content| {
+            content.groups()[1].more == subspace_issues_core::listing::More::None
+        })
+    });
+    assert_eq!(
+        done_reads(&offline),
+        1,
+        "the empty first page was asked for once"
+    );
 }

@@ -1,13 +1,14 @@
 use super::properties::{tab_to_visible_field, wait_for_option};
 use super::{
     board_with_hub, has, issue_edit_route, offline_with, open_editor, open_page, patch_bodies,
-    render, row, settle_board,
+    render, settle_board,
 };
 use gpui_kit::TestAppContext;
 use gpui_kit::test::TestWindowExt as _;
 use serde_json::json;
 use std::time::Duration;
 use subspace_framework::client_test_support::Request;
+use subspace_issues_core::test_support::row;
 
 const PICKER: &str = "issue-parent-picker";
 

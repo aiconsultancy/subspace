@@ -3,9 +3,9 @@ use subspace_framework::dashboard::Tone;
 use subspace_framework::lucide::IconName;
 
 use super::{Lanes, label_rgb, short_date, state_icon};
-use crate::fixtures::issue;
 use crate::model::{IssuePriority, StateKind};
 use crate::view::progress::{Figure, shown_progress};
+use subspace_issues_core::test_support::issue;
 
 #[gpui_kit::test]
 fn identifiers_use_the_code_font_role(cx: &mut gpui_kit::TestAppContext) {
@@ -47,14 +47,20 @@ fn states_and_priorities_use_lucide_glyphs_and_never_colour_alone() {
     assert_eq!(state_icon(StateKind::Completed).0, IconName::CircleCheck);
     assert_eq!(state_icon(StateKind::Canceled).0, IconName::CircleX);
     assert_eq!(state_icon(StateKind::Duplicate).0, IconName::CircleSlash);
-    let none = IssuePriority::None.look();
-    assert_eq!((none.icon, none.label), (IconName::Ellipsis, "No priority"));
-    let urgent = IssuePriority::Urgent.look();
+    let none = crate::model::priority_look(IssuePriority::None);
+    assert_eq!(
+        (none.icon, IssuePriority::None.label()),
+        (IconName::Ellipsis, "No priority")
+    );
+    let urgent = crate::model::priority_look(IssuePriority::Urgent);
     assert_eq!(
         (urgent.icon, urgent.tone),
         (IconName::CircleAlert, Tone::Orange)
     );
-    assert_eq!(IssuePriority::Low.look().icon, IconName::SignalLow);
+    assert_eq!(
+        crate::model::priority_look(IssuePriority::Low).icon,
+        IconName::SignalLow
+    );
 }
 
 #[test]
@@ -112,9 +118,10 @@ fn issue_rows_name_both_roles_and_empty_slots(cx: &mut gpui_kit::TestAppContext)
 
     let (board, cx) = listed(cx);
     let mut groups = design_groups();
-    groups[0].rows[0].fields.owner =
-        Some(serde_json::from_value(crate::fixtures::person("Rosa Fixture")).unwrap());
-    board.update(cx, |board, cx| board.show_groups(groups, true, cx));
+    groups[0].rows[0].fields.owner = Some(
+        serde_json::from_value(subspace_issues_core::test_support::person("Rosa Fixture")).unwrap(),
+    );
+    board.update(cx, |board, cx| crate::tests::show_groups(board, groups, cx));
     render(cx);
 
     for (id, expected) in [

@@ -25,14 +25,13 @@ fn board_state_keeps_choices_but_no_issue_content(cx: &mut TestAppContext) {
     let offline = offline();
     let (board, cx) = board_with_hub(&offline, cx);
     cx.update(|_, cx| prefs::init_file(Some(file.clone()), cx));
-    settle_board(&board, cx, |board| board.listing.content.is_some());
+    settle_board(&board, cx, |board| board.listing.content().is_some());
     board.update(cx, |board, cx| board.read_more(GROUP, cx));
     settle_board(&board, cx, |board| {
         board
             .listing
-            .content
-            .as_ref()
-            .is_some_and(|content| content.groups[0].rows.len() == 2)
+            .content()
+            .is_some_and(|content| content.groups()[0].rows.len() == 2)
     });
     board.update(cx, |board, cx| {
         board.activate_line(&lines::group_key(GROUP), cx);

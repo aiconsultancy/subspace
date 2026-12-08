@@ -5,8 +5,8 @@ use subspace_api_client::initiatives::Catalog;
 
 use super::{connected, has, mount, render, requests};
 use crate::docks::Dock;
-use crate::fixtures::project;
 use crate::model::ProjectScope;
+use subspace_issues_core::test_support::project;
 
 fn selected_initiative(shared: &Entity<Catalog>, cx: &mut VisualTestContext) -> Option<String> {
     shared.read_with(cx, |catalog, _| {
@@ -159,7 +159,8 @@ fn empty_activity_reloads_the_catalogue_without_requesting_a_global_feed(cx: &mu
 fn activity_reload_reconnects_after_the_actor_is_retired(cx: &mut TestAppContext) {
     let (board, _, cx) = setup(cx);
     board.update(cx, |board, cx| {
-        use crate::{listing::Failure, scope::Access};
+        use subspace_issues_core::listing::Failure;
+        use subspace_issues_core::scope::Access;
         board.set_access(Access::Failed(Failure::Forbidden), cx);
         board.activity.visible = true;
         board.take_requests();
@@ -225,24 +226,15 @@ fn a_nett_initiative_under_all_teams_shows_its_rows(cx: &mut TestAppContext) {
     board.update(cx, |board, cx| {
         board.set_project(ProjectScope::AllProjects, cx);
         board.initiative_id = Some("ops".into());
-        board.listing.content = None;
-        let view = crate::sync::HubView {
-            profile_name: "Fixture".into(),
-            access: connected(),
-            projects: board.projects.clone(),
-            groups: Some(Vec::new()),
-            list_project: None,
-            read_at: None,
-            list: None,
-            request_revision: 0,
-            status: crate::listing::Status::Idle,
-            hidden_subissues_count: None,
-            my_issues_count: None,
-            live: subspace_api_client::hub::LiveStatus::Off,
-        };
+        subspace_issues_core::test_support::forget_groups(&mut board.listing);
+        let view = subspace_issues_core::test_support::view(
+            connected(),
+            board.projects.clone(),
+            Some(Vec::new()),
+        );
         board.apply_view(view, cx);
         assert!(
-            board.listing.content.is_some(),
+            board.listing.content().is_some(),
             "the initiative's rows are shown, not taken for an earlier choice"
         );
     });

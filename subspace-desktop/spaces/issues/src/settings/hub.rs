@@ -1,7 +1,8 @@
 use super::IssuesSettings;
-use crate::{link, sync};
+use crate::link;
 use gpui_kit::Context;
 use std::time::Duration;
+use subspace_issues_core::sync;
 const POLL: Duration = Duration::from_millis(250);
 impl IssuesSettings {
     pub(crate) fn start_polling(&mut self, cx: &mut Context<Self>) {
@@ -23,7 +24,7 @@ impl IssuesSettings {
                 .and_then(|link| link.address.clone())
                 .unwrap_or_else(super::api_address);
             self.hub = link.map(|link| link.hub);
-            self.access = crate::scope::Access::Starting;
+            self.access = subspace_issues_core::scope::Access::Starting;
             self.seen = None;
             cx.notify();
         }
@@ -37,7 +38,7 @@ impl IssuesSettings {
         let snapshot = hub.snapshot();
         self.access = match snapshot.status() {
             subspace_api_client::hub::HubStatus::Error(error) => {
-                crate::scope::Access::Failed(sync::failure(error))
+                subspace_issues_core::scope::Access::Failed(sync::failure(error))
             }
             _ => sync::access(snapshot.status(), snapshot.me()),
         };

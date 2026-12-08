@@ -9,9 +9,9 @@ use crate::{Issues, lines, link};
 fn rows(board: &gpui_kit::Entity<Issues>, cx: &mut gpui_kit::VisualTestContext) -> Vec<String> {
     cx.update(|_, cx| {
         let board = board.read(cx);
-        let content = board.listing.content.as_ref().unwrap();
+        let content = board.listing.content().unwrap();
         let group = content
-            .groups
+            .groups()
             .iter()
             .find(|group| group.key == "state-started")
             .unwrap();
@@ -23,14 +23,13 @@ fn rows(board: &gpui_kit::Entity<Issues>, cx: &mut gpui_kit::VisualTestContext) 
 fn a_reread_keeps_paged_rows_and_the_selection(cx: &mut gpui_kit::TestAppContext) {
     let offline = offline();
     let (board, cx) = board_with_hub(&offline, cx);
-    settle_board(&board, cx, |board| board.listing.content.is_some());
+    settle_board(&board, cx, |board| board.listing.content().is_some());
     board.update(cx, |board, cx| board.read_more("state-started", cx));
     settle_board(&board, cx, |board| {
         board
             .listing
-            .content
-            .as_ref()
-            .and_then(|content| content.groups.iter().find(|g| g.key == "state-started"))
+            .content()
+            .and_then(|content| content.groups().iter().find(|g| g.key == "state-started"))
             .is_some_and(|group| group.rows.len() == 2)
     });
     let key = lines::issue_key("2");
@@ -41,7 +40,7 @@ fn a_reread_keeps_paged_rows_and_the_selection(cx: &mut gpui_kit::TestAppContext
     hub.reread_list_for_test();
     wait_for(|| hub.snapshot().list_id() != installation);
     settle_board(&board, cx, |board| {
-        board.listing.content.is_some() && board.list.selected().is_some()
+        board.listing.content().is_some() && board.list.selected().is_some()
     });
     assert_eq!(rows(&board, cx), ["1", "2"], "the paged row stays shown");
     assert_eq!(selected(&board, cx).as_deref(), Some(key.as_ref()));

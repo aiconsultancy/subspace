@@ -2,6 +2,8 @@ use super::{board_with_hub, has, issue, offline_with, patch_bodies, render, sett
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{ElementId, Entity, SharedString, TestAppContext, VisualTestContext, px};
 use serde_json::json;
+use subspace_issues_core::listing::Failure;
+use subspace_issues_core::scope::Access;
 
 fn opened(
     cx: &mut TestAppContext,
@@ -272,12 +274,7 @@ fn lost_access_clears_an_inline_draft_and_the_issue_content(cx: &mut TestAppCont
     let (_fixture, board, cx) = opened(cx);
     cx.update(|w, cx| w.click("issue-property-edit:Due date", cx));
     assert!(board.read_with(cx, |b, _| b.editor.is_some()));
-    board.update(cx, |b, cx| {
-        b.set_access(
-            crate::scope::Access::Failed(crate::listing::Failure::Edge),
-            cx,
-        )
-    });
+    board.update(cx, |b, cx| b.set_access(Access::Failed(Failure::Edge), cx));
     assert!(board.read_with(cx, |b, _| b.editor.is_none()
         && b.project_move.is_none()
         && b.issue_view.snapshot.is_none()));

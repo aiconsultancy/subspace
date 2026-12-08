@@ -63,7 +63,7 @@ mod tests {
     use super::{super::Properties, Field, IssueChoice};
 
     fn issue(labels: &[&str]) -> IssueDetail {
-        let mut issue = crate::tests::offline::row("1", "Fixture issue");
+        let mut issue = crate::test_support::row("1", "Fixture issue");
         issue["todos"] = json!([]);
         issue["labels"] = json!(
             labels

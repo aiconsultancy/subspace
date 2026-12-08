@@ -168,8 +168,8 @@ pub(super) fn preview_body(
                 .gap_1()
                 .child(label)
                 .child(media.file_name.clone())
-                .child(crate::markdown::format_file_size(
-                    media.size_bytes.max(0) as u64
+                .child(subspace_issues_core::markdown::format_file_size(
+                    media.size_bytes.max(0) as u64,
                 ))
                 .into_any_element()
         }

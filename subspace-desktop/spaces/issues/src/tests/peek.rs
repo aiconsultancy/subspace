@@ -1,6 +1,6 @@
 use super::{
     has, label, labelled,
-    offline::{api, board_with_hub, offline_with, row, settle_board},
+    offline::{api, board_with_hub, offline_with, settle_board},
     render,
 };
 use crate::view::lanes::lead_id;
@@ -8,9 +8,10 @@ use gpui_kit::{TestAppContext, test::TestWindowExt as _};
 use serde_json::{Value, json};
 use std::time::Duration;
 use subspace_framework::client_test_support::Request;
+use subspace_issues_core::test_support::row;
 
 fn properties(row: &mut Value) {
-    row["owner"] = crate::fixtures::person("Rosa Fixture");
+    row["owner"] = subspace_issues_core::test_support::person("Rosa Fixture");
     row["summary"] = json!("Keep the fixture issue readable.");
     row["labels"] = json!([{"id":"label-a","name":"Verify","color":"#6C8EEF","state":"active"}]);
     row["milestoneId"] = json!("milestone-1");
@@ -31,7 +32,7 @@ fn serve(request: &Request) -> Option<(u16, String)> {
     } else if path.ends_with("/issues/SUB-2") {
         let mut issue = api(path, &Default::default());
         properties(&mut issue);
-        issue["createdBy"] = crate::fixtures::person("Lee Fixture");
+        issue["createdBy"] = subspace_issues_core::test_support::person("Lee Fixture");
         let mut related = row("1", "Fixture tracker");
         related["kind"] = json!("relatedTo");
         issue["relations"]["items"] = json!([related]);

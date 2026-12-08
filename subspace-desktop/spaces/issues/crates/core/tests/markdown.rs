@@ -1,4 +1,4 @@
-use subspace_issues_board::markdown::{Media, MentionStatus, Options, prepare_markdown};
+use subspace_issues_core::markdown::{Media, MentionStatus, Options, prepare_markdown};
 #[test]
 fn embedded_media_uses_only_descriptor_backed_internal_components() {
     let file = [Media::new("fixture-file", "notes.txt", "text/plain", 1200)];

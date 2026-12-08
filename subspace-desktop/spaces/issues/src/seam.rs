@@ -7,10 +7,10 @@ use gpui_kit::Context;
 
 use crate::Issues;
 use crate::link::{self, Link};
-use crate::listing::{Failure, IssueGroup, More, Status};
 use crate::requests::Request;
-use crate::scope::Access;
-use crate::sync::{self, HubView};
+use subspace_issues_core::listing::{Failure, ListSnapshot, Status};
+use subspace_issues_core::scope::Access;
+use subspace_issues_core::sync::{self, HubView};
 
 /// A snapshot applied can ask for reads that change the version again; a
 /// few rounds settle it.
@@ -211,13 +211,14 @@ impl Issues {
 
     /// The board's state follows one snapshot.
     pub(crate) fn apply_view(&mut self, view: HubView, cx: &mut Context<Self>) {
-        self.profile_label = Some(view.profile_name);
-        self.live = view.live;
-        self.set_access(view.access, cx);
+        let parts = view.into_parts();
+        self.profile_label = Some(parts.profile_name);
+        self.live = parts.live;
+        self.set_access(parts.access, cx);
         let previous = self.project.clone();
-        self.set_projects(view.projects, cx);
+        self.set_projects(parts.projects, cx);
         if crate::initiative::no_initiative_projects(self) {
-            self.show_status(view.status, cx);
+            self.show_status(parts.list.status().clone(), cx);
             return;
         }
         // The hub names no team for All teams, as the list query does.
@@ -225,36 +226,44 @@ impl Issues {
             crate::model::ProjectScope::Project(key) => Some(key.as_str()),
             crate::model::ProjectScope::AllProjects => None,
         };
-        let previous_list = view.groups.is_some() && view.list_project.as_deref() != listed;
+        let previous_list = parts.list.has_groups() && parts.list.list_project() != listed;
         if self.initiative_id.is_some() && (self.project != previous || previous_list) {
             return;
         }
-        if self.listing.follow_list(view.list) {
-            self.invalidate_search_result();
-        }
-        self.listing.follow_request(view.request_revision);
-        self.listing.hidden_subissues_count = view.hidden_subissues_count;
-        self.listing.my_issues_count = view.my_issues_count;
-        match view.groups {
-            Some(groups) => self.show_groups(groups, view.status != Status::Loading, cx),
-            None => self.listing.content = None,
-        }
-        if let (Some(content), Some(read_at)) = (self.listing.content.as_mut(), view.read_at) {
-            content.read_at = read_at;
-        }
-        self.show_status(view.status, cx);
+        self.apply_list(parts.list, cx);
         self.check_hidden_matches(cx);
     }
 
-    fn show_status(&mut self, status: Status, cx: &mut Context<Self>) {
-        match status {
-            Status::Failed(Failure::Network) if self.listing.content.is_some() => {
-                return self.show_failure(Failure::Offline, cx);
-            }
-            Status::Failed(failure) => return self.show_failure(failure, cx),
-            Status::Loading => self.listing.start_read(),
-            Status::Idle => self.listing.status = Status::Idle,
+    /// Adopt one snapshot's list and ask for the reads it opened. Their hub
+    /// indexes come with them, so they are asked for even when the snapshot's
+    /// failure cleared the rows.
+    pub(crate) fn apply_list(&mut self, list: ListSnapshot, cx: &mut Context<Self>) {
+        let nested = self.sub_issues == crate::model::SubIssues::Nested;
+        let query = &self.query;
+        let folds = &self.folds;
+        let search_folds = &self.search_folds;
+        let search_pages = &mut self.search_pages;
+        let projects = &self.projects;
+        let adopted = self.listing.apply_snapshot(
+            list,
+            query,
+            |group| nested || !crate::board::group_folded(folds, search_folds, query, group),
+            |groups| crate::board::next_search_page(search_pages, query, projects, groups),
+        );
+        if adopted.list_changed {
+            self.invalidate_search_result();
         }
+        for page in adopted.first_pages {
+            self.request(Request::Group(page), cx);
+        }
+        if let Some(page) = adopted.next_page {
+            self.request(Request::More(page), cx);
+        }
+        self.sync_lines(cx);
+    }
+
+    pub(crate) fn show_status(&mut self, status: Status, cx: &mut Context<Self>) {
+        self.listing.apply_status(status);
         self.sync_lines(cx);
     }
 
@@ -277,44 +286,6 @@ impl Issues {
         self.search_pages.clear();
         self.listing.clear();
         self.read_visible(cx);
-        self.sync_lines(cx);
-    }
-
-    /// Read first pages for open groups, and for folded groups in the nested
-    /// view since they can contain children of an open group’s parents.
-    pub(crate) fn show_groups(
-        &mut self,
-        mut groups: Vec<IssueGroup>,
-        ask: bool,
-        cx: &mut Context<Self>,
-    ) {
-        crate::listing::prepare_search_groups(&mut groups, &self.query);
-        self.listing.settle_unread(&mut groups);
-        let mut waiting = Vec::new();
-        let nested = self.sub_issues == crate::model::SubIssues::Nested;
-        for group in &mut groups {
-            if ask && group.more == More::Unread && (nested || !self.group_folded(group)) {
-                group.more = More::Loading;
-                waiting.push(group.key.clone());
-            }
-        }
-        let next = (ask && waiting.is_empty())
-            .then(|| self.next_search_page(&groups))
-            .flatten();
-        self.listing.loaded(groups, Instant::now());
-        for group in waiting {
-            self.listing.asked_first_page(&group);
-            self.request(Request::Group { group }, cx);
-        }
-        if let Some(group) = next {
-            self.read_more(&group, cx);
-        } else {
-            self.sync_lines(cx);
-        }
-    }
-
-    pub(crate) fn show_failure(&mut self, failure: Failure, cx: &mut Context<Self>) {
-        self.listing.failed(failure);
         self.sync_lines(cx);
     }
 }

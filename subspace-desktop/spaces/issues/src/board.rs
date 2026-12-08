@@ -11,13 +11,14 @@ use subspace_framework::dashboard::{ListState, prefs};
 
 use crate::Issues;
 use crate::lines::{self, Folds, Line};
-use crate::listing::{Listing, More, Status};
 use crate::model::{ProjectScope, SubIssues, Tab, chosen_project};
 use crate::requests::Request;
-use crate::scope::{self, Access};
+use crate::view;
+use subspace_issues_core::listing::{Listing, More};
+use subspace_issues_core::scope::Access;
 
 mod search;
-pub(crate) use search::SearchFallback;
+pub(crate) use search::{SearchFallback, group_folded, next_search_page};
 
 /// Selecting a row this close to its group's end reads the next page.
 const NEAR_END_ROWS: usize = 3;
@@ -219,13 +220,7 @@ impl Issues {
     /// The issue a row key names.
     pub(crate) fn issue(&self, key: &str) -> Option<&IssueListItem> {
         let (group, row) = *self.index.get(key)?;
-        self.listing
-            .content
-            .as_ref()?
-            .groups
-            .get(group)?
-            .rows
-            .get(row)
+        self.listing.content()?.groups().get(group)?.rows.get(row)
     }
 
     /// Redraws the list lines from the listing, keeping folds and selection.
@@ -233,10 +228,9 @@ impl Issues {
         // Known empty status groups give way to the list's recovery state.
         let groups = self
             .listing
-            .content
-            .as_ref()
+            .content()
             .filter(|_| !self.query.is_empty() || self.hidden_subissue_recovery().is_none())
-            .map(|content| content.groups.as_slice())
+            .map(|content| content.groups())
             .unwrap_or_default();
         self.index = lines::row_index(groups);
         let folded: Vec<_> = groups
@@ -252,7 +246,7 @@ impl Issues {
                 self.list.toggle(&key);
             }
         }
-        let status = scope::list_status(&self.listing, Instant::now());
+        let status = view::list_status(&self.listing, Instant::now());
         self.list.set_status(status);
         cx.notify();
     }
@@ -284,18 +278,20 @@ impl Issues {
     fn fold_changing(&mut self, group: &str, cx: &mut Context<Self>) {
         let key = lines::group_key(group);
         let folding = !self.list.is_folded(&key);
-        let ask = self.listing.status != Status::Loading;
-        if let Some(found) = self.listing.group_mut(group) {
-            let kind = found.kind;
-            let first_read = !folding && ask && found.more == More::Unread;
-            if first_read {
-                found.more = More::Loading;
-            }
+        let found = self
+            .listing
+            .groups()
+            .and_then(|groups| groups.iter().find(|found| found.key == group))
+            .map(|found| found.kind);
+        if let Some(kind) = found {
+            let reading = if folding {
+                None
+            } else {
+                self.listing.read_first_page(group)
+            };
             self.record_fold(group, kind, folding, cx);
-            if first_read {
-                self.listing.asked_first_page(group);
-                let group = group.to_owned();
-                self.request(Request::Group { group }, cx);
+            if let Some(page) = reading {
+                self.request(Request::Group(page), cx);
             }
         }
         if self.sub_issues == SubIssues::Nested {
@@ -307,15 +303,10 @@ impl Issues {
 
     /// Reads a group's next page when it waits or failed.
     pub(crate) fn read_more(&mut self, group: &str, cx: &mut Context<Self>) {
-        let Some(found) = self.listing.group_mut(group) else {
+        let Some(page) = self.listing.read_more(group) else {
             return;
         };
-        if !matches!(found.more, More::Available | More::Failed) {
-            return;
-        }
-        found.more = More::Loading;
-        let group = group.to_owned();
-        self.request(Request::More { group }, cx);
+        self.request(Request::More(page), cx);
         self.sync_lines(cx);
     }
 
@@ -336,8 +327,8 @@ impl Issues {
         let Some(&(group, row)) = self.index.get(&key) else {
             return;
         };
-        let near = self.listing.content.as_ref().and_then(|content| {
-            let found = content.groups.get(group)?;
+        let near = self.listing.groups().and_then(|groups| {
+            let found = groups.get(group)?;
             (found.more == More::Available && row + NEAR_END_ROWS >= found.rows.len())
                 .then(|| found.key.clone())
         });

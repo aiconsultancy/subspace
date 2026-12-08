@@ -10,6 +10,7 @@ use subspace_api_client::model::{IssueDetail, IssueFields, Person, Project};
 use subspace_framework::dashboard::action::{Intent, icon_button};
 use subspace_framework::dashboard::{Tokens, avatar};
 use subspace_framework::lucide::IconName;
+use subspace_issues_core::model::teams;
 
 mod labels;
 mod preview;
@@ -35,10 +36,7 @@ fn facts(f: &IssueFields, projects: &[Project], names: &LinkedNames<'_>) -> Vec<
     };
     let mut facts = vec![
         Fact::new("State", &f.state.name),
-        Fact::new(
-            "Priority",
-            IssuePriority::from_value(f.priority).look().label,
-        ),
+        Fact::new("Priority", IssuePriority::from_value(f.priority).label()),
     ];
     if subspace_api_client::capabilities().issue_owners {
         let owner = f.owner.as_ref().map_or_else(|| "No owner".into(), person);
@@ -80,7 +78,7 @@ fn context(f: &IssueFields, projects: &[Project], names: &LinkedNames<'_>) -> Ve
     );
     // In NETT the desktop project is the issue team, and the planning
     // project is a separate, optional link.
-    let mut facts = if crate::pickers::teams() {
+    let mut facts = if teams() {
         vec![
             Fact::new("Team", namespace),
             Fact::new(
@@ -198,7 +196,7 @@ fn value(
             )
         }
         "Priority" => {
-            let priority = IssuePriority::from_value(fields.priority).look();
+            let priority = crate::model::priority_look(IssuePriority::from_value(fields.priority));
             let icon = Icon::from(priority.icon)
                 .xsmall()
                 .text_color(tokens.tone(priority.tone));

@@ -22,6 +22,7 @@ mod storage;
 mod timeline;
 mod workspace;
 
+use gpui_kit::Context;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
     AppContext as _, Bounds, Entity, TestAppContext, VisualTestContext, WindowBounds,
@@ -32,12 +33,19 @@ use subspace_framework::dashboard::workspace::{SpaceDock, SpaceDocks};
 use subspace_framework::dashboard::{Dashboard as _, ListDashboard as _};
 
 use crate::Issues;
-use crate::fixtures::{issue, person};
-use crate::listing::{IssueGroup, More};
 use crate::model::{ProjectScope, StateKind, SubIssues, Tab};
 use crate::requests::{ListChoice, Request};
-use crate::scope::Access;
 use crate::view::lanes::lead_id;
+use subspace_issues_core::listing::{IssueGroup, More};
+use subspace_issues_core::scope::Access;
+use subspace_issues_core::test_support::{issue, person};
+
+/// Stores groups as a settled list read of the list the board follows,
+/// adopted through the same transition as a hub snapshot.
+pub(crate) fn show_groups(board: &mut Issues, groups: Vec<IssueGroup>, cx: &mut Context<Issues>) {
+    let list = subspace_issues_core::test_support::list_snapshot(&board.listing, groups);
+    board.apply_list(list, cx);
+}
 
 /// The design's capture size.
 const WIDTH: f32 = 1440.;
@@ -214,10 +222,15 @@ pub(crate) fn listed_at(
 ) -> (Entity<Issues>, &mut VisualTestContext) {
     let (board, cx) = mount_at(cx, width);
     board.update(cx, |board, cx| {
-        board.set_projects(vec![crate::fixtures::project("SUB", "Subspace", false)], cx);
+        board.set_projects(
+            vec![subspace_issues_core::test_support::project(
+                "SUB", "Subspace", false,
+            )],
+            cx,
+        );
         board.set_access(connected(), cx);
         board.set_project(ProjectScope::Project("SUB".into()), cx);
-        board.show_groups(design_groups(), true, cx);
+        show_groups(board, design_groups(), cx);
     });
     render(cx);
     (board, cx)

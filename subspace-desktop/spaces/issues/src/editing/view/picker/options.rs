@@ -2,7 +2,7 @@ use subspace_api_client::issue_writes::IssueChoice;
 use subspace_framework::dashboard::menu::MenuOption;
 
 use super::{Field, IssueEditor, Issues};
-use crate::editing::properties::{priority_choice, project_choice, ready_for_agents_choice};
+use subspace_issues_core::properties::{priority_choice, project_choice, ready_for_agents_choice};
 
 pub(super) fn options(board: &Issues, editor: &IssueEditor, field: Field) -> Vec<MenuOption> {
     let selected = editor.properties.selected(field);
@@ -42,7 +42,7 @@ pub(super) fn available(board: &Issues, editor: &IssueEditor, field: Field) -> V
             IssueChoice::new("issue", "Issue"),
             IssueChoice::new("tracker", "Tracker"),
         ],
-        Field::Priority => (0..=i32::from(crate::filters::MAX_PRIORITY))
+        Field::Priority => (0..=i32::from(subspace_issues_core::filters::MAX_PRIORITY))
             .map(priority_choice)
             .collect(),
         _ => field

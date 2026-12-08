@@ -11,9 +11,11 @@ use subspace_framework::dashboard::{
     fields,
     menu::{MenuContents, MenuEvent},
 };
+use subspace_framework::lucide::{IconName, SvgIcon};
 
-use super::super::{EditTarget, Field, IssueEditor};
+use super::super::{EditTarget, IssueEditor};
 use crate::Issues;
+use subspace_issues_core::properties::Field;
 
 pub(super) fn render(
     board: &Issues,
@@ -22,8 +24,7 @@ pub(super) fn render(
     locked: bool,
     cx: &mut Context<Issues>,
 ) -> AnyElement {
-    let (_, label, _) = field.facts();
-    fields::form_field(label, control(board, editor, field, locked, cx)).into_any_element()
+    fields::form_field(field.label(), control(board, editor, field, locked, cx)).into_any_element()
 }
 
 pub(super) fn control(
@@ -33,7 +34,8 @@ pub(super) fn control(
     locked: bool,
     cx: &mut Context<Issues>,
 ) -> AnyElement {
-    let (id, label, icon) = field.facts();
+    let (id, label) = (field.id(), field.label());
+    let icon = icon(field);
     let selected = editor.properties.selected(field);
     let value = display_selection(board, editor, field);
     if field == Field::Project
@@ -98,7 +100,7 @@ pub(crate) fn open(
     if editor.frozen() || disabled_reason(editor, field).is_some() {
         return;
     }
-    let (id, label, _) = field.facts();
+    let (id, label) = (field.id(), field.label());
     let autosave = editor.inline.is_some_and(EditTarget::saves_on_pick);
     let kept = field == Field::Labels && !autosave;
     let choices = options(board, editor, field);
@@ -164,4 +166,23 @@ fn pick(board: &mut Issues, field: Field, value: &str, cx: &mut Context<Issues>)
     }
     board.editor_changed(cx);
     true
+}
+
+/// The field's glyph, drawn beside its name. Matched exhaustively so a new
+/// field in the shared model fails to compile here.
+// qual:allow(dry, boilerplate) reason: "Exhaustive so a new shared field fails to compile here; a table would silently drift."
+fn icon(field: Field) -> SvgIcon {
+    match field {
+        Field::Project => IconName::Folder,
+        Field::State => IconName::CircleDot,
+        Field::Priority => IconName::SignalHigh,
+        Field::Assignee => IconName::UserRound,
+        Field::Labels => IconName::Tags,
+        Field::Estimate => IconName::Gauge,
+        Field::Type => IconName::Layers,
+        Field::Milestone => IconName::Flag,
+        Field::Cycle => IconName::Calendar,
+        Field::Owner => IconName::Shield,
+        Field::ReadyForAgents => IconName::Flag,
+    }
 }

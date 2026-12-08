@@ -1,5 +1,6 @@
-use crate::tests::offline::{fixture_hub, offline_with, row, wait_for};
+use crate::tests::offline::{fixture_hub, offline_with, wait_for};
 use serde_json::json;
+use subspace_issues_core::test_support::row;
 
 fn resolved() -> subspace_framework::contracts::issues::IssueSummary {
     let fixture = offline_with(|request| {

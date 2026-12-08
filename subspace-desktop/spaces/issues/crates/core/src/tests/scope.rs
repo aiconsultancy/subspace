@@ -6,9 +6,9 @@ use super::{
     Access, Body, NoOrganisation, Screen, ScreenAction, body, context_line, scope_line,
     screen_actions, screen_text, status_line, with_hidden,
 };
-use crate::listing::tests::group;
 use crate::listing::{Failure, Listing};
 use crate::model::StateKind;
+use crate::test_support::group;
 
 fn ada() -> Access {
     Access::Ready {
@@ -79,12 +79,12 @@ fn the_status_bar_carries_the_old_headings_context() {
 fn edge_and_network_failures_give_the_required_recovery_copy() {
     let edge = Screen::Failed(Failure::Edge);
     assert_eq!(
-        screen_text(&edge, "Subspace API").message,
+        screen_text(&edge).message,
         "Sign in under Settings › Account, then try again."
     );
     assert_eq!(screen_actions(&edge), [ScreenAction::Retry]);
     assert_eq!(
-        screen_text(&Screen::Failed(Failure::Network), "Subspace API").message,
+        screen_text(&Screen::Failed(Failure::Network)).message,
         "Couldn't reach Subspace API. Try again."
     );
 }
@@ -122,8 +122,8 @@ fn an_organisation_to_choose_and_none_to_use_read_differently() {
     assert_eq!(none.actions(), [ScreenAction::Retry]);
     // Before the organisations are read, the screen asks for a choice.
     let screen = Screen::Failed(Failure::Organisation);
-    assert_eq!(screen_text(&screen, "NETT").title, "Choose an organisation");
-    assert!(!screen_text(&screen, "NETT").error);
+    assert_eq!(screen_text(&screen).title, "Choose an organisation");
+    assert!(!screen_text(&screen).error);
     assert_eq!(
         scope_line("NETT", &Access::Failed(Failure::Organisation)),
         "NETT · Choose an organisation"

@@ -2,11 +2,11 @@
 
 use std::collections::HashMap;
 
-use crate::markdown::{Media, MentionStatus, Options, prepare_markdown};
 use gpui_kit::SharedString;
 use subspace_api_client::model::{
     IssueActivity, IssueDetail, IssueMedia, MentionStatus as ApiMention,
 };
+use subspace_issues_core::markdown::{Media, MentionStatus, Options, prepare_markdown};
 
 pub(super) fn description(detail: &IssueDetail, media: &[IssueMedia]) -> Option<SharedString> {
     let source = detail

@@ -1,6 +1,8 @@
 //! The page and the full editor share one draft and write boundary.
-use super::{Field, Issues};
+use super::Issues;
 use gpui_kit::{Context, Window};
+use subspace_issues_core::model::teams;
+use subspace_issues_core::properties::Field;
 
 #[derive(Clone, Copy)]
 pub(crate) enum EditTarget {
@@ -20,7 +22,7 @@ impl EditTarget {
 
     pub(super) fn label(self) -> &'static str {
         match self {
-            Self::Property(field) => field.facts().1,
+            Self::Property(field) => field.label(),
             Self::DueDate => "Due date",
             Self::Parent => "Parent",
             Self::ProjectMove => "Project",
@@ -30,15 +32,11 @@ impl EditTarget {
     }
     pub(crate) fn property(label: &str, tracker: bool) -> Option<Self> {
         Some(match label {
-            "State" if !tracker || !crate::pickers::teams() => Self::Property(Field::State),
-            "Project"
-                if !crate::pickers::teams() && subspace_api_client::capabilities().issue_moves =>
-            {
+            "State" if !tracker || !teams() => Self::Property(Field::State),
+            "Project" if !teams() && subspace_api_client::capabilities().issue_moves => {
                 Self::ProjectMove
             }
-            "Team"
-                if crate::pickers::teams() && subspace_api_client::capabilities().issue_moves =>
-            {
+            "Team" if teams() && subspace_api_client::capabilities().issue_moves => {
                 Self::ProjectMove
             }
             "Priority" => Self::Property(Field::Priority),

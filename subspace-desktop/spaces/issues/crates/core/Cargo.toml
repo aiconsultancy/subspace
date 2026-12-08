@@ -1,0 +1,26 @@
+[package]
+name = "subspace-issues-core"
+description = "Issue listing, filters, scope wording, Markdown and property logic shared by the desktop and the app, without a UI"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# Test fixtures for the Space's own tests. They build records from JSON.
+test-support = ["dep:serde_json"]
+
+[dependencies]
+markdown = "=1.0.0"
+serde_json = { workspace = true, optional = true }
+subspace-api-client.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+# The offline hub fixture and loopback client the snapshot tests read through.
+subspace-api-client = { workspace = true, features = ["test-support"] }
+subspace-framework = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

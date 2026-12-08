@@ -8,7 +8,7 @@ pub(super) fn search_candidates(
     projects: Vec<ProjectScope>,
 ) -> Vec<ListChoice> {
     let without_filters = ListChoice {
-        filters: crate::filters::Filters {
+        filters: subspace_issues_core::filters::Filters {
             archived: scoped.filters.archived,
             ..Default::default()
         },

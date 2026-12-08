@@ -9,15 +9,12 @@ mod docks;
 mod documents;
 mod editing;
 mod filter_menu;
-mod filters;
 #[cfg(debug_assertions)]
 mod fixture;
 mod initiative;
 mod keys;
 mod lines;
 mod link;
-mod listing;
-pub mod markdown;
 mod media;
 mod model;
 mod navigation;
@@ -29,15 +26,11 @@ mod pickers;
 mod project_move;
 mod requests;
 mod responder;
-mod scope;
 mod seam;
 mod settings;
-mod sync;
 mod view;
 mod view_menu;
 
-#[cfg(test)]
-mod fixtures;
 #[cfg(test)]
 mod tests;
 
@@ -61,10 +54,9 @@ use subspace_framework::dashboard::{
 use subspace_framework::lucide::IconName;
 
 use crate::lines::Folds;
-use crate::listing::Listing;
 use crate::model::{ProjectScope, SubIssues, Tab};
 use crate::requests::Request;
-use crate::scope::Access;
+use subspace_issues_core::scope::Access;
 
 /// The board id, also its key context and the prefix of its preferences.
 pub(crate) const ID: &str = "issues";
@@ -97,12 +89,12 @@ pub struct Issues {
     tab: Tab,
     project: ProjectScope,
     sub_issues: SubIssues,
-    filters: filters::Filters,
+    filters: subspace_issues_core::filters::Filters,
     search: Entity<InputState>,
     /// The search text the list was asked for.
     query: String,
     search_fallback: board::SearchFallback,
-    listing: Listing,
+    listing: subspace_issues_core::listing::Listing,
     peek: Option<peek::SelectionRead>,
     document: Option<documents::Reader>,
     /// Each issue row's group and position in the listing.
@@ -365,12 +357,10 @@ impl Dashboard for Issues {
         if self.issue_view.snapshot.is_none() && self.activity.visible {
             return self.activity.busy();
         }
-        self.issue_view
-            .snapshot
-            .as_ref()
-            .map_or(self.listing.status == listing::Status::Loading, |issue| {
-                *issue.status() == subspace_api_client::hub::IssueStatus::Loading
-            })
+        self.issue_view.snapshot.as_ref().map_or(
+            *self.listing.status() == subspace_issues_core::listing::Status::Loading,
+            |issue| *issue.status() == subspace_api_client::hub::IssueStatus::Loading,
+        )
     }
 
     /// Issue content never reaches chat (spec section 8).
@@ -529,7 +519,11 @@ impl ListDashboard for Issues {
         if matches!(self.search_fallback, board::SearchFallback::Checking { .. }) {
             return ("Checking other filters…".into(), "".into());
         }
-        view::empty_message(self.tab, &self.query, filters::is_active(&self.filters))
+        view::empty_message(
+            self.tab,
+            &self.query,
+            subspace_issues_core::filters::is_active(&self.filters),
+        )
     }
 
     fn empty_actions(&self, cx: &mut Context<Self>) -> Option<Vec<AnyElement>> {

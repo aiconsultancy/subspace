@@ -1,4 +1,5 @@
 use subspace_framework::dashboard::menu::MenuOption;
+use subspace_framework::lucide::IconName;
 
 use super::{Entry, View, initiatives, projects, views};
 use crate::model::{ProjectScope, Tab};
@@ -21,6 +22,7 @@ fn the_views_keep_their_order_and_the_current_one_is_selected() {
         labels,
         ["My issues", "Active", "Backlog", "All issues", "Activity"]
     );
+    assert_eq!(crate::model::tab_icon(Tab::Backlog), IconName::CircleDashed);
     assert_eq!(selected_views(View::Tab(Tab::Active)), ["Active"]);
     assert_eq!(selected_views(View::Tab(Tab::All)), ["All issues"]);
     assert_eq!(selected_views(View::Activity), ["Activity"]);

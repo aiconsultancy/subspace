@@ -6,7 +6,7 @@ use subspace_framework::dashboard::{PaletteCommand, PaletteOption, SubList, link
 use crate::Issues;
 use crate::keys;
 use crate::model::ProjectScope;
-use crate::scope::{self, Body, ScreenAction};
+use subspace_issues_core::scope::{self, Body, ScreenAction};
 
 // qual:allow(coupling, oi) reason: "The board owns its palette composition and callbacks; its other state and view concerns remain in their existing modules."
 impl Issues {
@@ -76,9 +76,9 @@ impl Issues {
                 }
             }
             IssueStatus::Error(ReadError::Network) => commands.push(self.retry_command()),
-            IssueStatus::Error(reason) => commands.extend(
-                self.recovery_commands(&scope::Screen::Failed(crate::sync::failure(reason))),
-            ),
+            IssueStatus::Error(reason) => commands.extend(self.recovery_commands(
+                &scope::Screen::Failed(subspace_issues_core::sync::failure(reason)),
+            )),
             IssueStatus::Loading | IssueStatus::Unavailable => {}
         }
         commands

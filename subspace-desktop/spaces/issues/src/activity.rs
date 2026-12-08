@@ -84,7 +84,7 @@ impl Feed {
             |at| {
                 format!(
                     "{profile} · Activity · {}",
-                    crate::listing::updated(at, now)
+                    subspace_issues_core::listing::updated(at, now)
                 )
             },
         )

@@ -25,15 +25,31 @@ use subspace_framework::dashboard::{Row, Tokens, feedback, list};
 use crate::Issues;
 use crate::lines;
 use crate::model::{IssuePriority, SubIssues, Tab};
-use crate::scope::Body;
+use subspace_issues_core::scope::Body;
+
+/// The list's shared status for its toolbar: Offline over kept content, or
+/// Ready.
+pub(crate) fn list_status(
+    listing: &subspace_issues_core::listing::Listing,
+    now: std::time::Instant,
+) -> list::LoadStatus {
+    let (Some(content), Some(_)) = (listing.content(), listing.offline()) else {
+        return list::LoadStatus::Ready;
+    };
+    let (title, message) = subspace_issues_core::scope::offline_text(content.read_at(), now);
+    list::LoadStatus::Failed {
+        title: title.into(),
+        message: message.into(),
+    }
+}
 
 /// How many sub-issues the list hides, while it hides some: the Sub-issues
 /// switch and the status bar say so.
 pub(crate) fn hidden_subissues(issues: &Issues) -> Option<u32> {
-    let hiding = issues.sub_issues == SubIssues::Hidden && issues.listing.content.is_some();
+    let hiding = issues.sub_issues == SubIssues::Hidden && issues.listing.content().is_some();
     issues
         .listing
-        .hidden_subissues_count
+        .hidden_subissues_count()
         .filter(|count| hiding && *count > 0)
 }
 
@@ -64,7 +80,7 @@ fn body_element(
             )
             .into_any_element(),
         Body::Screen { screen, .. } => frame
-            .child(states::render(issues, screen, tokens, cx))
+            .child(states::render(screen, tokens, cx))
             .into_any_element(),
     }
 }
@@ -157,7 +173,7 @@ pub(crate) fn row_label(issues: &Issues, row: &Row) -> SharedString {
         "{}, {}, {}, {}",
         fields.identifier,
         fields.state.name,
-        IssuePriority::from_value(fields.priority).look().label,
+        IssuePriority::from_value(fields.priority).label(),
         fields.title
     );
     let parent = fields.parent_id.as_deref().filter(|_| row.indent > 0);
