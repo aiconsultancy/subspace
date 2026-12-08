@@ -13,7 +13,7 @@ use subspace_framework::dashboard::{
 use subspace_framework::lucide::IconName;
 
 const SELF_INVITES_WAIT: &str =
-    "Waiting for the phone invite request to finish before you create another invite.";
+    "Waiting for your last invite request to finish before you create another invite.";
 
 impl Render for Page {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
