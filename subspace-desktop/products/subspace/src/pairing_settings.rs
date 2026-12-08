@@ -4,6 +4,7 @@ mod invite;
 mod lifecycle;
 mod member_invite;
 mod phone;
+mod phone_api;
 mod phone_flow;
 mod phone_view;
 mod view;
@@ -49,8 +50,9 @@ struct Page {
     invite_network: InviteNetwork,
     browser_url: Option<url::Url>,
     browser_invite: browser::BrowserInvite,
-    phone: phone::PhonePairing,
-    phone_qr: Option<std::sync::Arc<gpui_kit::Image>>,
+    /// The app's one phone pairing, which this page renders.
+    phone: Entity<phone_flow::PhonePairings>,
+    _phone_events: [Subscription; 2],
     selected: Option<Uuid>,
     devices: Vec<Device>,
     loading: bool,
@@ -74,6 +76,15 @@ impl Page {
         });
         let selection = Self::subscribe_selection(&people, window, cx);
         let selected = message.as_ref().and_then(Message::recovery_member);
+        let phone = phone_flow::coordinator(cx);
+        let phone_events = [
+            cx.observe(&phone, |_, _, cx| cx.notify()),
+            cx.subscribe(&phone, |page: &mut Self, _, _: &phone_flow::Paired, cx| {
+                if page.selected.is_none() {
+                    page.load_devices(cx);
+                }
+            }),
+        ];
         let mut page = Self {
             window: window.window_handle(),
             account: signed_in_generation(),
@@ -84,8 +95,8 @@ impl Page {
             invite_network: InviteNetwork::Unavailable,
             browser_url: None,
             browser_invite: browser::BrowserInvite::None,
-            phone: phone::PhonePairing::default(),
-            phone_qr: None,
+            phone,
+            _phone_events: phone_events,
             selected,
             devices: Vec::new(),
             loading: true,

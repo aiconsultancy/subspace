@@ -1,8 +1,8 @@
 use super::{InviteNetwork, Page, browser::BrowserAction};
 use gpui_kit::component::{Disableable as _, h_flex, v_flex};
 use gpui_kit::{
-    Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Window,
-    div,
+    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    Styled as _, Window, div,
 };
 use subspace_api_client::pairing::{Device, HeadscaleState};
 use subspace_framework::dashboard::{
@@ -15,13 +15,25 @@ use subspace_framework::lucide::IconName;
 impl Render for Page {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = Tokens::current(cx);
-        if !matches!(self.phone.state(), super::phone::State::Closed) {
-            return v_flex()
+        self.phone_page(&tokens, cx)
+            .unwrap_or_else(|| self.devices_page(&tokens, cx))
+    }
+}
+
+impl Page {
+    /// Pair a phone or tablet, in place of the device list while it is open.
+    fn phone_page(&self, tokens: &Tokens, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.phone_screen(cx).map(|screen| {
+            v_flex()
                 .id("headscale-settings")
                 .min_w_0()
                 .gap_4()
-                .child(self.phone_section(&tokens, cx));
-        }
+                .child(Self::phone_section(screen, tokens, cx))
+                .into_any_element()
+        })
+    }
+
+    fn devices_page(&self, tokens: &Tokens, cx: &mut Context<Self>) -> AnyElement {
         let busy = self.working || self.loading;
         v_flex()
             .id("headscale-settings")
@@ -29,43 +41,42 @@ impl Render for Page {
             .gap_4()
             .child(fields::heading("Paired devices", cx))
             .child(fields::note(
-                &tokens,
+                tokens,
                 "Device changes take effect immediately.",
             ))
             .children(
                 self.browser_url
                     .as_ref()
-                    .map(|_| self.browser_section(&tokens, cx)),
+                    .map(|_| self.browser_section(tokens, cx)),
             )
             .children(self.member_invites.then(|| self.new_member_section(cx)))
             .children(
                 self.message
                     .as_ref()
-                    .map(|message| fields::note(&tokens, self.message_text(message))),
+                    .map(|message| fields::note(tokens, self.message_text(message))),
             )
             .children(
                 self.admin
                     .then(|| anchored::select(&self.people).disabled(busy)),
             )
-            .children(
-                (!self.unavailable && !self.loading).then(|| self.invite_section(&tokens, cx)),
-            )
+            .children((!self.unavailable && !self.loading).then(|| self.invite_section(tokens, cx)))
             .children(
                 self.loading
-                    .then(|| fields::note(&tokens, "Loading devices…")),
+                    .then(|| fields::note(tokens, "Loading devices…")),
             )
             .children(
                 (!self.loading
                     && !self.unavailable
                     && self.devices.is_empty()
                     && self.message.is_none())
-                .then(|| fields::note(&tokens, "No devices have been paired.")),
+                .then(|| fields::note(tokens, "No devices have been paired.")),
             )
             .children(
                 self.devices
                     .iter()
-                    .map(|device| device_row(device, &tokens, busy, cx)),
+                    .map(|device| device_row(device, tokens, busy, cx)),
             )
+            .into_any_element()
     }
 }
 
@@ -160,7 +171,7 @@ impl Page {
             Some(IconName::Smartphone),
             "Pair a phone or tablet",
         )
-        .disabled(!available || unavailable)
+        .disabled(!self.can_pair_phone())
         .on_click(cx.listener(|page, _, _, cx| page.start_phone_pairing(cx)));
         v_flex().gap_2()
             .child(h_flex().flex_wrap().gap_2().child(create).children(sign_in).child(phone).child(refresh))

@@ -43,7 +43,7 @@ pub(super) fn retained_page(window: &mut Window, cx: &mut App) -> AnyView {
 }
 
 /// The page as one Settings window shows it. The page outlives Settings, so
-/// Pair a phone or tablet closes when this view goes with its window.
+/// Pair a phone or tablet closes when this view goes with its Settings.
 pub(super) struct SettingsView(pub(super) Entity<Page>);
 
 impl Render for SettingsView {
@@ -54,10 +54,7 @@ impl Render for SettingsView {
 
 fn settings_view(page: Entity<Page>, cx: &mut App) -> AnyView {
     cx.new(|cx: &mut Context<SettingsView>| {
-        cx.on_release(|view, cx| {
-            view.0.update(cx, |page, cx| page.close_phone_pairing(cx));
-        })
-        .detach();
+        cx.on_release(|_, cx| super::phone_flow::close(cx)).detach();
         SettingsView(page)
     })
     .into()

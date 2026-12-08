@@ -1,46 +1,40 @@
-use super::{Failure, PhonePairing, Shown, State, Status, countdown, shown};
-use serde_json::{Value, json};
-use subspace_api_client::{
-    pairing::{Invite, InviteRecord},
-    pairing_link::PairingLink,
+use super::{
+    Cancelled, Failure, Finished, Issued, LIFETIME, PhonePairing, Shown, State, Status, countdown,
+    retry_delay,
 };
+use serde_json::{Value, json};
+use std::time::{Duration, Instant};
+use subspace_api_client::pairing::InviteRecord;
 use subspace_framework::core::Secret;
-use url::Url;
 use uuid::Uuid;
 
-const NOW: u64 = 1_800_000_000;
 const INVITE: Uuid = Uuid::from_u128(7);
-const CA: &str = "e3d653cf6abb59cf6052d3fe13775597ad4dae368b868ebb36e35754936bbbef";
+const ACCOUNT: Option<u64> = Some(4);
 
-fn issued(id: Uuid) -> Shown {
+fn shown(id: Uuid, deadline: Instant) -> Shown {
     Shown {
         id,
         link: Secret::new("subspace://pair#v=1"),
-        expires_at: NOW + 300,
+        deadline,
         sign_in_only: false,
     }
 }
 
-fn showing() -> (PhonePairing, u64) {
-    let mut pairing = PhonePairing::default();
-    let attempt = pairing.open().unwrap();
-    assert!(pairing.created(attempt, Ok(issued(INVITE))).is_none());
-    (pairing, attempt)
+fn ok(id: Uuid, deadline: Instant) -> Issued {
+    Issued {
+        invite: Some((id, deadline)),
+        shown: Ok(shown(id, deadline)),
+    }
 }
 
-fn invite(network: bool) -> Invite {
-    let mut body = json!({
-        "inviteId": INVITE,
-        "invite": format!("spair1.{}", "A".repeat(64)),
-        "expiresAt": "2027-01-15T08:05:00Z",
-    });
-    if network {
-        body["network"] = json!({
-            "coordinator": "https://headscale.example.test",
-            "key": "fixture-headscale-key",
-        });
-    }
-    serde_json::from_value(body).unwrap()
+fn showing(deadline: Instant) -> (PhonePairing, u64) {
+    let mut pairing = PhonePairing::default();
+    let attempt = pairing.open(ACCOUNT).unwrap();
+    assert_eq!(
+        pairing.finished(attempt, ok(INVITE, deadline)),
+        Finished::default()
+    );
+    (pairing, attempt)
 }
 
 fn record(body: Value) -> InviteRecord {
@@ -48,109 +42,149 @@ fn record(body: Value) -> InviteRecord {
 }
 
 #[test]
-fn opening_creates_one_invite_at_a_time() {
+fn opening_binds_one_attempt_to_its_account() {
     let mut pairing = PhonePairing::default();
-    let attempt = pairing.open().unwrap();
-    assert!(matches!(pairing.state(), State::Creating));
+    let attempt = pairing.open(ACCOUNT).unwrap();
+    assert!(pairing.belongs_to(ACCOUNT));
     assert!(pairing.is_live(attempt));
-    assert!(pairing.open().is_none());
-    pairing.created(attempt, Ok(issued(INVITE)));
-    assert!(pairing.open().is_none());
-    assert_eq!(pairing.shown_invite(attempt), Some(INVITE));
+    assert!(pairing.open(Some(9)).is_none(), "one attempt at a time");
+    assert!(pairing.belongs_to(ACCOUNT));
+    assert!(pairing.close().is_none());
+    assert!(!pairing.belongs_to(ACCOUNT));
 }
 
 #[test]
-fn a_shown_invite_counts_down_expires_and_renews() {
-    let (mut pairing, attempt) = showing();
-    assert_eq!(pairing.remaining_seconds(NOW + 1), Some(299));
-    pairing.tick(NOW + 299);
-    assert!(pairing.link().is_some());
-    pairing.tick(NOW + 300);
-    assert!(matches!(pairing.state(), State::Expired));
-    assert!(pairing.link().is_none());
-    assert!(!pairing.is_live(attempt));
-    let renewal = pairing.open().unwrap();
-    assert_ne!(renewal, attempt);
-    assert!(matches!(pairing.state(), State::Creating));
+fn a_new_request_waits_until_the_previous_one_has_finished() {
+    let mut pairing = PhonePairing::default();
+    let first = pairing.open(ACCOUNT).unwrap();
+    pairing.close();
+    assert!(
+        pairing.open(ACCOUNT).is_none(),
+        "the first request may still commit"
+    );
+    assert!(matches!(&pairing.state, State::Creating));
+    let deadline = Instant::now() + LIFETIME;
+    let finished = pairing.finished(first, ok(INVITE, deadline));
+    let second = finished.issue.unwrap();
+    assert_eq!(finished.cancel, Some((INVITE, deadline)));
+    assert_ne!(second, first);
+    let next = Uuid::from_u128(8);
+    assert_eq!(
+        pairing.finished(second, ok(next, deadline)),
+        Finished::default()
+    );
+    assert_eq!(pairing.shown_invite(second), Some(next));
 }
 
 #[test]
-fn closing_cancels_only_an_unused_shown_invite() {
-    let (mut pairing, attempt) = showing();
-    assert_eq!(pairing.close(), Some(INVITE));
-    assert!(matches!(pairing.state(), State::Closed));
+fn an_invite_for_a_closed_attempt_is_cancelled() {
+    let mut pairing = PhonePairing::default();
+    let attempt = pairing.open(ACCOUNT).unwrap();
+    pairing.close();
+    let deadline = Instant::now() + LIFETIME;
+    let finished = pairing.finished(attempt, ok(INVITE, deadline));
+    assert_eq!(finished.cancel, Some((INVITE, deadline)));
+    assert!(finished.issue.is_none());
+    assert!(matches!(&pairing.state, State::Closed));
+}
+
+#[test]
+fn an_invite_that_cannot_be_shown_is_cancelled() {
+    let mut pairing = PhonePairing::default();
+    let attempt = pairing.open(ACCOUNT).unwrap();
+    let deadline = Instant::now() + LIFETIME;
+    let issued = Issued {
+        invite: Some((INVITE, deadline)),
+        shown: Err(Failure::MissingKey),
+    };
+    let finished = pairing.finished(attempt, issued);
+    assert_eq!(finished.cancel, Some((INVITE, deadline)));
+    assert!(matches!(&pairing.state, State::Failed(Failure::MissingKey)));
+    assert!(pairing.open(ACCOUNT).is_some(), "a failure can be retried");
+}
+
+#[test]
+fn closing_cancels_a_shown_or_confirming_invite_only() {
+    let deadline = Instant::now() + LIFETIME;
+    let (mut pairing, attempt) = showing(deadline);
+    assert_eq!(pairing.close(), Some((INVITE, deadline)));
     assert!(!pairing.is_live(attempt));
     assert!(pairing.close().is_none());
 
-    let (mut expired, _) = showing();
-    expired.tick(NOW + 300);
-    assert!(expired.close().is_none());
+    let (mut confirming, _) = showing(Instant::now());
+    assert_eq!(confirming.tick(Instant::now()), Some(INVITE));
+    assert_eq!(confirming.close().map(|(id, _)| id), Some(INVITE));
 
-    let (mut paired, _) = showing();
-    paired.status(
-        INVITE,
-        Status::Redeemed {
-            label: Some("Fixture phone".into()),
-        },
-    );
+    let (mut paired, _) = showing(deadline);
+    paired.status(INVITE, Status::Redeemed { label: None });
     assert!(paired.close().is_none());
 }
 
 #[test]
-fn an_invite_that_arrives_after_closing_is_returned_for_cancelling() {
-    let mut pairing = PhonePairing::default();
-    let attempt = pairing.open().unwrap();
-    pairing.close();
-    assert_eq!(pairing.created(attempt, Ok(issued(INVITE))), Some(INVITE));
-    assert!(matches!(pairing.state(), State::Closed));
-
-    let stale = pairing.open().unwrap();
-    pairing.close();
-    let current = pairing.open().unwrap();
-    let late = Uuid::from_u128(8);
-    assert_eq!(pairing.created(stale, Ok(issued(late))), Some(late));
-    assert!(matches!(pairing.state(), State::Creating));
-    assert!(pairing.created(current, Ok(issued(INVITE))).is_none());
-    assert_eq!(pairing.shown_invite(current), Some(INVITE));
-}
-
-#[test]
-fn a_failed_invite_can_be_retried() {
-    let mut pairing = PhonePairing::default();
-    let attempt = pairing.open().unwrap();
-    assert!(
-        pairing
-            .created(attempt, Err(Failure::PrivateRoot))
-            .is_none()
+fn the_deadline_hides_the_link_and_asks_once_more() {
+    let start = Instant::now();
+    let deadline = start + LIFETIME;
+    let (mut pairing, attempt) = showing(deadline);
+    assert_eq!(pairing.remaining_seconds(start), Some(300));
+    assert_eq!(
+        pairing.remaining_seconds(deadline - Duration::from_millis(1500)),
+        Some(2)
     );
-    assert!(matches!(
-        pairing.state(),
-        State::Failed(Failure::PrivateRoot)
-    ));
-    assert!(pairing.open().is_some());
+    assert!(pairing.tick(deadline - Duration::from_millis(1)).is_none());
+    assert_eq!(pairing.tick(deadline), Some(INVITE));
+    assert!(
+        pairing.link().is_none(),
+        "no QR code or copy after the deadline"
+    );
+    assert!(pairing.shown_invite(attempt).is_none(), "the poll stops");
+    assert!(pairing.is_live(attempt));
+    assert!(pairing.tick(deadline).is_none());
+    pairing.status(INVITE, Status::Pending);
+    pairing.status(INVITE, Status::Gone);
+    assert!(
+        matches!(&pairing.state, State::Confirming(_)),
+        "a read from before the deadline does not decide"
+    );
+    pairing.confirmed(INVITE, Status::Pending);
+    assert!(matches!(&pairing.state, State::Expired));
+    assert!(
+        pairing.open(ACCOUNT).is_some(),
+        "an expired invite can be renewed"
+    );
 }
 
 #[test]
-fn status_pairs_with_the_device_label_or_fails_when_gone() {
-    let (mut pairing, attempt) = showing();
-    pairing.status(INVITE, Status::Pending);
-    assert_eq!(pairing.shown_invite(attempt), Some(INVITE));
-    pairing.status(Uuid::from_u128(9), Status::Gone);
-    assert_eq!(pairing.shown_invite(attempt), Some(INVITE));
-    pairing.status(
+fn a_last_moment_redemption_shows_paired() {
+    let (mut pairing, _) = showing(Instant::now());
+    pairing.tick(Instant::now());
+    pairing.confirmed(
         INVITE,
         Status::Redeemed {
             label: Some("Fixture phone".into()),
         },
     );
     assert!(matches!(
-        pairing.state(),
+        &pairing.state,
         State::Paired { label: Some(label) } if label == "Fixture phone"
     ));
+}
 
-    let (mut gone, _) = showing();
-    gone.status(INVITE, Status::Gone);
-    assert!(matches!(gone.state(), State::Failed(Failure::Gone)));
+#[test]
+fn status_pairs_or_fails_only_for_the_shown_invite() {
+    let (mut pairing, attempt) = showing(Instant::now() + LIFETIME);
+    pairing.status(INVITE, Status::Pending);
+    pairing.status(Uuid::from_u128(9), Status::Gone);
+    assert_eq!(pairing.shown_invite(attempt), Some(INVITE));
+    pairing.status(INVITE, Status::Gone);
+    assert!(matches!(&pairing.state, State::Failed(Failure::Gone)));
+
+    let (mut late, _) = showing(Instant::now());
+    late.tick(Instant::now());
+    late.status(INVITE, Status::Redeemed { label: None });
+    assert!(
+        matches!(&late.state, State::Paired { label: None }),
+        "a redemption seen by an earlier read still counts"
+    );
 }
 
 #[test]
@@ -183,50 +217,10 @@ fn status_reads_the_invite_record() {
 }
 
 #[test]
-fn a_managed_invite_links_the_coordinator_key_and_private_root() {
-    let api = Url::parse("https://api.example.test").unwrap();
-    let shown = shown(&invite(true), &api, true, Some(CA)).unwrap();
-    assert_eq!(shown.id, INVITE);
-    assert!(!shown.sign_in_only);
-    let link = PairingLink::parse(shown.link.expose()).unwrap();
-    assert_eq!(link.api().as_str(), "https://api.example.test/");
-    assert_eq!(link.invite().expose(), format!("spair1.{}", "A".repeat(64)));
-    assert_eq!(link.expires_at(), shown.expires_at);
-    assert_eq!(
-        link.control().map(Url::as_str),
-        Some("https://headscale.example.test/")
-    );
-    assert_eq!(
-        link.key().map(Secret::expose),
-        Some("fixture-headscale-key")
-    );
-    assert_eq!(link.ca_fingerprint(), Some(CA));
-    assert!(!format!("{:?}", shown.link).contains("spair1"));
-}
-
-#[test]
-fn a_sign_in_invite_never_carries_a_headscale_key() {
-    let api = Url::parse("https://api.example.test").unwrap();
-    let shown = shown(&invite(true), &api, false, None).unwrap();
-    assert!(shown.sign_in_only);
-    let link = PairingLink::parse(shown.link.expose()).unwrap();
-    assert!(link.control().is_none());
-    assert!(link.key().is_none());
-    assert!(link.ca_fingerprint().is_none());
-}
-
-#[test]
-fn a_managed_invite_without_its_grant_or_a_link_fails() {
-    let api = Url::parse("https://api.example.test").unwrap();
-    assert_eq!(
-        shown(&invite(false), &api, true, None).err(),
-        Some(Failure::Issue)
-    );
-    let plain = Url::parse("http://127.0.0.1:3000").unwrap();
-    assert_eq!(
-        shown(&invite(false), &plain, false, None).err(),
-        Some(Failure::Issue)
-    );
+fn cancellation_retries_back_off_to_thirty_seconds() {
+    let delays: Vec<_> = (1..=8).map(|tries| retry_delay(tries).as_secs()).collect();
+    assert_eq!(delays, [1, 2, 4, 8, 16, 30, 30, 30]);
+    assert_ne!(Cancelled::Retry, Cancelled::Settled);
 }
 
 #[test]

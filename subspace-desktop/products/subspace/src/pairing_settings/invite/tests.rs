@@ -1,6 +1,6 @@
 use super::{Page, SaveFailure};
 use crate::pairing_settings::{
-    Member, lifecycle::SettingsView, member_invite::Draft, phone, retained_page, update_page,
+    Member, lifecycle::SettingsView, member_invite::Draft, retained_page, update_page,
 };
 use gpui_kit::{App, Context, Entity, IntoElement, Render, TestAppContext, Window, div};
 use uuid::Uuid;
@@ -99,32 +99,4 @@ fn member_invite_refreshes_the_reopened_window_and_keeps_its_result(cx: &mut Tes
             );
         })
         .unwrap();
-}
-
-#[gpui_kit::test]
-fn closing_settings_closes_phone_pairing(cx: &mut TestAppContext) {
-    let window = cx.add_window(|_, _| Blank);
-    let (view, page) = window
-        .update(cx, |_, window, cx| {
-            let view = retained_page(window, cx);
-            let page = page_of(&view, cx);
-            page.update(cx, |page, _| {
-                let attempt = page.phone.open().unwrap();
-                let shown = phone::Shown {
-                    id: Uuid::from_u128(5),
-                    link: subspace_framework::core::Secret::new("subspace://pair#v=1"),
-                    expires_at: phone::unix_now() + 300,
-                    sign_in_only: false,
-                };
-                assert!(page.phone.created(attempt, Ok(shown)).is_none());
-            });
-            (view, page)
-        })
-        .unwrap();
-    cx.update(|cx| assert!(page.read(cx).phone.link().is_some()));
-    drop(view);
-    cx.run_until_parked();
-    cx.update(|cx| {
-        assert!(matches!(page.read(cx).phone.state(), phone::State::Closed));
-    });
 }

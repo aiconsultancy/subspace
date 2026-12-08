@@ -1,9 +1,12 @@
-use super::{Page, phone};
+use super::phone_flow::{Screen, Showing};
+use super::{InviteNetwork, Page};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, Context, Image, ImageFormat, IntoElement, ParentElement as _, Styled as _, img,
+    AnyElement, Context, Image, ImageFormat, InteractiveElement as _, IntoElement,
+    ParentElement as _, Styled as _, TestSupportExt as _, div, img,
 };
 use std::sync::Arc;
+use std::time::Instant;
 use subspace_framework::core::Secret;
 use subspace_framework::dashboard::{
     Tokens,
@@ -16,103 +19,146 @@ const SCAN: &str =
     "Scan the code with the Subspace app on the phone or tablet, or copy the link to it.";
 const SIGN_IN_ONLY: &str =
     "This is a sign-in invite. The phone or tablet must already reach the private network.";
+const COPIED: &str =
+    "Link copied. It pairs one device, so share it only with the phone or tablet you are pairing.";
 
 impl Page {
+    /// Whether this page may start pairing: only for the signed-in person's
+    /// own devices, once the invite network is known.
+    pub(super) fn can_pair_phone(&self) -> bool {
+        !self.working
+            && !self.loading
+            && self.selected.is_none()
+            && !matches!(self.invite_network, InviteNetwork::Unavailable)
+    }
+
+    pub(super) fn start_phone_pairing(&mut self, cx: &mut Context<Self>) {
+        if !self.can_pair_phone() {
+            return;
+        }
+        let coordinator = match &self.invite_network {
+            InviteNetwork::Managed(origin) => Some(origin.clone()),
+            InviteNetwork::Separate | InviteNetwork::Unavailable => None,
+        };
+        self.phone
+            .update(cx, |pairings, cx| pairings.open(coordinator, cx));
+    }
+
+    /// The screen, when the coordinator has one open for this account.
+    pub(super) fn phone_screen(&self, cx: &Context<Self>) -> Option<Screen> {
+        self.phone.read(cx).screen(Instant::now())
+    }
+
     pub(super) fn phone_section(
-        &self,
+        screen: Screen,
         tokens: &Tokens,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let close = action_button(
-            "close-phone-pairing",
-            Intent::Quiet,
-            Some(IconName::X),
-            "Close",
-        )
-        .on_click(cx.listener(|page, _, _, cx| {
-            page.close_phone_pairing(cx);
-            cx.notify();
-        }));
         v_flex()
+            .id("phone-pairing")
+            .test_support()
             .gap_2()
             .child(
                 h_flex()
                     .justify_between()
                     .items_center()
                     .child(fields::heading("Pair a phone or tablet", cx))
-                    .child(close),
+                    .child(close_button(cx)),
             )
-            .child(self.phone_content(tokens, cx))
-    }
-
-    fn phone_content(&self, tokens: &Tokens, cx: &mut Context<Self>) -> AnyElement {
-        match self.phone.state() {
-            phone::State::Closed => v_flex().into_any_element(),
-            phone::State::Creating => {
-                fields::note(tokens, "Creating a pairing invite…").into_any_element()
-            }
-            phone::State::Showing(shown) => self.phone_showing(shown, tokens, cx),
-            phone::State::Expired => retry(
-                tokens,
-                "This invite has expired.",
-                "Create a new invite",
-                cx,
-            ),
-            phone::State::Paired { label } => fields::note(
-                tokens,
-                format!(
-                    "Paired with {}.",
-                    label.as_deref().unwrap_or("an unnamed device")
-                ),
-            )
-            .into_any_element(),
-            phone::State::Failed(failure) => retry(tokens, failure.message(), "Try again", cx),
-        }
-    }
-
-    fn phone_showing(
-        &self,
-        shown: &phone::Shown,
-        tokens: &Tokens,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let seconds = self
-            .phone
-            .remaining_seconds(phone::unix_now())
-            .unwrap_or_default();
-        let copy = action_button(
-            "copy-phone-link",
-            Intent::Neutral,
-            Some(IconName::Copy),
-            "Copy link",
-        )
-        .on_click(cx.listener(|page, _, _, cx| page.copy_phone_link(cx)));
-        h_flex()
-            .gap_4()
-            .items_start()
-            .children(
-                self.phone_qr
-                    .clone()
-                    .map(|qr| img(qr).size_56().flex_none()),
-            )
-            .child(
-                v_flex()
-                    .min_w_0()
-                    .gap_2()
-                    .child(fields::note(tokens, SCAN))
-                    .child(fields::note(tokens, phone::countdown(seconds)))
-                    .child(h_flex().child(copy))
-                    .children(
-                        shown
-                            .sign_in_only
-                            .then(|| fields::note(tokens, SIGN_IN_ONLY)),
-                    ),
-            )
-            .into_any_element()
+            .child(phone_content(screen, tokens, cx))
     }
 }
 
-fn retry(tokens: &Tokens, message: &str, action: &str, cx: &mut Context<Page>) -> AnyElement {
+fn close_button(cx: &mut Context<Page>) -> impl IntoElement + use<> {
+    action_button(
+        "close-phone-pairing",
+        Intent::Quiet,
+        Some(IconName::X),
+        "Close",
+    )
+    .on_click(cx.listener(|page, _, _, cx| {
+        page.phone.update(cx, |pairings, cx| pairings.close(cx));
+    }))
+}
+
+fn phone_content(screen: Screen, tokens: &Tokens, cx: &mut Context<Page>) -> AnyElement {
+    match screen {
+        Screen::Creating => fields::note(tokens, "Creating a pairing invite…").into_any_element(),
+        Screen::Showing(shown) => showing(shown, tokens, cx),
+        Screen::Confirming => {
+            fields::note(tokens, "Checking whether the invite was used…").into_any_element()
+        }
+        Screen::Expired => retry(
+            tokens,
+            "This invite has expired.",
+            IconName::Plus,
+            "Create a new invite",
+            cx,
+        ),
+        Screen::Paired(label) => fields::note(
+            tokens,
+            format!(
+                "Paired with {}.",
+                label.as_deref().unwrap_or("an unnamed device")
+            ),
+        )
+        .into_any_element(),
+        Screen::Failed(failure) => retry(
+            tokens,
+            failure.message(),
+            IconName::RefreshCw,
+            "Try again",
+            cx,
+        ),
+    }
+}
+
+fn showing(shown: Showing, tokens: &Tokens, cx: &mut Context<Page>) -> AnyElement {
+    let Showing {
+        qr,
+        seconds,
+        sign_in_only,
+        copied,
+    } = shown;
+    let copy = action_button(
+        "copy-phone-link",
+        Intent::Neutral,
+        Some(IconName::Copy),
+        "Copy link",
+    )
+    .on_click(cx.listener(|page, _, _, cx| {
+        page.phone.update(cx, |pairings, cx| pairings.copy(cx));
+    }));
+    h_flex()
+        .gap_4()
+        .items_start()
+        .children(qr.map(|qr| {
+            div()
+                .id("phone-pairing-qr")
+                .test_support()
+                .flex_none()
+                .child(img(qr).size_56())
+        }))
+        .child(
+            v_flex()
+                .min_w_0()
+                .gap_2()
+                .child(fields::note(tokens, SCAN))
+                .child(fields::note(tokens, super::phone::countdown(seconds)))
+                .child(h_flex().child(copy))
+                .children(copied.then(|| fields::note(tokens, COPIED)))
+                .children(sign_in_only.then(|| fields::note(tokens, SIGN_IN_ONLY))),
+        )
+        .into_any_element()
+}
+
+fn retry(
+    tokens: &Tokens,
+    message: &str,
+    icon: IconName,
+    action: &str,
+    cx: &mut Context<Page>,
+) -> AnyElement {
     v_flex()
         .gap_2()
         .child(fields::note(tokens, message.to_owned()))
@@ -121,7 +167,7 @@ fn retry(tokens: &Tokens, message: &str, action: &str, cx: &mut Context<Page>) -
                 action_button(
                     "renew-phone-invite",
                     Intent::Primary,
-                    None,
+                    Some(icon),
                     action.to_owned(),
                 )
                 .on_click(cx.listener(|page, _, _, cx| page.start_phone_pairing(cx))),
@@ -141,3 +187,6 @@ pub(super) fn qr_image(link: &Secret) -> Option<Arc<Image>> {
         svg.into_bytes(),
     )))
 }
+
+#[cfg(test)]
+mod tests;
