@@ -36,11 +36,17 @@ type Seeded = {
   readonly key: AgentKey;
 };
 
-type Outcome = Result.Result<unknown, unknown>;
+type Outcome<A> = Result.Result<A, unknown>;
 
 type Harness = {
-  readonly cancel: (caller: Caller, inviteId: string) => Promise<Outcome>;
-  readonly redeem: (token: string, key: AgentKey) => Promise<Outcome>;
+  readonly cancel: (
+    caller: Caller,
+    inviteId: string,
+  ) => Promise<Outcome<{ readonly revokedAt: string | null }>>;
+  readonly redeem: (
+    token: string,
+    key: AgentKey,
+  ) => Promise<Outcome<{ readonly credentialId: string }>>;
   readonly seed: () => Promise<Seeded>;
   readonly caller: (userId: string) => Promise<Member>;
   readonly invite: (
@@ -60,7 +66,7 @@ const settings: RedemptionSettings = {
   headscale: null,
 };
 
-const sqliteOutcome = <A, E>(effect: Effect.Effect<A, E>) =>
+const sqliteOutcome = <A, E>(effect: Effect.Effect<A, E>): Promise<Outcome<A>> =>
   Effect.runPromise(Effect.result(effect));
 
 async function sqliteHarness(): Promise<Harness> {
@@ -254,12 +260,65 @@ function cases(open: () => Promise<Harness>) {
     await harness?.close();
   });
 
+  const callerFor = async (userId: string) => ({
+    ...signedInAs(await harness.caller(userId), "provisioned"),
+    tokenExpiresAt: 0,
+  });
+
+  /** The cancellation committed first: the invite is revoked and the redemption paired nothing. */
+  const expectCancellationWon = async (
+    seeded: Seeded,
+    cancelled: Outcome<{ readonly revokedAt: string | null }>,
+    redeemed: Outcome<{ readonly credentialId: string }>,
+  ) => {
+    expect(Result.isSuccess(cancelled)).toBe(true);
+    expect(Result.isFailure(redeemed) && redeemed.failure).toMatchObject({
+      type: problemTypes.pairingInviteUnusable,
+      status: 401,
+    });
+    expect((await harness.invite(seeded.inviteId)).revokedAt).toBeInstanceOf(Date);
+    expect((await harness.invite(seeded.inviteId)).redeemedAt).toBeNull();
+    expect(await harness.credentials(seeded.inviteId)).toBe(0);
+    const audit = await harness.audits(seeded.inviteId);
+    expect(audit.map((row) => row.action)).toEqual(["pairingInviteRevoked"]);
+    expect(audit[0]?.summary).toBe("Cancelled a pending pairing invite.");
+  };
+
+  /** The redemption committed first: its device is kept and the cancellation is a conflict. */
+  const expectRedemptionWon = async (
+    seeded: Seeded,
+    cancelled: Outcome<{ readonly revokedAt: string | null }>,
+    redeemed: Outcome<{ readonly credentialId: string }>,
+  ) => {
+    expect(Result.isFailure(cancelled) && cancelled.failure).toMatchObject({ status: 409 });
+    if (!Result.isSuccess(redeemed)) throw new Error("The redemption did not commit.");
+    expect((await harness.invite(seeded.inviteId)).redeemedAt).toBeInstanceOf(Date);
+    expect((await harness.invite(seeded.inviteId)).revokedAt).toBeNull();
+    expect(await harness.credentials(seeded.inviteId)).toBe(1);
+    // Redemption audits the new credential against its own ID and the invite against the invite's.
+    const inviteAudit = await harness.audits(seeded.inviteId);
+    expect(inviteAudit.map((row) => row.action)).toEqual(["pairingInviteRedeemed"]);
+    const credentialAudit = await harness.audits(redeemed.success.credentialId);
+    expect(credentialAudit.map((row) => row.action)).toEqual(["deviceCredentialAdded"]);
+  };
+
+  test("a cancellation that commits first makes the redemption fail", async () => {
+    const seeded = await harness.seed();
+    const cancelled = await harness.cancel(await callerFor(seeded.userId), seeded.inviteId);
+    const redeemed = await harness.redeem(seeded.token, seeded.key);
+    await expectCancellationWon(seeded, cancelled, redeemed);
+  });
+
+  test("a redemption that commits first makes the cancellation a conflict", async () => {
+    const seeded = await harness.seed();
+    const redeemed = await harness.redeem(seeded.token, seeded.key);
+    const cancelled = await harness.cancel(await callerFor(seeded.userId), seeded.inviteId);
+    await expectRedemptionWon(seeded, cancelled, redeemed);
+  });
+
   test("exactly one of a simultaneous cancellation and redemption wins", async () => {
     const seeded = await harness.seed();
-    const caller = {
-      ...signedInAs(await harness.caller(seeded.userId), "provisioned"),
-      tokenExpiresAt: 0,
-    };
+    const caller = await callerFor(seeded.userId);
     let release!: () => void;
     const start = new Promise<void>((resolve) => {
       release = resolve;
@@ -269,32 +328,10 @@ function cases(open: () => Promise<Harness>) {
     release();
     const [cancelled, redeemed] = await Promise.all([cancel, redeem]);
 
-    const successes = [cancelled, redeemed].filter(Result.isSuccess).length;
+    const successes = Number(Result.isSuccess(cancelled)) + Number(Result.isSuccess(redeemed));
     expect(successes).toBe(1);
-    const record = await harness.invite(seeded.inviteId);
-    const audit = await harness.audits(seeded.inviteId);
-    const credentials = await harness.credentials(seeded.inviteId);
-
-    if (Result.isSuccess(cancelled)) {
-      expect(Result.isFailure(redeemed) && redeemed.failure).toMatchObject({
-        type: problemTypes.pairingInviteUnusable,
-        status: 401,
-      });
-      expect(record.revokedAt).toBeInstanceOf(Date);
-      expect(record.redeemedAt).toBeNull();
-      expect(credentials).toBe(0);
-      expect(audit.map((row) => row.action)).toEqual(["pairingInviteRevoked"]);
-      expect(audit[0]?.summary).toBe("Cancelled a pending pairing invite.");
-    } else {
-      expect(Result.isFailure(cancelled) && cancelled.failure).toMatchObject({ status: 409 });
-      expect(record.redeemedAt).toBeInstanceOf(Date);
-      expect(record.revokedAt).toBeNull();
-      expect(credentials).toBe(1);
-      expect(audit.map((row) => row.action).sort()).toEqual([
-        "deviceCredentialAdded",
-        "pairingInviteRedeemed",
-      ]);
-    }
+    if (Result.isSuccess(cancelled)) await expectCancellationWon(seeded, cancelled, redeemed);
+    else await expectRedemptionWon(seeded, cancelled, redeemed);
   });
 }
 

@@ -808,16 +808,29 @@ describe.skipIf(!testDatabase)("devices, invites, IRC and linked accounts", () =
     });
 
     test("a provider account linked to the issuer can cancel their own invite", async () => {
-      const [identity] = (
-        await database.client.query(
-          "SELECT subject FROM member_identities WHERE user_id = $1 AND provider = 'workos'",
-          [owner.id],
-        )
-      ).rows;
-      const provider = await workos.sign(identity.subject as string, "org_example");
-      expect((await call(provider, "/api/v1/me")).body).toMatchObject({ userId: owner.id });
+      // Its own administrator links the tenant, then its own issuer links an account of it.
+      const adminIssued = await invite({
+        displayName: "Fictional Linking Admin",
+        role: "admin",
+      });
+      expect(adminIssued.status).toBe(201);
+      const adminKey = agentKey();
+      await redeem(adminIssued.body.invite, adminKey);
+      const adminOid = crypto.randomUUID();
+      expect((await link(adminKey, await entraOf(adminOid))).status).toBe(201);
 
-      const issued = await ownInvite(owner.key);
+      const issuerIssued = await invite({ displayName: "Fictional Provider Issuer" });
+      expect(issuerIssued.status).toBe(201);
+      const issuerKey = agentKey();
+      await redeem(issuerIssued.body.invite, issuerKey);
+      const issuerOid = crypto.randomUUID();
+      expect((await link(issuerKey, await entraOf(issuerOid))).status).toBe(201);
+      const provider = await entraOf(issuerOid);
+      expect((await call(provider, "/api/v1/me")).body).toMatchObject({
+        userId: issuerIssued.body.memberId,
+      });
+
+      const issued = await ownInvite(issuerKey);
       expect(
         (await call(provider, `/api/v1/me/pairing/invites/${issued.body.inviteId}`, "DELETE"))
           .status,
