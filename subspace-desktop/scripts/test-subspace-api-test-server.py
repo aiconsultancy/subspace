@@ -368,6 +368,13 @@ class FixtureTests(unittest.TestCase):
         self.assertEqual(self.request('/me/pairing/invites/' + invite['inviteId'], method='DELETE')[0], 200)
         self.assertEqual(self.server.phone_pairing_cancelled, [invite['inviteId']])
 
+    def test_phone_pairing_fixture_can_fail_status_reads(self):
+        self.server.headscale_settings = True
+        self.server.phone_pairing = 'unconfirmed'
+        status, invite, _ = self.issue_phone_invite({})
+        self.assertEqual(status, 201)
+        self.assertEqual(self.request('/me/pairing/invites/' + invite['inviteId'])[0], 503)
+
     def test_phone_pairing_routes_are_absent_unless_chosen(self):
         self.server.headscale_settings = True
         self.assertEqual(self.request('/me/pairing/invites/' + str(uuid.uuid4()))[0], 404)

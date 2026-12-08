@@ -116,13 +116,14 @@ command; inspect retained logs before using the evidence.
 
 `CAPTURE_HEADSCALE_SETTINGS=1` serves fictional paired devices in Settings.
 `CAPTURE_PHONE_PAIRING=<state>` also serves **Pair a phone or tablet** in
-one of `creating`, `showing`, `expired`, `paired`, `failed` or `signin-only`.
-The invite, its Headscale key and the fixture profile's private root
+one of `creating`, `showing`, `expired`, `unconfirmed`, `paired`, `failed` or
+`signin-only`. The invite, its Headscale key and the fixture profile's private root
 (`clients/subspace-api/tests/private-root.pem`) are fixed and fictional, so the
 link carries `key`, `control` and `ca`; its `api` is `https://api.example.test`
 in a capture build. Only the expiry, and so the code and countdown, change
 between runs. `creating` delays the invite by 8 seconds, `expired` issues one
-that lasts 3 seconds, `paired` reports a device named **Fixture phone** at the
+that lasts 3 seconds, `unconfirmed` issues one as short whose status reads
+fail, `paired` reports a device named **Fixture phone** at the
 first status read, after 3 seconds, `failed` refuses the invite, and
 `signin-only` leaves the managed coordinator out, so the invite is a sign-in
 invite. In an 800 by 1000 window, Headscale is at `107,482` and the button at
@@ -135,7 +136,7 @@ CAPTURE_THEME="Twilight Two" CAPTURE_PHONE_PAIRING=showing \
 ```
 
 Take the shot 600 ms after the click for `creating`, and after 5.5 seconds for
-`expired` and `paired`.
+`expired`, `unconfirmed` and `paired`.
 
 `CAPTURE_FEATURES=<features>` adds Cargo features of the app to the capture
 build, for evidence of a Space that the default build leaves out. Without it

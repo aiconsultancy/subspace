@@ -44,7 +44,7 @@
 #   CAPTURE_MANAGED_IRC=1     start loopback Ergo with the real IRC auth hook and one initiative;
 #                              use credential-error to show the failed credential read
 #   CAPTURE_HEADSCALE_SETTINGS=1  show the Headscale settings with paired fixture devices
-#   CAPTURE_PHONE_PAIRING=<creating|showing|expired|paired|failed|signin-only>  the Headscale
+#   CAPTURE_PHONE_PAIRING=<creating|showing|expired|unconfirmed|paired|failed|signin-only>  the Headscale
 #                              settings, with Pair a phone or tablet in that state
 #   CAPTURE_FLEET_CHECKOUT=1  enable the repository checkout settings for the fixture admin
 #   CAPTURE_NO_MEMBERSHIPS=1   the Subspace API fixture's person belongs to no initiative

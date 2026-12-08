@@ -46,7 +46,7 @@ ADA = person('Ada Fixture')
 # Ada's username, which is also her IRC account name.
 IRC_ACCOUNT = 'ada'
 GRACE = person('Grace Fixture')
-PHONE_PAIRING_STATES = ('creating', 'showing', 'expired', 'paired', 'failed', 'signin-only')
+PHONE_PAIRING_STATES = ('creating', 'showing', 'expired', 'unconfirmed', 'paired', 'failed', 'signin-only')
 PHONE_PAIRING_INVITE_ID = '4b6f6ef0-466f-4cb0-859c-f49bac624210'
 PHONE_PAIRING_INVITE = 'spair1.' + 'A' * 64
 PHONE_PAIRING_KEY = 'fixture-headscale-key'
@@ -2064,7 +2064,7 @@ class Handler(AttachmentHandler, BaseHTTPRequestHandler):
                 raise Problem(500, 'Fixture invite failure.')
             if state == 'creating':
                 time.sleep(PHONE_PAIRING_CREATING_SECONDS)
-            lifetime = PHONE_PAIRING_EXPIRED_SECONDS if state == 'expired' else 300
+            lifetime = PHONE_PAIRING_EXPIRED_SECONDS if state in ('expired', 'unconfirmed') else 300
             coordinator = request.get('headscaleCoordinator')
             return 201, dict(
                 inviteId=PHONE_PAIRING_INVITE_ID, memberId=ADA['userId'], memberCreated=False,
@@ -2076,6 +2076,8 @@ class Handler(AttachmentHandler, BaseHTTPRequestHandler):
         if invite_id != PHONE_PAIRING_INVITE_ID:
             raise Problem(404, 'Not found.')
         if method == 'GET':
+            if state == 'unconfirmed':
+                raise Problem(503, 'Fixture status failure.')
             redeemed = state == 'paired'
             return 200, dict(
                 redeemedAt=datetime.now(timezone.utc).isoformat() if redeemed else None,
