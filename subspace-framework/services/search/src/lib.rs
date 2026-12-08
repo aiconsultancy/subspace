@@ -20,6 +20,7 @@ mod selection;
 mod service;
 mod sources;
 mod stores;
+mod text;
 mod writes;
 
 pub use api::*;
@@ -28,6 +29,7 @@ pub use reference_kinds::register_reference_kind;
 pub use revision::{CachedRead, ReadPermit};
 pub use selection::{Activation, ActivationTicket};
 pub use service::Service;
+pub use text::bounded_text;
 
 fn storage_error(_: impl std::fmt::Display) -> String {
     "Local search storage operation failed".into()

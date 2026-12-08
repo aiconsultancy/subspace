@@ -68,14 +68,7 @@ pub fn cap(text: String) -> String {
 
 /// `text` within `limit` bytes, cut on a character boundary and marked when cut.
 pub fn cap_to(text: String, limit: usize, marker: &str) -> String {
-    if text.len() <= limit {
-        return text;
-    }
-    let mut end = limit.saturating_sub(marker.len());
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}{marker}", &text[..end])
+    subspace_search::bounded_text(text, limit, marker)
 }
 
 /// A section's text; service HTML becomes Markdown, as the panel shows it.

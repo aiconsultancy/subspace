@@ -38,6 +38,7 @@ run = "python3 scripts/format-workspace.py -- --check"
 run = [
     "cargo shear",
     "cargo clippy --workspace --all-targets --keep-going -- -D warnings",
+    "cargo clippy --locked -p subspace-framework --lib --no-default-features --features client -- -D warnings",
     "cargo clippy -p subspace-dashboard --features gpui-kit-text-patch --all-targets -- -D warnings",
     "cargo clippy -p subspace-shell -p subspace-framework --features subspace-shell/report-issue,subspace-framework/report-issue --all-targets -- -D warnings",
     "cargo clippy -p subspace-agent -p subspace-chat -p subspace-shell -p subspace-framework --features subspace-framework/copilot --all-targets -- -D warnings",
