@@ -3,20 +3,26 @@
 //! invite: it issues the invite, counts it down, reads its status and cancels
 //! it. Settings pages only render it.
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, SystemTime};
 
 use gpui_kit::{App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, Global, Image};
 use subspace_api_client::signed_in_generation;
 use uuid::Uuid;
 
-use super::phone::{self, Cancelled, Failure, Finished, Issued, PhonePairing, State, Status};
+use super::phone::{
+    self, Cancelled, Deadline, Failure, Finished, Issued, Moment, PhonePairing, State, Status,
+};
 use super::phone_api::{self, Connect, PairingApi};
 
 const TICK: Duration = Duration::from_secs(1);
 
+/// Reads the wall clock; tests set their own.
+pub(super) type Wall = fn() -> SystemTime;
+
 pub(super) struct PhonePairings {
     machine: PhonePairing,
     connect: Connect,
+    wall: Wall,
     /// The current attempt's account, which issued its invite.
     api: Option<Arc<dyn PairingApi>>,
     coordinator: Option<String>,
@@ -26,18 +32,20 @@ pub(super) struct PhonePairings {
     paired_reported: bool,
 }
 
-/// What a Settings page draws. It holds no secret.
+/// What a Settings page draws. It never holds the link text.
 #[derive(Clone)]
 pub(super) enum Screen {
     Creating,
     Showing(Showing),
     Confirming,
+    /// The last status read failed; the person can ask again.
+    Unconfirmed,
     Expired,
     Paired(Option<String>),
     Failed(Failure),
 }
 
-/// A shown invite as drawn: its QR code and countdown, never its link.
+/// A shown invite as drawn: its QR code and countdown, never the link text.
 #[derive(Clone)]
 pub(super) struct Showing {
     pub(super) qr: Option<Arc<Image>>,
@@ -59,15 +67,18 @@ impl Global for Coordinator {}
 pub(super) fn coordinator(cx: &mut App) -> Entity<PhonePairings> {
     match cx.try_global::<Coordinator>() {
         Some(coordinator) => coordinator.0.clone(),
-        None => install(phone_api::connect, cx),
+        None => install(phone_api::connect, SystemTime::now, cx),
     }
 }
 
-/// Replaces the coordinator, connecting through `connect`.
-pub(super) fn install(connect: Connect, cx: &mut App) -> Entity<PhonePairings> {
+/// Replaces the coordinator, connecting through `connect` and reading the
+/// wall clock through `wall`. The monotonic clock is the executor's, as its
+/// timers are.
+pub(super) fn install(connect: Connect, wall: Wall, cx: &mut App) -> Entity<PhonePairings> {
     let pairings = cx.new(|_| PhonePairings {
         machine: PhonePairing::default(),
         connect,
+        wall,
         api: None,
         coordinator: None,
         qr: None,
@@ -75,7 +86,28 @@ pub(super) fn install(connect: Connect, cx: &mut App) -> Entity<PhonePairings> {
         paired_reported: false,
     });
     cx.set_global(Coordinator(pairings.clone()));
+    cx.on_app_quit(cancel_on_quit).detach();
     pairings
+}
+
+/// Cancels a shown invite as the app quits, with one request that the app
+/// waits for only as long as it waits for any quit handler. An invite this
+/// misses stays usable until it expires, within 5 minutes.
+fn cancel_on_quit(cx: &mut App) -> impl Future<Output = ()> + use<> {
+    let pairings = cx
+        .try_global::<Coordinator>()
+        .map(|coordinator| coordinator.0.clone());
+    let unused = pairings.and_then(|pairings| pairings.update(cx, PhonePairings::take_unused));
+    let request = unused.map(|(api, id)| {
+        cx.background_spawn(async move {
+            _ = api.cancel(id);
+        })
+    });
+    async move {
+        if let Some(request) = request {
+            request.await;
+        }
+    }
 }
 
 /// Closes the screen, if there is one, when the Settings showing it goes.
@@ -89,14 +121,18 @@ pub(super) fn close(cx: &mut App) {
 }
 
 impl PhonePairings {
-    /// The screen for the signed-in account, if it has one open.
-    pub(super) fn screen(&self, now: Instant) -> Option<Screen> {
+    /// The screen for the signed-in account, if it has one open. An invite
+    /// past its deadline is never drawn, even before the next tick, such as
+    /// just after the Mac wakes.
+    pub(super) fn screen(&self, cx: &App) -> Option<Screen> {
         if !self.machine.belongs_to(signed_in_generation()) {
             return None;
         }
+        let now = self.now(cx);
         Some(match &self.machine.state {
             State::Closed => return None,
             State::Creating => Screen::Creating,
+            State::Showing(_) if self.machine.link(now).is_none() => Screen::Confirming,
             State::Showing(shown) => Screen::Showing(Showing {
                 qr: self.qr.clone(),
                 seconds: self.machine.remaining_seconds(now).unwrap_or_default(),
@@ -104,7 +140,8 @@ impl PhonePairings {
                 copied: self.copied,
             }),
             State::Confirming(_) => Screen::Confirming,
-            State::Expired => Screen::Expired,
+            State::Unconfirmed(_) => Screen::Unconfirmed,
+            State::Expired(_) => Screen::Expired,
             State::Paired { label } => Screen::Paired(label.clone()),
             State::Failed(failure) => Screen::Failed(*failure),
         })
@@ -114,8 +151,26 @@ impl PhonePairings {
     #[cfg(test)]
     pub(super) fn set_state(&mut self, state: State, cx: &mut Context<Self>) {
         self.machine.state = state;
-        self.qr = self.machine.link().and_then(super::phone_view::qr_image);
+        let now = self.now(cx);
+        self.qr = self.machine.link(now).and_then(super::phone_view::qr_image);
         cx.notify();
+    }
+
+    /// Whether an invite request is in flight; see [`PhonePairing::is_issuing`].
+    pub(super) fn is_issuing(&self) -> bool {
+        self.machine.is_issuing()
+    }
+
+    /// Whether an attempt, of any account, is under way.
+    pub(super) fn is_under_way(&self) -> bool {
+        self.machine.is_under_way()
+    }
+
+    fn now(&self, cx: &App) -> Moment {
+        Moment {
+            instant: cx.background_executor().now(),
+            wall: (self.wall)(),
+        }
     }
 
     /// Opens the screen with a new invite, managed by `coordinator` when given.
@@ -140,21 +195,34 @@ impl PhonePairings {
     }
 
     pub(super) fn close(&mut self, cx: &mut Context<Self>) {
-        if let Some((id, until)) = self.machine.close()
+        let now = self.now(cx);
+        if let Some((id, until)) = self.machine.close(now)
             && let Some(api) = self.api.clone()
         {
-            cancel(api, id, until, cx);
+            cancel(api, id, until, self.wall, cx);
         }
         self.qr = None;
         self.copied = false;
         cx.notify();
     }
 
+    /// Closes the screen for good, returning an invite that may still be
+    /// unused and the client that issued it.
+    fn take_unused(&mut self, cx: &mut Context<Self>) -> Option<(Arc<dyn PairingApi>, Uuid)> {
+        let now = self.now(cx);
+        let (id, _) = self.machine.close(now)?;
+        Some((self.api.clone()?, id))
+    }
+
+    /// Copies the link, after checking both clocks: an invite past its
+    /// deadline is never copied, even before the countdown has noticed.
     pub(super) fn copy(&mut self, cx: &mut Context<Self>) {
         if !self.machine.belongs_to(signed_in_generation()) {
             return;
         }
-        if let Some(link) = self.machine.link() {
+        self.end_countdown(cx);
+        let now = self.now(cx);
+        if let Some(link) = self.machine.link(now) {
             cx.write_to_clipboard(ClipboardItem::new_string(link.expose().to_owned()));
             self.copied = true;
             cx.notify();
@@ -184,7 +252,8 @@ impl PhonePairings {
         cx: &mut Context<Self>,
     ) {
         self.close_for_another_account(attempt, cx);
-        let finished = self.machine.finished(attempt, issued);
+        let received = self.now(cx);
+        let finished = self.machine.finished(attempt, issued, received);
         self.follow_up(finished, &issuer, cx);
         self.show(attempt, issuer, cx);
         cx.notify();
@@ -204,7 +273,7 @@ impl PhonePairings {
         cx: &mut Context<Self>,
     ) {
         if let Some((id, until)) = finished.cancel {
-            cancel(issuer.clone(), id, until, cx);
+            cancel(issuer.clone(), id, until, self.wall, cx);
         }
         if let Some(next) = finished.issue {
             self.issue(next, cx);
@@ -214,8 +283,9 @@ impl PhonePairings {
     /// Draws the QR code once and starts watching, when `attempt` shows its invite.
     // qual:allow(iosp) reason: "The QR code and the watchers start together, so no invite is shown unwatched."
     fn show(&mut self, attempt: u64, issuer: Arc<dyn PairingApi>, cx: &mut Context<Self>) {
-        if let Some(link) = self.machine.shown_invite(attempt).and(self.machine.link()) {
-            self.qr = super::phone_view::qr_image(link);
+        if self.machine.shown_invite(attempt).is_some() {
+            let now = self.now(cx);
+            self.qr = self.machine.link(now).and_then(super::phone_view::qr_image);
             Self::watch(attempt, issuer, cx);
         }
     }
@@ -264,13 +334,28 @@ impl PhonePairings {
             self.close(cx);
             return false;
         }
-        if let Some(id) = self.machine.tick(Instant::now()) {
+        self.end_countdown(cx);
+        cx.notify();
+        true
+    }
+
+    /// Ends the countdown once either clock passes its deadline, and asks
+    /// the API once more whether the invite was used.
+    fn end_countdown(&mut self, cx: &mut Context<Self>) {
+        let now = self.now(cx);
+        if let Some(id) = self.machine.tick(now) {
             self.qr = None;
             self.copied = false;
             self.confirm(id, cx);
         }
+    }
+
+    /// Reads the status again after the last read failed.
+    pub(super) fn recheck(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.machine.recheck() {
+            self.confirm(id, cx);
+        }
         cx.notify();
-        true
     }
 
     /// The last status read once the countdown has ended.
@@ -294,7 +379,8 @@ impl PhonePairings {
     }
 
     fn after_status(&mut self, cx: &mut Context<Self>) {
-        if self.machine.link().is_none() {
+        let now = self.now(cx);
+        if self.machine.link(now).is_none() {
             self.qr = None;
             self.copied = false;
         }
@@ -308,7 +394,7 @@ impl PhonePairings {
 
 /// Cancels an invite in the background until the API settles it, retrying
 /// with backoff, and gives up once the invite would have expired anyway.
-fn cancel(api: Arc<dyn PairingApi>, id: Uuid, until: Instant, cx: &mut App) {
+fn cancel(api: Arc<dyn PairingApi>, id: Uuid, until: Deadline, wall: Wall, cx: &mut App) {
     let executor = cx.background_executor().clone();
     cx.background_spawn(async move {
         for tries in 1.. {
@@ -316,7 +402,11 @@ fn cancel(api: Arc<dyn PairingApi>, id: Uuid, until: Instant, cx: &mut App) {
                 return;
             }
             let delay = phone::retry_delay(tries);
-            if Instant::now() + delay >= until {
+            let now = Moment {
+                instant: executor.now(),
+                wall: wall(),
+            };
+            if until.remaining(now) <= delay {
                 return;
             }
             executor.timer(delay).await;

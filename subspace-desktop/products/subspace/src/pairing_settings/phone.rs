@@ -6,15 +6,17 @@
 //! invites, so a request that commits late would revoke the invite on show.
 //! An invite that arrives for an attempt that has ended, or that cannot be
 //! shown, is handed back for cancelling.
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use subspace_api_client::pairing::InviteRecord;
 use subspace_framework::core::Secret;
 use uuid::Uuid;
 
+mod clock;
 mod link;
 
-pub(in crate::pairing_settings) use link::{deadline, issued, pairing_root};
+pub(in crate::pairing_settings) use clock::{Deadline, Moment};
+pub(in crate::pairing_settings) use link::{issued, pairing_root};
 
 /// How often a shown invite's status is read.
 pub(super) const STATUS_INTERVAL: Duration = Duration::from_secs(3);
@@ -30,7 +32,9 @@ pub(super) enum State {
     Showing(Shown),
     /// The countdown ended; one last status read decides Paired or Expired.
     Confirming(Uuid),
-    Expired,
+    /// The last status read failed, so whether the invite was used is unknown.
+    Unconfirmed(Uuid),
+    Expired(Uuid),
     Paired {
         label: Option<String>,
     },
@@ -42,23 +46,31 @@ pub(super) enum State {
 pub(super) struct Shown {
     pub(super) id: Uuid,
     pub(super) link: Secret,
-    /// When the countdown ends, on this device's monotonic clock.
-    pub(super) deadline: Instant,
+    pub(super) deadline: Deadline,
+    pub(super) sign_in_only: bool,
+}
+
+/// A pairing link before it is shown.
+pub(super) struct Link {
+    pub(super) link: Secret,
     pub(super) sign_in_only: bool,
 }
 
 /// What one invite request produced. `invite` names an invite the API
-/// created, with the time it stops mattering, even when it cannot be shown.
+/// created, even when it cannot be shown, and `time_left` is how long the
+/// API's clock gave it.
 pub(super) struct Issued {
-    pub(super) invite: Option<(Uuid, Instant)>,
-    pub(super) shown: Result<Shown, Failure>,
+    pub(super) invite: Option<Uuid>,
+    pub(super) time_left: Duration,
+    pub(super) link: Result<Link, Failure>,
 }
 
 impl Issued {
     pub(super) fn failed(failure: Failure) -> Self {
         Self {
             invite: None,
-            shown: Err(failure),
+            time_left: Duration::ZERO,
+            link: Err(failure),
         }
     }
 }
@@ -120,12 +132,18 @@ impl RootProblem {
     }
 }
 
-/// What the API reports for a shown invite. A failed read is `Pending`.
+/// What a status read found.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Status {
+    /// The API answered: not used yet.
     Pending,
-    Redeemed { label: Option<String> },
+    Redeemed {
+        label: Option<String>,
+    },
+    /// The API answered: revoked, or no such invite.
     Gone,
+    /// The read failed, so the API said nothing.
+    Unknown,
 }
 
 impl Status {
@@ -166,7 +184,7 @@ pub(super) fn retry_delay(tries: u32) -> Duration {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Finished {
     /// An invite to cancel, with the time it expires.
-    pub(super) cancel: Option<(Uuid, Instant)>,
+    pub(super) cancel: Option<(Uuid, Deadline)>,
     /// A waiting attempt whose request may now be sent.
     pub(super) issue: Option<u64>,
 }
@@ -213,20 +231,29 @@ impl PhonePairing {
         }
     }
 
-    /// Applies the result of attempt `attempt`'s request.
-    pub(super) fn finished(&mut self, attempt: u64, issued: Issued) -> Finished {
+    /// Applies the result of attempt `attempt`'s request, received at
+    /// `received`.
+    pub(super) fn finished(&mut self, attempt: u64, issued: Issued, received: Moment) -> Finished {
         if self.issuing == Some(attempt) {
             self.issuing = None;
         }
         let current = attempt == self.attempt && matches!(self.state, State::Creating);
+        let deadline = Deadline::after(received, issued.time_left);
         let mut finished = Finished::default();
-        match (current, issued.shown) {
-            (true, Ok(shown)) => self.state = State::Showing(shown),
-            (true, Err(failure)) => {
-                self.state = State::Failed(failure);
-                finished.cancel = issued.invite;
+        match (current, issued.invite, issued.link) {
+            (true, Some(id), Ok(link)) => {
+                self.state = State::Showing(Shown {
+                    id,
+                    link: link.link,
+                    deadline,
+                    sign_in_only: link.sign_in_only,
+                });
             }
-            (false, _) => finished.cancel = issued.invite,
+            (true, invite, result) => {
+                self.state = State::Failed(result.err().unwrap_or(Failure::Issue));
+                finished.cancel = invite.map(|id| (id, deadline));
+            }
+            (false, invite, _) => finished.cancel = invite.map(|id| (id, deadline)),
         }
         if matches!(self.state, State::Creating) && self.issuing.is_none() {
             self.issuing = Some(self.attempt);
@@ -250,11 +277,11 @@ impl PhonePairing {
 
     /// Ends the countdown at its deadline. Returns the invite whose final
     /// status decides between Paired and Expired.
-    pub(super) fn tick(&mut self, now: Instant) -> Option<Uuid> {
+    pub(super) fn tick(&mut self, now: Moment) -> Option<Uuid> {
         let State::Showing(shown) = &self.state else {
             return None;
         };
-        if now < shown.deadline {
+        if !shown.deadline.has_passed(now) {
             return None;
         }
         let id = shown.id;
@@ -262,71 +289,97 @@ impl PhonePairing {
         Some(id)
     }
 
-    /// Applies a status read of invite `id` made while it was shown. Once the
-    /// countdown has ended, only a redemption still counts: whether the
-    /// invite expired unused is for [`Self::confirmed`] to say.
+    /// Applies a status read of invite `id` made while it was shown. A
+    /// redemption is final whenever it arrives, even after the deadline;
+    /// whether the invite expired unused is for [`Self::confirmed`] to say.
     pub(super) fn status(&mut self, id: Uuid, status: Status) {
+        if self.invite() != Some(id) {
+            return;
+        }
         match (&self.state, status) {
-            (State::Showing(shown), Status::Gone) if shown.id == id => {
-                self.state = State::Failed(Failure::Gone);
-            }
-            (
-                State::Showing(Shown { id: shown, .. }) | State::Confirming(shown),
-                Status::Redeemed { label },
-            ) if *shown == id => {
-                self.state = State::Paired { label };
-            }
-            _ => {}
+            (State::Showing(_), Status::Gone) => self.state = State::Failed(Failure::Gone),
+            (_, Status::Redeemed { label }) => self.state = State::Paired { label },
+            (_, Status::Pending | Status::Gone | Status::Unknown) => {}
         }
     }
 
     /// Applies the last status read of invite `id`, made after its deadline.
+    /// A failed read leaves it unconfirmed rather than expired.
     pub(super) fn confirmed(&mut self, id: Uuid, status: Status) {
         if matches!(self.state, State::Confirming(shown) if shown == id) {
             self.state = match status {
                 Status::Redeemed { label } => State::Paired { label },
-                Status::Pending | Status::Gone => State::Expired,
+                Status::Pending | Status::Gone => State::Expired(id),
+                Status::Unknown => State::Unconfirmed(id),
             };
         }
     }
 
-    /// Closes the screen. Returns an invite that may still be unused, with
-    /// the time it expires, for cancelling.
-    pub(super) fn close(&mut self) -> Option<(Uuid, Instant)> {
+    /// Asks again about an unconfirmed invite. Returns the invite to read.
+    pub(super) fn recheck(&mut self) -> Option<Uuid> {
+        let State::Unconfirmed(id) = self.state else {
+            return None;
+        };
+        self.state = State::Confirming(id);
+        Some(id)
+    }
+
+    /// Closes the screen at `now`. Returns an invite that may still be
+    /// unused, with the time it expires, for cancelling.
+    pub(super) fn close(&mut self, now: Moment) -> Option<(Uuid, Deadline)> {
         self.attempt += 1;
         self.account = None;
+        let ended = Deadline::after(now, Duration::ZERO);
         match std::mem::take(&mut self.state) {
             State::Showing(shown) => Some((shown.id, shown.deadline)),
-            State::Confirming(id) => Some((id, Instant::now())),
+            State::Confirming(id) | State::Unconfirmed(id) => Some((id, ended)),
             _ => None,
         }
     }
 
     /// Whole seconds left, rounded up, while an invite is shown.
-    pub(super) fn remaining_seconds(&self, now: Instant) -> Option<u64> {
+    pub(super) fn remaining_seconds(&self, now: Moment) -> Option<u64> {
         match &self.state {
             State::Showing(shown) => {
-                let left = shown.deadline.saturating_duration_since(now);
+                let left = shown.deadline.remaining(now);
                 Some(left.as_secs() + u64::from(left.subsec_nanos() > 0))
             }
             _ => None,
         }
     }
 
-    /// The link, only while the countdown runs.
-    pub(super) fn link(&self) -> Option<&Secret> {
+    /// The link, only while the countdown runs by both clocks.
+    pub(super) fn link(&self, now: Moment) -> Option<&Secret> {
         match &self.state {
-            State::Showing(shown) => Some(&shown.link),
+            State::Showing(shown) if !shown.deadline.has_passed(now) => Some(&shown.link),
             _ => None,
         }
+    }
+
+    /// Whether an invite request is in flight, which a new self-invite of
+    /// any kind must wait for: the API would revoke the newer invite when
+    /// the request commits.
+    pub(super) fn is_issuing(&self) -> bool {
+        self.issuing.is_some()
     }
 
     /// Whether an attempt is creating, showing or confirming an invite.
     pub(super) fn is_under_way(&self) -> bool {
         matches!(
             self.state,
-            State::Creating | State::Showing(_) | State::Confirming(_)
+            State::Creating | State::Showing(_) | State::Confirming(_) | State::Unconfirmed(_)
         )
+    }
+
+    /// The current attempt's invite, from the moment it is shown.
+    fn invite(&self) -> Option<Uuid> {
+        match &self.state {
+            State::Showing(Shown { id, .. })
+            | State::Confirming(id)
+            | State::Unconfirmed(id)
+            | State::Expired(id) => Some(*id),
+            _ => None,
+        }
     }
 }
 

@@ -2,11 +2,10 @@ use super::phone_flow::{Screen, Showing};
 use super::{InviteNetwork, Page};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, Context, Image, ImageFormat, InteractiveElement as _, IntoElement,
+    AnyElement, App, Context, Image, ImageFormat, InteractiveElement as _, IntoElement,
     ParentElement as _, Styled as _, TestSupportExt as _, div, img,
 };
 use std::sync::Arc;
-use std::time::Instant;
 use subspace_framework::core::Secret;
 use subspace_framework::dashboard::{
     Tokens,
@@ -24,16 +23,25 @@ const COPIED: &str =
 
 impl Page {
     /// Whether this page may start pairing: only for the signed-in person's
-    /// own devices, once the invite network is known.
-    pub(super) fn can_pair_phone(&self) -> bool {
+    /// own devices, once the invite network is known, and not while an
+    /// attempt, perhaps another account's, is under way.
+    pub(super) fn can_pair_phone(&self, cx: &App) -> bool {
         !self.working
             && !self.loading
             && self.selected.is_none()
             && !matches!(self.invite_network, InviteNetwork::Unavailable)
+            && !self.phone.read(cx).is_under_way()
+    }
+
+    /// Whether a new invite for the signed-in person must wait: a phone
+    /// invite request in flight would revoke it when it commits. Invites
+    /// for another member are not affected.
+    pub(super) fn self_invites_wait(&self, cx: &App) -> bool {
+        self.selected.is_none() && self.phone.read(cx).is_issuing()
     }
 
     pub(super) fn start_phone_pairing(&mut self, cx: &mut Context<Self>) {
-        if !self.can_pair_phone() {
+        if !self.can_pair_phone(cx) {
             return;
         }
         let coordinator = match &self.invite_network {
@@ -45,8 +53,8 @@ impl Page {
     }
 
     /// The screen, when the coordinator has one open for this account.
-    pub(super) fn phone_screen(&self, cx: &Context<Self>) -> Option<Screen> {
-        self.phone.read(cx).screen(Instant::now())
+    pub(super) fn phone_screen(&self, cx: &App) -> Option<Screen> {
+        self.phone.read(cx).screen(cx)
     }
 
     pub(super) fn phone_section(
@@ -88,6 +96,7 @@ fn phone_content(screen: Screen, tokens: &Tokens, cx: &mut Context<Page>) -> Any
         Screen::Confirming => {
             fields::note(tokens, "Checking whether the invite was used…").into_any_element()
         }
+        Screen::Unconfirmed => unconfirmed(tokens, cx),
         Screen::Expired => retry(
             tokens,
             "This invite has expired.",
@@ -148,6 +157,29 @@ fn showing(shown: Showing, tokens: &Tokens, cx: &mut Context<Page>) -> AnyElemen
                 .child(h_flex().child(copy))
                 .children(copied.then(|| fields::note(tokens, COPIED)))
                 .children(sign_in_only.then(|| fields::note(tokens, SIGN_IN_ONLY))),
+        )
+        .into_any_element()
+}
+
+fn unconfirmed(tokens: &Tokens, cx: &mut Context<Page>) -> AnyElement {
+    v_flex()
+        .gap_2()
+        .child(fields::note(
+            tokens,
+            "Couldn't confirm whether the invite was used. Check your connection, then check again.",
+        ))
+        .child(
+            h_flex().child(
+                action_button(
+                    "check-phone-invite",
+                    Intent::Primary,
+                    Some(IconName::RefreshCw),
+                    "Check again",
+                )
+                .on_click(cx.listener(|page, _, _, cx| {
+                    page.phone.update(cx, |pairings, cx| pairings.recheck(cx));
+                })),
+            ),
         )
         .into_any_element()
 }

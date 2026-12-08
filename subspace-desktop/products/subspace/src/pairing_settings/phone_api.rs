@@ -1,7 +1,6 @@
 //! The API calls behind Pair a phone or tablet. They sit behind a trait so
 //! the flow can be tested without a server.
 use std::sync::Arc;
-use std::time::Instant;
 
 use subspace_api_client::{Client, Error};
 use url::Url;
@@ -42,8 +41,7 @@ impl PairingApi for ClientApi {
         };
         match self.0.issue_phone_invite(coordinator) {
             Ok((invite, time_left)) => {
-                let deadline = phone::deadline(Instant::now(), time_left);
-                phone::issued(&invite, deadline, &origin, coordinator, ca.as_deref())
+                phone::issued(&invite, time_left, &origin, coordinator, ca.as_deref())
             }
             Err(_) => Issued::failed(Failure::Issue),
         }
@@ -53,7 +51,7 @@ impl PairingApi for ClientApi {
         match self.0.own_pairing_invite(id) {
             Ok(record) => Status::from_record(record),
             Err(Error::NotFound) => Status::Gone,
-            Err(_) => Status::Pending,
+            Err(_) => Status::Unknown,
         }
     }
 

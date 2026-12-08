@@ -12,6 +12,9 @@ use subspace_framework::dashboard::{
 };
 use subspace_framework::lucide::IconName;
 
+const SELF_INVITES_WAIT: &str =
+    "Waiting for the phone invite request to finish before you create another invite.";
+
 impl Render for Page {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = Tokens::current(cx);
@@ -44,6 +47,10 @@ impl Page {
                 tokens,
                 "Device changes take effect immediately.",
             ))
+            .children(
+                self.self_invites_wait(cx)
+                    .then(|| fields::note(tokens, SELF_INVITES_WAIT)),
+            )
             .children(
                 self.browser_url
                     .as_ref()
@@ -96,7 +103,7 @@ impl Page {
     }
 
     fn browser_section(&self, tokens: &Tokens, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let busy = self.loading || self.working;
+        let busy = self.loading || self.working || self.self_invites_wait(cx);
         let open = action_button(
             "pair-default-browser",
             Intent::Primary,
@@ -131,6 +138,7 @@ impl Page {
 
     fn invite_section(&self, tokens: &Tokens, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let available = !self.working && !self.loading;
+        let can_invite = available && !self.self_invites_wait(cx);
         let managed = matches!(self.invite_network, InviteNetwork::Managed(_));
         let unavailable = matches!(self.invite_network, InviteNetwork::Unavailable);
         let create = action_button(
@@ -147,7 +155,7 @@ impl Page {
                 "Create sign-in invite…"
             },
         )
-        .disabled(!available || unavailable)
+        .disabled(!can_invite || unavailable)
         .on_click(cx.listener(|this, _, _, cx| this.create_invite(cx)));
         let sign_in = managed.then(|| {
             action_button(
@@ -156,7 +164,7 @@ impl Page {
                 Some(IconName::KeyRound),
                 "Create sign-in invite…",
             )
-            .disabled(!available)
+            .disabled(!can_invite)
             .on_click(cx.listener(|this, _, _, cx| this.create_sign_in_invite(cx)))
         });
         let refresh = action_button("refresh-devices", Intent::Quiet, None, "Refresh devices")
@@ -171,7 +179,7 @@ impl Page {
             Some(IconName::Smartphone),
             "Pair a phone or tablet",
         )
-        .disabled(!self.can_pair_phone())
+        .disabled(!self.can_pair_phone(cx))
         .on_click(cx.listener(|page, _, _, cx| page.start_phone_pairing(cx)));
         v_flex().gap_2()
             .child(h_flex().flex_wrap().gap_2().child(create).children(sign_in).child(phone).child(refresh))

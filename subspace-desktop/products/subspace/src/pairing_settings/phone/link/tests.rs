@@ -1,7 +1,7 @@
 use super::super::{Failure, LIFETIME, RootProblem};
-use super::{deadline, issued, pairing_root};
+use super::{issued, pairing_root};
 use serde_json::json;
-use std::time::{Duration, Instant};
+
 use subspace_api_client::{pairing::Invite, pairing_link::PairingLink};
 use subspace_framework::core::Secret;
 use url::Url;
@@ -26,28 +26,23 @@ fn invite(network: Option<&str>) -> Invite {
     serde_json::from_value(body).unwrap()
 }
 
-fn soon() -> Instant {
-    Instant::now() + LIFETIME
-}
-
 fn api() -> Url {
     Url::parse("https://api.example.test").unwrap()
 }
 
 #[test]
 fn a_managed_invite_links_the_coordinator_key_and_private_root() {
-    let deadline = Instant::now() + LIFETIME;
     let issued = issued(
         &invite(Some(COORDINATOR)),
-        deadline,
+        LIFETIME,
         &api(),
         Some(COORDINATOR),
         Some(ROOT_FINGERPRINT),
     );
-    assert_eq!(issued.invite.map(|(id, _)| id), Some(INVITE));
-    let shown = issued.shown.ok().unwrap();
+    assert_eq!(issued.invite, Some(INVITE));
+    let shown = issued.link.ok().unwrap();
     assert!(!shown.sign_in_only);
-    assert_eq!(shown.deadline, deadline);
+    assert_eq!(issued.time_left, LIFETIME);
     let link = PairingLink::parse(shown.link.expose()).unwrap();
     assert_eq!(link.api().as_str(), "https://api.example.test/");
     assert_eq!(link.invite().expose(), format!("spair1.{}", "A".repeat(64)));
@@ -70,8 +65,8 @@ fn a_managed_invite_links_the_coordinator_key_and_private_root() {
 
 #[test]
 fn a_sign_in_invite_never_carries_a_headscale_key() {
-    let issued = issued(&invite(Some(COORDINATOR)), soon(), &api(), None, None);
-    let shown = issued.shown.ok().unwrap();
+    let issued = issued(&invite(Some(COORDINATOR)), LIFETIME, &api(), None, None);
+    let shown = issued.link.ok().unwrap();
     assert!(shown.sign_in_only);
     let link = PairingLink::parse(shown.link.expose()).unwrap();
     assert!(link.control().is_none());
@@ -82,13 +77,13 @@ fn a_sign_in_invite_never_carries_a_headscale_key() {
 #[test]
 fn a_managed_invite_without_its_own_grant_is_refused_but_kept_for_cancelling() {
     for network in [None, Some("https://other.example.test")] {
-        let issued = issued(&invite(network), soon(), &api(), Some(COORDINATOR), None);
-        assert_eq!(issued.invite.map(|(id, _)| id), Some(INVITE));
-        assert_eq!(issued.shown.err(), Some(Failure::MissingKey));
+        let issued = issued(&invite(network), LIFETIME, &api(), Some(COORDINATOR), None);
+        assert_eq!(issued.invite, Some(INVITE));
+        assert_eq!(issued.link.err(), Some(Failure::MissingKey));
     }
     let plain = Url::parse("http://127.0.0.1:3000").unwrap();
-    let issued = issued(&invite(None), soon(), &plain, None, None);
-    assert_eq!(issued.shown.err(), Some(Failure::InvalidLink));
+    let issued = issued(&invite(None), LIFETIME, &plain, None, None);
+    assert_eq!(issued.link.err(), Some(Failure::InvalidLink));
 }
 
 #[test]
@@ -118,16 +113,4 @@ fn one_private_root_pins_both_the_api_and_irc() {
         pairing_root(Some(ROOT), Some("not a certificate")),
         Err(Failure::PrivateRoot(RootProblem::Unreadable))
     );
-}
-
-#[test]
-fn the_countdown_follows_the_api_clock_but_never_exceeds_five_minutes() {
-    let received = Instant::now();
-    let left = Duration::from_secs(120);
-    assert_eq!(deadline(received, left), received + left);
-    assert_eq!(
-        deadline(received, Duration::from_secs(86_400)),
-        received + LIFETIME
-    );
-    assert_eq!(deadline(received, Duration::ZERO), received);
 }

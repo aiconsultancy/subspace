@@ -1,5 +1,5 @@
 //! Turns an issued invite into its pairing link and countdown.
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use subspace_api_client::{
     pairing::Invite,
@@ -8,14 +8,7 @@ use subspace_api_client::{
 };
 use url::Url;
 
-use super::{Failure, Issued, LIFETIME, RootProblem, Shown};
-
-/// When the countdown of an invite received at `received` ends: after the
-/// time the API's clock gives it, measured on this device's monotonic clock,
-/// and never later than the invite's lifetime.
-pub(in crate::pairing_settings) fn deadline(received: Instant, time_left: Duration) -> Instant {
-    received + time_left.min(LIFETIME)
-}
+use super::{Failure, Issued, Link, RootProblem};
 
 /// The `ca` pin for a profile's private certificates. A link pins one root
 /// for both the API and IRC, so a profile that names different roots, or an
@@ -37,14 +30,14 @@ pub(in crate::pairing_settings) fn pairing_root(
     }
 }
 
-/// Builds the shown invite and its `subspace://pair#…` link. An invite
-/// requested for the managed `coordinator` carries its Headscale coordinator
-/// and key, which must name that coordinator; a sign-in invite carries
-/// neither, even if the API returned a grant. The countdown ends at
-/// `deadline`; the link keeps the absolute expiry.
+/// Builds the pairing link of an issued invite. An invite requested for the
+/// managed `coordinator` carries its Headscale coordinator and key, which
+/// must name that coordinator; a sign-in invite carries neither, even if the
+/// API returned a grant. The link keeps the absolute expiry; `time_left`, by
+/// the API's clock, sets the countdown.
 pub(in crate::pairing_settings) fn issued(
     invite: &Invite,
-    deadline: Instant,
+    time_left: Duration,
     api: &Url,
     coordinator: Option<&str>,
     ca_fingerprint: Option<&str>,
@@ -53,13 +46,10 @@ pub(in crate::pairing_settings) fn issued(
         return Issued::failed(Failure::Issue);
     };
     Issued {
-        invite: Some((id, deadline)),
-        shown: link(invite, api, coordinator, ca_fingerprint).map(|(link, sign_in_only)| Shown {
-            id,
-            link,
-            deadline,
-            sign_in_only,
-        }),
+        invite: Some(id),
+        time_left,
+        link: link(invite, api, coordinator, ca_fingerprint)
+            .map(|(link, sign_in_only)| Link { link, sign_in_only }),
     }
 }
 

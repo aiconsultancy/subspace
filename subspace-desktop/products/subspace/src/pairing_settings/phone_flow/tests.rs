@@ -1,24 +1,24 @@
 use super::{PhonePairings, Screen, Showing, coordinator, install};
-use crate::pairing_settings::phone::{Cancelled, Failure, Issued, LIFETIME, Shown, Status};
+use crate::pairing_settings::phone::{Cancelled, Failure, Issued, LIFETIME, Link, Status};
 use crate::pairing_settings::phone_api::PairingApi;
 use crate::pairing_settings::retained_page;
 use gpui_kit::{Context, Entity, IntoElement, Render, TestAppContext, Window, div};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, SystemTime};
 use subspace_framework::core::Secret;
 use uuid::Uuid;
 
 /// A fake API: invites are numbered from 1, and every call is recorded.
 #[derive(Default)]
-struct Fake {
-    issued: Mutex<u128>,
-    cancels: Mutex<Vec<Uuid>>,
-    cancel_outcomes: Mutex<VecDeque<Cancelled>>,
-    status: Mutex<Option<Status>>,
-    expired: Mutex<bool>,
-    failure: Mutex<Option<Failure>>,
+pub(super) struct Fake {
+    pub(super) issued: Mutex<u128>,
+    pub(super) cancels: Mutex<Vec<Uuid>>,
+    pub(super) cancel_outcomes: Mutex<VecDeque<Cancelled>>,
+    pub(super) statuses: Mutex<VecDeque<Status>>,
+    pub(super) expired: Mutex<bool>,
+    pub(super) failure: Mutex<Option<Failure>>,
 }
 
 struct Api(Arc<Fake>);
@@ -28,20 +28,18 @@ impl PairingApi for Api {
         let mut issued = self.0.issued.lock().unwrap();
         *issued += 1;
         let id = Uuid::from_u128(*issued);
-        let lifetime = if *self.0.expired.lock().unwrap() {
+        let time_left = if *self.0.expired.lock().unwrap() {
             Duration::ZERO
         } else {
             LIFETIME
         };
-        let deadline = Instant::now() + lifetime;
         Issued {
-            invite: Some((id, deadline)),
-            shown: match *self.0.failure.lock().unwrap() {
+            invite: Some(id),
+            time_left,
+            link: match *self.0.failure.lock().unwrap() {
                 Some(failure) => Err(failure),
-                None => Ok(Shown {
-                    id,
-                    link: Secret::new("subspace://pair#v=1"),
-                    deadline,
+                None => Ok(Link {
+                    link: Secret::new(LINK),
                     sign_in_only: false,
                 }),
             },
@@ -50,10 +48,10 @@ impl PairingApi for Api {
 
     fn status(&self, _: Uuid) -> Status {
         self.0
-            .status
+            .statuses
             .lock()
             .unwrap()
-            .take()
+            .pop_front()
             .unwrap_or(Status::Pending)
     }
 
@@ -68,36 +66,50 @@ impl PairingApi for Api {
     }
 }
 
+pub(super) const LINK: &str = "subspace://pair#v=1";
+
 thread_local! {
     static FAKE: RefCell<Option<Arc<Fake>>> = const { RefCell::new(None) };
+    /// How far the fake wall clock runs ahead of the real one.
+    static WALL_AHEAD: Cell<Duration> = const { Cell::new(Duration::ZERO) };
 }
 
-fn connect() -> Option<Arc<dyn PairingApi>> {
+pub(super) fn wall() -> SystemTime {
+    SystemTime::now() + WALL_AHEAD.with(Cell::get)
+}
+
+/// As if the Mac slept: the wall clock moves, the monotonic clock does not.
+pub(super) fn sleep_for(duration: Duration) {
+    WALL_AHEAD.with(|ahead| ahead.set(ahead.get() + duration));
+}
+
+pub(super) fn connect() -> Option<Arc<dyn PairingApi>> {
     let fake = FAKE.with(|fake| fake.borrow().clone())?;
     let api: Arc<dyn PairingApi> = Arc::new(Api(fake));
     Some(api)
 }
 
-fn start(cx: &mut TestAppContext) -> (Arc<Fake>, Entity<PhonePairings>) {
+pub(super) fn start(cx: &mut TestAppContext) -> (Arc<Fake>, Entity<PhonePairings>) {
     let fake = Arc::new(Fake::default());
     FAKE.with(|slot| *slot.borrow_mut() = Some(fake.clone()));
-    let pairings = cx.update(|cx| install(connect, cx));
+    WALL_AHEAD.with(|ahead| ahead.set(Duration::ZERO));
+    let pairings = cx.update(|cx| install(connect, wall, cx));
     (fake, pairings)
 }
 
-fn open(pairings: &Entity<PhonePairings>, cx: &mut TestAppContext) {
+pub(super) fn open(pairings: &Entity<PhonePairings>, cx: &mut TestAppContext) {
     pairings.update(cx, |pairings, cx| pairings.open(None, cx));
 }
 
-fn close(pairings: &Entity<PhonePairings>, cx: &mut TestAppContext) {
+pub(super) fn close(pairings: &Entity<PhonePairings>, cx: &mut TestAppContext) {
     pairings.update(cx, |pairings, cx| pairings.close(cx));
 }
 
-fn screen(pairings: &Entity<PhonePairings>, cx: &mut TestAppContext) -> Option<Screen> {
-    pairings.read_with(cx, |pairings, _| pairings.screen(Instant::now()))
+pub(super) fn screen(pairings: &Entity<PhonePairings>, cx: &mut TestAppContext) -> Option<Screen> {
+    pairings.read_with(cx, |pairings, cx| pairings.screen(cx))
 }
 
-fn cancels(fake: &Fake) -> Vec<Uuid> {
+pub(super) fn cancels(fake: &Fake) -> Vec<Uuid> {
     fake.cancels.lock().unwrap().clone()
 }
 
@@ -105,7 +117,7 @@ const FIRST: Uuid = Uuid::from_u128(1);
 const SECOND: Uuid = Uuid::from_u128(2);
 
 #[gpui_kit::test]
-fn close_cancels_the_shown_invite(cx: &mut TestAppContext) {
+pub(super) fn close_cancels_the_shown_invite(cx: &mut TestAppContext) {
     let (fake, pairings) = start(cx);
     open(&pairings, cx);
     cx.run_until_parked();
@@ -119,7 +131,7 @@ fn close_cancels_the_shown_invite(cx: &mut TestAppContext) {
     assert_eq!(cancels(&fake), [FIRST]);
 }
 
-struct Blank;
+pub(super) struct Blank;
 
 impl Render for Blank {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -229,7 +241,7 @@ fn the_deadline_reads_the_status_once_more_before_expiring(cx: &mut TestAppConte
     assert!(matches!(screen(&pairings, cx), Some(Screen::Expired)));
 
     close(&pairings, cx);
-    *fake.status.lock().unwrap() = Some(Status::Redeemed {
+    fake.statuses.lock().unwrap().push_back(Status::Redeemed {
         label: Some("Fixture phone".into()),
     });
     open(&pairings, cx);
@@ -247,7 +259,10 @@ fn the_status_poll_shows_paired(cx: &mut TestAppContext) {
     let (fake, pairings) = start(cx);
     open(&pairings, cx);
     cx.run_until_parked();
-    *fake.status.lock().unwrap() = Some(Status::Redeemed { label: None });
+    fake.statuses
+        .lock()
+        .unwrap()
+        .push_back(Status::Redeemed { label: None });
     cx.executor().advance_clock(Duration::from_secs(3));
     cx.run_until_parked();
     assert!(matches!(screen(&pairings, cx), Some(Screen::Paired(None))));
@@ -262,3 +277,15 @@ fn the_coordinator_is_shared_across_pages(cx: &mut TestAppContext) {
     let same = cx.update(coordinator);
     assert_eq!(same.entity_id(), pairings.entity_id());
 }
+
+#[gpui_kit::test]
+fn quitting_cancels_the_shown_invite(cx: &mut TestAppContext) {
+    let (fake, pairings) = start(cx);
+    open(&pairings, cx);
+    cx.run_until_parked();
+    cx.quit();
+    assert_eq!(cancels(&fake), [FIRST]);
+}
+
+mod page;
+mod timing;

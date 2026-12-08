@@ -121,7 +121,7 @@ impl Page {
         let Some(url) = self
             .browser_url
             .clone()
-            .filter(|_| !self.working && !self.loading)
+            .filter(|_| !self.working && !self.loading && !self.self_invites_wait(cx))
         else {
             return;
         };

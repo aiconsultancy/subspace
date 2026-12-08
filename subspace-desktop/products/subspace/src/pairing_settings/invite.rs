@@ -77,6 +77,7 @@ impl Page {
         if self.working
             || self.loading
             || (matches!(target, Recipient::NewMember { .. }) && !self.member_invites)
+            || (matches!(target, Recipient::Device(None)) && self.self_invites_wait(cx))
         {
             return;
         }

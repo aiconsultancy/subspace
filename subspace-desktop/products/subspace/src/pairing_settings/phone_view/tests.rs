@@ -1,11 +1,11 @@
 use super::qr_image;
-use crate::pairing_settings::phone::{Failure, LIFETIME, Shown, State};
+use crate::pairing_settings::phone::{Deadline, Failure, LIFETIME, Moment, Shown, State};
 use crate::pairing_settings::phone_flow::install;
 use crate::pairing_settings::{phone_api::PairingApi, retained_page};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyView, Context, IntoElement, Render, TestAppContext, VisualTestContext, Window};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 use subspace_api_client::pairing_link::MAX_LINK_BYTES;
 use subspace_framework::core::Secret;
 use uuid::Uuid;
@@ -29,23 +29,39 @@ fn drawn(cx: &mut VisualTestContext, id: &'static str) -> bool {
 const QR: &str = "phone-pairing-qr";
 const COPY: &str = "copy-phone-link";
 const RENEW: &str = "renew-phone-invite";
+const CHECK: &str = "check-phone-invite";
 
 /// Each state with the controls it draws and those it must not.
-fn states() -> [(State, &'static [&'static str], &'static [&'static str]); 6] {
+fn states() -> [(State, &'static [&'static str], &'static [&'static str]); 7] {
     let shown = Shown {
         id: Uuid::from_u128(1),
         link: Secret::new(format!("subspace://pair#v=1&invite={}", "A".repeat(300))),
-        deadline: Instant::now() + LIFETIME,
+        deadline: Deadline::after(
+            Moment {
+                instant: Instant::now(),
+                wall: SystemTime::now(),
+            },
+            LIFETIME,
+        ),
         sign_in_only: true,
     };
     let paired = State::Paired {
         label: Some("Fixture phone".into()),
     };
     [
-        (State::Creating, &[], &[QR, COPY, RENEW]),
+        (State::Creating, &[], &[QR, COPY, RENEW, CHECK]),
         (State::Showing(shown), &[QR, COPY], &[RENEW]),
         (State::Confirming(Uuid::from_u128(1)), &[], &[QR, COPY]),
-        (State::Expired, &[RENEW], &[QR, COPY]),
+        (
+            State::Unconfirmed(Uuid::from_u128(1)),
+            &[CHECK],
+            &[QR, COPY, RENEW],
+        ),
+        (
+            State::Expired(Uuid::from_u128(1)),
+            &[RENEW],
+            &[QR, COPY, CHECK],
+        ),
         (paired, &[], &[RENEW, QR]),
         (State::Failed(Failure::Issue), &[RENEW], &[QR]),
     ]
@@ -54,7 +70,7 @@ fn states() -> [(State, &'static [&'static str], &'static [&'static str]); 6] {
 #[gpui_kit::test]
 fn each_state_draws_its_controls(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
-    let pairings = cx.update(|cx| install(no_api, cx));
+    let pairings = cx.update(|cx| install(no_api, SystemTime::now, cx));
     let (_, cx) = cx.add_window_view(|window, cx| Settings(retained_page(window, cx)));
     for (state, present, absent) in states() {
         pairings.update(cx, |pairings, cx| pairings.set_state(state, cx));
