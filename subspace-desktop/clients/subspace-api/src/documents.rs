@@ -2,6 +2,7 @@
 //! and are independent of the issue's uploaded files.
 
 mod links;
+#[cfg(feature = "gpui")]
 pub mod previews;
 mod projects;
 pub use links::{DocumentLink, link_markdown, linked_markdown};

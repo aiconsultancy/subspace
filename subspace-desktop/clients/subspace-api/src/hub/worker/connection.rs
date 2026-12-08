@@ -53,18 +53,25 @@ pub(super) fn bootstrap(shared: &Shared, job: &Job) {
             state.project_refresh.replaced();
             state.snapshot.status = HubStatus::Ready;
             state.initial_access_retry = false;
+            state.initial_access_ready = false;
             if retire {
                 enqueue_open(shared, &mut state);
             } else {
                 resume_reads(shared, &mut state, job);
             }
         }
-        Err(error) => reject_catalogue(&mut state, error),
+        Err(error) => {
+            if reject_catalogue(&mut state, error) {
+                shared.enqueue(&mut state, Task::Bootstrap, ReadPriority::Visible);
+            }
+        }
     }
     state.changed();
 }
 
-fn reject_catalogue(state: &mut super::State, error: Error) {
+/// Record a failed bootstrap. Returns whether a readiness signal that arrived
+/// while it ran earns the one automatic retry.
+fn reject_catalogue(state: &mut super::State, error: Error) -> bool {
     let reason: crate::hub::ReadError = error.into();
     if let Some(issue) = state
         .snapshot
@@ -74,8 +81,20 @@ fn reject_catalogue(state: &mut super::State, error: Error) {
     {
         issue.status = IssueStatus::Error(reason.clone());
     }
+    let sign_in = reason == crate::hub::ReadError::SignInNeeded;
+    let retry = state.initial_access_ready && state.initial_access_retry && sign_in;
     state.snapshot.status = HubStatus::Error(reason);
     state.snapshot.list_loading = false;
+    // Only a SignInNeeded outcome consumes the latch. A transient failure
+    // leaves it for the next bootstrap, which may settle on SignInNeeded.
+    if sign_in {
+        state.initial_access_ready = false;
+    }
+    if retry {
+        state.initial_access_retry = false;
+        state.snapshot.status = HubStatus::Loading;
+    }
+    retry
 }
 
 struct AccessCatalogue {
@@ -278,6 +297,78 @@ fn state_pages(client: &crate::Client, project: &str) -> Result<Vec<WorkflowStat
             return Err(Error::InvalidResponse);
         }
         request.cursor = Some(cursor);
+    }
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use subspace_framework::client_test_support::Mock;
+
+    use crate::{
+        Client,
+        hub::{Hub, HubStatus},
+        tests::{blocked_response, common, gate, latch_while_starting, wait},
+    };
+
+    #[test]
+    fn a_latched_readiness_survives_a_transient_error_until_sign_in_needed() {
+        let gate = gate();
+        let handler_gate = gate.clone();
+        let calls = AtomicUsize::new(0);
+        let mock = Mock::new(move |request| match calls.fetch_add(1, Ordering::SeqCst) {
+            0 => blocked_response(&handler_gate, 503),
+            1 => (401, String::new()),
+            _ => common(request),
+        });
+        let client = Client::loopback(&format!("{}/api", mock.base_url()), None)
+            .unwrap()
+            .without_live();
+        let hub = Hub::from_client(client, crate::PROFILE_NAME);
+
+        latch_while_starting(&hub, &gate, || true);
+
+        wait(&hub, |snapshot| {
+            matches!(snapshot.status(), HubStatus::Error(_))
+        });
+        retry_catalogue(&hub);
+
+        let connected = wait(&hub, |snapshot| snapshot.status() == &HubStatus::Ready);
+        assert!(connected.me().is_some());
+        hub.stop();
+    }
+
+    #[test]
+    fn a_signal_after_a_transient_error_is_latched_for_the_next_bootstrap() {
+        let calls = AtomicUsize::new(0);
+        let mock = Mock::new(move |request| match calls.fetch_add(1, Ordering::SeqCst) {
+            0 => (503, String::new()),
+            1 => (401, String::new()),
+            _ => common(request),
+        });
+        let client = Client::loopback(&format!("{}/api", mock.base_url()), None)
+            .unwrap()
+            .without_live();
+        let hub = Hub::from_client(client, crate::PROFILE_NAME);
+
+        wait(&hub, |snapshot| {
+            matches!(snapshot.status(), HubStatus::Error(_))
+        });
+        // The retry is still available, so the hub has never reached Ready;
+        // the signal must be held for the next bootstrap.
+        hub.reconnect_when(|| true);
+        retry_catalogue(&hub);
+
+        let connected = wait(&hub, |snapshot| snapshot.status() == &HubStatus::Ready);
+        assert!(connected.me().is_some());
+        hub.stop();
+    }
+
+    fn retry_catalogue(hub: &Hub) {
+        let shared = &hub.0;
+        let mut state = super::lock(&shared.state);
+        assert!(shared.retry_catalogue(&mut state));
     }
 }
 

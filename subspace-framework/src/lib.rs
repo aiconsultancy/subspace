@@ -1,26 +1,27 @@
 //! The Subspace Framework: the crates an app is composed from, re-exported as
 //! modules named after them without the `subspace_` prefix.
 //!
-//! The default `space` feature is what a Space needs: the services, the board
-//! kit and the GitHub client. `host` adds the shell and the other host crates,
-//! for app builders only. `agent`, `report-issue`, `search-onnx`,
+//! The `client` feature is the UI-free services a headless or mobile client
+//! needs. The default `space` feature adds the board kit and the GitHub client
+//! for Spaces. `host` adds the shell and the other host crates, for app
+//! builders only. `agent`, `report-issue`, `search-onnx`,
 //! `component-gallery`, `test-support` and `capture` add the rest.
 
 pub use ::subspace_product as product;
 
-#[cfg(feature = "space")]
+#[cfg(feature = "client")]
 pub use ::subspace_account as account;
 #[cfg(feature = "space")]
 pub use ::subspace_agent_model as agent_model;
-#[cfg(feature = "space")]
+#[cfg(feature = "client")]
 pub use ::subspace_agent_tools as agent_tools;
 #[cfg(feature = "space")]
 pub use ::subspace_charts as charts;
 #[cfg(feature = "space")]
 pub use ::subspace_client_github as client_github;
-#[cfg(feature = "space")]
+#[cfg(feature = "client")]
 pub use ::subspace_contracts as contracts;
-#[cfg(feature = "space")]
+#[cfg(feature = "client")]
 pub use ::subspace_core as core;
 #[cfg(feature = "space")]
 pub use ::subspace_dashboard as dashboard;
@@ -28,9 +29,9 @@ pub use ::subspace_dashboard as dashboard;
 pub use ::subspace_github_auth as github_auth;
 #[cfg(feature = "space")]
 pub use ::subspace_lucide as lucide;
-#[cfg(feature = "space")]
+#[cfg(feature = "client")]
 pub use ::subspace_search as search;
-#[cfg(feature = "space")]
+#[cfg(feature = "client")]
 pub use ::subspace_web as web;
 
 #[cfg(feature = "agent")]

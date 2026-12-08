@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use serde_json::json;
 use subspace_framework::client_test_support::{Mock, Request};
-use subspace_framework::dashboard::full_text::{Policy, Query, Ranking, Service};
+use subspace_framework::search::{Policy, Query, Ranking, Service};
 
 use crate::native::test_lease;
 use crate::tests::{common, decisions, detail, page, row};
@@ -116,7 +116,7 @@ fn reply(request: &Request) -> (u16, String) {
     }
 }
 
-fn hits(service: &Service, text: &str) -> Vec<subspace_framework::dashboard::full_text::Hit> {
+fn hits(service: &Service, text: &str) -> Vec<subspace_framework::search::Hit> {
     let hits = service
         .search(&Query {
             text: text.into(),

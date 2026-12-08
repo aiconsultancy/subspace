@@ -447,6 +447,27 @@ use subspace_search::Service;
                 self.packages[directory]["dependencies"] = [{"name": name, "rename": "neutral", "kind": kind}]
                 self.assertEqual(len(self.failures()), 1)
 
+    def test_client_feature_packages_never_depend_on_gpui(self) -> None:
+        """The facade's UI-free feature may not reach any GPUI package."""
+        facade = self.packages[self.root / "src"]
+        facade["name"] = "subspace-framework"
+        facade["features"] = {"client": ["dep:subspace-core"]}
+        facade["dependencies"] = [{
+            "name": "subspace-core",
+            "kind": None,
+            "path": str(self.root / "services/core"),
+        }]
+        core = self.packages[self.root / "services/core"]
+        core["name"] = "subspace-core"
+        for name, kind in product(("gpui", "gpui-kit", "gpui-base"), (None, "dev", "build")):
+            with self.subTest(name=name, kind=kind):
+                core["dependencies"] = [{"name": name, "kind": kind}]
+                failures = self.failures()
+                self.assertEqual(len(failures), 1, failures)
+                self.assertIn("`client` feature", failures[0])
+        core["dependencies"] = [{"name": "keyring", "kind": None}]
+        self.assertEqual(self.failures(), [])
+
     def test_board_kit_runtime_and_chat_edges_reject_aliases_and_every_dependency_kind(self) -> None:
         """Apply normal layer directions to every Cargo edge spelling."""
         package = self.packages[self.root / "board-kit/dashboard"]

@@ -8,7 +8,7 @@ publish.workspace = true
 
 [dependencies]
 # Only the GPUI-free product types, so the packaging helper builds quickly.
-subspace-framework = { workspace = true, default-features = false }
+subspace-framework.workspace = true
 
 [features]
 # The app enables descriptor features alongside the matching Space.

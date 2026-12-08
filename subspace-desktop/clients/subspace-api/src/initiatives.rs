@@ -29,9 +29,6 @@ pub const NO_MEMBERSHIPS: &str = "Not a member of any initiative yet";
 /// What the Spaces say while the memberships are first read.
 pub const CHECKING: &str = "Checking initiatives…";
 
-/// The time the request began and the API's independent identity result.
-pub type IdentityObservation = (Instant, Result<String, Error>);
-
 mod access;
 pub(crate) use access::discard_initiatives;
 

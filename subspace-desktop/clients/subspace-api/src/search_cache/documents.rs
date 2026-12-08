@@ -1,6 +1,6 @@
 //! Search text comes from the same typed records that the Spaces render.
 
-use subspace_framework::dashboard::{full_text::Document, search_adapter::bounded_text};
+use subspace_framework::search::{Document, bounded_text};
 
 use crate::model::{DecisionDetail, DecisionListItem, IssueFields};
 use crate::projects::{Milestone, PlanningProject};

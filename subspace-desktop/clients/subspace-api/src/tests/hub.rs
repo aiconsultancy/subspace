@@ -128,15 +128,54 @@ fn startup_access_recovers_when_the_account_is_ready() {
     let hub = Hub::from_client(client(&mock), crate::PROFILE_NAME);
     let blocked = HubStatus::Error(crate::hub::ReadError::SignInNeeded);
     wait(&hub, |snapshot| snapshot.status() == &blocked);
-    hub.retry_initial_access(|| false);
+    hub.reconnect_when(|| false);
     assert_eq!(hub.snapshot().status(), &blocked);
 
     restored.store(true, Ordering::SeqCst);
-    hub.retry_initial_access(|| true);
+    hub.reconnect_when(|| true);
 
     let connected = wait(&hub, |snapshot| snapshot.status() == &HubStatus::Ready);
     assert_eq!(connected.me().unwrap().display_name, "Ada Fixture");
     assert_eq!(connected.projects()[0].key, "SUB");
+    hub.stop();
+}
+
+#[test]
+fn readiness_arriving_during_bootstrap_is_retried_once_it_settles() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let gate = super::gate();
+    let handler_gate = gate.clone();
+    let first = AtomicBool::new(true);
+    let mock = Mock::new(move |request| {
+        if first.swap(false, Ordering::SeqCst) {
+            super::blocked_response(&handler_gate, 401)
+        } else {
+            common(request)
+        }
+    });
+    let hub = Hub::from_client(client(&mock), crate::PROFILE_NAME);
+    super::latch_while_starting(&hub, &gate, || true);
+
+    let connected = wait(&hub, |snapshot| snapshot.status() == &HubStatus::Ready);
+    assert_eq!(connected.me().unwrap().display_name, "Ada Fixture");
+    hub.stop();
+}
+
+#[test]
+fn readiness_callback_may_read_the_hub_snapshot() {
+    let mock = Mock::new(|_| (401, String::new()));
+    let hub = Hub::from_client(client(&mock), crate::PROFILE_NAME);
+    let blocked = HubStatus::Error(crate::hub::ReadError::SignInNeeded);
+    wait(&hub, |snapshot| snapshot.status() == &blocked);
+
+    let reading = hub.clone();
+    let expected = blocked.clone();
+    hub.reconnect_when(move || {
+        assert_eq!(reading.snapshot().status(), &expected);
+        false
+    });
+    assert_eq!(hub.snapshot().status(), &blocked);
     hub.stop();
 }
 
@@ -146,10 +185,10 @@ fn persistent_access_refusal_does_not_repeat_automatic_reconnects() {
     let hub = Hub::from_client(client(&mock), crate::PROFILE_NAME);
     let blocked = HubStatus::Error(crate::hub::ReadError::SignInNeeded);
     wait(&hub, |snapshot| snapshot.status() == &blocked);
-    hub.retry_initial_access(|| true);
+    hub.reconnect_when(|| true);
     wait(&hub, |snapshot| snapshot.status() == &blocked);
 
-    hub.retry_initial_access(|| panic!("the automatic retry was already used"));
+    hub.reconnect_when(|| panic!("the automatic retry was already used"));
 
     assert_eq!(mock.requests().len(), 2);
     hub.stop();

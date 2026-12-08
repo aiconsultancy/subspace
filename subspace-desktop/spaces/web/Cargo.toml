@@ -15,10 +15,10 @@ name = "import_error_evidence"
 required-features = ["test-support"]
 
 [dependencies]
-subspace-framework.workspace = true
+subspace-framework = { workspace = true, features = ["space"] }
 # The fleets and tokens the built-in Fleet Console reads (`fleets.get`).
 subspace-client-fleet.workspace = true
-subspace-api-client.workspace = true
+subspace-api-client = { workspace = true, features = ["gpui"] }
 gpui-kit.workspace = true
 hex.workspace = true
 percent-encoding.workspace = true

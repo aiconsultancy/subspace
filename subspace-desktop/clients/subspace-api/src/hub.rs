@@ -6,6 +6,8 @@ mod decision;
 mod decisions;
 mod documents;
 mod files;
+#[cfg(feature = "gpui")]
+mod gpui;
 mod images;
 mod issue;
 mod issue_writes;
@@ -110,6 +112,7 @@ impl Hub {
         Ok(hub)
     }
 
+    #[cfg(feature = "gpui")]
     pub(crate) fn is_running(&self) -> bool {
         shared_running(&self.0)
     }

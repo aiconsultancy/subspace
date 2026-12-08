@@ -5,7 +5,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui_kit::{Context, Entity, Subscription};
-use subspace_api_client::initiatives::{Catalog, IdentityObservation, not_a_member};
+use subspace_api_client::IdentityObservation;
+use subspace_api_client::initiatives::{Catalog, not_a_member};
 use subspace_api_client::model::{Fleet, MemberInitiative};
 use subspace_client_irc::{BufferKey, Command, NetworkConfig, NetworkId, Target};
 

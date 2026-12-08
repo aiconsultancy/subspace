@@ -1,4 +1,5 @@
 //! Native credentials stay inside the API transport and are scoped to one origin.
+#[cfg(feature = "gpui")]
 use gpui_kit::App;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -10,11 +11,19 @@ use url::Url;
 
 use crate::Error;
 
+#[cfg(feature = "gpui")]
+mod readiness;
+#[cfg(feature = "gpui")]
+pub(crate) use readiness::ready;
+#[cfg(feature = "gpui")]
+pub use readiness::use_native_account;
+
 static ORIGIN: OnceLock<Url> = OnceLock::new();
 
 struct Account {
     generation: Box<dyn Fn() -> u64 + Send + Sync>,
-    ready_generation: fn(&App) -> Option<u64>,
+    #[cfg(feature = "gpui")]
+    ready_generation: Option<fn(&App) -> Option<u64>>,
     token: Box<dyn Fn() -> Result<Secret, Error> + Send + Sync>,
 }
 
@@ -88,16 +97,18 @@ pub fn configured_api_origin() -> Option<&'static str> {
     origin().map(Url::as_str)
 }
 
-/// Installs the trusted desktop account callbacks before the API-backed Spaces start.
-/// The readiness callback reads local state and must not acquire a token.
-pub fn use_native_account(
+/// Installs the account's generation and token source. A host without GPUI
+/// calls this directly; the desktop's `use_native_account` also installs its
+/// readiness callback.
+// qual:api — a non-GPUI host installs its account with this.
+pub fn use_native_account_credentials(
     generation: impl Fn() -> u64 + Send + Sync + 'static,
-    ready_generation: fn(&App) -> Option<u64>,
     token: impl Fn() -> Result<Secret, Error> + Send + Sync + 'static,
 ) {
     let _ = ACCOUNT.set(Account {
         generation: Box::new(generation),
-        ready_generation,
+        #[cfg(feature = "gpui")]
+        ready_generation: None,
         token: Box::new(token),
     });
 }
@@ -198,17 +209,6 @@ pub(crate) fn generation() -> Option<u64> {
         crate::Backend::Nett => account
             .wrapping_shl(ORGANISATION_BITS)
             .wrapping_add(crate::nett::scope::generation() & ORGANISATION_MASK),
-    })
-}
-
-/// Whether the product has a usable session for this client's account
-/// generation. A NETT client's lease also names its organisation, so it is
-/// compared with the current lease as a whole.
-pub(crate) fn ready(cx: &App, lease: Option<u64>) -> bool {
-    ACCOUNT.get().is_some_and(|account| {
-        (account.ready_generation)(cx).is_some_and(|ready| {
-            (account.generation)() == ready && lease.is_some() && lease == generation()
-        })
     })
 }
 

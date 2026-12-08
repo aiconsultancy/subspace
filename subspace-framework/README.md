@@ -20,7 +20,8 @@ Status: early (0.1). The API will change between minor versions.
 
 | Feature | Modules | For |
 | --- | --- | --- |
-| `space` (default) | `core`, `agent_model`, `agent_tools`, `charts`, `contracts`, `search`, `web`, `github_auth`, `account`, `dashboard`, `lucide`, `client_github` | Spaces and clients |
+| `client` | `core`, `agent_tools`, `contracts`, `search`, `web`, `account` | UI-free services for a headless or mobile client that does not build GPUI |
+| `space` (default) | `agent_model`, `charts`, `github_auth`, `dashboard`, `lucide`, `client_github` (implies `client`) | Spaces and desktop clients |
 | `agent` | `agent`, with the Pi and ACP chat engines | Spaces that run the chat runtime directly |
 | `host` | `shell`, `board_command`, `chat`, `mcp`, `search_ui`, `update`, `entra_auth`, `workos_auth` (implies `space` and `agent`) | App binaries only |
 | `copilot` | the Copilot chat engine in `agent`, through the Copilot SDK (implies `agent`) | App binaries that offer Copilot chat |
@@ -56,6 +57,8 @@ tells the shell which build it is.
 
 `product` (the GPUI-free product descriptor types) is always present, so
 `default-features = false` gives a fast build for packaging helpers.
+`default-features = false, features = ["client"]` gives the UI-free services
+alone, which is what a mobile client builds.
 
 ## A minimal Space
 

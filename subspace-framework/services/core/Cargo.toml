@@ -15,7 +15,6 @@ chrono.workspace = true
 subspace-product.workspace = true
 dirs.workspace = true
 hex.workspace = true
-keyring.workspace = true
 keyring-core.workspace = true
 rand.workspace = true
 regex.workspace = true
@@ -34,6 +33,16 @@ zeroize.workspace = true
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 rustix = { workspace = true, features = ["process"] }
+
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+# keyring's v1 stores: macOS Keychain, Windows Credential Manager and the
+# Secret Service. iOS installs the protected store through keyring-core.
+keyring.workspace = true
+
+# keyring's `v1` API rejects iOS, so `keychain/ios.rs` installs this protected
+# data store itself as keyring-core's default.
+[target.'cfg(target_os = "ios")'.dependencies]
+apple-native-keyring-store = { version = "1", features = ["protected"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [

@@ -3,6 +3,7 @@ use crate::{
     hub::{Hub, HubSnapshot, HubStatus},
 };
 use serde_json::{Value, json};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use subspace_framework::client_test_support::{Mock, Request};
 mod activity;
@@ -123,6 +124,42 @@ pub(crate) fn common_path(path: &str) -> (u16, String) {
         ),
         _ => (404, "{}".into()),
     }
+}
+
+/// A gate that holds the first request open until the test has signalled
+/// readiness: the handler sets the first flag and waits for the second.
+pub(crate) type Gate = Arc<(Mutex<(bool, bool)>, Condvar)>;
+
+pub(crate) fn gate() -> Gate {
+    Arc::new((Mutex::new((false, false)), Condvar::new()))
+}
+
+/// The blocked first response: mark the request started, wait for the test,
+/// then answer with `status`.
+pub(crate) fn blocked_response(gate: &Gate, status: u16) -> (u16, String) {
+    let (lock, condvar) = &**gate;
+    let mut state = lock.lock().unwrap();
+    state.0 = true;
+    condvar.notify_all();
+    while !state.1 {
+        state = condvar.wait(state).unwrap();
+    }
+    (status, String::new())
+}
+
+/// Wait until the first bootstrap request is in flight, signal readiness while
+/// it is still Loading, then let the request finish.
+pub(crate) fn latch_while_starting(hub: &Hub, gate: &Gate, ready: impl FnOnce() -> bool) {
+    let (lock, condvar) = &**gate;
+    let state = lock.lock().unwrap();
+    let (mut state, timeout) = condvar
+        .wait_timeout_while(state, Duration::from_secs(10), |state| !state.0)
+        .unwrap();
+    assert!(!timeout.timed_out(), "bootstrap did not start");
+    hub.reconnect_when(ready);
+    state.1 = true;
+    drop(state);
+    condvar.notify_all();
 }
 
 /// Waits for the hub to reach a state. Passing runs return as soon as it

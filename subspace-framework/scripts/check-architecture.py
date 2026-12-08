@@ -77,6 +77,29 @@ def headless_dependency_violation(directory: Path, package: dict, dependency: di
     return None
 
 
+def client_packages(all_packages: dict[Path, dict]) -> set[str]:
+    """The packages the facade's UI-free `client` feature enables."""
+    facade = next((package for package in all_packages.values()
+                   if package["name"] == "subspace-framework"), None)
+    if facade is None:
+        return set()
+    by_key = {(dependency.get("rename") or dependency["name"]): dependency["name"]
+              for dependency in facade.get("dependencies", [])}
+    features = facade.get("features", {}).get("client", [])
+    return {by_key[key[4:]] for key in features
+            if key.startswith("dep:") and key[4:] in by_key}
+
+
+def client_gpui_violation(package: dict, dependency: dict, clients: set[str]) -> str | None:
+    """Keep every package in the facade's `client` feature free of GPUI."""
+    name = dependency["name"]
+    if package["name"] not in clients or not (name == "gpui" or name.startswith("gpui-")):
+        return None
+    kind = dependency.get("kind") or "normal"
+    return (f"{package['name']} -> {name} ({kind}): "
+            "the facade's `client` feature permits no GPUI dependencies")
+
+
 def test_support_violation(package: dict, dependency: dict,
                            source: tuple[str, str | None]) -> str | None:
     """Offline client fixtures are dev-only, except as the facade's optional feature."""
@@ -124,11 +147,13 @@ def package_location_violations(directory: Path, package: dict) -> list[str]:
 def violations(all_packages: dict[Path, dict]) -> list[str]:
     """Collect package-location, dependency and source-reference policy failures."""
     failures = []
+    clients = client_packages(all_packages)
     for directory, package in all_packages.items():
         failures.extend(package_location_violations(directory, package))
         source = group(directory)
         for dependency in package["dependencies"]:
-            failure = dependency_violation(directory, package, dependency, source)
+            failure = (dependency_violation(directory, package, dependency, source)
+                       or client_gpui_violation(package, dependency, clients))
             if failure is not None:
                 failures.append(failure)
     return failures + architecture_source.violations(ROOT, all_packages, group, allowed_package)

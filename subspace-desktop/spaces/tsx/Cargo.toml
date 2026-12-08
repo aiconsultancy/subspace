@@ -8,7 +8,7 @@ publish.workspace = true
 
 [dependencies]
 async-trait = "0.1"
-subspace-framework.workspace = true
+subspace-framework = { workspace = true, features = ["space"] }
 gpui-kit.workspace = true
 hex.workspace = true
 serde.workspace = true
