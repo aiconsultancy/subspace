@@ -111,7 +111,6 @@ impl RichTextContext {
     /// Mark a custom inline link during its secondary mouse-down, before the
     /// containing text menu opens. With the GPUI Kit text patch enabled,
     /// Markdown links record their destinations automatically.
-    // qual:api — called by app Spaces for their own inline references.
     pub fn mark_link(&self, url: impl Into<String>) {
         self.set_link(Some(url.into()));
     }

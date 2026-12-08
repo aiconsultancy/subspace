@@ -8,6 +8,7 @@ use crate::config;
 
 impl SettingsFile {
     /// An explicitly saved empty list is a choice, just like a populated one.
+    // qual:api — consumed by the Desktop Projects Space in its separate workspace.
     pub fn has_saved_repos(&self) -> bool {
         self.root.contains_key("repos")
     }
