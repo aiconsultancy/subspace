@@ -43,9 +43,20 @@ impl Removed {
         serde_json::to_string(&self.0).unwrap_or_default()
     }
 
+    /// `buffers` removed while they held no line, as tests need.
+    // qual:test_helper
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn of(buffers: &[BufferKey]) -> Self {
+        let mut removed = Self::default();
+        for buffer in buffers {
+            removed.insert(buffer, None);
+        }
+        removed
+    }
+
     /// Remembers `buffer` as removed after its newest line at `since`. The
     /// server buffer stays.
-    pub fn insert(&mut self, buffer: &BufferKey, since: Option<DateTime<Utc>>) {
+    pub(crate) fn insert(&mut self, buffer: &BufferKey, since: Option<DateTime<Utc>>) {
         if buffer.target == Target::Server {
             return;
         }

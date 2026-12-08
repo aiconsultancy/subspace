@@ -94,8 +94,7 @@ mod tests {
 
     #[test]
     fn left_channels_are_not_joined_at_startup() {
-        let mut removed = Removed::default();
-        removed.insert(&channel("#Ops"), None);
+        let removed = Removed::of(&[channel("#Ops")]);
         let networks = initial(&[with_channels(&["#ops secret", "#crew"])], &removed);
         assert_eq!(networks[0].channels, ["#crew"]);
         assert_eq!(networks[0].id, config().id, "nothing else changes");
@@ -105,8 +104,7 @@ mod tests {
     fn an_unchanged_network_keeps_running_as_it_is() {
         let saved = [with_channels(&["#ops", "#crew"])];
         let running = initial(&saved, &Removed::default());
-        let mut removed = Removed::default();
-        removed.insert(&channel("#ops"), None);
+        let removed = Removed::of(&[channel("#ops")]);
         assert_eq!(
             next((&saved, &saved), &running, &removed),
             running,

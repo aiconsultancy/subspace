@@ -241,8 +241,17 @@ impl Requests {
         }
     }
 
+    /// Requests that ended as `ended` says, oldest first, as tests need.
+    // qual:test_helper
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn ended(ended: &[(String, Ending)]) -> Self {
+        let mut requests = Self::default();
+        requests.load(ended);
+        requests
+    }
+
     /// Loads the endings the store kept, oldest first.
-    pub fn load(&mut self, ended: &[(String, Ending)]) {
+    pub(crate) fn load(&mut self, ended: &[(String, Ending)]) {
         ended
             .iter()
             .for_each(|(id, ending)| _ = self.ended.insert(id, *ending));
