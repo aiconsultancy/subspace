@@ -40,6 +40,17 @@ Desktop Pair a phone or tablet. Covers REQ-01.
   the Settings view showing it goes, or when the account changes. Switching
   to another Settings page only hides the screen: the invite stays open,
   and is shown again on return, until it expires within 5 minutes.
+- Quitting the app sends one cancellation, which the app waits for only
+  within its quit timeout (200 ms). An invite it misses stays usable until
+  it expires, within 5 minutes.
+- While a phone invite request is in flight, the device, sign-in and
+  browser invites for the signed-in person wait, because the API revokes a
+  person's earlier pending invites when a request commits.
+- The countdown ends at whichever comes first of a monotonic deadline and a
+  wall-clock deadline, both from the time left that the API's clock gave
+  the invite, so sleep cannot keep an expired code on screen. When the last
+  status read fails, the screen says it couldn't confirm and offers
+  **Check again** instead of calling the invite expired.
 - `ca` is the SHA-256 of the first certificate in the network profile's
   `api_ca_pem`, the certificate Desktop's API client trusts as its only
   root. A profile whose `irc_ca_pem` names a different certificate, or that
@@ -56,9 +67,11 @@ Fixture captures in Twilight Two, with their Capn cards and specs, are in
 
 - `phone-pair-entry-review.png`: Headscale settings before and after.
 - `phone-pair-creating-review.png`, `phone-pair-showing-review.png`,
-  `phone-pair-expired-review.png`, `phone-pair-paired-review.png`,
-  `phone-pair-failed-review.png` and `phone-pair-sign-in-only-review.png`:
-  each state.
+  `phone-pair-expired-review.png`, `phone-pair-unconfirmed-review.png`,
+  `phone-pair-paired-review.png`, `phone-pair-failed-review.png` and
+  `phone-pair-sign-in-only-review.png`: each state.
+- `phone-pair-self-invites-wait-review.png`: self-invites waiting on a
+  phone invite request.
 
 `make capture` with `CAPTURE_PHONE_PAIRING` reproduces them
 ([Desktop capture](../../../subspace-desktop/docs/capture.md)).
