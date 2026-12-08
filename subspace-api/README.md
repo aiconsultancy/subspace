@@ -1518,17 +1518,31 @@ from the request's `Host`.
 ### Redeeming an invite
 
 An invite is one line: `spair1.` followed by the unpadded base64url encoding of 48
-bytes, 71 characters in all. A client treats it as opaque apart from the prefix,
-which is its version. It is sent only in the request body, never in a URL, a query
-or a header, with one exception: the fragment of a pairing link. The link is
-`subspace://pair#` followed by form-encoded fields: `v` (`1`), `api` (the API's
-HTTPS origin), `invite`, `exp` (Unix seconds), and optionally `control` (the
-Headscale coordinator's HTTPS URL), `key` (a Headscale pre-auth key, which needs
-`control`) and `ca` (a SHA-256 fingerprint of a private CA). Clients reject
-unknown and repeated fields, an unknown version, a missing required field, a
-non-HTTPS address and an expired link. A fragment is never sent to a server, so
-the invite stays out of request lines and proxy logs. The desktop's encoder and
-parser are in `subspace-desktop/clients/subspace-api/src/pairing_link.rs`.
+bytes, 71 characters in all. A client checks the `spair1.` prefix, that 64
+characters follow it, and that they are from `A-Z`, `a-z`, `0-9`, `-` and `_`.
+The prefix is its version. It is sent only in the request body, never in a URL,
+a query or a header, with one exception: the fragment of a pairing link.
+
+The link is `subspace://pair#` followed by `&`-separated form-encoded fields:
+`v` (`1`), `api` (the API's HTTPS origin), `invite`, `exp` (Unix seconds), and
+optionally `control` (the Headscale coordinator's HTTPS origin), `key` (a
+Headscale pre-auth key, which needs `control`) and `ca` (the SHA-256 of the
+private root certificate's DER encoding, 64 hex digits, written lowercase and
+accepted in either case). An origin is `https://host[:port]` in canonical form,
+optionally followed by one `/`. It has no credentials, query, fragment or other
+path, no whitespace or backslash, no IPv4 shorthand, port 0 or uppercase host,
+and no non-ASCII host: write a punycode host instead. A key is printable ASCII
+without spaces.
+
+Clients trim surrounding whitespace before parsing. They reject an empty field,
+a malformed percent escape, text that is not UTF-8, an unknown or repeated field,
+an unknown version, a missing required field and a link longer than 2048 bytes.
+A device rejects a link more than 5 minutes past `exp` by the device clock; the
+API judges expiry. A fragment is never sent to a server, so the invite stays out
+of request lines and proxy logs. The desktop's encoder and parser are in
+`subspace-desktop/clients/subspace-api/src/pairing_link.rs`, and
+`subspace-desktop/clients/subspace-api/tests/pairing_link_vectors.json` holds the
+shared test vectors.
 
 The workstation generates an Ed25519 key (the algorithm every client implements;
 ECDSA P-256 is also accepted) and a self-signed certificate for it, as an agent's

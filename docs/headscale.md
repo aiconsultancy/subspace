@@ -312,8 +312,8 @@ during phone setup. Keep device enrolment and the person's Subspace
 pairing invite in the authorised device-pairing flow. The one place a
 pairing invite travels in a URL is the fragment of a `subspace://pair#`
 link, which no server receives. A pairing link's QR code carries the invite
-and any pre-auth key, so print or export it only locally, for the person it
-is for, and discard it after use.
+and any pre-auth key. Print it only locally, for the person it is for. The
+link is single use and valid for 5 minutes, so discard it after use.
 
 ## Maintain the coordinator
 
