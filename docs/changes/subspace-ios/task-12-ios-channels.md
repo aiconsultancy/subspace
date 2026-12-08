@@ -23,7 +23,7 @@ Channels in the app. Covers REQ-07, REQ-08.
 
 ## Work
 
-- [ ] Server discovery, credentials, channel and DM lists with counts, reading with formatting, sending, history catch-up and local history.
+- [ ] Server discovery, credentials, the per-installation IRC connection ID (REQ-07), channel and DM lists with counts, reading with formatting, sending, history catch-up and local history.
 
 ## Acceptance and verification
 

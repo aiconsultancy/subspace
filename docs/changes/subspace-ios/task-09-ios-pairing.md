@@ -8,14 +8,15 @@ approval:
 depends-on:
   - task-05-ios-scaffold.md
   - task-07-mobile-core.md
+  - task-15-api-pairing.md
 work-items: []
 ---
 
-# Task 09: Pair the app
+# Task 09: Pair the app with a sign-in invite
 
 ## Objective and coverage
 
-Pair the app. Covers REQ-04, REQ-09, REQ-12.
+Pair the app with a sign-in invite. Covers REQ-04 steps 2 to 5, REQ-09 except leaving the tailnet, and REQ-12. Links that carry a Headscale key are refused until task 10.
 
 ## Scope and prerequisites
 
@@ -23,11 +24,11 @@ Pair the app. Covers REQ-04, REQ-09, REQ-12.
 
 ## Work
 
-- [ ] Open the link from the camera, an in-app scanner and Paste link; create the P-256 Secure Enclave key; redeem; confirm with `GET /api/v1/me`; store the identity in the Keychain; handle revocation.
+- [ ] Open the link from the camera, an in-app scanner and Paste link; create the P-256 Secure Enclave key; redeem; confirm with `GET /api/v1/me`; store the pending identity before redemption and confirm with `GET /api/v1/me` when the response is lost; store the identity in the Keychain; wipe only on the revocation problem type.
 
 ## Acceptance and verification
 
-- [ ] Unit tests with a fake API; A-03, A-04 and A-11 on the simulator.
+- [ ] Unit tests with a fake API; A-03, A-04, A-11, A-15 and A-16 on the simulator.
 
 ## Evidence
 

@@ -36,8 +36,8 @@ A paired Desktop offers **Pair a phone or tablet**. It creates an invite with
 `POST /api/v1/me/pairing/invites` that expires in 5 minutes, then shows a QR
 code and a **Copy link** button for the pairing link. The screen counts down
 to expiry, offers a new invite when it expires, and shows **Paired** with the
-device's label once `GET /api/v1/me/pairing/invites/{id}` reports it used.
-Closing the screen revokes an unused invite.
+device's label once `GET /api/v1/me/pairing/invites/{id}` reports it used
+(REQ-03). Closing the screen cancels an unused invite (REQ-03).
 
 When the Desktop itself uses the deployment's managed Headscale, the invite
 includes a single-use Headscale pre-auth key. Otherwise it is a sign-in
@@ -57,17 +57,33 @@ The pairing link is `subspace://pair#<fields>`, with fields in
 | `exp` | yes | Invite expiry, Unix seconds |
 | `control` | with `key` | Headscale coordinator URL |
 | `key` | no | Headscale pre-auth key |
-| `ca` | no | SHA-256 fingerprint of a private CA for the API and IRC |
+| `ca` | no | SHA-256 fingerprint of a private root certificate for the API and IRC |
 
 The app rejects a link with an unknown version, a missing required field, a
 non-HTTPS `api` or `control`, or an expiry in the past. Desktop never writes
 the link to a log, a file or the clipboard history beyond the user's own copy.
 
-### REQ-03: Change the API contract for the link
+`ca` is for deployments whose API and IRC certificates chain to a private
+root. The fingerprint pins that root; it does not carry it. Such a
+deployment must send the root in the certificate chain its servers present,
+so the phone can match it before sending any credential. Where the servers do
+not send it, pairing stops with a message naming that cause. Deployments with
+publicly trusted certificates leave `ca` out.
 
-The API contract and `docs/headscale.md` allow the pairing link of REQ-02 as
-the one place an invite travels in a URL, and only in its fragment. Invite
-redemption, expiry, single use and revocation behave as before.
+### REQ-03: API changes for phone pairing
+
+- The API contract and `docs/headscale.md` allow the pairing link of REQ-02
+  as the one place an invite travels in a URL, and only in its fragment.
+- A member can cancel a pending invite they issued with
+  `DELETE /api/v1/me/pairing/invites/{id}`. Cancelling an invite that has
+  just been redeemed fails without revoking the new device.
+- `GET /api/v1/me/pairing/invites/{id}` reports, once the invite is used, the
+  redeeming device's ID and label.
+- A request signed by a revoked device, and an IRC sign-in with its password,
+  is refused with a problem type that names revocation, distinct from an
+  invalid or expired token.
+
+Invite redemption, expiry and single use behave as before.
 
 ### REQ-04: Pair the app
 
@@ -80,12 +96,18 @@ app, or from **Paste link**. It then:
 3. Creates a P-256 key in the Secure Enclave, or in the Keychain where the
    Secure Enclave is unavailable (the simulator), and a self-signed
    certificate for it.
-4. Redeems the invite with the label `<device model> (<device name>)`.
-5. Confirms the identity with a signed `GET /api/v1/me` and shows the
-   member's name.
+4. Saves the key reference and certificate as a pending identity in
+   device-only Keychain storage, then redeems the invite with the label
+   `<device model> (<device name>)`.
+5. Confirms the identity with a signed `GET /api/v1/me`, promotes the
+   pending identity and shows the member's name.
 
-The app discards the invite and pre-auth key after use. An expired, used or
-revoked invite shows that reason and asks for a new link. Pairing to a
+If redemption fails or its response is lost, the app checks with a fresh
+signed `GET /api/v1/me` before giving up: the API may have redeemed the
+invite already. The app discards the invite and pre-auth key after use. It
+reports an expired link from `exp` before contacting the API; any other
+refused invite shows that the invite can no longer be used and asks for a
+new link, since the API does not say why. Pairing to a
 second deployment is out of scope; pairing again replaces the identity
 after confirmation.
 
@@ -136,7 +158,10 @@ A paired member can:
 
 The app signs in to each server with a credential from
 `POST /api/v1/me/irc-credential`, using the SASL account
-`<account>@<device id>`. It renews the credential before it expires.
+`<account>@<connection id>`. As on Desktop, the connection ID is 16 random
+hexadecimal digits generated once per installation and kept in the Keychain;
+it is not the API's device ID. The app renews the credential before it
+expires.
 
 ### REQ-08: Reconnect and catch up
 
@@ -149,9 +174,11 @@ back.
 ### REQ-09: Revoke a device
 
 After the member or an admin revokes the device, the app's next API request
-or IRC sign-in fails. The app then removes its identity and cached data,
-leaves the tailnet and returns to pairing. The member's other devices keep
-working.
+or IRC sign-in is refused with the revocation problem type of REQ-03. Only
+then does the app remove its identity and cached data, leave the tailnet and
+return to pairing. Any other refusal, such as an expired token or IRC
+password, keeps the identity and data and retries with fresh credentials.
+The member's other devices keep working.
 
 ### REQ-10: iPad
 
@@ -180,7 +207,7 @@ issues.
 | --- | --- | --- | --- |
 | A-01 | 01, 02, 04, 05 | On cellular with Wi-Fi off, scan the Desktop QR code on a fresh install for a Headscale deployment. | Pairing completes with no VPN prompt and no Tailscale app; the app shows the member's name; Desktop shows **Paired** with the device label. |
 | A-02 | 01, 04, 05 | With the Tailscale app connected, scan a sign-in invite from a Desktop on the existing network. | The app pairs without starting an embedded node and Settings shows **Existing network** in use. |
-| A-03 | 02, 04 | Open a link whose `exp` has passed, then one that was already used. | Each shows its reason and offers to pair again; nothing is stored. |
+| A-03 | 02, 04 | Open a link whose `exp` has passed, then one that was already used. | The first reports the expiry without contacting the API; the second reports that the invite can no longer be used. Each offers to pair again and stores nothing. |
 | A-04 | 02 | Open a link with `v=2`, or with `api=http://…`. | The app refuses it and stores nothing. |
 | A-05 | 05 | In Automatic, reject the API with 401 over the existing network. | The app reports the sign-in failure and does not start the embedded node. |
 | A-06 | 06 | Comment on an issue, create one, then change its state while Desktop shows it. | Both clients show the changes; Desktop shows them live. |
@@ -192,6 +219,20 @@ issues.
 | A-12 | 10 | On iPad with a keyboard, use ⌘K to open an issue and ⌘↩ to send a message. | Both work in Split View and in Stage Manager. |
 | A-13 | 11 | Run Desktop's existing tests and checks after the refactor. | They pass, and Channels and Issues behave as before. |
 | A-14 | 12 | Search logs and a crash report after pairing and sending messages. | No invite, pre-auth key, IRC password or device token appears. |
+| A-15 | 04 | Drop the redemption response after the API has committed it. | The app confirms with `GET /api/v1/me` and finishes pairing. |
+| A-16 | 09 | Let the IRC password and the device token expire while offline. | The app keeps its identity and data and reconnects with fresh credentials. |
+| A-17 | 02 | Pair with `ca` set against servers that do not send the private root. | Pairing stops before sending any credential, naming the missing root. |
+| A-18 | 01, 03 | Close the Desktop pairing screen before the phone redeems. | The invite is cancelled and the phone's later redemption is refused. |
+
+## Revisions
+
+- 8 December 2026, after the first model reviews: REQ-03 gains the member
+  invite cancellation, redeemed-device details and a revocation problem type
+  that REQ-01 and REQ-09 need. REQ-02 states how a private root is matched.
+  REQ-04 recovers a lost redemption response. REQ-07 defines the IRC
+  connection ID. REQ-09 wipes data only on a definitive revocation. Added
+  A-15 to A-18. These refine the approved behaviour; the owner is asked to
+  confirm them.
 
 ## Exclusions and unresolved decisions
 

@@ -7,6 +7,7 @@ approval:
   date: null
 depends-on:
   - task-02-pairing-link.md
+  - task-15-api-pairing.md
 work-items: []
 ---
 
@@ -23,7 +24,7 @@ Desktop Pair a phone or tablet. Covers REQ-01.
 ## Work
 
 - [ ] Add Pair a phone or tablet beside the existing invite actions, creating a 5-minute invite and showing the QR code, Copy link, countdown, renewal and Paired state.
-- [ ] Revoke an unused invite when the screen closes.
+- [ ] Cancel an unused invite when the screen closes, with `DELETE /api/v1/me/pairing/invites/{id}`, and show the redeemed device's label from the invite status.
 - [ ] Fixture capture of each state for review.
 
 ## Acceptance and verification

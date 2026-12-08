@@ -54,7 +54,7 @@ The work lands as a series of pull requests, each leaving `main` working.
 
 ## Acceptance criteria
 
-- [ ] Acceptance examples A-01 to A-14 pass on a physical iPhone and iPad.
+- [ ] Acceptance examples A-01 to A-18 pass on a physical iPhone and iPad.
 - [ ] Desktop's checks (`make check`, `make quality`) and the Framework's
       pass after every shared Rust change (A-13).
 - [ ] `subspace-ios` builds and its unit tests pass in CI on every pull
@@ -68,11 +68,12 @@ The work lands as a series of pull requests, each leaving `main` working.
   `IPHONEOS_DEPLOYMENT_TARGET=18.0`.
 - App: the `subspace-ios` scripts' unit test plan on the simulator, and the
   layout and doc checks.
-- Devices: A-01 to A-14 by hand, with a test deployment and Headscale.
+- Devices: A-01 to A-18 by hand, with a test deployment and Headscale.
 
 ## Dependencies, risks, and release conditions
 
-- Embedded pairing (task 10) waits for open question 7 in the specification.
+- Embedded pairing and the embedded network (task 10) wait for open
+  question 7 in the specification. Task 09 pairs with sign-in invites only.
 - libtailscale has unfinished App Store packaging upstream; the app builds
   its own framework from a pinned commit and audits its privacy manifest.
 - `keyring` has no usable default store on iOS at run time; the app keeps its
@@ -85,16 +86,17 @@ The work lands as a series of pull requests, each leaving `main` working.
 | Task | Covers | Depends on |
 | --- | --- | --- |
 | [01 Split GPUI from the API client](task-01-api-client-split.md) | REQ-11 | |
-| [02 Pairing link and contract](task-02-pairing-link.md) | REQ-02, REQ-03 | |
-| [03 Shared Channels state](task-03-irc-core.md) | REQ-07, REQ-08, REQ-11 | |
-| [04 Shared issue logic](task-04-issues-core.md) | REQ-06, REQ-11 | |
+| [02 Pairing link and contract](task-02-pairing-link.md) | REQ-02, REQ-03 (contract text) | |
+| [03 Shared Channels state](task-03-irc-core.md) | REQ-07, REQ-08, REQ-11 | 01 |
+| [04 Shared issue logic](task-04-issues-core.md) | REQ-06, REQ-11 | 01 |
 | [05 Scaffold the app](task-05-ios-scaffold.md) | REQ-10 | |
-| [06 Desktop Pair a phone or tablet](task-06-desktop-pair-phone.md) | REQ-01 | 02 |
+| [06 Desktop Pair a phone or tablet](task-06-desktop-pair-phone.md) | REQ-01 | 02, 15 |
 | [07 Mobile core and XCFramework](task-07-mobile-core.md) | REQ-11 | 01, 02, 03, 04 |
 | [08 SOCKS5 and supplied connections](task-08-client-proxies.md) | REQ-05 | 01 |
-| [09 Pair the app](task-09-ios-pairing.md) | REQ-04, REQ-09, REQ-12 | 05, 07 |
-| [10 Network modes and TailscaleKit](task-10-ios-network.md) | REQ-05 | 08, 09 |
+| [09 Pair the app with a sign-in invite](task-09-ios-pairing.md) | REQ-04 steps 2 to 5, REQ-09 except leaving the tailnet, REQ-12 | 05, 07, 15 |
+| [10 Network modes, TailscaleKit and embedded pairing](task-10-ios-network.md) | REQ-04 step 1, REQ-05, REQ-09 leaving the tailnet | 08, 09 |
 | [11 Issues in the app](task-11-ios-issues.md) | REQ-06 | 07, 09 |
 | [12 Channels in the app](task-12-ios-channels.md) | REQ-07, REQ-08 | 07, 09 |
 | [13 iPad layout and shortcuts](task-13-ipad.md) | REQ-10 | 11, 12 |
 | [14 Device acceptance](task-14-device-acceptance.md) | All | 06, 10, 11, 12, 13 |
+| [15 API changes for phone pairing](task-15-api-pairing.md) | REQ-03 (cancellation, redeemed device, revocation problem) | |

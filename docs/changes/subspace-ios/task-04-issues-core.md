@@ -5,7 +5,8 @@ created: "2026-12-08"
 approval:
   by: Jack
   date: "2026-12-08"
-depends-on: []
+depends-on:
+  - task-01-api-client-split.md
 work-items: []
 ---
 

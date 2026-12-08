@@ -13,7 +13,7 @@ work-items: []
 
 ## Objective and coverage
 
-Pairing link and contract. Covers REQ-02, REQ-03.
+Pairing link and contract. Covers REQ-02 and the contract text of REQ-03.
 
 ## Scope and prerequisites
 
