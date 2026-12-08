@@ -3,6 +3,39 @@ use gpui_kit::{TestAppContext, test::TestWindowExt as _};
 use super::{has, json, offline_with, opened, render, settle_board};
 
 #[gpui_kit::test]
+fn a_project_access_change_closes_the_document_reader(cx: &mut TestAppContext) {
+    let fixture = offline_with(|request| {
+        let value = match request.path.as_str() {
+            "/api/v1/issues/1/documents" => json!({
+                "items":[{"id":"document-1","reference":"SUB-DOC-1","title":"Sample guide",
+                    "revision":5,"type":"spec","archived":false}],"nextCursor":null
+            }),
+            "/api/v1/documents/SUB-DOC-1/revisions/5" => json!({
+                "title":"Sample guide","content":"## Sample content","number":5
+            }),
+            _ => return None,
+        };
+        Some((200, value.to_string()))
+    });
+    let (board, cx) = opened(&fixture, cx);
+    settle_board(&board, cx, |board| board.issue_view.documents.has_rows());
+    board.update(cx, |board, cx| {
+        assert!(board.follow_document_url("subspace-document:SUB-DOC-1/5", cx));
+        board.follow_project_access(board.scope_epoch, cx);
+    });
+    render(cx);
+    assert!(has(cx, "document-reader"));
+
+    board.update(cx, |board, cx| {
+        board.follow_project_access(board.scope_epoch + 1, cx);
+        assert!(board.document.is_none());
+        assert!(!board.issue_view.documents.has_rows());
+    });
+    render(cx);
+    assert!(!has(cx, "document-reader"));
+}
+
+#[gpui_kit::test]
 fn issue_documents_are_visible_and_a_pinned_link_reads_the_saved_revision(cx: &mut TestAppContext) {
     let fixture = offline_with(|request| {
         let value = match request.path.as_str() {

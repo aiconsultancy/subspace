@@ -155,6 +155,11 @@ pub(crate) fn scoped_project(issues: &Issues, current: Option<ProjectScope>) -> 
 }
 
 pub(crate) fn project_in_scope(issues: &Issues, scope: &ProjectScope) -> bool {
+    if issues.projects.iter().any(|project| {
+        project.key == scope.key() && project.directly_accessible() && project.archived_at.is_none()
+    }) {
+        return true;
+    }
     if issues.not_a_member {
         return false;
     }
@@ -171,10 +176,15 @@ pub(crate) fn project_in_scope(issues: &Issues, scope: &ProjectScope) -> bool {
 /// Whether the scope has no projects to list: someone in no initiative, or
 /// an initiative without projects.
 pub(crate) fn no_initiative_projects(issues: &Issues) -> bool {
-    issues.not_a_member
-        || (!initiative_by_filter()
-            && issues.initiative_id.is_some()
-            && issues.project == ProjectScope::AllProjects)
+    let has_direct_project = issues
+        .projects
+        .iter()
+        .any(|project| project.directly_accessible() && project.archived_at.is_none());
+    !has_direct_project
+        && (issues.not_a_member
+            || (!initiative_by_filter()
+                && issues.initiative_id.is_some()
+                && issues.project == ProjectScope::AllProjects))
 }
 
 fn active_projects<'a>(
@@ -182,7 +192,9 @@ fn active_projects<'a>(
     initiative: &'a str,
 ) -> impl Iterator<Item = &'a Project> {
     projects.iter().filter(|project| {
-        project.archived_at.is_none() && project.initiative_id.as_deref() == Some(initiative)
+        project.archived_at.is_none()
+            && (project.initiative_id.as_deref() == Some(initiative)
+                || project.directly_accessible())
     })
 }
 

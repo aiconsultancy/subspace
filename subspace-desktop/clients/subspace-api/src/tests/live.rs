@@ -151,7 +151,7 @@ async fn reads_fragmented_events_and_multiple_events_in_one_chunk() {
     let mut stream = connect(&server).await.unwrap();
     let mut peer = server.peer();
     peer.chunk(b"event: ready\r");
-    peer.chunk(b"\ndata: null\r\n\r\nevent: heartbeat\ndata: null\n\nevent: issue");
+    peer.chunk(b"\ndata: null\r\n\r\nevent: heartbeat\ndata: null\n\nevent: accessChanged\ndata: null\n\nevent: issue");
     peer.chunk(
         format!(
             "Changed\ndata: {}\n\n",
@@ -162,6 +162,7 @@ async fn reads_fragmented_events_and_multiple_events_in_one_chunk() {
     peer.close();
     assert!(matches!(stream.next().await, Ok(Record::Ready)));
     assert!(matches!(stream.next().await, Ok(Record::Other)));
+    assert!(matches!(stream.next().await, Ok(Record::AccessChanged)));
     assert!(matches!(stream.next().await, Ok(Record::Changed(hint)) if hint.version == 2));
     assert_eq!(stream.next().await.err(), Some(LiveError::Closed));
 }

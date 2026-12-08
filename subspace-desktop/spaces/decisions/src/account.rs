@@ -67,9 +67,11 @@ impl Decisions {
     /// Drops what the Space holds once the account or organisation it was
     /// read for is no longer signed in. True when it did.
     pub(crate) fn follow_account(&mut self, cx: &mut Context<Self>) -> bool {
-        if !self.account_moved() {
+        let revision = subspace_api_client::search_cache::access_revision();
+        if !self.account_moved() && revision == self.access_revision {
             return false;
         }
+        self.access_revision = revision;
         self.forget_account(cx);
         true
     }

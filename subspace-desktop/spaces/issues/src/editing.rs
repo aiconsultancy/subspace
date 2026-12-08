@@ -83,10 +83,7 @@ impl Issues {
                 .as_ref()
                 .and_then(|hub| hub.issue_write_scope())
                 .is_some()
-            && self
-                .projects
-                .iter()
-                .any(|project| project.archived_at.is_none())
+            && target::chosen_project(self).is_some()
     }
 
     pub(crate) fn can_edit_issue(&self) -> bool {
@@ -117,7 +114,7 @@ impl Issues {
     pub(crate) fn can_create_subissue(&self, detail: &IssueDetail) -> bool {
         view::searches_trackers()
             && detail.children.is_some()
-            && self.can_create_issue()
+            && self.can_edit_issue()
             && editable_detail(self).is_some_and(|open| open.fields.id == detail.fields.id)
     }
 

@@ -20,7 +20,7 @@ pub(super) fn open(board: &mut Issues, window: &mut Window, cx: &mut Context<Iss
     let options = board
         .projects
         .iter()
-        .filter(|p| p.archived_at.is_none() && Some(p.id.as_str()) != source)
+        .filter(|p| p.can_edit_work() && Some(p.id.as_str()) != source)
         .map(|p| {
             MenuOption::new(p.id.clone(), format!("{} · {}", p.key, p.name))
                 .checked(state.destination.as_ref() == Some(&p.id))

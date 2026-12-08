@@ -1,18 +1,21 @@
 use super::{Job, Shared, Task, lock};
 use crate::{
     Error, PageRequest,
-    hub::{HubStatus, IssueStatus, ReadPriority},
+    hub::{HubStatus, IssueStatus, ReadError, ReadPriority},
     model::{Project, WorkflowState},
 };
-use std::{collections::HashSet, time::Instant};
+use std::{
+    collections::{BTreeSet, HashSet},
+    time::Instant,
+};
 
 pub(super) fn bootstrap(shared: &Shared, job: &Job) {
     let started_at = Instant::now();
     let me = shared.client.me();
-    let projects = me
+    let catalogue = me
         .as_ref()
         .map_err(|error| *error)
-        .and_then(|_| shared.client.all_projects());
+        .and_then(|me| access_catalogue(&shared.client, me));
     let mut state = lock(&shared.state);
     if !job.current(&state) {
         return;
@@ -30,15 +33,22 @@ pub(super) fn bootstrap(shared: &Shared, job: &Job) {
         .as_ref()
         .map(|me| me.user_id.clone())
         .map_err(|error| *error);
-    let result = me.and_then(|me| projects.map(|projects| (me, projects)));
+    let result = me.and_then(|me| catalogue.map(|catalogue| (me, catalogue)));
     let retire = state.retire_if_account_changed(&identity, result.as_ref().err().copied());
     state.snapshot.identity = Some((started_at, identity));
     match result {
-        Ok((me, mut projects)) => {
+        Ok((
+            me,
+            AccessCatalogue {
+                mut projects,
+                initiatives,
+            },
+        )) => {
             if matches!(job.task, Task::ReloadProjects) && !retire {
                 retain_workflow_states(&mut projects, &mut state.snapshot.projects);
             }
             state.snapshot.me = Some(me);
+            state.member_initiatives = initiatives;
             state.snapshot.projects = projects;
             state.project_refresh.replaced();
             state.snapshot.status = HubStatus::Ready;
@@ -49,24 +59,71 @@ pub(super) fn bootstrap(shared: &Shared, job: &Job) {
                 resume_reads(shared, &mut state, job);
             }
         }
-        Err(error) => {
-            let reason: crate::hub::ReadError = error.into();
-            if let Some(issue) = state
-                .snapshot
-                .issue
-                .as_mut()
-                .filter(|issue| issue.detail.is_none())
-            {
-                issue.status = IssueStatus::Error(reason.clone());
-            }
-            state.snapshot.status = HubStatus::Error(reason);
-            state.snapshot.list_loading = false;
-        }
+        Err(error) => reject_catalogue(&mut state, error),
     }
     state.changed();
 }
 
+fn reject_catalogue(state: &mut super::State, error: Error) {
+    let reason: crate::hub::ReadError = error.into();
+    if let Some(issue) = state
+        .snapshot
+        .issue
+        .as_mut()
+        .filter(|issue| issue.detail.is_none())
+    {
+        issue.status = IssueStatus::Error(reason.clone());
+    }
+    state.snapshot.status = HubStatus::Error(reason);
+    state.snapshot.list_loading = false;
+}
+
+struct AccessCatalogue {
+    projects: Vec<Project>,
+    initiatives: BTreeSet<String>,
+}
+
+fn access_catalogue(
+    client: &crate::Client,
+    me: &crate::model::Me,
+) -> Result<AccessCatalogue, Error> {
+    let projects = projects_for(client, me)?;
+    let initiatives = if me.scoped_access().is_some() {
+        client
+            .member_initiatives()?
+            .into_iter()
+            .map(|initiative| initiative.id)
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
+    Ok(AccessCatalogue {
+        projects,
+        initiatives,
+    })
+}
+
+fn projects_for(client: &crate::Client, me: &crate::model::Me) -> Result<Vec<Project>, Error> {
+    match client.all_projects() {
+        Err(Error::Forbidden)
+            if me.scoped_access() == Some(crate::model::ScopedAccess::WaitingForInitiative) =>
+        {
+            Ok(Vec::new())
+        }
+        result => result,
+    }
+}
+
 pub(super) fn refresh_projects(shared: &Shared, job: &Job, revision: u64) {
+    let recheck = lock(&shared.state)
+        .snapshot
+        .me
+        .as_ref()
+        .is_some_and(crate::model::Me::supports_access_recheck);
+    if recheck {
+        revalidate_access(shared, job, revision);
+        return;
+    }
     let projects = shared.client.all_projects();
     let mut state = lock(&shared.state);
     if !job.current(&state) {
@@ -80,6 +137,55 @@ pub(super) fn refresh_projects(shared: &Shared, job: &Job, revision: u64) {
         state.project_refresh.replaced();
         state.changed();
     }
+}
+
+fn revalidate_access(shared: &Shared, job: &Job, revision: u64) {
+    let profile = shared.client.me();
+    let fresh = profile
+        .as_ref()
+        .map_err(|error| *error)
+        .and_then(|me| access_catalogue(&shared.client, me));
+    let mut state = lock(&shared.state);
+    if !job.current(&state) || !state.project_refresh.finish(revision, Instant::now()) {
+        return;
+    }
+    let previous = state.snapshot.me.as_ref();
+    let previous_scope = previous.and_then(crate::model::Me::scoped_access);
+    let changed = profile.is_ok_and(|me| {
+        previous.is_none_or(|old| old.user_id != me.user_id || previous_scope != me.scoped_access())
+    });
+    // Keep organisation-wide data offline only while no new access boundary
+    // has been learned. A failed catalogue read cannot override a new profile.
+    let still_authorised = !changed
+        && match fresh {
+            Ok(catalogue) => {
+                state.member_initiatives == catalogue.initiatives
+                    && same_project_access(&state.snapshot.projects, &catalogue.projects)
+            }
+            Err(error) => previous_scope.is_none() && ReadError::from(error).transient(),
+        };
+    if !still_authorised {
+        shared.reload_project_access(&mut state);
+        drop(state);
+        crate::search_cache::project_access_changed();
+    }
+}
+
+fn same_project_access(before: &[Project], after: &[Project]) -> bool {
+    use std::collections::BTreeMap;
+
+    let grants: BTreeMap<_, _> = before
+        .iter()
+        .map(|project| (&project.id, project))
+        .collect();
+    before.len() == after.len()
+        && after.iter().all(|project| {
+            grants.get(&project.id).is_some_and(|previous| {
+                previous.initiative_id == project.initiative_id
+                    && previous.archived_at == project.archived_at
+                    && previous.access == project.access
+            })
+        })
 }
 
 fn retain_workflow_states(fresh: &mut [Project], cached: &mut [Project]) {
@@ -172,5 +278,30 @@ fn state_pages(client: &crate::Client, project: &str) -> Result<Vec<WorkflowStat
             return Err(Error::InvalidResponse);
         }
         request.cursor = Some(cursor);
+    }
+}
+
+#[cfg(test)]
+mod access_tests {
+    use super::{Project, same_project_access};
+    use serde_json::json;
+
+    fn project(editable: bool) -> Project {
+        serde_json::from_value(json!({
+            "id": "project-fixture",
+            "key": "FIX",
+            "name": "Fixture project",
+            "defaultStateId": "todo",
+            "access": { "source": "direct", "canEditWork": editable }
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn revalidation_detects_demotion_and_revocation() {
+        let contributor = [project(true)];
+        assert!(same_project_access(&contributor, &[project(true)]));
+        assert!(!same_project_access(&contributor, &[project(false)]));
+        assert!(!same_project_access(&contributor, &[]));
     }
 }

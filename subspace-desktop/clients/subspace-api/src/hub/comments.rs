@@ -64,6 +64,14 @@ impl State {
         {
             return Some("This issue or its project is archived.");
         }
+        if self
+            .snapshot
+            .projects
+            .iter()
+            .any(|project| project.id == issue.fields.project_id && !project.can_edit_work())
+        {
+            return Some("You have read-only access to this project.");
+        }
         parent.and_then(|parent| self.reply_reason(parent))
     }
 

@@ -1,0 +1,18 @@
+{
+  "title": "Decisions with direct Viewer access",
+  "description": "The project decisions stay visible and the New decision action is hidden.",
+  "crop": [
+    0,
+    0,
+    1440,
+    500
+  ],
+  "panels": [
+    {
+      "image": "decisions-before.png"
+    },
+    {
+      "image": "decisions-viewer.png"
+    }
+  ]
+}

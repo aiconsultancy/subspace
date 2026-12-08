@@ -56,7 +56,9 @@ pub(super) fn render(
                 .then(|| div().text_color(tokens.muted).child("No milestones yet.")),
         )
         .children(rows.iter().enumerate().map(|(index, row)| {
-            let actions = (!record.project.archived)
+            let actions = record
+                .project
+                .can_edit_work()
                 .then(|| milestone_actions(row, index, rows.len(), !this.may_write(), cx));
             milestone_row(row, actions, tokens, cx)
         }))

@@ -56,12 +56,12 @@ impl Projects {
         !self.milestones_stale
             && self
                 .writable_record()
-                .is_some_and(|record| record.milestones.is_ok())
+                .is_some_and(|record| record.project.can_edit_work() && record.milestones.is_ok())
     }
 
     pub(super) fn editable_project(&self) -> Option<&PlanningProject> {
         let project = &self.writable_record()?.project;
-        project.version.map(|_| project)
+        (project.can_manage_settings() && project.version.is_some()).then_some(project)
     }
 
     pub(super) fn retain_latest_project(&mut self, project: &PlanningProject) {
@@ -102,10 +102,13 @@ impl Projects {
             if account != signed_in_generation() {
                 return Err(PlanningWriteError::Read(Error::SignInNeeded));
             }
-            if let Some(initiative) = initiative
-                && client.planning_project(&id)?.initiative_id.as_ref() != Some(&initiative)
-            {
-                return Err(PlanningWriteError::Conflict);
+            if let Some(initiative) = initiative {
+                let current = client.planning_project(&id)?;
+                if !current.directly_accessible()
+                    && current.initiative_id.as_ref() != Some(&initiative)
+                {
+                    return Err(PlanningWriteError::Conflict);
+                }
             }
             match write {
                 Write::Project(fields) => client.change_project(&id, &fields),

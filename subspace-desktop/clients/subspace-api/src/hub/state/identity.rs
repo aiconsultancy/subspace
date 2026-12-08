@@ -21,9 +21,28 @@ impl State {
         refused || changed
     }
 
+    pub(in crate::hub) fn retire_project_access(&mut self) {
+        use crate::hub::{HubStatus, IssueSnapshot, IssueStatus};
+
+        let reopen = self.snapshot.issue.as_ref().map(|issue| {
+            let status = if issue.profile_id == crate::PROFILE_ID {
+                IssueStatus::Loading
+            } else {
+                IssueStatus::Unavailable
+            };
+            IssueSnapshot::new(&issue.identifier, &issue.profile_id, status)
+        });
+        self.retire_account();
+        self.snapshot.issue = reopen;
+        self.snapshot.scope_epoch = self.snapshot.scope_epoch.wrapping_add(1);
+        self.snapshot.status = HubStatus::Loading;
+        self.changed();
+    }
+
     fn retire_account(&mut self) {
         self.snapshot.generation.0 = self.snapshot.generation.0.wrapping_add(1);
         self.snapshot.me = None;
+        self.member_initiatives.clear();
         self.snapshot.projects.clear();
         self.snapshot.issue = None;
         self.snapshot.live = crate::hub::LiveStatus::Connecting;
@@ -52,6 +71,15 @@ mod tests {
         hub::worker::{Job, Task},
     };
 
+    fn fixture_member() -> crate::model::Me {
+        serde_json::from_value(serde_json::json!({
+            "userId": "first",
+            "kind": "human",
+            "displayName": "Fixture",
+        }))
+        .unwrap()
+    }
+
     #[test]
     fn account_refusal_retires_an_in_flight_list_after_a_project_refresh() {
         let mut state = State::new("https://fixture.example", "Fixture");
@@ -65,17 +93,10 @@ mod tests {
     }
     #[test]
     fn a_new_account_cannot_reuse_the_previous_accounts_fresh_list() {
-        use crate::model::{IssueGroups, Me};
+        use crate::model::IssueGroups;
 
         let mut state = State::new("https://fixture.example", "Fixture");
-        state.snapshot.me = Some(Me {
-            user_id: "first".into(),
-            kind: "human".into(),
-            display_name: "Fixture".into(),
-            features: Vec::new(),
-            is_admin: false,
-            username: None,
-        });
+        state.snapshot.me = Some(fixture_member());
         state.install_list(IssueGroups {
             group_by: "stateType".into(),
             groups: Vec::new(),
@@ -87,18 +108,32 @@ mod tests {
         assert!(state.snapshot.me().is_none());
     }
     #[test]
-    fn an_account_switch_discards_activity_rows_and_retains_the_read_intent() {
-        use crate::{ActivityQuery, hub::ActivitySnapshot, model::Me};
+    fn a_project_access_change_drops_the_old_issue_snapshot_and_fences_pending_reads() {
+        use crate::hub::{HubStatus, IssueSnapshot, IssueStatus};
 
         let mut state = State::new("https://fixture.example", "Fixture");
-        state.snapshot.me = Some(Me {
-            user_id: "first".into(),
-            kind: "human".into(),
-            display_name: "Fixture".into(),
-            features: Vec::new(),
-            is_admin: false,
-            username: None,
-        });
+        state.snapshot.me = Some(fixture_member());
+        let mut issue = IssueSnapshot::new("FIX-1", crate::PROFILE_ID, IssueStatus::Loaded);
+        issue.milestone_name = Some("Previously visible".into());
+        state.snapshot.issue = Some(issue);
+        let in_flight = Job::new(&state, Task::Issue("FIX-1".into()));
+
+        state.retire_project_access();
+
+        assert!(!in_flight.current(&state));
+        assert_eq!(state.snapshot.status(), &HubStatus::Loading);
+        let reopened = state.snapshot.issue().unwrap();
+        assert_eq!(reopened.identifier, "FIX-1");
+        assert_eq!(reopened.status(), &IssueStatus::Loading);
+        assert!(reopened.milestone_name.is_none());
+    }
+
+    #[test]
+    fn an_account_switch_discards_activity_rows_and_retains_the_read_intent() {
+        use crate::{ActivityQuery, hub::ActivitySnapshot};
+
+        let mut state = State::new("https://fixture.example", "Fixture");
+        state.snapshot.me = Some(fixture_member());
         let query = ActivityQuery::default().project(Some("SUB"));
         state.snapshot.activity = Some(ActivitySnapshot::new(query.clone()));
 

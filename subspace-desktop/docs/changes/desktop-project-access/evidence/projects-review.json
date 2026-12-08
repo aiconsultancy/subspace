@@ -1,0 +1,18 @@
+{
+  "title": "Projects with direct Viewer access",
+  "description": "The project appears without initiative membership.",
+  "crop": [
+    0,
+    0,
+    1440,
+    450
+  ],
+  "panels": [
+    {
+      "image": "projects-before.png"
+    },
+    {
+      "image": "projects-viewer.png"
+    }
+  ]
+}

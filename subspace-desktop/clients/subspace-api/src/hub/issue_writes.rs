@@ -57,7 +57,7 @@ impl Hub {
             .snapshot
             .projects
             .iter()
-            .find(|p| p.id == id && p.archived_at.is_none())
+            .find(|p| p.id == id && p.can_edit_work())
             .map(|p| p.key.clone())
             .ok_or(IssueSaveError::Unavailable)
     }

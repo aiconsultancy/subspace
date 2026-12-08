@@ -84,6 +84,11 @@ impl Shared {
     fn enqueue(&self, state: &mut State, task: Task, priority: ReadPriority) {
         self.queue.push(Job::new(state, task), priority);
     }
+
+    fn reload_project_access(&self, state: &mut State) {
+        state.retire_project_access();
+        self.enqueue(state, Task::Bootstrap, ReadPriority::Visible);
+    }
 }
 
 impl Hub {
@@ -103,6 +108,10 @@ impl Hub {
         let hub = Self::from_client(Client::new()?, crate::service_name());
         *current = Some(Arc::downgrade(&hub.0));
         Ok(hub)
+    }
+
+    pub(crate) fn is_running(&self) -> bool {
+        shared_running(&self.0)
     }
 
     pub fn from_client(client: Client, name: &str) -> Self {

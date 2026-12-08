@@ -89,6 +89,7 @@ pub struct Decisions {
     /// Counts account changes; a return location from before one no
     /// longer returns.
     account_epoch: u64,
+    access_revision: u64,
     /// Whether the Space shows, so an account change reads the new list.
     active: bool,
     /// An account change left the search field and a menu to clear.

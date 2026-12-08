@@ -1,0 +1,27 @@
+{
+  "title": "Issues with direct Contributor access",
+  "description": "The Contributor can create an issue in the project.",
+  "crop": [
+    0,
+    0,
+    1440,
+    405
+  ],
+  "panels": [
+    {
+      "image": "issues-contributor.png",
+      "callouts": [
+        {
+          "kind": "number",
+          "at": [
+            1050,
+            110
+          ],
+          "number": 1,
+          "placement": "overlay",
+          "label": "The New issue action is available"
+        }
+      ]
+    }
+  ]
+}

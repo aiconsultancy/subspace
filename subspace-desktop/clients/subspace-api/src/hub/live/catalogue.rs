@@ -15,11 +15,12 @@ pub(in crate::hub) struct ProjectRefresh {
 }
 
 impl ProjectRefresh {
-    fn begin(&mut self, now: Instant) -> Option<u64> {
+    fn begin(&mut self, now: Instant, recheck: bool) -> Option<u64> {
         if self.pending
-            || self
-                .last
-                .is_some_and(|last| now.saturating_duration_since(last) < COOLDOWN)
+            || !recheck
+                && self
+                    .last
+                    .is_some_and(|last| now.saturating_duration_since(last) < COOLDOWN)
         {
             return None;
         }
@@ -38,14 +39,18 @@ impl ProjectRefresh {
     }
 }
 
-pub(super) fn request(weak: &Weak<Shared>, generation: crate::hub::ScopeGeneration) {
+pub(super) fn request(weak: &Weak<Shared>, generation: crate::hub::ScopeGeneration, recheck: bool) {
     let Some(shared) = weak.upgrade() else {
         return;
     };
     let mut state = lock(&shared.state);
     if state.current(generation)
-        && state.snapshot.me.is_some()
-        && let Some(revision) = state.project_refresh.begin(Instant::now())
+        && state
+            .snapshot
+            .me
+            .as_ref()
+            .is_some_and(|me| !recheck || me.supports_access_recheck())
+        && let Some(revision) = state.project_refresh.begin(Instant::now(), recheck)
     {
         shared.enqueue(
             &mut state,
@@ -64,15 +69,15 @@ mod tests {
     fn catalogue_recovery_has_one_read_at_a_time_and_cools_down_even_after_a_stale_read() {
         let mut refresh = ProjectRefresh::default();
         let start = Instant::now();
-        let revision = refresh.begin(start).unwrap();
-        assert_eq!(refresh.begin(start + COOLDOWN), None);
+        let revision = refresh.begin(start, false).unwrap();
+        assert_eq!(refresh.begin(start + COOLDOWN, true), None);
         refresh.replaced();
         let done = start + COOLDOWN;
         assert!(!refresh.finish(revision, done));
         assert_eq!(
-            refresh.begin(done + COOLDOWN - Duration::from_millis(1)),
+            refresh.begin(done + COOLDOWN - Duration::from_millis(1), false),
             None
         );
-        assert_ne!(refresh.begin(done + COOLDOWN), Some(revision));
+        assert_ne!(refresh.begin(done, true), Some(revision));
     }
 }

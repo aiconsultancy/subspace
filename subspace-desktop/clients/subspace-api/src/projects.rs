@@ -4,6 +4,7 @@
 mod configuration;
 mod fleet_checkout;
 mod payloads;
+mod project;
 mod retained;
 
 use std::collections::HashSet;
@@ -15,6 +16,7 @@ pub use configuration::{
 };
 pub use fleet_checkout::{ProjectRepositories, ProjectRepository};
 use payloads::change_body;
+pub use project::{PlanningProject, ProjectInitiative};
 pub use retained::ProjectCacheUpdate;
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -28,37 +30,6 @@ use crate::{
 };
 
 const PAGE_SIZE: u32 = 50;
-
-#[derive(Clone, Default, Deserialize, serde::Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct PlanningProject {
-    pub id: String,
-    pub key: Option<String>,
-    pub name: String,
-    pub lead_name: Option<String>,
-    pub lead_id: Option<String>,
-    pub status: String,
-    pub health: Option<String>,
-    pub priority: u8,
-    pub start_date: Option<String>,
-    pub target_date: Option<String>,
-    pub description: Option<String>,
-    pub archived: bool,
-    pub initiative_id: Option<String>,
-    pub initiative: Option<ProjectInitiative>,
-    pub version: Option<u32>,
-    pub require_frontend_design_approval: Option<bool>,
-    pub required_human_approval_types: Option<Vec<String>>,
-    pub human_approval_approvers: Option<std::collections::BTreeMap<String, String>>,
-    pub human_approval_rules: Option<std::collections::BTreeMap<String, HumanApprovalRule>>,
-    pub estimate_scale: Option<String>,
-    pub cycle_settings: Option<CycleSettings>,
-}
-
-#[derive(Clone, Deserialize, serde::Serialize, PartialEq, Eq)]
-pub struct ProjectInitiative {
-    pub name: String,
-}
 
 #[derive(Clone, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

@@ -53,8 +53,14 @@ impl PageAction {
             return None;
         }
         match this.tab {
-            Tab::Milestones if record.milestones.is_ok() => Some(Self::NewMilestone),
-            Tab::Overview if record.project.version.is_some() => Some(Self::EditProject),
+            Tab::Milestones if record.project.can_edit_work() && record.milestones.is_ok() => {
+                Some(Self::NewMilestone)
+            }
+            Tab::Overview
+                if record.project.can_manage_settings() && record.project.version.is_some() =>
+            {
+                Some(Self::EditProject)
+            }
             _ => None,
         }
     }

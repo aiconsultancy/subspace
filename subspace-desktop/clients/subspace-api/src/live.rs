@@ -91,7 +91,9 @@ pub(crate) async fn connect(
     client: &Client,
     projects: &BTreeSet<String>,
 ) -> Result<EventStream, LiveError> {
-    if projects.is_empty() || projects.len() > MAX_PROJECTS {
+    if (projects.is_empty() && client.backend == crate::Backend::Nett)
+        || projects.len() > MAX_PROJECTS
+    {
         return Err(LiveError::Refused);
     }
     let query: Vec<_> = projects

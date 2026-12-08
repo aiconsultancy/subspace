@@ -9,6 +9,7 @@ mod decision;
 mod initiative;
 mod media;
 mod person;
+mod project;
 pub use decision::{
     AgentRank, DecisionChatSource, DecisionChoices, DecisionDetail, DecisionEvidenceKind,
     DecisionIssue, DecisionIssues, DecisionListItem, DecisionMakerType, DecisionMember,
@@ -18,7 +19,8 @@ pub use decision::{
 pub use initiative::{Fleet, FleetAgent, FleetShip, MemberInitiative};
 pub use media::IssueMedia;
 pub(crate) use media::MediaBinding;
-pub use person::{Agent, Me, Person};
+pub use person::{Agent, Me, Person, ScopedAccess};
+pub use project::{Project, ProjectAccess};
 mod pull_request;
 pub use activity::{
     ActivityActor, ActivityActorType, ActivityKind, ActivityPage, ActivityReferences,
@@ -53,20 +55,6 @@ pub struct IssueGroup {
 pub struct Page<T> {
     pub items: Vec<T>,
     pub next_cursor: Option<String>,
-}
-
-#[derive(Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-#[non_exhaustive]
-pub struct Project {
-    pub id: String,
-    pub key: String,
-    pub name: String,
-    pub default_state_id: String,
-    pub initiative_id: Option<String>,
-    pub archived_at: Option<String>,
-    #[serde(skip)]
-    pub states: Vec<WorkflowState>,
 }
 
 #[derive(Clone, Deserialize)]

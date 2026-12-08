@@ -31,7 +31,7 @@ pub(super) fn available(board: &Issues, editor: &IssueEditor, field: Field) -> V
         Field::Project => board
             .projects
             .iter()
-            .filter(|project| project.archived_at.is_none())
+            .filter(|project| project.can_edit_work())
             .map(project_choice)
             .collect(),
         Field::ReadyForAgents => [false, true]

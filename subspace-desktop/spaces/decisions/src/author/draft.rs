@@ -232,7 +232,7 @@ pub(super) fn hidden_issues(detail: &DecisionDetail) -> bool {
 }
 
 fn project_picker(board: &Decisions, window: &mut Window, cx: &mut Context<Decisions>) -> Picker {
-    let active = |project: &&Project| project.archived_at.is_none();
+    let active = |project: &&Project| project.can_edit_work();
     let selected = match &board.choice.project {
         ProjectChoice::Project(key) => board
             .session

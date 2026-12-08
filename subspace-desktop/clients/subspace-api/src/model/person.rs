@@ -12,10 +12,40 @@ pub struct Me {
     pub features: Vec<String>,
     #[serde(default)]
     pub is_admin: bool,
+    #[serde(default)]
+    pub(crate) initiative_access_mode: Option<String>,
+    #[serde(default)]
+    pub(crate) access_status: Option<String>,
     /// The person's username, which is also their IRC account name. `None`
     /// from an API that does not allocate usernames.
     #[serde(default)]
     pub username: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ScopedAccess {
+    Available,
+    WaitingForInitiative,
+}
+
+impl Me {
+    pub(crate) fn supports_access_recheck(&self) -> bool {
+        self.scoped_access().is_some()
+            || self
+                .features
+                .iter()
+                .any(|name| name == "initiativeMembershipRoles")
+    }
+
+    pub fn scoped_access(&self) -> Option<ScopedAccess> {
+        (self.initiative_access_mode.as_deref() == Some("scoped")).then_some(
+            if self.access_status.as_deref() == Some("waitingForInitiative") {
+                ScopedAccess::WaitingForInitiative
+            } else {
+                ScopedAccess::Available
+            },
+        )
+    }
 }
 
 #[derive(Clone, Deserialize, serde::Serialize, PartialEq, Eq)]

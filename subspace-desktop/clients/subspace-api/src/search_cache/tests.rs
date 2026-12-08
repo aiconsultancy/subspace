@@ -9,7 +9,7 @@ use crate::native::test_lease;
 use crate::tests::{common, decisions, detail, page, row};
 use crate::{Client, DecisionQuery, IssueQuery, NativeLease, PageRequest};
 
-use super::{Source, current_scope};
+use super::{Cache, Source, current_scope, project_access_changed};
 
 thread_local! {
     pub(super) static SERVICE: RefCell<Option<Service>> = const { RefCell::new(None) };
@@ -25,7 +25,9 @@ impl Drop for TestCache {
     }
 }
 
-fn fixture() -> (TestCache, Service, Mock, Client) {
+fn fixture(
+    respond: impl Fn(&Request) -> (u16, String) + Send + Sync + 'static,
+) -> (TestCache, Service, Mock, Client) {
     let temp =
         TestCache(std::env::temp_dir().join(format!("subspace-cache-{}", uuid::Uuid::new_v4())));
     let sources = [Source::Issues, Source::Decisions, Source::Projects];
@@ -53,7 +55,7 @@ fn fixture() -> (TestCache, Service, Mock, Client) {
             .unwrap();
     }
     SERVICE.with(|slot| slot.replace(Some(service.clone())));
-    let mock = Mock::new(reply);
+    let mock = Mock::new(respond);
     let generation = u64::from_be_bytes(uuid::Uuid::new_v4().as_bytes()[..8].try_into().unwrap());
     test_lease::set(Some(generation));
     let mut client = Client::loopback(&format!("{}/api", mock.base_url()), None).unwrap();
@@ -172,7 +174,7 @@ fn assert_indexed(service: &Service, id: &str) {
 
 #[test]
 fn api_results_feed_global_search_and_details_restore_with_account_and_policy_fences() {
-    let (_temp, service, mock, client) = fixture();
+    let (temp, service, mock, client) = fixture(reply);
     let id = "00000000-0000-0000-0000-000000000001";
     assert_eq!(
         client.issue("SUB-7").unwrap().fields.title,
@@ -224,6 +226,38 @@ fn api_results_feed_global_search_and_details_restore_with_account_and_policy_fe
     test_lease::set(test_lease::get().map(|generation| generation.wrapping_add(1)));
     assert!(hits(&service, "Altimeter validation").is_empty());
     assert!(client.cached_project("project-1").is_none());
+    drop(temp);
+
+    assert_scoped_cache_is_disabled_until_access_changes();
+}
+
+fn assert_scoped_cache_is_disabled_until_access_changes() {
+    let (_temp, _, mock, client) = fixture(|request| {
+        if request.path == "/api/v1/me" {
+            return (
+                200,
+                json!({
+                    "userId":"fixture","displayName":"Fixture","kind":"human",
+                    "initiativeAccessMode":"scoped","accessStatus":"available"
+                })
+                .to_string(),
+            );
+        }
+        reply(request)
+    });
+    for source in [Source::Issues, Source::Decisions, Source::Projects] {
+        assert!(Cache::for_client(&client, source).is_none());
+    }
+    let reads = || {
+        mock.requests()
+            .iter()
+            .filter(|request| request.path == "/api/v1/me")
+            .count()
+    };
+    assert_eq!(reads(), 1);
+    project_access_changed();
+    assert!(Cache::for_client(&client, Source::Issues).is_none());
+    assert_eq!(reads(), 2);
 }
 
 fn assert_oversized_text_is_retained(client: &Client, service: &Service) {

@@ -113,7 +113,7 @@ async fn run_subspace(weak: &Weak<Shared>, client: &crate::Client, http: &reqwes
             return;
         }
         if error == LiveError::Unavailable {
-            catalogue::request(weak, scope.generation);
+            catalogue::request(weak, scope.generation, false);
         }
         let delay = backoff.next(rand::random_range(0.0..=1.0));
         tokio::select! {
@@ -139,6 +139,7 @@ fn retry_status(error: LiveError) -> LiveStatus {
 struct StreamScope {
     generation: super::ScopeGeneration,
     projects: BTreeSet<String>,
+    access_only: bool,
 }
 
 /// An empty project set means the current account has no view to follow.
@@ -148,17 +149,20 @@ fn scope(weak: &Weak<Shared>) -> Option<StreamScope> {
     if !state.is_running() {
         return None;
     }
-    let mut projects = state
+    let projects = state
         .snapshot
         .me
         .as_ref()
         .map_or_else(BTreeSet::new, |_| hints::wanted(&state));
-    if shared.client.service() == crate::Backend::Nett {
-        projects = nett_stream::bounded(projects, &state);
-    }
     Some(StreamScope {
         generation: state.snapshot.generation,
-        projects,
+        projects: hints::bounded(projects, &state),
+        access_only: shared.client.service() == crate::Backend::Subspace
+            && state
+                .snapshot
+                .me
+                .as_ref()
+                .is_some_and(|me| me.scoped_access().is_some()),
     })
 }
 
@@ -166,7 +170,7 @@ async fn settled_scope(weak: &Weak<Shared>) -> Option<StreamScope> {
     loop {
         let before = scope(weak)?;
         tokio::time::sleep(SCOPE_SETTLE).await;
-        if !before.projects.is_empty() && scope(weak)? == before {
+        if (before.access_only || !before.projects.is_empty()) && scope(weak)? == before {
             return Some(before);
         }
     }
@@ -213,14 +217,21 @@ fn poll(weak: &Weak<Shared>) {
         if !state.is_running() {
             return;
         }
+        let mut recheck = None;
         if state.snapshot.live == LiveStatus::Live {
             polled = Instant::now();
         } else if polled.elapsed() >= POLL {
             polled = Instant::now();
-            hints::reread_issue(&shared, &mut state);
+            if !shared.retry_catalogue(&mut state) {
+                hints::reread_issue(&shared, &mut state);
+                recheck = Some(state.snapshot.generation);
+            }
         }
         drop(state);
         drop(shared);
+        if let Some(generation) = recheck {
+            catalogue::request(weak, generation, true);
+        }
         std::thread::sleep(SLICE);
     }
 }

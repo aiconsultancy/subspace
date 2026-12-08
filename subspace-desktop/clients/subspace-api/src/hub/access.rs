@@ -2,8 +2,28 @@
 
 use gpui_kit::App;
 
-use super::{Hub, HubStatus, ReadError, ReadPriority, Task, lock};
+use super::{Hub, HubStatus, ReadError, ReadPriority, Shared, State, Task, lock};
 use crate::{NativeLease, native};
+
+impl ReadError {
+    pub(super) fn transient(&self) -> bool {
+        use ureq::http::StatusCode;
+
+        match self {
+            Self::Network => true,
+            Self::Response {
+                status: Some(status),
+            } => StatusCode::from_u16(*status).is_ok_and(|code| {
+                code.is_server_error()
+                    || matches!(
+                        code,
+                        StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_MANY_REQUESTS
+                    )
+            }),
+            _ => false,
+        }
+    }
+}
 
 impl Hub {
     /// Resume the initial connection once this hub's native account is usable.
@@ -27,5 +47,24 @@ impl Hub {
         state.changed();
         self.0
             .enqueue(&mut state, Task::Bootstrap, ReadPriority::Visible);
+    }
+}
+
+impl Shared {
+    /// Recover a catalogue retired while the service was unreachable. The
+    /// live poll supplies the retry interval, and Loading fences overlap.
+    pub(super) fn retry_catalogue(&self, state: &mut State) -> bool {
+        if state.snapshot.me.is_some()
+            || !matches!(
+                &state.snapshot.status,
+                HubStatus::Error(error) if error.transient()
+            )
+        {
+            return false;
+        }
+        state.snapshot.status = HubStatus::Loading;
+        state.changed();
+        self.enqueue(state, Task::Bootstrap, ReadPriority::Visible);
+        true
     }
 }

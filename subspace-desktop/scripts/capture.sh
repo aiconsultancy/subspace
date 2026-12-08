@@ -181,6 +181,7 @@ if [ -n "${CAPTURE_IRC_CREDENTIAL:-}" ]; then api_args+=(--irc-credential); fi
 if [ -n "${CAPTURE_HEADSCALE_SETTINGS:-}" ]; then api_args+=(--headscale-settings); fi
 if [ -n "${CAPTURE_FLEET_CHECKOUT:-}" ]; then api_args+=(--fleet-checkout); fi
 if [ -n "${CAPTURE_NO_MEMBERSHIPS:-}" ]; then api_args+=(--no-memberships); fi
+if [ -n "${CAPTURE_DIRECT_PROJECT_ROLE:-}" ]; then api_args+=(--direct-project-role "$CAPTURE_DIRECT_PROJECT_ROLE"); fi
 if [ -n "${CAPTURE_INITIATIVES_DELAY:-}" ]; then
     api_args+=(--initiatives-delay "$CAPTURE_INITIATIVES_DELAY")
 fi
