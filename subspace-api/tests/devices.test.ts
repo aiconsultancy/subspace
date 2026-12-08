@@ -452,6 +452,26 @@ describe.skipIf(!testDatabase)("devices, invites, IRC and linked accounts", () =
         certificate: agentKey().certificate,
       });
       expect(stale.status).toBe(401);
+
+      // An expired invite is not pending either.
+      const expiring = await ownInvite(person.key);
+      await database.client.query(
+        "UPDATE pairing_invites SET expires_at = now() - interval '1 minute' WHERE id = $1",
+        [expiring.body.inviteId],
+      );
+      expect(
+        (await call(person.key, `/api/v1/me/pairing/invites/${expiring.body.inviteId}`, "DELETE"))
+          .status,
+      ).toBe(409);
+    });
+
+    test("a second device of the issuer can cancel", async () => {
+      const person = await invitedPerson("Eseld Nancarrow");
+      const { key: laptop } = await anotherDevice(person.key);
+
+      const fromSecondDevice = await ownInvite(person.key);
+      const secondPath = `/api/v1/me/pairing/invites/${fromSecondDevice.body.inviteId}`;
+      expect((await call(laptop, secondPath, "DELETE")).status).toBe(200);
     });
 
     test("a redeemed invite cannot be cancelled and names its device; that device keeps working", async () => {
@@ -479,6 +499,15 @@ describe.skipIf(!testDatabase)("devices, invites, IRC and linked accounts", () =
         id: paired.credentialId,
         label: "Field laptop",
       });
+
+      // A redemption without a label reports null.
+      const unlabelled = await ownInvite(person.key);
+      const plain = await redeem(unlabelled.body.invite, agentKey());
+      const plainStatus = await call(
+        person.key,
+        `/api/v1/me/pairing/invites/${unlabelled.body.inviteId}`,
+      );
+      expect(plainStatus.body.redeemedDevice).toEqual({ id: plain.credentialId, label: null });
     });
 
     test("revoking a device revokes what it issued, and what that issued in turn", async () => {
@@ -608,10 +637,15 @@ describe.skipIf(!testDatabase)("devices, invites, IRC and linked accounts", () =
     test("a revoked device's token gets the revocation problem; a bad signature or expiry does not", async () => {
       const person = await invitedPerson("Tamsyn Rescorla");
       const { key: laptop, credentialId } = await anotherDevice(person.key);
-      expect((await call(laptop, "/api/v1/me")).status).toBe(200);
+      const acceptedBefore = await deviceToken(laptop, deviceAudience);
+      expect((await call(acceptedBefore, "/api/v1/me")).status).toBe(200);
 
       const revoked = await call(person.key, `/api/v1/me/devices/${credentialId}`, "DELETE");
       expect(revoked.status).toBe(200);
+      // The exact token accepted before revocation is a replay, so it stays the generic 401.
+      const replay = await call(acceptedBefore, "/api/v1/me");
+      expect(replay.status).toBe(401);
+      expect(replay.body.type).toBe("about:blank");
       const refused = await call(laptop, "/api/v1/me");
       expect(refused.status).toBe(401);
       expect(refused.body.type).toBe(problemTypes.deviceRevoked);
@@ -771,6 +805,23 @@ describe.skipIf(!testDatabase)("devices, invites, IRC and linked accounts", () =
       expect(
         (await database.client.query("SELECT id FROM organisations WHERE provider = 'entra'")).rows,
       ).toEqual([]);
+    });
+
+    test("a provider account linked to the issuer can cancel their own invite", async () => {
+      const [identity] = (
+        await database.client.query(
+          "SELECT subject FROM member_identities WHERE user_id = $1 AND provider = 'workos'",
+          [owner.id],
+        )
+      ).rows;
+      const provider = await workos.sign(identity.subject as string, "org_example");
+      expect((await call(provider, "/api/v1/me")).body).toMatchObject({ userId: owner.id });
+
+      const issued = await ownInvite(owner.key);
+      expect(
+        (await call(provider, `/api/v1/me/pairing/invites/${issued.body.inviteId}`, "DELETE"))
+          .status,
+      ).toBe(200);
     });
 
     test("an account never links to a second member, nor a member to a second account", async () => {

@@ -548,7 +548,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
       });
 
       test("an issuer cancels only their own pending invite; a spent one is a conflict", async () => {
-        const { organisationId } = await organisation();
+        const { organisationId, adminId } = await organisation();
         const first = randomUUID();
         const second = randomUUID();
         await harness.seed.addUser({
@@ -635,6 +635,41 @@ for (const engine of ["sqlite", "postgres"] as const) {
           redeemedAt: expect.any(String),
           redeemedDevice: { id: device, label: "Field laptop" },
         });
+
+        // An expired invite is not pending either.
+        const expired = randomUUID();
+        await harness.seed.addInvite({
+          id: expired,
+          organisationId,
+          userId: first,
+          createdById: first,
+          expiresAt: new Date(Date.now() - 60_000),
+        });
+        expect(
+          await harness.store((store) =>
+            Effect.flip(cancelOwnPairingInviteWith(store, issuer, expired)),
+          ),
+        ).toMatchObject({ status: 409 });
+
+        // An agent caller, and an invite an administrator issued for this member, are not found.
+        const agent = { ...issuer, agentRank: "captain" as const };
+        expect(
+          await harness.store((store) =>
+            Effect.flip(cancelOwnPairingInviteWith(store, agent, issued.inviteId)),
+          ),
+        ).toMatchObject({ status: 404 });
+        const forMember = randomUUID();
+        await harness.seed.addInvite({
+          id: forMember,
+          organisationId,
+          userId: first,
+          createdById: adminId,
+        });
+        expect(
+          await harness.store((store) =>
+            Effect.flip(cancelOwnPairingInviteWith(store, issuer, forMember)),
+          ),
+        ).toMatchObject({ status: 404 });
       });
 
       test("the pending list leaves out invites whose issuing device is revoked, and revocation is audited once", async () => {
