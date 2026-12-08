@@ -1,10 +1,13 @@
 [tools]
-rust = { version = "1.100.0", mr_boxington = true, components = "rustfmt,clippy" }
+rust = { version = "1.100.0", mr_boxington = true, components = "rustfmt,clippy", targets = ["aarch64-apple-ios", "aarch64-apple-ios-sim"] }
 mr-boxington = "2.0.0"
 "cargo:rustqual" = "1.8.3"
 "github:Boshen/cargo-shear" = "1.14.0"
 "github:j178/prek" = "0.6.0"
 "conda:imagemagick" = "7.1.2_31"
+
+[env]
+IPHONEOS_DEPLOYMENT_TARGET = "18.0"
 
 [tools."github:EmbarkStudios/cargo-about"]
 version = "0.9.3"
@@ -179,17 +182,18 @@ run = ["python3 scripts/test-architecture.py", "python3 scripts/test-icon-button
 description = "Check subspace-api-client for the iOS device target (macOS only)"
 shell = "bash -c"
 run = '''
+set -euo pipefail
 if [ "$(uname -s)" != "Darwin" ]; then
   echo "iOS check skipped: macOS is required"
   exit 0
 fi
 if ! rustup target list --installed | grep -qx aarch64-apple-ios; then
-  echo "aarch64-apple-ios is not installed; run: rustup target add aarch64-apple-ios" >&2
+  echo "aarch64-apple-ios is not installed; run: mise install (or rustup target add aarch64-apple-ios)" >&2
   exit 1
 fi
-IPHONEOS_DEPLOYMENT_TARGET=18.0 cargo check --locked --target aarch64-apple-ios -p subspace-api-client --lib
-IPHONEOS_DEPLOYMENT_TARGET=18.0 cargo check --locked --target aarch64-apple-ios -p subspace-issues-core
-IPHONEOS_DEPLOYMENT_TARGET=18.0 cargo check --locked --target aarch64-apple-ios -p subspace-irc-core
+cargo check --locked --target aarch64-apple-ios -p subspace-api-client --lib
+cargo check --locked --target aarch64-apple-ios -p subspace-issues-core
+cargo check --locked --target aarch64-apple-ios -p subspace-irc-core
 '''
 
 [tasks.package]
