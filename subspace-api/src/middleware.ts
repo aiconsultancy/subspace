@@ -7,12 +7,12 @@ import { CurrentMember } from "./identity";
 import { SqliteError } from "./db/sqlite";
 import {
   BadRequest,
+  BearerUnauthorised,
   endpointErrors,
   Forbidden,
   InternalError,
   isProblem,
   problem,
-  Unauthorised,
   validationProblem,
 } from "./problems";
 
@@ -23,7 +23,7 @@ export class BearerAuth extends HttpApiMiddleware.Service<
   { provides: CurrentMember }
 >()("subspace/BearerAuth", {
   security: { bearer: HttpApiSecurity.bearer },
-  error: [Unauthorised, Forbidden, InternalError],
+  error: [BearerUnauthorised, Forbidden, InternalError],
 }) {}
 
 export class ValidationErrors extends HttpApiMiddleware.Service<ValidationErrors>()(

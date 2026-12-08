@@ -253,7 +253,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -371,7 +371,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -477,7 +477,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -635,7 +635,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -739,7 +739,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -987,7 +987,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -1103,7 +1103,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -1529,7 +1529,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -1628,7 +1628,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -1919,7 +1919,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -2039,7 +2039,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -2159,7 +2159,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -2274,7 +2274,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -2428,7 +2428,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -2668,7 +2668,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -2772,7 +2772,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -3015,7 +3015,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -3130,7 +3130,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -3352,7 +3352,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -3490,7 +3490,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -3660,7 +3660,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -3918,7 +3918,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -4098,7 +4098,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -4314,7 +4314,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -4502,7 +4502,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -4682,7 +4682,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -4898,7 +4898,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -5149,7 +5149,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -5298,7 +5298,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -5445,7 +5445,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -5640,7 +5640,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -5757,7 +5757,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -5905,7 +5905,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -6062,7 +6062,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -6177,7 +6177,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -6376,7 +6376,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -6501,7 +6501,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -6701,7 +6701,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -6885,7 +6885,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -6989,7 +6989,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -7470,7 +7470,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -7585,7 +7585,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -8175,7 +8175,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -8292,7 +8292,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -8434,7 +8434,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -8576,7 +8576,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -8767,7 +8767,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -8882,7 +8882,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -9134,7 +9134,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -9249,7 +9249,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -9467,7 +9467,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -9657,7 +9657,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -9816,7 +9816,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -9920,7 +9920,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -10105,7 +10105,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -10309,7 +10309,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -10450,7 +10450,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -10704,7 +10704,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -10911,7 +10911,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -11070,7 +11070,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -11216,7 +11216,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -11382,7 +11382,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -11585,7 +11585,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -11930,7 +11930,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -12212,7 +12212,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -12536,7 +12536,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -12702,7 +12702,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -12882,7 +12882,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -13095,7 +13095,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -13397,7 +13397,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -13767,7 +13767,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -14404,7 +14404,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -14977,7 +14977,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -16151,7 +16151,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -17263,7 +17263,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -18851,7 +18851,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -19974,7 +19974,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -20569,7 +20569,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -20737,7 +20737,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -21192,7 +21192,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -21297,7 +21297,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -22044,7 +22044,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -22239,7 +22239,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -22356,7 +22356,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -22471,7 +22471,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -23023,7 +23023,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -23203,7 +23203,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -23351,7 +23351,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -23502,7 +23502,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -23644,7 +23644,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -23826,7 +23826,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -23941,7 +23941,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -24174,7 +24174,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -24331,7 +24331,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -24519,7 +24519,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -24679,7 +24679,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -24921,7 +24921,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -25048,7 +25048,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -25173,7 +25173,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -25363,7 +25363,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -25545,7 +25545,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -25773,7 +25773,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -26074,7 +26074,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -26190,7 +26190,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -26356,7 +26356,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -26470,7 +26470,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -26680,7 +26680,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -26786,7 +26786,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -26968,7 +26968,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -27083,7 +27083,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -27260,7 +27260,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -27375,7 +27375,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -27552,7 +27552,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -27679,7 +27679,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -27890,7 +27890,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -28101,7 +28101,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -28216,7 +28216,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -28333,7 +28333,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -28450,7 +28450,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -28673,7 +28673,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -28777,7 +28777,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -29433,7 +29433,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -29558,7 +29558,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -29681,7 +29681,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -30171,7 +30171,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -30516,7 +30516,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -30763,7 +30763,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -31048,7 +31048,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -31269,7 +31269,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -31569,7 +31569,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -31790,7 +31790,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -32071,7 +32071,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -32294,7 +32294,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -32493,7 +32493,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -32665,7 +32665,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -32908,7 +32908,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -33100,7 +33100,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -33352,7 +33352,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -33599,7 +33599,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -33803,7 +33803,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -33931,7 +33931,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -34091,7 +34091,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -34313,7 +34313,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -34444,7 +34444,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -34607,7 +34607,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -34933,7 +34933,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -35230,7 +35230,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -35769,7 +35769,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -36007,7 +36007,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -36407,7 +36407,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -36652,7 +36652,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -36821,7 +36821,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -36997,7 +36997,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -37203,7 +37203,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -37377,7 +37377,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -37549,7 +37549,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -37753,7 +37753,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -37957,7 +37957,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -38106,7 +38106,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -38234,7 +38234,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -38432,7 +38432,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -38523,7 +38523,7 @@
             }
           },
           "401": {
-            "description": "The bearer token is missing, invalid, expired, replayed, or for another audience or kind. A device token that verifies but whose credential was revoked is the exception: it receives this status with type urn:subspace:problem:device-revoked.",
+            "description": "Problem401",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -38904,7 +38904,7 @@
             }
           },
           "401": {
-            "description": "The bearer token is missing, invalid, expired, replayed, or for another audience or kind. A device token that verifies but whose credential was revoked is the exception: it receives this status with type urn:subspace:problem:device-revoked.",
+            "description": "Problem401",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -39256,7 +39256,7 @@
             }
           },
           "401": {
-            "description": "The bearer token is missing, invalid, expired, replayed, or for another audience or kind. A device token that verifies but whose credential was revoked is the exception: it receives this status with type urn:subspace:problem:device-revoked.",
+            "description": "Problem401",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -39465,7 +39465,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -39603,7 +39603,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -39777,7 +39777,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -39945,7 +39945,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -40106,7 +40106,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -40238,7 +40238,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -40388,7 +40388,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -40673,7 +40673,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -40915,7 +40915,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -41284,7 +41284,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -41537,7 +41537,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -41918,7 +41918,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -42198,7 +42198,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -42352,7 +42352,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -42468,7 +42468,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -42606,7 +42606,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -42725,7 +42725,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -42871,7 +42871,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -43000,7 +43000,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -43113,7 +43113,7 @@
             }
           },
           "401": {
-            "description": "The bearer token is missing, invalid, expired, replayed, or for another audience or kind. A device token that verifies but whose credential was revoked is the exception: it receives this status with type urn:subspace:problem:device-revoked.",
+            "description": "Problem401",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -43230,7 +43230,7 @@
             }
           },
           "401": {
-            "description": "The bearer token is missing, invalid, expired, replayed, or for another audience or kind. A device token that verifies but whose credential was revoked is the exception: it receives this status with type urn:subspace:problem:device-revoked.",
+            "description": "Problem401",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -43386,7 +43386,7 @@
             }
           },
           "401": {
-            "description": "The bearer token is missing, invalid, expired, replayed, or for another audience or kind. A device token that verifies but whose credential was revoked is the exception: it receives this status with type urn:subspace:problem:device-revoked.",
+            "description": "Problem401",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -43519,7 +43519,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -43637,7 +43637,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -43767,7 +43767,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -43895,7 +43895,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -44038,7 +44038,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -44145,7 +44145,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -44272,7 +44272,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -44379,7 +44379,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -44507,7 +44507,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -44623,7 +44623,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -44741,7 +44741,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -44848,7 +44848,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -44975,7 +44975,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -45093,7 +45093,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -45223,7 +45223,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -45351,7 +45351,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -45484,7 +45484,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -45617,7 +45617,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -45975,7 +45975,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -46226,7 +46226,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -46343,7 +46343,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -46552,7 +46552,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -46761,7 +46761,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -46918,7 +46918,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -47054,7 +47054,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem401"
+                  "$ref": "#/components/schemas/BearerUnauthorised"
                 }
               }
             }
@@ -47865,7 +47865,7 @@
         ],
         "additionalProperties": false
       },
-      "Problem401": {
+      "BearerUnauthorised": {
         "type": "object",
         "properties": {
           "type": {
@@ -48643,6 +48643,84 @@
           "revokedAt",
           "revokedByUserId",
           "current"
+        ],
+        "additionalProperties": false
+      },
+      "Problem401": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string",
+            "enum": [
+              "Unauthorized"
+            ]
+          },
+          "status": {
+            "type": "number",
+            "enum": [
+              401
+            ]
+          },
+          "detail": {
+            "type": "string"
+          },
+          "instance": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "correlationId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "errors": {
+            "anyOf": [
+              {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "currentVersion": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "title",
+          "status",
+          "detail"
         ],
         "additionalProperties": false
       },

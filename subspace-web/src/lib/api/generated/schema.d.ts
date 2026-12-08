@@ -2740,7 +2740,7 @@ export interface components {
             currentVersion?: number | null;
         };
         /** @description The bearer token is missing, invalid, expired, replayed, or for another audience or kind. A device token that verifies but whose credential was revoked is the exception: it receives this status with type urn:subspace:problem:device-revoked. */
-        Problem401: {
+        BearerUnauthorised: {
             type: string;
             /** @enum {string} */
             title: "Unauthorized";
@@ -2864,6 +2864,20 @@ export interface components {
             revokedByUserId: string | null;
             current: boolean;
             headscale?: ("enrolled" | "removing" | "removed") | null;
+        };
+        Problem401: {
+            type: string;
+            /** @enum {string} */
+            title: "Unauthorized";
+            /** @enum {number} */
+            status: 401;
+            detail: string;
+            instance?: string | null;
+            correlationId?: string | null;
+            errors?: {
+                [key: string]: string[];
+            } | null;
+            currentVersion?: number | null;
         };
         DevicePaired: {
             /** Format: uuid */
@@ -4197,7 +4211,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -4291,7 +4305,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -4387,7 +4401,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -4485,7 +4499,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -4593,7 +4607,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -4687,7 +4701,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -4798,7 +4812,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -4913,7 +4927,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -5015,7 +5029,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -5129,7 +5143,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -5222,7 +5236,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -5316,7 +5330,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -5417,7 +5431,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -5519,7 +5533,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -5620,7 +5634,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -5728,7 +5742,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -5822,7 +5836,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -5928,7 +5942,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -6028,7 +6042,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -6128,7 +6142,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -6237,7 +6251,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -6346,7 +6360,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -6460,7 +6474,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -6568,7 +6582,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -6675,7 +6689,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -6789,7 +6803,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -6897,7 +6911,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -7015,7 +7029,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -7115,7 +7129,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -7223,7 +7237,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -7326,7 +7340,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -7427,7 +7441,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -7527,7 +7541,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -7623,7 +7637,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -7727,7 +7741,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -7822,7 +7836,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -7915,7 +7929,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -8020,7 +8034,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -8121,7 +8135,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -8247,7 +8261,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -8341,7 +8355,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -8481,7 +8495,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -8581,7 +8595,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -8681,7 +8695,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -8781,7 +8795,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -8882,7 +8896,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -8982,7 +8996,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -9089,7 +9103,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -9191,7 +9205,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -9294,7 +9308,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -9393,7 +9407,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -9495,7 +9509,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -9594,7 +9608,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -9694,7 +9708,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -9792,7 +9806,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -9897,7 +9911,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -10004,7 +10018,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -10117,7 +10131,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -10227,7 +10241,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -10345,7 +10359,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -10447,7 +10461,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -10546,7 +10560,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -10652,7 +10666,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -10778,7 +10792,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -10909,7 +10923,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -11008,7 +11022,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -11140,7 +11154,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -11254,7 +11268,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -11356,7 +11370,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -11479,7 +11493,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -11620,7 +11634,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -11789,7 +11803,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -11953,7 +11967,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -12148,7 +12162,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -12372,7 +12386,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -12559,7 +12573,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -12657,7 +12671,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -12883,7 +12897,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -12981,7 +12995,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -13105,7 +13119,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -13229,7 +13243,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -13349,7 +13363,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -13457,7 +13471,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -13551,7 +13565,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -13686,7 +13700,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -13782,7 +13796,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -13895,7 +13909,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -13999,7 +14013,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -14099,7 +14113,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -14199,7 +14213,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -14299,7 +14313,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -14404,7 +14418,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -14505,7 +14519,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -14605,7 +14619,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -14722,7 +14736,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -14828,7 +14842,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -14938,7 +14952,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -15033,7 +15047,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -15139,7 +15153,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -15244,7 +15258,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -15350,7 +15364,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -15453,7 +15467,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -15551,7 +15565,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -15663,7 +15677,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -15757,7 +15771,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -15851,7 +15865,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -15955,7 +15969,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -16053,7 +16067,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -16153,7 +16167,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -16254,7 +16268,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -16354,7 +16368,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -16455,7 +16469,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -16555,7 +16569,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -16650,7 +16664,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -16754,7 +16768,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -16858,7 +16872,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -16952,7 +16966,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -17046,7 +17060,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -17140,7 +17154,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -17246,7 +17260,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -17395,7 +17409,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -17495,7 +17509,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -17589,7 +17603,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -17730,7 +17744,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -17842,7 +17856,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -17956,7 +17970,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -18072,7 +18086,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -18193,7 +18207,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -18319,7 +18333,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -18433,7 +18447,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -18556,7 +18570,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -18670,7 +18684,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -18784,7 +18798,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -18892,7 +18906,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -18996,7 +19010,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -19112,7 +19126,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -19229,7 +19243,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -19339,7 +19353,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -19456,7 +19470,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -19565,7 +19579,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -19668,7 +19682,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -19771,7 +19785,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -19877,7 +19891,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -19981,7 +19995,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -20089,7 +20103,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -20204,7 +20218,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -20343,7 +20357,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -20463,7 +20477,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -20588,7 +20602,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -20701,7 +20715,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -20812,7 +20826,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -20913,7 +20927,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -21015,7 +21029,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -21124,7 +21138,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -21230,7 +21244,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -21343,7 +21357,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -21456,7 +21470,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -21569,7 +21583,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -21663,7 +21677,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -21766,7 +21780,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -21866,7 +21880,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -21950,7 +21964,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem400"];
                 };
             };
-            /** @description The bearer token is missing, invalid, expired, replayed, or for another audience or kind. A device token that verifies but whose credential was revoked is the exception: it receives this status with type urn:subspace:problem:device-revoked. */
+            /** @description Problem401 */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -22086,7 +22100,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem400"];
                 };
             };
-            /** @description The bearer token is missing, invalid, expired, replayed, or for another audience or kind. A device token that verifies but whose credential was revoked is the exception: it receives this status with type urn:subspace:problem:device-revoked. */
+            /** @description Problem401 */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -22232,7 +22246,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem400"];
                 };
             };
-            /** @description The bearer token is missing, invalid, expired, replayed, or for another audience or kind. A device token that verifies but whose credential was revoked is the exception: it receives this status with type urn:subspace:problem:device-revoked. */
+            /** @description Problem401 */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -22335,7 +22349,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -22441,7 +22455,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -22544,7 +22558,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -22645,7 +22659,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -22748,7 +22762,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -22838,7 +22852,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -22947,7 +22961,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -23066,7 +23080,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -23194,7 +23208,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -23309,7 +23323,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -23440,7 +23454,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -23561,7 +23575,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -23682,7 +23696,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -23778,7 +23792,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -23876,7 +23890,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -23971,7 +23985,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -24067,7 +24081,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -24165,7 +24179,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -24260,7 +24274,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -24359,7 +24373,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem400"];
                 };
             };
-            /** @description The bearer token is missing, invalid, expired, replayed, or for another audience or kind. A device token that verifies but whose credential was revoked is the exception: it receives this status with type urn:subspace:problem:device-revoked. */
+            /** @description Problem401 */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -24455,7 +24469,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem400"];
                 };
             };
-            /** @description The bearer token is missing, invalid, expired, replayed, or for another audience or kind. A device token that verifies but whose credential was revoked is the exception: it receives this status with type urn:subspace:problem:device-revoked. */
+            /** @description Problem401 */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -24589,7 +24603,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem400"];
                 };
             };
-            /** @description The bearer token is missing, invalid, expired, replayed, or for another audience or kind. A device token that verifies but whose credential was revoked is the exception: it receives this status with type urn:subspace:problem:device-revoked. */
+            /** @description Problem401 */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -24689,7 +24703,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -24783,7 +24797,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -24879,7 +24893,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -24974,7 +24988,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -25070,7 +25084,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -25164,7 +25178,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -25260,7 +25274,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -25356,7 +25370,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -25450,7 +25464,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -25544,7 +25558,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -25638,7 +25652,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -25732,7 +25746,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -25828,7 +25842,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -25922,7 +25936,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -26018,7 +26032,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -26113,7 +26127,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -26210,7 +26224,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -26307,7 +26321,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -26432,7 +26446,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -26551,7 +26565,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -26645,7 +26659,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -26759,7 +26773,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -26873,7 +26887,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -26973,7 +26987,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */
@@ -27078,7 +27092,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/problem+json": components["schemas"]["Problem401"];
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
                 };
             };
             /** @description Problem403 */

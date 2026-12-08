@@ -38,7 +38,10 @@ const problemSchema = <Status extends ProblemStatus, Fields extends Schema.Struc
     );
 
 export const BadRequest = problemSchema(400, {});
-export const Unauthorised = problemSchema(401, {}).annotate({
+export const Unauthorised = problemSchema(401, {});
+/** The bearer middleware's 401, whose contract adds the revoked-device problem type. */
+export const BearerUnauthorised = problemSchema(401, {}).annotate({
+  identifier: "BearerUnauthorised",
   description:
     "The bearer token is missing, invalid, expired, replayed, or for another audience or kind. A device token that verifies but whose credential was revoked is the exception: it receives this status with type urn:subspace:problem:device-revoked.",
 });
