@@ -94,10 +94,6 @@ impl Invite {
     pub fn network(&self) -> Option<&NetworkInvite> {
         self.network.as_ref()
     }
-
-    pub fn id(&self) -> Option<Uuid> {
-        self.invite_id
-    }
 }
 
 #[derive(Default, Deserialize)]

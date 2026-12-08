@@ -24,10 +24,6 @@ pub(super) enum State {
 }
 
 impl State {
-    pub(super) fn showing(&mut self, link: Secret, expires_at: u64) {
-        *self = Self::Showing { link, expires_at };
-    }
-
     pub(super) fn fail(&mut self, message: String) {
         *self = Self::Failed { message };
     }
@@ -89,16 +85,27 @@ impl State {
 }
 
 impl Page {
+    // qual:allow(iosp) reason: "The state transition and its entity-owned poller start together so no invite can be shown without being watched."
     pub(super) fn start_phone_pairing(&mut self, cx: &mut Context<Self>) {
-        if self.working || self.loading || matches!(self.invite_network, InviteNetwork::Unavailable)
+        if self.working
+            || self.loading
+            || !matches!(
+                self.phone,
+                State::Cancelled | State::Expired | State::Failed { .. }
+            )
+            || matches!(self.invite_network, InviteNetwork::Unavailable)
         {
             return;
+        }
+        if matches!(self.phone, State::Expired | State::Failed { .. }) {
+            self.phone.renew();
         }
         self.phone = State::Creating;
         self.phone_invite_id = None;
         let network = self.invite_network.clone();
         let generation = signed_in_generation();
         cx.notify();
+        Self::watch_phone_invite(generation, cx);
         cx.spawn(async move |page, cx| {
             let result = cx
                 .background_spawn(async move {
@@ -120,7 +127,7 @@ impl Page {
                 if generation != signed_in_generation() {
                     page.phone = State::Cancelled;
                 } else {
-                    page.finish_phone_invite(result, cx);
+                    page.finish_phone_invite(result);
                 }
                 cx.notify();
             });
@@ -128,30 +135,34 @@ impl Page {
         .detach();
     }
 
-    fn finish_phone_invite(
-        &mut self,
-        result: Result<(Invite, Secret), Error>,
-        cx: &mut Context<Self>,
-    ) {
+    fn finish_phone_invite(&mut self, result: Result<(Invite, Secret), Error>) {
         match result {
-            Ok((invite, link)) => {
-                let Some(id) = invite.id() else {
-                    self.phone.fail("Could not read the pairing invite.".into());
-                    return;
+            Ok((invite, link)) => match invite.invite_id {
+                Some(id) => {
+                    self.phone_invite_id = Some(id);
+                    self.phone = State::Showing {
+                        link,
+                        expires_at: invite.expires_at().timestamp().max(0) as u64,
+                    };
+                }
+                None => {
+                    self.phone = State::Failed {
+                        message: "Could not read the pairing invite.".into(),
+                    }
+                }
+            },
+            Err(_) => {
+                self.phone_invite_id = None;
+                self.phone = State::Failed {
+                    message:
+                        "Could not create a pairing invite. Check your connection and try again."
+                            .into(),
                 };
-                let expires_at = invite.expires_at().timestamp().max(0) as u64;
-                self.phone_invite_id = Some(id);
-                self.phone.showing(link, expires_at);
-                self.watch_phone_invite(id, cx);
             }
-            Err(_) => self.phone.fail(
-                "Could not create a pairing invite. Check your connection and try again.".into(),
-            ),
         }
     }
 
-    fn watch_phone_invite(&self, id: Uuid, cx: &mut Context<Self>) {
-        let generation = signed_in_generation();
+    fn watch_phone_invite(generation: Option<u64>, cx: &mut Context<Self>) {
         cx.spawn(async move |page, cx| {
             loop {
                 cx.background_executor().timer(STATUS_INTERVAL).await;
@@ -163,6 +174,18 @@ impl Page {
                     });
                     break;
                 }
+                let current = page.update(cx, |page, _| {
+                    (
+                        page.phone_invite_id,
+                        matches!(page.phone, State::Creating | State::Showing { .. }),
+                    )
+                });
+                let Ok((Some(id), true)) = current else {
+                    if matches!(current, Ok((None, true))) {
+                        continue;
+                    }
+                    break;
+                };
                 let result = cx
                     .background_spawn(async move { Client::new()?.own_pairing_invite(id) })
                     .await;
@@ -215,10 +238,7 @@ impl Page {
     }
 
     pub(super) fn renew_phone_invite(&mut self, cx: &mut Context<Self>) {
-        if self.phone.renew() {
-            self.phone_invite_id = None;
-            self.start_phone_pairing(cx);
-        }
+        self.start_phone_pairing(cx);
     }
 
     pub(super) fn close_phone_pairing(&mut self, cx: &mut Context<Self>) {
@@ -283,8 +303,10 @@ mod tests {
 
     #[test]
     fn showing_expires_and_can_be_renewed() {
-        let mut state = State::Creating;
-        state.showing(Secret::new("private-link"), now() + 300);
+        let mut state = State::Showing {
+            link: Secret::new("private-link"),
+            expires_at: now() + 300,
+        };
         assert_eq!(state.remaining_seconds(now()), Some(300));
         state.tick(now() + 300);
         assert!(state.remaining_seconds(now()).is_none());
@@ -294,8 +316,10 @@ mod tests {
 
     #[test]
     fn redeemed_status_pairs_with_label_and_does_not_cancel() {
-        let mut state = State::Creating;
-        state.showing(Secret::new("private-link"), now() + 300);
+        let mut state = State::Showing {
+            link: Secret::new("private-link"),
+            expires_at: now() + 300,
+        };
         state.status(Some(("device-id".into(), "Test phone".into())));
         assert_eq!(state.label(), Some("Test phone"));
         assert!(!state.cancel());
@@ -305,8 +329,10 @@ mod tests {
     fn close_only_requests_cancellation_for_showing_invite() {
         let mut state = State::Creating;
         assert!(!state.cancel());
-        let mut state = State::Creating;
-        state.showing(Secret::new("private-link"), now() + 300);
+        let mut state = State::Showing {
+            link: Secret::new("private-link"),
+            expires_at: now() + 300,
+        };
         assert!(state.cancel());
     }
 

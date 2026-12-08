@@ -4,6 +4,7 @@ mod invite;
 mod lifecycle;
 mod member_invite;
 mod phone;
+mod phone_view;
 mod view;
 
 use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectItem, SelectState};

@@ -111,7 +111,7 @@ fn phone_invite_requests_five_minutes_and_reads_the_redeemed_label() {
     });
     let client = super::client(&server);
     let invite = client.issue_phone_invite(None).unwrap();
-    assert_eq!(invite.id(), Some(id));
+    assert_eq!(invite.invite_id, Some(id));
     assert_eq!(
         serde_json::from_str::<Value>(&server.requests()[0].body).unwrap(),
         json!({"expiresInSeconds": 300})
