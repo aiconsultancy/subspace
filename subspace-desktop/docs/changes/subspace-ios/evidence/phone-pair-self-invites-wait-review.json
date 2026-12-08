@@ -1,6 +1,6 @@
 {
-  "title": "Self-invites wait for a phone invite request",
-  "description": "Closed while its request was still in flight: the browser, device and sign-in invites for yourself stay off, with a note, until it finishes.",
+  "title": "Self-invites wait for an invite request in flight",
+  "description": "Closed while its phone invite request was still in flight: every invite for yourself, browser, device, sign-in and phone, stays off, with a note, until it finishes.",
   "background": "#212730",
   "crop": [
     516,
