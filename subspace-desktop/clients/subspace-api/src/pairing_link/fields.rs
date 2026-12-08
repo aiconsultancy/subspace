@@ -1,5 +1,6 @@
 //! Splits the fragment into its fields and decodes each one strictly.
 
+use super::values;
 use super::{LinkParts, MAX_LINK_BYTES, PREFIX, PairingLink, PairingLinkError, VERSION};
 
 const HEX_RADIX: u32 = 16;
@@ -28,15 +29,31 @@ impl Fields {
             .try_fold(Self::default(), Self::insert_segment)
     }
 
+    /// Checks the values in link order, then lets [`PairingLink::new`] check
+    /// the cross-field rule.
     pub(super) fn validate(self) -> Result<PairingLink, PairingLinkError> {
         check_version(required(&self.version, "v")?)?;
+        let api = values::parse_api_text(required(&self.api, "api")?)?;
+        let invite = values::parse_invite(required(&self.invite, "invite")?)?;
+        let expires_at = parse_expiry(required(&self.expires_at, "exp")?)?;
+        let control = self
+            .control
+            .as_deref()
+            .map(values::parse_control_text)
+            .transpose()?;
+        let key = self.key.as_deref().map(values::parse_key).transpose()?;
+        let ca_fingerprint = self
+            .ca
+            .as_deref()
+            .map(values::parse_fingerprint)
+            .transpose()?;
         PairingLink::new(LinkParts {
-            api: required(&self.api, "api")?,
-            invite: required(&self.invite, "invite")?,
-            expires_at: parse_expiry(required(&self.expires_at, "exp")?)?,
-            control: self.control.as_deref(),
-            key: self.key.as_deref(),
-            ca_fingerprint: self.ca.as_deref(),
+            api: &api,
+            invite,
+            expires_at,
+            control: control.as_ref(),
+            key,
+            ca_fingerprint: ca_fingerprint.as_deref(),
         })
     }
 
@@ -88,15 +105,13 @@ fn decode_component(raw: &str) -> Result<String, PairingLinkError> {
 }
 
 fn escape(high: Option<u8>, low: Option<u8>) -> Result<u8, PairingLinkError> {
-    let digits = [
-        high.ok_or(PairingLinkError::InvalidEncoding)?,
-        low.ok_or(PairingLinkError::InvalidEncoding)?,
-    ];
-    if !digits.iter().all(u8::is_ascii_hexdigit) {
-        return Err(PairingLinkError::InvalidEncoding);
+    let digit = |byte: Option<u8>| byte.and_then(|byte| char::from(byte).to_digit(HEX_RADIX));
+    match (digit(high), digit(low)) {
+        (Some(high), Some(low)) => {
+            u8::try_from(high * HEX_RADIX + low).map_err(|_| PairingLinkError::InvalidEncoding)
+        }
+        _ => Err(PairingLinkError::InvalidEncoding),
     }
-    let text = std::str::from_utf8(&digits).map_err(|_| PairingLinkError::InvalidEncoding)?;
-    u8::from_str_radix(text, HEX_RADIX).map_err(|_| PairingLinkError::InvalidEncoding)
 }
 
 fn store(
@@ -108,13 +123,6 @@ fn store(
         return Err(PairingLinkError::DuplicateField(field));
     }
     Ok(())
-}
-
-fn parse_expiry(value: &str) -> Result<u64, PairingLinkError> {
-    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
-        return Err(PairingLinkError::InvalidExpiry);
-    }
-    value.parse().map_err(|_| PairingLinkError::InvalidExpiry)
 }
 
 fn required<'a>(
@@ -131,4 +139,11 @@ fn check_version(version: &str) -> Result<(), PairingLinkError> {
         return Err(PairingLinkError::UnknownVersion);
     }
     Ok(())
+}
+
+fn parse_expiry(value: &str) -> Result<u64, PairingLinkError> {
+    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(PairingLinkError::InvalidExpiry);
+    }
+    value.parse().map_err(|_| PairingLinkError::InvalidExpiry)
 }

@@ -1,5 +1,5 @@
 {
-  "description": "Shared pairing link vectors. Parse each link with the syntax-only parser; expired is judged at 'now' with a 300-second skew. Invalid links name the error variant that must be returned. Clients outside Rust should reproduce these results.",
+  "description": "Shared pairing link vectors. Parse each 'link' with the syntax-only parser. 'expired' and 'plausible' are judged at 'now': expired is more than 300 seconds past expiresAt, plausible is expiresAt at most 86400 seconds ahead of now. Each invalid entry names the full error: 'error' is the variant and 'field' the field name where the variant has one. Error precedence: the fragment is read in order first (prefix, empty or malformed fields, escapes and UTF-8, unknown and repeated fields, raw size), then version, then values in link order api, invite, exp, control, key, ca, and last a key without a control.",
   "now": 1800000000,
   "valid": [
     {
@@ -10,7 +10,8 @@
       "expired": false,
       "control": null,
       "key": null,
-      "ca": null
+      "ca": null,
+      "plausible": true
     },
     {
       "name": "all fields, uppercase CA is normalised",
@@ -20,7 +21,8 @@
       "expired": false,
       "control": "https://headscale.example.com",
       "key": "hskey-abc+/=",
-      "ca": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      "ca": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "plausible": true
     },
     {
       "name": "IPv6 literal with a port",
@@ -30,7 +32,8 @@
       "expired": false,
       "control": null,
       "key": null,
-      "ca": null
+      "ca": null,
+      "plausible": true
     },
     {
       "name": "punycode host given explicitly",
@@ -40,7 +43,8 @@
       "expired": false,
       "control": null,
       "key": null,
-      "ca": null
+      "ca": null,
+      "plausible": true
     },
     {
       "name": "percent-encoded field name",
@@ -50,7 +54,8 @@
       "expired": false,
       "control": null,
       "key": null,
-      "ca": null
+      "ca": null,
+      "plausible": true
     },
     {
       "name": "coordinator with the one allowed trailing slash",
@@ -60,7 +65,8 @@
       "expired": false,
       "control": "https://headscale.example.com",
       "key": null,
-      "ca": null
+      "ca": null,
+      "plausible": true
     },
     {
       "name": "exactly five minutes past expiry is still accepted",
@@ -70,7 +76,8 @@
       "expired": false,
       "control": null,
       "key": null,
-      "ca": null
+      "ca": null,
+      "plausible": true
     },
     {
       "name": "one second past the skew is expired",
@@ -80,6 +87,73 @@
       "expired": true,
       "control": null,
       "key": null,
+      "ca": null,
+      "plausible": true
+    },
+    {
+      "name": "one day ahead is plausible",
+      "link": "subspace://pair#v=1&api=https%3A%2F%2Fexample.com&invite=spair1.0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_&exp=1800086400",
+      "api": "https://example.com",
+      "expiresAt": 1800086400,
+      "expired": false,
+      "plausible": true,
+      "control": null,
+      "key": null,
+      "ca": null
+    },
+    {
+      "name": "beyond a day is not plausible",
+      "link": "subspace://pair#v=1&api=https%3A%2F%2Fexample.com&invite=spair1.0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_&exp=1800086401",
+      "api": "https://example.com",
+      "expiresAt": 1800086401,
+      "expired": false,
+      "plausible": false,
+      "control": null,
+      "key": null,
+      "ca": null
+    },
+    {
+      "name": "trailing-dot host is its own origin",
+      "link": "subspace://pair#v=1&api=https%3A%2F%2Fexample.com.&invite=spair1.0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_&exp=1800000600",
+      "api": "https://example.com.",
+      "expiresAt": 1800000600,
+      "expired": false,
+      "plausible": true,
+      "control": null,
+      "key": null,
+      "ca": null
+    },
+    {
+      "name": "equals sign inside a key value",
+      "link": "subspace://pair#v=1&api=https%3A%2F%2Fexample.com&invite=spair1.0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_&exp=1800000600&control=https%3A%2F%2Fheadscale.example.com&key=abc=def",
+      "api": "https://example.com",
+      "expiresAt": 1800000600,
+      "expired": false,
+      "plausible": true,
+      "control": "https://headscale.example.com",
+      "key": "abc=def",
+      "ca": null
+    },
+    {
+      "name": "percent-encoded reserved character in a key",
+      "link": "subspace://pair#v=1&api=https%3A%2F%2Fexample.com&invite=spair1.0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_&exp=1800000600&control=https%3A%2F%2Fheadscale.example.com&key=a%3Fb",
+      "api": "https://example.com",
+      "expiresAt": 1800000600,
+      "expired": false,
+      "plausible": true,
+      "control": "https://headscale.example.com",
+      "key": "a?b",
+      "ca": null
+    },
+    {
+      "name": "raw input of exactly 2048 bytes",
+      "link": "subspace://pair#v=1&api=https%3A%2F%2Fexample.com&invite=spair1.0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_&exp=1800000600&control=https%3A%2F%2Fheadscale.example.com&key=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "api": "https://example.com",
+      "expiresAt": 1800000600,
+      "expired": false,
+      "plausible": true,
+      "control": "https://headscale.example.com",
+      "key": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
       "ca": null
     }
   ],
@@ -127,7 +201,8 @@
     {
       "name": "percent-encoded name repeats a field",
       "link": "subspace://pair#v=1&%76=1&api=https%3A%2F%2Fexample.com&invite=spair1.0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_&exp=1800000600",
-      "error": "DuplicateField"
+      "error": "DuplicateField",
+      "field": "v"
     },
     {
       "name": "unknown field",
@@ -142,12 +217,14 @@
     {
       "name": "missing invite",
       "link": "subspace://pair#v=1&api=https%3A%2F%2Fexample.com&exp=1800000600",
-      "error": "MissingField"
+      "error": "MissingField",
+      "field": "invite"
     },
     {
       "name": "missing expiry",
       "link": "subspace://pair#v=1&api=https%3A%2F%2Fexample.com&invite=spair1.0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_",
-      "error": "MissingField"
+      "error": "MissingField",
+      "field": "exp"
     },
     {
       "name": "API over plain HTTP",
@@ -313,6 +390,110 @@
       "name": "CA fingerprint that is not hexadecimal",
       "link": "subspace://pair#v=1&api=https%3A%2F%2Fexample.com&invite=spair1.0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_&exp=1800000600&ca=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdeg",
       "error": "InvalidFingerprint"
+    },
+    {
+      "name": "raw input of 2049 bytes",
+      "link": "subspace://pair#v=1&api=https%3A%2F%2Fexample.com&invite=spair1.0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_&exp=1800000600&control=https%3A%2F%2Fheadscale.example.com&key=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "error": "TooLarge"
+    },
+    {
+      "name": "missing version",
+      "link": "subspace://pair#api=https%3A%2F%2Fexample.com&invite=spair1.0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_&exp=1800000600",
+      "error": "MissingField",
+      "field": "v"
+    },
+    {
+      "name": "missing api",
+      "link": "subspace://pair#v=1&invite=spair1.0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_&exp=1800000600",
+      "error": "MissingField",
+      "field": "api"
+    },
+    {
+      "name": "IPv6 with leading zeros",
+      "link": "subspace://pair#v=1&api=https%3A%2F%2F%5B0%3A0%3A%3A1%5D&invite=spair1.0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_&exp=1800000600",
+      "error": "InvalidApi"
+    },
+    {
+      "name": "IPv6 with uppercase hex",
+      "link": "subspace://pair#v=1&api=https%3A%2F%2F%5B%3A%3AA%5D&invite=spair1.0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_&exp=1800000600",
+      "error": "InvalidApi"
+    },
+    {
+      "name": "leading-zero port",
+      "link": "subspace://pair#v=1&api=https%3A%2F%2Fexample.com%3A08443&invite=spair1.0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_&exp=1800000600",
+      "error": "InvalidApi"
+    },
+    {
+      "name": "leading-zero IPv4",
+      "link": "subspace://pair#v=1&api=https%3A%2F%2F010.0.0.1&invite=spair1.0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_&exp=1800000600",
+      "error": "InvalidApi"
+    },
+    {
+      "name": "percent escape in the host",
+      "link": "subspace://pair#v=1&api=https%3A%2F%2Fex%2561mple.com&invite=spair1.0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_&exp=1800000600",
+      "error": "InvalidApi"
+    },
+    {
+      "name": "multi-fault: insecure api before invalid invite",
+      "link": "subspace://pair#v=1&api=http%3A%2F%2Fexample.com&invite=spair2.x&exp=1800000600",
+      "error": "InsecureApi"
+    },
+    {
+      "name": "multi-fault: invalid invite before invalid expiry",
+      "link": "subspace://pair#v=1&api=https%3A%2F%2Fexample.com&invite=spair2.x&exp=soon",
+      "error": "InvalidInvite"
+    },
+    {
+      "name": "multi-fault: invalid expiry before insecure control",
+      "link": "subspace://pair#v=1&api=https%3A%2F%2Fexample.com&invite=spair1.0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_&exp=soon&control=http%3A%2F%2Fheadscale.example.com",
+      "error": "InvalidExpiry"
+    },
+    {
+      "name": "multi-fault: insecure control before invalid key",
+      "link": "subspace://pair#v=1&api=https%3A%2F%2Fexample.com&invite=spair1.0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_&exp=1800000600&control=http%3A%2F%2Fheadscale.example.com&key=",
+      "error": "InsecureControl"
+    },
+    {
+      "name": "multi-fault: invalid key before invalid fingerprint",
+      "link": "subspace://pair#v=1&api=https%3A%2F%2Fexample.com&invite=spair1.0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_&exp=1800000600&control=https%3A%2F%2Fheadscale.example.com&key=&ca=abcd",
+      "error": "InvalidKey"
+    },
+    {
+      "name": "multi-fault: invalid fingerprint before key without control",
+      "link": "subspace://pair#v=1&api=https%3A%2F%2Fexample.com&invite=spair1.0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_&exp=1800000600&key=hskey-example&ca=abcd",
+      "error": "InvalidFingerprint"
+    },
+    {
+      "name": "multi-fault: key without control after valid fields",
+      "link": "subspace://pair#v=1&api=https%3A%2F%2Fexample.com&invite=spair1.0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_&exp=1800000600&key=hskey-example",
+      "error": "KeyWithoutControl"
+    },
+    {
+      "name": "multi-fault: unknown field is read before any value",
+      "link": "subspace://pair#v=1&api=http%3A%2F%2Fexample.com&invite=spair1.0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_&exp=1800000600&x=1",
+      "error": "UnknownField"
+    },
+    {
+      "name": "multi-fault: bad escape is read before unknown version",
+      "link": "subspace://pair#v=2&api=https%3A%2F%2Fexample.com&invite=spair1%zz&exp=1800000600",
+      "error": "InvalidEncoding"
+    },
+    {
+      "name": "multi-fault: unknown version before invalid api",
+      "link": "subspace://pair#v=2&api=http%3A%2F%2Fexample.com&invite=spair1.0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_&exp=1800000600",
+      "error": "UnknownVersion"
+    },
+    {
+      "name": "multi-fault: missing version before invalid api",
+      "link": "subspace://pair#api=http%3A%2F%2Fexample.com&invite=spair1.0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_&exp=1800000600",
+      "error": "MissingField",
+      "field": "v"
+    },
+    {
+      "name": "multi-fault: missing invite before invalid expiry",
+      "link": "subspace://pair#v=1&api=https%3A%2F%2Fexample.com&exp=soon",
+      "error": "MissingField",
+      "field": "invite"
     }
   ]
 }

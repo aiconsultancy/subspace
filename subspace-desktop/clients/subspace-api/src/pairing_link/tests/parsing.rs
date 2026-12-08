@@ -51,7 +51,7 @@ fn encode_writes_fields_in_order_in_the_fragment() {
 }
 
 #[test]
-fn encode_percent_encodes_coordinator_and_key() {
+fn encode_percent_encodes_reserved_characters() {
     let encoded = full_link().encode();
 
     assert!(
@@ -60,6 +60,13 @@ fn encode_percent_encodes_coordinator_and_key() {
             .contains("&control=https%3A%2F%2Fheadscale.example.com&")
     );
     assert!(encoded.expose().contains("&key=hskey-abc%2B%2F%3D&"));
+    let question = PairingLink::new(LinkParts {
+        control: Some(&CONTROL),
+        key: Some("a?b"),
+        ..valid_parts()
+    })
+    .unwrap();
+    assert!(question.encode().expose().ends_with("&key=a%3Fb"));
 }
 
 #[test]
@@ -67,6 +74,23 @@ fn encode_then_parse_round_trips() {
     let link = full_link();
 
     assert_eq!(PairingLink::parse(link.encode().expose()).unwrap(), link);
+}
+
+#[test]
+fn encoded_size_matches_the_encoder() {
+    for link in [
+        PairingLink::new(valid_parts()).unwrap(),
+        full_link(),
+        PairingLink::new(LinkParts {
+            control: Some(&CONTROL),
+            key: Some("a?c%d+e"),
+            ca_fingerprint: Some("ab".repeat(32).as_str()),
+            ..valid_parts()
+        })
+        .unwrap(),
+    ] {
+        assert_eq!(link.encoded_size(), link.encode().expose().len());
+    }
 }
 
 #[test]
@@ -99,6 +123,80 @@ fn percent_encoded_field_names_decode() {
     let link = format!("{PREFIX}%76=1&%61pi=https%3A%2F%2Fexample.com&invite={INVITE}&exp={EXP}");
 
     assert!(PairingLink::parse(&link).is_ok());
+}
+
+#[test]
+fn accepts_canonical_api_text() {
+    for api in [
+        "https://example.com",
+        "https://example.com/",
+        "https://example.com:8443",
+        "https://[::1]:8443",
+        "https://xn--bcher-kva.example",
+        "https://example.com.",
+    ] {
+        assert!(parse_fields(&with(&[("api", api)])).is_ok(), "{api}");
+    }
+}
+
+#[test]
+fn rejects_api_text_that_is_not_canonical() {
+    for api in [
+        "https://user:pass@example.com",
+        "https://@example.com",
+        "https://example.com?a=b",
+        "https://example.com#x",
+        "https://example.com/api",
+        "https://example.com//",
+        "https://example.com/.",
+        "https://example.com ",
+        " https://example.com",
+        "https:\\\\example.com",
+        "https://127.1",
+        "https://example.com:0",
+        "https://example.com:443",
+        "https://example.com:08443",
+        "https://[0:0::1]",
+        "https://[::A]",
+        "https://010.0.0.1",
+        "https://ex%61mple.com",
+        "https://bücher.example",
+        "https://EXAMPLE.com",
+    ] {
+        assert_eq!(
+            parse_fields(&with(&[("api", api)])),
+            Err(PairingLinkError::InvalidApi),
+            "{api}"
+        );
+    }
+}
+
+#[test]
+fn rejects_control_text_that_is_not_canonical() {
+    for control in [
+        "https://u@headscale.example.com",
+        "https://headscale.example.com?q=1",
+        "https://headscale.example.com#f",
+        "https://headscale.example.com/a",
+        "https://headscale.example.com//",
+        "https://headscale.example.com:443",
+    ] {
+        assert_eq!(
+            parse_fields(&with(&[("control", control), ("key", "hskey-example")])),
+            Err(PairingLinkError::InvalidControl),
+            "{control}"
+        );
+    }
+}
+
+#[test]
+fn rejects_a_field_without_a_value_separator() {
+    let link = raw(&base_fields()).replacen("v=1", "v", 1);
+
+    assert_eq!(
+        PairingLink::parse(&link),
+        Err(PairingLinkError::MalformedField)
+    );
 }
 
 #[test]
@@ -143,16 +241,6 @@ fn rejects_malformed_escapes_and_invalid_utf8() {
     assert_eq!(
         PairingLink::parse(&format!("{base}https%3A%2F%2Fexample.com%FF")),
         Err(PairingLinkError::InvalidEncoding)
-    );
-}
-
-#[test]
-fn rejects_a_field_without_a_value_separator() {
-    let link = raw(&base_fields()).replacen("v=1", "v", 1);
-
-    assert_eq!(
-        PairingLink::parse(&link),
-        Err(PairingLinkError::MalformedField)
     );
 }
 

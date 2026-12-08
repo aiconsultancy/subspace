@@ -1,175 +1,187 @@
 use super::*;
 
-#[test]
-fn accepts_canonical_api_origins() {
-    for api in [
-        "https://example.com",
-        "https://example.com/",
-        "https://example.com:8443",
-        "https://[::1]:8443",
-        "https://xn--bcher-kva.example",
-    ] {
-        assert!(
-            PairingLink::new(LinkParts {
-                api,
-                ..valid_parts()
-            })
-            .is_ok(),
-            "{api}"
-        );
-    }
+fn url(text: &str) -> Url {
+    Url::parse(text).unwrap()
 }
 
 #[test]
-fn rejects_api_values_that_are_not_canonical_origins() {
-    for api in [
+fn new_takes_the_origin_of_an_api_url_and_drops_its_path() {
+    let api = url("https://example.com/api/v1");
+
+    let link = PairingLink::new(LinkParts {
+        api: &api,
+        ..valid_parts()
+    })
+    .unwrap();
+
+    assert_eq!(link.api().as_str(), "https://example.com/");
+    assert!(
+        link.encode()
+            .expose()
+            .contains("&api=https%3A%2F%2Fexample.com&")
+    );
+}
+
+#[test]
+fn new_rejects_api_urls_with_credentials_query_fragment_or_port_zero() {
+    for text in [
         "https://user:pass@example.com",
-        "https://@example.com",
         "https://example.com?a=b",
         "https://example.com#x",
-        "https://example.com/api",
-        "https://example.com//",
-        "https://example.com/.",
-        "https://example.com ",
-        " https://example.com",
-        "https:\\\\example.com",
-        "https://127.1",
         "https://example.com:0",
-        "https://bücher.example",
-        "https://EXAMPLE.com",
-        "https://example.com:443",
     ] {
+        let api = url(text);
         assert_eq!(
             PairingLink::new(LinkParts {
-                api,
+                api: &api,
                 ..valid_parts()
-            }),
+            })
+            .map(|_| ()),
             Err(PairingLinkError::InvalidApi),
-            "{api}"
+            "{text}"
         );
     }
 }
 
 #[test]
-fn rejects_an_api_over_plain_http() {
+fn new_rejects_an_insecure_api_url() {
+    let api = url("http://example.com");
+
     assert_eq!(
         PairingLink::new(LinkParts {
-            api: "http://example.com",
+            api: &api,
             ..valid_parts()
-        }),
+        })
+        .map(|_| ()),
         Err(PairingLinkError::InsecureApi)
     );
 }
 
 #[test]
-fn rejects_an_invalid_invite() {
-    let prefixed = INVITE.replace("spair1.", "spair2.");
-    let short = "spair1.abc";
-    let outside_alphabet = format!("{}.", &INVITE[..INVITE.len() - 1]);
+fn new_accepts_ipv6_with_a_port_and_punycode_from_a_unicode_host() {
+    let ipv6 = url("https://[::1]:8443");
+    let unicode = url("https://bücher.example");
 
-    for invite in [prefixed.as_str(), short, outside_alphabet.as_str()] {
-        assert_eq!(
-            PairingLink::new(LinkParts {
-                invite,
-                ..valid_parts()
-            }),
-            Err(PairingLinkError::InvalidInvite),
-            "{invite}"
-        );
-    }
-}
+    let ipv6_link = PairingLink::new(LinkParts {
+        api: &ipv6,
+        ..valid_parts()
+    })
+    .unwrap();
+    let unicode_link = PairingLink::new(LinkParts {
+        api: &unicode,
+        ..valid_parts()
+    })
+    .unwrap();
 
-#[test]
-fn rejects_an_expiry_that_is_not_a_number() {
     assert_eq!(
-        parse_fields(&with(&[("exp", "soon")])),
-        Err(PairingLinkError::InvalidExpiry)
+        ipv6_link.api().origin().ascii_serialization(),
+        "https://[::1]:8443"
     );
     assert_eq!(
-        parse_fields(&with(&[("exp", "+5")])),
-        Err(PairingLinkError::InvalidExpiry)
-    );
-    assert_eq!(
-        parse_fields(&with(&[("exp", "18446744073709551616")])),
-        Err(PairingLinkError::InvalidExpiry)
+        unicode_link.api().origin().ascii_serialization(),
+        "https://xn--bcher-kva.example"
     );
 }
 
 #[test]
-fn accepts_a_coordinator_origin_with_one_trailing_slash() {
-    for control in [
-        "https://headscale.example.com",
-        "https://headscale.example.com/",
-    ] {
-        let link = PairingLink::new(LinkParts {
-            control: Some(control),
-            key: Some("hskey-example"),
-            ..valid_parts()
-        })
-        .unwrap();
-
-        assert_eq!(
-            link.control().unwrap().origin().ascii_serialization(),
-            "https://headscale.example.com"
-        );
-    }
-}
-
-#[test]
-fn rejects_coordinators_with_userinfo_query_fragment_or_path() {
-    for control in [
+fn new_rejects_control_urls_with_a_path_credentials_query_or_fragment() {
+    for text in [
         "https://u@headscale.example.com",
         "https://headscale.example.com?q=1",
         "https://headscale.example.com#f",
         "https://headscale.example.com/a",
-        "https://headscale.example.com//",
     ] {
+        let control = url(text);
         assert_eq!(
             PairingLink::new(LinkParts {
-                control: Some(control),
+                control: Some(&control),
                 ..valid_parts()
-            }),
+            })
+            .map(|_| ()),
             Err(PairingLinkError::InvalidControl),
-            "{control}"
+            "{text}"
         );
     }
 }
 
 #[test]
-fn rejects_a_coordinator_over_plain_http() {
+fn new_accepts_a_control_url_with_the_root_path_and_rejects_http() {
+    let root = url("https://headscale.example.com/");
+    let plain = url("http://headscale.example.com");
+
+    assert!(
+        PairingLink::new(LinkParts {
+            control: Some(&root),
+            key: Some("k"),
+            ..valid_parts()
+        })
+        .is_ok()
+    );
     assert_eq!(
         PairingLink::new(LinkParts {
-            control: Some("http://headscale.example.com"),
+            control: Some(&plain),
             ..valid_parts()
-        }),
+        })
+        .map(|_| ()),
         Err(PairingLinkError::InsecureControl)
     );
 }
 
 #[test]
-fn rejects_key_problems() {
+fn new_rejects_key_problems_and_invalid_values() {
     assert_eq!(
         PairingLink::new(LinkParts {
             key: Some("hskey-example"),
             ..valid_parts()
-        }),
+        })
+        .map(|_| ()),
         Err(PairingLinkError::KeyWithoutControl)
     );
     for key in ["", "a b", "a\tb", "é"] {
         assert_eq!(
             PairingLink::new(LinkParts {
-                control: Some("https://headscale.example.com"),
+                control: Some(&CONTROL),
                 key: Some(key),
                 ..valid_parts()
-            }),
+            })
+            .map(|_| ()),
             Err(PairingLinkError::InvalidKey),
             "{key:?}"
         );
     }
+    assert_eq!(
+        PairingLink::new(LinkParts {
+            invite: "spair1.abc",
+            ..valid_parts()
+        })
+        .map(|_| ()),
+        Err(PairingLinkError::InvalidInvite)
+    );
+    assert_eq!(
+        PairingLink::new(LinkParts {
+            ca_fingerprint: Some("abcd"),
+            ..valid_parts()
+        })
+        .map(|_| ()),
+        Err(PairingLinkError::InvalidFingerprint)
+    );
 }
 
 #[test]
-fn rejects_fingerprints_of_the_wrong_length_or_alphabet() {
+fn new_checks_a_bad_fingerprint_before_the_cross_field_rule() {
+    assert_eq!(
+        PairingLink::new(LinkParts {
+            key: Some("hskey-example"),
+            ca_fingerprint: Some("abcd"),
+            ..valid_parts()
+        })
+        .map(|_| ()),
+        Err(PairingLinkError::InvalidFingerprint)
+    );
+}
+
+#[test]
+fn fingerprints_of_the_wrong_length_or_alphabet_are_rejected() {
     let digits = "0123456789abcdef".repeat(4);
     let cases = [
         digits[..63].to_string(),
@@ -183,23 +195,49 @@ fn rejects_fingerprints_of_the_wrong_length_or_alphabet() {
             PairingLink::new(LinkParts {
                 ca_fingerprint: Some(ca.as_str()),
                 ..valid_parts()
-            }),
+            })
+            .map(|_| ()),
             Err(PairingLinkError::InvalidFingerprint),
             "{ca}"
         );
     }
 }
 
-#[test]
-fn new_checks_the_encoded_size() {
-    let key = "k".repeat(MAX_LINK_BYTES);
+/// A key whose encoded form is exactly `target` bytes long: `?` encodes to
+/// three bytes and each `x` to one.
+fn key_of_encoded_length(target: usize) -> String {
+    format!("?{}", "x".repeat(target - 3))
+}
 
+#[test]
+fn new_checks_the_encoded_size_at_the_boundary() {
+    let probe = PairingLink::new(LinkParts {
+        control: Some(&CONTROL),
+        key: Some("x"),
+        ..valid_parts()
+    })
+    .unwrap()
+    .encode()
+    .expose()
+    .len();
+    let room = MAX_LINK_BYTES - (probe - 1);
+    let fits = key_of_encoded_length(room);
+    let too_long = key_of_encoded_length(room + 1);
+
+    let link = PairingLink::new(LinkParts {
+        control: Some(&CONTROL),
+        key: Some(&fits),
+        ..valid_parts()
+    })
+    .unwrap();
+    assert_eq!(link.encode().expose().len(), MAX_LINK_BYTES);
     assert_eq!(
         PairingLink::new(LinkParts {
-            control: Some("https://headscale.example.com"),
-            key: Some(&key),
+            control: Some(&CONTROL),
+            key: Some(&too_long),
             ..valid_parts()
-        }),
+        })
+        .map(|_| ()),
         Err(PairingLinkError::TooLarge)
     );
 }

@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::LazyLock;
 
 mod checks;
 mod parsing;
@@ -7,6 +8,12 @@ pub(super) const NOW: u64 = 1_800_000_000;
 pub(super) const EXP: u64 = NOW + 600;
 pub(super) const INVITE: &str =
     "spair1.0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_";
+pub(super) static API: LazyLock<Url> = LazyLock::new(|| Url::parse("https://example.com").unwrap());
+pub(super) static API_PORT: LazyLock<Url> =
+    LazyLock::new(|| Url::parse("https://example.com:8443").unwrap());
+pub(super) static CONTROL: LazyLock<Url> =
+    LazyLock::new(|| Url::parse("https://headscale.example.com").unwrap());
+
 const ALL_ERRORS: [PairingLinkError; 18] = [
     PairingLinkError::NotPairingLink,
     PairingLinkError::TooLarge,
@@ -72,7 +79,7 @@ pub(super) fn parse_fields(fields: &[(&str, String)]) -> Result<PairingLink, Pai
 
 pub(super) fn valid_parts() -> LinkParts<'static> {
     LinkParts {
-        api: "https://example.com",
+        api: &API,
         invite: INVITE,
         expires_at: EXP,
         control: None,
@@ -83,8 +90,8 @@ pub(super) fn valid_parts() -> LinkParts<'static> {
 
 pub(super) fn full_link() -> PairingLink {
     PairingLink::new(LinkParts {
-        api: "https://example.com:8443",
-        control: Some("https://headscale.example.com"),
+        api: &API_PORT,
+        control: Some(&CONTROL),
         key: Some("hskey-abc+/="),
         ca_fingerprint: Some(&"ab".repeat(32)),
         ..valid_parts()
@@ -135,6 +142,22 @@ fn plausibility_allows_a_day_ahead_and_no_more() {
 }
 
 #[test]
+fn link_parts_debug_redacts_invite_and_key() {
+    let parts = LinkParts {
+        key: Some("hskey-secret"),
+        control: Some(&CONTROL),
+        ..valid_parts()
+    };
+    let debug = format!("{parts:?}");
+
+    assert!(!debug.contains(INVITE));
+    assert!(!debug.contains("hskey-secret"));
+    assert!(debug.contains("invite: ***"));
+    assert!(debug.contains("key: Some(***)"));
+    assert!(debug.contains("headscale.example.com"));
+}
+
+#[test]
 fn debug_redacts_invite_and_key() {
     let debug = format!("{:?}", full_link());
 
@@ -174,7 +197,7 @@ fn vectors_match_the_shared_file() {
 fn check_valid_vector(case: &serde_json::Value, now: u64) {
     let name = case["name"].as_str().unwrap();
     let link = PairingLink::parse(case["link"].as_str().unwrap())
-        .unwrap_or_else(|error| panic!("{name}: {error}"));
+        .unwrap_or_else(|error| panic!("{name}: {error:?}"));
 
     assert_eq!(
         link.api().origin().ascii_serialization(),
@@ -189,6 +212,11 @@ fn check_valid_vector(case: &serde_json::Value, now: u64) {
     assert_eq!(
         link.is_expired(now),
         case["expired"].as_bool().unwrap(),
+        "{name}"
+    );
+    assert_eq!(
+        link.is_plausible(now),
+        case["plausible"].as_bool().unwrap(),
         "{name}"
     );
     assert_eq!(
@@ -209,14 +237,16 @@ fn check_valid_vector(case: &serde_json::Value, now: u64) {
     );
 }
 
+/// The full error, as `Debug` prints it: the variant and, where it has one,
+/// the field name in quotes, such as `MissingField("v")`.
 fn check_invalid_vector(case: &serde_json::Value) {
     let name = case["name"].as_str().unwrap();
-    let expected = case["error"].as_str().unwrap();
+    let variant = case["error"].as_str().unwrap();
+    let expected = match case["field"].as_str() {
+        Some(field) => format!("{variant}(\"{field}\")"),
+        None => variant.to_owned(),
+    };
     let error = PairingLink::parse(case["link"].as_str().unwrap()).unwrap_err();
 
-    assert_eq!(
-        format!("{error:?}").split('(').next(),
-        Some(expected),
-        "{name}"
-    );
+    assert_eq!(format!("{error:?}"), expected, "{name}");
 }

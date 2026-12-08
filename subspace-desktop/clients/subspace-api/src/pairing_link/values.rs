@@ -1,5 +1,6 @@
-//! The checks that every pairing link value passes, whether it is parsed or
-//! built by a caller.
+//! The checks that every pairing link value passes. `parse_*_text` check the
+//! wire text strictly and are used by the parser; the other functions check a
+//! value that a caller has already parsed into a URL or string.
 
 use url::Url;
 
@@ -9,41 +10,82 @@ const INVITE_PREFIX: &str = "spair1.";
 const INVITE_SECRET_LENGTH: usize = 64;
 const FINGERPRINT_LENGTH: usize = 64;
 
-enum OriginError {
-    Insecure,
-    Invalid,
+/// Reads the `api` text. It must be an HTTPS origin written exactly as its
+/// canonical serialisation, with at most one trailing `/`.
+pub(super) fn parse_api_text(value: &str) -> Result<Url, PairingLinkError> {
+    origin_text(
+        value,
+        PairingLinkError::InsecureApi,
+        PairingLinkError::InvalidApi,
+    )
+    .and_then(|url| api_origin(&url))
 }
 
-/// An HTTPS origin in canonical form: `https://host[:port]`, optionally followed
-/// by one `/`. Anything the URL parser would rewrite is rejected, so the raw
-/// text must match its own serialisation: no credentials, query, fragment, dot
-/// segments, backslashes, whitespace, IPv4 shorthand, port 0, default port,
-/// uppercase host or non-ASCII (IDN) host. Punycode must be given explicitly.
-fn https_origin(value: &str) -> Result<Url, OriginError> {
-    let url = Url::parse(value).map_err(|_| OriginError::Invalid)?;
+/// Reads the `control` text. It must be an HTTPS origin in canonical form,
+/// with no path other than the one allowed `/`.
+pub(super) fn parse_control_text(value: &str) -> Result<Url, PairingLinkError> {
+    origin_text(
+        value,
+        PairingLinkError::InsecureControl,
+        PairingLinkError::InvalidControl,
+    )
+    .and_then(|url| control_origin(&url))
+}
+
+fn origin_text(
+    value: &str,
+    insecure: PairingLinkError,
+    invalid: PairingLinkError,
+) -> Result<Url, PairingLinkError> {
+    let url = Url::parse(value).map_err(|_| invalid)?;
     if url.scheme() != "https" {
-        return Err(OriginError::Insecure);
+        return Err(insecure);
     }
     let canonical = url.origin().ascii_serialization();
-    let bare = value.strip_suffix('/').unwrap_or(value);
-    if bare != canonical || url.port() == Some(0) {
-        return Err(OriginError::Invalid);
+    if value.strip_suffix('/').unwrap_or(value) != canonical {
+        return Err(invalid);
     }
     Ok(url)
 }
 
-pub(super) fn api_origin(value: &str) -> Result<Url, PairingLinkError> {
-    https_origin(value).map_err(|error| match error {
-        OriginError::Insecure => PairingLinkError::InsecureApi,
-        OriginError::Invalid => PairingLinkError::InvalidApi,
-    })
+/// The origin of an API URL. A path is dropped; userinfo, query, fragment and
+/// port 0 are rejected.
+pub(super) fn api_origin(url: &Url) -> Result<Url, PairingLinkError> {
+    origin(
+        url,
+        true,
+        PairingLinkError::InsecureApi,
+        PairingLinkError::InvalidApi,
+    )
 }
 
-pub(super) fn control_origin(value: &str) -> Result<Url, PairingLinkError> {
-    https_origin(value).map_err(|error| match error {
-        OriginError::Insecure => PairingLinkError::InsecureControl,
-        OriginError::Invalid => PairingLinkError::InvalidControl,
-    })
+/// The origin of a coordinator URL. Its path must be empty or `/`; userinfo,
+/// query, fragment and port 0 are rejected.
+pub(super) fn control_origin(url: &Url) -> Result<Url, PairingLinkError> {
+    origin(
+        url,
+        false,
+        PairingLinkError::InsecureControl,
+        PairingLinkError::InvalidControl,
+    )
+}
+
+fn origin(
+    url: &Url,
+    path_allowed: bool,
+    insecure: PairingLinkError,
+    invalid: PairingLinkError,
+) -> Result<Url, PairingLinkError> {
+    if url.scheme() != "https" {
+        return Err(insecure);
+    }
+    let credential_free = url.username().is_empty() && url.password().is_none();
+    let no_suffix = url.query().is_none() && url.fragment().is_none();
+    let root_path = path_allowed || url.path() == "/";
+    if !(credential_free && no_suffix && root_path) || url.port() == Some(0) {
+        return Err(invalid);
+    }
+    Url::parse(&url.origin().ascii_serialization()).map_err(|_| invalid)
 }
 
 pub(super) fn require_control_for_key(
