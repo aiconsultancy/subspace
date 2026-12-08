@@ -1,5 +1,5 @@
 use super::recovery::{check, cleanup, scan};
-use super::{Attachment, AttachmentState, DraftKey};
+use super::{Attachment, AttachmentState, DraftKey, Row};
 use crate::{
     hub::{ScopeGeneration, Shared, lock},
     uploads::UploadError,
@@ -21,7 +21,10 @@ pub(super) fn start(
     std::thread::spawn(move || {
         let _serial = lock(&shared.upload_lock);
         let result = run(&shared, generation, &key, &image);
-        finish(&shared, &key, &image, result);
+        if !finish(&shared, &key, &image, result, false) {
+            let result = cleanup(&shared.client, &key, &image);
+            finish(&shared, &key, &image, result, true);
+        }
         wake_retry(&shared, &image);
     });
 }
@@ -33,18 +36,14 @@ fn run(
     image: &Attachment,
 ) -> Result<(), UploadError> {
     if lock(&image.inner).removed {
-        return cleanup(&shared.client, key, image);
+        return Ok(());
     }
     let current = lock(&shared.state).current(generation);
     if !current {
         return Err(UploadError::Removed);
     }
     if lock(&image.inner).uncertain {
-        check(&shared.client, key, image)?;
-        if lock(&image.inner).removed {
-            cleanup(&shared.client, key, image)?;
-        }
-        return Ok(());
+        return check(&shared.client, key, image);
     }
     // NETT finds an uncertain upload again by its request key; Subspace API
     // by what is new on the issue since this upload began.
@@ -69,11 +68,7 @@ fn run(
         row.state = AttachmentState::Uploading;
     }
     lock(&shared.state).changed();
-    send(shared, key, image)?;
-    if lock(&image.inner).removed {
-        cleanup(&shared.client, key, image)?;
-    }
-    Ok(())
+    send(shared, key, image)
 }
 
 fn send(shared: &Shared, key: &DraftKey, image: &Attachment) -> Result<(), UploadError> {
@@ -109,21 +104,21 @@ fn send(shared: &Shared, key: &DraftKey, image: &Attachment) -> Result<(), Uploa
     Ok(())
 }
 
-fn finish(shared: &Shared, key: &DraftKey, image: &Attachment, result: Result<(), UploadError>) {
+fn finish(
+    shared: &Shared,
+    key: &DraftKey,
+    image: &Attachment,
+    result: Result<(), UploadError>,
+    cleanup_attempted: bool,
+) -> bool {
     let mut state = lock(&shared.state);
     let mut row = lock(&image.inner);
-    let done = result.is_ok() && row.removed;
-    if let Err(error) = result {
-        row.state = AttachmentState::Failed(error);
-        if let UploadError::Refused { retry_after, .. } | UploadError::Unclear { retry_after } =
-            error
-        {
-            row.retry_at = Instant::now().checked_add(Duration::from_secs(retry_after));
-        }
+    // Remove and discard mark the row under these same locks. Keep the
+    // worker running until it has handled any removal observed here.
+    if row.removed && !cleanup_attempted {
+        return false;
     }
-    if done || row.state == AttachmentState::Ready {
-        row.bytes = Arc::from([]);
-    }
+    let done = settle_row(&mut row, result);
     let id = row.id.clone();
     let orphan = row.checked_absent;
     drop(row);
@@ -136,6 +131,23 @@ fn finish(shared: &Shared, key: &DraftKey, image: &Attachment, result: Result<()
         }
     }
     state.changed();
+    true
+}
+
+fn settle_row(row: &mut Row, result: Result<(), UploadError>) -> bool {
+    let done = result.is_ok() && row.removed;
+    if let Err(error) = result {
+        row.state = AttachmentState::Failed(error);
+        if let UploadError::Refused { retry_after, .. } | UploadError::Unclear { retry_after } =
+            error
+        {
+            row.retry_at = Instant::now().checked_add(Duration::from_secs(retry_after));
+        }
+    }
+    if done || row.state == AttachmentState::Ready {
+        row.bytes = Arc::from([]);
+    }
+    done
 }
 
 fn wake_retry(shared: &Arc<Shared>, image: &Attachment) {

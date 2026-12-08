@@ -141,7 +141,7 @@ fn a_subspace_delete_conflict_keeps_the_file_and_refreshes_its_removal_state() {
     });
     assert_eq!(
         snapshot.issue().unwrap().files().notice(),
-        Some("Couldn't remove the attachment. The list was read again.")
+        Some("Couldn't remove the attachment.")
     );
     hub.remove_attachment("file");
     assert_eq!(
@@ -150,6 +150,43 @@ fn a_subspace_delete_conflict_keeps_the_file_and_refreshes_its_removal_state() {
             .filter(|req| req.path == "/api/v1/issues/attachments/file/remove")
             .count(),
         1
+    );
+    hub.stop();
+}
+
+#[test]
+fn a_conflict_with_failed_reload_does_not_report_a_successful_attachment_read() {
+    let removing = Arc::new(AtomicBool::new(false));
+    let attempted = removing.clone();
+    let mock = Mock::new(move |request| {
+        let path = request.path.split('?').next().unwrap();
+        if path == "/api/v1/issues/attachments/file/remove" {
+            attempted.store(true, Ordering::SeqCst);
+            return (409, "{}".into());
+        }
+        if path.ends_with("/attachments") {
+            if attempted.load(Ordering::SeqCst) {
+                return (503, "{}".into());
+            }
+            let mut file = descriptor("file");
+            file["kind"] = json!("file");
+            file["removal"] = json!("available");
+            return (200, support::page(vec![file], None));
+        }
+        support::common(request)
+    });
+    let hub = connected(&mock);
+    hub.load_attachments().unwrap();
+    support::wait(&hub, |snapshot| {
+        !snapshot.issue().unwrap().files().items().is_empty()
+    });
+    hub.remove_attachment("file");
+    let snapshot = support::wait(&hub, |snapshot| {
+        snapshot.issue().unwrap().files().is_failed()
+    });
+    assert_eq!(
+        snapshot.issue().unwrap().files().notice(),
+        Some("Couldn't remove the attachment.")
     );
     hub.stop();
 }

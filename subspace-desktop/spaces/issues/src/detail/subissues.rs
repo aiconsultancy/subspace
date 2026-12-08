@@ -164,3 +164,37 @@ impl Issues {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{ChildRead, IssueDetail, IssueSaveError, classify};
+
+    #[test]
+    fn a_failed_authorised_read_keeps_the_child_until_its_move_is_known() {
+        for error in [IssueSaveError::Unavailable, IssueSaveError::Forbidden] {
+            assert!(matches!(
+                classify(Err(error), "child", "parent"),
+                ChildRead::Gone
+            ));
+        }
+        for error in [IssueSaveError::SignIn, IssueSaveError::NotSent] {
+            assert!(matches!(
+                classify(Err(error), "child", "parent"),
+                ChildRead::Unknown
+            ));
+        }
+        let fields = crate::fixtures::issue(
+            "SUB-11",
+            "A moved child",
+            ("Todo", "unstarted"),
+            serde_json::json!({"id":"child","parentId":"new-parent"}),
+        );
+        let mut detail = serde_json::to_value(fields).unwrap();
+        detail["todos"] = serde_json::json!([]);
+        let moved: IssueDetail = serde_json::from_value(detail).unwrap();
+        assert!(matches!(
+            classify(Ok(moved), "child", "parent"),
+            ChildRead::Gone
+        ));
+    }
+}

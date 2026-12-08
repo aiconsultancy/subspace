@@ -8,7 +8,7 @@
 - [x] Keep NETT parent editing and the versioned save process intact.
 - [x] Integrate **Add file**, **Save** and **Remove** only when `removal=available`.
 - [x] Explain linked rows, reload on a removal `409`, and omit **Remove** on older servers.
-- [x] Report the attachment removal refusal and reload without listing possible causes in the notice.
+- [x] Report the attachment removal conflict and cover a failed reload.
 - [x] Block removal from the attachment panel while a local comment draft holds the file.
 - [x] Exercise linked and available removals in the isolated fixture server.
 - [x] Run the scoped desktop checks and fixture tests.

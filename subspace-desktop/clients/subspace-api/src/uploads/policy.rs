@@ -51,8 +51,8 @@ impl AttachmentProtocol {
 
     pub(crate) fn conflict_notice(self) -> &'static str {
         match self {
-            Self::NettStandalone => "This attachment changed elsewhere. The list was read again.",
-            Self::SubspaceFiles => "Couldn't remove the attachment. The list was read again.",
+            Self::NettStandalone => "This attachment changed elsewhere.",
+            Self::SubspaceFiles => "Couldn't remove the attachment.",
         }
     }
 

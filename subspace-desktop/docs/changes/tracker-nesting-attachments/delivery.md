@@ -29,8 +29,9 @@ files, including validated raster images. Inline and comment images keep
 the image route. **Save** fetches the attachment bytes. The API's optional
 `removal` field controls **Remove**: `available` enables it, linked rows
 explain the restriction, and older servers omit the action. On a stale
-`409`, the file stays in place and the list reloads. The notice reports the
-reload; the refreshed row shows its removal eligibility. Deletion checks
+`409`, the file stays in place and the client requests a fresh list. The
+notice reports the conflict. Regression coverage checks the notice when
+the refresh also fails. Deletion checks
 descriptions, live comments and every issue document revision. The fixture
 models the description and live-comment checks; it has no issue document
 revisions.
