@@ -1,4 +1,10 @@
 //! Settings for Subspace sign-in on a Headscale-connected fleet.
+//!
+//! Every invite for the signed-in person, whether for a phone, a
+//! workstation, a sign-in or a browser, is requested in one slot per
+//! account (`self_invites`), held by the app's phone pairing coordinator
+//! (`phone_flow`), because the API revokes a person's earlier pending
+//! invites when it issues one.
 mod browser;
 mod invite;
 mod lifecycle;
@@ -7,6 +13,7 @@ mod phone;
 mod phone_api;
 mod phone_flow;
 mod phone_view;
+mod self_invites;
 mod view;
 
 use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectItem, SelectState};
@@ -14,7 +21,7 @@ use gpui_kit::{
     AnyWindowHandle, AppContext as _, Context, Entity, PromptLevel, SharedString, Subscription,
     Window,
 };
-use lifecycle::{InviteOptions, Message, retained_page, update_page};
+use lifecycle::{InviteOptions, Message, error_message, retained_page, update_page};
 use subspace_api_client::issue_writes::{ChoiceSource, IssueSaveError};
 use subspace_api_client::{Client, Error, pairing::Device, signed_in_generation};
 use subspace_framework::{lucide::IconName, shell::SettingsExtension};
@@ -302,15 +309,4 @@ fn member_choices(api: &Client, current: &str) -> Result<Vec<Member>, IssueSaveE
         },
     );
     Ok(rows)
-}
-
-fn error_message(error: Error) -> String {
-    match error {
-        Error::SignInNeeded => {
-            "The fleet refused this device's sign-in. Ask your fleet administrator for help.".into()
-        }
-        Error::Forbidden => "You do not have permission to manage these devices.".into(),
-        Error::NotFound => "Device management is unavailable on this fleet.".into(),
-        _ => error.to_string(),
-    }
 }

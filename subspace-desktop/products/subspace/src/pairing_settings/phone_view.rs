@@ -1,8 +1,8 @@
-use super::phone_flow::{PhonePairings, Screen, SelfInvite, Showing};
+use super::phone_flow::{Screen, Showing};
 use super::{InviteNetwork, Page};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, Context, Entity, Image, ImageFormat, InteractiveElement as _, IntoElement,
+    AnyElement, App, Context, Image, ImageFormat, InteractiveElement as _, IntoElement,
     ParentElement as _, Styled as _, TestSupportExt as _, div, img,
 };
 use std::sync::Arc;
@@ -49,18 +49,9 @@ impl Page {
         self.selected.is_none() && self.self_invites_wait(cx)
     }
 
-    /// Admits a self-invite request with the app's coordinator. Returns it
-    /// with the coordinator, which must end it whatever happens to the page.
-    pub(super) fn begin_self_invite(
-        &self,
-        cx: &mut Context<Self>,
-    ) -> Option<(Entity<PhonePairings>, SelfInvite)> {
-        let pairings = self.phone.clone();
-        let request = pairings.update(cx, |pairings, cx| pairings.begin_self_invite(cx))?;
-        Some((pairings, request))
-    }
-
-    /// Replaces an invite that could not be confirmed with a new one.
+    /// Replaces the screen's invite with a new one, cancelling the old one
+    /// unless the API has said it is unusable: after Couldn't confirm, or
+    /// after an expiry that only this device's clock has seen.
     pub(super) fn restart_phone_pairing(&mut self, cx: &mut Context<Self>) {
         self.phone.update(cx, |pairings, cx| pairings.close(cx));
         self.start_phone_pairing(cx);
@@ -239,7 +230,7 @@ fn retry(
                     Some(icon),
                     action.to_owned(),
                 )
-                .on_click(cx.listener(|page, _, _, cx| page.start_phone_pairing(cx))),
+                .on_click(cx.listener(|page, _, _, cx| page.restart_phone_pairing(cx))),
             ),
         )
         .into_any_element()

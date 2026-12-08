@@ -6,6 +6,10 @@ use std::time::{Duration, Instant, SystemTime};
 
 use super::LIFETIME;
 
+/// How long after the API's expiry an invite is still worth cancelling, in
+/// case either clock here is wrong.
+const CANCEL_MARGIN: Duration = Duration::from_secs(600);
+
 /// One reading of both clocks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::pairing_settings) struct Moment {
@@ -26,6 +30,17 @@ impl Deadline {
     /// cannot lengthen or shorten it.
     pub(in crate::pairing_settings) fn after(received: Moment, time_left: Duration) -> Self {
         let left = time_left.min(LIFETIME);
+        Self {
+            instant: received.instant + left,
+            wall: received.wall + left,
+        }
+    }
+
+    /// Until when cancelling an invite received at `received` is worth
+    /// retrying: the time the API gave it, uncapped, plus a margin. Retries
+    /// stop at whichever clock reaches it first.
+    pub(in crate::pairing_settings) fn cancel_by(received: Moment, time_left: Duration) -> Self {
+        let left = time_left + CANCEL_MARGIN;
         Self {
             instant: received.instant + left,
             wall: received.wall + left,
@@ -64,6 +79,18 @@ mod tests {
         let long = Deadline::after(received, Duration::from_secs(86_400));
         assert_eq!(long.remaining(received), LIFETIME);
         assert!(Deadline::after(received, Duration::ZERO).has_passed(received));
+    }
+
+    #[test]
+    fn cancelling_is_worth_retrying_ten_minutes_past_the_api_expiry() {
+        let received = moment();
+        let until = Deadline::cancel_by(received, Duration::from_secs(300));
+        assert_eq!(until.remaining(received), Duration::from_secs(900));
+        let woken = Moment {
+            instant: received.instant + Duration::from_secs(1),
+            wall: received.wall + Duration::from_secs(901),
+        };
+        assert!(until.has_passed(woken), "either clock ends it");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use super::{
-    Cancelled, Failure, Finished, Issued, LIFETIME, Link, Moment, PhonePairing, State, Status,
-    countdown, retry_delay,
+    Cancelled, Deadline, Failure, Issued, LIFETIME, Link, Moment, PhonePairing, State, Status,
+    Unused, countdown, retry_delay,
 };
 use serde_json::{Value, json};
 use std::time::{Duration, Instant, SystemTime};
@@ -36,14 +36,32 @@ fn ok(id: Uuid, time_left: Duration) -> Issued {
     }
 }
 
+/// Opens an attempt that replaces no invite; returns it.
+fn open(pairing: &mut PhonePairing) -> u64 {
+    assert_eq!(pairing.open(ACCOUNT), Some(None));
+    let (attempt, account) = pairing.creating().unwrap();
+    assert_eq!(account, ACCOUNT);
+    attempt
+}
+
 /// An attempt showing `INVITE`, received at `start()` with the full lifetime.
 fn showing() -> (PhonePairing, u64, Moment) {
     let received = start();
     let mut pairing = PhonePairing::default();
-    let attempt = pairing.open(ACCOUNT).unwrap();
-    let finished = pairing.finished(attempt, ok(INVITE, LIFETIME), received);
-    assert_eq!(finished, Finished::default());
+    let attempt = open(&mut pairing);
+    assert!(
+        pairing
+            .finished(attempt, ok(INVITE, LIFETIME), received)
+            .is_none()
+    );
     (pairing, attempt, received)
+}
+
+fn unused(id: Uuid, received: Moment) -> Option<Unused> {
+    Some(Unused {
+        id,
+        until: Deadline::cancel_by(received, LIFETIME),
+    })
 }
 
 /// An attempt whose countdown has just ended.
@@ -61,7 +79,7 @@ fn record(body: Value) -> InviteRecord {
 #[test]
 fn opening_binds_one_attempt_to_its_account() {
     let mut pairing = PhonePairing::default();
-    let attempt = pairing.open(ACCOUNT).unwrap();
+    let attempt = open(&mut pairing);
     assert!(pairing.belongs_to(ACCOUNT));
     assert!(pairing.is_live(attempt));
     assert!(pairing.open(Some(9)).is_none(), "one attempt at a time");
@@ -71,73 +89,66 @@ fn opening_binds_one_attempt_to_its_account() {
 }
 
 #[test]
-fn a_new_request_waits_until_the_previous_one_has_finished() {
-    let mut pairing = PhonePairing::default();
-    let first = pairing.open(ACCOUNT).unwrap();
-    assert!(pairing.waits(ACCOUNT));
-    pairing.close();
-    assert!(pairing.waits(ACCOUNT), "a closed request may still commit");
-    assert!(pairing.open(ACCOUNT).is_none());
-    assert!(matches!(&pairing.state, State::Creating));
-    let received = start();
-    let finished = pairing.finished(first, ok(INVITE, LIFETIME), received);
-    let second = finished.issue.unwrap();
-    assert_eq!(finished.cancel, Some(INVITE));
-    assert!(pairing.waits(ACCOUNT));
-    let next = Uuid::from_u128(8);
-    assert_eq!(
-        pairing.finished(second, ok(next, LIFETIME), received),
-        Finished::default()
-    );
-    assert!(!pairing.waits(ACCOUNT));
-    assert_eq!(pairing.shown_invite(second), Some(next));
+fn opening_replaces_an_invite_that_expired_by_this_clock_alone() {
+    let (mut pairing, _) = confirming();
+    pairing.confirmed(INVITE, Status::Pending);
+    let replaced = pairing.open(ACCOUNT).flatten();
+    assert_eq!(replaced.map(|unused| unused.id), Some(INVITE));
+    assert!(pairing.creating().is_some());
 }
 
 #[test]
 fn an_invite_for_a_closed_attempt_is_cancelled() {
     let mut pairing = PhonePairing::default();
-    let attempt = pairing.open(ACCOUNT).unwrap();
+    let attempt = open(&mut pairing);
     pairing.close();
-    let finished = pairing.finished(attempt, ok(INVITE, LIFETIME), start());
-    assert_eq!(finished.cancel, Some(INVITE));
-    assert!(finished.issue.is_none());
+    let received = start();
+    let late = pairing.finished(attempt, ok(INVITE, LIFETIME), received);
+    assert_eq!(late, unused(INVITE, received));
     assert!(matches!(&pairing.state, State::Closed));
 }
 
 #[test]
 fn an_invite_that_cannot_be_shown_is_cancelled() {
     let mut pairing = PhonePairing::default();
-    let attempt = pairing.open(ACCOUNT).unwrap();
+    let attempt = open(&mut pairing);
     let issued = Issued {
         invite: Some(INVITE),
         time_left: LIFETIME,
         link: Err(Failure::MissingKey),
     };
-    let finished = pairing.finished(attempt, issued, start());
-    assert_eq!(finished.cancel, Some(INVITE));
+    let received = start();
+    assert_eq!(
+        pairing.finished(attempt, issued, received),
+        unused(INVITE, received)
+    );
     assert!(matches!(&pairing.state, State::Failed(Failure::MissingKey)));
-    assert!(pairing.open(ACCOUNT).is_some(), "a failure can be retried");
+    assert_eq!(
+        pairing.open(ACCOUNT),
+        Some(None),
+        "a failure can be retried"
+    );
 }
 
 #[test]
 fn closing_cancels_an_invite_that_may_still_be_unused() {
     let (mut pairing, attempt, _) = showing();
-    assert_eq!(pairing.close(), Some(INVITE));
+    assert_eq!(pairing.close().map(|unused| unused.id), Some(INVITE));
     assert!(!pairing.is_live(attempt));
     assert!(pairing.close().is_none());
 
     let (mut ending, _) = confirming();
-    assert_eq!(ending.close(), Some(INVITE));
+    assert_eq!(ending.close().map(|unused| unused.id), Some(INVITE));
 
     let (mut unconfirmed, _) = confirming();
     unconfirmed.confirmed(INVITE, Status::Unknown);
-    assert_eq!(unconfirmed.close(), Some(INVITE));
+    assert_eq!(unconfirmed.close().map(|unused| unused.id), Some(INVITE));
 
     // Expired by this device's clock only: the API still calls it pending.
     let (mut expired, _) = confirming();
     expired.confirmed(INVITE, Status::Pending);
     assert!(matches!(&expired.state, State::Expired(Some(INVITE))));
-    assert_eq!(expired.close(), Some(INVITE));
+    assert_eq!(expired.close().map(|unused| unused.id), Some(INVITE));
 
     // The API said it is unusable, so there is nothing to cancel.
     let (mut gone, _) = confirming();
@@ -147,30 +158,6 @@ fn closing_cancels_an_invite_that_may_still_be_unused() {
     let (mut paired, _) = confirming();
     paired.confirmed(INVITE, Status::Redeemed { label: None });
     assert!(paired.close().is_none());
-}
-
-#[test]
-fn a_phone_request_waits_for_another_self_invite_of_its_account() {
-    let mut pairing = PhonePairing::default();
-    let workstation = pairing.begin_other(ACCOUNT).unwrap();
-    assert!(pairing.waits(ACCOUNT));
-    assert!(pairing.open(ACCOUNT).is_none(), "the phone request waits");
-    assert!(
-        pairing.begin_other(ACCOUNT).is_none(),
-        "so does a browser invite"
-    );
-    assert!(
-        pairing.begin_other(Some(9)).is_some(),
-        "another account does not"
-    );
-    let attempt = pairing.end_other(workstation).unwrap();
-    assert!(pairing.waits(ACCOUNT));
-    assert!(
-        pairing.begin_other(ACCOUNT).is_none(),
-        "the phone request is in flight"
-    );
-    pairing.finished(attempt, ok(INVITE, LIFETIME), start());
-    assert!(pairing.begin_other(ACCOUNT).is_some());
 }
 
 #[test]

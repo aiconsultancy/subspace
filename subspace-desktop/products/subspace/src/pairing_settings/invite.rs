@@ -1,7 +1,9 @@
 //! Create and save device invites using the Settings page.
+use super::phone_flow::{PhonePairings, self_invite};
 use super::{InviteNetwork, Message, Page, error_message};
-use gpui_kit::{AppContext as _, Context};
-use std::{io::Write as _, path::Path};
+use gpui_kit::{AppContext as _, AsyncApp, Context, Entity};
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
 use subspace_api_client::{
     Client, Error,
     pairing::{Invite, MemberInvite},
@@ -77,6 +79,7 @@ impl Page {
         if self.working
             || self.loading
             || (matches!(target, Recipient::NewMember { .. }) && !self.member_invites)
+            || (matches!(target, Recipient::Device(None)) && self.device_invites_wait(cx))
         {
             return;
         }
@@ -85,15 +88,6 @@ impl Page {
             InviteNetwork::Unavailable => return,
             InviteNetwork::Separate => None,
             InviteNetwork::Managed(origin) => Some(origin),
-        };
-        // An invite for the signed-in person waits for any of their invite
-        // requests in flight, and holds the next one off until it is done.
-        let self_invite = match target {
-            Recipient::Device(None) => match self.begin_self_invite(cx) {
-                Some(request) => Some(request),
-                None => return,
-            },
-            _ => None,
         };
         self.message = None;
         self.working = true;
@@ -106,21 +100,16 @@ impl Page {
             "device-invite"
         };
         let picker = cx.prompt_for_new_path(Path::new("."), Some(name));
+        let pairings = self.phone.clone();
         cx.notify();
         cx.spawn(async move |page, cx| {
             let result = match picker.await {
-                Ok(Ok(Some(path))) => Some(
-                    cx.background_spawn(async move {
-                        create_invite_file(&path, target, coordinator.as_deref())
-                    })
-                    .await,
-                ),
+                Ok(Ok(Some(path))) => {
+                    Some(save_invite_file(path, target, coordinator, &pairings, cx).await)
+                }
                 Ok(Ok(None)) => None,
                 _ => Some(Err("Could not open the save dialog. Try again.".into())),
             };
-            if let Some((pairings, request)) = self_invite {
-                pairings.update(cx, |pairings, cx| pairings.end_self_invite(request, cx));
-            }
             _ = page.update(cx, |page, cx| page.finish_invite(result, new_member, cx));
         })
         .detach();
@@ -178,12 +167,41 @@ impl Page {
     }
 }
 
-/// The invite is issued only after selecting a destination and opening a private file.
-fn create_invite_file(
-    path: &Path,
+/// The invite is issued only after selecting a destination and opening a
+/// private file. An invite for the signed-in person is requested in their
+/// one self-invite slot, held only around the request to the API.
+async fn save_invite_file(
+    path: PathBuf,
     target: Recipient,
-    coordinator: Option<&str>,
+    coordinator: Option<String>,
+    pairings: &Entity<PhonePairings>,
+    cx: &mut AsyncApp,
 ) -> Result<String, SaveFailure> {
+    let file = {
+        let path = path.clone();
+        cx.background_spawn(async move { open_invite_file(&path) })
+            .await?
+    };
+    let managed = coordinator.is_some();
+    let issued = if matches!(target, Recipient::Device(None)) {
+        self_invite(pairings, cx, move || {
+            request_invite(&target, coordinator.as_deref())
+        })
+        .await
+        .ok_or_else(|| SaveFailure::from(SELF_INVITE_BUSY))?
+    } else {
+        cx.background_spawn(async move { request_invite(&target, coordinator.as_deref()) })
+            .await
+    }?;
+    cx.background_spawn(async move { persist_issued(file, &path, issued, managed) })
+        .await
+}
+
+const SELF_INVITE_BUSY: &str =
+    "Another invite request is still in flight. Try again when it has finished.";
+
+/// Opens a private temporary file beside `path`, which must not exist yet.
+fn open_invite_file(path: &Path) -> Result<tempfile::NamedTempFile, SaveFailure> {
     match path.symlink_metadata() {
         Ok(_) => return Err("A file already exists there. Choose another location.".into()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -193,11 +211,25 @@ fn create_invite_file(
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let file = tempfile::NamedTempFile::new_in(parent)
-        .map_err(|_| "Could not open the chosen folder. Try another location.")?;
+    tempfile::NamedTempFile::new_in(parent)
+        .map_err(|_| "Could not open the chosen folder. Try another location.".into())
+}
+
+fn request_invite(
+    target: &Recipient,
+    coordinator: Option<&str>,
+) -> Result<(Invite, Option<Uuid>), SaveFailure> {
     let api = Client::new().map_err(|error| SaveFailure::Retry(error_message(error)))?;
-    let (invite, member) = issue_invite(&api, &target, coordinator)?;
-    persist_invite(file, path, &invite, coordinator.is_some()).map_err(|()| match member {
+    issue_invite(&api, target, coordinator)
+}
+
+fn persist_issued(
+    file: tempfile::NamedTempFile,
+    path: &Path,
+    (invite, member): (Invite, Option<Uuid>),
+    managed: bool,
+) -> Result<String, SaveFailure> {
+    persist_invite(file, path, &invite, managed).map_err(|()| match member {
         Some(member) => SaveFailure::RecoverMember(
             member,
             "The member was added. The invite could not be saved.",

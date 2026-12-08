@@ -5,14 +5,15 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use gpui_kit::{App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, Global, Image};
+use gpui_kit::{
+    App, AppContext as _, AsyncApp, ClipboardItem, Context, Entity, EventEmitter, Global, Image,
+};
 use subspace_api_client::signed_in_generation;
 use uuid::Uuid;
 
-use super::phone::{
-    self, Cancelled, Failure, Finished, Issued, Moment, PhonePairing, State, Status,
-};
+use super::phone::{self, Cancelled, Failure, Issued, Moment, PhonePairing, State, Status, Unused};
 use super::phone_api::{self, Connect, PairingApi};
+use super::self_invites::{Gate, Request};
 
 const TICK: Duration = Duration::from_secs(1);
 
@@ -21,6 +22,8 @@ pub(super) type Wall = fn() -> SystemTime;
 
 pub(super) struct PhonePairings {
     machine: PhonePairing,
+    /// Every self-invite request in flight, phone or other.
+    gate: Gate,
     connect: Connect,
     wall: Wall,
     /// The current attempt's account, which issued its invite.
@@ -54,10 +57,6 @@ pub(super) struct Showing {
     pub(super) copied: bool,
 }
 
-/// A self-invite request admitted by the coordinator. It is not `Clone`, so
-/// it ends once.
-pub(super) struct SelfInvite(u64);
-
 /// Emitted when a shown invite has paired a device.
 pub(super) struct Paired;
 
@@ -82,6 +81,7 @@ pub(super) fn coordinator(cx: &mut App) -> Entity<PhonePairings> {
 pub(super) fn install(connect: Connect, wall: Wall, cx: &mut App) -> Entity<PhonePairings> {
     let pairings = cx.new(|_| PhonePairings {
         machine: PhonePairing::default(),
+        gate: Gate::default(),
         connect,
         wall,
         api: None,
@@ -164,24 +164,40 @@ impl PhonePairings {
     /// Whether a new invite for the signed-in person must wait for a
     /// request of that person's in flight; see the gate in `phone`.
     pub(super) fn self_invites_wait(&self) -> bool {
-        self.machine.waits(signed_in_generation())
+        self.gate.waits(signed_in_generation())
     }
 
     /// Admits a self-invite request other than a phone's for the signed-in
-    /// person, unless one is in flight. The caller must end it with
-    /// [`Self::end_self_invite`] whatever the request's outcome.
-    pub(super) fn begin_self_invite(&mut self, cx: &mut Context<Self>) -> Option<SelfInvite> {
-        let ticket = self.machine.begin_other(signed_in_generation())?;
+    /// person. Only [`self_invite`] calls it, so the slot is always freed.
+    fn admit_self_invite(&mut self, cx: &mut Context<Self>) -> Option<u64> {
+        let ticket = self.gate.ticket(signed_in_generation())?;
         cx.notify();
-        Some(SelfInvite(ticket))
+        Some(ticket)
     }
 
-    /// Ends a self-invite request, letting a waiting phone invite go.
-    pub(super) fn end_self_invite(&mut self, request: SelfInvite, cx: &mut Context<Self>) {
-        if let Some(attempt) = self.machine.end_other(request.0) {
+    /// Frees a request's slot and sends a phone request that was waiting.
+    fn release(&mut self, request: Request, cx: &mut Context<Self>) {
+        self.gate.release(request);
+        self.admit_waiting(cx);
+        cx.notify();
+    }
+
+    /// Sends the waiting attempt's request once its account has none in
+    /// flight.
+    fn admit_waiting(&mut self, cx: &mut Context<Self>) {
+        let Some((attempt, account)) = self.machine.creating() else {
+            return;
+        };
+        let request = Request::Phone(attempt);
+        if !self.gate.has(request) && self.gate.admit(request, account) {
             self.issue(attempt, cx);
         }
-        cx.notify();
+    }
+
+    /// Whether the gate is empty, for tests of every request path.
+    #[cfg(test)]
+    pub(super) fn gate_is_empty(&self) -> bool {
+        self.gate.is_empty()
     }
 
     /// Whether an attempt, of any account, is under way.
@@ -196,12 +212,15 @@ impl PhonePairings {
         }
     }
 
-    /// Opens the screen with a new invite, managed by `coordinator` when given.
+    /// Opens the screen with a new invite, managed by `coordinator` when
+    /// given. A finished attempt of another account is closed first, so its
+    /// leftover screen cannot block this one.
     pub(super) fn open(&mut self, coordinator: Option<String>, cx: &mut Context<Self>) {
+        let account = signed_in_generation();
+        self.close_other_account(account, cx);
         if self.machine.is_under_way() {
             return;
         }
-        let account = signed_in_generation();
         self.qr = None;
         self.copied = false;
         self.paired_reported = false;
@@ -210,18 +229,31 @@ impl PhonePairings {
             self.machine.fail(account, Failure::Issue);
             return;
         };
-        self.api = Some(api);
+        let previous = self.api.replace(api);
         self.coordinator = coordinator;
-        if let Some(attempt) = self.machine.open(account) {
-            self.issue(attempt, cx);
+        let Some(replaced) = self.machine.open(account) else {
+            return;
+        };
+        if let (Some(unused), Some(issuer)) = (replaced, previous) {
+            cancel(issuer, unused, self.wall, cx);
+        }
+        self.admit_waiting(cx);
+    }
+
+    fn close_other_account(&mut self, account: Option<u64>, cx: &mut Context<Self>) {
+        if self.machine.is_under_way()
+            && self.machine.creating().is_none()
+            && !self.machine.belongs_to(account)
+        {
+            self.close(cx);
         }
     }
 
     pub(super) fn close(&mut self, cx: &mut Context<Self>) {
-        if let Some(id) = self.machine.close()
+        if let Some(unused) = self.machine.close()
             && let Some(api) = self.api.clone()
         {
-            cancel(api, id, cx);
+            cancel(api, unused, self.wall, cx);
         }
         self.qr = None;
         self.copied = false;
@@ -231,8 +263,8 @@ impl PhonePairings {
     /// Closes the screen for good, returning an invite that may still be
     /// unused and the client that issued it.
     fn take_unused(&mut self, _: &mut Context<Self>) -> Option<(Arc<dyn PairingApi>, Uuid)> {
-        let id = self.machine.close()?;
-        Some((self.api.clone()?, id))
+        let unused = self.machine.close()?;
+        Some((self.api.clone()?, unused.id))
     }
 
     /// Copies the link, after checking both clocks: an invite past its
@@ -273,9 +305,12 @@ impl PhonePairings {
         cx: &mut Context<Self>,
     ) {
         self.close_for_another_account(attempt, cx);
+        self.gate.release(Request::Phone(attempt));
         let received = self.now(cx);
-        let finished = self.machine.finished(attempt, issued, received);
-        self.follow_up(finished, &issuer, cx);
+        if let Some(unused) = self.machine.finished(attempt, issued, received) {
+            cancel(issuer.clone(), unused, self.wall, cx);
+        }
+        self.admit_waiting(cx);
         self.show(attempt, issuer, cx);
         cx.notify();
     }
@@ -284,20 +319,6 @@ impl PhonePairings {
     fn close_for_another_account(&mut self, attempt: u64, cx: &mut Context<Self>) {
         if self.machine.is_live(attempt) && !self.machine.belongs_to(signed_in_generation()) {
             self.close(cx);
-        }
-    }
-
-    fn follow_up(
-        &mut self,
-        finished: Finished,
-        issuer: &Arc<dyn PairingApi>,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(id) = finished.cancel {
-            cancel(issuer.clone(), id, cx);
-        }
-        if let Some(next) = finished.issue {
-            self.issue(next, cx);
         }
     }
 
@@ -416,19 +437,50 @@ impl PhonePairings {
 
 /// Cancels an invite in the background until the API settles it: cancelled,
 /// used, expired (409) or unknown (404). Network and server failures are
-/// retried with backoff, whatever this device's clock says, since only the
-/// API knows whether the invite is still usable.
-fn cancel(api: Arc<dyn PairingApi>, id: Uuid, cx: &mut App) {
+/// retried with backoff, not until this device's display deadline but
+/// until the invite's expiry by the API's clock plus a margin, on whichever
+/// clock reaches it first.
+fn cancel(api: Arc<dyn PairingApi>, unused: Unused, wall: Wall, cx: &mut App) {
     let executor = cx.background_executor().clone();
     cx.background_spawn(async move {
+        let now = || Moment {
+            instant: executor.now(),
+            wall: wall(),
+        };
         for tries in 1.. {
-            if api.cancel(id) != Cancelled::Retry {
+            if api.cancel(unused.id) != Cancelled::Retry {
                 return;
             }
-            executor.timer(phone::retry_delay(tries)).await;
+            let delay = phone::retry_delay(tries);
+            if unused.until.remaining(now()) <= delay {
+                return;
+            }
+            executor.timer(delay).await;
+            // The Mac may have slept through the wait.
+            if unused.until.has_passed(now()) {
+                return;
+            }
         }
     })
     .detach();
+}
+
+/// Runs `request` off the app thread in the signed-in person's one
+/// self-invite slot, and frees the slot when it returns, whatever its
+/// outcome. Returns `None`, without running it, while another of that
+/// person's invite requests is in flight. Hold the slot only around the
+/// request to the API, not around dialogs or file writes.
+pub(super) async fn self_invite<R: Send + 'static>(
+    pairings: &Entity<PhonePairings>,
+    cx: &mut AsyncApp,
+    request: impl FnOnce() -> R + Send + 'static,
+) -> Option<R> {
+    let ticket = pairings.update(cx, PhonePairings::admit_self_invite)?;
+    let result = cx.background_spawn(async move { request() }).await;
+    pairings.update(cx, |pairings, cx| {
+        pairings.release(Request::Other(ticket), cx)
+    });
+    Some(result)
 }
 
 #[cfg(test)]

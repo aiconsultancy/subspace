@@ -1,11 +1,11 @@
 //! The lifecycle of Pair a phone or tablet, without GPUI.
 //!
 //! At most one attempt exists. Each opening of the screen is a new attempt,
-//! bound to the account that opened it. Its invite request waits for any
-//! other self-invite request of that account in flight ([`gate`]). An
-//! invite that arrives for an attempt that has ended, or that cannot be
-//! shown, is handed back for cancelling, and so is any invite the API has
-//! not yet said is unusable when the screen closes.
+//! bound to the account that opened it. When its invite request may be sent
+//! is for the self-invite gate to say (`super::self_invites`). An invite
+//! that arrives for an attempt that has ended, or that cannot be shown, is
+//! handed back for cancelling, and so is any invite the API has not yet said
+//! is unusable when the screen closes or a new attempt replaces it.
 use std::time::Duration;
 
 use subspace_api_client::pairing::InviteRecord;
@@ -13,11 +13,9 @@ use subspace_framework::core::Secret;
 use uuid::Uuid;
 
 mod clock;
-mod gate;
 mod link;
 
 pub(in crate::pairing_settings) use clock::{Deadline, Moment};
-use gate::{Gate, Request};
 pub(in crate::pairing_settings) use link::{issued, pairing_root};
 
 /// How often a shown invite's status is read.
@@ -184,13 +182,12 @@ pub(super) fn retry_delay(tries: u32) -> Duration {
     Duration::from_secs(2u64.saturating_pow(tries.saturating_sub(1))).min(MAX_CANCEL_DELAY)
 }
 
-/// What to do once an invite request has finished.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub(super) struct Finished {
-    /// An invite to cancel.
-    pub(super) cancel: Option<Uuid>,
-    /// A waiting attempt whose request may now be sent.
-    pub(super) issue: Option<u64>,
+/// An invite to cancel, and until when cancelling is worth retrying: its
+/// expiry by the API's clock plus a margin, on either clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Unused {
+    pub(super) id: Uuid,
+    pub(super) until: Deadline,
 }
 
 #[derive(Default)]
@@ -199,7 +196,8 @@ pub(super) struct PhonePairing {
     pub(super) state: State,
     attempt: u64,
     account: Option<u64>,
-    gate: Gate,
+    /// Until when the current attempt's invite is worth cancelling.
+    retained_until: Option<Deadline>,
 }
 
 impl PhonePairing {
@@ -209,45 +207,23 @@ impl PhonePairing {
     }
 
     /// Starts an attempt for `account` unless one is under way. Returns the
-    /// attempt when its request may be sent now; while an earlier request
-    /// is in flight, the attempt waits for [`Self::finished`].
-    pub(super) fn open(&mut self, account: Option<u64>) -> Option<u64> {
+    /// invite it replaces, such as one that expired by this device's clock
+    /// alone, for cancelling.
+    pub(super) fn open(&mut self, account: Option<u64>) -> Option<Option<Unused>> {
         if self.is_under_way() {
             return None;
         }
+        let replaced = self.unused();
         self.attempt += 1;
         self.account = account;
         self.state = State::Creating;
-        self.next_phone()
+        self.retained_until = None;
+        Some(replaced)
     }
 
-    /// Whether a new self-invite of `account` must wait for a request in
-    /// flight.
-    pub(super) fn waits(&self, account: Option<u64>) -> bool {
-        self.gate.waits(account)
-    }
-
-    /// Admits a self-invite request other than a phone's, unless `account`
-    /// has one in flight. Returns its ticket.
-    pub(super) fn begin_other(&mut self, account: Option<u64>) -> Option<u64> {
-        self.gate.ticket(account)
-    }
-
-    /// Ends the request with `ticket`. Returns a waiting phone attempt whose
-    /// request may now be sent.
-    pub(super) fn end_other(&mut self, ticket: u64) -> Option<u64> {
-        self.gate.release(Request::Other(ticket));
-        self.next_phone()
-    }
-
-    /// Admits the waiting attempt's request, when its account has none in
-    /// flight.
-    fn next_phone(&mut self) -> Option<u64> {
-        let request = Request::Phone(self.attempt);
-        (matches!(self.state, State::Creating)
-            && !self.gate.has(request)
-            && self.gate.admit(request, self.account))
-        .then_some(self.attempt)
+    /// The attempt waiting for its request to be sent, with its account.
+    pub(super) fn creating(&self) -> Option<(u64, Option<u64>)> {
+        matches!(self.state, State::Creating).then_some((self.attempt, self.account))
     }
 
     /// Shows a failure for `account` that happened before any request.
@@ -260,12 +236,16 @@ impl PhonePairing {
     }
 
     /// Applies the result of attempt `attempt`'s request, received at
-    /// `received`.
-    pub(super) fn finished(&mut self, attempt: u64, issued: Issued, received: Moment) -> Finished {
-        self.gate.release(Request::Phone(attempt));
+    /// `received`. Returns an invite that will not be shown, for cancelling.
+    pub(super) fn finished(
+        &mut self,
+        attempt: u64,
+        issued: Issued,
+        received: Moment,
+    ) -> Option<Unused> {
         let current = attempt == self.attempt && matches!(self.state, State::Creating);
         let deadline = Deadline::after(received, issued.time_left);
-        let mut finished = Finished::default();
+        let until = Deadline::cancel_by(received, issued.time_left);
         match (current, issued.invite, issued.link) {
             (true, Some(id), Ok(link)) => {
                 self.state = State::Showing(Shown {
@@ -274,15 +254,15 @@ impl PhonePairing {
                     deadline,
                     sign_in_only: link.sign_in_only,
                 });
+                self.retained_until = Some(until);
+                None
             }
             (true, invite, result) => {
                 self.state = State::Failed(result.err().unwrap_or(Failure::Issue));
-                finished.cancel = invite;
+                invite.map(|id| Unused { id, until })
             }
-            (false, invite, _) => finished.cancel = invite,
+            (false, invite, _) => invite.map(|id| Unused { id, until }),
         }
-        finished.issue = self.next_phone();
-        finished
     }
 
     /// Whether `attempt`'s countdown, or its last status read, is running.
@@ -355,12 +335,20 @@ impl PhonePairing {
 
     /// Closes the screen. Returns an invite that the API has not said is
     /// unusable, for cancelling.
-    pub(super) fn close(&mut self) -> Option<Uuid> {
-        let invite = self.invite();
+    pub(super) fn close(&mut self) -> Option<Unused> {
+        let unused = self.unused();
         self.attempt += 1;
         self.account = None;
         self.state = State::Closed;
-        invite
+        self.retained_until = None;
+        unused
+    }
+
+    fn unused(&self) -> Option<Unused> {
+        Some(Unused {
+            id: self.invite()?,
+            until: self.retained_until?,
+        })
     }
 
     /// Whole seconds left, rounded up, while an invite is shown.

@@ -1,5 +1,6 @@
 mod handoff;
 
+use super::phone_flow::self_invite;
 use super::{Message, Page, error_message};
 use gpui_kit::{AppContext as _, ClipboardItem, Context};
 use std::time::{Duration, SystemTime};
@@ -136,31 +137,37 @@ impl Page {
     }
 
     fn issue_browser_invite(&mut self, action: BrowserAction, url: Url, cx: &mut Context<Self>) {
-        let Some((pairings, request)) = self.begin_self_invite(cx) else {
-            return;
-        };
+        let pairings = self.phone.clone();
         let generation = signed_in_generation();
         self.working = true;
         self.browser_invite = BrowserInvite::Issuing;
         self.message = None;
         cx.notify();
         cx.spawn(async move |page, cx| {
-            let result = cx
-                .background_spawn(async move {
-                    let api = Client::new()?;
-                    if signed_in_generation() != generation {
-                        return Err(Error::SignInNeeded);
-                    }
-                    api.issue_device_invite(None)
-                })
-                .await;
-            pairings.update(cx, |pairings, cx| pairings.end_self_invite(request, cx));
+            // Only the request to the API holds the self-invite slot; the
+            // browser hand-off comes after it.
+            let result = self_invite(&pairings, cx, move || {
+                let api = Client::new()?;
+                if signed_in_generation() != generation {
+                    return Err(Error::SignInNeeded);
+                }
+                api.issue_device_invite(None)
+            })
+            .await;
             _ = page.update(cx, |page, cx| {
                 page.working = false;
-                if generation == signed_in_generation() {
-                    page.deliver_browser_invite(action, url, result, cx);
-                } else {
-                    page.browser_invite = BrowserInvite::None;
+                match result {
+                    Some(result) if generation == signed_in_generation() => {
+                        page.deliver_browser_invite(action, url, result, cx);
+                    }
+                    Some(_) => page.browser_invite = BrowserInvite::None,
+                    None => {
+                        page.browser_invite = BrowserInvite::None;
+                        page.message = Some(Message::Browser(
+                            "Another invite request is still in flight. Try again when it has finished."
+                                .into(),
+                        ));
+                    }
                 }
                 cx.notify();
             });

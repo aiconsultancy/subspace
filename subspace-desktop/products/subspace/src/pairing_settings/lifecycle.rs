@@ -1,5 +1,5 @@
 //! Keep invite work and feedback available across Settings windows.
-use super::{InviteNetwork, Member, Page, error_message};
+use super::{InviteNetwork, Member, Page};
 use gpui_kit::{
     AnyView, AnyWindowHandle, App, AppContext, Context, Entity, Global, IntoElement, Render,
     WeakEntity, Window,
@@ -159,4 +159,16 @@ pub(super) fn update_page(
             }
         });
     });
+}
+
+/// A device-management error as the Settings page words it.
+pub(super) fn error_message(error: Error) -> String {
+    match error {
+        Error::SignInNeeded => {
+            "The fleet refused this device's sign-in. Ask your fleet administrator for help.".into()
+        }
+        Error::Forbidden => "You do not have permission to manage these devices.".into(),
+        Error::NotFound => "Device management is unavailable on this fleet.".into(),
+        _ => error.to_string(),
+    }
 }

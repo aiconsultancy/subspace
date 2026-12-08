@@ -1,7 +1,7 @@
 //! The countdown, sleep and the last status read.
 use super::super::{PhonePairings, Screen, Showing};
 use super::{FIRST, LINK, cancels, close, open, screen, sleep_for, start};
-use crate::pairing_settings::phone::Status;
+use crate::pairing_settings::phone::{Cancelled, Failure, Status};
 use gpui_kit::{Entity, TestAppContext};
 use std::time::Duration;
 
@@ -106,4 +106,69 @@ fn an_invite_expired_by_this_clock_is_still_cancelled_on_close(cx: &mut TestAppC
         [FIRST],
         "only the API can say it is unusable"
     );
+}
+
+#[gpui_kit::test]
+fn renewing_an_invite_expired_by_this_clock_cancels_it_even_if_the_new_request_fails(
+    cx: &mut TestAppContext,
+) {
+    let (fake, pairings) = start(cx);
+    open(&pairings, cx);
+    cx.run_until_parked();
+    sleep_for(Duration::from_secs(600));
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(matches!(screen(&pairings, cx), Some(Screen::Expired)));
+    *fake.post_fails.lock().unwrap() = true;
+    open(&pairings, cx);
+    cx.run_until_parked();
+    assert!(matches!(
+        screen(&pairings, cx),
+        Some(Screen::Failed(Failure::Issue))
+    ));
+    assert_eq!(cancels(&fake), [FIRST], "the old invite is not lost");
+    assert!(pairings.read_with(cx, |pairings, _| pairings.gate_is_empty()));
+}
+
+fn retrying(fake: &super::Fake) {
+    fake.cancel_outcomes
+        .lock()
+        .unwrap()
+        .extend(std::iter::repeat_n(Cancelled::Retry, 1_000));
+}
+
+#[gpui_kit::test]
+fn cancelling_stops_ten_minutes_after_the_api_expiry(cx: &mut TestAppContext) {
+    let (fake, pairings) = start(cx);
+    retrying(&fake);
+    open(&pairings, cx);
+    cx.run_until_parked();
+    close(&pairings, cx);
+    let mut at_bound = 0;
+    for second in 1..=2_000 {
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        if second == 900 {
+            at_bound = cancels(&fake).len();
+        }
+    }
+    assert!(at_bound > 30, "retried until then: {at_bound}");
+    assert_eq!(cancels(&fake).len(), at_bound, "and not after");
+}
+
+#[gpui_kit::test]
+fn cancelling_stops_when_the_wall_clock_passes_the_bound(cx: &mut TestAppContext) {
+    let (fake, pairings) = start(cx);
+    retrying(&fake);
+    open(&pairings, cx);
+    cx.run_until_parked();
+    close(&pairings, cx);
+    cx.run_until_parked();
+    assert_eq!(cancels(&fake).len(), 1);
+    sleep_for(Duration::from_secs(3_600));
+    for _ in 0..120 {
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+    }
+    assert_eq!(cancels(&fake).len(), 1, "no retry after a long sleep");
 }

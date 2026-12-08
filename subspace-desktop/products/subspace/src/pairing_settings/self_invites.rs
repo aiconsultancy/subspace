@@ -8,7 +8,7 @@
 
 /// An invite request in flight.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::pairing_settings) enum Request {
+pub(super) enum Request {
     /// A phone invite for attempt `0`.
     Phone(u64),
     /// Any other self-invite, by ticket.
@@ -16,28 +16,24 @@ pub(in crate::pairing_settings) enum Request {
 }
 
 #[derive(Default)]
-pub(in crate::pairing_settings) struct Gate {
+pub(super) struct Gate {
     in_flight: Vec<(Request, Option<u64>)>,
     tickets: u64,
 }
 
 impl Gate {
     /// Whether a new self-invite of `account` must wait.
-    pub(in crate::pairing_settings) fn waits(&self, account: Option<u64>) -> bool {
+    pub(super) fn waits(&self, account: Option<u64>) -> bool {
         self.in_flight.iter().any(|(_, owner)| *owner == account)
     }
 
     /// Whether `request` is in flight.
-    pub(in crate::pairing_settings) fn has(&self, request: Request) -> bool {
+    pub(super) fn has(&self, request: Request) -> bool {
         self.in_flight.iter().any(|(held, _)| *held == request)
     }
 
     /// Admits `request` of `account` unless that account has one in flight.
-    pub(in crate::pairing_settings) fn admit(
-        &mut self,
-        request: Request,
-        account: Option<u64>,
-    ) -> bool {
+    pub(super) fn admit(&mut self, request: Request, account: Option<u64>) -> bool {
         if self.waits(account) {
             return false;
         }
@@ -46,7 +42,7 @@ impl Gate {
     }
 
     /// A ticket for a self-invite other than a phone's, unless it must wait.
-    pub(in crate::pairing_settings) fn ticket(&mut self, account: Option<u64>) -> Option<u64> {
+    pub(super) fn ticket(&mut self, account: Option<u64>) -> Option<u64> {
         let ticket = self.tickets + 1;
         self.admit(Request::Other(ticket), account).then(|| {
             self.tickets = ticket;
@@ -54,8 +50,13 @@ impl Gate {
         })
     }
 
-    pub(in crate::pairing_settings) fn release(&mut self, request: Request) {
+    pub(super) fn release(&mut self, request: Request) {
         self.in_flight.retain(|(held, _)| *held != request);
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_empty(&self) -> bool {
+        self.in_flight.is_empty()
     }
 }
 

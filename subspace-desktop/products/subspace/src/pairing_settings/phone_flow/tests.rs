@@ -19,12 +19,17 @@ pub(super) struct Fake {
     pub(super) statuses: Mutex<VecDeque<Status>>,
     pub(super) expired: Mutex<bool>,
     pub(super) failure: Mutex<Option<Failure>>,
+    /// The next requests fail before the API creates an invite.
+    pub(super) post_fails: Mutex<bool>,
 }
 
 struct Api(Arc<Fake>);
 
 impl PairingApi for Api {
     fn issue(&self, _: Option<&str>) -> Issued {
+        if *self.0.post_fails.lock().unwrap() {
+            return Issued::failed(Failure::Issue);
+        }
         let mut issued = self.0.issued.lock().unwrap();
         *issued += 1;
         let id = Uuid::from_u128(*issued);
@@ -129,6 +134,7 @@ fn close_cancels_the_shown_invite(cx: &mut TestAppContext) {
     assert!(screen(&pairings, cx).is_none(), "Close never waits");
     cx.run_until_parked();
     assert_eq!(cancels(&fake), [FIRST]);
+    assert!(pairings.read_with(cx, |pairings, _| pairings.gate_is_empty()));
 }
 
 pub(super) struct Blank;
@@ -201,6 +207,7 @@ fn an_invite_that_cannot_be_shown_is_cancelled(cx: &mut TestAppContext) {
         Some(Screen::Failed(Failure::MissingKey))
     ));
     assert_eq!(cancels(&fake), [FIRST]);
+    assert!(pairings.read_with(cx, |pairings, _| pairings.gate_is_empty()));
 }
 
 #[gpui_kit::test]
