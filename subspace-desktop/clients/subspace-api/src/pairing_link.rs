@@ -2,38 +2,67 @@
 //!
 //! The fields sit in the fragment, in `application/x-www-form-urlencoded` form.
 //! A fragment is never sent to a server, so the invite stays out of request
-//! lines and proxy logs. The parser is strict: unknown and repeated fields are
-//! rejected, so a link means one thing or none.
+//! lines and proxy logs.
+//!
+//! Parsing checks syntax only. Callers trim surrounding whitespace before
+//! parsing. The API judges whether an invite is still valid; the device uses
+//! [`PairingLink::is_expired`] to decide whether to stop before it asks. The
+//! parser is strict: unknown, repeated and empty fields are rejected, and every
+//! field is percent-decoded strictly, so a malformed escape or invalid UTF-8 is
+//! an error rather than replaced text.
 
+use std::fmt;
 use subspace_framework::core::Secret;
 use url::{Url, form_urlencoded};
 
+mod fields;
+mod values;
+
 const PREFIX: &str = "subspace://pair#";
 const VERSION: &str = "1";
-const INVITE_PREFIX: &str = "spair1.";
-const INVITE_SECRET_LENGTH: usize = 64;
-const FINGERPRINT_LENGTH: usize = 64;
 
-/// A parsed pairing link. `Debug` prints the invite and key as `***`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The longest link, in bytes, that is parsed or built.
+pub const MAX_LINK_BYTES: usize = 2048;
+/// How far past `exp` a device still accepts a link, to allow for clock drift.
+pub const EXPIRY_SKEW_SECONDS: u64 = 300;
+/// How far ahead of the device clock `exp` may lie before a link is implausible.
+pub const MAX_EXPIRY_AHEAD_SECONDS: u64 = 86_400;
+
+/// A valid pairing link. Every field is checked by [`PairingLink::new`], so a
+/// value of this type cannot hold an unchecked address, invite or key.
+#[derive(Clone, PartialEq, Eq)]
 pub struct PairingLink {
-    /// The API origin, `https://host[:port]`.
-    pub api: Url,
-    pub invite: Secret,
-    /// Unix seconds at which the invite expires.
+    api: Url,
+    invite: Secret,
+    expires_at: u64,
+    control: Option<Url>,
+    key: Option<Secret>,
+    ca_fingerprint: Option<String>,
+}
+
+/// The raw values of a pairing link, before they are checked.
+#[derive(Clone, Copy, Debug)]
+pub struct LinkParts<'a> {
+    pub api: &'a str,
+    pub invite: &'a str,
     pub expires_at: u64,
-    /// The Headscale coordinator URL. Required when `key` is present.
-    pub control: Option<Url>,
-    /// A Headscale pre-auth key.
-    pub key: Option<Secret>,
-    /// The SHA-256 fingerprint of a private CA, as lowercase hex.
-    pub ca_fingerprint: Option<String>,
+    pub control: Option<&'a str>,
+    pub key: Option<&'a str>,
+    pub ca_fingerprint: Option<&'a str>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum PairingLinkError {
     #[error("This is not a Subspace pairing link.")]
     NotPairingLink,
+    #[error("The pairing link is longer than the allowed size.")]
+    TooLarge,
+    #[error("The pairing link has a field without a value.")]
+    MalformedField,
+    #[error("The pairing link has an empty field.")]
+    EmptyField,
+    #[error("The pairing link has a malformed percent escape or text that is not UTF-8.")]
+    InvalidEncoding,
     #[error("The pairing link has an unknown version.")]
     UnknownVersion,
     #[error("The pairing link has no `{0}` field.")]
@@ -42,222 +71,158 @@ pub enum PairingLinkError {
     DuplicateField(&'static str),
     #[error("The pairing link has a field it does not know.")]
     UnknownField,
-    #[error("The pairing link's API address must be an HTTPS origin with no path.")]
+    #[error("The pairing link's API address must be an HTTPS origin in canonical form.")]
     InvalidApi,
     #[error("The pairing link's API address must use HTTPS.")]
     InsecureApi,
-    #[error("The pairing link's invite is not a sign-in invite.")]
+    #[error("The pairing link's invite is not a valid pairing invite.")]
     InvalidInvite,
     #[error("The pairing link's expiry is not a Unix time in seconds.")]
     InvalidExpiry,
-    #[error("The pairing link's invite has expired. Ask for a new link.")]
-    Expired,
-    #[error("The pairing link's coordinator address is not a valid URL.")]
+    #[error("The pairing link's coordinator address must be an HTTPS origin in canonical form.")]
     InvalidControl,
     #[error("The pairing link's coordinator address must use HTTPS.")]
     InsecureControl,
     #[error("The pairing link has a Headscale key but no coordinator address.")]
     KeyWithoutControl,
-    #[error("The pairing link's Headscale key is empty.")]
+    #[error("The pairing link's Headscale key must be printable ASCII without spaces.")]
     InvalidKey,
-    #[error("The pairing link's CA fingerprint is not 64 hexadecimal digits.")]
+    #[error("The pairing link's CA fingerprint must be 64 hexadecimal digits.")]
     InvalidFingerprint,
 }
 
 impl PairingLink {
-    /// Encodes the link with the fields in the order REQ-02 lists them.
-    pub fn encode(&self) -> String {
+    /// Checks each part and builds the link. Every constructor and the parser
+    /// go through this function.
+    pub fn new(parts: LinkParts<'_>) -> Result<Self, PairingLinkError> {
+        let control = parts.control.map(values::control_origin).transpose()?;
+        values::require_control_for_key(parts.key.is_some(), control.is_some())?;
+        let link = Self {
+            api: values::api_origin(parts.api)?,
+            invite: Secret::new(values::parse_invite(parts.invite)?),
+            expires_at: parts.expires_at,
+            control,
+            key: parts
+                .key
+                .map(values::parse_key)
+                .transpose()?
+                .map(Secret::new),
+            ca_fingerprint: parts
+                .ca_fingerprint
+                .map(values::parse_fingerprint)
+                .transpose()?,
+        };
+        ensure_size(link.encode().expose().len())?;
+        Ok(link)
+    }
+
+    /// Parses a link. Leaves the expiry to the caller; see [`Self::is_expired`].
+    pub fn parse(link: &str) -> Result<Self, PairingLinkError> {
+        fields::Fields::read(link)?.validate()
+    }
+
+    /// Encodes the link. The result holds the invite and key, so it is redacted
+    /// in `Debug` and must be exposed explicitly for a QR code or the clipboard.
+    pub fn encode(&self) -> Secret {
         let mut fields = form_urlencoded::Serializer::new(String::new());
         fields
             .append_pair("v", VERSION)
-            .append_pair("api", &self.api.origin().ascii_serialization())
+            .append_pair("api", &origin_text(&self.api))
             .append_pair("invite", self.invite.expose())
             .append_pair("exp", &self.expires_at.to_string());
-        if let Some(control) = &self.control {
-            fields.append_pair("control", control.as_str());
-        }
-        if let Some(key) = &self.key {
-            fields.append_pair("key", key.expose());
-        }
-        if let Some(ca) = &self.ca_fingerprint {
-            fields.append_pair("ca", ca);
-        }
-        format!("{PREFIX}{}", fields.finish())
+        append_optional(
+            &mut fields,
+            "control",
+            self.control.as_ref().map(origin_text).as_deref(),
+        );
+        append_optional(&mut fields, "key", self.key.as_ref().map(Secret::expose));
+        append_optional(&mut fields, "ca", self.ca_fingerprint.as_deref());
+        Secret::new(format!("{PREFIX}{}", fields.finish()))
     }
 
-    /// Parses a link. `now` is the current Unix time in seconds; an invite
-    /// that expires at or before it is rejected.
-    pub fn parse(link: &str, now: u64) -> Result<Self, PairingLinkError> {
-        Fields::read(link)?.validate(now)
-    }
-}
-
-#[derive(Default)]
-struct Fields {
-    version: Option<String>,
-    api: Option<String>,
-    invite: Option<String>,
-    expires_at: Option<String>,
-    control: Option<String>,
-    key: Option<String>,
-    ca: Option<String>,
-}
-
-impl Fields {
-    fn read(link: &str) -> Result<Self, PairingLinkError> {
-        let fragment = link
-            .strip_prefix(PREFIX)
-            .ok_or(PairingLinkError::NotPairingLink)?;
-        form_urlencoded::parse(fragment.as_bytes())
-            .try_fold(Self::default(), |fields, (name, value)| {
-                fields.insert(&name, value.into_owned())
-            })
+    // qual:allow(dry, boilerplate) reason: "Getters keep the fields private, so only new and parse build a link and every value is checked."
+    pub fn api(&self) -> &Url {
+        &self.api
     }
 
-    fn insert(mut self, name: &str, value: String) -> Result<Self, PairingLinkError> {
-        let (field, slot) = self.slot(name).ok_or(PairingLinkError::UnknownField)?;
-        store(field, slot, value)?;
-        Ok(self)
+    // qual:allow(dry, boilerplate) reason: "Getters keep the fields private, so only new and parse build a link and every value is checked."
+    pub fn invite(&self) -> &Secret {
+        &self.invite
     }
 
-    fn validate(self, now: u64) -> Result<PairingLink, PairingLinkError> {
-        check_version(required(&self.version, "v")?)?;
-        let api = parse_api(required(&self.api, "api")?)?;
-        let invite = Secret::new(parse_invite(required(&self.invite, "invite")?)?);
-        let expires_at = unexpired(parse_expiry(required(&self.expires_at, "exp")?)?, now)?;
-        let control = self.control.as_deref().map(parse_control).transpose()?;
-        let key = self.key.map(parse_key).transpose()?.map(Secret::new);
-        require_control_for_key(key.is_some(), control.is_some())?;
-        let ca_fingerprint = self.ca.as_deref().map(parse_fingerprint).transpose()?;
-
-        Ok(PairingLink {
-            api,
-            invite,
-            expires_at,
-            control,
-            key,
-            ca_fingerprint,
-        })
+    /// Unix seconds at which the invite expires.
+    // qual:allow(dry, boilerplate) reason: "Getters keep the fields private, so only new and parse build a link and every value is checked."
+    pub fn expires_at(&self) -> u64 {
+        self.expires_at
     }
 
-    fn slot(&mut self, name: &str) -> Option<(&'static str, &mut Option<String>)> {
-        match name {
-            "v" => Some(("v", &mut self.version)),
-            "api" => Some(("api", &mut self.api)),
-            "invite" => Some(("invite", &mut self.invite)),
-            "exp" => Some(("exp", &mut self.expires_at)),
-            "control" => Some(("control", &mut self.control)),
-            "key" => Some(("key", &mut self.key)),
-            "ca" => Some(("ca", &mut self.ca)),
-            _ => None,
-        }
+    pub fn control(&self) -> Option<&Url> {
+        self.control.as_ref()
+    }
+
+    pub fn key(&self) -> Option<&Secret> {
+        self.key.as_ref()
+    }
+
+    // qual:api — the desktop and iOS pairing flows read the CA pin; no production caller in this crate yet.
+    /// The SHA-256 of the private root certificate's DER encoding, as lowercase hex.
+    pub fn ca_fingerprint(&self) -> Option<&str> {
+        self.ca_fingerprint.as_deref()
+    }
+
+    /// Whether the device should stop: more than [`EXPIRY_SKEW_SECONDS`] past `exp`.
+    pub fn is_expired(&self, now: u64) -> bool {
+        now > self.expires_at.saturating_add(EXPIRY_SKEW_SECONDS)
+    }
+
+    // qual:api — the pairing flows call it before they ask for an invite; no production caller in this crate yet.
+    /// Whether `exp` is no further ahead of `now` than a day allows. A link
+    /// further ahead than that is malformed or its clock is wrong.
+    pub fn is_plausible(&self, now: u64) -> bool {
+        self.expires_at <= now.saturating_add(MAX_EXPIRY_AHEAD_SECONDS)
     }
 }
 
-fn store(
-    field: &'static str,
-    slot: &mut Option<String>,
-    value: String,
-) -> Result<(), PairingLinkError> {
-    if slot.replace(value).is_some() {
-        return Err(PairingLinkError::DuplicateField(field));
+fn ensure_size(encoded_len: usize) -> Result<(), PairingLinkError> {
+    if encoded_len > MAX_LINK_BYTES {
+        return Err(PairingLinkError::TooLarge);
     }
     Ok(())
 }
 
-fn required<'a>(
-    value: &'a Option<String>,
-    field: &'static str,
-) -> Result<&'a str, PairingLinkError> {
-    value
-        .as_deref()
-        .ok_or(PairingLinkError::MissingField(field))
+fn origin_text(url: &Url) -> String {
+    url.origin().ascii_serialization()
 }
 
-fn check_version(version: &str) -> Result<(), PairingLinkError> {
-    if version != VERSION {
-        return Err(PairingLinkError::UnknownVersion);
+fn append_optional(
+    fields: &mut form_urlencoded::Serializer<String>,
+    name: &str,
+    value: Option<&str>,
+) {
+    if let Some(value) = value {
+        fields.append_pair(name, value);
     }
-    Ok(())
 }
 
-fn unexpired(expires_at: u64, now: u64) -> Result<u64, PairingLinkError> {
-    if expires_at <= now {
-        return Err(PairingLinkError::Expired);
+impl fmt::Debug for PairingLink {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PairingLink")
+            .field("api", &origin_text(&self.api))
+            .field("control", &self.control.as_ref().map(origin_text))
+            .field("invite", &Redacted)
+            .field("key", &self.key.as_ref().map(|_| Redacted))
+            .field("expires_at", &self.expires_at)
+            .field("ca_fingerprint", &self.ca_fingerprint)
+            .finish()
     }
-    Ok(expires_at)
 }
 
-fn require_control_for_key(has_key: bool, has_control: bool) -> Result<(), PairingLinkError> {
-    if has_key && !has_control {
-        return Err(PairingLinkError::KeyWithoutControl);
-    }
-    Ok(())
-}
+struct Redacted;
 
-fn parse_key(value: String) -> Result<String, PairingLinkError> {
-    if value.is_empty() {
-        return Err(PairingLinkError::InvalidKey);
+impl fmt::Debug for Redacted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("***")
     }
-    Ok(value)
-}
-
-fn parse_api(value: &str) -> Result<Url, PairingLinkError> {
-    let url = Url::parse(value).map_err(|_| PairingLinkError::InvalidApi)?;
-    if url.scheme() != "https" {
-        return Err(PairingLinkError::InsecureApi);
-    }
-    let is_origin = url.host().is_some()
-        && url.path() == "/"
-        && url.query().is_none()
-        && url.fragment().is_none()
-        && url.username().is_empty()
-        && url.password().is_none();
-    if !is_origin {
-        return Err(PairingLinkError::InvalidApi);
-    }
-    Ok(url)
-}
-
-fn parse_invite(value: &str) -> Result<&str, PairingLinkError> {
-    let secret = value
-        .strip_prefix(INVITE_PREFIX)
-        .ok_or(PairingLinkError::InvalidInvite)?;
-    let is_valid = secret.len() == INVITE_SECRET_LENGTH
-        && secret
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'));
-    if !is_valid {
-        return Err(PairingLinkError::InvalidInvite);
-    }
-    Ok(value)
-}
-
-fn parse_expiry(value: &str) -> Result<u64, PairingLinkError> {
-    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
-        return Err(PairingLinkError::InvalidExpiry);
-    }
-    value.parse().map_err(|_| PairingLinkError::InvalidExpiry)
-}
-
-fn parse_control(value: &str) -> Result<Url, PairingLinkError> {
-    let url = Url::parse(value).map_err(|_| PairingLinkError::InvalidControl)?;
-    if url.scheme() != "https" {
-        return Err(PairingLinkError::InsecureControl);
-    }
-    if url.host().is_none() {
-        return Err(PairingLinkError::InvalidControl);
-    }
-    Ok(url)
-}
-
-fn parse_fingerprint(value: &str) -> Result<String, PairingLinkError> {
-    let is_valid =
-        value.len() == FINGERPRINT_LENGTH && value.bytes().all(|byte| byte.is_ascii_hexdigit());
-    if !is_valid {
-        return Err(PairingLinkError::InvalidFingerprint);
-    }
-    Ok(value.to_ascii_lowercase())
 }
 
 #[cfg(test)]
