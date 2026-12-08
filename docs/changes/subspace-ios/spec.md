@@ -1,0 +1,227 @@
+---
+from: intent.md
+status: approved
+created: "2026-12-08"
+approval:
+  by: Jack
+  date: "2026-12-08"
+---
+
+# Specification: Subspace on iPhone and iPad
+
+## Scope, terms, and notation
+
+Behaviour of the first release of the Subspace iOS app, of Desktop's phone
+pairing, and of the API contract change it needs. Requirements use REQ IDs;
+acceptance examples cite them.
+
+- **App:** the native Subspace app for iPhone and iPad in `subspace-ios/`.
+- **Member:** a person with an account in a Subspace deployment.
+- **Device identity:** the key and self-signed certificate a device registers
+  when it redeems an invite. Requests are signed with it (SUB-74).
+- **Pairing link:** a `subspace://pair` URL that carries everything the app
+  needs to start pairing. The QR code Desktop shows encodes the same URL.
+- **Embedded network:** a Tailscale node running inside the app, joined to
+  the deployment's Headscale. Only the app's connections use it.
+- **Existing network:** whatever private network the device already has,
+  such as the Tailscale app, Cloudflare WARP or another VPN.
+- **Fleet channel:** an IRC channel on a server that the API lists for the
+  member's fleets.
+
+## Requirements
+
+### REQ-01: Pair a phone from Desktop
+
+A paired Desktop offers **Pair a phone or tablet**. It creates an invite with
+`POST /api/v1/me/pairing/invites` that expires in 5 minutes, then shows a QR
+code and a **Copy link** button for the pairing link. The screen counts down
+to expiry, offers a new invite when it expires, and shows **Paired** with the
+device's label once `GET /api/v1/me/pairing/invites/{id}` reports it used.
+Closing the screen revokes an unused invite.
+
+When the Desktop itself uses the deployment's managed Headscale, the invite
+includes a single-use Headscale pre-auth key. Otherwise it is a sign-in
+invite, and the screen says that the device must already reach the private
+network.
+
+### REQ-02: Pairing link format
+
+The pairing link is `subspace://pair#<fields>`, with fields in
+`application/x-www-form-urlencoded` form inside the fragment:
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `v` | yes | Format version, `1` |
+| `api` | yes | API origin, `https://host[:port]` |
+| `invite` | yes | The `spair1.` invite |
+| `exp` | yes | Invite expiry, Unix seconds |
+| `control` | with `key` | Headscale coordinator URL |
+| `key` | no | Headscale pre-auth key |
+| `ca` | no | SHA-256 fingerprint of a private CA for the API and IRC |
+
+The app rejects a link with an unknown version, a missing required field, a
+non-HTTPS `api` or `control`, or an expiry in the past. Desktop never writes
+the link to a log, a file or the clipboard history beyond the user's own copy.
+
+### REQ-03: Change the API contract for the link
+
+The API contract and `docs/headscale.md` allow the pairing link of REQ-02 as
+the one place an invite travels in a URL, and only in its fragment. Invite
+redemption, expiry, single use and revocation behave as before.
+
+### REQ-04: Pair the app
+
+The app opens a pairing link from the camera, from a scanned QR code in the
+app, or from **Paste link**. It then:
+
+1. With `key` present, joins the Headscale coordinator with that key as an
+   embedded node and waits until the node is up.
+2. Reads the device token profile from `GET /api/v1/pairing`.
+3. Creates a P-256 key in the Secure Enclave, or in the Keychain where the
+   Secure Enclave is unavailable (the simulator), and a self-signed
+   certificate for it.
+4. Redeems the invite with the label `<device model> (<device name>)`.
+5. Confirms the identity with a signed `GET /api/v1/me` and shows the
+   member's name.
+
+The app discards the invite and pre-auth key after use. An expired, used or
+revoked invite shows that reason and asks for a new link. Pairing to a
+second deployment is out of scope; pairing again replaces the identity
+after confirmation.
+
+### REQ-05: Choose the network
+
+Settings offers **Automatic** (default), **Existing network** and
+**Embedded**.
+
+- **Existing network** uses ordinary system networking only.
+- **Embedded** routes every API and IRC connection through the embedded
+  node. It is available only once the device has joined Headscale.
+- **Automatic** first tries the API and each IRC server over ordinary
+  networking with a 3-second timeout. It uses the embedded node only when a
+  connection cannot be made: a DNS, connect or timeout failure. HTTP 401 or
+  403, an IRC login failure or a certificate error never switch networks.
+  It checks again when the app returns to the foreground or the network
+  changes, and does not move a working IRC connection.
+
+TLS always verifies the original host name, against system trust or the
+pinned `ca` fingerprint.
+
+### REQ-06: Issues
+
+A paired member can:
+
+- List issues they can see, filtered by **Assigned to me**, project and
+  state, with search by text.
+- Open an issue and read its title, state, assignee, labels, project,
+  parent, Markdown description and comments.
+- Add a comment.
+- Create an issue in a project with a title and Markdown description.
+- Change an issue's title, description, state and assignee.
+
+The app shows live changes from `GET /api/v1/updates` while it is in the
+foreground. A write rejected for a stale version reloads the issue and
+keeps the user's unsent text.
+
+### REQ-07: Channels
+
+A paired member can:
+
+- See the fleet channels and direct messages on every IRC server the API
+  lists for their fleets, with unread and mention counts.
+- Read a channel or direct message with IRC formatting, links and reactions
+  shown as Desktop shows them.
+- Send messages and replies, and start a direct message with a member or
+  agent.
+
+The app signs in to each server with a credential from
+`POST /api/v1/me/irc-credential`, using the SASL account
+`<account>@<device id>`. It renews the credential before it expires.
+
+### REQ-08: Reconnect and catch up
+
+When the app returns to the foreground, or the network changes, it
+reconnects to the API and to IRC as needed and fetches missed messages with
+`draft/chathistory`. Messages appear once each, in order. The app keeps
+recent history on the device so a channel opens before the connection is
+back.
+
+### REQ-09: Revoke a device
+
+After the member or an admin revokes the device, the app's next API request
+or IRC sign-in fails. The app then removes its identity and cached data,
+leaves the tailnet and returns to pairing. The member's other devices keep
+working.
+
+### REQ-10: iPad
+
+On iPad the app uses a sidebar with Channels and Issues, a list and a
+detail pane, and supports Split View, Stage Manager, external keyboards and
+these shortcuts: ⌘1 Channels, ⌘2 Issues, ⌘K jump to a channel or issue,
+⌘N new issue, ⌘↩ send.
+
+### REQ-11: Shared Rust and unchanged Desktop
+
+The IRC protocol client, the IRC state that Desktop's Channels view uses,
+the issue models and filters, the API client and device signing are one
+Rust implementation used by both Desktop and the app. Desktop's Channels
+and Issues behave as before, and its existing tests and checks pass.
+
+### REQ-12: Secrets
+
+The device key never leaves the device. No invite, pre-auth key, IRC
+password or device token appears in logs, crash reports, analytics or
+backups. App data uses `NSFileProtectionComplete` where it holds messages or
+issues.
+
+## Acceptance examples
+
+| ID | REQ | Example | Passes when |
+| --- | --- | --- | --- |
+| A-01 | 01, 02, 04, 05 | On cellular with Wi-Fi off, scan the Desktop QR code on a fresh install for a Headscale deployment. | Pairing completes with no VPN prompt and no Tailscale app; the app shows the member's name; Desktop shows **Paired** with the device label. |
+| A-02 | 01, 04, 05 | With the Tailscale app connected, scan a sign-in invite from a Desktop on the existing network. | The app pairs without starting an embedded node and Settings shows **Existing network** in use. |
+| A-03 | 02, 04 | Open a link whose `exp` has passed, then one that was already used. | Each shows its reason and offers to pair again; nothing is stored. |
+| A-04 | 02 | Open a link with `v=2`, or with `api=http://…`. | The app refuses it and stores nothing. |
+| A-05 | 05 | In Automatic, reject the API with 401 over the existing network. | The app reports the sign-in failure and does not start the embedded node. |
+| A-06 | 06 | Comment on an issue, create one, then change its state while Desktop shows it. | Both clients show the changes; Desktop shows them live. |
+| A-07 | 06 | Edit an issue's description while Desktop changes it first. | The app reloads the issue and keeps the unsent text. |
+| A-08 | 07 | Send a message in a fleet channel. | A second client shows it from the member. |
+| A-09 | 08 | Lock the device for 10 minutes while others post, then unlock. | The missed messages appear once each, in order. |
+| A-10 | 08 | Switch from Wi-Fi to cellular with a channel open. | The app reconnects and no message is lost or repeated. |
+| A-11 | 09 | Revoke the device from Desktop. | The app returns to pairing with its data removed; Desktop keeps working. |
+| A-12 | 10 | On iPad with a keyboard, use ⌘K to open an issue and ⌘↩ to send a message. | Both work in Split View and in Stage Manager. |
+| A-13 | 11 | Run Desktop's existing tests and checks after the refactor. | They pass, and Channels and Issues behave as before. |
+| A-14 | 12 | Search logs and a crash report after pairing and sending messages. | No invite, pre-auth key, IRC password or device token appears. |
+
+## Exclusions and unresolved decisions
+
+Excluded: push notifications, Decisions, Projects, Documents, the Fleet
+Console, GitHub and other Spaces, file uploads, Android and pairing to more
+than one deployment.
+
+Accepted as written when the owner approved the specification on 8 December
+2026 ("go and implement this intent"):
+
+1. **Minimum iOS 18.** TailscaleKit's project defaults to 18.1, and iOS 17
+   is the floor for `URLSession` SOCKS5 support.
+2. **Link fields** as in REQ-02, carrying a CA fingerprint rather than the
+   certificate, with the rest of the network profile fetched after joining.
+3. **Automatic network rules** as in REQ-05, including the 3-second timeout.
+4. **Invites:** a phone invite revokes a pending browser invite, as the API
+   does today (one pending invite per member). The alternative is an API
+   change to allow one pending invite per kind.
+5. **iPad shortcuts** as in REQ-10.
+6. **P-256 key in the Secure Enclave** for the device identity, rather than
+   Desktop's Ed25519, since the Secure Enclave does not support Ed25519. The
+   API already accepts ES256.
+
+Open, to be answered by the embedded Tailscale experiment before the
+embedded pairing work starts. It does not block the other requirements:
+
+7. **Name resolution on the embedded node.** Desktop's helper maps each
+   allowed `host:port` to a private address from its network profile. The
+   app must reach the API before it can fetch any profile. Either the
+   embedded node resolves the API and IRC names through the tailnet's DNS
+   (Headscale split DNS or MagicDNS), or the link must also carry the API's
+   private address. The experiment checks which works against a test
+   Headscale deployment.
