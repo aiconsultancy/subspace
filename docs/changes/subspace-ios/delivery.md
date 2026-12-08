@@ -54,7 +54,7 @@ The work lands as a series of pull requests, each leaving `main` working.
 
 ## Acceptance criteria
 
-- [ ] Acceptance examples A-01 to A-18 pass on a physical iPhone and iPad.
+- [ ] Acceptance examples A-01 to A-19 pass on a physical iPhone and iPad.
 - [ ] Desktop's checks (`make check`, `make quality`) and the Framework's
       pass after every shared Rust change (A-13).
 - [ ] `subspace-ios` builds and its unit tests pass in CI on every pull
@@ -68,7 +68,7 @@ The work lands as a series of pull requests, each leaving `main` working.
   `IPHONEOS_DEPLOYMENT_TARGET=18.0`.
 - App: the `subspace-ios` scripts' unit test plan on the simulator, and the
   layout and doc checks.
-- Devices: A-01 to A-18 by hand, with a test deployment and Headscale.
+- Devices: A-01 to A-19 by hand, with a test deployment and Headscale.
 
 ## Dependencies, risks, and release conditions
 

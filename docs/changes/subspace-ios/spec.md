@@ -79,9 +79,10 @@ publicly trusted certificates leave `ca` out.
   just been redeemed fails without revoking the new device.
 - `GET /api/v1/me/pairing/invites/{id}` reports, once the invite is used, the
   redeeming device's ID and label.
-- A request signed by a revoked device, and an IRC sign-in with its password,
-  is refused with a problem type that names revocation, distinct from an
-  invalid or expired token.
+- A request whose device signature and claims verify, but whose device has
+  been revoked, is refused with a problem type that names revocation,
+  distinct from an invalid or expired token. IRC sign-in failures stay
+  generic: Ergo's authentication hook cannot carry a problem type.
 
 Invite redemption, expiry and single use behave as before.
 
@@ -102,12 +103,20 @@ app, or from **Paste link**. It then:
 5. Confirms the identity with a signed `GET /api/v1/me`, promotes the
    pending identity and shows the member's name.
 
-If redemption fails or its response is lost, the app checks with a fresh
-signed `GET /api/v1/me` before giving up: the API may have redeemed the
-invite already. The app discards the invite and pre-auth key after use. It
-reports an expired link from `exp` before contacting the API; any other
-refused invite shows that the invite can no longer be used and asks for a
-new link, since the API does not say why. Pairing to a
+If redemption fails or its response is lost, the app follows the API's
+redemption contract (`subspace-api/src/pairing.ts`). While the invite may
+still be usable, it retries with the same invite and certificate, then checks
+with a freshly signed `GET /api/v1/me`; a 200 confirms pairing. It asks for a
+new link only after the invite is refused as unusable and a fresh
+`GET /api/v1/me` still returns 401. Until then the pending identity survives
+restarts and a new link does not overwrite it; a new link pairs with a new
+key. The app discards the invite and pre-auth key once pairing is confirmed
+or abandoned.
+
+The app reports an expired link from `exp` before contacting the API,
+allowing the device token profile's clock tolerance, since the API judges
+expiry by its own clock. Any other refused invite shows that the invite can
+no longer be used and asks for a new link, since the API does not say why. Pairing to a
 second deployment is out of scope; pairing again replaces the identity
 after confirmation.
 
@@ -173,12 +182,20 @@ back.
 
 ### REQ-09: Revoke a device
 
-After the member or an admin revokes the device, the app's next API request
-or IRC sign-in is refused with the revocation problem type of REQ-03. Only
-then does the app remove its identity and cached data, leave the tailnet and
-return to pairing. Any other refusal, such as an expired token or IRC
-password, keeps the identity and data and retries with fresh credentials.
-The member's other devices keep working.
+After the member or an admin revokes the device, the API refuses its next
+signed request with the revocation problem type of REQ-03. Only then does the
+app remove its identity and cached data, leave the tailnet and return to
+pairing. An IRC sign-in failure never wipes anything: the app asks the API for
+a fresh IRC credential, and acts only on the API's answer. Any other refusal,
+such as an expired token, keeps the identity and data and retries with fresh
+credentials.
+
+The API removes a revoked device's Headscale node, so a device whose only
+route is the embedded network may never hear the revocation. Unreachable
+servers and network errors never wipe data: the app shows that it cannot
+reach the deployment and keeps retrying. The member can remove the app's
+data on the device with **Unpair** in Settings, which needs no network. The
+member's other devices keep working.
 
 ### REQ-10: iPad
 
@@ -207,7 +224,7 @@ issues.
 | --- | --- | --- | --- |
 | A-01 | 01, 02, 04, 05 | On cellular with Wi-Fi off, scan the Desktop QR code on a fresh install for a Headscale deployment. | Pairing completes with no VPN prompt and no Tailscale app; the app shows the member's name; Desktop shows **Paired** with the device label. |
 | A-02 | 01, 04, 05 | With the Tailscale app connected, scan a sign-in invite from a Desktop on the existing network. | The app pairs without starting an embedded node and Settings shows **Existing network** in use. |
-| A-03 | 02, 04 | Open a link whose `exp` has passed, then one that was already used. | The first reports the expiry without contacting the API; the second reports that the invite can no longer be used. Each offers to pair again and stores nothing. |
+| A-03 | 02, 04 | Open a link whose `exp` has passed, then one that was already used. | The first reports the expiry without contacting the API and stores nothing. The second reports that the invite can no longer be used and leaves no active identity. |
 | A-04 | 02 | Open a link with `v=2`, or with `api=http://…`. | The app refuses it and stores nothing. |
 | A-05 | 05 | In Automatic, reject the API with 401 over the existing network. | The app reports the sign-in failure and does not start the embedded node. |
 | A-06 | 06 | Comment on an issue, create one, then change its state while Desktop shows it. | Both clients show the changes; Desktop shows them live. |
@@ -219,10 +236,11 @@ issues.
 | A-12 | 10 | On iPad with a keyboard, use ⌘K to open an issue and ⌘↩ to send a message. | Both work in Split View and in Stage Manager. |
 | A-13 | 11 | Run Desktop's existing tests and checks after the refactor. | They pass, and Channels and Issues behave as before. |
 | A-14 | 12 | Search logs and a crash report after pairing and sending messages. | No invite, pre-auth key, IRC password or device token appears. |
-| A-15 | 04 | Drop the redemption response after the API has committed it. | The app confirms with `GET /api/v1/me` and finishes pairing. |
+| A-15 | 04 | Drop the redemption response after the API has committed it; separately, return 401 from `GET /api/v1/me` once before the redemption commits. | The app retries with the same invite and certificate and finishes pairing in both cases, keeping the pending identity across a restart in between. |
 | A-16 | 09 | Let the IRC password and the device token expire while offline. | The app keeps its identity and data and reconnects with fresh credentials. |
 | A-17 | 02 | Pair with `ca` set against servers that do not send the private root. | Pairing stops before sending any credential, naming the missing root. |
 | A-18 | 01, 03 | Close the Desktop pairing screen before the phone redeems. | The invite is cancelled and the phone's later redemption is refused. |
+| A-19 | 09 | Revoke a phone whose only route is the embedded network while it is offline, then bring it online. | The app shows it cannot reach the deployment and keeps its data; **Unpair** removes the data without the network. |
 
 ## Revisions
 
@@ -232,7 +250,11 @@ issues.
   REQ-04 recovers a lost redemption response. REQ-07 defines the IRC
   connection ID. REQ-09 wipes data only on a definitive revocation. Added
   A-15 to A-18. These refine the approved behaviour; the owner is asked to
-  confirm them.
+  confirm them. A second round after the re-reviews: revocation is reported by
+  the API only (not over IRC), lost-response recovery follows the API's
+  redemption contract, expiry allows the clock tolerance, an embedded-only
+  device that cannot be reached keeps its data with a local **Unpair**, and
+  A-19 was added.
 
 ## Exclusions and unresolved decisions
 

@@ -22,8 +22,8 @@ A new crate `subspace-desktop/clients/irc-core` (`subspace-irc-core`) and `subsp
 
 ## Work
 
-- [ ] Move the GPUI-free modules of `spaces/irc` into the new crate: `state.rs` and `state/*`, `lines.rs`, `markup/**`, `reactions/*`, `thread_status/*`, `editor/{draft,validate}.rs`, `compose/suggest.rs` and `managed/{account,login,plan,servers,source}.rs` and the `initiatives` endpoint
-  they use, with their tests. `managed/ids.rs` and `managed/device.rs` stay in
+- [ ] Move the GPUI-free modules of `spaces/irc` into the new crate: `state.rs` and `state/*`, `lines.rs`, `markup/**`, `reactions/*`, `thread_status/*`, `editor/{draft,validate}.rs`, `compose/suggest.rs` and `managed/{account,login,plan,servers,source}.rs` and `Endpoint` and `comparable_host`,
+  extracted from `initiatives.rs`, which they use, with their tests. `managed/ids.rs` and `managed/device.rs` stay in
   the Space: they use the dashboard's full-text store and preferences.
 - [ ] Make what Desktop needs public in the new crate, and change `spaces/irc` to use it. Leave GPUI code where it is.
 - [ ] The new crate depends on `subspace-client-irc` and `subspace-api-client` without its `gpui` feature, and on no GPUI, Framework dashboard or Space crate.
