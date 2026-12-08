@@ -12,6 +12,7 @@ use tokio_rustls::TlsConnector;
 
 use super::ConnectError;
 use crate::model::NetworkConfig;
+use subspace_client_route::Route;
 
 pub(super) async fn prepare(
     config: &NetworkConfig,
@@ -43,7 +44,11 @@ async fn server_verifier(
     config: &NetworkConfig,
     provider: &Arc<CryptoProvider>,
 ) -> Result<Arc<dyn ServerCertVerifier>, ConnectError> {
-    if let Some(ca) = super::proxy::local_ca(config) {
+    let pinned = match &config.route {
+        Route::Socks5 { ca, .. } => ca.as_ref().map(|ca| ca.certificate().clone()),
+        Route::Direct => super::proxy::local_ca(config),
+    };
+    if let Some(ca) = pinned {
         let mut roots = rustls::RootCertStore::empty();
         roots.add(ca).map_err(configuration)?;
         let verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(
@@ -54,7 +59,7 @@ async fn server_verifier(
         .map_err(configuration)?;
         return Ok(verifier);
     }
-    if config.accept_invalid_certs {
+    if config.accept_invalid_certs && config.route == Route::Direct {
         return Ok(Arc::new(UncheckedCertificate(Arc::clone(provider))));
     }
     let verifier = if let Some(path) = &config.ca_cert {

@@ -52,7 +52,7 @@ impl Next {
 struct Stream<'a> {
     weak: &'a Weak<Shared>,
     client: &'a crate::Client,
-    http: &'a reqwest::Client,
+    http: &'a crate::live::Http,
     backoff: Backoff,
     /// Whether the token was renewed since the stream was last live.
     renewed: bool,
@@ -64,7 +64,7 @@ struct Stream<'a> {
     not_before: Option<Instant>,
 }
 
-pub(super) async fn run(weak: &Weak<Shared>, client: &crate::Client, http: &reqwest::Client) {
+pub(super) async fn run(weak: &Weak<Shared>, client: &crate::Client, http: &crate::live::Http) {
     let mut stream = Stream {
         weak,
         client,

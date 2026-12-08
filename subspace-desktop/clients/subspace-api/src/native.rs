@@ -3,6 +3,7 @@
 use gpui_kit::App;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use subspace_client_route::Route;
 use subspace_framework::core::Secret;
 use ureq::http::{HeaderValue, Request, Response, StatusCode, Uri, header::AUTHORIZATION};
 use ureq::middleware::MiddlewareNext;
@@ -212,31 +213,63 @@ pub(crate) fn generation() -> Option<u64> {
     })
 }
 
-pub(crate) fn agent(lease: Option<u64>) -> ureq::Agent {
-    agent_with(lease, crate::backend::backend() == crate::Backend::Nett)
+/// A SOCKS5 route carries only the Subspace API on an HTTPS origin.
+pub(crate) fn check_route(
+    route: &Route,
+    backend: crate::Backend,
+    origin: Option<&Url>,
+) -> Result<(), Error> {
+    let private =
+        backend == crate::Backend::Subspace && origin.is_some_and(|url| url.scheme() == "https");
+    if matches!(route, Route::Socks5 { .. }) && !private {
+        return Err(Error::InvalidRequest);
+    }
+    Ok(())
 }
 
-/// The native agent, with NETT's flow control when `nett`.
-fn agent_with(lease: Option<u64>, nett: bool) -> ureq::Agent {
-    let proxy = (!nett).then(crate::embedded_proxy::blocking).flatten();
-    ureq::Agent::config_builder()
-        .tls_config(if proxy.is_some() {
-            crate::embedded_proxy::tls()
-        } else {
-            subspace_framework::core::http::agent()
-                .config()
-                .tls_config()
-                .clone()
-        })
+pub(crate) fn agent(lease: Option<u64>, route: &Route) -> ureq::Agent {
+    agent_with(
+        lease,
+        crate::backend::backend() == crate::Backend::Nett,
+        route,
+    )
+}
+
+/// The native agent on `route`, with NETT's flow control when `nett`.
+fn agent_with(lease: Option<u64>, nett: bool, route: &Route) -> ureq::Agent {
+    let (proxy, tls, https_only) = match route {
+        Route::Socks5 { ca, .. } => (None, crate::route::tls(ca.as_ref()), true),
+        Route::Direct => {
+            let proxy = (!nett).then(crate::embedded_proxy::blocking).flatten();
+            let tls = if proxy.is_some() {
+                crate::embedded_proxy::tls()
+            } else {
+                subspace_framework::core::http::agent()
+                    .config()
+                    .tls_config()
+                    .clone()
+            };
+            (
+                proxy,
+                tls,
+                origin().is_some_and(|base| base.scheme() == "https"),
+            )
+        }
+    };
+    let config = ureq::Agent::config_builder()
+        .tls_config(tls)
         .proxy(proxy)
-        .https_only(origin().is_some_and(|base| base.scheme() == "https"))
+        .https_only(https_only)
         .http_status_as_error(false)
         .max_redirects(0)
         .middleware(move |request: Request<SendBody>, next: MiddlewareNext| {
             authenticate(request, next, lease, nett)
         })
-        .build()
-        .into()
+        .build();
+    match route {
+        Route::Socks5 { proxy, .. } => crate::route::agent(config, proxy),
+        Route::Direct => config.into(),
+    }
 }
 
 fn authenticate(
@@ -373,7 +406,7 @@ mod tests {
             .map(|_| crate::nett::flow::acquire(1).unwrap())
             .collect();
         let queued = std::thread::spawn(move || {
-            super::agent_with(lease, true)
+            super::agent_with(lease, true, &subspace_client_route::Route::Direct)
                 .get(format!("{FIXTURE_ORIGIN}/v1/me"))
                 .call()
                 .map(|response| response.status().as_u16())
@@ -427,7 +460,7 @@ mod tests {
         let after = crate::nett::snapshot();
         assert!(after.organisations.is_empty() && after.selected.is_none());
         assert!(!crate::nett::scope::select(FIXTURE_ORG));
-        let result = agent(lease)
+        let result = agent(lease, &subspace_client_route::Route::Direct)
             .get(format!("{FIXTURE_ORIGIN}/v1/me"))
             .call()
             .unwrap();

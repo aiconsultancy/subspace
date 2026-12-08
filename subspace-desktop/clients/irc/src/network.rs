@@ -216,7 +216,7 @@ impl Network {
         }
     }
 
-    async fn connect(&mut self, timeouts: Timeouts) -> Result<(BoxStream, IpAddr), End> {
+    async fn connect(&mut self, timeouts: Timeouts) -> Result<(BoxStream, Option<IpAddr>), End> {
         self.status(ConnectionStatus::Connecting);
         let config = self.config.clone();
         self.while_waiting(connection::connect_to(&config, timeouts))
@@ -240,9 +240,12 @@ impl Network {
         }
     }
 
-    async fn run_link(&mut self, stream: BoxStream, peer: IpAddr) -> End {
+    /// `peer` is unknown only on a TLS link, which never exposes a login.
+    async fn run_link(&mut self, stream: BoxStream, peer: Option<IpAddr>) -> End {
         self.status(ConnectionStatus::Registering);
-        if exposes_login(&self.config, peer) {
+        if let Some(peer) = peer
+            && exposes_login(&self.config, peer)
+        {
             return End::Fatal(format!(
                 "Not signing in without TLS: {peer} is not this computer"
             ));

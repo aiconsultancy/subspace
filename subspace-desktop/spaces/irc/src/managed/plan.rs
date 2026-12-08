@@ -142,6 +142,7 @@ fn network(vouched: &Vouched<'_>, id: NetworkId, device: &str) -> NetworkConfig 
         ca_cert: None,
         client_cert: None,
         client_key: None,
+        route: Default::default(),
     }
 }
 

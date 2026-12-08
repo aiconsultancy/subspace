@@ -88,7 +88,7 @@ async fn run(weak: &Weak<Shared>, client: &crate::Client) {
     }
 }
 
-async fn run_subspace(weak: &Weak<Shared>, client: &crate::Client, http: &reqwest::Client) {
+async fn run_subspace(weak: &Weak<Shared>, client: &crate::Client, http: &crate::live::Http) {
     let mut backoff = Backoff::default();
     while let Some(scope) = settled_scope(weak).await {
         let mut session = Session::new(scope.generation);

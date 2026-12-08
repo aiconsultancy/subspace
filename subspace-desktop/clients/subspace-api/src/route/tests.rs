@@ -1,0 +1,204 @@
+use std::{collections::BTreeSet, net::SocketAddr, sync::atomic::Ordering, time::Duration};
+
+use subspace_client_route::{PrivateCa, Route, Socks5};
+use subspace_proxy_fixture::{
+    ATYP_DOMAIN, ATYP_IPV6, Answer, Requests, TlsDestination, socks5_proxy, tls_destination,
+};
+use tokio::time::timeout;
+
+use crate::live::{self, LiveError};
+
+const USERNAME: &str = "tsnet";
+const PASSWORD: &str = "proxy-password-for-tests";
+const HOST: &str = "api.example.invalid";
+const ORIGIN: &str = "https://api.example.invalid/api";
+const ME: &str = "/v1/me";
+const EVENTS: &[u8] =
+    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+const LIMIT: Duration = Duration::from_secs(5);
+
+async fn proxy(destination: &TlsDestination, answer: Answer) -> (SocketAddr, Requests) {
+    let requests = Requests::default();
+    let address = socks5_proxy(destination.address, answer, requests.clone()).await;
+    (address, requests)
+}
+
+fn pinned(destination: &TlsDestination) -> PrivateCa {
+    PrivateCa::new(&destination.ca_pem, &destination.ca_fingerprint).unwrap()
+}
+
+fn socks(address: SocketAddr, password: &str) -> Socks5 {
+    Socks5::new(address, USERNAME, password).unwrap()
+}
+
+/// The blocking agent as the native client builds it on a SOCKS5 route.
+fn agent(proxy: &Socks5, ca: Option<&PrivateCa>) -> ureq::Agent {
+    let config = ureq::Agent::config_builder()
+        .tls_config(super::tls(ca))
+        .proxy(None)
+        .https_only(true)
+        .http_status_as_error(false)
+        .timeout_global(Some(LIMIT))
+        .build();
+    super::agent(config, proxy)
+}
+
+async fn blocking_get(agent: ureq::Agent, url: String) -> Result<u16, ureq::Error> {
+    tokio::task::spawn_blocking(move || agent.get(url).call().map(|r| r.status().as_u16()))
+        .await
+        .unwrap()
+}
+
+/// A native client on `route`, signed in to nothing, so the stream goes
+/// out without a bearer.
+fn client(origin: &str, route: Route) -> crate::Client {
+    let base = url::Url::parse(&format!("{origin}/")).unwrap();
+    crate::Client {
+        agent: crate::native::agent(None, &route),
+        base,
+        access_jwt: None,
+        live: true,
+        native_lease: None,
+        backend: crate::Backend::Subspace,
+        org: None,
+        route,
+    }
+}
+
+async fn stream(client: &crate::Client) -> Result<(), LiveError> {
+    let http = live::http_client(client)?;
+    let projects = BTreeSet::from(["SUB".to_owned()]);
+    timeout(LIMIT, live::connect(&http, client, &projects))
+        .await
+        .unwrap()
+        .map(drop)
+}
+
+/// A GET on the blocking agent and the update stream, each on its own
+/// connection through the proxy at `address` and trusting `ca` alone.
+async fn both_transports(
+    origin: &str,
+    address: SocketAddr,
+    ca: PrivateCa,
+) -> Result<(), (Result<u16, ureq::Error>, Result<(), LiveError>)> {
+    let proxy = socks(address, PASSWORD);
+    let blocking = blocking_get(agent(&proxy, Some(&ca)), format!("{origin}{ME}")).await;
+    let route = Route::Socks5 {
+        proxy,
+        ca: Some(ca),
+    };
+    let streaming = stream(&client(origin, route)).await;
+    match (blocking, streaming) {
+        (Ok(200), Ok(())) => Ok(()),
+        failed => Err(failed),
+    }
+}
+
+#[tokio::test]
+async fn both_transports_reach_a_private_ca_server_by_host_name() {
+    let destination = tls_destination(HOST, Some(EVENTS)).await;
+    let (address, requests) = proxy(&destination, Answer::Credentials(USERNAME, PASSWORD)).await;
+    both_transports(ORIGIN, address, pinned(&destination))
+        .await
+        .unwrap();
+    assert_eq!(destination.handshakes.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        *requests.lock().unwrap(),
+        vec![(ATYP_DOMAIN, HOST.to_owned(), 443); 2]
+    );
+}
+
+#[tokio::test]
+async fn an_ipv6_server_is_sent_as_an_address_and_verified_as_one() {
+    let destination = tls_destination("::1", Some(EVENTS)).await;
+    let (address, requests) = proxy(&destination, Answer::Credentials(USERNAME, PASSWORD)).await;
+    both_transports("https://[::1]:8443/api", address, pinned(&destination))
+        .await
+        .unwrap();
+    assert_eq!(
+        *requests.lock().unwrap(),
+        vec![(ATYP_IPV6, "::1".to_owned(), 8443); 2]
+    );
+}
+
+#[tokio::test]
+async fn a_certificate_for_another_host_is_refused_on_both_transports() {
+    let destination = tls_destination("other.example.invalid", Some(EVENTS)).await;
+    let (address, _) = proxy(&destination, Answer::Credentials(USERNAME, PASSWORD)).await;
+    let (blocking, streaming) = both_transports(ORIGIN, address, pinned(&destination))
+        .await
+        .unwrap_err();
+    assert!(blocking.is_err(), "{blocking:?}");
+    assert_eq!(streaming, Err(LiveError::Network));
+}
+
+#[tokio::test]
+async fn refused_or_skipped_credentials_never_reach_the_server() {
+    let destination = tls_destination(HOST, Some(EVENTS)).await;
+    let (strict, strict_requests) =
+        proxy(&destination, Answer::Credentials(USERNAME, PASSWORD)).await;
+    let (lax, lax_requests) = proxy(&destination, Answer::NoAuthentication).await;
+    for proxy in [socks(strict, "wrong-proxy-password"), socks(lax, PASSWORD)] {
+        let error = blocking_get(agent(&proxy, None), format!("{ORIGIN}{ME}"))
+            .await
+            .unwrap_err();
+        let ureq::Error::Other(error) = error else {
+            panic!("a typed SOCKS5 failure: {error:?}");
+        };
+        let error = error
+            .downcast::<subspace_client_route::Socks5Error>()
+            .unwrap();
+        assert!(!error.retryable(), "{error}");
+        let route = Route::Socks5 { proxy, ca: None };
+        assert_eq!(
+            stream(&client(ORIGIN, route)).await,
+            Err(LiveError::Refused),
+            "the stream gives way to polling"
+        );
+    }
+    assert!(strict_requests.lock().unwrap().is_empty());
+    assert!(lax_requests.lock().unwrap().is_empty());
+    assert_eq!(destination.handshakes.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn the_transport_objects_never_print_the_credentials() {
+    let route = Route::Socks5 {
+        proxy: socks("127.0.0.1:1080".parse().unwrap(), PASSWORD),
+        ca: None,
+    };
+    let Route::Socks5 { proxy, .. } = &route else {
+        unreachable!()
+    };
+    let client = client(ORIGIN, route.clone());
+    for text in [
+        format!("{:?}", agent(proxy, None)),
+        format!("{:?}", client.agent),
+        format!("{route:?}"),
+    ] {
+        assert!(
+            !text.contains(USERNAME) && !text.contains(PASSWORD),
+            "{text}"
+        );
+    }
+    assert!(matches!(
+        live::http_client(&client),
+        Ok(live::Http::Socks5(_))
+    ));
+}
+
+#[test]
+fn a_socks5_route_carries_only_the_subspace_api_over_https() {
+    let socks5 = Route::Socks5 {
+        proxy: socks("127.0.0.1:1080".parse().unwrap(), PASSWORD),
+        ca: None,
+    };
+    let https = url::Url::parse(ORIGIN).unwrap();
+    let http = url::Url::parse("http://127.0.0.1:8080/api").unwrap();
+    let check = |route: &Route, backend, origin| crate::native::check_route(route, backend, origin);
+    assert!(check(&socks5, crate::Backend::Subspace, Some(&https)).is_ok());
+    assert!(check(&socks5, crate::Backend::Subspace, Some(&http)).is_err());
+    assert!(check(&socks5, crate::Backend::Subspace, None).is_err());
+    assert!(check(&socks5, crate::Backend::Nett, Some(&https)).is_err());
+    assert!(check(&Route::Direct, crate::Backend::Nett, Some(&http)).is_ok());
+}

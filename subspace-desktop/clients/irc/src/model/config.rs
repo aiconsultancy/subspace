@@ -72,6 +72,11 @@ pub struct NetworkConfig {
     /// PEM private key for `client_cert`; defaults to the certificate file.
     #[serde(default)]
     pub client_key: Option<std::path::PathBuf>,
+    /// How each connection reaches the server. Set by the owner, never read
+    /// from or written to the settings file. A new route takes effect when
+    /// the owner configures the network again.
+    #[serde(skip)]
+    pub route: subspace_client_route::Route,
 }
 
 pub(super) fn default_port() -> u16 {

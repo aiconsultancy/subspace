@@ -33,6 +33,7 @@ mod query;
 mod reads;
 pub mod reference;
 pub mod resolution_cache;
+mod route;
 pub mod search_cache;
 mod transport;
 pub mod uploads;
@@ -60,6 +61,7 @@ pub use native::{
 };
 pub use query::{DecisionQuery, IssueQuery, MAX_DECISION_PAGE_SIZE, PageRequest};
 use serde::de::DeserializeOwned;
+use subspace_client_route::Route;
 use subspace_framework::core::Secret;
 pub use transport::Error;
 use url::Url;
@@ -86,6 +88,8 @@ pub struct Client {
     backend: Backend,
     /// The NETT organisation every tracker request is scoped to.
     org: Option<String>,
+    /// How both of its transports reach the API, fixed when it was built.
+    route: Route,
 }
 
 impl Client {
@@ -106,27 +110,38 @@ impl Client {
             fixture
                 .as_deref()
                 .map(|api| Self::debug_override(api, path.as_deref().map(std::path::Path::new)))
-                .unwrap_or_else(Self::production)
+                .unwrap_or_else(|| Self::production(Route::Direct))
         }
         #[cfg(not(debug_assertions))]
         {
-            Self::production()
+            Self::production(Route::Direct)
         }
     }
 
-    fn production() -> Result<Self, Error> {
+    /// A client for the signed-in account whose requests and update stream
+    /// all take `route`. A SOCKS5 route needs the Subspace API on an HTTPS
+    /// origin. The host builds a new client when the route changes.
+    // qual:api — the iOS host builds its clients on the route it chose.
+    pub fn with_route(route: Route) -> Result<Self, Error> {
+        backend::require_backend()?;
+        native::check_route(&route, backend::backend(), native::origin())?;
+        Self::production(route)
+    }
+
+    fn production(route: Route) -> Result<Self, Error> {
         let native_generation = native::generation();
         let backend = backend::backend();
         Ok(Self {
             base: native::origin().ok_or(Error::InvalidRequest)?.clone(),
             access_jwt: None,
             live: true,
-            agent: native::agent(native_generation),
+            agent: native::agent(native_generation, &route),
             native_lease: Some(NativeLease(native_generation)),
             backend,
             org: (backend == Backend::Nett)
                 .then(|| nett::scope::selected(native::account_generation()))
                 .flatten(),
+            route,
         })
     }
 
@@ -143,6 +158,7 @@ impl Client {
             native_lease: None,
             backend: Backend::Subspace,
             org: None,
+            route: Route::Direct,
         })
     }
 
@@ -174,6 +190,7 @@ impl Client {
             native_lease: None,
             backend: Backend::Subspace,
             org: None,
+            route: Route::Direct,
         })
     }
 

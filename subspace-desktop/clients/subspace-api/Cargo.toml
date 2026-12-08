@@ -21,6 +21,10 @@ base64.workspace = true
 # before the split it arrived only through GPUI Kit.
 uuid = { workspace = true, features = ["serde"] }
 unicode-general-category.workspace = true
+http-body-util = "0.1"
+# The update stream on a SOCKS5 route: reqwest takes no connector of its own.
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 image.workspace = true
 markdown = "=1.0.0"
 rand.workspace = true
@@ -30,15 +34,18 @@ rustls.workspace = true
 rustls-platform-verifier.workspace = true
 sha2.workspace = true
 tokio.workspace = true
+tokio-rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # The facade's UI-free modules only. `gpui` adds `space` for the desktop.
 subspace-framework = { workspace = true, features = ["client"] }
+subspace-client-route.workspace = true
 thiserror.workspace = true
 ureq.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+subspace-proxy-fixture = { path = "../proxy-fixture" }
 # The tests cover the desktop half, so the test build turns `gpui` on.
 subspace-api-client = { path = ".", features = ["gpui"] }
 # The NETT catalogue test drives the shared initiative catalogue.

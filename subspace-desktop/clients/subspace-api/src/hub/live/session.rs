@@ -47,7 +47,7 @@ impl Session {
     pub(super) async fn run(
         &mut self,
         weak: &Weak<Shared>,
-        http: &reqwest::Client,
+        http: &crate::live::Http,
         client: &Client,
         projects: &BTreeSet<String>,
     ) -> Result<(), LiveError> {

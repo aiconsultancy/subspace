@@ -17,12 +17,14 @@ chrono.workspace = true
 rustls.workspace = true
 rustls-platform-verifier.workspace = true
 serde.workspace = true
+subspace-client-route.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-rustls.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
+subspace-proxy-fixture = { path = "../proxy-fixture" }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 

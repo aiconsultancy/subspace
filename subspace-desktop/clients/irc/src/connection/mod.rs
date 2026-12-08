@@ -1,6 +1,8 @@
 //! Opens the transport for an IRC network.
 
 pub(crate) mod proxy;
+#[cfg(test)]
+mod route_tests;
 mod tls;
 
 use std::{io, net::IpAddr, time::Duration};
@@ -10,6 +12,7 @@ use tokio::net::TcpStream;
 use tokio::time::timeout;
 
 use crate::model::NetworkConfig;
+use subspace_client_route::{Route, Socks5Error};
 
 pub trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
@@ -40,11 +43,17 @@ pub enum ConnectError {
     Handshake(#[source] io::Error),
     #[error("TLS: {0}")]
     Configuration(String),
+    #[error(transparent)]
+    Proxy(#[from] Socks5Error),
 }
 
 impl ConnectError {
     pub fn retryable(&self) -> bool {
-        !matches!(self, Self::Configuration(_))
+        match self {
+            Self::Configuration(_) => false,
+            Self::Proxy(error) => error.retryable(),
+            _ => true,
+        }
     }
 }
 
@@ -58,11 +67,13 @@ pub async fn connect(
 }
 
 /// The transport for `config` and its TCP peer, after any TLS handshake
-/// has verified the server. The private proxy always requires TLS.
+/// has verified the server. Private routes always require TLS, so the peer
+/// is unknown (`None`) only on a TLS link through a SOCKS5 proxy, which
+/// resolves the server's name itself.
 pub async fn connect_to(
     config: &NetworkConfig,
     timeouts: Timeouts,
-) -> Result<(BoxStream, IpAddr), ConnectError> {
+) -> Result<(BoxStream, Option<IpAddr>), ConnectError> {
     let (tcp, peer) =
         timeout(timeouts.tcp, open(config))
             .await
@@ -84,7 +95,16 @@ pub async fn connect_to(
     Ok((Box::new(stream), peer))
 }
 
-async fn open(config: &NetworkConfig) -> Result<(BoxStream, IpAddr), ConnectError> {
+async fn open(config: &NetworkConfig) -> Result<(BoxStream, Option<IpAddr>), ConnectError> {
+    if let Route::Socks5 { proxy, .. } = &config.route {
+        if !config.tls || config.accept_invalid_certs {
+            return Err(ConnectError::Configuration(
+                "A private IRC route needs TLS with a verified certificate".into(),
+            ));
+        }
+        let stream = proxy.connect(&config.host, config.port).await?;
+        return Ok((Box::new(stream), None));
+    }
     let proxy = proxy::configured_for(config);
     let tcp = match &proxy {
         Some(_) if !config.tls => {
@@ -106,5 +126,5 @@ async fn open(config: &NetworkConfig) -> Result<(BoxStream, IpAddr), ConnectErro
         Some((proxy, authority)) => Box::new(proxy.connect(tcp, &authority).await?),
         None => Box::new(tcp),
     };
-    Ok((stream, peer))
+    Ok((stream, Some(peer)))
 }
