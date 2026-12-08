@@ -7458,6 +7458,7 @@ dependencies = [
 name = "subspace-core"
 version = "0.16.0"
 dependencies = [
+ "apple-native-keyring-store",
  "chrono",
  "dirs 7.0.0",
  "hex",

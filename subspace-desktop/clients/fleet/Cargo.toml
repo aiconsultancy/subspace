@@ -21,7 +21,7 @@ rustls-platform-verifier.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 subspace-api-client.workspace = true
-subspace-framework = { workspace = true }
+subspace-framework = { workspace = true, features = ["space"] }
 thiserror.workspace = true
 tokio.workspace = true
 ureq.workspace = true

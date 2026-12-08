@@ -158,10 +158,11 @@ registry instead.
 1. In `subspace-desktop/Cargo.toml`, `[workspace.dependencies]`:
 
    ```toml
-   subspace-framework = { version = "0.1.0" }
+   subspace-framework = { version = "0.1.0", default-features = false }
    ```
 
-   (delete `path = "../subspace-framework", `).
+   (delete `path = "../subspace-framework", `; keep `default-features = false`,
+   because each member enables `space` or `client` itself).
 2. In `terminal/panel/Cargo.toml` and `terminal/runtime/Cargo.toml`, the
    same edit to their `subspace-framework` line.
 3. If the chosen release predates the `gpui-kit-text-patch` feature, remove

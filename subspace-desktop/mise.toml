@@ -119,6 +119,7 @@ run = [
     "cargo shear",
     "cargo clippy --workspace --all-targets --keep-going --features subspace/unreleased-spaces,subspace/copilot -- -D warnings",
     "cargo clippy -p subspace -p subspace-descriptor --all-targets --keep-going -- -D warnings",
+    "cargo clippy --locked -p subspace-api-client --lib -- -D warnings",
 ]
 
 [tasks.quality]
