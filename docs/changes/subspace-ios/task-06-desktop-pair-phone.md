@@ -40,12 +40,20 @@ Desktop Pair a phone or tablet. Covers REQ-01.
   the Settings view showing it goes, or when the account changes. Switching
   to another Settings page only hides the screen: the invite stays open,
   and is shown again on return, until it expires within 5 minutes.
+- An invite stays eligible for cancelling until the API says it is
+  unusable: redeemed, revoked or gone. Expiry by Desktop's clock does not
+  count, so an invite that expired on screen while the API still called it
+  pending is cancelled on **Close** too. Cancelling retries network and
+  server failures until the API answers; an expired invite answers 409.
 - Quitting the app sends one cancellation, which the app waits for only
   within its quit timeout (200 ms). An invite it misses stays usable until
   it expires, within 5 minutes.
-- While a phone invite request is in flight, the device, sign-in and
-  browser invites for the signed-in person wait, because the API revokes a
-  person's earlier pending invites when a request commits.
+- The signed-in person's invite requests run one at a time, whatever their
+  kind: phone, workstation, sign-in or browser. The API revokes a person's
+  earlier pending invites when a request commits, so a late request would
+  revoke a newer invite. While one is in flight the others are off, with a
+  note. Another account's requests, and invites for another member, do not
+  wait.
 - The countdown ends at whichever comes first of a monotonic deadline and a
   wall-clock deadline, both from the time left that the API's clock gave
   the invite, so sleep cannot keep an expired code on screen. When the last
