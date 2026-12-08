@@ -1,6 +1,8 @@
 //! The product's optional private transport for hosted Subspace API traffic.
 use std::{net::SocketAddr, sync::OnceLock};
 
+use sha2::{Digest as _, Sha256};
+
 use crate::{Backend, Error};
 
 #[cfg(test)]
@@ -30,17 +32,8 @@ pub fn configure_embedded_proxy_with_ca(
     password: &str,
     pem: Option<&str>,
 ) -> Result<(), Error> {
-    use rustls::pki_types::pem::PemObject as _;
     crate::backend::require_backend()?;
-    let ca = pem
-        .map(|pem| rustls::pki_types::CertificateDer::from_pem_slice(pem.as_bytes()))
-        .transpose()
-        .map_err(|_| Error::InvalidRequest)?;
-    if let Some(ca) = &ca {
-        rustls::RootCertStore::empty()
-            .add(ca.clone())
-            .map_err(|_| Error::InvalidRequest)?;
-    }
+    let ca = pem.map(private_root).transpose()?;
     if crate::backend() != Backend::Subspace
         || !crate::native::origin().is_some_and(|url| url.scheme() == "https")
     {
@@ -52,6 +45,28 @@ pub fn configure_embedded_proxy_with_ca(
             ..Proxy::new(proxy, password)?
         })
         .map_err(|_| Error::InvalidRequest)
+}
+
+/// The `ca` pin of a pairing link for a profile-local server CA: the SHA-256
+/// of the certificate's DER encoding as 64 lowercase hex digits. It names the
+/// same certificate that [`configure_embedded_proxy_with_ca`] trusts.
+pub fn private_root_fingerprint(pem: &str) -> Result<String, Error> {
+    let root = private_root(pem)?;
+    Ok(Sha256::digest(root.as_ref())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}
+
+/// The first certificate in the PEM, refused unless it can be a trust anchor.
+fn private_root(pem: &str) -> Result<rustls::pki_types::CertificateDer<'static>, Error> {
+    use rustls::pki_types::pem::PemObject as _;
+    let ca = rustls::pki_types::CertificateDer::from_pem_slice(pem.as_bytes())
+        .map_err(|_| Error::InvalidRequest)?;
+    rustls::RootCertStore::empty()
+        .add(ca.clone())
+        .map_err(|_| Error::InvalidRequest)?;
+    Ok(ca)
 }
 
 impl Proxy {
