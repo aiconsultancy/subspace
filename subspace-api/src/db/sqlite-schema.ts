@@ -568,6 +568,9 @@ export const agentCredentials = sqliteTable(
     uniqueIndex("agent_credentials_active_fingerprint")
       .on(t.fingerprint)
       .where(sql`${t.revokedAt} is null`),
+    index("agent_credentials_revoked_fingerprint")
+      .on(t.fingerprint)
+      .where(sql`${t.revokedAt} is not null`),
     index("agent_credentials_agent").on(t.organisationId, t.userId),
     index("agent_credentials_fingerprint").on(t.organisationId, t.fingerprint),
     hexDigestCheck("agent_credentials_fingerprint_hex", t.fingerprint),
