@@ -91,9 +91,12 @@ impl Invite {
         self.expires_at <= self.server_date.unwrap_or_else(Utc::now)
     }
 
-    /// The API's clock when it issued the invite, if its response said.
-    pub fn server_date(&self) -> Option<DateTime<Utc>> {
-        self.server_date
+    /// How long the invite has left by the API's clock, or by this device's
+    /// when the response had no `Date`; zero once it has expired.
+    pub fn time_left(&self) -> std::time::Duration {
+        (self.expires_at - self.server_date.unwrap_or_else(Utc::now))
+            .to_std()
+            .unwrap_or_default()
     }
     pub fn expires_at(&self) -> DateTime<Utc> {
         self.expires_at

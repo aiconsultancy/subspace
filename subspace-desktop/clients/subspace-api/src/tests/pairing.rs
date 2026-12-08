@@ -164,11 +164,11 @@ fn a_fresh_invite_is_judged_by_the_api_clock() {
         });
         super::client(&server)
             .issue_phone_invite(None)
-            .map(|invite| invite.server_date())
+            .map(|invite| invite.time_left())
     };
     // This device's clock is years ahead of the API's: the invite is fresh.
-    let date = issued("Wed, 01 Jan 2020 00:00:00 GMT").unwrap();
-    assert_eq!(date, Some("2020-01-01T00:00:00Z".parse().unwrap()));
+    let left = issued("Wed, 01 Jan 2020 00:00:00 GMT").unwrap();
+    assert_eq!(left, std::time::Duration::from_secs(300));
     // By the API's own clock it has already expired.
     assert!(issued("Wed, 01 Jan 2020 00:06:00 GMT").is_err());
 }
