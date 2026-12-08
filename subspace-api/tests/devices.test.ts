@@ -116,10 +116,11 @@ describe.skipIf(!testDatabase)("devices, invites, IRC and linked accounts", () =
         reserved: new Set(),
       }).pipe(Effect.provide(databaseLayer(database.url, 2))),
     );
-  const redeem = async (invite: string, key: AgentKey) => {
+  const redeem = async (invite: string, key: AgentKey, label?: string) => {
     const response = await api.call("/api/v1/pairing/redeem", undefined, "POST", {
       invite,
       certificate: key.certificate,
+      ...(label === undefined ? {} : { label }),
     });
     expect(response.status).toBe(201);
     return (await response.json()) as { credentialId: string; memberId: string };
@@ -425,6 +426,61 @@ describe.skipIf(!testDatabase)("devices, invites, IRC and linked accounts", () =
       expect((await ownInvite(person.key, { memberId: owner.id })).status).toBe(400);
     });
 
+    test("the issuer cancels a pending invite; another member's or a revoked one is refused", async () => {
+      const person = await invitedPerson("Merryn Tresidder");
+      const other = await invitedPerson("Kelys Nanjulian");
+      const issued = await ownInvite(person.key);
+      const path = `/api/v1/me/pairing/invites/${issued.body.inviteId}`;
+
+      // Another member cannot tell the invite exists.
+      expect((await call(other.key, path, "DELETE")).status).toBe(404);
+
+      const cancelled = await call(person.key, path, "DELETE");
+      expect(cancelled.status).toBe(200);
+      expect(cancelled.body.revokedAt).toEqual(expect.any(String));
+      expect(await audits("pairingInviteRevoked", issued.body.inviteId)).toHaveLength(1);
+
+      // A second cancellation changes nothing and is a conflict.
+      const again = await call(person.key, path, "DELETE");
+      expect(again.status).toBe(409);
+      expect(again.body.revokedAt).toBeUndefined();
+      expect(await audits("pairingInviteRevoked", issued.body.inviteId)).toHaveLength(1);
+
+      // Cancelled before redemption, the invite pairs nothing.
+      const stale = await api.call("/api/v1/pairing/redeem", undefined, "POST", {
+        invite: issued.body.invite,
+        certificate: agentKey().certificate,
+      });
+      expect(stale.status).toBe(401);
+    });
+
+    test("a redeemed invite cannot be cancelled and names its device; that device keeps working", async () => {
+      const person = await invitedPerson("Lowena Treloar");
+      const issued = await ownInvite(person.key);
+      const path = `/api/v1/me/pairing/invites/${issued.body.inviteId}`;
+
+      // Pending, it names no device.
+      const pending = await call(person.key, path);
+      expect(pending.status).toBe(200);
+      expect(pending.body.redeemedDevice).toBeNull();
+
+      const laptop = agentKey();
+      const paired = await redeem(issued.body.invite, laptop, "Field laptop");
+
+      // Redeemed first, cancellation is a conflict and the new device is untouched.
+      const cancelled = await call(person.key, path, "DELETE");
+      expect(cancelled.status).toBe(409);
+      expect((await call(laptop, "/api/v1/me")).status).toBe(200);
+
+      const status = await call(person.key, path);
+      expect(status.status).toBe(200);
+      expect(status.body.redeemedAt).toEqual(expect.any(String));
+      expect(status.body.redeemedDevice).toEqual({
+        id: paired.credentialId,
+        label: "Field laptop",
+      });
+    });
+
     test("revoking a device revokes what it issued, and what that issued in turn", async () => {
       const admin = await invitedPerson("Pascoe Hendra");
       await database.client.query("UPDATE users SET role = 'admin' WHERE id = $1", [admin.id]);
@@ -547,6 +603,40 @@ describe.skipIf(!testDatabase)("devices, invites, IRC and linked accounts", () =
       expect(
         (await call(person.key, `/api/v1/me/devices/${owner.credentialId}`, "DELETE")).status,
       ).toBe(404);
+    });
+
+    test("a revoked device's token gets the revocation problem; a bad signature or expiry does not", async () => {
+      const person = await invitedPerson("Tamsyn Rescorla");
+      const { key: laptop, credentialId } = await anotherDevice(person.key);
+      expect((await call(laptop, "/api/v1/me")).status).toBe(200);
+
+      const revoked = await call(person.key, `/api/v1/me/devices/${credentialId}`, "DELETE");
+      expect(revoked.status).toBe(200);
+      const refused = await call(laptop, "/api/v1/me");
+      expect(refused.status).toBe(401);
+      expect(refused.body.type).toBe(problemTypes.deviceRevoked);
+      expect(refused.body.detail).toContain("revoked");
+
+      const now = Math.floor(Date.now() / 1000);
+      // An expired token still verifies cryptographically under the revoked key, but keeps the
+      // old 401 so that only a live token tells the app its device was revoked.
+      const expired = await call(
+        await deviceToken(laptop, deviceAudience, { issuedAt: now - 400 }),
+        "/api/v1/me",
+      );
+      expect(expired.status).toBe(401);
+      expect(expired.body.type).toBe("about:blank");
+      // A bad signature for the revoked device proves nothing, so it keeps the generic 401
+      // rather than naming revocation.
+      const forged = await deviceToken(agentKey(), deviceAudience, {
+        header: { kid: laptop.fingerprint },
+        claims: { sub: laptop.fingerprint },
+      });
+      const forgedRefusal = await call(forged, "/api/v1/me");
+      expect(forgedRefusal.status).toBe(401);
+      expect(forgedRefusal.body.type).toBe("about:blank");
+      // An unknown or malformed token is unchanged.
+      expect((await call("not-a-token", "/api/v1/me")).body.type).toBe("about:blank");
     });
 
     test("an administrator lists and revokes a person's devices; others may not", async () => {

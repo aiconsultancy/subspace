@@ -21,6 +21,16 @@ export function keyTokenStorePostgres(db: EffectPgDatabase): KeyTokenStore {
         .leftJoin(ships, query.shipJoin)
         .where(query.where(fingerprint))
         .limit(2),
+    findRevokedCredentials: (fingerprint) =>
+      db
+        .select(query.fields)
+        .from(agentCredentials)
+        .innerJoin(users, query.memberJoin)
+        .innerJoin(organisations, query.organisationJoin)
+        .leftJoin(fleets, query.fleetJoin)
+        .leftJoin(ships, query.shipJoin)
+        .where(query.revoked(fingerprint))
+        .limit(2),
     claim: (claim) => claimTokenPostgres(db, claim),
     touch: (credentialId) =>
       Effect.gen(function* () {

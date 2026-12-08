@@ -44,6 +44,23 @@ export function inviteRouteEditsPostgres(tx: EffectPgDatabase): InviteRouteEdits
           .returning(),
         ([row]) => row,
       ),
+    revokeOwnPendingInvite: (organisationId, inviteId, userId, now) =>
+      Effect.map(
+        tx
+          .update(pairingInvites)
+          .set({ revokedAt: now })
+          .where(and(query.own(organisationId, inviteId, userId), query.pending))
+          .returning(),
+        ([row]) => row,
+      ),
+    redeemedDevice: (organisationId, inviteId) =>
+      Effect.map(
+        tx
+          .select(query.fields.redeemedDevice)
+          .from(agentCredentials)
+          .where(query.redeemedDevice(organisationId, inviteId)),
+        ([row]) => row,
+      ),
     recordNetwork: (inviteId, network) =>
       Effect.asVoid(
         tx

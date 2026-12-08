@@ -42,6 +42,19 @@ export function inviteRouteEditsSqlite(tx: SqliteTransaction): InviteRouteEdits 
         .where(and(query.byId(organisationId, inviteId), query.pending))
         .returning()
         .pipe(Effect.map(([row]) => row)),
+    revokeOwnPendingInvite: (organisationId, inviteId, userId, now) =>
+      tx
+        .update(pairingInvites)
+        .set({ revokedAt: now })
+        .where(and(query.own(organisationId, inviteId, userId), query.pending))
+        .returning()
+        .pipe(Effect.map(([row]) => row)),
+    redeemedDevice: (organisationId, inviteId) =>
+      tx
+        .select(query.fields.redeemedDevice)
+        .from(agentCredentials)
+        .where(query.redeemedDevice(organisationId, inviteId))
+        .pipe(Effect.map(([row]) => row)),
     recordNetwork: (inviteId, network) =>
       Effect.asVoid(
         tx

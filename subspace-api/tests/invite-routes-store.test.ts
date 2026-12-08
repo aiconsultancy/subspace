@@ -12,9 +12,11 @@ import * as postgres from "../src/schema";
 import type { InviteRouteStore } from "../src/stores/invite-routes/contract";
 import { inviteRouteStorePostgres } from "../src/stores/invite-routes/postgres";
 import {
+  cancelOwnPairingInviteWith,
   issueOwnPairingInviteWith,
   issuePairingInviteWith,
   listPendingInvitesWith,
+  ownPairingInviteWith,
   revokeInviteWith,
 } from "../src/stores/invite-routes/policy";
 import { inviteRouteStoreSqlite } from "../src/stores/invite-routes/sqlite";
@@ -44,6 +46,17 @@ type InviteSeed = {
   readonly userId: string;
   readonly createdById: string | null;
   readonly createdByCredentialId?: string | null;
+  readonly expiresAt?: Date;
+  readonly redeemedAt?: Date | null;
+  readonly revokedAt?: Date | null;
+};
+type DeviceSeed = {
+  readonly id: string;
+  readonly organisationId: string;
+  readonly userId: string;
+  readonly revokedAt?: Date | null;
+  readonly pairingInviteId?: string | null;
+  readonly label?: string | null;
 };
 type InviteRecord = {
   readonly id: string;
@@ -62,12 +75,7 @@ type Seed = {
     externalId: string;
   }) => Promise<void>;
   readonly addUser: (row: UserSeed) => Promise<void>;
-  readonly addDevice: (row: {
-    id: string;
-    organisationId: string;
-    userId: string;
-    revokedAt?: Date | null;
-  }) => Promise<void>;
+  readonly addDevice: (row: DeviceSeed) => Promise<void>;
   readonly addInvite: (row: InviteSeed) => Promise<void>;
   readonly setRole: (id: string, role: "admin" | "member") => Promise<void>;
   readonly userRow: (id: string) => Promise<Member>;
@@ -110,20 +118,20 @@ async function sqliteHarness(): Promise<Harness> {
       addDevice: (row) =>
         run(
           db.insert(sqlite.agentCredentials).values({
-            ...row,
             fingerprint: sha(row.id),
             algorithm: "EdDSA",
             certificate: "certificate",
             publicKey: "public-key",
             scopes: ["api"],
+            ...row,
           }),
         ).then(() => undefined),
       addInvite: (row) =>
         run(
           db.insert(sqlite.pairingInvites).values({
-            ...row,
             tokenHash: sha(row.id),
             expiresAt: expiresInAnHour(),
+            ...row,
           }),
         ).then(() => undefined),
       setRole: (id, role) =>
@@ -172,20 +180,20 @@ async function postgresHarness(url: string): Promise<Harness> {
       addDevice: (row) =>
         withDb((db) =>
           db.insert(postgres.agentCredentials).values({
-            ...row,
             fingerprint: sha(row.id),
             algorithm: "EdDSA",
             certificate: "certificate",
             publicKey: "public-key",
             scopes: ["api"],
+            ...row,
           }),
         ).then(() => undefined),
       addInvite: (row) =>
         withDb((db) =>
           db.insert(postgres.pairingInvites).values({
-            ...row,
             tokenHash: sha(row.id),
             expiresAt: expiresInAnHour(),
+            ...row,
           }),
         ).then(() => undefined),
       setRole: (id, role) =>
@@ -537,6 +545,96 @@ for (const engine of ["sqlite", "postgres"] as const) {
           issueOwnPairingInviteWith(store, owner, {}, policy),
         );
         expect(issued).toMatchObject({ memberId: self, memberCreated: false });
+      });
+
+      test("an issuer cancels only their own pending invite; a spent one is a conflict", async () => {
+        const { organisationId } = await organisation();
+        const first = randomUUID();
+        const second = randomUUID();
+        await harness.seed.addUser({
+          id: first,
+          organisationId,
+          subject: pairedSubject(first),
+          displayName: "Fictional Issuer",
+          role: "member",
+          username: `issuer-${first.slice(0, 8)}`,
+        });
+        await harness.seed.addUser({
+          id: second,
+          organisationId,
+          subject: pairedSubject(second),
+          displayName: "Fictional Other",
+          role: "member",
+          username: `other-${second.slice(0, 8)}`,
+        });
+        await harness.seed.addDevice({ id: randomUUID(), organisationId, userId: first });
+        await harness.seed.addDevice({ id: randomUUID(), organisationId, userId: second });
+        const issuer = await signIn(first);
+        const other = await signIn(second);
+
+        const issued = await harness.store((store) =>
+          issueOwnPairingInviteWith(store, issuer, {}, policy),
+        );
+        // Another member cannot tell it exists.
+        expect(
+          await harness.store((store) =>
+            Effect.flip(cancelOwnPairingInviteWith(store, other, issued.inviteId)),
+          ),
+        ).toMatchObject({ status: 404 });
+
+        const cancelled = await harness.store((store) =>
+          cancelOwnPairingInviteWith(store, issuer, issued.inviteId),
+        );
+        expect(cancelled.revokedAt).not.toBeNull();
+        const audit = await harness.seed.audit(organisationId);
+        expect(
+          audit.filter(
+            (row) =>
+              row.action === "pairingInviteRevoked" &&
+              row.summary === "Cancelled a pending pairing invite.",
+          ),
+        ).toHaveLength(1);
+
+        // A second cancellation is a conflict and writes nothing.
+        expect(
+          await harness.store((store) =>
+            Effect.flip(cancelOwnPairingInviteWith(store, issuer, issued.inviteId)),
+          ),
+        ).toMatchObject({ status: 409 });
+        expect(
+          (await harness.seed.audit(organisationId)).filter(
+            (row) => row.action === "pairingInviteRevoked",
+          ),
+        ).toHaveLength(1);
+
+        // A redeemed invite is spent: cancellation is a conflict and its device keeps its row.
+        const device = randomUUID();
+        const spent = randomUUID();
+        await harness.seed.addInvite({
+          id: spent,
+          organisationId,
+          userId: first,
+          createdById: first,
+          redeemedAt: new Date(),
+        });
+        await harness.seed.addDevice({
+          id: device,
+          organisationId,
+          userId: first,
+          pairingInviteId: spent,
+          label: "Field laptop",
+        });
+        expect(
+          await harness.store((store) =>
+            Effect.flip(cancelOwnPairingInviteWith(store, issuer, spent)),
+          ),
+        ).toMatchObject({ status: 409 });
+        expect(
+          await harness.store((store) => ownPairingInviteWith(store, issuer, spent)),
+        ).toMatchObject({
+          redeemedAt: expect.any(String),
+          redeemedDevice: { id: device, label: "Field laptop" },
+        });
       });
 
       test("the pending list leaves out invites whose issuing device is revoked, and revocation is audited once", async () => {

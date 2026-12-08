@@ -78,6 +78,8 @@ export const problemTypes = {
 
   /** A pairing invite that is unknown, malformed, expired, revoked or already used (401). */
   pairingInviteUnusable: "urn:subspace:problem:pairing-invite-unusable",
+  /** A device token that verifies but whose credential has been revoked (401). */
+  deviceRevoked: "urn:subspace:problem:device-revoked",
   /** A certificate that is already registered, or was revoked (409). */
   credentialConflict: "urn:subspace:problem:credential-conflict",
   /** This API does not pair devices: AUTH_PROVIDERS lacks pairing (404). */
@@ -118,6 +120,14 @@ export function typedProblem<Status extends ProblemStatus>(
 /** The refusal of a pairing route when AUTH_PROVIDERS lacks pairing (404). */
 export const pairingUnavailable = () =>
   typedProblem(404, problemTypes.pairingUnavailable, "This API does not pair devices.");
+
+/** A device token that verified, whose credential was revoked (401). */
+export const deviceRevoked = () =>
+  typedProblem(
+    401,
+    problemTypes.deviceRevoked,
+    "This device was revoked. Pair it again to continue.",
+  );
 
 /** An administrator's invite for a person who already signs in (409). */
 export const memberSignsIn = () =>

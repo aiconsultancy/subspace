@@ -2376,11 +2376,12 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description Read the status of an invite for your own device, including when it was used or revoked. The invite text is only shown when it is issued. */
+        /** @description Read the status of an invite for your own device, including when it was used or revoked. Once it is used, redeemedDevice names the credential it paired and the label stored then; it is null otherwise. The invite text is only shown when it is issued. */
         get: operations["invites.getOwnPairingInvite"];
         put?: never;
         post?: never;
-        delete?: never;
+        /** @description Cancel a pending invite you issued for another of your own devices, from any of your devices or your provider account (200). An invite that is already redeemed, revoked or expired returns 409 and is unchanged; in particular, an invite that was just redeemed leaves its new device working. Another member's invite, or an unknown ID, returns 404 without revealing which. The cancellation is audited. Its other problems are about:blank. */
+        delete: operations["invites.cancelOwnPairingInvite"];
         options?: never;
         head?: never;
         patch?: never;
@@ -2794,6 +2795,24 @@ export interface components {
             revokedAt: string | null;
             createdByUserId: string | null;
             createdByDeviceId: string | null;
+        };
+        OwnPairingInvite: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            memberId: string;
+            createdAt: string;
+            expiresAt: string;
+            redeemedAt: string | null;
+            revokedAt: string | null;
+            createdByUserId: string | null;
+            createdByDeviceId: string | null;
+            redeemedDevice: components["schemas"]["RedeemedDevice"] | null;
+        };
+        RedeemedDevice: {
+            /** Format: uuid */
+            id: string;
+            label: string | null;
         };
         PairingInviteIssued: {
             /** Format: uuid */
@@ -25396,6 +25415,100 @@ export interface operations {
         };
     };
     "invites.getOwnPairingInvite": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                inviteId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OwnPairingInvite */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OwnPairingInvite"];
+                };
+            };
+            /** @description Problem400 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem400"];
+                };
+            };
+            /** @description Problem401 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem401"];
+                };
+            };
+            /** @description Problem403 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem403"];
+                };
+            };
+            /** @description Problem404 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem404"];
+                };
+            };
+            /** @description Problem409 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem409"];
+                };
+            };
+            /** @description Problem410 */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem410"];
+                };
+            };
+            /** @description Problem500 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem500"];
+                };
+            };
+            /** @description Problem503 */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem503"];
+                };
+            };
+        };
+    };
+    "invites.cancelOwnPairingInvite": {
         parameters: {
             query?: never;
             header?: never;

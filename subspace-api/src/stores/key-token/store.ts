@@ -25,6 +25,13 @@ export interface KeyTokenStore {
   readonly findCredentials: (
     fingerprint: string,
   ) => Effect.Effect<readonly KeyCredentialRecord[], KeyTokenStoreError>;
+  /**
+   * The revoked credentials with a fingerprint, read only when no active one has it, so that a
+   * token that still verifies under a revoked key is told apart from an invalid one.
+   */
+  readonly findRevokedCredentials: (
+    fingerprint: string,
+  ) => Effect.Effect<readonly KeyCredentialRecord[], KeyTokenStoreError>;
   readonly claim: (claim: TokenClaim) => Effect.Effect<TokenClaimOutcome, KeyTokenStoreError>;
   readonly touch: (credentialId: string) => Effect.Effect<void, KeyTokenStoreError>;
   readonly prune: () => Effect.Effect<void, KeyTokenStoreError>;

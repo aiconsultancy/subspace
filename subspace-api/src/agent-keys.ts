@@ -6,7 +6,7 @@ import { type Provider } from "./config";
 import { onBackend } from "./db/selected";
 import { type KeyCredentialUse, type Member } from "./identity";
 import { databaseFailure } from "./middleware";
-import { isProblem, problem } from "./problems";
+import { deviceRevoked, isProblem, problem } from "./problems";
 import { keyTokenStorePostgres } from "./stores/key-token/postgres";
 import { keyTokenStoreSqlite } from "./stores/key-token/sqlite";
 import type { KeyTokenStore } from "./stores/key-token/store";
@@ -179,6 +179,38 @@ function claimsProblem(payload: JWTPayload, fingerprint: string, audience: strin
   return undefined;
 }
 
+type TokenCheck =
+  | { readonly ok: true; readonly payload: JWTPayload }
+  | { readonly ok: false; readonly reason: string };
+
+/** The token's signature and claims under one credential's key, or why they do not hold. */
+const checkToken = (
+  credential: { readonly publicKey: string; readonly algorithm: "EdDSA" | "ES256" },
+  token: string,
+  header: ReturnType<typeof decodeProtectedHeader>,
+  kind: TokenKind,
+  audience: string,
+  fingerprint: string,
+): Effect.Effect<TokenCheck> =>
+  Effect.gen(function* () {
+    const verified = yield* Effect.tryPromise(async () => {
+      const key = await importSPKI(credential.publicKey, credential.algorithm);
+      return jwtVerify(token, key, {
+        issuer: kind.issuer,
+        audience,
+        algorithms: [credential.algorithm],
+        typ: header.typ,
+        clockTolerance: externalClockTolerance,
+        requiredClaims: ["iss", "sub", "aud", "iat", "exp", "jti"],
+      });
+    }).pipe(Effect.result);
+    if (Result.isFailure(verified)) return { ok: false as const, reason: "signature or claims" };
+    const { payload } = verified.success;
+    const now = Math.floor(Date.now() / 1000);
+    const claims = claimsProblem(payload, fingerprint, audience, now);
+    return claims ? { ok: false as const, reason: claims } : { ok: true as const, payload };
+  });
+
 const checkKeyToken = (store: KeyTokenStore, token: string, policy: KeyTokenPolicy) =>
   Effect.gen(function* () {
     if (token.length > 8192) return yield* refuse("size");
@@ -198,27 +230,42 @@ const checkKeyToken = (store: KeyTokenStore, token: string, policy: KeyTokenPoli
 
     const rows = yield* store.findCredentials(fingerprint);
     // The unique index allows one active credential per fingerprint; anything else is refused.
-    if (rows.length !== 1) return yield* refuse("unknown credential", fingerprint);
+    if (rows.length !== 1) {
+      // A device token that still verifies under a revoked key is refused as revoked, so its app
+      // can discard the identity instead of retrying with fresh credentials. An agent's revoked
+      // key, and every other refusal, keeps the same 401 as an invalid token.
+      if (rows.length === 0 && !kind.agent) {
+        const revoked = yield* store.findRevokedCredentials(fingerprint);
+        const [candidate] = revoked;
+        if (
+          revoked.length === 1 &&
+          candidate!.credential.scopes.includes("api") &&
+          candidate!.credential.algorithm === header.alg
+        ) {
+          const checked = yield* checkToken(
+            candidate!.credential,
+            token,
+            header,
+            kind,
+            audience,
+            fingerprint,
+          );
+          if (checked.ok)
+            return yield* Effect.logDebug("Key token refused", {
+              reason: "revoked credential",
+              fingerprint,
+            }).pipe(Effect.andThen(Effect.fail(deviceRevoked())));
+        }
+      }
+      return yield* refuse("unknown credential", fingerprint);
+    }
     const { credential, member, provider, fleet, ship } = rows[0]!;
     if (!credential.scopes.includes("api")) return yield* refuse("scope", fingerprint);
     if (credential.algorithm !== header.alg) return yield* refuse("algorithm", fingerprint);
 
-    const verified = yield* Effect.tryPromise(async () => {
-      const key = await importSPKI(credential.publicKey, credential.algorithm);
-      return jwtVerify(token, key, {
-        issuer: kind.issuer,
-        audience,
-        algorithms: [credential.algorithm],
-        typ: header.typ,
-        clockTolerance: externalClockTolerance,
-        requiredClaims: ["iss", "sub", "aud", "iat", "exp", "jti"],
-      });
-    }).pipe(Effect.result);
-    if (Result.isFailure(verified)) return yield* refuse("signature or claims", fingerprint);
-    const { payload } = verified.success;
-    const now = Math.floor(Date.now() / 1000);
-    const claims = claimsProblem(payload, fingerprint, audience, now);
-    if (claims) return yield* refuse(claims, fingerprint);
+    const checked = yield* checkToken(credential, token, header, kind, audience, fingerprint);
+    if (!checked.ok) return yield* refuse(checked.reason, fingerprint);
+    const { payload } = checked;
 
     if (Boolean(member.agentRank) !== kind.agent)
       return yield* refuse(kind.agent ? "not an agent" : "not a person", fingerprint);
