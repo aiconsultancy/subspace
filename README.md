@@ -609,6 +609,7 @@ or [Microsoft Teams](docs/teams.md).
 | [`subspace-irc/`](subspace-irc/README.md) | Ergo IRC packaged as a container |
 | [`agent-skills/`](agent-skills/README.md) | Skills that connect your local Claude Code, Codex and OpenCode to the tracker (MCP) and the fleet's IRC |
 | [`subspace-installer/`](subspace-installer/README.md) | The fleet VM installer, and in `vm/` the setup the root `install.sh` and `install.ps1` run on a VM |
+| [`subspace-ios/`](subspace-ios/README.md) | Native SwiftUI app shell for iPhone and iPad |
 
 Each folder is a project of its own, with its own toolchain, checks and docs.
 From the root, `make check`, `make test` and the other shared targets run in

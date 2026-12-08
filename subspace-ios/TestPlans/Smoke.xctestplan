@@ -1,0 +1,6 @@
+{
+  "configurations": [{ "id": "B1C2D3E4-F5A6-4789-8012-3456789ABCDE", "name": "Default", "options": {} }],
+  "defaultOptions": {},
+  "testTargets": [{ "target": "SubspaceUITests" }],
+  "version": 1
+}
