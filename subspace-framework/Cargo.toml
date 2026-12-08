@@ -15,17 +15,22 @@ include = ["/src/**", "/README.md", "/LICENSE"]
 
 [features]
 default = ["space"]
-# What a Space needs: the services, the board kit and the GitHub client.
-space = [
+# The UI-free services a headless or mobile client needs: core, contracts,
+# account, full-text search, web reads and the agent tool contract.
+client = [
     "dep:subspace-core",
-    "dep:subspace-agent-model",
-    "dep:subspace-agent-tools",
-    "dep:subspace-charts",
     "dep:subspace-contracts",
+    "dep:subspace-account",
     "dep:subspace-search",
     "dep:subspace-web",
+    "dep:subspace-agent-tools",
+]
+# What a Space needs: the client services, the board kit and the GitHub client.
+space = [
+    "client",
+    "dep:subspace-agent-model",
+    "dep:subspace-charts",
     "dep:subspace-github-auth",
-    "dep:subspace-account",
     "dep:subspace-dashboard",
     "dep:subspace-lucide",
     "dep:subspace-client-github",
