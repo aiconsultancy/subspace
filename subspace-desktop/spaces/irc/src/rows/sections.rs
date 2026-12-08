@@ -8,6 +8,8 @@ use subspace_client_irc::{BufferKey, Target};
 use crate::fleet::{ChannelKind, FleetPlace, Roster, short_name};
 use crate::state::{Buffer, IrcState, Network};
 
+use crate::initiatives::ORG_HQ;
+
 /// A buffer or an unjoined channel from the server's list.
 pub(super) enum Entry<'a> {
     Buffer(&'a BufferKey, &'a Buffer),
@@ -34,6 +36,8 @@ pub(super) struct Sections<'a> {
     pub fleets: Vec<Vec<Entry<'a>>>,
     /// Private conversations with people, on a network that serves a fleet.
     pub people: Vec<Entry<'a>>,
+    /// A shared organisation channel belongs to the network.
+    pub headquarters: Option<Entry<'a>>,
     /// The server, the channels of no fleet and, on a network that serves
     /// no fleet, every private conversation; on one that does, those with
     /// an agent, which stay where they were.
@@ -51,6 +55,7 @@ impl<'a> Sections<'a> {
         let mut sections = Self {
             fleets: roster.fleets().iter().map(|_| Vec::new()).collect(),
             people: Vec::new(),
+            headquarters: None,
             rest: Vec::new(),
         };
         let listed = super::unjoined(state, &network.id);
@@ -95,6 +100,11 @@ impl<'a> Sections<'a> {
         roster: &Roster,
         (available, joined, joined_aliases): (&HashSet<String>, &HashSet<String>, &HashSet<&str>),
     ) {
+        if matches!(&entry.key().target, Target::Channel(name) if name.eq_ignore_ascii_case(ORG_HQ))
+        {
+            self.headquarters = Some(entry);
+            return;
+        }
         let fleets = roster.fleets();
         let section = match &entry.key().target {
             Target::Channel(name) => {

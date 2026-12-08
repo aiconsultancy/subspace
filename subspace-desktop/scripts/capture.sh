@@ -41,6 +41,8 @@
 #   CAPTURE_DECISION_SCENARIO=<normal|missing|forbidden|unavailable|conflict|paging|choices>  Decisions fixture
 #   CAPTURE_IRC_CREDENTIAL=1   the Subspace API fixture issues fictional IRC sign-ins, so Channels
 #                              keeps a network for each server the fixture's fleets use
+#   CAPTURE_MANAGED_IRC=1     start loopback Ergo with the real IRC auth hook and one initiative;
+#                              use credential-error to show the failed credential read
 #   CAPTURE_HEADSCALE_SETTINGS=1  show the Headscale settings with paired fixture devices
 #   CAPTURE_FLEET_CHECKOUT=1  enable the repository checkout settings for the fixture admin
 #   CAPTURE_NO_MEMBERSHIPS=1   the Subspace API fixture's person belongs to no initiative
@@ -52,6 +54,7 @@
 #                              WARP and RELAY issues for web Space evidence
 #   CAPTURE_FLEET_SITES=<file> copy a fictional fleet-sites.json beside the fixture connection file
 #   CAPTURE_SHARED_FLEETS=1   give the fleet fixture initiative a second assigned fleet
+#   CAPTURE_MEMBER_MANAGEMENT=1  show Projects membership controls with fictional people
 #   CAPTURE_FLEET_API=1        a fictional Stargate Fleet API (the aurora fleet) on loopback; saves the
 #                              Settings > Fleets token and configures the built-in Fleet Console on
 #                              macOS. With CAPTURE_FLEET=1 the API's aurora fleet records the address
@@ -180,6 +183,7 @@ if [ -n "${CAPTURE_DECISION_SCENARIO:-}" ]; then api_args+=(--decision-scenario 
 if [ -n "${CAPTURE_IRC_CREDENTIAL:-}" ]; then api_args+=(--irc-credential); fi
 if [ -n "${CAPTURE_HEADSCALE_SETTINGS:-}" ]; then api_args+=(--headscale-settings); fi
 if [ -n "${CAPTURE_FLEET_CHECKOUT:-}" ]; then api_args+=(--fleet-checkout); fi
+if [ -n "${CAPTURE_MEMBER_MANAGEMENT:-}" ]; then api_args+=(--member-management); fi
 if [ -n "${CAPTURE_NO_MEMBERSHIPS:-}" ]; then api_args+=(--no-memberships); fi
 if [ -n "${CAPTURE_DIRECT_PROJECT_ROLE:-}" ]; then api_args+=(--direct-project-role "$CAPTURE_DIRECT_PROJECT_ROLE"); fi
 if [ -n "${CAPTURE_INITIATIVES_DELAY:-}" ]; then
@@ -187,6 +191,10 @@ if [ -n "${CAPTURE_INITIATIVES_DELAY:-}" ]; then
 fi
 if [ -n "${CAPTURE_FLEET:-}" ]; then api_args+=(--fleet); fi
 if [ -n "${CAPTURE_SHARED_FLEETS:-}" ]; then api_args+=(--shared-fleets); fi
+if [ -n "${CAPTURE_MANAGED_IRC:-}" ]; then
+    CAPTURE_FLEET_IRC_PORT="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+    api_args+=(--managed-irc "$CAPTURE_MANAGED_IRC" --fleet --irc-credential)
+fi
 if [ -n "${CAPTURE_FLEET_IRC_PORT:-}" ]; then api_args+=(--fleet-irc-port "$CAPTURE_FLEET_IRC_PORT"); fi
 fleet_api=""
 if [ -n "${CAPTURE_FLEET_API:-}" ]; then
@@ -208,6 +216,20 @@ python3 -u "$root/scripts/subspace_api_test_server.py" "${api_args[@]}" >"$fixtu
 servers+=("$!")
 github="$(server_address "$fixture/github.log")"
 subspace_api="$(server_address "$fixture/subspace-api.log")"
+if [ -n "${CAPTURE_MANAGED_IRC:-}" ]; then
+    "$root/scripts/capture-managed-irc.sh" "$fixture" "$subspace_api" "$CAPTURE_FLEET_IRC_PORT" \
+        >"$fixture/ergo.log" 2>&1 &
+    servers+=("$!")
+    for _ in $(seq 100); do
+        if (exec 3<>"/dev/tcp/127.0.0.1/$CAPTURE_FLEET_IRC_PORT") 2>/dev/null; then break; fi
+        sleep 0.1
+    done
+    if ! (exec 3<>"/dev/tcp/127.0.0.1/$CAPTURE_FLEET_IRC_PORT") 2>/dev/null; then
+        cat "$fixture/ergo.log" >&2
+        echo 'capture: managed IRC did not start' >&2
+        exit 1
+    fi
+fi
 
 if [ -z "${CAPTURE_NO_GH:-}" ]; then
     cat >"$fixture/gh/hosts.yml" <<'EOF'
@@ -389,6 +411,7 @@ grep -E 'captured|capture failed' "$fixture/stderr.log" || tail -5 "$fixture/std
 if [ -n "${CAPTURE_KEEP_LOG:-}" ]; then
     cp "$fixture/stderr.log" "$fixture/github.log" "$fixture/subspace-api.log" "$out/"
     if [ -n "$fleet_api" ]; then cp "$fixture/fleet-api.log" "$out/"; fi
+    if [ -n "${CAPTURE_MANAGED_IRC:-}" ]; then cp "$fixture/ergo.log" "$out/"; fi
     find "$home" -name '*.log' -exec cp {} "$out/" \;
 fi
 if [[ "$status" -ne 0 ]] || grep -q 'capture failed:' "$fixture/stderr.log" || ! grep -q '^captured ' "$fixture/stderr.log"; then

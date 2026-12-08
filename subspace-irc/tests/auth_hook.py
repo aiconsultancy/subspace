@@ -106,6 +106,9 @@ def smoke():
         IRC_OPER_NAME=OPERATOR,
         IRC_OPER_PASSWORD=operator_pw,
         IRC_ACCOUNTS_JSON=json.dumps([{"name": AGENT, "password": agent_pw}]),
+        IRC_CHANNELS_JSON=json.dumps([{
+            "name": "#org-hq", "privateAccounts": ["hook-member"], "apiAccounts": ["hook-member"],
+        }]),
         IRC_BCRYPT_COST="4",
         IRC_AUTH_API_URL=API_URL + "/",
         IRC_AUTH_API_TOKEN_FILE=TOKEN_PATH,
@@ -239,7 +242,22 @@ def smoke():
             with signs_in(plain, "hook-presented@laptop", "sirc1.valid", "hook-member") as member:
                 member.send("PRIVMSG NickServ :PASSWD sirc1.valid replacement-pw replacement-pw")
                 member.expect("managed externally")
+                member.send("JOIN #org-hq")
+                member.expect(" 366 hook-member #org-hq ")
+            with signs_in(plain, AGENT, agent_pw, AGENT) as agent:
+                agent.send("JOIN #org-hq")
+                agent.expect(f" 473 {AGENT} #org-hq ")
             assert account_exists(plain, "hook-member")
+            def check_candidates(*accounts, check=True):
+                return irc_exec("python3", "-I", "/ircd-bin/check-api-accounts.py",
+                                "/ircd/ircd.db", json.dumps(accounts), "--candidate", check=check)
+
+            check_candidates("hook-member", "not-provisioned")
+            collision = check_candidates(AGENT, check=False)
+            assert collision.returncode != 0 and "has local credentials" in collision.stderr
+            reported = irc_exec("python3", "-I", "/ircd-bin/check-api-accounts.py",
+                                "/ircd/ircd.db", json.dumps([AGENT, "hook-member"]), "--list-collisions")
+            assert json.loads(reported.stdout) == [AGENT]
             # A sirc2. password, bound to a key credential, reaches the API too.
             signs_in(plain, "hook-bound-user", "sirc2.valid", "hook-bound").__exit__()
             # Extra fields are ignored; Ergo gets a fresh object with the validated name.
@@ -297,13 +315,15 @@ def smoke():
             def run_hook(name, local_list):
                 options = ["-e", f"IRC_AUTH_API_URL={API_URL}", "-e", f"IRC_AUTH_API_CA_FILE={CA_PATH}",
                            "-e", "IRC_AUTH_API_TOKEN_FILE=/run/subspace-irc/auth-token",
+                           "-e", "IRC_AUTH_PASSPHRASE_PREFIX=sirc1.,sirc2.",
                            "-e", "IRC_AUTH_SLOTS_DIR=/run/subspace-irc/auth-slots",
                            "-e", "IRC_AUTH_API_CONCURRENCY=4", "-e", f"LIST={local_list or ''}"]
-                if local_list is not None:
-                    options += ["-e", "IRC_AUTH_LOCAL_LIST=/tmp/local-list.json"]
+                path = "/tmp/local-list.json" if local_list is not None else ""
+                options += ["-e", f"IRC_AUTH_LOCAL_LIST={path}"]
                 request = json.dumps({"accountName": name, "passphrase": "sirc1.unit", "ip": "192.0.2.1"})
                 return subprocess.run(
                     command + ["exec", "-T", *options, "irc", "sh", "-c",
+                               'if [ -z "$IRC_AUTH_LOCAL_LIST" ]; then unset IRC_AUTH_LOCAL_LIST; fi; '
                                'printf %s "$LIST" > /tmp/local-list.json && exec /ircd-bin/subspace-auth'],
                     input=request + "\n", env=env, timeout=30, check=True, capture_output=True, text=True,
                 ).stdout
@@ -395,10 +415,17 @@ def smoke():
             assert "hook-sirc-user" not in requests, requests
             print("Passed the passphrase prefix and certificate forwarding")
 
+            # A demoted administrator can still sign in but loses persistent HQ access.
+            compose("up", "--wait", "--wait-timeout", "60", "--force-recreate", "--no-deps", "irc",
+                    overrides={"IRC_CHANNELS_JSON": json.dumps([{"name": "#org-hq", "privateAccounts": []}])})
+            with signs_in(port(), "hook-presented", "sirc1.valid", "hook-member") as member:
+                member.send("JOIN #org-hq")
+                member.expect(" 473 hook-member #org-hq ")
+
             # An API-only server: no operator, seeded accounts or extra local accounts,
             # so the local-only list is empty, and people still sign in through the API.
             compose("up", "--wait", "--wait-timeout", "60", "--force-recreate", overrides={
-                "IRC_OPER_NAME": "", "IRC_OPER_PASSWORD": "", "IRC_ACCOUNTS_JSON": "",
+                "IRC_OPER_NAME": "", "IRC_OPER_PASSWORD": "", "IRC_ACCOUNTS_JSON": "", "IRC_CHANNELS_JSON": "[]",
                 "IRC_AUTH_LOCAL_ACCOUNTS": "",
             })
             assert json.loads(irc_exec("cat", "/run/subspace-irc/local-accounts.json").stdout) == {
@@ -407,6 +434,13 @@ def smoke():
             print("Passed an API-only server with an empty local-only list")
 
             compose("stop", "irc")
+            fails_to_start(
+                f"IRC account {AGENT} has local credentials",
+                IRC_ACCOUNTS_JSON="[]",
+                IRC_CHANNELS_JSON=json.dumps([{
+                    "name": "#org-hq", "privateAccounts": [AGENT], "apiAccounts": [AGENT],
+                }]),
+            )
             fails_to_start("IRC_AUTH_API_URL needs the hook token", IRC_AUTH_API_TOKEN_FILE="")
             fails_to_start("Set only one of IRC_AUTH_API_TOKEN and IRC_AUTH_API_TOKEN_FILE",
                            IRC_AUTH_API_TOKEN=hook_token)

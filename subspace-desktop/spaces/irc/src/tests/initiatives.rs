@@ -112,6 +112,90 @@ fn searchable_picker_switches_channels_and_survives_a_transient_api_error(cx: &m
     });
 }
 
+fn shared_fleet_memberships() -> Vec<MemberInitiative> {
+    serde_json::from_value(json!([
+        {
+            "id": "aurora-work", "name": "Aurora Work", "channels": "#aurora-work",
+            "fleetId": "aurora", "effectiveFleetIds": ["aurora", "borealis"],
+            "fleet": {"id": "aurora", "name": "Aurora", "ircHost": "irc.example.test", "ircPort": 6697, "ircTls": true}
+        },
+        {
+            "id": "borealis-work", "name": "Borealis Work", "channels": "#borealis-work",
+            "fleetId": "borealis", "effectiveFleetIds": ["aurora", "borealis"],
+            "fleet": {"id": "borealis", "name": "Borealis", "ircHost": "irc.example.test", "ircPort": 6697, "ircTls": true}
+        },
+    ])).unwrap()
+}
+
+#[gpui_kit::test]
+fn initiative_and_fleet_choices_are_independent(cx: &mut TestAppContext) {
+    let (_, hub, cx) = mount(cx, settings());
+    let catalog = hub.read_with(cx, |hub, _| hub.initiatives.catalog.clone());
+    catalog.update(cx, |catalog, cx| {
+        catalog.set_memberships_for_test(
+            Some("fixture-user".into()),
+            Ok(shared_fleet_memberships()),
+            cx,
+        );
+        catalog.pick("aurora-work", cx);
+    });
+    hub.update(cx, |hub, cx| {
+        assert!(hub.initiatives.select_fleet("aurora", cx));
+        assert!(!hub.initiatives.select_fleet("outside", cx));
+        cx.notify();
+    });
+    settle(cx);
+    cx.update(|window, _| {
+        let nav = window.within("workspace-navigator");
+        assert_eq!(nav.find("irc-fleet-button").label(), Some("Fleet: Aurora"));
+        assert_eq!(
+            nav.find("irc-initiative-button").label(),
+            Some("Initiative: Aurora Work")
+        );
+    });
+    catalog.update(cx, |catalog, cx| catalog.pick("borealis-work", cx));
+    settle(cx);
+    cx.update(|window, _| {
+        let nav = window.within("workspace-navigator");
+        assert_eq!(nav.find("irc-fleet-button").label(), Some("Fleet: Aurora"));
+        assert_eq!(
+            nav.find("irc-initiative-button").label(),
+            Some("Initiative: Borealis Work")
+        );
+    });
+    hub.update(cx, |hub, cx| {
+        assert!(hub.initiatives.select_fleet("borealis", cx))
+    });
+    catalog.read_with(cx, |catalog, _| {
+        assert_eq!(catalog.selected().unwrap().id, "borealis-work")
+    });
+}
+
+#[gpui_kit::test]
+fn the_same_account_remembers_a_fleet_per_organisation(cx: &mut TestAppContext) {
+    let (_, hub, cx) = mount(cx, settings());
+    let items = shared_fleet_memberships();
+    let catalog = hub.read_with(cx, |hub, _| hub.initiatives.catalog.clone());
+    for (scope, choose, expected) in [
+        (1, Some("borealis"), "borealis"),
+        (2, None, "aurora"),
+        (1, None, "borealis"),
+    ] {
+        catalog.update(cx, |catalog, cx| {
+            catalog.change_scope_for_test(Some(scope), cx);
+            catalog.set_memberships_for_test(Some("fixture-user".into()), Ok(items.clone()), cx);
+        });
+        settle(cx);
+        hub.update(cx, |hub, cx| {
+            if let Some(id) = choose {
+                assert!(hub.initiatives.select_fleet(id, cx));
+                hub.initiatives.remember_fleet(cx);
+            }
+            assert_eq!(hub.initiatives.selected_fleet(), Some(expected));
+        });
+    }
+}
+
 #[gpui_kit::test]
 fn retired_conversation_tabs_close_without_overwriting_local_layout(cx: &mut TestAppContext) {
     let (board, hub, cx) = mount(cx, settings());

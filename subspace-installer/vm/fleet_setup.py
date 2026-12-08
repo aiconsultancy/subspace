@@ -3937,6 +3937,7 @@ def irc_bundle(answers, members, secret_store, certificates=None):
         f"{answers['name']}: {person['name']}'s ship" for person in members[1:]]
     bundle = {
         "fleet": answers["slug"],
+        "rearAdmiral": members[0]["account"],
         "accounts": ([{"name": account, "fingerprint": fingerprint} for account, (_, fingerprint) in certificates.items()]
                      if certificates is not None else [
                          {"name": person["account"], "password": secret_store.password(f"irc-{person['account']}")}
@@ -5017,7 +5018,8 @@ def main(argv):
         print_token(argv[1:])
     elif argv and argv[0] == "irc-bundle":
         bundle = INPUTS / "irc-bundle.json"
-        require(read_json(INPUTS / "answers.json", {}).get("ircAuth") != "certificate",
+        answers = read_json(INPUTS / "answers.json", {})
+        require(answers.get("ircAuth") != "certificate" or answers.get("managedSharedIrc"),
                 "This fleet's officers sign in with certificates, so it has no password bundle for a shared server.")
         require(bundle.is_file(), "This fleet uses local IRC, so it has no bundle for a shared server.")
         sys.stdout.write(bundle.read_text())

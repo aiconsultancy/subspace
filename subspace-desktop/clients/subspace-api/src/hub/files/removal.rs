@@ -93,7 +93,7 @@ fn apply_result(
             true
         }
         Err(UploadError::Checking | UploadError::Unclear { .. }) => {
-            files.notice = Some("Couldn’t confirm removal. The attachments were read again.");
+            files.notice = Some("Couldn’t confirm removal.");
             files.recovery.refresh();
             true
         }

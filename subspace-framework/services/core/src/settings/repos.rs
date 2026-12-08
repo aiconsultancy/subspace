@@ -7,6 +7,12 @@ use super::{SettingsError, SettingsFile};
 use crate::config;
 
 impl SettingsFile {
+    /// An explicitly saved empty list is a choice, just like a populated one.
+    // qual:api — consumed by the Desktop Projects Space in its separate workspace.
+    pub fn has_saved_repos(&self) -> bool {
+        self.root.contains_key("repos")
+    }
+
     /// Immediately writes `repos` as the saved list, in order. Every other
     /// value and unknown key in the file is kept, and the file stays
     /// owner-only. A file changed since it was opened is refused as stale.
@@ -54,6 +60,17 @@ mod tests {
 
     fn saved(path: &std::path::Path) -> Value {
         serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn an_explicitly_empty_favourites_list_is_already_saved() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.json");
+        fs::write(&path, "{}").unwrap();
+        let mut settings = SettingsFile::open(&path).unwrap();
+        assert!(!settings.has_saved_repos());
+        settings.update_repos(&[]).unwrap();
+        assert!(SettingsFile::open(&path).unwrap().has_saved_repos());
     }
 
     #[test]

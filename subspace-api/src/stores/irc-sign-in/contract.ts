@@ -19,6 +19,7 @@ type Query<A> = Effect.Effect<A, KeyTokenStoreError>;
 export type IrcSignInStore = {
   certificates: (org: IrcOrganisation, fingerprint: string) => Query<readonly Certificate[]>;
   account: (userId: string) => Query<Account | undefined>;
+  administrators: (org: IrcOrganisation) => Query<readonly Pick<Account, "username">[]>;
   activeScopes: (
     organisationId: string,
     userId: string,

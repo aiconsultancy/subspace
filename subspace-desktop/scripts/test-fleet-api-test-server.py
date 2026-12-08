@@ -11,12 +11,15 @@ import re
 import socket
 import struct
 import threading
+import sys
 import unittest
 import zlib
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 SPEC = importlib.util.spec_from_file_location('fleet_fixture', Path(__file__).with_name('fleet_api_test_server.py'))
 FIXTURE = importlib.util.module_from_spec(SPEC)

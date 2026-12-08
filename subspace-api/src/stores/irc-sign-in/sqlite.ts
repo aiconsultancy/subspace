@@ -24,6 +24,12 @@ export function ircSignInStoreSqlite(db: SqliteDatabase): IrcSignInStore {
         .innerJoin(organisations, query.accountJoin)
         .where(query.account(userId))
         .pipe(Effect.map(([row]) => row)),
+    administrators: (org) =>
+      db
+        .select(query.administratorFields)
+        .from(users)
+        .innerJoin(organisations, query.accountJoin)
+        .where(query.administrators(org.provider, org.externalOrganisation)),
     activeScopes: (organisationId, userId, credentialId) =>
       db
         .select(query.scopeFields)

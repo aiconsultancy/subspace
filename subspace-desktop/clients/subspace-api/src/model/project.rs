@@ -42,6 +42,8 @@ pub struct ProjectAccess {
     #[serde(default)]
     pub can_manage_settings: bool,
     #[serde(default)]
+    pub can_manage_members: bool,
+    #[serde(default)]
     source: String,
 }
 

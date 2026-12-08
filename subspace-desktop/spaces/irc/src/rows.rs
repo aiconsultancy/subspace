@@ -181,6 +181,11 @@ pub(crate) fn other_group_key(network: &NetworkId) -> SharedString {
     format!("irc{SEPARATOR}{}{SEPARATOR}o", network.0).into()
 }
 
+/// The organisation's HQ on this network, outside the fleet groups.
+fn headquarters_group_key(network: &NetworkId) -> SharedString {
+    format!("irc{SEPARATOR}{}{SEPARATOR}hq", network.0).into()
+}
+
 /// A fleet's group on `network`, apart from the network's own.
 pub(crate) fn fleet_group_key(network: &NetworkId, fleet: &str) -> SharedString {
     format!("irc{SEPARATOR}{}{SEPARATOR}f{SEPARATOR}{fleet}", network.0).into()

@@ -13,12 +13,17 @@ use crate::Irc;
 use crate::fleet::Roster;
 use crate::hub::Hub;
 
+mod browse;
 mod channels;
 mod endpoint;
 mod picker;
-pub(crate) use channels::{channel_names, focus_channel, initiative_channels};
+use browse::{FleetBrowse, fleet_preference};
+pub(crate) use channels::{ORG_HQ, channel_names, initiative_channels};
+
 pub(crate) use endpoint::{Endpoint, comparable_host};
-pub(crate) use picker::{Picker, command, dismiss_stale_picker, hint, set_toolbar, unit};
+pub(crate) use picker::{
+    Picker, commands, dismiss_stale_picker, hint, navigator_controls, set_toolbar, units,
+};
 
 /// The longest the networks wait at start for the first read of the
 /// memberships: long enough for an API that is waking up, as Issues allows.
@@ -27,6 +32,8 @@ pub(crate) const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_s
 pub(crate) struct InitiativeIrc {
     pub(crate) catalog: Entity<Catalog>,
     selection: Option<MemberInitiative>,
+    /// The fleet the person is browsing in Channels, independent of initiative.
+    fleet: FleetBrowse,
     /// The network on which an initiative replaces local autojoin.
     network: Option<NetworkId>,
     /// Whether the person switched to the selected initiative and its first
@@ -57,6 +64,7 @@ impl InitiativeIrc {
         Self {
             catalog,
             selection: None,
+            fleet: FleetBrowse::default(),
             network: None,
             focus_pending: false,
             picks: 0,
@@ -72,7 +80,7 @@ impl InitiativeIrc {
 
     /// The selected initiative's server: its fleet's, or the default. `None`
     /// while its assigned fleet's server is unknown.
-    fn endpoint(&self) -> Option<Endpoint> {
+    pub(crate) fn endpoint(&self) -> Option<Endpoint> {
         Endpoint::for_initiative(self.selection.as_ref(), &self.default)
     }
 
@@ -126,12 +134,29 @@ impl InitiativeIrc {
         })
     }
 
-    /// The selected initiative's fleet id: `None` with no initiative
-    /// selected, `Some(None)` for one without a fleet.
-    pub(crate) fn selected_fleet(&self) -> Option<Option<&str>> {
-        self.selection
-            .as_ref()
-            .map(|initiative| initiative.fleet_id.as_deref())
+    pub(crate) fn selected_fleet(&self) -> Option<&str> {
+        self.fleet.id.as_deref()
+    }
+
+    pub(crate) fn select_fleet(&mut self, id: &str, cx: &gpui_kit::App) -> bool {
+        let catalog = self.catalog.read(cx);
+        if !catalog
+            .memberships()
+            .iter()
+            .any(|item| item.includes_fleet(id))
+        {
+            return false;
+        }
+        self.fleet.id = Some(id.to_owned());
+        true
+    }
+
+    pub(crate) fn remember_fleet(&self, cx: &mut gpui_kit::App) {
+        if let Some(key) = fleet_preference(self.catalog.read(cx))
+            && let Some(id) = self.selected_fleet()
+        {
+            subspace_framework::dashboard::prefs::set(cx, &key, id);
+        }
     }
 
     #[cfg(test)]
@@ -383,8 +408,10 @@ impl Hub {
             .filter(|_| subspace_api_client::capabilities().initiative_channels)
             .zip(self.configured_initiative_network());
         let intent = selection.map(|(initiative, network)| {
-            let focus = focus_channel(initiative);
-            (network, initiative_channels(initiative), focus)
+            let focus = channels::focus_for_fleet(initiative, self.initiatives.selected_fleet());
+            let mut channels = initiative_channels(initiative);
+            channels::keep_org_hq(&mut channels, self.running_channels(&network));
+            (network, channels, focus)
         });
         let new_network = intent.as_ref().map(|(network, ..)| network.clone());
         let old_network = std::mem::replace(&mut self.initiatives.network, new_network.clone());
@@ -396,11 +423,14 @@ impl Hub {
                 channels: None,
             });
         }
-        let show = self.initiatives.focus_pending && intent.is_some();
-        if show || left {
-            self.focus_initiative(intent.as_ref().and_then(first_channel));
+        if self.initiatives.focus_pending
+            && let Some(focus) = intent.as_ref().and_then(first_channel)
+        {
+            self.focus_initiative(Some(focus));
+        } else if left && self.initiatives.selected_fleet().is_none() {
+            self.focus_initiative(None);
         }
-        if show {
+        if intent.is_some() {
             self.initiatives.focus_pending = false;
         }
         if let Some((network, channels, _)) = intent {
@@ -421,7 +451,15 @@ impl InitiativeIrc {
     fn sync_selection(&mut self, cx: &gpui_kit::App) -> bool {
         let catalog = self.catalog.read(cx);
         let selected = catalog.selected().cloned();
-        if self.selection == selected || self.keeps_through_scope_read(catalog, &selected) {
+        if self.keeps_through_scope_read(catalog, &selected) {
+            return false;
+        }
+        if self.actor.as_deref() != catalog.actor() {
+            self.fleet = FleetBrowse::default();
+        }
+        self.fleet.sync(catalog, cx);
+        if self.selection == selected {
+            self.actor = catalog.actor().map(str::to_owned);
             return false;
         }
         let picked = catalog.picked_since(&mut self.picks);

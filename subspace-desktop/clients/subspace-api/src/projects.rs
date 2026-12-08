@@ -123,11 +123,6 @@ pub enum PlanningWriteError {
 
 // qual:allow(coupling, oi) reason: "The planning routes share the client’s existing account lease, pagination and HTTP transport."
 impl Client {
-    pub fn project_repositories(&self, project: &str) -> Result<ProjectRepositories, Error> {
-        self.current()?;
-        self.get(&["projects", project, "repositories"], &[])
-    }
-
     pub fn set_fleet_checkouts(
         &self,
         project: &str,

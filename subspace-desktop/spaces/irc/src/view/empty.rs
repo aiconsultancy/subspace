@@ -69,19 +69,45 @@ pub(super) fn checking(cx: &App) -> AnyElement {
 /// Channels with no network to show because the API that brings them
 /// cannot be reached: why, in the words every Space uses, and **Reload**.
 pub(super) fn unreachable(board: &Irc, cx: &App) -> AnyElement {
+    recovery(
+        board,
+        ("irc-unreachable", "irc-unreachable-reload"),
+        "Offline",
+        subspace_api_client::unreachable_message(),
+        cx,
+    )
+}
+
+pub(super) fn sign_in_problem(board: &Irc, problem: String, cx: &App) -> AnyElement {
+    recovery(
+        board,
+        ("irc-sign-in-problem", "irc-sign-in-reload"),
+        "IRC sign-in unavailable",
+        problem,
+        cx,
+    )
+}
+
+fn recovery(
+    board: &Irc,
+    (id, reload): (&'static str, &'static str),
+    title: &'static str,
+    message: String,
+    cx: &App,
+) -> AnyElement {
     let tokens = Tokens::current(cx);
     h_flex()
-        .id("irc-unreachable")
+        .id(id)
         .test_support()
         .size_full()
         .justify_center()
         .bg(tokens.bg)
         .child(feedback::empty_with_actions(
             &tokens,
-            "irc-unreachable",
-            "Offline",
-            subspace_api_client::unreachable_message(),
-            [reload_action(board, "irc-unreachable-reload")],
+            id,
+            title,
+            message,
+            [reload_action(board, reload)],
         ))
         .into_any_element()
 }

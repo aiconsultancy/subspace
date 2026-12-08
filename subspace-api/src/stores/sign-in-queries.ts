@@ -43,6 +43,18 @@ export function ircQueries<S extends Schema>(schema: S) {
         eq(organisations.provider, provider),
         eq(organisations.externalId, externalOrganisation),
       ),
+    administratorFields: { username: column(users, "username") },
+    administrators: (
+      provider: typeof postgres.organisations.$inferSelect.provider,
+      externalOrganisation: string,
+    ) =>
+      and(
+        eq(organisations.provider, provider),
+        eq(organisations.externalId, externalOrganisation),
+        eq(users.role, "admin"),
+        eq(users.active, true),
+        isNull(users.agentRank),
+      ),
     accountFields: {
       organisationId: column(users, "organisationId"),
       active: column(users, "active"),

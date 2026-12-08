@@ -164,3 +164,49 @@ impl Issues {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{ChildRead, IssueDetail, IssueSaveError, classify};
+
+    #[test]
+    fn a_failed_authorised_read_keeps_the_child_until_its_move_is_known() {
+        for error in [IssueSaveError::Unavailable, IssueSaveError::Forbidden] {
+            assert!(matches!(
+                classify(Err(error), "child", "parent"),
+                ChildRead::Gone
+            ));
+        }
+        for error in [IssueSaveError::SignIn, IssueSaveError::NotSent] {
+            assert!(matches!(
+                classify(Err(error), "child", "parent"),
+                ChildRead::Unknown
+            ));
+        }
+        let moved: IssueDetail = serde_json::from_value(serde_json::json!({
+            "id": "child",
+            "identifier": "SUB-11",
+            "projectId": "project-SUB",
+            "projectKey": "SUB",
+            "type": "issue",
+            "title": "A moved child",
+            "state": {"id": "todo", "name": "Todo", "type": "unstarted"},
+            "priority": 0,
+            "labels": [],
+            "parentId": "new-parent",
+            "blocked": false,
+            "createdAt": "2026-11-01T09:00:00Z",
+            "updatedAt": "2026-11-14T09:00:00Z",
+            "version": 1,
+            "commentCount": 0,
+            "todoCounts": {"total": 0, "done": 0},
+            "lastActivityAt": "2026-11-14T09:00:00Z",
+            "todos": [],
+        }))
+        .unwrap();
+        assert!(matches!(
+            classify(Ok(moved), "child", "parent"),
+            ChildRead::Gone
+        ));
+    }
+}

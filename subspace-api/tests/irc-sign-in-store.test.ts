@@ -44,13 +44,30 @@ function fixture() {
       { id: otherOrg, externalId: "Other", provider: "dev" as const },
     ],
     people: [
-      { id: human, organisationId: org, subject: "human", displayName: "Ada", username: "ada" },
+      {
+        id: human,
+        organisationId: org,
+        subject: "human",
+        displayName: "Ada",
+        username: "ada",
+        role: "admin" as const,
+      },
+      {
+        id: crypto.randomUUID(),
+        organisationId: org,
+        subject: "inactive",
+        displayName: "Former admin",
+        username: "former",
+        role: "admin" as const,
+        active: false,
+      },
       {
         id: other,
         organisationId: otherOrg,
         subject: "other",
         displayName: "Other",
         username: "other",
+        role: "admin" as const,
       },
     ],
     agent: {
@@ -88,6 +105,7 @@ function verify(store: IrcSignInStore, data: ReturnType<typeof fixture>, writes:
     mintIrcCredential(secret, id, host, Date.now(), key).password;
 
   return Effect.gen(function* () {
+    expect(yield* store.administrators(hook)).toEqual([{ username: "ada" }]);
     expect(yield* decide({ certfp: agentFp.toUpperCase() })).toEqual({
       ok: true,
       accountName: "agent",

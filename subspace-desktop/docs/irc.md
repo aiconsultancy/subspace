@@ -302,9 +302,12 @@ crew member talks in its ship's recorded channel, else in that of its ship's
 one active captain (a ship with several has none), and the rear admiral in
 the Starbase. An initiative joins its fleet's recorded channels, then its own
 (`initiative_channels`); a guessed standard name is never joined. Choosing
-an initiative shows its own first channel, else its fleet's recorded
+an initiative on the fleet currently being browsed shows its own first channel, else its fleet's recorded
 Starbase, else the first channel it joins (`focus_channel`), so two
-initiatives of one fleet each land in their own place.
+initiatives of one fleet each land in their own place. The navigator keeps
+fleet and initiative choices independent. Fleet is offered when the account
+has at least two distinct fleets. A configured `#org-hq` stays in autojoin
+on its network and appears in an **HQ** group.
 
 Nothing is guessed. A nick or channel that two roles claim, such as the rear
 admiral and a captain with one nick, or a ship whose channel is the
@@ -390,10 +393,8 @@ fleets on one network claim belongs to neither.
   one.
 - Every row with unread messages is emphasised. A mention adds an `@` mark
   in `Tone::Red` before the count, which keeps the accent.
-- A fleet group that is not the selected initiative's fleet starts folded
-  the first time it appears (`view/navigator.rs`, `fold_new_fleets`). A
-  member always has an initiative selected, so only their first, or the one
-  they chose, starts open. A network's only fleet's group, which
+- A fleet group outside the current fleet choice starts folded the first
+  time it appears. Picking a fleet opens its group. A network's only fleet's group, which
   takes in the network's other channels and Server row, keeps the fold of
   the network's group instead. Revealing a row in a folded group
   unfolds it, a folded group the selected row moves into opens, and later

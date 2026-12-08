@@ -70,6 +70,7 @@ impl Projects {
             return;
         }
         self.initiatives.update(cx, Catalog::refresh);
+        crate::members::read_admin(self, cx);
         let account = self.account;
         let selection = self.selected.clone();
         let cached = (self.projects.is_none() && self.retained_directory.is_empty()).then(|| {

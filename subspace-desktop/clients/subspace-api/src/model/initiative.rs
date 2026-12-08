@@ -46,6 +46,11 @@ impl MemberInitiative {
             .chain(&self.additional_fleets)
             .filter(|fleet| self.assigned_fleet_ids().contains(&fleet.id))
     }
+
+    /// An effective assignment can be known before its fleet record loads.
+    pub fn includes_fleet(&self, id: &str) -> bool {
+        self.assigned_fleet_ids().iter().any(|fleet| fleet == id)
+    }
 }
 
 /// A fleet: one rear admiral and its captains, the IRC server they use and

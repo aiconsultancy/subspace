@@ -194,11 +194,8 @@ fn intake_enforces_eight_rows_deduplicates_and_retires_discarded_leases() {
     hub.stop();
 }
 
-#[test]
-fn failed_cleanup_stays_visible_until_explicit_remove_retries_it() {
-    let refuse = Arc::new(AtomicBool::new(true));
-    let switch = refuse.clone();
-    let mock = Mock::new(move |request| {
+fn cleanup_fixture(switch: Arc<AtomicBool>) -> Mock {
+    Mock::new(move |request| {
         if request.method == "DELETE" {
             return if switch.load(Ordering::SeqCst) {
                 (503, "{}".into())
@@ -214,7 +211,14 @@ fn failed_cleanup_stays_visible_until_explicit_remove_retries_it() {
             };
         }
         common(request)
-    });
+    })
+}
+
+#[test]
+fn failed_cleanup_stays_visible_until_explicit_remove_retries_it() {
+    let refuse = Arc::new(AtomicBool::new(true));
+    let switch = refuse.clone();
+    let mock = cleanup_fixture(switch);
     let hub = connected(&mock);
     let intake = hub
         .begin_comment_image_intake(hub.snapshot().generation(), "1", None)
@@ -228,8 +232,11 @@ fn failed_cleanup_stays_visible_until_explicit_remove_retries_it() {
     });
     hub.discard_comment("1", None);
     crate::tests::wait(&hub, |_| {
-        hub.comment_draft("1", None).unwrap().attachments()[0].state()
-            == AttachmentState::Failed(UploadError::Cleanup)
+        hub.comment_draft("1", None)
+            .unwrap()
+            .attachments()
+            .first()
+            .is_some_and(|image| image.state() == AttachmentState::Failed(UploadError::Cleanup))
     });
     assert_eq!(
         mock.requests()

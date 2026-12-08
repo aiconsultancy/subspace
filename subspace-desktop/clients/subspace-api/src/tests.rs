@@ -19,6 +19,7 @@ mod issue_moves;
 mod issue_writes;
 mod live;
 mod media;
+mod memberships;
 mod nett;
 mod paging;
 mod pairing;

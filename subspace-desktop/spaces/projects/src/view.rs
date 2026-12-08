@@ -54,6 +54,7 @@ impl Render for Projects {
             .child(workspace)
             .children(self.menu_anchors.view())
             .children(editor::render(self, &tokens, cx))
+            .children(crate::members::render(self, &tokens, cx))
     }
 }
 

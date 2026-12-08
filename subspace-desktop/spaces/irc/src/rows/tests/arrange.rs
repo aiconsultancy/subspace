@@ -109,6 +109,22 @@ fn api_ship_and_audit_rows_replace_legacy_navigator_entries() {
     );
 }
 
+#[test]
+fn organisation_hq_sits_outside_the_fleet_group() {
+    let hq = channel("#org-hq");
+    let state = joined([hq.clone()]);
+    let layout = layout(&state, &short_ship_roster(), &Default::default());
+    assert_eq!(
+        outline(&layout),
+        owned(&[
+            ("HQ", &["#org-hq"]),
+            ("Aurora", &[]),
+            ("Other", &["Server"])
+        ])
+    );
+    assert!(layout.buffers.values().any(|buffer| buffer == &hq));
+}
+
 fn short_ship_roster() -> super::super::Rosters {
     rosters(json!([{
         "id": "nav", "name": "Navigation", "channels": "#aurora-nav",

@@ -34,6 +34,8 @@ open its details.
 ## Toolbar and filters
 
 Use the initiative switcher to change the project list. The chosen initiative applies across Spaces. Select **Milestones** to see the project's milestones.
+Projects you have been granted access to directly also appear, including
+when you do not have access to their initiative.
 
 ## Details
 
@@ -58,6 +60,13 @@ Use **New milestone** to add a milestone. Each milestone offers editing, moving 
 Use **Edit project** in Overview to change the project's details. With the Subspace API, the same editor opens in **Settings → Projects**. Use **Approvals** to add model review requirements and turn on human approval for individual document types. An agent's new revision goes to Decisions automatically. A person reviews that exact revision before the issue starts or is marked ready for agents. The Design switch applies to frontend issues and requires screenshot evidence.
 
 Use **Issue workflow** on an existing project to edit statuses, estimates and cycles. Each workflow section has its own save action.
+
+On a Subspace API that supports membership roles, organisation
+administrators can choose **Initiative members** or **Project members** in
+the Projects toolbar. Use **Change initiative** or **Change project** to
+manage a different roster. Search for a person and choose **Viewer**,
+**Contributor** or **Remove**. Removing a direct project role restores any
+access the person inherits from their initiative.
 
 ## Keyboard shortcuts
 

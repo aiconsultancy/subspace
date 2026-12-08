@@ -2,6 +2,7 @@
 !Dockerfile
 !entrypoint.sh
 !seed-channels.py
+!check-api-accounts.py
 !ircd.yaml.tmpl
 !subspace.motd
 !subspace-auth.sh

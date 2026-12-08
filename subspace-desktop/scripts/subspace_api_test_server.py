@@ -2,7 +2,6 @@
 """Loopback-only, memory-only Subspace API fixture. Never calls upstream services."""
 
 import argparse
-import base64
 import copy
 import hashlib
 import hmac
@@ -14,13 +13,15 @@ import secrets
 import threading
 import time
 import uuid
-import struct
-import zlib
-from email.parser import BytesParser
-from email.policy import default as email_policy
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
+
+from subspace_api_fixture_attachments import (
+    AttachmentHandler, AttachmentStore, FIXTURE_PLAN, MediaBytes, descriptor, fixture_png,
+)
+from subspace_api_fixture_http import Problem, instant, number, page
+from subspace_api_fixture_parents import parent_candidates
 
 STATE_TYPES = ('triage', 'backlog', 'unstarted', 'started', 'completed', 'canceled', 'duplicate')
 TERMINAL = ('completed', 'canceled', 'duplicate')
@@ -35,10 +36,6 @@ DECISION_TEXT = ('decision', 'context', 'why', 'implications', 'alternatives')
 
 def uid(name):
     return str(uuid.uuid5(uuid.NAMESPACE_URL, 'https://fixture.example.test/' + name))
-
-
-def instant():
-    return datetime.now(timezone.utc).isoformat(timespec='microseconds').replace('+00:00', 'Z')
 
 
 def person(name):
@@ -59,60 +56,6 @@ EXAMPLE_PROJECT_DOCUMENT = dict(
     id=uid('release-checklist'), title='Release checklist', version=1, revisionNumber=1,
     archivedAt=None, documentType=EXAMPLE_DOCUMENT_TYPE,
 )
-
-
-def fixture_png():
-    def chunk(kind, data):
-        return struct.pack('!I', len(data)) + kind + data + struct.pack('!I', zlib.crc32(kind + data))
-    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('!2I5B', 240, 120, 8, 2, 0, 0, 0))
-            + chunk(b'IDAT', zlib.compress(fixture_pixels(240, 120))) + chunk(b'IEND', b''))
-
-
-def fixture_pixels(width, height):
-    """A diagonal blue-to-amber gradient with a light band, so a preview shows real cropping."""
-    rows = []
-    for y in range(height):
-        row = bytearray(b'\x00')
-        for x in range(width):
-            t = (x + y) / (width + height)
-            band = 60 if abs(x - 2 * y) < 12 else 0
-            row += bytes((min(255, int(40 + 200 * t) + band), min(255, int(90 + 80 * t) + band),
-                          min(255, int(200 - 150 * t) + band)))
-        rows.append(bytes(row))
-    return b''.join(rows)
-
-
-# A small Markdown attachment for the issue page's attachment viewer.
-FIXTURE_PLAN = b"""# Fixture plan
-
-Notes for the fixture review.
-
-## Steps
-
-- Read the issue and its attachments.
-- Post a text comment.
-- Close the viewer with Escape.
-
-## Links
-
-See the [fixture guide](https://example.invalid/fixture-guide).
-"""
-
-
-class MediaBytes:
-    def __init__(self, data, mime, name, image):
-        self.data, self.mime, self.name, self.image = data, mime, name, image
-
-
-def descriptor(record):
-    return dict(mediaId=record['id'], kind=record['kind'], fileName=record['fileName'],
-                contentType=record['contentType'], sizeBytes=len(record['bytes']), url=record['url'],
-                sha256=record['sha256'], version=1, publicFileId='', expiresAt=None)
-
-
-def image_metadata(record):
-    return {key: record[key] for key in ('id', 'issueId', 'fileName', 'contentType', 'sizeBytes',
-                                        'url', 'sha256', 'createdAt', 'uploadedBy')}
 
 
 def actor(author):
@@ -999,6 +942,8 @@ def issue_write_route(handler, method, path, query):
                   for p in (ADA, GRACE, AGENT) + (tuple(map(person, FLEET_PEOPLE.values())) if fixture.fleet else ())]
         if 'kind' in query:
             people = [p for p in people if p['kind'] in query['kind']]
+        if query.get('view') == ['initiativeAccess']:
+            people = [p for p in people if p['kind'] == 'human']
         return 200, page(people, query, 'users')
     if method == 'GET' and path == '/api/v1/labels':
         labels = [dict(id=uid('label'), name='Fixture', color='#6C8EEF', state='active',
@@ -1053,7 +998,9 @@ def validate_chat_upload(name, mime, data):
         except (zipfile.BadZipFile, RuntimeError, NotImplementedError) as error:
             raise Problem(400, 'Invalid archive.') from error
 
-class Fixture(IssueWrites):
+class Fixture(IssueWrites, AttachmentStore):
+    attachment_uploader = ADA
+
     def __init__(self, fleet=False):
         now = instant()
         start = datetime.now(timezone.utc).date() - timedelta(days=14)
@@ -1208,39 +1155,10 @@ class Fixture(IssueWrites):
         self.events[row['id']].insert(0, activity(row, posted['createdAt'], 'comment.created', posted))
         return posted
 
-    def add_media(self, row, name, mime, data, image):
-        if row['archivedAt']:
-            raise Problem(409, 'The issue is archived.')
-        media_id = str(uuid.uuid4())
-        kind, route = ('image', 'media') if image else ('file', 'attachments')
-        record = dict(id=media_id, issueId=row['id'], fileName=name, contentType=mime,
-                      sizeBytes=len(data), url=f'/api/v1/issues/{route}/{media_id}',
-                      sha256=hashlib.sha256(data).hexdigest(), createdAt=instant(), uploadedBy=ADA,
-                      bytes=data, kind=kind, deleted=False, removed=False)
-        self.media[media_id] = record
-        return image_metadata(record) if image else descriptor(record)
-
-    def attachment_removal(self, row, record):
-        if row['archivedAt']:
-            return 'archived'
-        bodies = [self.detail(row)['description']]
-        bodies.extend(c['body'] for c in self.comments
-                      if c['issueId'] == row['id'] and not c['deletedAt'])
-        references = (f'nett-media:{record["id"]}', record['url'])
-        return 'linked' if any(ref in body for ref in references for body in bodies) else 'available'
-
-
 def reference(row):
     if row is None:
         return None
     return {k: row[k] for k in ('id', 'identifier', 'title', 'summary', 'type', 'state')} | dict(archived=bool(row['archivedAt']))
-
-
-class Problem(Exception):
-    def __init__(self, status, detail, extensions=None):
-        super().__init__(detail)
-        self.status = status
-        self.extensions = extensions or {}
 
 
 def validate_comment(payload):
@@ -1262,16 +1180,6 @@ def find_root(comments, issue_id, parent):
     if not root or root['parentCommentId'] or root['deletedAt']:
         raise Problem(400, 'Reply to an undeleted root on this issue.')
     return root
-
-
-def number(query, name, default, low=1, high=200):
-    try:
-        value = int(query.get(name, [str(default)])[0])
-    except ValueError as error:
-        raise Problem(400, f'{name} must be an integer.') from error
-    if not low <= value <= high:
-        raise Problem(400, f'{name} must be between {low} and {high}.')
-    return value
 
 
 def parse_instant(value):
@@ -1316,17 +1224,6 @@ def matches(fixture, row, query, parent_id):
                           (row['identifier'], row['title'], row['summary'], fixture.description(row)))
 
 
-def eligible_parent(row, by_id, moving_id):
-    seen = set()
-    while row:
-        row_id = row['id']
-        if row_id == moving_id or row_id in seen or row['archivedAt']:
-            return False
-        seen.add(row_id)
-        row = by_id.get(row['parentId'])
-    return True
-
-
 def filtered(fixture, query):
     validate_filters(query)
     parent = query.get('parent', [None])[0]
@@ -1335,14 +1232,8 @@ def filtered(fixture, query):
     if parent and parent != 'none' and not parent_row:
         return []
     rows = [r for r in fixture.issues if matches(fixture, r, query, parent_id)]
-    parent_for = query.get('parentFor', [None])[0]
-    if parent_for:
-        moving = fixture.find_issue(parent_for) if parent_for != 'new' else None
-        if parent_for != 'new' and moving is None:
-            raise Problem(404, 'Issue not found.')
-        moving_id = moving['id'] if moving else None
-        by_id = {r['id']: r for r in fixture.issues}
-        rows = [r for r in rows if eligible_parent(r, by_id, moving_id)]
+    if parent_for := query.get('parentFor', [None])[0]:
+        rows = parent_candidates(fixture, rows, parent_for)
     if 'milestone' in query:
         rows = [r for r in rows if (r['milestoneId'] or 'none') in query['milestone']]
     if query.get('includeArchived', ['false'])[0] != 'true':
@@ -1376,24 +1267,6 @@ def ordered(rows, query):
         raise Problem(400, 'Unknown order.')
     field = 'lastActivityAt' if order == 'activity' else 'createdAt'
     return sorted(rows, key=lambda r: (r[field], r['id']), reverse=True)
-
-
-def page(items, query, scope, maximum=200):
-    limit = number(query, 'limit', 50, high=maximum)
-    fingerprint = hashlib.sha256(json.dumps([scope, sorted((k, v) for k, v in query.items()
-                                                        if k not in ('cursor', 'limit'))]).encode()).hexdigest()[:16]
-    start = 0
-    if 'cursor' in query:
-        try:
-            stamp, offset = base64.urlsafe_b64decode(query['cursor'][0]).decode().split(':')
-            start = int(offset)
-            if stamp != fingerprint or not 0 <= start <= len(items):
-                raise ValueError('Invalid cursor')
-        except (ValueError, UnicodeError) as error:
-            raise Problem(400, 'Cursor does not belong to this list and filters.') from error
-    end = start + limit
-    cursor = base64.urlsafe_b64encode(f'{fingerprint}:{end}'.encode()).decode() if end < len(items) else None
-    return dict(items=items[start:end], nextCursor=cursor)
 
 
 def decision_uuid(value):
@@ -1651,7 +1524,10 @@ class FixtureServer(ThreadingHTTPServer):
             save_decision_revision(self.fixture, row, detail, ['created'])
         self.fleet_initiative = fleet_initiative(fleet_api_url, fleet_irc_port)
         self.secondary_fleet = None
+        self.member_management = False
         self.irc_credential = irc_credential
+        self.managed_irc = None
+        self.issued_passphrase = None
         # Off: the fixture person belongs to no initiative.
         self.memberships = memberships
         self.direct_project_role = None
@@ -1719,7 +1595,7 @@ class FixtureServer(ThreadingHTTPServer):
         return f'http://127.0.0.1:{self.server_port}'
 
 
-class Handler(BaseHTTPRequestHandler):
+class Handler(AttachmentHandler, BaseHTTPRequestHandler):
     def log_message(self, *_args):
         pass  # Never log headers, bodies or JWTs.
 
@@ -1810,9 +1686,27 @@ class Handler(BaseHTTPRequestHandler):
             raise Problem(400, 'Name the IRC server with a host and a port.')
         if (host.lower(), port) not in self.fleet_servers():
             raise Problem(404, 'No IRC sign-in for that server.')
+        if self.server.managed_irc == 'credential-error':
+            raise Problem(503, 'IRC credentials are temporarily unavailable.')
         expires = datetime.now(timezone.utc) + timedelta(minutes=10)
-        return 200, dict(account=IRC_ACCOUNT, password='sirc1.' + secrets.token_urlsafe(24),
+        password = 'sirc1.' + secrets.token_urlsafe(24)
+        if self.server.managed_irc:
+            self.server.issued_passphrase = (password, expires)
+        return 200, dict(account=IRC_ACCOUNT, password=password,
                          expiresAt=expires.isoformat(timespec='seconds').replace('+00:00', 'Z'))
+
+    def authenticate_irc(self):
+        if not self.server.managed_irc:
+            raise Problem(404, 'Route not found.')
+        payload = self.read_json()
+        issued = self.server.issued_passphrase
+        if isinstance(payload, dict) and issued:
+            passphrase, expiry = issued
+            account = payload.get('accountName', '')
+            if (isinstance(account, str) and account.partition('@')[0] == IRC_ACCOUNT
+                    and payload.get('passphrase') == passphrase and datetime.now(timezone.utc) < expiry):
+                return 200, dict(success=True, accountName=IRC_ACCOUNT)
+        return 200, dict(success=False)
 
     def fleet_servers(self):
         """The IRC servers the fixture person's fleets use, as (host, port)."""
@@ -1824,6 +1718,12 @@ class Handler(BaseHTTPRequestHandler):
         path = unquote(url.path)
         query = parse_qs(url.query, keep_blank_values=True)
         fixture = self.server.fixture
+        if method == 'GET' and self.server.member_management:
+            membership = re.fullmatch(r'/api/v1/(initiatives|projects)/([^/]+)/members', path)
+            if membership:
+                owner = {'ownerId': ADA['userId']} if membership[1] == 'initiatives' else {}
+                member = {key: GRACE[key] for key in ('userId', 'displayName')}
+                return 200, dict(version=1, items=[dict(member, role='viewer')], nextCursor=None, **owner)
         write_route = issue_write_route(self, method, path, query)
         if write_route is not None:
             return write_route
@@ -1833,12 +1733,15 @@ class Handler(BaseHTTPRequestHandler):
         if path == DECISIONS_PATH or path.startswith(DECISIONS_PATH + '/'):
             return self.decision_route(method, path, query)
         if method == 'GET' and path == '/api/v1/me':
+            features = ['decisionLifecycle'] if self.server.decision_scenario == 'answer-notes' else []
+            if self.server.member_management:
+                features.extend(['initiativeMembershipRoles', 'projectMembershipRoles'])
+            admin = self.server.headscale_settings or self.server.fleet_checkout or self.server.member_management
             return 200, dict(userId=ADA['userId'], kind='human', displayName=ADA['displayName'],
                              username=IRC_ACCOUNT, email='ada@example.test', agentName=None, agentRank=None,
                              fleet=None, ship=None,
-                             **(dict(features=['decisionLifecycle'])
-                                if self.server.decision_scenario == 'answer-notes' else {}),
-                             **(dict(isAdmin=True) if self.server.headscale_settings or self.server.fleet_checkout else {}),
+                             **({'features': features} if features else {}),
+                             **({'isAdmin': True} if admin else {}),
                              **(dict(initiativeAccessMode='scoped', accessStatus='available')
                                 if self.server.direct_project_role else {}))
         if method == 'GET' and self.server.headscale_settings:
@@ -1856,6 +1759,8 @@ class Handler(BaseHTTPRequestHandler):
                     dict(id=uid('removed-device'), label='Previous workstation', current=False, headscale='removed',
                          createdAt='2026-09-12T12:00:00Z', revokedAt='2026-10-21T09:00:00Z'),
                 ])
+        if method == 'POST' and path == '/api/v1/irc/authenticate':
+            return self.authenticate_irc()
         if method == 'POST' and path == '/api/v1/me/irc-credential':
             return self.irc_credential()
         if method == 'GET' and path == '/api/v1/me/initiatives' and self.server.initiatives_delay:
@@ -1863,6 +1768,8 @@ class Handler(BaseHTTPRequestHandler):
         if method == 'GET' and path == '/api/v1/me/initiatives' and not self.server.memberships:
             return 200, dict(items=[])
         if method == 'GET' and path == '/api/v1/me/initiatives':
+            if self.server.managed_irc:
+                return 200, dict(items=[self.server.fleet_initiative])
             return 200, dict(items=[
                 dict(id='ca2aabe7-68bd-4e82-9b76-d577ddf987ac', name='Design Studio', channels='#design, #releases'),
                 dict(id='47d093d1-2498-4943-b0fd-b816d3b83425', name='Observatory', channels='#data, #forecast'),
@@ -2066,34 +1973,9 @@ class Handler(BaseHTTPRequestHandler):
         if method == 'GET' and suffix == '/documents':
             rows = [EXAMPLE_ISSUE_DOCUMENT] if row['identifier'] == 'SUB-1' else []
             return 200, page(rows, query, row['id'] + suffix)
-        if method == 'GET' and suffix == '/attachments/removed':
-            items = [descriptor(m) for m in fixture.media.values()
-                     if m['issueId'] == row['id'] and m['kind'] == 'file' and m['removed']]
-            return 200, page(items, query, row['id'] + suffix, maximum=100)
-        restore = re.fullmatch(r'/attachments/([^/]+)/restore', suffix)
-        if method == 'POST' and restore:
-            record = fixture.media.get(restore[1])
-            if not record or record['issueId'] != row['id'] or record['kind'] != 'file':
-                raise Problem(404, 'Media not found.')
-            if record['deleted'] and not record['removed']:
-                raise Problem(404, 'Media not found.')
-            if row['archivedAt'] and record['deleted']:
-                raise Problem(409, 'The issue is archived.')
-            changed = record['removed']
-            record['deleted'] = False
-            record['removed'] = False
-            return 200, changed
-        if suffix in ('/images', '/attachments'):
-            image = suffix == '/images'
-            if method == 'POST':
-                name, mime, data = self.read_multipart(image)
-                return 201, fixture.add_media(row, name, mime, data, image)
-            if method == 'GET':
-                rows = [m for m in fixture.media.values() if m['issueId'] == row['id'] and not m['deleted']
-                        and m['kind'] == ('image' if image else 'file')]
-                items = [image_metadata(m) if image else
-                         dict(descriptor(m), removal=fixture.attachment_removal(row, m)) for m in rows]
-                return 200, page(items, query, row['id'] + suffix, maximum=100)
+        media = self.issue_media_route(method, row, suffix, query)
+        if media is not None:
+            return media
         if method == 'GET' and suffix == '/relations':
             if RELATIONS_UNAVAILABLE:
                 raise Problem(503, 'Relations are temporarily unavailable.')
@@ -2156,66 +2038,6 @@ class Handler(BaseHTTPRequestHandler):
             return 200, MediaBytes(record[1], record[0]['contentType'], record[0]['fileName'], record[0]['contentType'].startswith('image/')) if match[2] else record[0]
         return None
 
-    def media_route(self, method, match):
-        fixture = self.server.fixture
-        record = fixture.media.get(match[2])
-        if record is None:
-            raise Problem(404, 'Media not found.')
-        recoverable = method == 'POST' and match[1] == 'attachments' and match[3] == '/remove'
-        if recoverable or (method == 'POST' and match[1] == 'media' and match[3] == '/delete') or (method == 'DELETE' and match[1] == 'attachments'):
-            row = fixture.find_issue(record['issueId'])
-            if row['archivedAt']:
-                raise Problem(409, 'The issue is archived.')
-            if (recoverable or method == 'DELETE') and not record['deleted'] and fixture.attachment_removal(row, record) == 'linked':
-                raise Problem(409, 'The file is referenced by an issue, comment or document.')
-            changed = not record['deleted'] or (record['removed'] and not recoverable)
-            if changed:
-                record['removed'] = recoverable
-            record['deleted'] = True
-            return 200, changed
-        if method != 'GET' or record['deleted'] or (match[1] == 'media' and record['kind'] != 'image'):
-            raise Problem(404, 'Media not found.')
-        return 200, MediaBytes(record['bytes'], record['contentType'], record['fileName'], match[1] == 'media')
-
-    def read_multipart(self, image):
-        limit = 10 * 1024 * 1024 if image else 10_000_000
-        try:
-            size = int(self.headers.get('Content-Length', '0'))
-        except ValueError as error:
-            raise Problem(400, 'Invalid size.') from error
-        if not 0 < size <= limit + 65536:
-            raise Problem(413, 'Attachment too large.')
-        mime = self.headers.get('Content-Type', '')
-        message = BytesParser(policy=email_policy).parsebytes(f'Content-Type: {mime}\r\n\r\n'.encode() + self.rfile.read(size))
-        parts = list(message.iter_parts())
-        if len(parts) != 1 or parts[0].get_param('name', header='Content-Disposition') != 'file':
-            raise Problem(400, 'Send one file field.')
-        part = parts[0]
-        data, name, mime = part.get_payload(decode=True), part.get_filename(), part.get_content_type()
-        if not name or len(name) > 255 or any(c in name for c in '/\\\r\n\x00') or not data or len(data) > limit:
-            raise Problem(400, 'Invalid file.')
-        signatures = {'image/png': b'\x89PNG\r\n\x1a\n', 'image/jpeg': b'\xff\xd8\xff',
-                      'image/gif': b'GIF8', 'image/webp': b'RIFF', 'application/pdf': b'%PDF-'}
-        valid = data.startswith(signatures[mime]) if mime in signatures else False
-        if not image and mime in ('text/plain', 'text/markdown'):
-            try:
-                valid = '\x00' not in data.decode('utf-8')
-            except UnicodeError:
-                valid = False
-        if not image and mime in ('application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-                                 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-                                 'application/vnd.openxmlformats-officedocument.presentationml.presentation'):
-            valid = data.startswith(b'PK\x03\x04')
-        if not valid or (image and not mime.startswith('image/')):
-            raise Problem(400, 'Unsupported file content.')
-        if mime == 'image/png':
-            if len(data) < 24:
-                raise Problem(400, 'Invalid PNG header.')
-            width, height = struct.unpack('!II', data[16:24])
-            if width > 4096 or height > 4096 or width * height > 16_777_216:
-                raise Problem(400, 'Image dimensions are too large.')
-        return name, mime, data
-
     def read_json(self):
         try:
             size = int(self.headers.get('Content-Length', '0'))
@@ -2274,6 +2096,7 @@ def main():
                         help="With --fleet, the aurora fleet's Fleet API address (default http://127.0.0.1:18484).")
     parser.add_argument('--fleet-irc-port', type=int, metavar='PORT',
                         help="With --fleet, advertise the local Ergo fixture on 127.0.0.1:PORT without TLS.")
+    parser.add_argument('--managed-irc', choices=('1', 'credential-error'))
     parser.add_argument('--irc-credential', action='store_true',
                         help='Issue fictional IRC sign-ins at POST /api/v1/me/irc-credential (404 without it).')
     parser.add_argument('--direct-project-role', choices=('viewer', 'contributor'),
@@ -2284,6 +2107,8 @@ def main():
                         help='Serve fictional paired devices for the Headscale settings.')
     parser.add_argument('--fleet-checkout', action='store_true',
                         help='Serve fictional linked repositories and fleet checkout controls.')
+    parser.add_argument('--member-management', action='store_true',
+                        help='Serve read-only sample member rosters and an administrator identity.')
     parser.add_argument('--initiatives-delay', type=float, default=0.0, metavar='SECONDS',
                         help='Wait this long before answering GET /api/v1/me/initiatives, as a waking API.')
     args = parser.parse_args()
@@ -2302,6 +2127,8 @@ def main():
                 canEditWork=args.direct_project_role == 'contributor', canManageSettings=False))
             server.fixture.projects = [project]
             server.fixture.issues = [row for row in server.fixture.issues if row['projectKey'] == 'SUB']
+        server.member_management = args.member_management
+        server.managed_irc = args.managed_irc
         if args.shared_fleets:
             ids = ['aurora', 'borealis']
             server.fleet_initiative.update(fleetIds=ids, effectiveFleetIds=ids)

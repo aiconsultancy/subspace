@@ -1,0 +1,20 @@
+{
+  "title": "Fleet and initiative selection",
+  "description": "The Channels navigator offers separate choices for fleet and initiative.",
+  "background": "#212730",
+  "crop": [
+    0,
+    38,
+    400,
+    465
+  ],
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "channels-before.png"
+    },
+    {
+      "image": "channels.png"
+    }
+  ]
+}

@@ -23,8 +23,8 @@
   reports `removal=available`. Linked rows explain why removal is not offered;
   archived rows and older servers without `removal` do not offer **Remove**.
   If removal returns `409`, keep the file and reload the list so the row
-  reflects its current state. The notice reports the refusal and reload
-  without guessing why removal was refused.
+  reflects its current state. The notice explains that the attachment changed
+  elsewhere. A failed reload is shown separately by the panel.
   Files held by this client's open comment drafts on the issue cannot be
   removed from the panel. The draft owns the file through upload and recovery;
   posting hands protection to the server's link check, and discarding uses

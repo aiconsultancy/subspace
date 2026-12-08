@@ -246,6 +246,9 @@ seed_channels() {
 }
 if [ -f "$temporary/channels" ]; then
     seed_channels validate
+    jq -r '[.[] | .apiAccounts // [] | .[]] | unique[]' "$temporary/channels" > "$temporary/api-accounts"
+    [ ! -s "$temporary/api-accounts" ] || [ -n "$auth_url" ] ||
+        die 'Channel API accounts require the IRC authentication hook'
 fi
 
 if [ -n "$auth_url" ]; then
@@ -373,6 +376,13 @@ provision() {
     printf '%s' "$inventory" | jq -e '.success and (.accounts | type == "array")' >/dev/null ||
         die 'Ergo returned an invalid account inventory'
     printf '%s' "$inventory" | jq -r '.accounts[].accountName | ascii_downcase' > "$temporary/existing"
+    if [ -s "$temporary/api-accounts" ]; then
+        awk 'NR == FNR { existing[$0]; next } $0 in existing' \
+            "$temporary/existing" "$temporary/api-accounts" > "$temporary/existing-api-accounts"
+        if [ -s "$temporary/existing-api-accounts" ]; then
+            python3 -I /ircd-bin/check-api-accounts.py /ircd/ircd.db "$temporary/existing-api-accounts"
+        fi
+    fi
     jq -c 'sort_by(has("fingerprint")) | .[] | if .fingerprint then {accountName: .name, certfp: .fingerprint}
                 else {accountName: .name, passphrase: .password} end' "$temporary/seed" > "$temporary/requests"
 
@@ -411,6 +421,15 @@ provision() {
     done < "$temporary/requests"
 
     if [ -f "$temporary/channels" ]; then
+        # These identities use only the API hook. Do not put them in the
+        # password seed or the local-only account list.
+        while IFS= read -r name; do
+            if ! grep -Fxq "$name" "$temporary/existing"; then
+                jq -nc --arg name "$name" '{accountName: $name, passphrase: ""}' |
+                    bootstrap_request ns/saregister |
+                    jq -e '.success == true' >/dev/null || die "Could not provision API account $name"
+            fi
+        done < "$temporary/api-accounts"
         seed_channels apply
     fi
 

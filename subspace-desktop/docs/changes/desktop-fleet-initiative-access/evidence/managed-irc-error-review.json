@@ -1,0 +1,20 @@
+{
+  "title": "Managed IRC sign-in failure",
+  "description": "Channels shows the sign-in failure and offers a retry.",
+  "background": "#212730",
+  "crop": [
+    480,
+    155,
+    1010,
+    620
+  ],
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "managed-irc-error-before.png"
+    },
+    {
+      "image": "managed-irc-error.png"
+    }
+  ]
+}

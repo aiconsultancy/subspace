@@ -3,8 +3,10 @@
 mod documents;
 mod editor;
 mod initiative;
+mod members;
 mod milestone_page;
 mod project_editor;
+mod repository_defaults;
 mod requests;
 mod search;
 mod settings;
@@ -81,6 +83,8 @@ pub struct Projects {
     milestone_pages: milestone_page::Pages,
     documents: documents::Documents,
     editor: Option<editor::Editor>,
+    membership_admin: Option<subspace_api_client::model::Me>,
+    member_editor: Option<members::Dialog>,
     error: Option<String>,
     blocked_write: bool,
     directory_task: Option<Task<()>>,
@@ -175,6 +179,8 @@ impl Dashboard for Projects {
             milestone_pages: milestone_page::Pages::default(),
             documents: documents::Documents::default(),
             editor: None,
+            membership_admin: None,
+            member_editor: None,
             error: None,
             blocked_write: false,
             directory_task: None,
@@ -207,6 +213,7 @@ impl Dashboard for Projects {
         self.active = false;
         self.milestone_pages.preview = None;
         self.close_menus(window, cx);
+        members::close(self, window, cx);
     }
 
     fn start_background(cx: &mut App) {
@@ -214,6 +221,7 @@ impl Dashboard for Projects {
             subspace_api_client::search_cache::Source::Projects,
             cx,
         );
+        repository_defaults::start(cx);
     }
 
     fn stop_background(cx: &mut App) {
@@ -221,6 +229,7 @@ impl Dashboard for Projects {
             subspace_api_client::search_cache::Source::Projects,
             cx,
         );
+        repository_defaults::stop(cx);
     }
 
     fn contracts() -> BoardContracts {
@@ -289,15 +298,20 @@ impl Dashboard for Projects {
     }
 
     fn modal(&self, _: &App) -> Option<Modal> {
-        if self.editor.is_some() {
+        if self.editor.is_some() || self.member_editor.is_some() {
             Some(Modal::Dialog)
         } else {
             self.initiative_menu.as_ref().map(|_| Modal::Menu)
         }
     }
 
+    fn commands(&self, cx: &Context<Self>) -> Vec<subspace_framework::dashboard::PaletteCommand> {
+        members::commands(self, cx)
+    }
+
     fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_menus(window, cx);
         self.dismiss_editor(window, cx);
+        members::close(self, window, cx);
     }
 }
