@@ -13,20 +13,21 @@ import {
 import { externalClockTolerance } from "../src/auth";
 import type { Provider } from "../src/config";
 import { Database, databaseLayer } from "../src/db";
+import { problemTypes } from "../src/problems";
 import { openSqlite, type SqliteDatabase } from "../src/db/sqlite";
 import * as sqlite from "../src/db/sqlite-schema";
 import * as postgres from "../src/schema";
 import type { KeyTokenStore } from "../src/stores/key-token/store";
 import { keyTokenStorePostgres } from "../src/stores/key-token/postgres";
 import { keyTokenStoreSqlite } from "../src/stores/key-token/sqlite";
-import { type AgentKey, agentKey, agentToken } from "./certificates";
+import { type AgentKey, agentKey, agentToken, deviceToken } from "./certificates";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
 import { isolatedSqliteDatabase } from "./local-sqlite";
 
 const audience = "https://api.example.com";
 const policy: KeyTokenPolicy = {
   agentAudience: audience,
-  deviceAudience: null,
+  deviceAudience: audience,
   providers: new Set<Provider>(["dev"]),
 };
 const minute = 60_000;
@@ -36,6 +37,10 @@ interface Fixture {
   readonly member: string;
   readonly credential: string;
   readonly key: AgentKey;
+  /** A person, not an agent, with one device credential. */
+  readonly deviceMember: string;
+  readonly deviceCredential: string;
+  readonly deviceKey: AgentKey;
 }
 
 interface Prepared extends Fixture {
@@ -43,11 +48,13 @@ interface Prepared extends Fixture {
   readonly registrar: string;
   readonly fingerprint: string;
   readonly publicKey: string;
+  readonly deviceFingerprint: string;
+  readonly devicePublicKey: string;
 }
 
 type Verdict =
   | { readonly ok: true; readonly principal: KeyPrincipal }
-  | { readonly ok: false; readonly status: number };
+  | { readonly ok: false; readonly status: number; readonly type: string };
 
 interface Backend {
   seed(): Promise<Fixture>;
@@ -71,6 +78,9 @@ async function prepare(): Promise<Prepared> {
   const key = agentKey("ed25519");
   const parsed = await parseCertificate(key.certificate);
   if (!parsed.ok) throw new Error("a fictional certificate must parse");
+  const deviceKey = agentKey("p256");
+  const device = await parseCertificate(deviceKey.certificate);
+  if (!device.ok) throw new Error("a fictional device certificate must parse");
   const name = `Keyed-${id().slice(0, 8)}`;
   return {
     organisation: id(),
@@ -81,6 +91,11 @@ async function prepare(): Promise<Prepared> {
     key,
     fingerprint: parsed.certificate.fingerprint,
     publicKey: parsed.certificate.publicKey,
+    deviceMember: id(),
+    deviceCredential: id(),
+    deviceKey,
+    deviceFingerprint: device.certificate.fingerprint,
+    devicePublicKey: device.certificate.publicKey,
   };
 }
 
@@ -94,13 +109,22 @@ const claimFailure = () =>
     }),
   );
 
+const failureType = (error: unknown): string =>
+  typeof error === "object" && error !== null && "type" in error && typeof error.type === "string"
+    ? error.type
+    : "about:blank";
+
 function verdict(
   check: Effect.Effect<KeyPrincipal, { readonly status: number }>,
 ): Effect.Effect<Verdict, never> {
   return Effect.map(Effect.result(check), (result) =>
     Result.isSuccess(result)
       ? { ok: true as const, principal: result.success }
-      : { ok: false as const, status: result.failure.status },
+      : {
+          ok: false as const,
+          status: result.failure.status,
+          type: failureType(result.failure),
+        },
   );
 }
 
@@ -137,17 +161,36 @@ async function sqliteBackend(): Promise<Backend> {
               agentIrcNick: prepared.name,
               username: prepared.name,
             },
+            {
+              id: prepared.deviceMember,
+              organisationId: prepared.organisation,
+              subject: `${prepared.deviceMember}@example.com`,
+              displayName: "Fictional Device Owner",
+              username: `device-${prepared.deviceMember.slice(0, 8)}`,
+            },
           ]);
-          yield* db.insert(sqlite.agentCredentials).values({
-            id: prepared.credential,
-            organisationId: prepared.organisation,
-            userId: prepared.member,
-            fingerprint: prepared.fingerprint,
-            algorithm: "EdDSA",
-            certificate: prepared.key.certificate,
-            publicKey: prepared.publicKey,
-            scopes: ["api"],
-          });
+          yield* db.insert(sqlite.agentCredentials).values([
+            {
+              id: prepared.credential,
+              organisationId: prepared.organisation,
+              userId: prepared.member,
+              fingerprint: prepared.fingerprint,
+              algorithm: "EdDSA",
+              certificate: prepared.key.certificate,
+              publicKey: prepared.publicKey,
+              scopes: ["api"],
+            },
+            {
+              id: prepared.deviceCredential,
+              organisationId: prepared.organisation,
+              userId: prepared.deviceMember,
+              fingerprint: prepared.deviceFingerprint,
+              algorithm: "ES256",
+              certificate: prepared.deviceKey.certificate,
+              publicKey: prepared.devicePublicKey,
+              scopes: ["api", "irc"],
+            },
+          ]);
         }),
       );
       return prepared;
@@ -248,17 +291,36 @@ async function postgresBackend(): Promise<Backend> {
               agentIrcNick: prepared.name,
               username: prepared.name,
             },
+            {
+              id: prepared.deviceMember,
+              organisationId: prepared.organisation,
+              subject: `${prepared.deviceMember}@example.com`,
+              displayName: "Fictional Device Owner",
+              username: `device-${prepared.deviceMember.slice(0, 8)}`,
+            },
           ]);
-          yield* db.insert(postgres.agentCredentials).values({
-            id: prepared.credential,
-            organisationId: prepared.organisation,
-            userId: prepared.member,
-            fingerprint: prepared.fingerprint,
-            algorithm: "EdDSA",
-            certificate: prepared.key.certificate,
-            publicKey: prepared.publicKey,
-            scopes: ["api"],
-          });
+          yield* db.insert(postgres.agentCredentials).values([
+            {
+              id: prepared.credential,
+              organisationId: prepared.organisation,
+              userId: prepared.member,
+              fingerprint: prepared.fingerprint,
+              algorithm: "EdDSA",
+              certificate: prepared.key.certificate,
+              publicKey: prepared.publicKey,
+              scopes: ["api"],
+            },
+            {
+              id: prepared.deviceCredential,
+              organisationId: prepared.organisation,
+              userId: prepared.deviceMember,
+              fingerprint: prepared.deviceFingerprint,
+              algorithm: "ES256",
+              certificate: prepared.deviceKey.certificate,
+              publicKey: prepared.devicePublicKey,
+              scopes: ["api", "irc"],
+            },
+          ]);
         }),
       );
       return prepared;
@@ -375,7 +437,11 @@ function keyTokenTests(open: () => Promise<Backend>) {
     const token = await agentToken(fixture.key, audience);
     expect((await backend.verify(token)).ok).toBe(true);
     const { lastUsedAt } = await backend.credential(fixture.credential);
-    expect(await backend.verify(token)).toEqual({ ok: false, status: 401 });
+    expect(await backend.verify(token)).toEqual({
+      ok: false,
+      status: 401,
+      type: "about:blank",
+    });
     expect(await backend.records(fixture.credential)).toHaveLength(1);
     expect((await backend.credential(fixture.credential)).lastUsedAt).toBe(lastUsedAt);
   });
@@ -385,9 +451,54 @@ function keyTokenTests(open: () => Promise<Backend>) {
     expect(await backend.verify(await agentToken(fixture.key, audience))).toEqual({
       ok: false,
       status: 401,
+      type: "about:blank",
     });
     expect(await backend.records(fixture.credential)).toEqual([]);
     expect((await backend.credential(fixture.credential)).lastUsedAt).toBeNull();
+  });
+
+  test("a device token that verifies under a revoked key names revocation; expired and forged ones do not", async () => {
+    const device = () => deviceToken(fixture.deviceKey, audience);
+    const accepted = await device();
+    expect((await backend.verify(accepted)).ok).toBe(true);
+    await backend.revoke(fixture.deviceCredential);
+    // The exact token accepted before revocation is a replay, not a fresh revocation signal.
+    expect(await backend.verify(accepted)).toEqual({
+      ok: false,
+      status: 401,
+      type: "about:blank",
+    });
+    expect(await backend.verify(await device())).toEqual({
+      ok: false,
+      status: 401,
+      type: problemTypes.deviceRevoked,
+    });
+    // An expired token still verifies under the revoked key, but is not a live device.
+    expect(
+      await backend.verify(
+        await deviceToken(fixture.deviceKey, audience, {
+          issuedAt: Math.floor(Date.now() / 1000) - 400,
+        }),
+      ),
+    ).toEqual({ ok: false, status: 401, type: "about:blank" });
+    // A token that only names the revoked key, signed by another key, proves nothing.
+    expect(
+      await backend.verify(
+        await deviceToken(agentKey("ed25519"), audience, {
+          header: { kid: fixture.deviceKey.fingerprint },
+          claims: { sub: fixture.deviceKey.fingerprint },
+        }),
+      ),
+    ).toEqual({ ok: false, status: 401, type: "about:blank" });
+  });
+
+  test("a revoked agent key signing a device token stays the generic 401", async () => {
+    await backend.revoke(fixture.credential);
+    expect(await backend.verify(await deviceToken(fixture.key, audience))).toEqual({
+      ok: false,
+      status: 401,
+      type: "about:blank",
+    });
   });
 
   test("an inactive member is forbidden before anything is recorded", async () => {
@@ -395,6 +506,7 @@ function keyTokenTests(open: () => Promise<Backend>) {
     expect(await backend.verify(await agentToken(fixture.key, audience))).toEqual({
       ok: false,
       status: 403,
+      type: "about:blank",
     });
     expect(await backend.records(fixture.credential)).toEqual([]);
     expect((await backend.credential(fixture.credential)).lastUsedAt).toBeNull();
@@ -404,7 +516,11 @@ function keyTokenTests(open: () => Promise<Backend>) {
     const expired = await agentToken(fixture.key, audience, {
       issuedAt: Math.floor(Date.now() / 1000) - 400,
     });
-    expect(await backend.verify(expired)).toEqual({ ok: false, status: 401 });
+    expect(await backend.verify(expired)).toEqual({
+      ok: false,
+      status: 401,
+      type: "about:blank",
+    });
     expect(await backend.records(fixture.credential)).toEqual([]);
   });
 
@@ -413,7 +529,7 @@ function keyTokenTests(open: () => Promise<Backend>) {
       ...store,
       claim: claimFailure,
     }));
-    expect(verdict).toEqual({ ok: false, status: 500 });
+    expect(verdict).toEqual({ ok: false, status: 500, type: "about:blank" });
     expect((await backend.credential(fixture.credential)).lastUsedAt).toBeNull();
   });
 

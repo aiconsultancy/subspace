@@ -6,10 +6,10 @@ import { type Provider } from "./config";
 import { onBackend } from "./db/selected";
 import { type KeyCredentialUse, type Member } from "./identity";
 import { databaseFailure } from "./middleware";
-import { isProblem, problem } from "./problems";
+import { deviceRevoked, isProblem, problem } from "./problems";
 import { keyTokenStorePostgres } from "./stores/key-token/postgres";
 import { keyTokenStoreSqlite } from "./stores/key-token/sqlite";
-import type { KeyTokenStore } from "./stores/key-token/store";
+import type { KeyTokenStore, KeyTokenStoreError } from "./stores/key-token/store";
 
 /**
  * Key credentials. An agent, or a person's paired device, holds an X.509 certificate, normally
@@ -179,6 +179,97 @@ function claimsProblem(payload: JWTPayload, fingerprint: string, audience: strin
   return undefined;
 }
 
+type TokenCheck =
+  | { readonly ok: true; readonly payload: JWTPayload }
+  | { readonly ok: false; readonly reason: string };
+
+interface TokenContext {
+  readonly credential: { readonly publicKey: string; readonly algorithm: "EdDSA" | "ES256" };
+  readonly token: string;
+  readonly header: ReturnType<typeof decodeProtectedHeader>;
+  readonly kind: TokenKind;
+  readonly audience: string;
+  readonly fingerprint: string;
+}
+
+/** The token's signature and claims under one credential's key, or why they do not hold. */
+const checkToken = (context: TokenContext): Effect.Effect<TokenCheck> =>
+  Effect.gen(function* () {
+    const { credential, token, header, kind, audience, fingerprint } = context;
+    const verified = yield* Effect.tryPromise(async () => {
+      const key = await importSPKI(credential.publicKey, credential.algorithm);
+      return jwtVerify(token, key, {
+        issuer: kind.issuer,
+        audience,
+        algorithms: [credential.algorithm],
+        typ: header.typ,
+        clockTolerance: externalClockTolerance,
+        requiredClaims: ["iss", "sub", "aud", "iat", "exp", "jti"],
+      });
+    }).pipe(Effect.result);
+    if (Result.isFailure(verified)) return { ok: false as const, reason: "signature or claims" };
+    const { payload } = verified.success;
+    const now = Math.floor(Date.now() / 1000);
+    const claims = claimsProblem(payload, fingerprint, audience, now);
+    return claims ? { ok: false as const, reason: claims } : { ok: true as const, payload };
+  });
+
+type TokenRefusal = ReturnType<typeof problem<401>>;
+
+/**
+ * Refuses a device token whose key was revoked, but only after the token verified under that key
+ * and every claim held, and only when its owner is a person of an organisation this deployment
+ * serves. A replayed token, an agent's revoked key and a token that only names a revoked
+ * fingerprint stay the generic 401.
+ */
+interface RevokedContext {
+  readonly store: KeyTokenStore;
+  readonly policy: KeyTokenPolicy;
+  readonly token: string;
+  readonly header: ReturnType<typeof decodeProtectedHeader>;
+  readonly kind: TokenKind;
+  readonly audience: string;
+  readonly fingerprint: string;
+}
+
+const revokedRefusal = (
+  context: RevokedContext,
+): Effect.Effect<void, TokenRefusal | KeyTokenStoreError> =>
+  Effect.gen(function* () {
+    const { store, policy, token, header, kind, audience, fingerprint } = context;
+    const revoked = yield* store.findRevokedCredentials(fingerprint);
+    if (revoked.length !== 1) return;
+    const [candidate] = revoked;
+    if (!candidate) return;
+    const { credential, member, provider } = candidate;
+    if (
+      member.agentRank ||
+      !policy.providers.has(provider) ||
+      !credential.scopes.includes("api") ||
+      credential.algorithm !== header.alg
+    )
+      return;
+    const checked = yield* checkToken({
+      credential,
+      token,
+      header,
+      kind,
+      audience,
+      fingerprint,
+    });
+    if (!checked.ok) return;
+    const claimed = yield* store.claim({
+      credentialId: credential.id,
+      jti: checked.payload.jti!,
+      expiresAt: new Date((checked.payload.exp! + externalClockTolerance) * 1000),
+    });
+    if (claimed === "replayed") return yield* refuse("replayed jti", fingerprint);
+    return yield* Effect.logDebug("Key token refused", {
+      reason: "revoked credential",
+      fingerprint,
+    }).pipe(Effect.andThen(Effect.fail(deviceRevoked())));
+  });
+
 const checkKeyToken = (store: KeyTokenStore, token: string, policy: KeyTokenPolicy) =>
   Effect.gen(function* () {
     if (token.length > 8192) return yield* refuse("size");
@@ -198,27 +289,30 @@ const checkKeyToken = (store: KeyTokenStore, token: string, policy: KeyTokenPoli
 
     const rows = yield* store.findCredentials(fingerprint);
     // The unique index allows one active credential per fingerprint; anything else is refused.
-    if (rows.length !== 1) return yield* refuse("unknown credential", fingerprint);
+    if (rows.length !== 1) {
+      // A device token that still verifies under a revoked key is refused as revoked, so its app
+      // can discard the identity instead of retrying with fresh credentials. An agent's revoked
+      // key, and every other refusal, keeps the same 401 as an invalid token. A miss performs no
+      // key import, as before: the residual difference between an unknown and a known public
+      // fingerprint is not new and reveals only that public credential data exists.
+      if (rows.length === 0 && !kind.agent)
+        yield* revokedRefusal({ store, policy, token, header, kind, audience, fingerprint });
+      return yield* refuse("unknown credential", fingerprint);
+    }
     const { credential, member, provider, fleet, ship } = rows[0]!;
     if (!credential.scopes.includes("api")) return yield* refuse("scope", fingerprint);
     if (credential.algorithm !== header.alg) return yield* refuse("algorithm", fingerprint);
 
-    const verified = yield* Effect.tryPromise(async () => {
-      const key = await importSPKI(credential.publicKey, credential.algorithm);
-      return jwtVerify(token, key, {
-        issuer: kind.issuer,
-        audience,
-        algorithms: [credential.algorithm],
-        typ: header.typ,
-        clockTolerance: externalClockTolerance,
-        requiredClaims: ["iss", "sub", "aud", "iat", "exp", "jti"],
-      });
-    }).pipe(Effect.result);
-    if (Result.isFailure(verified)) return yield* refuse("signature or claims", fingerprint);
-    const { payload } = verified.success;
-    const now = Math.floor(Date.now() / 1000);
-    const claims = claimsProblem(payload, fingerprint, audience, now);
-    if (claims) return yield* refuse(claims, fingerprint);
+    const checked = yield* checkToken({
+      credential,
+      token,
+      header,
+      kind,
+      audience,
+      fingerprint,
+    });
+    if (!checked.ok) return yield* refuse(checked.reason, fingerprint);
+    const { payload } = checked;
 
     if (Boolean(member.agentRank) !== kind.agent)
       return yield* refuse(kind.agent ? "not an agent" : "not a person", fingerprint);
@@ -267,7 +361,9 @@ const isRefusal = (error: unknown): error is Refusal => isProblem(error);
  * agent record for an agent token, or a person's for a device token, of an organisation this
  * deployment serves; an active member (403 otherwise); and a `jti` not seen before, recorded so
  * that no instance accepts it again. Everything else is 401, with the same detail whatever the
- * reason. A database failure is 500.
+ * reason, except one case: a device token whose revoked key still verifies it and whose claims
+ * hold is 401 with `urn:subspace:problem:device-revoked`, after its `jti` is checked, so a replay
+ * of an already accepted token stays the generic 401. A database failure is 500.
  */
 export const verifyKeyTokenWith = (store: KeyTokenStore, token: string, policy: KeyTokenPolicy) =>
   checkKeyToken(store, token, policy).pipe(

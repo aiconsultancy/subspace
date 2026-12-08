@@ -39,6 +39,12 @@ const problemSchema = <Status extends ProblemStatus, Fields extends Schema.Struc
 
 export const BadRequest = problemSchema(400, {});
 export const Unauthorised = problemSchema(401, {});
+/** The bearer middleware's 401, whose contract adds the revoked-device problem type. */
+export const BearerUnauthorised = problemSchema(401, {}).annotate({
+  identifier: "BearerUnauthorised",
+  description:
+    "The bearer token is missing, invalid, expired, replayed, or for another audience or kind. A device token that verifies but whose credential was revoked is the exception: it receives this status with type urn:subspace:problem:device-revoked.",
+});
 export const Forbidden = problemSchema(403, {});
 export const Missing = problemSchema(404, {});
 export const Conflict = problemSchema(409, { memberId: Schema.optional(Uuid) });
@@ -78,6 +84,8 @@ export const problemTypes = {
 
   /** A pairing invite that is unknown, malformed, expired, revoked or already used (401). */
   pairingInviteUnusable: "urn:subspace:problem:pairing-invite-unusable",
+  /** A device token that verifies but whose credential has been revoked (401). */
+  deviceRevoked: "urn:subspace:problem:device-revoked",
   /** A certificate that is already registered, or was revoked (409). */
   credentialConflict: "urn:subspace:problem:credential-conflict",
   /** This API does not pair devices: AUTH_PROVIDERS lacks pairing (404). */
@@ -118,6 +126,14 @@ export function typedProblem<Status extends ProblemStatus>(
 /** The refusal of a pairing route when AUTH_PROVIDERS lacks pairing (404). */
 export const pairingUnavailable = () =>
   typedProblem(404, problemTypes.pairingUnavailable, "This API does not pair devices.");
+
+/** A device token that verified, whose credential was revoked (401). */
+export const deviceRevoked = () =>
+  typedProblem(
+    401,
+    problemTypes.deviceRevoked,
+    "This device was revoked. Pair it again to continue.",
+  );
 
 /** An administrator's invite for a person who already signs in (409). */
 export const memberSignsIn = () =>

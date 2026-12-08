@@ -1,4 +1,4 @@
-import { and, eq, isNull, type SQL } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, type SQL } from "drizzle-orm";
 import type * as postgres from "../schema";
 import type * as sqlite from "../db/sqlite-schema";
 import { column } from "../db/column";
@@ -87,6 +87,8 @@ export function credentialQuery<S extends Schema>(schema: S) {
     fleetJoin: eq(fleets.id, member.agentFleetId),
     shipJoin: eq(ships.id, member.agentShipId),
     where: (fingerprint: string) => activeCredentialFingerprint(credential, fingerprint),
+    revoked: (fingerprint: string) =>
+      and(eq(credential.fingerprint, fingerprint), isNotNull(credential.revokedAt)),
   };
 }
 

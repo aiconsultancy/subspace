@@ -25,9 +25,19 @@ export function inviteRouteQueries<S extends Tables>(schema: S, now: SQL) {
       ),
     pending,
     list: (org: string) => and(organisation(org), pending),
+    own: (org: string, id: string, userId: string) =>
+      and(
+        organisation(org),
+        eq(invites.id, id),
+        eq(invites.userId, userId),
+        eq(invites.createdById, userId),
+      ),
+    redeemedDevice: (org: string, inviteId: string) =>
+      and(eq(devices.organisationId, org), eq(devices.pairingInviteId, inviteId)),
     fields: {
       invite: invites,
       device: { id: column(devices, "id"), revokedAt: column(devices, "revokedAt") },
+      redeemedDevice: { id: column(devices, "id"), label: column(devices, "label") },
       issuer: {
         id: column(users, "id"),
         active: column(users, "active"),

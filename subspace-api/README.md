@@ -1632,9 +1632,15 @@ alike, and so does every retry: a token is accepted once.
   three minutes, whichever comes first. The client then reconnects with a fresh
   token and refreshes over REST.
 - **401 or 403.** 401 means the token proves nothing: missing, malformed, badly
-  signed, expired, replayed, for another audience or kind, or from a revoked or
-  unknown credential, all with one detail. The client never retries with the same
-  token. For a pending device, follow the recovery steps in
+  signed, expired, replayed, or for another audience or kind, all with one detail
+  and `type` `about:blank`. A device token that verifies but whose credential was
+  revoked is the one exception: it is 401 with
+  `urn:subspace:problem:device-revoked`, so the app can discard the identity and
+  pair again. The token is checked cryptographically first, so a token that only
+  names a revoked key is refused like any other invalid token. A token already
+  accepted before the revocation is a replay, not a fresh revocation signal, and
+  keeps the generic 401. The client never retries with the same token. For a
+  pending device, follow the recovery steps in
   [Redeeming an invite](#redeeming-an-invite); repeated 401s alone do not settle an
   in-flight redemption. 403 means the token is good but the member may not do
   this: a deactivated member
@@ -1743,6 +1749,24 @@ in one response; redemption checks the issuer again under the organisation's
 lock. `DELETE /api/v1/pairing/invites/{inviteId}` revokes one and answers 200
 with it; an invite already redeemed, revoked or expired answers the same,
 unchanged. Their problems are `about:blank`.
+
+The issuer reads one of their own invites with
+`GET /api/v1/me/pairing/invites/{inviteId}`. It has the same fields as the
+administrator's list, plus `redeemedDevice`: `null` until the invite is used,
+then the credential it paired as `{ "id": "...", "label": "..." }`, with the
+label stored at redemption, which is `null` when none was sent. The invite text
+is never shown again. `DELETE /api/v1/me/pairing/invites/{inviteId}` cancels a
+pending invite that the caller issued, from any of their devices or their
+provider account, and answers 200 with the revoked record. An invite that is
+already redeemed, revoked or expired receives 409 and is unchanged, so an invite
+that was just redeemed leaves its new device working. Another member's invite,
+an invite an administrator issued for the caller, an agent caller, or an unknown
+ID receives 404, which does not reveal whether it exists. The cancellation
+shares the redemption's transaction, so if both race, exactly one commits; a
+cancellation is audited as `pairingInviteRevoked`. Cancelling is for the caller's
+own invite only: an administrator uses
+`DELETE /api/v1/pairing/invites/{inviteId}`. Bearer authentication can return a
+typed 401 such as `urn:subspace:problem:device-revoked` before the route runs.
 
 ### Devices
 

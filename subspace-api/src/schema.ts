@@ -409,6 +409,11 @@ export const agentCredentials = pgTable(
     uniqueIndex("agent_credentials_active_fingerprint")
       .on(table.fingerprint)
       .where(sql`${table.revokedAt} is null`),
+    // A revoked key is looked up by fingerprint alone, to tell a revoked device token from an
+    // invalid one without an organisation filter.
+    index("agent_credentials_revoked_fingerprint")
+      .on(table.fingerprint)
+      .where(sql`${table.revokedAt} is not null`),
     index("agent_credentials_agent").on(table.organisationId, table.userId),
     index("agent_credentials_fingerprint").on(table.organisationId, table.fingerprint),
     check("agent_credentials_fingerprint_hex", sql`${table.fingerprint} ~ '^[0-9a-f]{64}$'`),

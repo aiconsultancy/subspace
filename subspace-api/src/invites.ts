@@ -16,6 +16,7 @@ import type { InviteRouteStore } from "./stores/invite-routes/contract";
 import { inviteRouteStorePostgres } from "./stores/invite-routes/postgres";
 import { inviteRouteStoreSqlite } from "./stores/invite-routes/sqlite";
 import {
+  cancelOwnPairingInviteWith,
   issueOwnPairingInviteWith,
   issuePairingInviteWith,
   ownPairingInviteWith,
@@ -80,8 +81,7 @@ const PairingInviteIssued = Schema.Struct({
   network: Schema.optional(Schema.Struct({ coordinator: Schema.String, key: Schema.String })),
 }).annotate({ identifier: "PairingInviteIssued" });
 
-/** An invite's record, never its text, which only the answer that issued it shows. */
-const PairingInvite = Schema.Struct({
+const pairingInviteFields = {
   id: Uuid,
   memberId: Uuid,
   createdAt: Timestamp,
@@ -92,7 +92,22 @@ const PairingInvite = Schema.Struct({
   createdByUserId: Schema.NullOr(Uuid),
   /** The device that signed the request issuing it, if one did. */
   createdByDeviceId: Schema.NullOr(Uuid),
-}).annotate({ identifier: "PairingInvite" });
+} as const;
+
+/** An invite's record, never its text, which only the answer that issued it shows. */
+const PairingInvite = Schema.Struct(pairingInviteFields).annotate({ identifier: "PairingInvite" });
+
+/** The device an invite paired, once it was redeemed: its credential and the label stored then. */
+const RedeemedDevice = Schema.Struct({
+  id: Uuid,
+  label: Schema.NullOr(Schema.String),
+}).annotate({ identifier: "RedeemedDevice" });
+
+/** An invite's record with the device it paired, when it has one. */
+const OwnPairingInvite = Schema.Struct({
+  ...pairingInviteFields,
+  redeemedDevice: Schema.NullOr(RedeemedDevice),
+}).annotate({ identifier: "OwnPairingInvite" });
 
 const issued = PairingInviteIssued.pipe(HttpApiSchema.status(201));
 const untyped = "Its problems are about:blank.";
@@ -130,11 +145,19 @@ export const inviteGroup = HttpApiGroup.make("invites")
     ),
     HttpApiEndpoint.get("getOwnPairingInvite", "/me/pairing/invites/:inviteId", {
       params: { inviteId: Uuid },
+      success: OwnPairingInvite,
+      error: endpointErrors,
+    }).annotate(
+      OpenApi.Description,
+      "Read the status of an invite for your own device, including when it was used or revoked. Once it is used, redeemedDevice names the credential it paired and the label stored then; it is null otherwise. The invite text is only shown when it is issued.",
+    ),
+    HttpApiEndpoint.delete("cancelOwnPairingInvite", "/me/pairing/invites/:inviteId", {
+      params: { inviteId: Uuid },
       success: PairingInvite,
       error: endpointErrors,
     }).annotate(
       OpenApi.Description,
-      "Read the status of an invite for your own device, including when it was used or revoked. The invite text is only shown when it is issued.",
+      "Cancel a pending invite you issued for another of your own devices, from any of your devices or your provider account (200). An invite that is already redeemed, revoked or expired returns 409 and is unchanged; in particular, an invite that was just redeemed leaves its new device working. Another member's invite, an invite an administrator issued for the caller, an agent caller, or an unknown ID returns 404 without revealing which. The cancellation is audited. Its other problems are about:blank, and bearer authentication can return typed 401 problems such as urn:subspace:problem:device-revoked.",
     ),
     HttpApiEndpoint.get("listPairingInvites", "/pairing/invites", {
       success: Schema.Struct({ items: Schema.Array(PairingInvite) }),
@@ -178,6 +201,9 @@ const listPendingInvites = (caller: Caller, policy: InvitePolicy) =>
 const revokeInvite = (caller: Caller, inviteId: string) =>
   withStore((store) => revokeInviteWith(store, caller, inviteId));
 
+const cancelOwnInvite = (caller: Caller, inviteId: string) =>
+  withStore((store) => cancelOwnPairingInviteWith(store, caller, inviteId));
+
 export const inviteHandlers =
   (policy: InvitePolicy) =>
   (handlers: import("effect/http-api/HttpApiBuilder").Handlers.FromGroup<typeof inviteGroup>) =>
@@ -210,6 +236,11 @@ export const inviteHandlers =
           Effect.flatMap(CurrentMember, (caller) =>
             withStore((store) => ownPairingInviteWith(store, caller, params.inviteId)),
           ),
+        ),
+      )
+      .handle("cancelOwnPairingInvite", ({ params }) =>
+        handleDb(
+          Effect.flatMap(CurrentMember, (caller) => cancelOwnInvite(caller, params.inviteId)),
         ),
       )
       .handle("listPairingInvites", () =>

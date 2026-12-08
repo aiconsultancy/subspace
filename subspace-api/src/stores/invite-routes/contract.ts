@@ -44,6 +44,18 @@ export interface InviteRouteEdits extends PairingInviteEdits {
     inviteId: string,
     now: Date,
   ) => Query<InviteRow | undefined>;
+  /** Revokes an invite the issuer still owns if it is pending, in one guarded statement. */
+  readonly revokeOwnPendingInvite: (
+    organisationId: string,
+    inviteId: string,
+    userId: string,
+    now: Date,
+  ) => Query<InviteRow | undefined>;
+  /** The device credential the invite paired, if it has been redeemed. */
+  readonly redeemedDevice: (
+    organisationId: string,
+    inviteId: string,
+  ) => Query<{ readonly id: string; readonly label: string | null } | undefined>;
   readonly recordNetwork: (inviteId: string, network: NetworkEnrolment) => Query<void>;
   /** The invite that names this enrolment key on this coordinator, if one committed. */
   readonly networkInvite: (

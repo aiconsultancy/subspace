@@ -456,9 +456,61 @@ export const ownPairingInviteWith = (store: InviteRouteStore, caller: Caller, in
       const row = yield* edits.inviteRow(caller.organisationId, inviteId);
       if (caller.agentRank || row?.userId !== caller.id || row.createdById !== caller.id)
         return yield* Effect.fail(problem(404, "Pairing invite was not found."));
-      return inviteDto(row);
+      const device = row.redeemedAt
+        ? yield* edits.redeemedDevice(caller.organisationId, inviteId)
+        : undefined;
+      return { ...inviteDto(row), redeemedDevice: device ?? null };
     }),
   );
+
+/**
+ * The issuer cancels a pending invite they issued, from any of their devices or their provider
+ * account. Only a pending invite can be cancelled: an invite that was just redeemed stays spent
+ * and its device keeps working, and one already revoked or expired is left unchanged. Both are a
+ * conflict, and another member's invite is not found, so that its existence is not revealed. The
+ * guarded update and the redemption share the organisation's transaction, so whichever commits
+ * first decides the outcome.
+ */
+export const cancelOwnPairingInviteWith = (
+  store: InviteRouteStore,
+  caller: Caller,
+  inviteId: string,
+) =>
+  Effect.gen(function* () {
+    if (caller.agentRank) return yield* Effect.fail(problem(404, "Pairing invite was not found."));
+    return yield* store.transaction(
+      (edits) =>
+        Effect.gen(function* () {
+          const confirmed = yield* confirmCallerWith(edits.callerRecheck, caller);
+          const cancelled = yield* edits.revokeOwnPendingInvite(
+            caller.organisationId,
+            inviteId,
+            confirmed.id,
+            new Date(),
+          );
+          if (cancelled) {
+            yield* edits.audit(confirmed, {
+              action: "pairingInviteRevoked",
+              entityType: "PairingInvite",
+              entityId: cancelled.id,
+              summary: "Cancelled a pending pairing invite.",
+              changes: { memberId: cancelled.userId },
+            });
+            return inviteDto(cancelled);
+          }
+          const row = yield* edits.inviteRow(caller.organisationId, inviteId);
+          if (!row || row.userId !== confirmed.id || row.createdById !== confirmed.id)
+            return yield* Effect.fail(problem(404, "Pairing invite was not found."));
+          return yield* Effect.fail(
+            problem(
+              409,
+              "Only a pending invite can be cancelled. This invite was redeemed, revoked or expired.",
+            ),
+          );
+        }),
+      caller.organisationId,
+    );
+  });
 
 /**
  * An administrator lists the organisation's pending invites, newest first: those that would pair

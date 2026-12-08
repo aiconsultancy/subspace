@@ -1,0 +1,57 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "4ae3fd77-cd37-46e3-9251-ddee854953a1",
+  "prevIds": [
+    "cc5dbe52-9a26-464a-ae15-ccde0ac6f23b"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "agent_credentials",
+        "agent_credentials_revoked_fingerprint"
+      ],
+      "writes": [
+        "s|idx|public.agent_credentials_revoked_fingerprint",
+        "n|idx|public.agent_credentials_revoked_fingerprint",
+        "e|idx|public.agent_credentials_revoked_fingerprint",
+        "n|rel|public.agent_credentials_revoked_fingerprint"
+      ],
+      "reads": [
+        "n|tbl|public.agent_credentials",
+        "n|sch|public",
+        "n|col|public.agent_credentials.fingerprint"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_credentials",
+        "name": "agent_credentials_revoked_fingerprint",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "fingerprint",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "\"revoked_at\" is not null",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    }
+  ]
+}
