@@ -222,16 +222,21 @@ type TokenRefusal = ReturnType<typeof problem<401>>;
  * serves. A replayed token, an agent's revoked key and a token that only names a revoked
  * fingerprint stay the generic 401.
  */
+interface RevokedContext {
+  readonly store: KeyTokenStore;
+  readonly policy: KeyTokenPolicy;
+  readonly token: string;
+  readonly header: ReturnType<typeof decodeProtectedHeader>;
+  readonly kind: TokenKind;
+  readonly audience: string;
+  readonly fingerprint: string;
+}
+
 const revokedRefusal = (
-  store: KeyTokenStore,
-  policy: KeyTokenPolicy,
-  token: string,
-  header: ReturnType<typeof decodeProtectedHeader>,
-  kind: TokenKind,
-  audience: string,
-  fingerprint: string,
+  context: RevokedContext,
 ): Effect.Effect<void, TokenRefusal | KeyTokenStoreError> =>
   Effect.gen(function* () {
+    const { store, policy, token, header, kind, audience, fingerprint } = context;
     const revoked = yield* store.findRevokedCredentials(fingerprint);
     if (revoked.length !== 1) return;
     const [candidate] = revoked;
@@ -291,7 +296,7 @@ const checkKeyToken = (store: KeyTokenStore, token: string, policy: KeyTokenPoli
       // key import, as before: the residual difference between an unknown and a known public
       // fingerprint is not new and reveals only that public credential data exists.
       if (rows.length === 0 && !kind.agent)
-        yield* revokedRefusal(store, policy, token, header, kind, audience, fingerprint);
+        yield* revokedRefusal({ store, policy, token, header, kind, audience, fingerprint });
       return yield* refuse("unknown credential", fingerprint);
     }
     const { credential, member, provider, fleet, ship } = rows[0]!;
