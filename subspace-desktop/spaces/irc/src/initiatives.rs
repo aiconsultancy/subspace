@@ -18,7 +18,7 @@ mod channels;
 mod endpoint;
 mod picker;
 use browse::{FleetBrowse, fleet_preference};
-pub(crate) use channels::{ORG_HQ, channel_names, focus_channel, initiative_channels};
+pub(crate) use channels::{ORG_HQ, channel_names, initiative_channels};
 
 pub(crate) use endpoint::{Endpoint, comparable_host};
 pub(crate) use picker::{
@@ -409,7 +409,7 @@ impl Hub {
             .filter(|_| subspace_api_client::capabilities().initiative_channels)
             .zip(self.configured_initiative_network());
         let intent = selection.map(|(initiative, network)| {
-            let focus = focus_channel(initiative);
+            let focus = channels::focus_for_fleet(initiative, self.initiatives.selected_fleet());
             let mut channels = initiative_channels(initiative);
             channels::keep_org_hq(&mut channels, self.running_channels(&network));
             (network, channels, focus)
@@ -424,19 +424,12 @@ impl Hub {
                 channels: None,
             });
         }
-        let same_fleet = self
-            .initiatives
-            .selection
-            .as_ref()
-            .is_some_and(|initiative| {
-                self.initiatives.selected_fleet().map_or_else(
-                    || initiative.fleet_id.is_none(),
-                    |id| initiative.includes_fleet(id),
-                )
-            });
-        let show = self.initiatives.focus_pending && intent.is_some() && same_fleet;
-        if show || (left && self.initiatives.selected_fleet().is_none()) {
-            self.focus_initiative(intent.as_ref().and_then(first_channel));
+        if self.initiatives.focus_pending
+            && let Some(focus) = intent.as_ref().and_then(first_channel)
+        {
+            self.focus_initiative(Some(focus));
+        } else if left && self.initiatives.selected_fleet().is_none() {
+            self.focus_initiative(None);
         }
         if intent.is_some() {
             self.initiatives.focus_pending = false;

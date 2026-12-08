@@ -27,6 +27,7 @@ pub(super) struct Dialog {
     filter: Entity<InputState>,
     former_focus: Option<FocusHandle>,
     pending: Option<Task<()>>,
+    saving: bool,
     _filter_changes: Subscription,
 }
 
@@ -84,6 +85,7 @@ fn open(board: &mut Projects, scope: Scope, window: &mut Window, cx: &mut Contex
         filter,
         former_focus: previous,
         pending: None,
+        saving: false,
         _filter_changes: changes,
     });
     request(board, None, cx);
@@ -112,6 +114,13 @@ fn select(
 }
 
 pub(super) fn close(board: &mut Projects, window: &mut Window, cx: &mut Context<Projects>) {
+    if board
+        .member_editor
+        .as_ref()
+        .is_some_and(|dialog| dialog.saving)
+    {
+        return;
+    }
     if let Some(dialog) = board.member_editor.take() {
         if let Some(focus) = dialog.former_focus {
             focus.focus(window, cx);
@@ -150,6 +159,7 @@ fn request(board: &mut Projects, change: Option<Change>, cx: &mut Context<Projec
     let selection = dialog.selection.clone();
     let active_selection = selection.clone();
     dialog.error = None;
+    dialog.saving = change.is_some();
     let read = cx.background_spawn(async move {
         let client = client.map_err(|error| error.to_string())?;
         load(&client, &actor, &selection, change)
@@ -179,6 +189,7 @@ fn finish(
         return;
     };
     dialog.pending = None;
+    dialog.saving = false;
     match result {
         Ok(data) => dialog.data = Some(data),
         Err(error) => {

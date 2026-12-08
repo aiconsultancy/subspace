@@ -54,7 +54,7 @@ pub(super) fn keep_org_hq(channels: &mut Vec<String>, local: &[String]) {
 /// The channel to show when `initiative` is chosen: its own first channel,
 /// so two initiatives of one fleet each land in their own place; else its
 /// fleet's recorded Starbase; else the first channel it joins.
-pub(crate) fn focus_channel(initiative: &MemberInitiative) -> Option<String> {
+fn focus_channel(initiative: &MemberInitiative) -> Option<String> {
     let starbase = || {
         let fleet = initiative.fleet.as_ref()?;
         channel_names(fleet.starbase_channel.as_deref()?)
@@ -67,6 +67,19 @@ pub(crate) fn focus_channel(initiative: &MemberInitiative) -> Option<String> {
         .next()
         .or_else(starbase)
         .or_else(joined)
+}
+
+pub(super) fn focus_for_fleet(
+    initiative: &MemberInitiative,
+    fleet: Option<&str>,
+) -> Option<String> {
+    if initiative.fleet_id.as_deref() == fleet {
+        return focus_channel(initiative);
+    }
+    if fleet.is_some_and(|id| initiative.includes_fleet(id)) {
+        return channel_names(&initiative.channels).into_iter().next();
+    }
+    None
 }
 
 /// A JOIN accepts a single channel token. Store and show the first spelling,
@@ -103,7 +116,7 @@ mod tests {
     use serde_json::json;
     use subspace_api_client::model::MemberInitiative;
 
-    use super::{focus_channel, keep_org_hq};
+    use super::{focus_channel, focus_for_fleet, keep_org_hq};
 
     fn initiative(channels: &str, fleet: serde_json::Value) -> MemberInitiative {
         serde_json::from_value(json!({
@@ -120,6 +133,22 @@ mod tests {
         keep_org_hq(&mut channels, &["#ORG-HQ".into()]);
         keep_org_hq(&mut channels, &["#org-hq".into()]);
         assert_eq!(channels, ["#work", "#org-hq"]);
+    }
+
+    #[test]
+    fn an_inherited_fleet_opens_own_channels_without_using_another_starbase() {
+        let mut initiative: MemberInitiative = serde_json::from_value(json!({
+            "id": "one", "name": "One", "channels": "",
+            "fleetId": "aurora", "effectiveFleetIds": ["aurora", "borealis"],
+            "fleet": {"id": "aurora", "slug": "aurora", "starbaseChannel": "#aurora-starbase"}
+        }))
+        .unwrap();
+        assert_eq!(focus_for_fleet(&initiative, Some("borealis")), None);
+        initiative.channels = "#work".into();
+        assert_eq!(
+            focus_for_fleet(&initiative, Some("borealis")).as_deref(),
+            Some("#work")
+        );
     }
 
     #[test]
