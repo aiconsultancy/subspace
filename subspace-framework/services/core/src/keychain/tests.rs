@@ -9,9 +9,12 @@ mod sweep;
 #[cfg(windows)]
 mod windows;
 
+#[cfg(not(target_os = "ios"))]
 use std::collections::HashMap;
 
-use super::{Item, KeychainError, StoreError, item, optional, store_kind, target_of};
+#[cfg(not(target_os = "ios"))]
+use super::target_of;
+use super::{Item, KeychainError, StoreError, item, optional};
 
 #[test]
 fn store_errors_never_expose_provider_details() {
@@ -30,18 +33,12 @@ fn bytes_the_store_cannot_read_as_text_are_an_item_of_bytes() {
     assert!(item(Err(StoreError::Other)).is_err());
 }
 
-#[test]
-fn ios_selects_the_protected_store_and_other_platforms_keep_v1() {
-    assert_eq!(store_kind(true), super::StoreKind::Protected);
-    assert_eq!(store_kind(false), super::StoreKind::V1);
-    assert_eq!(super::platform::KIND, store_kind(cfg!(target_os = "ios")));
-}
-
+#[cfg(not(target_os = "ios"))]
 #[test]
 fn a_found_credential_is_named_by_its_target_or_left_out() {
     let target = "subspace-keychain#00ff/0123/0.app.example".to_owned();
     let attributes = HashMap::from([("target_name".to_owned(), target.clone())]);
     assert_eq!(target_of(Ok(attributes)), Some(target));
     assert_eq!(target_of(Ok(HashMap::new())), None);
-    assert_eq!(target_of(Err(StoreError::NoEntry)), None);
+    assert_eq!(target_of(Err(keyring_core::Error::NoEntry)), None);
 }

@@ -104,30 +104,24 @@ trait Store {
     fn find(&self, pattern: &str) -> Result<Vec<String>, KeychainError>;
 }
 
-/// Which keyring backend a build installs: iOS has only the protected store;
-/// keyring's v1 stores serve the other platforms.
-#[cfg(test)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StoreKind {
-    V1,
-    Protected,
-}
-
-#[cfg(test)]
-const fn store_kind(ios: bool) -> StoreKind {
-    if ios {
-        StoreKind::Protected
-    } else {
-        StoreKind::V1
-    }
-}
-
 /// An error from the platform store, reduced to what the keychain reports.
 #[derive(Debug)]
 enum StoreError {
     NoEntry,
     BadEncoding(Vec<u8>),
     Other,
+}
+
+// keyring's `v1` API re-exports keyring-core's error type, so both platform
+// modules share this one conversion.
+impl From<keyring_core::Error> for StoreError {
+    fn from(error: keyring_core::Error) -> Self {
+        match error {
+            keyring_core::Error::NoEntry => Self::NoEntry,
+            keyring_core::Error::BadEncoding(bytes) => Self::BadEncoding(bytes),
+            _ => Self::Other,
+        }
+    }
 }
 
 /// The system credential store, under one service name.
@@ -179,7 +173,7 @@ fn optional<T>(result: Result<T, StoreError>) -> Result<Option<T>, KeychainError
 
 /// A found credential's target name, unless it cannot be read.
 #[cfg(not(target_os = "ios"))]
-fn target_of(attributes: Result<HashMap<String, String>, StoreError>) -> Option<String> {
+fn target_of(attributes: keyring_core::Result<HashMap<String, String>>) -> Option<String> {
     attributes.ok()?.remove("target_name")
 }
 

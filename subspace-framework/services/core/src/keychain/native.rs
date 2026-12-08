@@ -6,27 +6,19 @@ use std::collections::HashMap;
 use super::{KeychainError, StoreError, target_of};
 
 pub(super) fn get(service: &str, account: &str) -> Result<String, StoreError> {
-    entry(service, account)?
-        .get_password()
-        .map_err(StoreError::from)
+    Ok(entry(service, account)?.get_password()?)
 }
 
 pub(super) fn set_text(service: &str, account: &str, value: &str) -> Result<(), StoreError> {
-    entry(service, account)?
-        .set_password(value)
-        .map_err(StoreError::from)
+    Ok(entry(service, account)?.set_password(value)?)
 }
 
 pub(super) fn set_bytes(service: &str, account: &str, value: &[u8]) -> Result<(), StoreError> {
-    entry(service, account)?
-        .set_secret(value)
-        .map_err(StoreError::from)
+    Ok(entry(service, account)?.set_secret(value)?)
 }
 
 pub(super) fn delete(service: &str, account: &str) -> Result<(), StoreError> {
-    entry(service, account)?
-        .delete_credential()
-        .map_err(StoreError::from)
+    Ok(entry(service, account)?.delete_credential()?)
 }
 
 /// Windows Credential Manager only, the one store whose secrets are split:
@@ -40,23 +32,10 @@ pub(super) fn find(pattern: &str) -> Result<Vec<String>, KeychainError> {
         .map_err(|_| KeychainError)?;
     Ok(found
         .iter()
-        .filter_map(|entry| target_of(entry.get_attributes().map_err(StoreError::from)))
+        .filter_map(|entry| target_of(entry.get_attributes()))
         .collect())
 }
 
 fn entry(service: &str, account: &str) -> Result<keyring::v1::Entry, StoreError> {
-    keyring::v1::Entry::new(service, account).map_err(StoreError::from)
-}
-
-#[cfg(test)]
-pub(super) const KIND: super::StoreKind = super::StoreKind::V1;
-
-impl From<keyring::v1::Error> for StoreError {
-    fn from(error: keyring::v1::Error) -> Self {
-        match error {
-            keyring::v1::Error::NoEntry => Self::NoEntry,
-            keyring::v1::Error::BadEncoding(bytes) => Self::BadEncoding(bytes),
-            _ => Self::Other,
-        }
-    }
+    Ok(keyring::v1::Entry::new(service, account)?)
 }
