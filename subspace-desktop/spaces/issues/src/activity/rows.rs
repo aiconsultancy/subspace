@@ -144,7 +144,7 @@ fn section_notice(
     state: Option<&ActivityListSnapshot>,
     empty: bool,
 ) -> Option<(Row, Entry)> {
-    let network = crate::scope::network_message();
+    let network = subspace_issues_core::scope::network_message();
     let notice = match state {
         None => ("Loading…", Intent::None),
         Some(list) if list.loading() && empty => ("Loading…", Intent::None),
@@ -152,7 +152,7 @@ fn section_notice(
             (network.as_str(), Intent::Page(section, false))
         }
         Some(list) if list.error() == Some(&ReadError::SignInNeeded) => (
-            crate::scope::sign_in_message(),
+            subspace_issues_core::scope::sign_in_message(),
             Intent::Page(section, false),
         ),
         Some(list) if list.error().is_some() => (

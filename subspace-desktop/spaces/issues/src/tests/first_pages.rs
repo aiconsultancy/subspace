@@ -29,7 +29,7 @@ fn a_cancelled_first_page_is_read_again_after_an_offline_reload(cx: &mut TestApp
     let more = release_page_after_offline_reload(&board, &offline, cx);
     assert_ne!(
         more,
-        crate::listing::More::None,
+        subspace_issues_core::listing::More::None,
         "cancellation is not an empty completion"
     );
     settle_board(&board, cx, |board| done_rows(board) == Some(1));
@@ -53,7 +53,11 @@ fn unfolding_during_a_failed_reload_does_not_complete_an_unqueued_page(cx: &mut 
     assert_eq!(done_reads(&offline), 0, "the reload refused a page read");
     offline.switches.hold_lists.store(false, Ordering::Relaxed);
     let more = release_page_after_offline_reload(&board, &offline, cx);
-    assert_ne!(more, crate::listing::More::None, "no page completed");
+    assert_ne!(
+        more,
+        subspace_issues_core::listing::More::None,
+        "no page completed"
+    );
     settle_board(&board, cx, |board| done_rows(board) == Some(1));
     assert_eq!(done_reads(&offline), 1, "the open group can still be read");
 }
@@ -88,7 +92,7 @@ fn release_page_after_offline_reload(
     board: &Entity<Issues>,
     offline: &Offline,
     cx: &mut VisualTestContext,
-) -> crate::listing::More {
+) -> subspace_issues_core::listing::More {
     settle_board(board, cx, |board| board.listing.offline().is_some());
     let more = cx.update(|_, cx| board.read(cx).listing.content.as_ref().unwrap().groups[1].more);
     offline.switches.hold_pages.store(false, Ordering::Relaxed);
@@ -135,7 +139,8 @@ fn done_empty<'a>(
     settle_board(&board, cx, |board| board.listing.content.is_some());
     unfold_done(&board, cx);
     settle_board(&board, cx, |board| {
-        board.listing.content.as_ref().unwrap().groups[1].more == crate::listing::More::None
+        board.listing.content.as_ref().unwrap().groups[1].more
+            == subspace_issues_core::listing::More::None
     });
     assert_eq!(cx.update(|_, cx| done_rows(board.read(cx))), Some(0));
     offline.switches.empty_pages.store(false, Ordering::Relaxed);

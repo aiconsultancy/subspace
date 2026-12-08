@@ -32,6 +32,7 @@ unicode-general-category = "=1.1.0"
 subspace-framework = { path = "../subspace-framework", version = "0.15.1" }
 subspace-client-irc = { path = "clients/irc" }
 subspace-api-client = { path = "clients/subspace-api" }
+subspace-issues-core = { path = "clients/issues-core" }
 subspace-client-fleet = { path = "clients/fleet" }
 regex = "1"
 subspace-descriptor = { path = "products/descriptor" }

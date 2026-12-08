@@ -8,22 +8,22 @@ use subspace_api_client::{
 mod field;
 mod labels;
 mod write;
-pub(crate) use field::Field;
+pub use field::Field;
 use labels::{keep_edits, same_ids, toggle};
 use write::property;
 
 #[derive(Default)]
-pub(super) struct Properties {
+pub struct Properties {
     basis: HashMap<Field, Vec<IssueChoice>>,
     edits: HashMap<Field, Vec<IssueChoice>>,
 }
 impl Properties {
-    pub(super) fn new(projects: &[Project], project: &str, detail: Option<&IssueDetail>) -> Self {
+    pub fn new(projects: &[Project], project: &str, detail: Option<&IssueDetail>) -> Self {
         let mut result = Self::default();
         result.install_baseline(projects, project, detail);
         result
     }
-    pub(super) fn install_baseline(
+    pub fn install_baseline(
         &mut self,
         projects: &[Project],
         project: &str,
@@ -146,7 +146,7 @@ impl Properties {
             ),
         ]);
     }
-    pub(super) fn name_milestone(&mut self, name: &str) {
+    pub fn name_milestone(&mut self, name: &str) {
         if let Some(choice) = self
             .basis
             .get_mut(&Field::Milestone)
@@ -155,21 +155,21 @@ impl Properties {
             *choice = IssueChoice::new(choice.id(), name);
         }
     }
-    pub(super) fn selected(&self, field: Field) -> &[IssueChoice] {
+    pub fn selected(&self, field: Field) -> &[IssueChoice] {
         self.staged(field)
             .or_else(|| self.basis.get(&field).map(Vec::as_slice))
             .unwrap_or_default()
     }
-    pub(super) fn id(&self, field: Field) -> Option<&str> {
+    pub fn id(&self, field: Field) -> Option<&str> {
         self.selected(field).first().map(IssueChoice::id)
     }
-    pub(super) fn tracker(&self) -> bool {
+    pub fn tracker(&self) -> bool {
         self.id(Field::Type) == Some("tracker")
     }
-    pub(super) fn ready_for_agents_supported(&self) -> bool {
+    pub fn ready_for_agents_supported(&self) -> bool {
         self.basis.contains_key(&Field::ReadyForAgents)
     }
-    pub(super) fn ready_for_agents_reason(&self) -> Option<&'static str> {
+    pub fn ready_for_agents_reason(&self) -> Option<&'static str> {
         let state_kind = self
             .selected(Field::State)
             .first()
@@ -180,7 +180,7 @@ impl Properties {
             state_kind,
         )
     }
-    pub(super) fn pick(&mut self, field: Field, choice: Option<IssueChoice>) {
+    pub fn pick(&mut self, field: Field, choice: Option<IssueChoice>) {
         let selection = if field == Field::Labels {
             toggle(self.selected(field), choice)
         } else {
@@ -211,7 +211,7 @@ impl Properties {
         }
     }
 
-    pub(super) fn install(&self, changes: &mut IssueChanges) {
+    pub fn install(&self, changes: &mut IssueChanges) {
         for (&field, values) in &self.edits {
             // Keep the draft selection available if a pending edit restores eligibility.
             if field == Field::ReadyForAgents && self.ready_for_agents_reason().is_some() {
@@ -228,23 +228,21 @@ impl Properties {
             }
         }
     }
-    pub(super) fn can_move_tracker_children(&self) -> bool {
+    pub fn can_move_tracker_children(&self) -> bool {
         let previous = self.basis.get(&Field::Type).and_then(|kinds| kinds.first());
-        !crate::pickers::teams()
-            && self.tracker()
-            && previous.map(IssueChoice::id) == Some("tracker")
+        !crate::model::teams() && self.tracker() && previous.map(IssueChoice::id) == Some("tracker")
     }
 
-    pub(super) fn staged(&self, field: Field) -> Option<&[IssueChoice]> {
+    pub fn staged(&self, field: Field) -> Option<&[IssueChoice]> {
         self.edits.get(&field).map(Vec::as_slice)
     }
-    pub(super) fn has_edits(&self) -> bool {
+    pub fn has_edits(&self) -> bool {
         self.edits.keys().any(|&field| {
             field != Field::ReadyForAgents || self.ready_for_agents_reason().is_none()
         })
     }
 }
-pub(crate) fn ready_for_agents_reason(
+pub fn ready_for_agents_reason(
     tracker: bool,
     assigned: bool,
     state_kind: Option<&str>,
@@ -260,18 +258,15 @@ pub(crate) fn ready_for_agents_reason(
     }
 }
 
-pub(super) fn ready_for_agents_choice(ready: bool) -> IssueChoice {
+pub fn ready_for_agents_choice(ready: bool) -> IssueChoice {
     IssueChoice::new(ready.to_string(), if ready { "Yes" } else { "No" })
 }
 
-pub(super) fn project_choice(project: &Project) -> IssueChoice {
+pub fn project_choice(project: &Project) -> IssueChoice {
     IssueChoice::new(&project.id, format!("{} · {}", project.key, project.name))
 }
-pub(super) fn priority_choice(value: i32) -> IssueChoice {
-    IssueChoice::new(
-        value.to_string(),
-        IssuePriority::from_value(value).look().label,
-    )
+pub fn priority_choice(value: i32) -> IssueChoice {
+    IssueChoice::new(value.to_string(), IssuePriority::from_value(value).label())
 }
 
 #[cfg(test)]
@@ -284,7 +279,7 @@ mod tests {
     fn a_temporary_assignment_preserves_the_ready_flag_draft() {
         use super::{IssueChoice, ready_for_agents_choice};
 
-        let mut value = crate::tests::offline::row("1", "Ready fixture");
+        let mut value = crate::test_support::row("1", "Ready fixture");
         value["readyForAgents"] = json!(false);
         value["assignee"] = serde_json::Value::Null;
         value["todos"] = json!([]);
@@ -314,7 +309,7 @@ mod tests {
 
     #[test]
     fn known_milestone_name_labels_the_baseline_without_changing_the_link() {
-        let mut value = crate::tests::offline::row("1", "Planning fixture");
+        let mut value = crate::test_support::row("1", "Planning fixture");
         value["milestoneId"] = json!("milestone-1");
         value["todos"] = json!([]);
         let issue: IssueDetail = serde_json::from_value(value).unwrap();

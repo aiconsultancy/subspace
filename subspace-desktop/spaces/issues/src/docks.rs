@@ -206,7 +206,7 @@ impl Issues {
             None => {
                 !self.activity.visible
                     && !(crate::initiative::no_initiative_projects(self) && self.is_ready())
-                    && crate::scope::body(&self.access, &self.listing).controls()
+                    && subspace_issues_core::scope::body(&self.access, &self.listing).controls()
             }
         }
     }

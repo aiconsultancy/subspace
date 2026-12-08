@@ -11,6 +11,7 @@ use subspace_framework::dashboard::{
     fields,
     menu::{MenuContents, MenuEvent},
 };
+use subspace_framework::lucide::{IconName, SvgIcon};
 
 use super::super::{EditTarget, Field, IssueEditor};
 use crate::Issues;
@@ -22,8 +23,7 @@ pub(super) fn render(
     locked: bool,
     cx: &mut Context<Issues>,
 ) -> AnyElement {
-    let (_, label, _) = field.facts();
-    fields::form_field(label, control(board, editor, field, locked, cx)).into_any_element()
+    fields::form_field(field.label(), control(board, editor, field, locked, cx)).into_any_element()
 }
 
 pub(super) fn control(
@@ -33,7 +33,8 @@ pub(super) fn control(
     locked: bool,
     cx: &mut Context<Issues>,
 ) -> AnyElement {
-    let (id, label, icon) = field.facts();
+    let (id, label) = (field.id(), field.label());
+    let icon = icon(field);
     let selected = editor.properties.selected(field);
     let value = display_selection(board, editor, field);
     if field == Field::Project
@@ -98,7 +99,7 @@ pub(crate) fn open(
     if editor.frozen() || disabled_reason(editor, field).is_some() {
         return;
     }
-    let (id, label, _) = field.facts();
+    let (id, label) = (field.id(), field.label());
     let autosave = editor.inline.is_some_and(EditTarget::saves_on_pick);
     let kept = field == Field::Labels && !autosave;
     let choices = options(board, editor, field);
@@ -164,4 +165,23 @@ fn pick(board: &mut Issues, field: Field, value: &str, cx: &mut Context<Issues>)
     }
     board.editor_changed(cx);
     true
+}
+
+/// Each field's glyph, in [`Field`]'s order, drawn beside its name.
+const FIELD_ICONS: [SvgIcon; 11] = [
+    IconName::Folder,
+    IconName::CircleDot,
+    IconName::SignalHigh,
+    IconName::UserRound,
+    IconName::Tags,
+    IconName::Gauge,
+    IconName::Layers,
+    IconName::Flag,
+    IconName::Calendar,
+    IconName::Shield,
+    IconName::Flag,
+];
+
+fn icon(field: Field) -> SvgIcon {
+    FIELD_ICONS[field as usize]
 }

@@ -207,7 +207,7 @@ fn form(board: &Issues, editor: &IssueEditor, tokens: &Tokens, cx: &mut Context<
 }
 
 fn scope(board: &Issues, tokens: &Tokens) -> Div {
-    let scope = crate::scope::scope_line(board.profile_name(), &board.access);
+    let scope = subspace_issues_core::scope::scope_line(board.profile_name(), &board.access);
     div().text_color(tokens.muted).text_sm().child(scope)
 }
 
@@ -236,7 +236,7 @@ fn properties(
                     })
                     .map(|field| {
                         reveal_focus::scope(
-                            field.facts().0,
+                            field.id(),
                             &editor.scroll,
                             picker::render(board, editor, field, locked, cx),
                         )

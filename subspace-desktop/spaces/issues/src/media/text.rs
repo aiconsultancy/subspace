@@ -102,7 +102,10 @@ fn decode(bytes: Vec<u8>, markdown: bool) -> Content {
 /// The description's preparation, with no media descriptors: an attachment
 /// cannot draw the issue's images, and remote images stay links.
 fn prepare(text: &str) -> String {
-    crate::markdown::prepare_markdown(text, &crate::markdown::Options::new(&[], &[]))
+    subspace_issues_core::markdown::prepare_markdown(
+        text,
+        &subspace_issues_core::markdown::Options::new(&[], &[]),
+    )
 }
 
 // qual:allow(coupling, oi) reason: "The panel's commands coordinate the board's focus, the hub's fenced reads and the open issue's media scope."

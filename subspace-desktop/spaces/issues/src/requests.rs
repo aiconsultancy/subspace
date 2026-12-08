@@ -37,7 +37,7 @@ pub(crate) struct ListChoice {
     pub(crate) project: ProjectScope,
     pub(crate) search: String,
     pub(crate) sub_issues: SubIssues,
-    pub(crate) filters: crate::filters::Filters,
+    pub(crate) filters: subspace_issues_core::filters::Filters,
     /// A NETT initiative the list keeps to; Subspace API scopes by project.
     pub(crate) initiative: Option<String>,
 }

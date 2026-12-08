@@ -10,13 +10,13 @@ use subspace_api_client::media::{
     ISSUE_ATTACHMENT_PATH, ISSUE_IMAGE_PATH, LEGACY_MARKDOWN_MEDIA_PREFIX, MARKDOWN_MEDIA_PREFIX,
 };
 
-pub(crate) const MANAGED_MEDIA_PREFIXES: [&str; 4] = [
+pub const MANAGED_MEDIA_PREFIXES: [&str; 4] = [
     MARKDOWN_MEDIA_PREFIX,
     LEGACY_MARKDOWN_MEDIA_PREFIX,
     ISSUE_IMAGE_PATH,
     ISSUE_ATTACHMENT_PATH,
 ];
-pub(crate) const IMAGE_VIEWER_SCHEME: &str = "subspace-image";
+pub const IMAGE_VIEWER_SCHEME: &str = "subspace-image";
 
 pub struct Media {
     id: String,
@@ -97,7 +97,7 @@ fn literal_label(text: &str) -> String {
     literal(text).replace('\n', "  \n")
 }
 
-pub(crate) fn format_file_size(size: u64) -> String {
+pub fn format_file_size(size: u64) -> String {
     const BASE: f64 = 1_000.;
     const DECIMAL_PRECISION: f64 = 10.;
     const UNITS: [&str; 7] = ["bytes", "KB", "MB", "GB", "TB", "PB", "EB"];

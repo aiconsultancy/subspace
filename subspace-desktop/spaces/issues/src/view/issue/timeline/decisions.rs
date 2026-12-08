@@ -77,8 +77,10 @@ fn empty(issue: &IssueSnapshot, tokens: &Tokens, cx: &mut Context<Issues>) -> Di
                 "issue-decisions-error-hint",
                 match error {
                     ReadError::Network => "Check your connection and retry.".to_owned(),
-                    ReadError::SignInNeeded => crate::scope::sign_in_message().to_owned(),
-                    _ => crate::scope::read_error_message(),
+                    ReadError::SignInNeeded => {
+                        subspace_issues_core::scope::sign_in_message().to_owned()
+                    }
+                    _ => subspace_issues_core::scope::read_error_message(),
                 },
             ))
             .child(retry("issue-decisions-retry", cx));

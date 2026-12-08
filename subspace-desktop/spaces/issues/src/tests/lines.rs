@@ -1,9 +1,9 @@
 use super::{Folds, Line, group_key, issue_key, line, list_groups, more_title, visible_page_near};
 use crate::fixtures::issue;
-use crate::listing::More;
-use crate::listing::tests::group;
 use crate::model::{StateKind, SubIssues};
 use serde_json::json;
+use subspace_issues_core::listing::More;
+use subspace_issues_core::test_support::group;
 
 #[test]
 fn keys_name_groups_issues_and_more_lines() {

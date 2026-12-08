@@ -118,11 +118,11 @@ fn assignees(issues: &Issues) -> Vec<MenuOption> {
 }
 
 fn priorities(issues: &Issues) -> Vec<MenuOption> {
-    let mut options = (0..=i32::from(crate::filters::MAX_PRIORITY))
+    let mut options = (0..=i32::from(subspace_issues_core::filters::MAX_PRIORITY))
         .map(|value| {
             MenuOption::new(
                 format!("priority:{value}"),
-                IssuePriority::from_value(value).look().label,
+                IssuePriority::from_value(value).label(),
             )
             .checked(issues.filters.priorities.contains(&(value as u8)))
         })

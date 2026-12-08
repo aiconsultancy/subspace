@@ -10,9 +10,9 @@ use subspace_framework::dashboard::prefs;
 
 use super::{FOLDED_PREF, PROJECT_PREF, SUB_ISSUES_PREF, TAB_PREF, UNFOLDED_PREF};
 use crate::Issues;
-use crate::listing::{IssueGroup, More, Status, exact_search_match};
 use crate::model::{ProjectScope, StateKind, SubIssues};
 use crate::requests::{ListChoice, search_text};
+use subspace_issues_core::listing::{IssueGroup, More, Status, exact_search_match};
 
 mod candidates;
 

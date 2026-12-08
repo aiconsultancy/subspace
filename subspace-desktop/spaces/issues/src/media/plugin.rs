@@ -52,7 +52,7 @@ impl MarkdownPlugin for MediaPlugin {
             return None;
         };
         let image_id = link.url.split_once(':').and_then(|(scheme, id)| {
-            (scheme == crate::markdown::IMAGE_VIEWER_SCHEME).then_some(id)
+            (scheme == subspace_issues_core::markdown::IMAGE_VIEWER_SCHEME).then_some(id)
         });
         let (id, image) = if let Some(id) = image_id {
             (id, true)

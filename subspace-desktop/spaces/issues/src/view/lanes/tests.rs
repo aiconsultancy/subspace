@@ -47,14 +47,20 @@ fn states_and_priorities_use_lucide_glyphs_and_never_colour_alone() {
     assert_eq!(state_icon(StateKind::Completed).0, IconName::CircleCheck);
     assert_eq!(state_icon(StateKind::Canceled).0, IconName::CircleX);
     assert_eq!(state_icon(StateKind::Duplicate).0, IconName::CircleSlash);
-    let none = IssuePriority::None.look();
-    assert_eq!((none.icon, none.label), (IconName::Ellipsis, "No priority"));
-    let urgent = IssuePriority::Urgent.look();
+    let none = crate::model::priority_look(IssuePriority::None);
+    assert_eq!(
+        (none.icon, IssuePriority::None.label()),
+        (IconName::Ellipsis, "No priority")
+    );
+    let urgent = crate::model::priority_look(IssuePriority::Urgent);
     assert_eq!(
         (urgent.icon, urgent.tone),
         (IconName::CircleAlert, Tone::Orange)
     );
-    assert_eq!(IssuePriority::Low.look().icon, IconName::SignalLow);
+    assert_eq!(
+        crate::model::priority_look(IssuePriority::Low).icon,
+        IconName::SignalLow
+    );
 }
 
 #[test]

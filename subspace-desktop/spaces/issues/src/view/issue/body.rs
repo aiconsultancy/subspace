@@ -12,8 +12,8 @@ use subspace_framework::dashboard::feedback::{self, Words};
 use subspace_framework::dashboard::row_menu::MenuChat;
 
 use crate::Issues;
-use crate::scope::Screen;
 use crate::view::states;
+use subspace_issues_core::scope::Screen;
 
 pub(super) fn render(
     issues: &Issues,
@@ -28,7 +28,7 @@ pub(super) fn render(
     match open.status() {
         IssueStatus::Loading => loading(identifier, tokens),
         IssueStatus::Error(reason) => {
-            let screen = Screen::Failed(crate::sync::failure(reason));
+            let screen = Screen::Failed(subspace_issues_core::sync::failure(reason));
             states::render_screen(issues, &screen, Some(identifier), tokens, cx)
         }
         IssueStatus::Unavailable | IssueStatus::Loaded => unavailable(identifier, tokens),

@@ -20,8 +20,8 @@ mod people;
 use super::progress::progress;
 use crate::Issues;
 use crate::lines::{self, Line};
-use crate::listing::More;
 use crate::model::{IssuePriority, StateKind};
+use subspace_issues_core::listing::More;
 
 /// Identifiers line up, as Subspace API's monospaced identifier column does.
 const IDENTIFIER_WIDTH_PX: f32 = 68.;
@@ -92,7 +92,7 @@ pub(crate) fn leading(issues: &Issues, row: &Row, cx: &App) -> AnyElement {
         return lane.into_any_element();
     };
     let fields = &item.fields;
-    let priority = IssuePriority::from_value(fields.priority).look();
+    let priority = crate::model::priority_look(IssuePriority::from_value(fields.priority));
     let tracker = fields.kind == "tracker";
     lane.gap_2()
         .when(row.indent > 0, |lane| lane.relative().self_stretch())

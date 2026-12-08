@@ -247,7 +247,7 @@ fn a_new_filter_waits_for_its_own_hidden_count(cx: &mut TestAppContext) {
 fn hidden_count_only_offers_recovery_for_a_settled_list(cx: &mut TestAppContext) {
     use std::time::Instant;
 
-    use crate::listing::Failure;
+    use subspace_issues_core::listing::Failure;
 
     let (board, cx) = listed(cx);
     board.update(cx, |board, _| {

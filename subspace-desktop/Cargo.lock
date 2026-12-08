@@ -10548,12 +10548,22 @@ dependencies = [
  "chrono",
  "gpui-kit",
  "image",
- "markdown",
  "regex",
  "serde_json",
  "subspace-api-client",
  "subspace-framework",
+ "subspace-issues-core",
  "tempfile",
+ "url",
+]
+
+[[package]]
+name = "subspace-issues-core"
+version = "0.15.0"
+dependencies = [
+ "markdown",
+ "serde_json",
+ "subspace-api-client",
  "url",
 ]
 

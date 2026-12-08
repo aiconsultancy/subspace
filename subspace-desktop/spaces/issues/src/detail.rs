@@ -12,8 +12,8 @@ use subspace_api_client::hub::{HubSnapshot, IrcSnapshot, IssueSnapshot, IssueSta
 use subspace_framework::contracts::issues::IssueScope;
 
 use crate::Issues;
-use crate::listing::updated;
 use crate::requests::Request;
+use subspace_issues_core::listing::updated;
 
 fn issue_link(url: &str, snapshot: &IrcSnapshot) -> Option<String> {
     IssueScope::new(
@@ -79,21 +79,22 @@ impl Issues {
     /// arrive, then what shows and when it was read, and how many
     /// sub-issues the list hides, while it hides some.
     pub(crate) fn status_line(&self, now: Instant) -> String {
-        let context = crate::scope::context_line(self.profile_name(), &self.access, self.live);
+        let context =
+            subspace_issues_core::scope::context_line(self.profile_name(), &self.access, self.live);
         if let Some(issue) = &self.issue_view.snapshot {
             return status_line(issue, &context, now);
         }
         if self.activity.visible && self.is_ready() {
             return self.activity.status(&context, now);
         }
-        let line = crate::scope::status_line(
+        let line = subspace_issues_core::scope::status_line(
             self.profile_name(),
             &self.access,
             self.live,
             &self.listing,
             now,
         );
-        crate::scope::with_hidden(line, crate::view::hidden_subissues(self))
+        subspace_issues_core::scope::with_hidden(line, crate::view::hidden_subissues(self))
     }
 
     pub(crate) fn inline_navigation_blocked(&self, cx: &mut Context<Self>) -> bool {

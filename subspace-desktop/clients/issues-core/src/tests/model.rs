@@ -1,15 +1,12 @@
-use subspace_framework::lucide::IconName;
-
 use super::{
     IssuePriority, ProjectScope, StateKind, SubIssues, Tab, chosen_project, default_project,
 };
-use crate::fixtures::project;
+use crate::test_support::project;
 
 #[test]
 fn tabs_keep_their_order_labels_and_stored_keys() {
     let labels: Vec<_> = Tab::ALL.iter().map(|tab| tab.spec().label).collect();
     assert_eq!(labels, ["My issues", "Active", "Backlog", "All issues"]);
-    assert_eq!(Tab::Backlog.spec().icon, IconName::CircleDashed);
     assert_eq!(Tab::default(), Tab::Active);
     for tab in Tab::ALL {
         assert_eq!(Tab::from_key(tab.key()), Some(tab));
@@ -78,7 +75,7 @@ fn terminal_states_are_done_cancelled_and_duplicate() {
 #[test]
 fn priorities_follow_api_values() {
     let labels: Vec<_> = (0..=5)
-        .map(|value| IssuePriority::from_value(value).look().label)
+        .map(|value| IssuePriority::from_value(value).label())
         .collect();
     assert_eq!(
         labels,

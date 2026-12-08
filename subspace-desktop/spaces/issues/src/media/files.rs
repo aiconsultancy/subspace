@@ -169,7 +169,7 @@ fn label(media: &IssueMedia) -> String {
         "{} ({}, {})",
         media.file_name,
         media.content_type,
-        crate::markdown::format_file_size(media.size_bytes.max(0) as u64)
+        subspace_issues_core::markdown::format_file_size(media.size_bytes.max(0) as u64)
     )
 }
 

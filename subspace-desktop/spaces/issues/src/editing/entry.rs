@@ -20,7 +20,7 @@ impl EditTarget {
 
     pub(super) fn label(self) -> &'static str {
         match self {
-            Self::Property(field) => field.facts().1,
+            Self::Property(field) => field.label(),
             Self::DueDate => "Due date",
             Self::Parent => "Parent",
             Self::ProjectMove => "Project",

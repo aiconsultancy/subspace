@@ -14,8 +14,8 @@ use subspace_framework::dashboard::row_menu::MenuChat;
 use subspace_framework::lucide::IconName;
 
 use crate::Issues;
-use crate::listing::Failure;
-use crate::scope::{self, Screen, ScreenAction, ScreenText};
+use subspace_issues_core::listing::Failure;
+use subspace_issues_core::scope::{self, Screen, ScreenAction, ScreenText};
 
 const INSTANCE: &str = "issues-state";
 

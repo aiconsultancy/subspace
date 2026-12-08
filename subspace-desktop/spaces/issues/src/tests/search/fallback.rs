@@ -10,10 +10,10 @@ use subspace_framework::client_test_support::Request;
 use crate::{
     Issues,
     board::SearchFallback,
-    listing::Status,
     model::{SubIssues, Tab},
     tests::offline::{Offline, board_with_hub, offline_with, row, settle_board, wait_for},
 };
+use subspace_issues_core::listing::Status;
 
 mod tracker_matches;
 

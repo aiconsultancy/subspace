@@ -7,7 +7,7 @@ use subspace_framework::dashboard::ListDashboard as _;
 
 use super::{choice, listed, mount, press, render, requests, selected};
 use crate::model::{SubIssues, Tab};
-use crate::scope::Access;
+use subspace_issues_core::scope::Access;
 
 #[gpui_kit::test]
 fn digit_keys_choose_the_tabs_and_read_their_lists(cx: &mut TestAppContext) {
@@ -116,7 +116,10 @@ fn enter_without_a_hub_keeps_the_list_selection(cx: &mut TestAppContext) {
 fn list_keys_do_nothing_while_signed_out(cx: &mut TestAppContext) {
     let (board, cx) = mount(cx);
     board.update(cx, |board, cx| {
-        board.set_access(Access::Failed(crate::listing::Failure::Edge), cx)
+        board.set_access(
+            Access::Failed(subspace_issues_core::listing::Failure::Edge),
+            cx,
+        )
     });
     render(cx);
     press(cx, "3");

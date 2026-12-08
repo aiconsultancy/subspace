@@ -83,9 +83,7 @@ fn open(
 }
 
 /// Whether the desktop's projects are NETT issue teams, so Issues names them so.
-pub(crate) fn teams() -> bool {
-    subspace_api_client::backend() == subspace_api_client::Backend::Nett
-}
+pub(crate) use subspace_issues_core::model::teams;
 
 fn all_label() -> &'static str {
     if teams() { "All teams" } else { "All projects" }

@@ -4,7 +4,7 @@ use gpui_kit::{
     Styled as _, TestAppContext, Window, div, point, px,
 };
 use subspace_framework::dashboard::rich;
-use subspace_issues_board::markdown::{Options, prepare_markdown};
+use subspace_issues_core::markdown::{Options, prepare_markdown};
 struct PreparedFixture(SharedString);
 impl Render for PreparedFixture {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {

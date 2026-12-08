@@ -122,8 +122,11 @@ fn prepare_markdown(detail: &DecisionDetail) -> [SharedString; 5] {
         &detail.alternatives,
     ]
     .map(|source| {
-        crate::markdown::prepare_markdown(source.trim(), &crate::markdown::Options::new(&[], &[]))
-            .into()
+        subspace_issues_core::markdown::prepare_markdown(
+            source.trim(),
+            &subspace_issues_core::markdown::Options::new(&[], &[]),
+        )
+        .into()
     })
 }
 

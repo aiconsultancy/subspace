@@ -227,14 +227,14 @@ fn content(
             open.updated_at()
                 .filter(|_| *open.status() == IssueStatus::Error(ReadError::Network)),
             |body, read_at| {
-                let age = crate::listing::updated(read_at, Instant::now());
+                let age = subspace_issues_core::listing::updated(read_at, Instant::now());
                 let words = Words {
                     chat: MenuChat::Off,
                     ..Words::new(
                         "Offline",
                         format!(
                             "{} Showing this issue as last read, {age}.",
-                            crate::scope::network_message()
+                            subspace_issues_core::scope::network_message()
                         ),
                     )
                 };

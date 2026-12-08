@@ -35,10 +35,7 @@ fn facts(f: &IssueFields, projects: &[Project], names: &LinkedNames<'_>) -> Vec<
     };
     let mut facts = vec![
         Fact::new("State", &f.state.name),
-        Fact::new(
-            "Priority",
-            IssuePriority::from_value(f.priority).look().label,
-        ),
+        Fact::new("Priority", IssuePriority::from_value(f.priority).label()),
     ];
     if subspace_api_client::capabilities().issue_owners {
         let owner = f.owner.as_ref().map_or_else(|| "No owner".into(), person);
@@ -198,7 +195,7 @@ fn value(
             )
         }
         "Priority" => {
-            let priority = IssuePriority::from_value(fields.priority).look();
+            let priority = crate::model::priority_look(IssuePriority::from_value(fields.priority));
             let icon = Icon::from(priority.icon)
                 .xsmall()
                 .text_color(tokens.tone(priority.tone));

@@ -6,9 +6,9 @@ use super::{
     Access, Body, NoOrganisation, Screen, ScreenAction, body, context_line, scope_line,
     screen_actions, screen_text, status_line, with_hidden,
 };
-use crate::listing::tests::group;
 use crate::listing::{Failure, Listing};
 use crate::model::StateKind;
+use crate::test_support::group;
 
 fn ada() -> Access {
     Access::Ready {

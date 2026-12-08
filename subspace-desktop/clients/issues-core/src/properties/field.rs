@@ -1,10 +1,9 @@
 use subspace_api_client::{issue_writes::ChoiceSource, model::Project};
-use subspace_framework::lucide::{IconName, SvgIcon};
 
 use super::Properties;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(crate) enum Field {
+pub enum Field {
     Project,
     State,
     Priority,
@@ -18,7 +17,7 @@ pub(crate) enum Field {
     ReadyForAgents,
 }
 impl Field {
-    pub(in crate::editing) const ALL: [Self; 11] = [
+    pub const ALL: [Self; 11] = [
         Self::Project,
         Self::Type,
         Self::State,
@@ -31,28 +30,31 @@ impl Field {
         Self::Milestone,
         Self::Cycle,
     ];
-    pub(in crate::editing) fn facts(self) -> (&'static str, &'static str, SvgIcon) {
-        const FACTS: [(&str, &str, SvgIcon); 11] = [
-            ("issue-edit-project", "Project", IconName::Folder),
-            ("issue-edit-state", "State", IconName::CircleDot),
-            ("issue-edit-priority", "Priority", IconName::SignalHigh),
-            ("issue-edit-assignee", "Assignee", IconName::UserRound),
-            ("issue-edit-labels", "Labels", IconName::Tags),
-            ("issue-edit-estimate", "Estimate", IconName::Gauge),
-            ("issue-edit-type", "Type", IconName::Layers),
-            ("issue-edit-milestone", "Milestone", IconName::Flag),
-            ("issue-edit-cycle", "Cycle", IconName::Calendar),
-            ("issue-edit-owner", "Owner", IconName::Shield),
-            (
-                "issue-edit-ready-for-agents",
-                "Ready for agents",
-                IconName::Flag,
-            ),
-        ];
-        FACTS[self as usize]
+
+    /// The field's element id and its name. The views add the glyph.
+    const FACTS: [(&'static str, &'static str); 11] = [
+        ("issue-edit-project", "Project"),
+        ("issue-edit-state", "State"),
+        ("issue-edit-priority", "Priority"),
+        ("issue-edit-assignee", "Assignee"),
+        ("issue-edit-labels", "Labels"),
+        ("issue-edit-estimate", "Estimate"),
+        ("issue-edit-type", "Type"),
+        ("issue-edit-milestone", "Milestone"),
+        ("issue-edit-cycle", "Cycle"),
+        ("issue-edit-owner", "Owner"),
+        ("issue-edit-ready-for-agents", "Ready for agents"),
+    ];
+
+    pub fn id(self) -> &'static str {
+        Self::FACTS[self as usize].0
     }
 
-    pub(in crate::editing) fn empty_name(self) -> &'static str {
+    pub fn label(self) -> &'static str {
+        Self::FACTS[self as usize].1
+    }
+
+    pub fn empty_name(self) -> &'static str {
         const NAMES: [&str; 11] = [
             "Choose project",
             "Project default",
@@ -69,11 +71,7 @@ impl Field {
         NAMES[self as usize]
     }
 
-    pub(in crate::editing) fn source(
-        self,
-        values: &Properties,
-        projects: &[Project],
-    ) -> Option<ChoiceSource> {
+    pub fn source(self, values: &Properties, projects: &[Project]) -> Option<ChoiceSource> {
         let key = projects
             .iter()
             .find(|p| Some(p.id.as_str()) == values.id(Self::Project))
@@ -89,7 +87,8 @@ impl Field {
             _ => None,
         }
     }
-    pub(in crate::editing) fn can_clear(self) -> bool {
+
+    pub fn can_clear(self) -> bool {
         matches!(
             self,
             Self::Assignee | Self::Estimate | Self::Milestone | Self::Cycle

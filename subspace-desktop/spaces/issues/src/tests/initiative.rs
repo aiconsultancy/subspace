@@ -159,7 +159,8 @@ fn empty_activity_reloads_the_catalogue_without_requesting_a_global_feed(cx: &mu
 fn activity_reload_reconnects_after_the_actor_is_retired(cx: &mut TestAppContext) {
     let (board, _, cx) = setup(cx);
     board.update(cx, |board, cx| {
-        use crate::{listing::Failure, scope::Access};
+        use subspace_issues_core::listing::Failure;
+        use subspace_issues_core::scope::Access;
         board.set_access(Access::Failed(Failure::Forbidden), cx);
         board.activity.visible = true;
         board.take_requests();
@@ -226,7 +227,7 @@ fn a_nett_initiative_under_all_teams_shows_its_rows(cx: &mut TestAppContext) {
         board.set_project(ProjectScope::AllProjects, cx);
         board.initiative_id = Some("ops".into());
         board.listing.content = None;
-        let view = crate::sync::HubView {
+        let view = subspace_issues_core::sync::HubView {
             profile_name: "Fixture".into(),
             access: connected(),
             projects: board.projects.clone(),
@@ -235,7 +236,7 @@ fn a_nett_initiative_under_all_teams_shows_its_rows(cx: &mut TestAppContext) {
             read_at: None,
             list: None,
             request_revision: 0,
-            status: crate::listing::Status::Idle,
+            status: subspace_issues_core::listing::Status::Idle,
             hidden_subissues_count: None,
             my_issues_count: None,
             live: subspace_api_client::hub::LiveStatus::Off,

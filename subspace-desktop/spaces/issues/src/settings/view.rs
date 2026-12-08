@@ -10,7 +10,7 @@ impl Render for IssuesSettings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = Tokens::current(cx);
         let status = self.connection_state();
-        let connecting = self.access == crate::scope::Access::Starting;
+        let connecting = self.access == subspace_issues_core::scope::Access::Starting;
         v_flex()
             .id("issues-settings")
             .test_support()

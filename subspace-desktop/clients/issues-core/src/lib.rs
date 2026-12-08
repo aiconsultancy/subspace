@@ -1,0 +1,18 @@
+//! The Issues Space's logic, without a UI: what the list has read, the
+//! filters it applies, the scope's words for connection and failed-read
+//! states, the hub's snapshot as the views draw it, and the Markdown and
+//! property choices the issue pages prepare.
+//!
+//! The views, their GPUI types and the board stay in `spaces/issues`. Nothing
+//! here reads or writes the network; the Space owns the hub and its reads.
+
+pub mod filters;
+pub mod listing;
+pub mod markdown;
+pub mod model;
+pub mod properties;
+pub mod scope;
+pub mod sync;
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;

@@ -7,7 +7,7 @@ use gpui_kit::test::TestWindowExt as _;
 
 use super::offline::{board_with_hub, offline, settle_board};
 use super::render;
-use crate::listing::Status;
+use subspace_issues_core::listing::Status;
 
 #[gpui_kit::test]
 fn a_real_500_copies_its_status_without_response_content(cx: &mut TestAppContext) {

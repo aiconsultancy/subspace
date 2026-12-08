@@ -388,6 +388,7 @@ spaces/decisions            subspace-decisions-board       Subspace decisions an
 spaces/web                  subspace-web-board             web pages and installed web Spaces in a native web view
 clients/irc                 subspace-client-irc            IRC and IRCv3 protocol, connections and runtime
 clients/subspace-api        subspace-api-client            Subspace API reads, writes, live updates and development sign-in
+clients/issues-core         subspace-issues-core           the Issues Space's logic without a UI, shared with the app
 clients/fleet               subspace-client-fleet          Stargate Fleet API reads and stream, per-fleet tokens and the fleet service ([docs](docs/fleet-api.md))
 terminal/panel              subspace-terminal-panel        the docked terminal panel (excluded Zig workspace, feature `terminal`; [docs](docs/terminal.md))
 terminal/runtime            subspace-terminal              PTY/ConPTY sessions with libghostty VT emulation (excluded Zig workspace)

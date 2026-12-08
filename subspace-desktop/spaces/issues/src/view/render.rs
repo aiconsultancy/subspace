@@ -1,7 +1,6 @@
 use super::shell::{self, Head};
 use super::{Issues, Tokens, body_element, issue};
 use crate::keys;
-use crate::scope::{self, Body};
 use gpui_kit::component::v_flex;
 use gpui_kit::{
     AnyElement, Context, InteractiveElement as _, IntoElement, KeyContext, ParentElement as _,
@@ -9,6 +8,7 @@ use gpui_kit::{
 };
 use subspace_framework::dashboard::workspace::text_edge;
 use subspace_framework::dashboard::{DASHBOARD_CONTEXT, list};
+use subspace_issues_core::scope::{self, Body};
 pub(crate) fn shows_list_search(issues: &Issues) -> bool {
     issues.issue_view.snapshot.is_none()
         && !issues.full_editor_active()
@@ -133,7 +133,7 @@ fn no_projects_state(issues: &Issues, tokens: &Tokens, cx: &mut Context<Issues>)
     if issues.not_a_member {
         return super::states::not_a_member(tokens, cx);
     }
-    if let crate::listing::Status::Failed(failure) = &issues.listing.status {
+    if let subspace_issues_core::listing::Status::Failed(failure) = &issues.listing.status {
         return super::states::render(issues, &scope::Screen::Failed(failure.clone()), tokens, cx);
     }
     div()

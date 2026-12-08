@@ -33,11 +33,11 @@ use subspace_framework::dashboard::{Dashboard as _, ListDashboard as _};
 
 use crate::Issues;
 use crate::fixtures::{issue, person};
-use crate::listing::{IssueGroup, More};
 use crate::model::{ProjectScope, StateKind, SubIssues, Tab};
 use crate::requests::{ListChoice, Request};
-use crate::scope::Access;
 use crate::view::lanes::lead_id;
+use subspace_issues_core::listing::{IssueGroup, More};
+use subspace_issues_core::scope::Access;
 
 /// The design's capture size.
 const WIDTH: f32 = 1440.;

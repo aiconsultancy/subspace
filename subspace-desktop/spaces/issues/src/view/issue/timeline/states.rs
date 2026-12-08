@@ -29,8 +29,8 @@ pub(super) fn empty(
 }
 fn timeline_failure(error: &ReadError) -> String {
     match error {
-        ReadError::Network => crate::scope::network_message(),
-        ReadError::SignInNeeded => crate::scope::sign_in_message().into(),
+        ReadError::Network => subspace_issues_core::scope::network_message(),
+        ReadError::SignInNeeded => subspace_issues_core::scope::sign_in_message().into(),
         _ => "Couldn’t load this timeline".into(),
     }
 }

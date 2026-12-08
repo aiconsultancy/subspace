@@ -1,7 +1,9 @@
 use super::{has, listed, listed_at, mount, render, row_name, row_shown};
-use crate::{Issues, listing::Failure, scope::Access};
+use crate::Issues;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 use subspace_framework::dashboard::{Dashboard as _, ListDashboard as _};
+use subspace_issues_core::listing::Failure;
+use subspace_issues_core::scope::Access;
 const TRACKER: &str = "issue:id-SUB-955";
 
 /// The status bar's line for the board.

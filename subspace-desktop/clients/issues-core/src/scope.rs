@@ -2,15 +2,15 @@
 use crate::listing::{Failure, Listing, Status, updated};
 /// What to do about a sign-in the API asked for: sign in under Settings ›
 /// Account, or, when this run cannot sign in, why.
-pub(crate) fn sign_in_message() -> &'static str {
+pub fn sign_in_message() -> &'static str {
     subspace_api_client::sign_in_state().1
 }
 /// The words for a list that couldn't be reached, naming the service.
-pub(crate) fn network_message() -> String {
+pub fn network_message() -> String {
     subspace_api_client::unreachable_message()
 }
 /// The words for a read that failed, naming the service.
-pub(crate) fn read_error_message() -> String {
+pub fn read_error_message() -> String {
     format!("{} couldn't be read.", subspace_api_client::service_name())
 }
 use std::time::Instant;
@@ -21,28 +21,28 @@ use subspace_api_client::nett;
 /// the Organisation menu offers once there is more than one, or none the
 /// account can use, where that menu never appears.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum NoOrganisation {
+pub enum NoOrganisation {
     Choose,
     NoneEligible,
 }
 impl NoOrganisation {
-    pub(crate) fn current() -> Self {
+    pub fn current() -> Self {
         Self::from_status(&nett::snapshot().status)
     }
-    pub(crate) fn from_status(status: &nett::Status) -> Self {
+    pub fn from_status(status: &nett::Status) -> Self {
         if *status == nett::Status::None {
             Self::NoneEligible
         } else {
             Self::Choose
         }
     }
-    pub(crate) fn title(self) -> &'static str {
+    pub fn title(self) -> &'static str {
         match self {
             Self::Choose => "Choose an organisation",
             Self::NoneEligible => "No organisation available",
         }
     }
-    pub(crate) fn message(self) -> &'static str {
+    pub fn message(self) -> &'static str {
         match self {
             Self::Choose => "Choose the organisation to work in from the Organisation menu.",
             Self::NoneEligible => {
@@ -51,13 +51,13 @@ impl NoOrganisation {
         }
     }
     /// The connection line in Settings.
-    pub(crate) fn settings_line(self) -> &'static str {
+    pub fn settings_line(self) -> &'static str {
         match self {
             Self::Choose => "Choose an organisation in Issues",
             Self::NoneEligible => "No organisation available",
         }
     }
-    pub(crate) fn actions(self) -> Vec<ScreenAction> {
+    pub fn actions(self) -> Vec<ScreenAction> {
         match self {
             Self::Choose => Vec::new(),
             Self::NoneEligible => vec![ScreenAction::Retry],
@@ -66,25 +66,25 @@ impl NoOrganisation {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Access {
+pub enum Access {
     Starting,
     Ready { display_name: String },
     Failed(Failure),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Screen {
+pub enum Screen {
     Failed(Failure),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Body {
+pub enum Body {
     Loading { controls: bool },
     List,
     Screen { screen: Screen, controls: bool },
 }
 impl Body {
-    pub(crate) fn controls(&self) -> bool {
+    pub fn controls(&self) -> bool {
         match self {
             Self::Loading { controls } | Self::Screen { controls, .. } => *controls,
             Self::List => true,
@@ -92,7 +92,7 @@ impl Body {
     }
 }
 
-pub(crate) fn body(access: &Access, listing: &Listing) -> Body {
+pub fn body(access: &Access, listing: &Listing) -> Body {
     match access {
         Access::Starting => Body::Loading { controls: false },
         Access::Failed(failure) => Body::Screen {
@@ -113,17 +113,17 @@ fn list_body(listing: &Listing) -> Body {
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ScreenAction {
+pub enum ScreenAction {
     Retry,
     CopyDetails,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ScreenText {
-    pub(crate) title: String,
-    pub(crate) message: String,
-    pub(crate) error: bool,
+pub struct ScreenText {
+    pub title: String,
+    pub message: String,
+    pub error: bool,
 }
-pub(crate) fn screen_text(screen: &Screen, _profile: &str) -> ScreenText {
+pub fn screen_text(screen: &Screen, _profile: &str) -> ScreenText {
     let Screen::Failed(failure) = screen;
     let service = subspace_api_client::service_name();
     let (title, message) = match failure {
@@ -151,14 +151,14 @@ pub(crate) fn screen_text(screen: &Screen, _profile: &str) -> ScreenText {
         error: !matches!(failure, Failure::Organisation),
     }
 }
-pub(crate) fn screen_actions(screen: &Screen) -> Vec<ScreenAction> {
+pub fn screen_actions(screen: &Screen) -> Vec<ScreenAction> {
     match screen {
         Screen::Failed(Failure::Organisation) => NoOrganisation::current().actions(),
         Screen::Failed(Failure::Edge | Failure::Forbidden) => vec![ScreenAction::Retry],
         _ => vec![ScreenAction::Retry, ScreenAction::CopyDetails],
     }
 }
-pub(crate) fn offline_text(read_at: Instant, now: Instant) -> (String, String) {
+pub fn offline_text(read_at: Instant, now: Instant) -> (String, String) {
     (
         "Offline".into(),
         format!(
@@ -168,7 +168,7 @@ pub(crate) fn offline_text(read_at: Instant, now: Instant) -> (String, String) {
         ),
     )
 }
-pub(crate) fn scope_line(profile: &str, access: &Access) -> String {
+pub fn scope_line(profile: &str, access: &Access) -> String {
     match access {
         Access::Ready { display_name } => format!("{profile} · Signed in as {display_name}"),
         Access::Failed(Failure::Edge) => {
@@ -183,7 +183,7 @@ pub(crate) fn scope_line(profile: &str, access: &Access) -> String {
 }
 /// How changes made elsewhere arrive, or nothing before the board is
 /// signed in.
-pub(crate) fn live_line(access: &Access, live: LiveStatus) -> Option<&'static str> {
+pub fn live_line(access: &Access, live: LiveStatus) -> Option<&'static str> {
     if !matches!(access, Access::Ready { .. }) {
         return None;
     }
@@ -199,7 +199,7 @@ pub(crate) fn live_line(access: &Access, live: LiveStatus) -> Option<&'static st
 /// The connection the status bar leads with: the service and account, then
 /// how changes made elsewhere arrive, such as
 /// *Subspace API · Signed in as Ada Fixture · Live*.
-pub(crate) fn context_line(profile: &str, access: &Access, live: LiveStatus) -> String {
+pub fn context_line(profile: &str, access: &Access, live: LiveStatus) -> String {
     let scope = scope_line(profile, access);
     match live_line(access, live) {
         Some(live) => format!("{scope} · {live}"),
@@ -209,7 +209,7 @@ pub(crate) fn context_line(profile: &str, access: &Access, live: LiveStatus) -> 
 
 /// The list's status bar line: the connection, then the count and when the
 /// list was read. Offline, the account and *Offline* stand alone.
-pub(crate) fn status_line(
+pub fn status_line(
     profile: &str,
     access: &Access,
     live: LiveStatus,
@@ -235,27 +235,13 @@ pub(crate) fn status_line(
 }
 /// The list's status bar line with how many sub-issues it hides, when it
 /// hides some, as the Sub-issues switch also says.
-pub(crate) fn with_hidden(line: String, hidden: Option<u32>) -> String {
+pub fn with_hidden(line: String, hidden: Option<u32>) -> String {
     match hidden {
         Some(count) => format!("{line} · {count} sub-issues hidden"),
         None => line,
     }
 }
 
-pub(crate) fn list_status(
-    listing: &Listing,
-    now: Instant,
-) -> subspace_framework::dashboard::list::LoadStatus {
-    use subspace_framework::dashboard::list::LoadStatus;
-    let (Some(content), Some(_)) = (&listing.content, listing.offline()) else {
-        return LoadStatus::Ready;
-    };
-    let (title, message) = offline_text(content.read_at, now);
-    LoadStatus::Failed {
-        title: title.into(),
-        message: message.into(),
-    }
-}
 #[cfg(test)]
 #[path = "tests/scope.rs"]
 mod tests;

@@ -13,23 +13,23 @@ use crate::scope::Access;
 
 /// The board's state from one snapshot.
 #[derive(Debug, Clone)]
-pub(crate) struct HubView {
-    pub(crate) profile_name: String,
-    pub(crate) access: Access,
-    pub(crate) projects: Vec<Project>,
-    pub(crate) groups: Option<Vec<IssueGroup>>,
-    pub(crate) list_project: Option<String>,
-    pub(crate) read_at: Option<Instant>,
+pub struct HubView {
+    pub profile_name: String,
+    pub access: Access,
+    pub projects: Vec<Project>,
+    pub groups: Option<Vec<IssueGroup>>,
+    pub list_project: Option<String>,
+    pub read_at: Option<Instant>,
     /// Which grouped list the groups come from.
-    pub(crate) list: Option<ListId>,
-    pub(crate) request_revision: u64,
-    pub(crate) status: Status,
-    pub(crate) hidden_subissues_count: Option<u32>,
-    pub(crate) my_issues_count: Option<u32>,
-    pub(crate) live: LiveStatus,
+    pub list: Option<ListId>,
+    pub request_revision: u64,
+    pub status: Status,
+    pub hidden_subissues_count: Option<u32>,
+    pub my_issues_count: Option<u32>,
+    pub live: LiveStatus,
 }
 
-pub(crate) fn view(snapshot: &HubSnapshot) -> HubView {
+pub fn view(snapshot: &HubSnapshot) -> HubView {
     let pages = |index| (snapshot.page_loading(index), snapshot.page_failed(index));
     HubView {
         profile_name: snapshot.profile_name().to_owned(),
@@ -54,7 +54,7 @@ pub(crate) fn view(snapshot: &HubSnapshot) -> HubView {
 
 /// The board's words for a refused or failed read. Nothing from a response
 /// body reaches them.
-pub(crate) fn failure(error: &ReadError) -> Failure {
+pub fn failure(error: &ReadError) -> Failure {
     match error {
         ReadError::SignInNeeded => Failure::Edge,
         ReadError::Forbidden => Failure::Forbidden,
@@ -64,7 +64,7 @@ pub(crate) fn failure(error: &ReadError) -> Failure {
     }
 }
 
-pub(crate) fn access(status: &HubStatus, me: Option<&subspace_api_client::model::Me>) -> Access {
+pub fn access(status: &HubStatus, me: Option<&subspace_api_client::model::Me>) -> Access {
     match status {
         HubStatus::Error(error) if me.is_some() && !failure(error).is_account_level() => {
             Access::Ready {
@@ -81,7 +81,7 @@ pub(crate) fn access(status: &HubStatus, me: Option<&subspace_api_client::model:
 
 /// The list's read status: reading, a read error that keeps the list in
 /// view, or settled.
-pub(crate) fn list_status(status: &HubStatus, loading: bool) -> Status {
+pub fn list_status(status: &HubStatus, loading: bool) -> Status {
     if loading {
         return Status::Loading;
     }
@@ -93,7 +93,7 @@ pub(crate) fn list_status(status: &HubStatus, loading: bool) -> Status {
 
 /// The hub's groups as the board draws them. A project's group takes its
 /// workflow state's name; a state type's takes Subspace API's default name.
-pub(crate) fn groups(
+pub fn groups(
     list: &IssueGroups,
     projects: &[Project],
     pages: impl Fn(usize) -> (bool, bool),
@@ -134,7 +134,7 @@ fn group_name(group: &subspace_api_client::model::IssueGroup, projects: &[Projec
 }
 
 /// What lies past a group's loaded rows, as the hub's `load_more` reads it.
-pub(crate) fn more(
+pub fn more(
     group: &subspace_api_client::model::IssueGroup,
     (loading, failed): (bool, bool),
 ) -> More {

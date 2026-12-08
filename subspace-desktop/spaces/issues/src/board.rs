@@ -11,10 +11,11 @@ use subspace_framework::dashboard::{ListState, prefs};
 
 use crate::Issues;
 use crate::lines::{self, Folds, Line};
-use crate::listing::{Listing, More, Status};
 use crate::model::{ProjectScope, SubIssues, Tab, chosen_project};
 use crate::requests::Request;
-use crate::scope::{self, Access};
+use crate::view;
+use subspace_issues_core::listing::{Listing, More, Status};
+use subspace_issues_core::scope::Access;
 
 mod search;
 pub(crate) use search::SearchFallback;
@@ -252,7 +253,7 @@ impl Issues {
                 self.list.toggle(&key);
             }
         }
-        let status = scope::list_status(&self.listing, Instant::now());
+        let status = view::list_status(&self.listing, Instant::now());
         self.list.set_status(status);
         cx.notify();
     }

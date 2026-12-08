@@ -230,7 +230,7 @@ fn revealable(issues: &Issues, viewer: &Viewer) -> bool {
         None => issue.detail().is_some_and(|detail| {
             detail.description.as_ref().is_some_and(|text| {
                 let text = text.to_ascii_lowercase();
-                crate::markdown::MANAGED_MEDIA_PREFIXES
+                subspace_issues_core::markdown::MANAGED_MEDIA_PREFIXES
                     .iter()
                     .any(|prefix| text.contains(&format!("{prefix}{}", viewer.media.media_id)))
             })

@@ -1,4 +1,5 @@
 //! Synthetic numeric-loopback Subspace API for board interaction tests.
+pub(crate) use crate::fixtures::row;
 use crate::{Issues, fixture, link};
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
@@ -32,13 +33,6 @@ pub(crate) struct Switches {
 pub(crate) struct Offline {
     pub(crate) mock: Mock,
     pub(crate) switches: Arc<Switches>,
-}
-pub(crate) fn row(id: &str, title: &str) -> Value {
-    json!({"id":id,"identifier":format!("SUB-{id}"),"projectId":"project-SUB","projectKey":"SUB",
-        "type":"issue","title":title,"summary":if id == "1" { None } else { Some("Keep fixture issues readable so people can understand the work before opening its description.") },"state":{"id":"state-started","name":"In Progress","type":"started"},
-        "priority":2,"labels":[],"blocked":false,"createdAt":"2026-11-01T00:00:00Z",
-        "updatedAt":"2026-11-01T00:00:00Z","lastActivityAt":"2026-11-01T00:00:00Z",
-        "version":1,"commentCount":0,"todoCounts":{"total":0,"done":0}})
 }
 fn hold(held: &AtomicBool) {
     let deadline = Instant::now() + Duration::from_secs(10);

@@ -1,4 +1,4 @@
-use crate::{Issues, scope};
+use crate::Issues;
 use gpui_kit::{
     Context, Div, InteractiveElement as _, ParentElement as _, StatefulInteractiveElement as _,
     Styled as _, TestSupportExt as _, base::TestTextExt as _, div, prelude::FluentBuilder as _,
@@ -15,6 +15,7 @@ use subspace_framework::dashboard::{
     feedback,
 };
 use subspace_framework::lucide::IconName;
+use subspace_issues_core::scope;
 
 pub(crate) fn status(value: DecisionStatus) -> &'static str {
     value.label()

@@ -7,10 +7,10 @@ use gpui_kit::Context;
 
 use crate::Issues;
 use crate::link::{self, Link};
-use crate::listing::{Failure, IssueGroup, More, Status};
 use crate::requests::Request;
-use crate::scope::Access;
-use crate::sync::{self, HubView};
+use subspace_issues_core::listing::{Failure, IssueGroup, More, Status};
+use subspace_issues_core::scope::Access;
+use subspace_issues_core::sync::{self, HubView};
 
 /// A snapshot applied can ask for reads that change the version again; a
 /// few rounds settle it.
@@ -281,7 +281,7 @@ impl Issues {
         ask: bool,
         cx: &mut Context<Self>,
     ) {
-        crate::listing::prepare_search_groups(&mut groups, &self.query);
+        subspace_issues_core::listing::prepare_search_groups(&mut groups, &self.query);
         self.listing.settle_unread(&mut groups);
         let mut waiting = Vec::new();
         let nested = self.sub_issues == crate::model::SubIssues::Nested;

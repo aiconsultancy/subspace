@@ -9,15 +9,12 @@ mod docks;
 mod documents;
 mod editing;
 mod filter_menu;
-mod filters;
 #[cfg(debug_assertions)]
 mod fixture;
 mod initiative;
 mod keys;
 mod lines;
 mod link;
-mod listing;
-pub mod markdown;
 mod media;
 mod model;
 mod navigation;
@@ -29,10 +26,8 @@ mod pickers;
 mod project_move;
 mod requests;
 mod responder;
-mod scope;
 mod seam;
 mod settings;
-mod sync;
 mod view;
 mod view_menu;
 
@@ -61,10 +56,11 @@ use subspace_framework::dashboard::{
 use subspace_framework::lucide::IconName;
 
 use crate::lines::Folds;
-use crate::listing::Listing;
 use crate::model::{ProjectScope, SubIssues, Tab};
 use crate::requests::Request;
-use crate::scope::Access;
+use subspace_issues_core::filters;
+use subspace_issues_core::listing::{self, Listing};
+use subspace_issues_core::scope::Access;
 
 /// The board id, also its key context and the prefix of its preferences.
 pub(crate) const ID: &str = "issues";
