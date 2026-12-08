@@ -85,14 +85,9 @@ impl NetworkInvite {
 }
 
 impl Invite {
-    /// Judged by the API's clock when it sent one, so a fresh invite is not
-    /// refused because this device's clock runs ahead.
-    fn is_expired(&self) -> bool {
-        self.expires_at <= self.server_date.unwrap_or_else(Utc::now)
-    }
-
     /// How long the invite has left by the API's clock, or by this device's
-    /// when the response had no `Date`; zero once it has expired.
+    /// when the response had no `Date`; zero once it has expired. Judging by
+    /// the API's clock keeps a fresh invite when this device's clock runs ahead.
     pub fn time_left(&self) -> std::time::Duration {
         (self.expires_at - self.server_date.unwrap_or_else(Utc::now))
             .to_std()
@@ -290,7 +285,7 @@ impl Client {
                         .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
             });
         if !valid
-            || invite.is_expired()
+            || invite.time_left().is_zero()
             || (coordinator.is_some_and(|coordinator| {
                 invite
                     .network()
