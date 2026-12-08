@@ -74,33 +74,32 @@ pub fn create_fleet_site(
     window: &mut Window,
     cx: &mut App,
 ) -> DashboardHandle {
+    if service == fleet_sites::Service::OfficerCode {
+        return DashboardHandle::from_entity(cx.new(|cx| {
+            let mut board = WebBoard::for_fleet_site(service, managed_session, cx);
+            board.officers = officer_code::Officers::configured();
+            let selected = board.officers.initial();
+            board.select_fleet_site(service, selected, window, cx);
+            board
+        }));
+    }
     let catalogue = Catalog::shared(cx);
     catalogue.update(cx, |catalogue, cx| catalogue.refresh(cx));
     if service == fleet_sites::Service::CliProxyApi {
         fleet_picker::Picks::install(cx);
     }
     DashboardHandle::from_entity(cx.new(|cx| {
-        let config = WebBoardConfig {
-            id: service.id().to_owned(),
-            title: service.title().to_owned(),
-            source: WebBoardSource::Url(String::new()),
-            settings: Default::default(),
-            secrets: Default::default(),
-            permissions: Default::default(),
-        };
-        let mut board = WebBoard::with_config(config, cx);
-        board.fleet_site = Some(service);
-        board.managed_session = managed_session;
-        let selected = board.fleet_site_selection(service, catalogue.read(cx), cx);
+        let mut board = WebBoard::for_fleet_site(service, managed_session, cx);
+        let selected = fleet_site_selection(service, catalogue.read(cx), cx);
         board.select_fleet_site(service, selected, window, cx);
         cx.observe_in(&catalogue, window, move |board, catalogue, window, cx| {
-            let selected = board.fleet_site_selection(service, catalogue.read(cx), cx);
+            let selected = fleet_site_selection(service, catalogue.read(cx), cx);
             board.select_fleet_site(service, selected, window, cx);
         })
         .detach();
         if service == fleet_sites::Service::CliProxyApi {
             cx.observe_global_in::<fleet_picker::Picks>(window, move |board, window, cx| {
-                let selected = board.fleet_site_selection(service, catalogue.read(cx), cx);
+                let selected = fleet_site_selection(service, catalogue.read(cx), cx);
                 board.select_fleet_site(service, selected, window, cx);
             })
             .detach();
@@ -113,7 +112,13 @@ pub fn create_fleet_site(
 fn fleet_site_selection(
     service: fleet_sites::Service,
     catalogue: &Catalog,
+    cx: &App,
 ) -> Option<(String, String)> {
+    if service == fleet_sites::Service::CliProxyApi
+        && let Some(fleet) = fleet_picker::Picks::selected(service, catalogue, cx)
+    {
+        return Some((fleet.id, fleet.address));
+    }
     Some((
         catalogue.selected()?.fleet_id.clone()?,
         service.selected(catalogue)?.to_owned(),
@@ -152,6 +157,26 @@ pub struct WebBoard {
 }
 
 impl WebBoard {
+    #[cfg(target_os = "macos")]
+    fn for_fleet_site(
+        service: fleet_sites::Service,
+        managed_session: officer_code::ManagedSession,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let config = WebBoardConfig {
+            id: service.id().to_owned(),
+            title: service.title().to_owned(),
+            source: WebBoardSource::Url(String::new()),
+            settings: Default::default(),
+            secrets: Default::default(),
+            permissions: Default::default(),
+        };
+        let mut board = Self::with_config(config, cx);
+        board.fleet_site = Some(service);
+        board.managed_session = managed_session;
+        board
+    }
+
     fn with_config(config: WebBoardConfig, cx: &mut Context<Self>) -> Self {
         Self::with_source(config, PageSource::Config, cx)
     }
@@ -185,30 +210,6 @@ impl WebBoard {
             native_menu: None,
             #[cfg(target_os = "macos")]
             managed_session: |_, _| None,
-        }
-    }
-
-    #[cfg(target_os = "macos")]
-    fn fleet_site_selection(
-        &mut self,
-        service: fleet_sites::Service,
-        catalogue: &Catalog,
-        cx: &App,
-    ) -> Option<(String, String)> {
-        match service {
-            fleet_sites::Service::OfficerCode => self.officers.follow(
-                catalogue
-                    .selected()
-                    .and_then(|item| item.fleet_id.as_deref()),
-            ),
-            fleet_sites::Service::CliProxyApi => {
-                fleet_picker::Picks::selected(service, catalogue, cx)
-                    .map(|fleet| (fleet.id, fleet.address))
-                    .or_else(|| fleet_site_selection(service, catalogue))
-            }
-            fleet_sites::Service::AgentsView | fleet_sites::Service::Previews => {
-                fleet_site_selection(service, catalogue)
-            }
         }
     }
 
@@ -448,12 +449,20 @@ impl WebBoard {
     /// none yet.
     fn body(&self, cx: &mut Context<Self>) -> AnyElement {
         let tokens = Tokens::current(cx);
-        if self.fleet_site.is_some() && self.start.url.is_empty() {
+        if let Some(service) = self.fleet_site.filter(|_| self.start.url.is_empty()) {
+            let hint = match service {
+                fleet_sites::Service::OfficerCode => "No OfficerCode routes are configured.",
+                fleet_sites::Service::AgentsView
+                | fleet_sites::Service::CliProxyApi
+                | fleet_sites::Service::Previews => {
+                    "Select an initiative whose fleet offers this service."
+                }
+            };
             return feedback::empty(
                 &tokens,
                 INSTANCE,
                 format!("{} is unavailable", self.config.title),
-                "Select an initiative whose fleet offers this service.",
+                hint,
             )
             .into_any_element();
         }

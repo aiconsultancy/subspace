@@ -1,0 +1,7 @@
+{
+  "title": "One fleet opens without a Fleet picker",
+  "crop": [0, 0, 1600, 180],
+  "panels": [
+    { "image": "single-fleet.png" }
+  ]
+}

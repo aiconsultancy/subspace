@@ -1,4 +1,4 @@
-//! Fleet-specific web services selected by the existing initiative catalogue.
+//! Private fleet service routes from the profile and the initiative catalogue.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -156,6 +156,19 @@ impl Service {
                 _ => false,
             })
     }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn officer_fleets()
+-> impl Iterator<Item = (&'static str, &'static str, &'static Officer)> {
+    FLEETS
+        .get()
+        .into_iter()
+        .flatten()
+        .filter_map(|(fleet, sites)| {
+            let (id, officer) = sites.officer_code.first_key_value()?;
+            Some((fleet.as_str(), id.as_str(), officer))
+        })
 }
 
 #[cfg(target_os = "macos")]

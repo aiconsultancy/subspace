@@ -9,6 +9,9 @@ use subspace_framework::dashboard::Dashboard as _;
 
 use crate::WebBoard;
 
+#[cfg(target_os = "macos")]
+mod officer_code;
+
 const NAVIGATION: [&str; 4] = ["web-back", "web-forward", "web-reload", "web-home"];
 
 fn config(source: WebBoardSource) -> WebBoardConfig {
