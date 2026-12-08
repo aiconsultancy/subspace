@@ -12,7 +12,9 @@ use crate::fleet::Roster;
 use crate::fleet::tests::{agent as roster_agent, fleet};
 use crate::state::IrcState;
 use crate::thread_status::statuses;
-use crate::thread_status::tests::{joined, live, progress, request, room, said, ship};
+use subspace_irc_core::test_support::requests::{
+    joined, live, progress, request, room, said, ship,
+};
 
 fn reaction(buffer: &BufferKey, msgid: &str, value: &str, nick: &str) -> Update {
     let mut reaction = test_support::reaction(buffer.clone(), msgid, value, nick);

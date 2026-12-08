@@ -159,6 +159,53 @@ class FrameworkEdgeTests(Fixture):
                     self.assertTrue(any("test-support" in f for f in failures), failures)
                 self.packages[self.root / source]["dependencies"] = []
 
+    def test_internal_test_support_is_for_dev_dependencies_only(self) -> None:
+        for source, kind in product(("spaces/irc", "spaces/irc/crates/support",
+                                     "clients/nett", "products/subspace"), KINDS):
+            with self.subTest(source=source, kind=kind):
+                self.depend(source, name="subspace-clients-irc", kind=kind,
+                            path=str(self.root / "clients/irc"), features=["test-support"])
+                failures = self.failures()
+                if kind == "dev":
+                    self.assertEqual(failures, [])
+                else:
+                    self.assertEqual(len(failures), 1, failures)
+                    self.assertIn("test-support is permitted only on dev-dependencies",
+                                  failures[0])
+                self.packages[self.root / source]["dependencies"] = []
+        self.depend("spaces/irc", name="subspace-spaces-irc-crates-support",
+                    path=str(self.root / "spaces/irc/crates/support"),
+                    features=["test-support"])
+        self.assertTrue(any("test-support" in f for f in self.failures()),
+                        "a Space-owned crate's test support is for tests too")
+        self.packages[self.root / "spaces/irc"]["dependencies"] = []
+
+    def test_no_other_feature_forwards_test_support(self) -> None:
+        irc = self.packages[self.root / "spaces/irc"]
+        for kind in (None, "build"):
+            for target in ("subspace-spaces-irc-crates-support", "neutral"):
+                with self.subTest(kind=kind, target=target):
+                    self.depend("spaces/irc", name="subspace-spaces-irc-crates-support",
+                                kind=kind, rename=None if target != "neutral" else "neutral",
+                                path=str(self.root / "spaces/irc/crates/support"))
+                    irc["features"] = {"default": [f"{target}/test-support"]}
+                    failures = self.failures()
+                    self.assertEqual(len(failures), 1, failures)
+                    self.assertIn("feature default enables", failures[0])
+                    self.assertIn("only on dev-dependencies", failures[0])
+        irc["features"] = {"default": ["neutral?/test-support"]}
+        self.assertEqual(len(self.failures()), 1, "an optional forward counts too")
+        irc["features"] = {"default": ["test-support"], "test-support": []}
+        self.assertEqual(len(self.failures()), 1, "turning on its own test support counts too")
+        irc["features"] = {"test-support": ["neutral/test-support"],
+                           "default": ["neutral/other"]}
+        self.assertEqual(self.failures(), [], "its own test-support may forward")
+        self.depend("spaces/irc", name="serde", kind=None)
+        irc["features"] = {"default": ["serde/test-support"]}
+        self.assertEqual(self.failures(), [], "external crates are outside the rule")
+        irc.pop("features")
+        irc["dependencies"] = []
+
     def test_the_framework_lives_at_its_documented_path(self) -> None:
         self.depend("spaces/irc", name="subspace-framework",
                     path=str(self.root.parent / "elsewhere/subspace-framework"))

@@ -10536,9 +10536,20 @@ dependencies = [
  "subspace-client-fleet",
  "subspace-client-irc",
  "subspace-framework",
+ "subspace-irc-core",
  "tempfile",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "subspace-irc-core"
+version = "0.15.0"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+ "subspace-client-irc",
 ]
 
 [[package]]

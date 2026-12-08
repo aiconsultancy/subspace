@@ -7,8 +7,10 @@ use super::super::{StepKind, build};
 use super::{reply_ids, thread};
 use crate::fixtures::at;
 use crate::state::{Buffer, Entry};
-use crate::thread_status::tests::{joined, live, notice_from, progress, request, room, said, ship};
-use crate::thread_status::{Ending, Outcome, Stage};
+use crate::thread_status::{Ending, Outcome, Requests, Stage};
+use subspace_irc_core::test_support::requests::{
+    joined, live, notice_from, progress, request, room, said, ship,
+};
 
 #[test]
 fn folded_progress_is_a_step_and_never_a_reply() {
@@ -115,7 +117,7 @@ fn an_ending_kept_without_its_notices_says_the_earlier_steps_are_not_loaded() {
         line: request(&room, "first", 1),
         highlight: false,
     });
-    held.requests.load(&[(
+    held.requests = Requests::ended(&[(
         "first".to_owned(),
         Ending {
             outcome: Some(Outcome::Failed),
@@ -153,7 +155,7 @@ fn a_lone_ending_notice_still_says_the_earlier_steps_are_not_loaded() {
 
 #[test]
 fn a_follow_up_request_shows_its_own_steps_and_the_replies_to_it() {
-    use crate::thread_status::tests::follow_up;
+    use subspace_irc_core::test_support::requests::follow_up;
     let mut state = joined(vec![ship()]);
     live(
         &mut state,
@@ -223,7 +225,7 @@ fn a_kept_ending_is_the_end_whatever_notice_is_held() {
     }
     held.folded.insert(1);
     held.folded.insert(2);
-    held.requests.load(&[(
+    held.requests = Requests::ended(&[(
         "first".to_owned(),
         Ending {
             outcome: Some(Outcome::Failed),

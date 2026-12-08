@@ -50,5 +50,5 @@ fn exists(board: &Irc, buffer: &BufferKey, cx: &App) -> bool {
         return false;
     };
     let joined = found.joined || !matches!(buffer.target, Target::Channel(_));
-    joined && state.removed.get(buffer).is_none()
+    joined && state.removed().get(buffer).is_none()
 }

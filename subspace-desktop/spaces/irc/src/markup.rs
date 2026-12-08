@@ -9,6 +9,7 @@
 use std::ops::Range;
 
 use subspace_api_client::documents::{DocumentLink, supports_references};
+use subspace_irc_core::nick::is_mention_nick;
 
 mod issue;
 mod link;
@@ -35,8 +36,6 @@ pub(super) const BULLETS: &[&str] = &["- ", "* ", "• ", "+ "];
 const MAX_NUMBER_DIGITS: usize = 9;
 /// What indents a line in Markdown.
 const INDENT: &[char] = &[' ', '\t'];
-/// Nick characters beyond letters and digits (RFC 2812 `special` and `-`).
-const NICK_SPECIAL: &[char] = &['[', ']', '\\', '`', '_', '^', '{', '|', '}', '-'];
 
 /// Something in message text that the board can open.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -121,14 +120,6 @@ fn is_channel_name(name: &str) -> bool {
         && !name[1..].contains(NOT_IN_CHANNEL)
 }
 
-pub(crate) fn is_nick_char(character: char) -> bool {
-    character.is_alphanumeric() || NICK_SPECIAL.contains(&character)
-}
-
-pub(crate) fn is_nick(name: &str) -> bool {
-    !name.is_empty() && name.chars().all(is_nick_char)
-}
-
 /// What `word` holds: a pull request, a URL, a `#channel`, an
 /// `@member`, an issue identifier or, when it is the message's first word,
 /// `member:` or `member,` addressing someone.
@@ -187,7 +178,7 @@ fn named(core: &str, start: usize, mentions: &Mentions) -> Option<Found> {
         return Some(Found::Ref(range, Ref::Channel(core.to_owned())));
     }
     core.strip_prefix('@')
-        .filter(|nick| is_nick(nick) && mentions.contains(nick))
+        .filter(|nick| is_mention_nick(nick) && mentions.contains(nick))
         .map(|nick| Found::Ref(range, Ref::Nick(nick.to_owned())))
 }
 
@@ -211,7 +202,7 @@ fn issue(core: &str, start: usize, mentions: &Mentions) -> Option<Found> {
 /// `member:` or `member,` as the message's first word.
 fn addressed(word: &str, mentions: &Mentions, first: bool) -> Option<Found> {
     word.strip_suffix([':', ','])
-        .filter(|nick| first && is_nick(nick) && mentions.contains(nick))
+        .filter(|nick| first && is_mention_nick(nick) && mentions.contains(nick))
         .map(|nick| Found::Ref(0..nick.len(), Ref::Nick(nick.to_owned())))
 }
 

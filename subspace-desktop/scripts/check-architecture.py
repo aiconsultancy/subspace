@@ -88,9 +88,36 @@ def framework_violation(package: dict, dependency: dict,
     features = set(dependency["features"])
     if source[0] != "products" and features & HOST_FEATURES:
         return f"{edge}: only products may enable {', '.join(sorted(features & HOST_FEATURES))}"
-    if kind != "dev" and "test-support" in features:
-        return f"{edge}: test-support is permitted only on dev-dependencies"
+    return test_support_violation(package, dependency)
+
+
+def test_support_violation(package: dict, dependency: dict) -> str | None:
+    """Test support of the Framework or a crate here is for tests only."""
+    kind = dependency["kind"] or "normal"
+    if kind != "dev" and "test-support" in dependency["features"]:
+        return (f"{package['name']} -> {dependency['name']} ({kind}): "
+                "test-support is permitted only on dev-dependencies")
     return None
+
+
+def forwarded_test_support(package: dict) -> list[str]:
+    """No feature but the package's own test-support may turn test support
+    on, in itself or in the Framework or a crate here: Cargo enables a
+    forwarding feature, such as a default one, on normal and build edges."""
+    internal = {dependency.get("rename") or dependency["name"]
+                for dependency in package["dependencies"]
+                if "path" in dependency or dependency["name"] == FRAMEWORK}
+    failures = []
+    for feature, enables in package.get("features", {}).items():
+        if feature == "test-support":
+            continue
+        for entry in enables:
+            target, _, enabled = entry.partition("/")
+            if entry == "test-support" or (enabled == "test-support"
+                                           and target.rstrip("?") in internal):
+                failures.append(f"{package['name']} feature {feature} enables {entry}: "
+                                "test-support is permitted only on dev-dependencies")
+    return failures
 
 
 def internal_violation(directory: Path, package: dict, dependency: dict,
@@ -125,7 +152,8 @@ def dependency_violation(directory: Path, package: dict, dependency: dict,
                 f"through {FRAMEWORK}")
     if "path" not in dependency:
         return None
-    return internal_violation(directory, package, dependency, source)
+    return (internal_violation(directory, package, dependency, source)
+            or test_support_violation(package, dependency))
 
 
 def patch_violations(manifest: str) -> list[str]:
@@ -147,6 +175,7 @@ def violations(all_packages: dict[Path, dict]) -> list[str]:
     failures = [failure for manifest in MANIFESTS for failure in patch_violations(manifest)]
     for directory, package in all_packages.items():
         source = group(directory)
+        failures += forwarded_test_support(package)
         for dependency in package["dependencies"]:
             failure = dependency_violation(directory, package, dependency, source, local)
             if failure is not None:

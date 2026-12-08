@@ -11,6 +11,7 @@ subspace-api-client.workspace = true
 subspace-client-fleet.workspace = true
 subspace-framework.workspace = true
 subspace-client-irc.workspace = true
+subspace-irc-core = { path = "crates/core" }
 gpui-kit.workspace = true
 chrono.workspace = true
 hex.workspace = true
@@ -22,6 +23,7 @@ uuid.workspace = true
 [dev-dependencies]
 subspace-api-client = { workspace = true, features = ["test-support"] }
 subspace-client-irc = { workspace = true, features = ["test-support"] }
+subspace-irc-core = { path = "crates/core", features = ["test-support"] }
 subspace-client-fleet = { workspace = true, features = ["test-support"] }
 subspace-framework = { workspace = true, features = ["test-support"] }
 markdown = "=1.0.0"

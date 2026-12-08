@@ -1,0 +1,22 @@
+[package]
+name = "subspace-irc-core"
+description = "UI-free Channels state: networks, buffers, transcript lines and request status"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# Synthetic networks, lines and request fixtures, for other crates' tests:
+# enable it only on a dev-dependency.
+test-support = []
+
+[dependencies]
+subspace-client-irc.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

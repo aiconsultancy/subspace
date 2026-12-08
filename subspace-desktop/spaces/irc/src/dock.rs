@@ -143,7 +143,7 @@ pub(crate) fn close_retired(board: &Irc, retired: Vec<BufferKey>, cx: &mut Conte
             if board
                 .hub
                 .as_ref()
-                .is_some_and(|hub| hub.read(cx).state.joins.retired(&buffer))
+                .is_some_and(|hub| hub.read(cx).state.is_retired(&buffer))
             {
                 close(board, &buffer, window, cx);
             }

@@ -363,8 +363,7 @@ impl Hub {
             .as_ref()
             .is_some_and(|key| self.state.buffer(key).is_some_and(|buffer| buffer.joined));
         self.state
-            .joins
-            .focus(if joined { None } else { buffer.clone() });
+            .focus_join(if joined { None } else { buffer.clone() });
         if joined {
             self.state.opened = buffer;
         }

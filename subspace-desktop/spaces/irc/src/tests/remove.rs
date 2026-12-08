@@ -267,8 +267,7 @@ fn configured_channels(hub: &Entity<Hub>, cx: &mut TestAppContext) -> Option<Vec
 fn a_left_channel_is_not_joined_at_startup_until_settings_add_it_again(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     cx.update(|cx| subspace_framework::dashboard::prefs::init_file(None, cx));
-    let mut removed = Removed::default();
-    removed.insert(&channel("#subspace"), None);
+    let removed = Removed::of(&[channel("#subspace")]);
     cx.update(|cx| subspace_framework::dashboard::prefs::set(cx, REMOVED_KEY, removed.encode()));
     let mut saved = settings();
     saved.networks[0].channels = vec!["#crew".into(), "#subspace".into()];
@@ -283,7 +282,7 @@ fn a_left_channel_is_not_joined_at_startup_until_settings_add_it_again(cx: &mut 
     without.networks[0].channels = vec!["#crew".into()];
     let left = |hub: &Entity<Hub>, cx: &mut TestAppContext| {
         hub.read_with(cx, |hub, _| {
-            hub.state.removed.get(&channel("#subspace")).is_some()
+            hub.state.removed().get(&channel("#subspace")).is_some()
         })
     };
     hub.update(cx, |hub, cx| hub.apply(without.clone(), cx));

@@ -269,10 +269,10 @@ impl Hub {
         outbox: Outbox,
         initiatives: InitiativeIrc,
     ) -> Self {
-        let mut state = IrcState::new(&settings.networks, settings.highlights.clone());
         let saved_removed = removed.encode();
         let running = running::initial(&settings.networks, &removed);
-        state.removed = removed;
+        let state =
+            IrcState::with_removals(&settings.networks, settings.highlights.clone(), removed);
         Self {
             state,
             comms: Default::default(),
@@ -319,7 +319,7 @@ impl Hub {
 
     /// Writes the removals to the state file when they changed.
     fn save_removed(&mut self, cx: &mut App) {
-        let text = self.state.removed.encode();
+        let text = self.state.removed().encode();
         if text != self.saved_removed {
             prefs::set(cx, REMOVED_KEY, text.clone());
             self.saved_removed = text;

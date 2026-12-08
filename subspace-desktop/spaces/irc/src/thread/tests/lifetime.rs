@@ -11,7 +11,7 @@ use crate::fixtures::{at, channel, line, query};
 use crate::fleet::Roster;
 use crate::fleet::tests::{agent, fleet_with};
 use crate::state::LINE_CAP;
-use crate::thread_status::tests::{joined, live, request, room, ship};
+use subspace_irc_core::test_support::requests::{joined, live, request, room, ship};
 
 #[test]
 fn the_tab_is_offered_in_verified_fleet_channels_only() {

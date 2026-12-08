@@ -231,7 +231,7 @@ fn restoring_drops_a_conversation_removed_from_the_list(cx: &mut TestAppContext)
     open(&board, &query("mira"), Where::Below, cx);
     assert!(layout(&board, cx).buffers().contains(&query("mira")));
     // Removed while the saved layout still holds it, as after a crash.
-    hub.update(cx, |hub, _| hub.state.removed.insert(&query("mira"), None));
+    hub.update(cx, |hub, _| hub.state.remove(&query("mira")));
 
     board.update(cx, |board, cx| {
         board.dock.reset();

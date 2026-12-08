@@ -6,7 +6,9 @@ use subspace_client_irc::{BufferKey, Event};
 use super::{Thread, build};
 use crate::fixtures::{at, channel, message};
 use crate::state::IrcState;
-use crate::thread_status::tests::{follow_up, joined, live, progress, request, room, said, ship};
+use subspace_irc_core::test_support::requests::{
+    follow_up, joined, live, progress, request, room, said, ship,
+};
 
 /// The room's thread of `root`, as built now.
 fn thread(state: &IrcState, root: &str) -> Option<Thread> {
