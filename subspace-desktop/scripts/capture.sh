@@ -44,6 +44,8 @@
 #   CAPTURE_MANAGED_IRC=1     start loopback Ergo with the real IRC auth hook and one initiative;
 #                              use credential-error to show the failed credential read
 #   CAPTURE_HEADSCALE_SETTINGS=1  show the Headscale settings with paired fixture devices
+#   CAPTURE_PHONE_PAIRING=<creating|showing|expired|unconfirmed|paired|failed|signin-only>  the Headscale
+#                              settings, with Pair a phone or tablet in that state
 #   CAPTURE_FLEET_CHECKOUT=1  enable the repository checkout settings for the fixture admin
 #   CAPTURE_NO_MEMBERSHIPS=1   the Subspace API fixture's person belongs to no initiative
 #   CAPTURE_API_UNREACHABLE=1  the app's Subspace API address is a loopback port nothing listens on,
@@ -182,6 +184,9 @@ if [ -n "${CAPTURE_CHANGE_AFTER:-}" ]; then api_args+=(--change-after "$CAPTURE_
 if [ -n "${CAPTURE_DECISION_SCENARIO:-}" ]; then api_args+=(--decision-scenario "$CAPTURE_DECISION_SCENARIO"); fi
 if [ -n "${CAPTURE_IRC_CREDENTIAL:-}" ]; then api_args+=(--irc-credential); fi
 if [ -n "${CAPTURE_HEADSCALE_SETTINGS:-}" ]; then api_args+=(--headscale-settings); fi
+if [ -n "${CAPTURE_PHONE_PAIRING:-}" ]; then
+    api_args+=(--headscale-settings --phone-pairing "$CAPTURE_PHONE_PAIRING")
+fi
 if [ -n "${CAPTURE_FLEET_CHECKOUT:-}" ]; then api_args+=(--fleet-checkout); fi
 if [ -n "${CAPTURE_MEMBER_MANAGEMENT:-}" ]; then api_args+=(--member-management); fi
 if [ -n "${CAPTURE_NO_MEMBERSHIPS:-}" ]; then api_args+=(--no-memberships); fi
@@ -374,9 +379,15 @@ if [ -n "${CAPTURE_STARTUP_FAILURE:-}" ]; then
     fi
 fi
 if [ -n "${CAPTURE_MOVE_UNCONFIRMED:-}" ]; then app_env+=(SUBSPACE_CAPTURE_MOVE_UNCONFIRMED=1); fi
-if [ -n "${CAPTURE_HEADSCALE_SETTINGS:-}" ]; then
+if [ -n "${CAPTURE_HEADSCALE_SETTINGS:-}${CAPTURE_PHONE_PAIRING:-}" ]; then
     mkdir -p "$fixture/paired-profile"
-    printf '%s\n' '{"control_url":"https://headscale.example.test"}' >"$fixture/paired-profile/embedded-network.json"
+    if [ -n "${CAPTURE_PHONE_PAIRING:-}" ]; then
+        jq -n --rawfile api_ca_pem "$root/clients/subspace-api/tests/private-root.pem" \
+            '{control_url:"https://headscale.example.test",api_ca_pem:$api_ca_pem}' \
+            >"$fixture/paired-profile/embedded-network.json"
+    else
+        printf '%s\n' '{"control_url":"https://headscale.example.test"}' >"$fixture/paired-profile/embedded-network.json"
+    fi
     app_env+=("SUBSPACE_CAPTURE_HEADSCALE_PROFILE=$fixture/paired-profile")
 fi
 if [ -n "${CAPTURE_UPLOAD_SCENARIO:-}" ]; then

@@ -1,0 +1,20 @@
+{
+  "title": "Headscale settings offer Pair a phone or tablet",
+  "description": "A new action beside the existing invite actions opens the pairing screen.",
+  "background": "#212730",
+  "crop": [
+    516,
+    200,
+    1566,
+    1100
+  ],
+  "panels": [
+    {
+      "image": "phone-pair-entry-before.png"
+    },
+    {
+      "image": "phone-pair-entry.png"
+    }
+  ],
+  "layout": "side-by-side"
+}

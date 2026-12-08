@@ -1,5 +1,6 @@
 mod handoff;
 
+use super::phone_flow::self_invite;
 use super::{Message, Page, error_message};
 use gpui_kit::{AppContext as _, ClipboardItem, Context};
 use std::time::{Duration, SystemTime};
@@ -121,7 +122,7 @@ impl Page {
         let Some(url) = self
             .browser_url
             .clone()
-            .filter(|_| !self.working && !self.loading)
+            .filter(|_| !self.working && !self.loading && !self.self_invites_wait(cx))
         else {
             return;
         };
@@ -136,27 +137,37 @@ impl Page {
     }
 
     fn issue_browser_invite(&mut self, action: BrowserAction, url: Url, cx: &mut Context<Self>) {
+        let pairings = self.phone.clone();
         let generation = signed_in_generation();
         self.working = true;
         self.browser_invite = BrowserInvite::Issuing;
         self.message = None;
         cx.notify();
         cx.spawn(async move |page, cx| {
-            let result = cx
-                .background_spawn(async move {
-                    let api = Client::new()?;
-                    if signed_in_generation() != generation {
-                        return Err(Error::SignInNeeded);
-                    }
-                    api.issue_device_invite(None)
-                })
-                .await;
+            // Only the request to the API holds the self-invite slot; the
+            // browser hand-off comes after it.
+            let result = self_invite(&pairings, cx, move || {
+                let api = Client::new()?;
+                if signed_in_generation() != generation {
+                    return Err(Error::SignInNeeded);
+                }
+                api.issue_device_invite(None)
+            })
+            .await;
             _ = page.update(cx, |page, cx| {
                 page.working = false;
-                if generation == signed_in_generation() {
-                    page.deliver_browser_invite(action, url, result, cx);
-                } else {
-                    page.browser_invite = BrowserInvite::None;
+                match result {
+                    Some(result) if generation == signed_in_generation() => {
+                        page.deliver_browser_invite(action, url, result, cx);
+                    }
+                    Some(_) => page.browser_invite = BrowserInvite::None,
+                    None => {
+                        page.browser_invite = BrowserInvite::None;
+                        page.message = Some(Message::Browser(
+                            "Another invite request is still in flight. Try again when it has finished."
+                                .into(),
+                        ));
+                    }
                 }
                 cx.notify();
             });
@@ -292,6 +303,7 @@ mod tests {
         let record = InviteRecord {
             redeemed_at: Some("2026-01-01T00:00:00Z".parse().unwrap()),
             revoked_at: None,
+            redeemed_device: None,
         };
         let used = pending.resolved(id, Ok(record)).unwrap();
         assert_eq!(used.note().as_deref(), Some("Invite used. Browser paired."));

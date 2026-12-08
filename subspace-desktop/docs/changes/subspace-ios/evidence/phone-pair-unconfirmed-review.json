@@ -1,0 +1,16 @@
+{
+  "title": "Pair a phone or tablet: couldn't confirm",
+  "description": "The last status read at the deadline failed, so the screen hides the QR code and offers Check again, or a new invite, instead of calling the invite expired.",
+  "background": "#212730",
+  "crop": [
+    516,
+    200,
+    1566,
+    860
+  ],
+  "panels": [
+    {
+      "image": "phone-pair-unconfirmed.png"
+    }
+  ]
+}

@@ -1,5 +1,7 @@
 use super::{Page, SaveFailure};
-use crate::pairing_settings::{Member, member_invite::Draft, retained_page, update_page};
+use crate::pairing_settings::{
+    Member, lifecycle::SettingsView, member_invite::Draft, retained_page, update_page,
+};
 use gpui_kit::{App, Context, Entity, IntoElement, Render, TestAppContext, Window, div};
 use uuid::Uuid;
 
@@ -12,7 +14,17 @@ impl Render for Blank {
 }
 
 fn open_settings(window: &mut Window, cx: &mut App) -> Entity<Page> {
-    retained_page(window, cx).downcast::<Page>().ok().unwrap()
+    page_of(&retained_page(window, cx), cx)
+}
+
+fn page_of(view: &gpui_kit::AnyView, cx: &App) -> Entity<Page> {
+    view.clone()
+        .downcast::<SettingsView>()
+        .ok()
+        .unwrap()
+        .read(cx)
+        .0
+        .clone()
 }
 
 fn start_invite(window: &mut Window, cx: &mut App) -> Entity<Page> {

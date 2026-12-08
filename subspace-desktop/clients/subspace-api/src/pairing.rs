@@ -2,6 +2,7 @@
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::json;
+use std::time::Duration;
 use subspace_framework::core::Secret;
 use ureq::{
     Body,
@@ -44,6 +45,14 @@ pub struct Invite {
     network: Option<NetworkInvite>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RedeemedDevice {
+    pub id: Uuid,
+    /// The label stored when the device paired; the API allows none.
+    pub label: Option<String>,
+}
+
 pub enum MemberInvite {
     Issued { invite: Invite, member_id: Uuid },
     AlreadyCreated(Uuid),
@@ -74,9 +83,6 @@ impl NetworkInvite {
 }
 
 impl Invite {
-    fn is_expired(&self) -> bool {
-        self.expires_at <= Utc::now()
-    }
     pub fn expires_at(&self) -> DateTime<Utc> {
         self.expires_at
     }
@@ -104,6 +110,8 @@ pub struct InviteOptions {
 pub struct InviteRecord {
     pub redeemed_at: Option<DateTime<Utc>>,
     pub revoked_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub redeemed_device: Option<RedeemedDevice>,
 }
 
 #[derive(Deserialize)]
@@ -138,9 +146,43 @@ impl Client {
         self.get(&["me", "pairing", "invites", &id.to_string()], &[])
     }
 
+    /// Cancels a pending invite. A 200 cancelled it, whatever its body; 404 and
+    /// 409 mean it was already final or not the caller's, so they succeed too.
+    pub fn cancel_own_pairing_invite(&self, id: Uuid) -> Result<(), Error> {
+        self.pairing_available()?;
+        let url = self.endpoint(&["me", "pairing", "invites", &id.to_string()], &[])?;
+        let response =
+            transport::delete(self, &url, transport::READ_TIMEOUT).map_err(|_| Error::Network)?;
+        if matches!(
+            response.status(),
+            StatusCode::NOT_FOUND | StatusCode::CONFLICT
+        ) {
+            return Ok(());
+        }
+        transport::check_response(response).map(|_| ())
+    }
+
     /// Issues a sign-in invite once. Only the issuing response contains its code.
     pub fn issue_device_invite(&self, member: Option<Uuid>) -> Result<Invite, Error> {
         self.request_device_invite(member, None)
+    }
+
+    /// Issues a 5-minute invite for pairing a phone or tablet. Unlike the
+    /// other invites, its Headscale grant is not checked here: the caller
+    /// checks it, so that it still has the invite's ID to cancel one that
+    /// came back without the grant it asked for. Returns how long the invite
+    /// has left by the API's clock, so a caller can count it down without
+    /// trusting this device's wall clock.
+    pub fn issue_phone_invite(
+        &self,
+        coordinator: Option<&str>,
+    ) -> Result<(Invite, Duration), Error> {
+        let response = self.post_invite(
+            &["me", "pairing", "invites"],
+            json!({ "expiresInSeconds": 300 }),
+            coordinator,
+        )?;
+        self.read_invite(response, None)
     }
 
     pub fn issue_headscale_invite(
@@ -173,7 +215,7 @@ impl Client {
                 _ => Err(Error::UnexpectedStatus(StatusCode::CONFLICT.as_u16())),
             };
         }
-        let invite = self.read_invite(response, coordinator)?;
+        let (invite, _) = self.read_invite(response, coordinator)?;
         let member_id = invite.member_id.ok_or(Error::InvalidResponse)?;
         Ok(MemberInvite::Issued { invite, member_id })
     }
@@ -198,6 +240,7 @@ impl Client {
     ) -> Result<Invite, Error> {
         let response = self.post_invite(path, body, coordinator)?;
         self.read_invite(response, coordinator)
+            .map(|(invite, _)| invite)
     }
 
     fn post_invite(
@@ -215,12 +258,24 @@ impl Client {
             .map_err(|error| crate::route::blocking_failure(&error))
     }
 
+    /// Reads an issued invite and how long it has left. Expiry is judged by the
+    /// API's clock when the response gives one, so a fresh invite is kept when
+    /// this device's clock runs ahead.
     fn read_invite(
         &self,
         response: Response<Body>,
         coordinator: Option<&str>,
-    ) -> Result<Invite, Error> {
+    ) -> Result<(Invite, Duration), Error> {
+        let server_date = response
+            .headers()
+            .get("date")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| DateTime::parse_from_rfc2822(value).ok())
+            .map(|date| date.with_timezone(&Utc));
         let invite: Invite = self.read(transport::check_response(response)?)?;
+        let time_left = (invite.expires_at - server_date.unwrap_or_else(Utc::now))
+            .to_std()
+            .unwrap_or_default();
         let valid = invite
             .invite
             .expose()
@@ -232,7 +287,7 @@ impl Client {
                         .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
             });
         if !valid
-            || invite.is_expired()
+            || time_left.is_zero()
             || (coordinator.is_some_and(|coordinator| {
                 invite
                     .network()
@@ -241,7 +296,7 @@ impl Client {
         {
             return Err(Error::InvalidResponse);
         }
-        Ok(invite)
+        Ok((invite, time_left))
     }
 
     /// Revokes a device's Subspace sign-in. The coordinator has its own node records.

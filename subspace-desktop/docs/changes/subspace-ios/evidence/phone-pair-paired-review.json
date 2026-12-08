@@ -1,0 +1,16 @@
+{
+  "title": "Pair a phone or tablet: paired",
+  "description": "The invite status reports the redeemed device, shown by its label.",
+  "background": "#212730",
+  "crop": [
+    516,
+    200,
+    1566,
+    860
+  ],
+  "panels": [
+    {
+      "image": "phone-pair-paired.png"
+    }
+  ]
+}

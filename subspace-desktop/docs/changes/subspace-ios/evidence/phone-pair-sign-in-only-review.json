@@ -1,0 +1,16 @@
+{
+  "title": "Pair a phone or tablet: sign-in invite",
+  "description": "Without the managed coordinator, the link has no Headscale key and the screen says the device must already reach the private network.",
+  "background": "#212730",
+  "crop": [
+    516,
+    200,
+    1566,
+    860
+  ],
+  "panels": [
+    {
+      "image": "phone-pair-sign-in-only.png"
+    }
+  ]
+}

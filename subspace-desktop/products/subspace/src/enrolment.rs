@@ -33,6 +33,16 @@ pub(crate) fn use_profile(profile: &Path) {
     }
 }
 
+/// The profile's private API certificate, which a phone pairing link pins.
+pub(crate) fn api_ca_pem() -> Option<String> {
+    TEMPLATE.get()?["api_ca_pem"].as_str().map(str::to_owned)
+}
+
+/// The profile's private IRC certificate, which must match the API's pin.
+pub(crate) fn irc_ca_pem() -> Option<String> {
+    TEMPLATE.get()?["irc_ca_pem"].as_str().map(str::to_owned)
+}
+
 pub(crate) fn coordinator() -> Option<String> {
     TEMPLATE.get()?["control_url"].as_str().and_then(origin)
 }

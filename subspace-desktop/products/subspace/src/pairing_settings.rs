@@ -1,8 +1,19 @@
 //! Settings for Subspace sign-in on a Headscale-connected fleet.
+//!
+//! Every invite for the signed-in person, whether for a phone, a
+//! workstation, a sign-in or a browser, is requested in one slot per
+//! account (`self_invites`), held by the app's phone pairing coordinator
+//! (`phone_flow`), because the API revokes a person's earlier pending
+//! invites when it issues one.
 mod browser;
 mod invite;
 mod lifecycle;
 mod member_invite;
+mod phone;
+mod phone_api;
+mod phone_flow;
+mod phone_view;
+mod self_invites;
 mod view;
 
 use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectItem, SelectState};
@@ -10,7 +21,7 @@ use gpui_kit::{
     AnyWindowHandle, AppContext as _, Context, Entity, PromptLevel, SharedString, Subscription,
     Window,
 };
-use lifecycle::{InviteOptions, Message, retained_page, update_page};
+use lifecycle::{InviteOptions, Message, error_message, retained_page, update_page};
 use subspace_api_client::issue_writes::{ChoiceSource, IssueSaveError};
 use subspace_api_client::{Client, Error, pairing::Device, signed_in_generation};
 use subspace_framework::{lucide::IconName, shell::SettingsExtension};
@@ -46,6 +57,9 @@ struct Page {
     invite_network: InviteNetwork,
     browser_url: Option<url::Url>,
     browser_invite: browser::BrowserInvite,
+    /// The app's one phone pairing, which this page renders.
+    phone: Entity<phone_flow::PhonePairings>,
+    _phone_events: [Subscription; 2],
     selected: Option<Uuid>,
     devices: Vec<Device>,
     loading: bool,
@@ -69,6 +83,15 @@ impl Page {
         });
         let selection = Self::subscribe_selection(&people, window, cx);
         let selected = message.as_ref().and_then(Message::recovery_member);
+        let phone = phone_flow::coordinator(cx);
+        let phone_events = [
+            cx.observe(&phone, |_, _, cx| cx.notify()),
+            cx.subscribe(&phone, |page: &mut Self, _, _: &phone_flow::Paired, cx| {
+                if page.selected.is_none() {
+                    page.load_devices(cx);
+                }
+            }),
+        ];
         let mut page = Self {
             window: window.window_handle(),
             account: signed_in_generation(),
@@ -79,6 +102,8 @@ impl Page {
             invite_network: InviteNetwork::Unavailable,
             browser_url: None,
             browser_invite: browser::BrowserInvite::None,
+            phone,
+            _phone_events: phone_events,
             selected,
             devices: Vec::new(),
             loading: true,
@@ -284,15 +309,4 @@ fn member_choices(api: &Client, current: &str) -> Result<Vec<Member>, IssueSaveE
         },
     );
     Ok(rows)
-}
-
-fn error_message(error: Error) -> String {
-    match error {
-        Error::SignInNeeded => {
-            "The fleet refused this device's sign-in. Ask your fleet administrator for help.".into()
-        }
-        Error::Forbidden => "You do not have permission to manage these devices.".into(),
-        Error::NotFound => "Device management is unavailable on this fleet.".into(),
-        _ => error.to_string(),
-    }
 }

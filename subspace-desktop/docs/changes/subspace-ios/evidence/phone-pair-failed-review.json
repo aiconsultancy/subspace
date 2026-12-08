@@ -1,0 +1,16 @@
+{
+  "title": "Pair a phone or tablet: invite failed",
+  "description": "The API refused the invite; Try again asks for a new one.",
+  "background": "#212730",
+  "crop": [
+    516,
+    200,
+    1566,
+    860
+  ],
+  "panels": [
+    {
+      "image": "phone-pair-failed.png"
+    }
+  ]
+}
