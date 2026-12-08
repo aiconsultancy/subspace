@@ -154,9 +154,10 @@ pub struct IrcState {
     /// board to show.
     pub opened: Option<BufferKey>,
     /// Channels left and private conversations closed from the list, which
-    /// stay out of it until joined, opened or messaged again. The hub loads
-    /// and saves it with the state file.
-    pub removed: Removed,
+    /// stay out of it until joined, opened or messaged again. Only
+    /// [`IrcState::remove`] records one, so a removed buffer is never still
+    /// held. The hub loads and saves it with the state file.
+    removed: Removed,
     /// Every network's public channels from its last `LIST`. The hub loads
     /// and saves them in a cache file.
     pub directories: Directories,
@@ -194,6 +195,30 @@ impl IrcState {
                 .insert(server_key(&config.id), Buffer::default());
         }
         state
+    }
+
+    /// [`Self::new`], keeping the removals an earlier run saved out of the
+    /// list.
+    pub fn with_removals(
+        configs: &[NetworkConfig],
+        highlights: Vec<String>,
+        removed: Removed,
+    ) -> Self {
+        Self {
+            removed,
+            ..Self::new(configs, highlights)
+        }
+    }
+
+    /// The channels left and private conversations closed from the list.
+    pub fn removed(&self) -> &Removed {
+        &self.removed
+    }
+
+    /// Forgets `buffer`'s removal, so the runtime may join it again. True
+    /// when it was removed.
+    pub fn forget_removal(&mut self, buffer: &BufferKey) -> bool {
+        self.removed.forget(buffer)
     }
 
     /// Follows a new configuration: networks keep their buffers and state

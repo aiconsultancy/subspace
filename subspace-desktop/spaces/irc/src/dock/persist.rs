@@ -113,7 +113,7 @@ pub(super) fn restore(board: &mut Irc, window: &mut Window, cx: &mut Context<Irc
     let removed = board
         .hub
         .as_ref()
-        .map(|hub| hub.read(cx).state.removed.clone())
+        .map(|hub| hub.read(cx).state.removed().clone())
         .unwrap_or_default();
     let mut layout = layout::decode(prefs::get(cx, KEY).as_deref()).unwrap_or_default();
     layout.prune(&|buffer| {

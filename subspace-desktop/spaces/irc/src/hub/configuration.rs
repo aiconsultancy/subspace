@@ -83,7 +83,7 @@ impl Hub {
     pub(crate) fn rerun(&mut self) {
         self.run(running::initial(
             &self.applied.networks,
-            &self.state.removed,
+            self.state.removed(),
         ));
         self.send_anchors();
     }
@@ -111,13 +111,13 @@ impl Hub {
             .map(|network| network.id.clone())
             .collect();
         for channel in running::added_channels(&self.applied.networks, &settings.networks) {
-            self.state.removed.forget(&channel);
+            self.state.forget_removal(&channel);
         }
         let held = self.recall.hold(started, &settings.networks);
         let networks = running::next(
             (&self.applied.networks, &settings.networks),
             &self.running,
-            &self.state.removed,
+            self.state.removed(),
         );
         self.run(networks);
         self.state

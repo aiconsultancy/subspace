@@ -314,7 +314,8 @@ impl Hub {
         self.recall.keep_endings(&mut self.state);
         self.comms.refresh(&self.state);
         let applied = &self.applied.networks;
-        let networks = super::running::next((applied, applied), &self.running, &self.state.removed);
+        let networks =
+            super::running::next((applied, applied), &self.running, self.state.removed());
         self.run(networks);
         for network in started {
             let anchors = self.state.anchors(&network);

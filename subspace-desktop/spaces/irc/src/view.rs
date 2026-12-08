@@ -198,7 +198,7 @@ pub(crate) fn show_notified(board: &mut Irc, buffer: &BufferKey, cx: &mut Contex
     let removed = board
         .hub
         .as_ref()
-        .is_some_and(|hub| hub.read(cx).state.removed.get(buffer).is_some());
+        .is_some_and(|hub| hub.read(cx).state.removed().get(buffer).is_some());
     match (&buffer.target, removed) {
         (_, false) => reveal(board, buffer, cx),
         (Target::Query(nick), true) => board.open_query(&buffer.network, nick, cx),

@@ -283,7 +283,7 @@ fn a_left_channel_is_not_joined_at_startup_until_settings_add_it_again(cx: &mut 
     without.networks[0].channels = vec!["#crew".into()];
     let left = |hub: &Entity<Hub>, cx: &mut TestAppContext| {
         hub.read_with(cx, |hub, _| {
-            hub.state.removed.get(&channel("#subspace")).is_some()
+            hub.state.removed().get(&channel("#subspace")).is_some()
         })
     };
     hub.update(cx, |hub, cx| hub.apply(without.clone(), cx));
