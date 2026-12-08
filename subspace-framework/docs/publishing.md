@@ -158,16 +158,17 @@ registry instead.
 1. In `subspace-desktop/Cargo.toml`, `[workspace.dependencies]`:
 
    ```toml
-   subspace-framework = { version = "0.1.0", default-features = false }
+   subspace-framework = { version = "<version>", default-features = false }
    ```
 
-   (delete `path = "../subspace-framework", `; keep `default-features = false`,
-   because each member enables `space` or `client` itself).
+   (delete `path = "../subspace-framework", `, replace `<version>` with the
+   Framework release, and keep `default-features = false`, because each
+   member enables `space` or `client` itself).
 2. In `terminal/panel/Cargo.toml` and `terminal/runtime/Cargo.toml`, remove
    only `path = "../../../subspace-framework", `; leave their default
    features as they are, because those excluded workspaces need `space`.
    The chosen release must be the first Framework release that contains the
-   `client` feature, which `subspace-api-client` enables.
+   `client` feature, or a later one.
 3. If the chosen release predates the `gpui-kit-text-patch` feature, remove
    that feature from `products/subspace/Cargo.toml`.
 4. Refresh the three lockfiles. Cargo makes the smallest change a manifest
