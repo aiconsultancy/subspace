@@ -10332,7 +10332,10 @@ dependencies = [
 name = "subspace-client-route"
 version = "0.15.0"
 dependencies = [
+ "core-foundation 0.10.1",
  "rustls",
+ "rustls-platform-verifier",
+ "security-framework",
  "sha2 0.11.1",
  "subspace-proxy-fixture",
  "thiserror 2.0.21",

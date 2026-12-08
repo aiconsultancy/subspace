@@ -8,6 +8,7 @@ use std::{
     fmt,
     io::{self, Read, Write},
     net::{IpAddr, SocketAddr},
+    sync::{Arc, OnceLock},
 };
 
 use tokio::{
@@ -35,12 +36,32 @@ const PORT_BYTES: usize = 2;
 const IPV4_BYTES: usize = 4;
 const IPV6_BYTES: usize = 16;
 
-/// A SOCKS5 proxy on this computer and its credentials.
-#[derive(Clone, PartialEq, Eq)]
+/// A SOCKS5 proxy on this computer and its credentials. Once the proxy
+/// refuses the credentials or answers outside the protocol, this value and
+/// its clones fail at once without contacting it again: the host must
+/// supply a new one, such as after the node restarts.
+#[derive(Clone)]
 pub struct Socks5 {
     address: SocketAddr,
     username: Vec<u8>,
     password: Vec<u8>,
+    refused: Arc<OnceLock<Refusal>>,
+}
+
+/// Two values are the same proxy whatever either has seen.
+impl PartialEq for Socks5 {
+    fn eq(&self, other: &Self) -> bool {
+        (self.address, &self.username, &self.password)
+            == (other.address, &other.username, &other.password)
+    }
+}
+
+impl Eq for Socks5 {}
+
+#[derive(Debug, Clone, Copy)]
+enum Refusal {
+    Authentication,
+    Protocol,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -69,11 +90,42 @@ pub enum Socks5Error {
     InvalidDestination,
 }
 
+/// RFC 1928 replies that trying again will not change: the connection is
+/// not allowed, or the command or address type is not supported.
+const PERMANENT_REPLIES: [u8; 3] = [2, 7, 8];
+
 impl Socks5Error {
     /// Whether trying again with the same proxy and credentials may work.
     /// A refusal of the credentials or a broken proxy never mends itself.
     pub fn retryable(&self) -> bool {
-        matches!(self, Self::Unreachable(_) | Self::Destination(_))
+        match self {
+            Self::Unreachable(_) => true,
+            Self::Destination(reply) => !PERMANENT_REPLIES.contains(reply),
+            _ => false,
+        }
+    }
+
+    /// Whether the proxy refuses this route as a whole, so that nothing
+    /// more should go through it until the host supplies a new one.
+    pub fn refuses_route(&self) -> bool {
+        matches!(self, Self::Authentication | Self::Protocol)
+    }
+
+    fn refusal(&self) -> Option<Refusal> {
+        match self {
+            Self::Authentication => Some(Refusal::Authentication),
+            Self::Protocol => Some(Refusal::Protocol),
+            _ => None,
+        }
+    }
+}
+
+impl Refusal {
+    fn error(self) -> Socks5Error {
+        match self {
+            Self::Authentication => Socks5Error::Authentication,
+            Self::Protocol => Socks5Error::Protocol,
+        }
     }
 }
 
@@ -93,6 +145,7 @@ impl Socks5 {
             address,
             username: username.as_bytes().to_vec(),
             password: password.as_bytes().to_vec(),
+            refused: Arc::default(),
         })
     }
 
@@ -103,10 +156,28 @@ impl Socks5 {
     /// Opens a connection to `host` and `port` through the proxy.
     pub async fn connect(&self, host: &str, port: u16) -> Result<TcpStream, Socks5Error> {
         let request = Self::request(host, port)?;
+        self.check()?;
         let mut stream = TcpStream::connect(self.address).await?;
         stream.set_nodelay(true)?;
-        self.negotiate(&mut stream, &request).await?;
+        let negotiated = self.negotiate(&mut stream, &request).await;
+        self.record(negotiated)?;
         Ok(stream)
+    }
+
+    /// The refusal this proxy gave before, if any: a caller that opens its
+    /// own connection to the proxy asks this first.
+    pub fn check(&self) -> Result<(), Socks5Error> {
+        self.refused
+            .get()
+            .map_or(Ok(()), |refusal| Err(refusal.error()))
+    }
+
+    /// Keeps a refusal of the whole route for every later connection.
+    fn record(&self, result: Result<(), Socks5Error>) -> Result<(), Socks5Error> {
+        if let Some(refusal) = result.as_ref().err().and_then(Socks5Error::refusal) {
+            let _ = self.refused.set(refusal);
+        }
+        result
     }
 
     /// The handshake on a blocking connection to the proxy that the caller
@@ -118,11 +189,21 @@ impl Socks5 {
         port: u16,
     ) -> Result<(), Socks5Error> {
         let request = Self::request(host, port)?;
+        self.check()?;
+        let negotiated = self.negotiate_blocking(stream, &request);
+        self.record(negotiated)
+    }
+
+    fn negotiate_blocking<S: Read + Write>(
+        &self,
+        stream: &mut S,
+        request: &[u8],
+    ) -> Result<(), Socks5Error> {
         stream.write_all(&GREETING)?;
         method(read_array(stream)?)?;
         stream.write_all(&self.authentication())?;
         authenticated(read_array(stream)?)?;
-        stream.write_all(&request)?;
+        stream.write_all(request)?;
         let bound = bound_address(read_array(stream)?)?;
         skip_bound(stream, bound)?;
         Ok(())

@@ -5,6 +5,7 @@
 //! the next connection uses the new one.
 mod ca;
 mod socks5;
+pub mod tls;
 
 pub use ca::{InvalidCa, PrivateCa};
 pub use socks5::{InvalidProxy, Socks5, Socks5Error};

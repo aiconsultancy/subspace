@@ -30,6 +30,8 @@ pub struct TlsDestination {
     pub ca_der: CertificateDer<'static>,
     /// The test CA's SHA-256 fingerprint in lower-case hexadecimal.
     pub ca_fingerprint: String,
+    /// The server's own certificate, which the test CA issued.
+    pub leaf_der: CertificateDer<'static>,
     /// Completed handshakes.
     pub handshakes: Arc<AtomicUsize>,
 }
@@ -48,9 +50,20 @@ impl TlsDestination {
 /// After each handshake, a `reply` is sent once the request head has been
 /// read. Without one, the connection is drained until the client closes it.
 // qual:api — the client tests use this fixture as their TLS destination.
-// qual:allow(complexity, error_handling) reason: "Fixture setup panics on a bad harness, and it runs only in tests."
 pub async fn tls_destination(host: &str, reply: Option<&'static [u8]>) -> TlsDestination {
-    let (ca_pem, ca_der, acceptor) = tls_acceptor(host);
+    start(host, reply, false).await
+}
+
+/// Like [`tls_destination`], but after its `reply` the server keeps the
+/// connection open and sends nothing more, as a stalled stream would.
+// qual:api — the update stream test needs a server that goes silent.
+pub async fn tls_destination_stalling(host: &str, reply: &'static [u8]) -> TlsDestination {
+    start(host, Some(reply), true).await
+}
+
+// qual:allow(complexity, error_handling) reason: "Fixture setup panics on a bad harness, and it runs only in tests."
+async fn start(host: &str, reply: Option<&'static [u8]>, hold: bool) -> TlsDestination {
+    let (ca_pem, ca_der, leaf_der, acceptor) = tls_acceptor(host);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let handshakes = Arc::new(AtomicUsize::new(0));
@@ -58,7 +71,7 @@ pub async fn tls_destination(host: &str, reply: Option<&'static [u8]>) -> TlsDes
     tokio::spawn(async move {
         while let Ok((socket, _)) = listener.accept().await {
             let (acceptor, counted) = (acceptor.clone(), counted.clone());
-            tokio::spawn(async move { serve(acceptor, socket, reply, counted).await });
+            tokio::spawn(async move { serve(acceptor, socket, (reply, hold), counted).await });
         }
     });
     let ca_fingerprint = Sha256::digest(&ca_der)
@@ -69,13 +82,21 @@ pub async fn tls_destination(host: &str, reply: Option<&'static [u8]>) -> TlsDes
         address,
         ca_pem,
         ca_der,
+        leaf_der,
         ca_fingerprint,
         handshakes,
     }
 }
 
 // qual:allow(complexity, error_handling) reason: "Fixture setup panics on a bad harness, and it runs only in tests."
-fn tls_acceptor(host: &str) -> (String, CertificateDer<'static>, TlsAcceptor) {
+fn tls_acceptor(
+    host: &str,
+) -> (
+    String,
+    CertificateDer<'static>,
+    CertificateDer<'static>,
+    TlsAcceptor,
+) {
     let ca_key = rcgen::KeyPair::generate().unwrap();
     let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
     ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
@@ -98,6 +119,7 @@ fn tls_acceptor(host: &str) -> (String, CertificateDer<'static>, TlsAcceptor) {
     (
         ca.pem(),
         ca.der().clone(),
+        leaf.der().clone(),
         TlsAcceptor::from(Arc::new(config)),
     )
 }
@@ -105,7 +127,7 @@ fn tls_acceptor(host: &str) -> (String, CertificateDer<'static>, TlsAcceptor) {
 async fn serve(
     acceptor: TlsAcceptor,
     socket: TcpStream,
-    reply: Option<&[u8]>,
+    (reply, hold): (Option<&[u8]>, bool),
     handshakes: Arc<AtomicUsize>,
 ) {
     let Ok(mut tls) = acceptor.accept(socket).await else {
@@ -116,13 +138,19 @@ async fn serve(
         Some(reply) => {
             let _ = read_head(&mut tls).await;
             let _ = tls.write_all(reply).await;
-            let _ = tls.shutdown().await;
+            if hold {
+                drain(&mut tls).await;
+            } else {
+                let _ = tls.shutdown().await;
+            }
         }
-        None => {
-            let mut sink = [0; DRAIN_BUFFER_BYTES];
-            while matches!(tls.read(&mut sink).await, Ok(read) if read > 0) {}
-        }
+        None => drain(&mut tls).await,
     }
+}
+
+async fn drain<S: AsyncRead + Unpin>(stream: &mut S) {
+    let mut sink = [0; DRAIN_BUFFER_BYTES];
+    while matches!(stream.read(&mut sink).await, Ok(read) if read > 0) {}
 }
 
 async fn read_head<S: AsyncRead + Unpin>(stream: &mut S) -> io::Result<()> {

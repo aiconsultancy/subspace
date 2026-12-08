@@ -1,6 +1,7 @@
 use super::{Socks5, Socks5Error};
 use std::io::{self, Read, Write};
-use subspace_proxy_fixture::{ATYP_DOMAIN, Answer, Requests, socks5_proxy, tls_destination};
+
+mod asynchronous;
 
 const USERNAME: &str = "tsnet";
 const PASSWORD: &str = "proxy-password-for-tests";
@@ -216,27 +217,52 @@ fn credentials_never_print() {
     }
 }
 
-#[tokio::test]
-async fn connects_through_a_proxy_by_host_name() {
-    let destination = tls_destination("irc.example.invalid", None).await;
-    let requests = Requests::default();
-    let address = socks5_proxy(
-        destination.address,
-        Answer::Credentials(USERNAME, PASSWORD),
-        requests.clone(),
-    )
-    .await;
-    let proxy = Socks5::new(address, USERNAME, PASSWORD).unwrap();
-    proxy.connect("irc.example.invalid", 6697).await.unwrap();
-    assert_eq!(
-        *requests.lock().unwrap(),
-        vec![(ATYP_DOMAIN, "irc.example.invalid".to_owned(), 6697)]
-    );
-    let wrong = Socks5::new(address, USERNAME, "wrong-password").unwrap();
-    let error = wrong
-        .connect("irc.example.invalid", 6697)
-        .await
+#[test]
+fn a_refused_route_fails_at_once_until_the_host_supplies_a_new_one() {
+    let refused = proxy();
+    let mut stream = Scripted::new(&[CHOSE_PASSWORD, &[1, 1]]);
+    let error = refused
+        .handshake(&mut stream, "api.example.invalid", 443)
         .unwrap_err();
-    assert!(matches!(error, Socks5Error::Authentication), "{error:?}");
-    assert_eq!(requests.lock().unwrap().len(), 1);
+    assert!(error.refuses_route());
+    for attempt in [refused.clone(), refused] {
+        let mut silent = Scripted::new(&[]);
+        let error = attempt
+            .handshake(&mut silent, "api.example.invalid", 443)
+            .unwrap_err();
+        assert!(matches!(error, Socks5Error::Authentication), "{error:?}");
+        assert!(silent.sent.is_empty(), "the proxy is not asked again");
+    }
+    let replacement = proxy();
+    assert_eq!(
+        replacement,
+        proxy(),
+        "equality ignores what a value has seen"
+    );
+    let (result, _) = handshake(&[CHOSE_PASSWORD, ACCEPTED, CONNECTED_V4], "a.invalid", 443);
+    result.unwrap();
+}
+
+#[test]
+fn only_transient_replies_are_retried_and_none_refuses_the_route() {
+    for (reply, retryable) in [
+        (1, true),
+        (2, false),
+        (3, true),
+        (4, true),
+        (5, true),
+        (6, true),
+        (7, false),
+        (8, false),
+    ] {
+        let error = Socks5Error::Destination(reply);
+        assert_eq!(error.retryable(), retryable, "reply {reply}");
+        assert!(!error.refuses_route());
+    }
+    let (result, _) = handshake(
+        &[CHOSE_PASSWORD, ACCEPTED, &[5, 2, 0, 1, 0, 0, 0, 0, 0, 0]],
+        "a.invalid",
+        443,
+    );
+    assert!(matches!(result, Err(Socks5Error::Destination(2))));
 }

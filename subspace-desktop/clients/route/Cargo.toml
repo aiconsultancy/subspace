@@ -13,6 +13,14 @@ sha2.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "net"] }
 
+# System trust without network fetches on a SOCKS5 route; see src/tls.rs.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+core-foundation = "0.10"
+security-framework = "3"
+
+[target.'cfg(not(target_vendor = "apple"))'.dependencies]
+rustls-platform-verifier.workspace = true
+
 [dev-dependencies]
 subspace-proxy-fixture = { path = "../proxy-fixture" }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
