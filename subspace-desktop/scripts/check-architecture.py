@@ -88,8 +88,15 @@ def framework_violation(package: dict, dependency: dict,
     features = set(dependency["features"])
     if source[0] != "products" and features & HOST_FEATURES:
         return f"{edge}: only products may enable {', '.join(sorted(features & HOST_FEATURES))}"
-    if kind != "dev" and "test-support" in features:
-        return f"{edge}: test-support is permitted only on dev-dependencies"
+    return test_support_violation(package, dependency)
+
+
+def test_support_violation(package: dict, dependency: dict) -> str | None:
+    """Test support of the Framework or a crate here is for tests only."""
+    kind = dependency["kind"] or "normal"
+    if kind != "dev" and "test-support" in dependency["features"]:
+        return (f"{package['name']} -> {dependency['name']} ({kind}): "
+                "test-support is permitted only on dev-dependencies")
     return None
 
 
@@ -125,7 +132,8 @@ def dependency_violation(directory: Path, package: dict, dependency: dict,
                 f"through {FRAMEWORK}")
     if "path" not in dependency:
         return None
-    return internal_violation(directory, package, dependency, source)
+    return (internal_violation(directory, package, dependency, source)
+            or test_support_violation(package, dependency))
 
 
 def patch_violations(manifest: str) -> list[str]:

@@ -159,6 +159,26 @@ class FrameworkEdgeTests(Fixture):
                     self.assertTrue(any("test-support" in f for f in failures), failures)
                 self.packages[self.root / source]["dependencies"] = []
 
+    def test_internal_test_support_is_for_dev_dependencies_only(self) -> None:
+        for source, kind in product(("spaces/irc", "spaces/irc/crates/support",
+                                     "clients/nett", "products/subspace"), KINDS):
+            with self.subTest(source=source, kind=kind):
+                self.depend(source, name="subspace-clients-irc", kind=kind,
+                            path=str(self.root / "clients/irc"), features=["test-support"])
+                failures = self.failures()
+                if kind == "dev":
+                    self.assertEqual(failures, [])
+                else:
+                    self.assertEqual(len(failures), 1, failures)
+                    self.assertIn("test-support is permitted only on dev-dependencies",
+                                  failures[0])
+                self.packages[self.root / source]["dependencies"] = []
+        self.depend("spaces/irc", name="subspace-spaces-irc-crates-support",
+                    path=str(self.root / "spaces/irc/crates/support"),
+                    features=["test-support"])
+        self.assertTrue(any("test-support" in f for f in self.failures()),
+                        "a Space-owned crate's test support is for tests too")
+
     def test_the_framework_lives_at_its_documented_path(self) -> None:
         self.depend("spaces/irc", name="subspace-framework",
                     path=str(self.root.parent / "elsewhere/subspace-framework"))
