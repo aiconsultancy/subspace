@@ -21,7 +21,9 @@ the current search, and stars a repository from the wider results.
 The Twilight Two fixture captures show [the original search](evidence/before-query.png),
 [the default repository list](evidence/organisation-repositories.png), and
 the same query in [organisation search](evidence/organisation-query.png)
-and [all GitHub](evidence/all-github.png).
+and [all GitHub](evidence/all-github.png). The
+[Settings picker](evidence/settings-organisation-picker.png) uses the same
+default and keeps the number shortcuts on the repositories.
 
 ![The PRs picker before and after organisation search became the default](evidence/search-scope-review.png)
 

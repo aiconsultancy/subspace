@@ -96,6 +96,8 @@ build lists no Account page, as capture builds have no app account.
 
 ![After integration with current main: GitHub in Application › Account](evidence/after-account-current.png)
 
+![PRs settings before and after the Account link](evidence/account-review.png)
+
 ![After: Advanced open, with the GitHub token field and its note](evidence/after-account-advanced.png)
 
 ![After: signed in as the fixture account with Sign out, no Save needed](evidence/after-account-signed-in.png)

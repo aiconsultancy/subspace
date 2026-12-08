@@ -2,9 +2,18 @@
   "title": "GitHub sign-in has one place in Settings",
   "description": "The PRs settings show the active account and open the shared Account page.",
   "layout": "side-by-side",
-  "crop": [427, 90, 1237, 675],
+  "crop": [
+    435,
+    102,
+    1445,
+    730
+  ],
   "panels": [
-    {"image": "before-account-settings-prs.png"},
-    {"image": "after-account-settings-prs.png"}
+    {
+      "image": "before-account-current-prs.png"
+    },
+    {
+      "image": "after-account-current-prs.png"
+    }
   ]
 }
