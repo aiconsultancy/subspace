@@ -16,8 +16,16 @@ use gpui_kit::{
 };
 
 use crate::anchored::Anchor;
-use crate::menu::{Menu, MenuAnchors, MenuContents, MenuEvent, MenuOption};
+use crate::menu::{Menu, MenuAnchors, MenuContents, MenuEvent};
 use crate::services;
+
+mod rows;
+mod scope;
+
+pub use rows::options;
+use rows::picker_options;
+use scope::OrganisationSearch;
+pub use scope::{OrganisationRepositories, ScopedPickerSetup};
 
 /// Searches the owner's GitHub account for repositories matching the text
 /// (empty: the account's own), returning `owner/name`s. It blocks, so the
@@ -28,6 +36,8 @@ pub type RepositorySearch = Arc<dyn Fn(&str) -> Result<Vec<String>, String> + Se
 const SEARCH_DELAY: Duration = Duration::from_millis(250);
 const REPO_PREFIX: &str = "repo:";
 const FILTER_VALUE: &str = "filter:favourites-only";
+const SEARCH_ALL_VALUE: &str = "search:all-github";
+const SEARCH_ALL_LABEL: &str = "Search all GitHub";
 pub const FILTER_SECTION: &str = "Mine, Review requested, Involved";
 pub const FILTER_LABEL: &str = "Favourites only";
 
@@ -94,46 +104,6 @@ pub struct PickerView {
     pub filter: Option<bool>,
 }
 
-/// The options in order: the filter, the favourites that match the query,
-/// then the results that are not favourites yet.
-pub fn options(view: &PickerView) -> Vec<MenuOption> {
-    let query = view.query.trim().to_lowercase();
-    let mut options: Vec<MenuOption> = view
-        .filter
-        .map(|on| MenuOption {
-            section: Some(FILTER_SECTION.into()),
-            ..MenuOption::new(FILTER_VALUE, FILTER_LABEL).checked(on)
-        })
-        .into_iter()
-        .collect();
-    options.extend(
-        view.favourites
-            .iter()
-            .filter(|repo| query.is_empty() || repo.to_lowercase().contains(&query))
-            .map(|repo| repo_option(repo, true, "Favourites")),
-    );
-    let found = match query.is_empty() {
-        true => "Your repositories",
-        false => "GitHub results",
-    };
-    options.extend(
-        view.results
-            .iter()
-            .flatten()
-            .filter(|repo| !is_favourite(&view.favourites, repo))
-            .map(|repo| repo_option(repo, false, found)),
-    );
-    options
-}
-
-fn repo_option(repo: &str, starred: bool, section: &'static str) -> MenuOption {
-    MenuOption {
-        starred: Some(starred),
-        section: Some(section.into()),
-        ..MenuOption::new(format!("{REPO_PREFIX}{repo}"), repo.to_owned())
-    }
-}
-
 /// What a pick in the picker asks of its owner.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RepositoryPickerEvent {
@@ -168,6 +138,8 @@ pub struct RepositoryPicker {
     menu: Entity<Menu>,
     view: PickerView,
     search: RepositorySearch,
+    organisation_search: Option<Arc<OrganisationSearch>>,
+    search_all: bool,
     /// The search's state under the options: in progress, empty or failed.
     note: Option<SharedString>,
     /// Counts searches, so only the newest answer shows.
@@ -188,6 +160,31 @@ impl RepositoryPicker {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<Entity<Self>> {
+        Self::open_scoped(
+            anchors,
+            anchor,
+            ScopedPickerSetup {
+                setup,
+                organisations: None,
+            },
+            window,
+            cx,
+        )
+    }
+
+    /// Opens the picker with an organisation inventory and an all-GitHub
+    /// search control. Like [`Self::open`], a second invocation closes it.
+    pub fn open_scoped(
+        anchors: &MenuAnchors,
+        anchor: Entity<Anchor>,
+        setup: ScopedPickerSetup,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Entity<Self>> {
+        let ScopedPickerSetup {
+            setup,
+            organisations,
+        } = setup;
         let view = PickerView {
             favourites: setup.favourites,
             filter: setup.filter,
@@ -196,11 +193,16 @@ impl RepositoryPicker {
         let contents = MenuContents::new(
             "Repositories",
             "Search repositories on GitHub",
-            options(&view),
+            picker_options(&view, organisations.as_ref().map(|_| false)),
         )
         .keep_open(true)
         .owner_filtered(true);
         let menu = anchors.open(anchor, contents, window, cx)?;
+        if organisations.is_some() {
+            menu.update(cx, |menu, cx| {
+                menu.set_secondary_choice(SEARCH_ALL_VALUE, cx)
+            });
+        }
         let picker = cx.new(|cx| {
             let subscription = cx.subscribe(&menu, |picker: &mut Self, _, event, cx| {
                 picker.on_menu(event, cx);
@@ -209,6 +211,8 @@ impl RepositoryPicker {
                 menu,
                 view,
                 search: setup.search,
+                organisation_search: organisations.map(OrganisationSearch::new).map(Arc::new),
+                search_all: false,
                 note: None,
                 generation: 0,
                 _search: None,
@@ -237,6 +241,12 @@ impl RepositoryPicker {
 
     fn on_menu(&mut self, event: &MenuEvent, cx: &mut Context<Self>) {
         match event {
+            MenuEvent::Pick(value)
+                if value.as_ref() == SEARCH_ALL_VALUE && self.organisation_search.is_some() =>
+            {
+                self.search_all = !self.search_all;
+                self.run_search(self.view.query.clone(), false, cx);
+            }
             MenuEvent::Pick(value) => {
                 if let Some(request) = picked(value) {
                     cx.emit(request);
@@ -255,13 +265,26 @@ impl RepositoryPicker {
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
         let search = self.search.clone();
+        let organisation_search = self
+            .organisation_search
+            .clone()
+            .filter(|_| !self.search_all);
+        self.view.results = None;
         self.note = Some("Searching…".into());
         self.refresh(cx);
         self._search = Some(cx.spawn(async move |this, cx| {
             if delay {
                 cx.background_executor().timer(SEARCH_DELAY).await;
             }
-            let result = cx.background_spawn(async move { search(&text) }).await;
+            let result = cx
+                .background_spawn(async move {
+                    if let Some(organisations) = organisation_search {
+                        organisations.search(&text)
+                    } else {
+                        search(&text)
+                    }
+                })
+                .await;
             _ = this.update(cx, |picker, cx| picker.answered(generation, result, cx));
         }));
     }
@@ -281,13 +304,17 @@ impl RepositoryPicker {
                 self.view.results = Some(found);
                 none.then(|| "No repositories found".into())
             }
+            Err(error) if self.organisation_search.is_some() && !self.search_all => {
+                Some(format!("{error} Reopen the picker to retry.").into())
+            }
             Err(error) => Some(format!("Search failed: {error}").into()),
         };
         self.refresh(cx);
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        let options = options(&self.view);
+        let search_all = self.organisation_search.as_ref().map(|_| self.search_all);
+        let options = picker_options(&self.view, search_all);
         let note = self.note.clone();
         self.menu.update(cx, |menu, cx| {
             menu.set_options(options, cx);

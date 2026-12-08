@@ -551,14 +551,16 @@ an account signed in through Subspace, then the CLI:
 
 | Service | 1. Environment | 2. Config file | 3. Signed in | 4. CLI |
 | --- | --- | --- | --- | --- |
-| GitHub | `GH_TOKEN`, `GITHUB_TOKEN` | `github.token` | **Sign in with GitHub** in Settings, per account | `gh auth token` per account (`gh auth login`) |
+| GitHub | `GH_TOKEN`, `GITHUB_TOKEN` | `github.token` (**Advanced** on Settings › Account) | **Sign in with GitHub** on Settings › Account, per account | `gh auth token` per account (`gh auth login`) |
 
 Signed-in accounts are listed in `github-accounts.json` beside the state
 file (logins only). Their tokens are in the system keychain under
 `<data directory>.github`, such as `subspace.github`; debug builds keep them in
 the owner-only `github-tokens.json` beside the state file instead, unless
-`SUBSPACE_DEVELOPMENT_USE_KEYCHAIN` is set. The account picker lists signed-in
-and `gh` accounts once each. Sign in with GitHub uses
+`SUBSPACE_DEVELOPMENT_USE_KEYCHAIN` is set. GitHub is set up once, on
+**Settings › Application › Account**: its **Active account** select lists
+signed-in and `gh` accounts once each, and every Space that uses GitHub
+follows it. Sign in with GitHub uses
 Subspace's OAuth App, which the product's build configuration names
 (`products/subspace/build/config.rs`); a build without one offers no
 in-app sign-in. See

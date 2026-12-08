@@ -6,24 +6,24 @@ use gpui_kit::TestAppContext;
 use gpui_kit::test::TestWindowExt as _;
 use subspace_core::settings::{SettingsFile, TokenEdit};
 
-use fixture::{control_ids, open, rendered, show};
+use fixture::{control_ids, open, rendered, show, show_account};
 
 use super::form::GITHUB_TOKEN;
 
 const FORMS: &[(&str, &[&str])] = &[
     (
         "actions",
-        &["GitHub account", "GitHub token", "Repositories"],
+        &["GitHub account, no account chosen", "Repositories"],
     ),
     (
         "github-copilot-agents",
-        &["GitHub account", "GitHub token", "Repositories"],
+        &["GitHub account, no account chosen", "Repositories"],
     ),
     ("terminal", &[]),
 ];
 
-/// The favourite repositories list, after the account picker and the token.
-const REPOSITORIES_FIELD: usize = 2;
+/// The favourite repositories list, after the one GitHub line.
+const REPOSITORIES_FIELD: usize = 1;
 
 #[gpui_kit::test]
 fn connection_forms_keep_control_labels_order_alignment_and_shared_repositories(
@@ -56,10 +56,8 @@ fn connection_forms_keep_control_labels_order_alignment_and_shared_repositories(
                 window.try_find("settings-repositories").is_some(),
                 matches!(*board, "actions" | "github-copilot-agents")
             );
-            assert_eq!(
-                window.try_find("secret-input").is_some(),
-                *board != "terminal"
-            );
+            // The token is on Application › Account, never on a Space page.
+            assert!(window.try_find("secret-input").is_none());
         });
         assert_eq!(
             settings
@@ -93,7 +91,7 @@ fn the_service_token_starts_empty_blank_save_retains_and_clear_is_private(cx: &m
             cx.notify();
         })
         .unwrap();
-    show(settings, "github-copilot-agents", cx);
+    show_account(settings, cx);
     rendered(settings, cx, |window, cx| {
         window
             .within(("saved-token", GITHUB_TOKEN))
@@ -124,9 +122,7 @@ fn the_service_token_starts_empty_blank_save_retains_and_clear_is_private(cx: &m
 }
 
 #[gpui_kit::test]
-fn disabled_connection_pages_block_text_secret_and_clear_without_losing_values(
-    cx: &mut TestAppContext,
-) {
+fn disabled_connection_pages_block_their_fields_but_still_go_to_account(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
     let settings = open(root.path(), true, cx);
     for board in ["actions", "github-copilot-agents"] {
@@ -140,18 +136,16 @@ fn disabled_connection_pages_block_text_secret_and_clear_without_losing_values(
         let target = control_ids(settings, board, cx)[REPOSITORIES_FIELD].clone();
         rendered(settings, cx, |window, cx| {
             assert!(window.find("settings-board-off").visible());
+            assert!(window.try_find("secret-input").is_none());
             window.click(target, cx);
             window.input("test-only-blocked", cx);
-            window
-                .within(("saved-token", GITHUB_TOKEN))
-                .click("clear-saved-token", cx);
-            window
-                .within(("saved-token", GITHUB_TOKEN))
-                .click("secret-input", cx);
-            window.input("test-only-blocked", cx);
+            // GitHub is not this Space's to lock: the way to Account stays open.
+            window.click("settings-github-open-account", cx);
         });
+        cx.run_until_parked();
         settings
             .read_with(cx, |settings, cx| {
+                assert_eq!(settings.page, crate::settings::SettingsPage::Account);
                 let token = &settings.form.tokens[GITHUB_TOKEN];
                 assert!(!token.clear);
                 assert!(token.input.read(cx).value().is_empty());
@@ -216,4 +210,39 @@ fn cancel_discards_connection_edits_and_replacement_save_requires_restart(cx: &m
             .unwrap()
             .contains("test-only-nonworking")
     );
+}
+
+#[gpui_kit::test]
+fn account_holds_github_for_the_spaces_and_keeps_the_token_under_advanced(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let settings = open(root.path(), false, cx);
+    rendered(settings, cx, |window, _| {
+        // The Spaces use GitHub, so Account is listed with no account provider.
+        assert!(window.find("settings-app:account").visible());
+    });
+    show_account(settings, cx);
+    rendered(settings, cx, |window, cx| {
+        assert!(window.find("settings-github").visible());
+        assert!(window.find("settings-github-accounts").visible());
+        assert_eq!(
+            window.find("settings-github-account").label(),
+            Some("GitHub account")
+        );
+        // With no saved token, Advanced starts closed.
+        assert!(window.try_find("secret-input").is_none());
+        window.click("settings-github-advanced", cx);
+    });
+    rendered(settings, cx, |window, _| {
+        assert!(
+            window
+                .within(("saved-token", GITHUB_TOKEN))
+                .find("secret-input")
+                .visible()
+        );
+    });
+    settings
+        .read_with(cx, |settings, cx| {
+            assert!(!settings.has_unsaved_changes(cx))
+        })
+        .unwrap();
 }

@@ -59,7 +59,7 @@ hosts or from a local Git repository; use **Local folder** for a checkout.
 - **GitHub release ZIP**: the release must be published, not a draft, and
   the asset name must end in `.zip`. Prereleases are excluded unless
   **Include prereleases** is on. Updates match the exact asset name.
-- GitHub operations need a GitHub account selected in Settings with verified,
+- GitHub operations need a GitHub account selected in Settings › Account with verified,
   active membership of the repository's organization and read access to the
   repository. Personal repositories are not eligible. Changing accounts leaves
   installed files usable but discards in-progress work for the old account.

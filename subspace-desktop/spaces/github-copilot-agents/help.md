@@ -42,7 +42,7 @@ guide and the keyboard shortcuts. Copilot can read the same guide through
    repositories, and follow changes without a restart. Restart Subspace after
    you change an account or a token.
 4. For session logs, sign in as the work account with **Sign in with GitHub**
-   in Settings or with `gh auth login`, and unset `GH_TOKEN` and
+   in **Settings > Application > Account** or with `gh auth login`, and unset `GH_TOKEN` and
    `GITHUB_TOKEN`. The log endpoint is undocumented, and it accepts only an
    OAuth sign-in token. An environment or config-file token cannot read it.
 
@@ -512,8 +512,7 @@ Open **Settings > Boards > Copilot Agents**.
 | **Enabled** | Off | Save applies the board choice without a restart. |
 | **Background updates** | On | Save applies without a restart. Off pauses automatic reads, including notification and task polling. Manual reload and opening the board still load data. |
 | **Update interval** | **Default** | **Default**, 30 seconds, 1, 2, 5, 10, 15 and 30 minutes, or 1 hour. **Default** keeps the 30 second poll and the 5 minute list reload. |
-| **Account** | Not set | Choose a `gh` account (**Choose a gh account**), or see **No gh accounts found**. Restart Subspace to apply the account to other GitHub boards and Copilot chat. |
-| **GitHub token** | Not set | The input never shows a saved token. **Clear saved token** removes it on Save. `GH_TOKEN` and `GITHUB_TOKEN` take priority. |
+| **GitHub account** | The active account | One line: the account chosen in **Settings > Application > Account**, where its token comes from, and **Go to Account**, which opens that page. GitHub is signed in there once for every Space: the accounts, **Sign in with GitHub**, the **Active account** and, under **Advanced**, the **GitHub token**. |
 | **Favourite repositories** | Empty | Shared with PRs and Actions. **Remove** and **Add repository…**; Save applies without a restart. |
 
 The Settings page notes: **Configure task filters, alerts and agent behavior in
@@ -534,7 +533,7 @@ config file, not in the Keychain.
 | Symptom | Check |
 | --- | --- |
 | The board tab is missing. | Turn on **Enabled** in **Settings > Boards > Copilot Agents** and save. The board is off by default. |
-| **Cannot load the agent tasks** | Read the message. Choose **Sign in with GitHub** in Settings, run `gh auth login`, or set `GH_TOKEN`. Press `r`. |
+| **Cannot load the agent tasks** | Read the message. Choose **Sign in with GitHub** in **Settings > Application > Account**, run `gh auth login`, or set `GH_TOKEN`. Press `r`. |
 | **Showing the last list. Refresh failed:** | The last list is kept. Read the error and press `r`. |
 | A task row has the title `Task <id>` and state `unknown`. | The row comes from a saved reference. Select it with the inspector shown, or open it, to load it. |
 | A click on a row does not open the task. | A click selects. Double-click the row, press Enter, or choose **Open** in the inspector. |

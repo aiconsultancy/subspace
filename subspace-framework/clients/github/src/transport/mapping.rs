@@ -79,7 +79,7 @@ pub fn rejected(credential: &Credential, account: &str) -> Error {
         Source::Environment(name) => format!("GitHub rejected the token in {name}."),
         Source::ConfigFile(key) => format!("GitHub rejected {key} from the config file."),
         Source::SignedIn { login } => format!(
-            "GitHub no longer accepts the sign-in for {login}. Sign in with GitHub again in Settings."
+            "GitHub no longer accepts the sign-in for {login}. Sign in with GitHub again in Settings › Account."
         ),
         _ => format!("GitHub token rejected for {account}; run gh auth login."),
     };

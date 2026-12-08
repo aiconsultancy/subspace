@@ -353,7 +353,7 @@ Subspace downloads the whole repository archive for that commit, so the whole
 repository must be within the package limits (64 MiB archive, 10,000 entries)
 and use portable names; keep web Spaces in small repositories.
 
-GitHub sources need a GitHub account selected in Settings that is an active
+GitHub sources need a GitHub account selected in Settings › Account that is an active
 member of the repository's organization with read access. Personal
 repositories are not eligible. Other Git hosts are not supported: share a ZIP
 or a folder instead.

@@ -65,7 +65,7 @@ impl Navigation {
             boards,
             crate::settings::extensions::registrations(cx),
             crate::terminal::registration(cx).is_some(),
-            crate::account::shared(cx).is_some(),
+            account_page(boards, cx),
         );
         let selected = model
             .pages
@@ -89,7 +89,7 @@ impl Navigation {
             boards,
             crate::settings::extensions::registrations(cx),
             crate::terminal::registration(cx).is_some(),
-            crate::account::shared(cx).is_some(),
+            account_page(boards, cx),
         );
         let state = cx.new(|cx| {
             let mut state = TreeState::new(cx).items(model.app_items);
@@ -184,15 +184,26 @@ impl Settings {
         self.page == SettingsPage::Developer
     }
 
+    /// Select Application › Account, as a Space page's GitHub line does. The
+    /// line shows only when a Space uses GitHub, which also lists Account.
+    pub(in crate::settings) fn select_account_page(&mut self, cx: &mut Context<Self>) {
+        self.select_app_page(SettingsPage::Account, model::ACCOUNT_ITEM, cx);
+    }
+
     /// Select the Developer page, as Developer settings… opens Settings.
     #[cfg(debug_assertions)]
     pub(crate) fn select_developer_page(&mut self, cx: &mut Context<Self>) {
-        self.page = SettingsPage::Developer;
+        self.select_app_page(SettingsPage::Developer, model::DEVELOPER_ITEM, cx);
+    }
+
+    /// Show an Application page and select its row in the tree.
+    fn select_app_page(&mut self, page: SettingsPage, item: &'static str, cx: &mut Context<Self>) {
+        self.page = page;
         self.navigation.board_state.update(cx, |tree, cx| {
             tree.set_selected_index(None, cx);
         });
         self.navigation.state.update(cx, |tree, cx| {
-            tree.set_selected_item(Some(&TreeItem::new(model::DEVELOPER_ITEM, "")), cx);
+            tree.set_selected_item(Some(&TreeItem::new(item, "")), cx);
         });
         cx.notify();
     }
@@ -221,10 +232,8 @@ impl Settings {
                 navigation_tree(&self.navigation.state, self.navigation.icons.clone())
                     .min_h_0()
                     .h(rems(
-                        (app_rows(
-                            crate::account::shared(cx).is_some(),
-                            self.terminal.is_some(),
-                        ) + self.extensions.len()) as f32
+                        (app_rows(account_page(&self.boards, cx), self.terminal.is_some())
+                            + self.extensions.len()) as f32
                             * TREE_ROW_HEIGHT_REM,
                     )),
             )
@@ -245,6 +254,13 @@ impl Settings {
             }))
             .into_any_element()
     }
+}
+
+/// Whether Application › Account shows: for the app's own account, or for
+/// GitHub when an included Space or extension uses its shared credentials.
+pub(in crate::settings) fn account_page(boards: &[crate::BoardRegistration], cx: &App) -> bool {
+    crate::account::shared(cx).is_some()
+        || super::github_credentials::used(boards, crate::settings::extensions::registrations(cx))
 }
 
 /// The Application pages the tree lists before any extension.

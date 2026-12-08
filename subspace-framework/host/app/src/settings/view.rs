@@ -201,7 +201,7 @@ impl Settings {
     fn page(&self, tokens: &Tokens, cx: &mut Context<Self>) -> AnyElement {
         match &self.page {
             SettingsPage::General => general::render(self, tokens, cx),
-            SettingsPage::Account => account::page(tokens, cx),
+            SettingsPage::Account => account::page(self, tokens, cx),
             SettingsPage::Chat => self.chat(tokens, cx),
             SettingsPage::Mcp => mcp::render(self, tokens, cx),
             SettingsPage::Appearance => self.appearance(tokens, cx),

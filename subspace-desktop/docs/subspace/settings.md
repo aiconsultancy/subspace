@@ -31,9 +31,10 @@ same as turning off the Space's **Enabled** switch in Settings and choosing
 and pick it, or turn **Enabled** back on. The last open Space can't be
 closed.
 
-To use GitHub without the GitHub CLI or a token, open a GitHub Space's page,
-such as **Spaces > PRs**, and choose **Sign in with GitHub**. Sign-in and
-**Sign out** apply at once; see
+To use GitHub without the GitHub CLI or a token, open **Application >
+Account** and, under **GitHub**, choose **Sign in with GitHub**. Every Space
+that uses GitHub follows the account chosen there; a Space's page shows it
+with **Go to Account**. Sign-in and **Sign out** apply at once; see
 [Sign in with GitHub](../settings.md#sign-in-with-github).
 
 Saved service and credential changes require an app restart. Appearance

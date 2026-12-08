@@ -36,7 +36,7 @@ fn answer(request: &Request) -> (u16, String) {
     if request.path.starts_with("/search/repositories") {
         return (
             200,
-            json!({"items": [{"full_name": "acme/tools"}]}).to_string(),
+            json!({"items": [{"full_name": "external/tools"}]}).to_string(),
         );
     }
     let body: Value = serde_json::from_str(&request.body).unwrap_or_default();
@@ -137,6 +137,29 @@ fn open_items(board: &Entity<Github>, cx: &mut VisualTestContext) -> Vec<String>
     })
 }
 
+fn search_beyond_organisations(mock: &Mock, cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes("t o");
+    cx.executor().advance_clock(Duration::from_millis(300));
+    settle(cx);
+    // Typing in the default scope matches the membership inventory locally.
+    assert!(mock.requests().iter().any(|request| {
+        request.path.starts_with("/user/repos")
+            && request.path.contains("affiliation=organization_member")
+    }));
+    assert!(
+        !mock
+            .requests()
+            .iter()
+            .any(|request| request.path.starts_with("/search/repositories"))
+    );
+    // The second row expands the current query to all of GitHub.
+    cx.simulate_keystrokes("down enter");
+    settle(cx);
+    assert!(mock.requests().iter().any(|request| {
+        request.path.starts_with("/search/repositories") && request.path.contains("q=to&")
+    }));
+}
+
 #[gpui_kit::test]
 fn search_star_saves_at_once_and_all_open_follows(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
@@ -156,17 +179,14 @@ fn search_star_saves_at_once_and_all_open_follows(cx: &mut TestAppContext) {
     settle(cx);
     assert_eq!(open_items(&board, cx), ["acme/web#7"]);
     cx.update(|window, _| assert!(window.try_find("menu").is_some()));
-    cx.simulate_keystrokes("t o");
-    cx.executor().advance_clock(Duration::from_millis(300));
-    settle(cx);
-    // The filter row, then acme/tools from the search.
+    search_beyond_organisations(&mock, cx);
     cx.simulate_keystrokes("down enter");
     settle(cx);
-    assert_eq!(saved(root.path()), ["acme/web", "acme/tools"]);
+    assert_eq!(saved(root.path()), ["acme/web", "external/tools"]);
     cx.update(|_, cx| {
         assert_eq!(
             subspace_framework::dashboard::repositories::favourites(cx),
-            ["acme/web", "acme/tools"]
+            ["acme/web", "external/tools"]
         );
     });
     assert!(
@@ -175,9 +195,9 @@ fn search_star_saves_at_once_and_all_open_follows(cx: &mut TestAppContext) {
             .unwrap()
             .contains(&DashboardEvent::ConfigChanged)
     );
-    assert_eq!(open_items(&board, cx), ["acme/web#7", "acme/tools#7"]);
+    assert_eq!(open_items(&board, cx), ["acme/web#7", "external/tools#7"]);
     assert!(searches(&mock).iter().any(|query| {
-        query.contains("repo:acme/web repo:acme/tools") && !query.contains("@me")
+        query.contains("repo:acme/web repo:external/tools") && !query.contains("@me")
     }));
     cx.update(|window, _| assert!(window.try_find("menu").is_some(), "stays open"));
     #[cfg(unix)]

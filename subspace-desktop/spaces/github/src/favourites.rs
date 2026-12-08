@@ -14,8 +14,8 @@ use gpui_kit::{App, AppContext as _, Context, Entity, Subscription, Window};
 use subspace_framework::client_github::Client;
 use subspace_framework::dashboard::anchored::Anchor;
 use subspace_framework::dashboard::repositories::{
-    self, PickerSetup, RepositoryPicker, RepositoryPickerEvent, RepositorySearch, is_favourite,
-    toggled,
+    self, OrganisationRepositories, PickerSetup, RepositoryPicker, RepositoryPickerEvent,
+    RepositorySearch, is_favourite, toggled,
 };
 use subspace_framework::dashboard::{DashboardEvent, Services, Toast, prefs, services};
 
@@ -86,6 +86,15 @@ fn search(client: Arc<Client>, login: String) -> RepositorySearch {
     })
 }
 
+fn organisation_repositories(client: Arc<Client>, login: String) -> OrganisationRepositories {
+    Arc::new(move || {
+        client
+            .organisation_repositories(&login)
+            .map(|found| found.into_iter().map(|repo| repo.full_name).collect())
+            .map_err(|error| error.to_string())
+    })
+}
+
 /// The section ids whose search depends on the favourites.
 pub(crate) fn scoped_sections(only: bool) -> Vec<&'static str> {
     ["mine", "review", "involved", "open"]
@@ -112,10 +121,11 @@ impl Github {
         let setup = PickerSetup {
             favourites: self.favourites.list.clone(),
             filter: Some(self.favourites.only),
-            search: search(client, login),
-        };
+            search: search(client.clone(), login.clone()),
+        }
+        .with_organisation_repositories(organisation_repositories(client, login));
         self.menu = None;
-        let picker = RepositoryPicker::open(&self.menu_anchors, anchor, setup, window, cx);
+        let picker = RepositoryPicker::open_scoped(&self.menu_anchors, anchor, setup, window, cx);
         self.favourites.picker = picker.map(|picker| {
             let subscription = cx.subscribe(&picker, |this, _, event, cx| match event {
                 RepositoryPickerEvent::Toggle(repo) => this.toggle_favourite(repo.clone(), cx),

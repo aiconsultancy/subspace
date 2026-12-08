@@ -74,7 +74,8 @@ or use the **Help (?)** toolbar button to show this guide.
   your account (see [Spaces signed in by the app](#spaces-signed-in-by-the-app)).
   Each board keeps its own cookies and site data across restarts, and boards
   do not share sign-ins with each other or with your browser.
-- **GitHub imports** need a GitHub account selected in Settings. The account
+- **GitHub imports** need a GitHub account selected in **Settings >
+  Application > Account**; **Settings > Web Spaces** shows it. The account
   must belong to the repository's organization and have read access to the
   repository. Personal repositories are not eligible. Only built files are
   imported. No build, repository script or dependency installation runs. Changing
@@ -583,7 +584,7 @@ permissions. There are no background-update controls.
 | `issues.open()` does nothing | It opens issues only while this web Space is the one shown, and only for project keys in the scope. |
 | Notification never appears | Check both the permission and a channel under **Settings > Notifications > [Space name]**. Acceptance by the host does not prove that the OS showed an alert. |
 | A new build does not show | An imported folder is a private snapshot. Use **Edit… > Replace source…**. For a manually configured live folder, rebuild and select **Reload page**. |
-| `Updates are unavailable for this account or source.` | Select a GitHub account in Settings that belongs to the repository's organization. |
+| `Updates are unavailable for this account or source.` | Select a GitHub account in **Settings > Application > Account** that belongs to the repository's organization. |
 | `GitHub account changed.` | Check or validate again with the current account. Installed boards are unchanged. |
 | Install fails validation | The importer rejects unsafe paths, links, ZIP64 archives and oversized expansion. Repackage the app. |
 | Weather shows `Synthetic preview` | The page address has `?preview=`. Remove the query to see a live forecast. |

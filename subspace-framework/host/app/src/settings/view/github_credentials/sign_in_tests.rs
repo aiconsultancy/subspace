@@ -1,5 +1,5 @@
-//! The GitHub accounts group: Sign in with GitHub, its states, and Sign out,
-//! with a fake sign-in and in-memory credentials.
+//! The GitHub accounts group on Application › Account: Sign in with GitHub,
+//! its states, and Sign out, with a fake sign-in and in-memory credentials.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -110,7 +110,7 @@ fn open_with(
     let accounts = credentials.github_accounts().unwrap_or_default();
     let settings = cx.add_window(move |window, cx| {
         let mut settings = Settings::new(file, accounts, window, cx);
-        settings.page = SettingsPage::Board("github");
+        settings.page = SettingsPage::Account;
         settings
     });
     cx.simulate_window_resize(settings.into(), size(px(1100.), px(1400.)));
@@ -265,5 +265,16 @@ fn an_app_without_an_oauth_app_offers_no_sign_in_or_sign_out(cx: &mut TestAppCon
                 .try_find("settings-github-sign-out:octo-dev")
                 .is_none()
         );
+    });
+    // The Space page's one line names neither sign-in nor sign-out either.
+    settings
+        .update(cx, |settings, _, cx| {
+            settings.page = SettingsPage::Board("github");
+            cx.notify();
+        })
+        .unwrap();
+    rendered(settings, cx, |window, _| {
+        assert!(window.find("settings-github-summary").visible());
+        assert!(window.try_find("settings-github-sign-in").is_none());
     });
 }

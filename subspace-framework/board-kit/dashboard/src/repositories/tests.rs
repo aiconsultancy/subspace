@@ -10,13 +10,72 @@ use gpui_kit::{
 };
 
 use super::{
-    FILTER_LABEL, PickerSetup, PickerView, RepositoryPicker, RepositoryPickerEvent,
-    RepositorySearch, apply, favourites, is_favourite, options, toggled, write,
+    FILTER_LABEL, OrganisationSearch, PickerSetup, PickerView, RepositoryPicker,
+    RepositoryPickerEvent, RepositorySearch, apply, favourites, is_favourite, options, toggled,
+    write,
 };
 use crate::menu::MenuAnchors;
 
 fn names(list: &[&str]) -> Vec<String> {
     list.iter().map(|name| (*name).to_owned()).collect()
+}
+
+#[test]
+fn organisation_search_filters_the_full_inventory_and_reuses_it() {
+    let loads = Arc::new(Mutex::new(0));
+    let calls = loads.clone();
+    let search = OrganisationSearch::new(Arc::new(move || {
+        *calls.lock().unwrap() += 1;
+        Ok((0..40)
+            .map(|index| format!("example-org/repo-{index:02}"))
+            .collect())
+    }));
+    assert_eq!(search.search("").unwrap().len(), 40);
+    assert_eq!(search.search(" REPO-39 ").unwrap(), ["example-org/repo-39"]);
+    assert!(search.search("outside-org").unwrap().is_empty());
+    assert_eq!(*loads.lock().unwrap(), 1);
+}
+
+#[test]
+fn starred_repositories_do_not_use_the_organisation_result_limit() {
+    let repositories: Vec<String> = (0..35)
+        .map(|index| format!("example-org/repo-{index:02}"))
+        .collect();
+    let view = PickerView {
+        favourites: repositories[..30].to_vec(),
+        results: Some(repositories),
+        ..PickerView::default()
+    };
+    let scoped = super::picker_options(&view, Some(false));
+    assert_eq!(scoped.last().unwrap().label, "example-org/repo-34");
+}
+
+#[test]
+fn a_failed_organisation_load_does_not_repeat_as_the_user_types() {
+    let loads = Arc::new(Mutex::new(0));
+    let calls = loads.clone();
+    let search = OrganisationSearch::new(Arc::new(move || {
+        *calls.lock().unwrap() += 1;
+        Err("GitHub is unavailable".into())
+    }));
+    assert!(search.search("").is_err());
+    assert!(search.search("web").is_err());
+    assert_eq!(*loads.lock().unwrap(), 1);
+}
+
+#[test]
+fn empty_organisation_results_keep_the_scope_control_and_saved_favourites() {
+    let view = PickerView {
+        favourites: names(&["outside-org/tools"]),
+        results: Some(Vec::new()),
+        ..PickerView::default()
+    };
+    let scoped = super::picker_options(&view, Some(false));
+    assert_eq!(scoped[0].label, super::SEARCH_ALL_LABEL);
+    assert!(!scoped[0].checked);
+    assert_eq!(scoped[1].label, "outside-org/tools");
+    assert_eq!(scoped[1].starred, Some(true));
+    assert!(super::picker_options(&view, Some(true))[0].checked);
 }
 
 #[test]

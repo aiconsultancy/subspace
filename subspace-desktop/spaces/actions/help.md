@@ -179,7 +179,8 @@ open the panel and focus that field.
   **Account** before one is known. It lists the `gh` logins when the
   credential comes from the `gh` CLI, or the one login of the token
   otherwise. Until you choose an account
-  on this board, it uses the shared GitHub account saved in Settings. A board
+  on this board, it uses the shared GitHub account saved in **Settings >
+  Application > Account**. A board
   choice takes priority on later starts. A change discards in-flight
   results for the previous account, and records stay separate for each account.
   The picker does nothing while a confirmation dialog is open.
@@ -431,9 +432,7 @@ Open **Settings > Boards > Actions**.
 | **Enabled** | Off | Save applies the board choice without a restart. |
 | **Background updates** | On | Save applies without a restart. Off pauses automatic loads and polling. Manual refresh and opening the board still load data. |
 | **Update interval** | **Default** | **Default**, 30 seconds, 1, 2, 5, 10, 15 and 30 minutes, or 1 hour. **Default** uses 10 minutes for full refreshes and 30 seconds for active-run polling. |
-| **GitHub accounts** | None | Shared GitHub setting. Lists accounts signed in through Subspace and `gh` accounts. **Sign in with GitHub** and **Sign out** apply at once, without Save. |
-| **Account** | Not set | Shared GitHub setting. Choose an account (**Choose an account**). It shows **No GitHub accounts yet** when none exist; choose **Sign in with GitHub**, or run `gh auth login` and reopen Settings. Restart Subspace to apply the account to other GitHub Spaces and Copilot chat. |
-| **GitHub token** | Not set | The input never shows a saved token. **Clear saved token** removes it on Save. `GH_TOKEN` and `GITHUB_TOKEN` take priority. |
+| **GitHub account** | The active account | One line: the account chosen in **Settings > Application > Account**, where its token comes from, and **Go to Account**, which opens that page. GitHub is signed in there once for every Space: the accounts, **Sign in with GitHub**, the **Active account** and, under **Advanced**, the **GitHub token**. |
 | **Favourite repositories** | Empty | Shared with PRs, Copilot Agents and the agent tools. **Remove** and **Add repository…**; Save applies without a restart. |
 
 Background updates also require the global **Load and refresh boards
@@ -460,7 +459,7 @@ switch.
 | The board tab is missing. | Turn on **Enabled** in **Settings > Boards > Actions** and save. The board is on by default, so someone turned it off. |
 | **No favourite repositories** | Star repositories with **Repositories…** in the PRs board, or add them in Settings and save. |
 | **Refresh failed; loaded records retained** | Read the source line (`owner/name: Runs`, `Deployments` or `Releases`). Check the token permissions in [Before you start](#before-you-start) and the repository name. Other repositories still load. |
-| No accounts, or the wrong account. | Choose **Sign in with GitHub** in Settings, or run `gh auth login` and reopen Settings. `GH_TOKEN` or `GITHUB_TOKEN` override both. |
+| No accounts, or the wrong account. | Choose **Sign in with GitHub** in **Settings > Application > Account**, or run `gh auth login` and reopen Settings. `GH_TOKEN` or `GITHUB_TOKEN` override both. |
 | **Dependencies unavailable** in Flow | Read the reason in the banner. The workflow file may be unreadable, over 1 MB, ambiguous or too large. |
 | **Definition unreadable** or **Definition unavailable** in Trigger | Enter flat JSON string values. Subspace cannot check them. |
 | A write button is disabled. | Read its tooltip. Select a run or review request, or use an account that can review the environment. |

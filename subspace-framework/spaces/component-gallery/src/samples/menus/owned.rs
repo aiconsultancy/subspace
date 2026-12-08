@@ -25,12 +25,13 @@ pub(crate) const REPOSITORY_ANCHOR: &str = "gallery-sample:repositories";
 const ROW_WIDTH: f32 = 320.;
 const ROW_SAMPLE: &str = "gallery-sample:row-menu";
 const GROUPS_SAMPLE: &str = "gallery-sample:menu-groups";
-const REPOSITORIES: [&str; 5] = [
+const REPOSITORIES: [&str; 6] = [
     "example/component-gallery",
     "example/fixtures",
     "example/sample-app",
     "example/docs",
     "example/tools",
+    "octo-dev/tools",
 ];
 
 /// The open picker and the fixture favourites it edits.
@@ -57,8 +58,15 @@ fn open(gallery: &mut ComponentGallery, window: &mut Window, cx: &mut Context<Co
         favourites: gallery.repositories.favourites.clone(),
         filter: Some(gallery.repositories.filter),
         search: Arc::new(search),
-    };
-    let picker = RepositoryPicker::open(&gallery.menu_anchors, anchor, setup, window, cx);
+    }
+    .with_organisation_repositories(Arc::new(|| {
+        Ok(REPOSITORIES
+            .iter()
+            .filter(|repo| repo.starts_with("example/"))
+            .map(|repo| (*repo).to_owned())
+            .collect())
+    }));
+    let picker = RepositoryPicker::open_scoped(&gallery.menu_anchors, anchor, setup, window, cx);
     gallery.repositories.open = picker.map(|picker| {
         let subscription = cx.subscribe(&picker, |gallery, picker, event, cx| {
             picked(gallery, &picker, event, cx);
@@ -199,7 +207,7 @@ pub(crate) fn repository_pickers(
     )
     .on_click(cx.listener(|this, _, window, cx| open(this, window, cx)));
     vec![sample(
-        "Fixture search; star to favourite",
+        "Search organisation repositories or all GitHub; star to favourite",
         gallery.menu_anchors.trigger(REPOSITORY_ANCHOR, button, cx),
     )]
 }

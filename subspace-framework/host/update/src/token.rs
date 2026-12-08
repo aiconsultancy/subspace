@@ -70,11 +70,11 @@ pub(crate) fn resolve(
 fn missing_token(source: &UpdateSource, selected: Option<&str>) -> String {
     if let Some(login) = selected {
         return format!(
-            "No GitHub token for {login}. Sign in with that account in Settings or run gh auth login."
+            "No GitHub token for {login}. Sign in with that account in Settings › Account or run gh auth login."
         );
     }
     format!(
-        "{} is private; sign in with GitHub in Settings, run gh auth login or set {} to a token that can read it",
+        "{} is private; sign in with GitHub in Settings › Account, run gh auth login or set {} to a token that can read it",
         source.repository, source.token_variable
     )
 }

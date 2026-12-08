@@ -12,7 +12,12 @@ pub(super) mod text {
     pub(in crate::settings) const PICK_ACCOUNT: &str = "Choose an account";
     pub(in crate::settings) const NO_ACCOUNTS: &str = "No GitHub accounts yet";
     pub(in crate::settings) const GITHUB_ACCOUNTS: &str = "GitHub accounts";
-    pub(in crate::settings) const ACCOUNT: &str = "Account";
+    pub(in crate::settings) const GITHUB: &str = "GitHub";
+    pub(in crate::settings) const GITHUB_ACCOUNT: &str = "GitHub account";
+    pub(in crate::settings) const ACTIVE_ACCOUNT: &str = "Active account";
+    pub(in crate::settings) const NO_ACTIVE_ACCOUNT: &str = "No account chosen";
+    pub(in crate::settings) const OPEN_ACCOUNT: &str = "Go to Account";
+    pub(in crate::settings) const ADVANCED: &str = "Advanced";
     pub(in crate::settings) const REPOS_LABEL: &str = "Favourite repositories";
 }
 
@@ -31,12 +36,13 @@ pub(super) mod help {
     pub(in crate::settings) const GH_ACCOUNT_NO_COPILOT: &str = "After Save, update checks and web Space validation use this account. Restart Subspace to apply the account to other GitHub Spaces.";
     pub(in crate::settings) const GH_ACCOUNTS: &str = "Sign in and Sign out apply at once, without Save. Subspace keeps each sign-in in the system keychain. Accounts from the GitHub CLI (gh) are listed too; gh manages them.";
     /// For an app without Sign in with GitHub (no OAuth App).
-    pub(in crate::settings) const GH_CLI_ACCOUNTS: &str =
-        "Accounts from the GitHub CLI (gh) are listed here; gh manages them.";
+    pub(in crate::settings) const GH_CLI_ACCOUNTS: &str = "Accounts from the GitHub CLI (gh) are listed here; gh manages them. To add one, run gh auth login in a terminal and reopen Settings.";
     pub(in crate::settings) const GH_NO_ACCOUNTS: &str = "No accounts yet. Sign in with GitHub, or run gh auth login in a terminal and reopen Settings.";
     /// For an app without Sign in with GitHub (no OAuth App).
     pub(in crate::settings) const GH_NO_CLI_ACCOUNTS: &str =
         "No accounts yet. Run gh auth login in a terminal and reopen Settings.";
+    /// Under the one GitHub line on a Space or extension page.
+    pub(in crate::settings) const GH_SUMMARY: &str = "GitHub is set up once, on Application › Account. Every Space that uses GitHub follows the account chosen there.";
     pub(in crate::settings) const GH_TOKEN: &str = "GH_TOKEN and GITHUB_TOKEN take priority, then this token. With no token, Subspace uses the chosen account. Token changes need Save and a restart.";
     pub(in crate::settings) const APPEARANCE: &str = "Theme and font changes preview immediately. Save keeps them for the next launch; Cancel restores the previous appearance. Cupertino Dark is the framework default; saved theme choices still take priority.";
     pub(in crate::settings) const THEME_FILES: &str = "Add GPUI Kit theme JSON files to";

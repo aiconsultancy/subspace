@@ -1,51 +1,26 @@
 mod fixture;
 
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{App, AppContext as _, TestAppContext, Window, WindowHandle};
+use gpui_kit::{TestAppContext, Window, WindowHandle};
 use subspace_core::credentials::GITHUB_ACCOUNT_KEY;
 use subspace_core::settings::{SettingsFile, TokenEdit};
 use subspace_dashboard::prefs;
 
-use crate::settings::{Settings, form::GITHUB_TOKEN};
-use fixture::{INITIAL, OTHER, REPLACEMENT, open};
+use crate::settings::{Settings, SettingsPage, form::GITHUB_TOKEN};
+use fixture::{
+    INITIAL, OTHER, REPLACEMENT, identities, navigate, open, open_with_token, page, rendered,
+};
 
-fn rendered<T>(
-    settings: WindowHandle<Settings>,
-    cx: &mut TestAppContext,
-    check: impl FnOnce(&mut Window, &mut App) -> T,
-) -> T {
-    cx.update_window(settings.into(), |_, window, cx| {
-        window.render_frame(cx);
-        check(window, cx)
-    })
-    .unwrap()
-}
-
-fn navigate(settings: WindowHandle<Settings>, destination: &str, cx: &mut TestAppContext) {
-    rendered(settings, cx, |window, cx| {
-        window.click(format!("settings-{destination}"), cx);
-    });
-    cx.run_until_parked();
-}
-
-fn identities(
-    settings: WindowHandle<Settings>,
-    cx: &mut TestAppContext,
-) -> (gpui_kit::EntityId, gpui_kit::EntityId) {
-    settings
-        .read_with(cx, |settings, _| {
-            (
-                settings.account.entity_id(),
-                settings.form.tokens[GITHUB_TOKEN].input.entity_id(),
-            )
-        })
-        .unwrap()
-}
-
-fn assert_saved_controls(window: &mut Window, repositories: bool) {
+/// The Account page's GitHub draft: the account select and the masked saved
+/// token under Advanced, open because a token is saved.
+fn assert_account_controls(window: &mut Window) {
     assert_eq!(
         window.find("settings-github-account").label(),
         Some("GitHub account")
+    );
+    assert_eq!(
+        window.find("settings-github-advanced").label(),
+        Some("Advanced")
     );
     assert!(
         window
@@ -60,6 +35,15 @@ fn assert_saved_controls(window: &mut Window, repositories: bool) {
             .value(),
         None
     );
+}
+
+/// A Space or extension page's one GitHub line: the active account and Go
+/// to Account, with no account select or token of its own.
+fn assert_summary(window: &mut Window, label: &str, repositories: bool) {
+    assert_eq!(window.find("settings-github-summary").label(), Some(label));
+    assert!(window.find("settings-github-open-account").visible());
+    assert!(window.try_find("settings-github-account").is_none());
+    assert!(window.try_find("secret-input").is_none());
     assert_eq!(
         window.try_find("settings-repositories").is_some(),
         repositories
@@ -67,7 +51,7 @@ fn assert_saved_controls(window: &mut Window, repositories: bool) {
 }
 
 #[gpui_kit::test]
-fn board_pages_and_generic_extension_render_one_shared_account_and_masked_saved_token(
+fn space_pages_show_the_saved_token_override_and_open_the_one_account_draft(
     cx: &mut TestAppContext,
 ) {
     let root = tempfile::tempdir().unwrap();
@@ -81,8 +65,18 @@ fn board_pages_and_generic_extension_render_one_shared_account_and_masked_saved_
     ] {
         navigate(settings, destination, cx);
         rendered(settings, cx, |window, _| {
-            assert_saved_controls(window, destination.starts_with("board:"))
+            assert_summary(
+                window,
+                "GitHub uses a saved token",
+                destination.starts_with("board:"),
+            )
         });
+        rendered(settings, cx, |window, cx| {
+            window.click("settings-github-open-account", cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(page(settings, cx), SettingsPage::Account);
+        rendered(settings, cx, |window, _| assert_account_controls(window));
         assert_eq!(identities(settings, cx), original);
         settings
             .read_with(cx, |settings, cx| {
@@ -96,13 +90,14 @@ fn board_pages_and_generic_extension_render_one_shared_account_and_masked_saved_
             })
             .unwrap();
     }
+    navigate(settings, "extension:fixture-import", cx);
     rendered(settings, cx, |window, _| {
         assert!(window.find("fixture-extension-view").visible())
     });
     navigate(settings, "extension:fixture-plain", cx);
     rendered(settings, cx, |window, _| {
         assert!(window.find("fixture-extension-view").visible());
-        assert!(window.try_find("settings-github-account").is_none());
+        assert!(window.try_find("settings-github-summary").is_none());
         assert!(window.try_find("settings-repositories").is_none());
     });
 }
@@ -120,10 +115,12 @@ fn choose_other(settings: WindowHandle<Settings>, cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn account_selection_restores_focus_and_stays_a_shared_draft_until_save(cx: &mut TestAppContext) {
+fn account_selection_restores_focus_and_every_space_follows_the_draft_until_save(
+    cx: &mut TestAppContext,
+) {
     let root = tempfile::tempdir().unwrap();
-    let settings = open(root.path(), cx);
-    navigate(settings, "extension:fixture-import", cx);
+    let settings = open_with_token(root.path(), None, cx);
+    navigate(settings, "app:account", cx);
     choose_other(settings, cx);
     settings
         .read_with(cx, |settings, cx| {
@@ -142,7 +139,17 @@ fn account_selection_restores_focus_and_stays_a_shared_draft_until_save(cx: &mut
     rendered(settings, cx, |window, _| {
         assert_eq!(window.find("settings-github-account").focused(), Some(true))
     });
-    navigate(settings, "board:github", cx);
+    for destination in ["board:github", "board:actions", "extension:fixture-import"] {
+        navigate(settings, destination, cx);
+        rendered(settings, cx, |window, _| {
+            assert_summary(
+                window,
+                &format!("GitHub account {OTHER}"),
+                destination.starts_with("board:"),
+            )
+        });
+    }
+    navigate(settings, "app:account", cx);
     rendered(settings, cx, |window, cx| {
         window.click("settings-github-account", cx)
     });
@@ -216,17 +223,18 @@ fn undo_clear_and_reject_input(settings: WindowHandle<Settings>, cx: &mut TestAp
 }
 
 #[gpui_kit::test]
-fn clear_and_replacement_share_the_board_draft_and_cancel_keeps_disk_and_account(
+fn clear_and_replacement_stay_in_the_account_draft_and_cancel_keeps_disk_and_account(
     cx: &mut TestAppContext,
 ) {
     let root = tempfile::tempdir().unwrap();
     let settings = open(root.path(), cx);
     let original_config = std::fs::read(root.path().join("config.json")).unwrap();
     let original_state = std::fs::read(root.path().join("state.json")).unwrap();
-    navigate(settings, "extension:fixture-import", cx);
+    navigate(settings, "app:account", cx);
     choose_other(settings, cx);
     replace_token(settings, cx);
     navigate(settings, "board:github", cx);
+    navigate(settings, "app:account", cx);
     settings
         .read_with(cx, |settings, cx| {
             let token = &settings.form.tokens[GITHUB_TOKEN];
@@ -256,11 +264,12 @@ fn clear_and_replacement_share_the_board_draft_and_cancel_keeps_disk_and_account
 }
 
 #[gpui_kit::test]
-fn token_replacement_on_extension_saves_once_and_empties_the_shared_input(cx: &mut TestAppContext) {
+fn token_replacement_on_account_saves_once_and_empties_the_shared_input(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
     let settings = open(root.path(), cx);
-    navigate(settings, "extension:fixture-import", cx);
+    navigate(settings, "app:account", cx);
     replace_token(settings, cx);
+    navigate(settings, "extension:fixture-import", cx);
     rendered(settings, cx, |window, cx| window.click("fixture-save", cx));
     cx.run_until_parked();
     settings

@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use gpui_kit::component::button::Button;
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     AnyView, App, AppContext as _, Context, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, TestAppContext, TestSupportExt as _, Window, WindowHandle, div, px,
@@ -12,7 +13,7 @@ use subspace_dashboard::prefs;
 use subspace_lucide::IconName;
 
 use crate::settings::extensions::{SettingsExtension, SettingsExtensions};
-use crate::settings::{Settings, SettingsPage};
+use crate::settings::{Settings, SettingsPage, form::GITHUB_TOKEN};
 use crate::theme;
 
 pub(super) const INITIAL: &str = "test-only-first-account";
@@ -92,13 +93,21 @@ fn initialize(root: &Path, cx: &mut App) {
 }
 
 pub(super) fn open(root: &Path, cx: &mut TestAppContext) -> WindowHandle<Settings> {
+    open_with_token(root, Some(SAVED), cx)
+}
+
+pub(super) fn open_with_token(
+    root: &Path,
+    token: Option<&str>,
+    cx: &mut TestAppContext,
+) -> WindowHandle<Settings> {
     cx.update(|cx| initialize(root, cx));
     let path = root.join("config.json");
-    std::fs::write(
-        &path,
-        serde_json::json!({"github": {"token": SAVED}}).to_string(),
-    )
-    .unwrap();
+    let config = match token {
+        Some(token) => serde_json::json!({"github": {"token": token}}),
+        None => serde_json::json!({}),
+    };
+    std::fs::write(&path, config.to_string()).unwrap();
     let file = SettingsFile::open(&path).unwrap();
     let accounts = GitHubAccounts {
         logins: vec![INITIAL.into(), OTHER.into()],
@@ -112,4 +121,47 @@ pub(super) fn open(root: &Path, cx: &mut TestAppContext) -> WindowHandle<Setting
     });
     cx.simulate_window_resize(settings.into(), size(px(1100.), px(1800.)));
     settings
+}
+
+pub(super) fn rendered<T>(
+    settings: WindowHandle<Settings>,
+    cx: &mut TestAppContext,
+    check: impl FnOnce(&mut Window, &mut App) -> T,
+) -> T {
+    cx.update_window(settings.into(), |_, window, cx| {
+        window.render_frame(cx);
+        check(window, cx)
+    })
+    .unwrap()
+}
+
+pub(super) fn navigate(
+    settings: WindowHandle<Settings>,
+    destination: &str,
+    cx: &mut TestAppContext,
+) {
+    rendered(settings, cx, |window, cx| {
+        window.click(format!("settings-{destination}"), cx);
+    });
+    cx.run_until_parked();
+}
+
+pub(super) fn identities(
+    settings: WindowHandle<Settings>,
+    cx: &mut TestAppContext,
+) -> (gpui_kit::EntityId, gpui_kit::EntityId) {
+    settings
+        .read_with(cx, |settings, _| {
+            (
+                settings.account.entity_id(),
+                settings.form.tokens[GITHUB_TOKEN].input.entity_id(),
+            )
+        })
+        .unwrap()
+}
+
+pub(super) fn page(settings: WindowHandle<Settings>, cx: &mut TestAppContext) -> SettingsPage {
+    settings
+        .read_with(cx, |settings, _| settings.page.clone())
+        .unwrap()
 }

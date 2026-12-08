@@ -4,11 +4,15 @@
 //! PRs board's own Repositories control, which saves each star at once,
 //! these edits stay in the draft until Save.
 
+use std::sync::{Arc, OnceLock};
+
 use gpui_kit::{App, Context, Entity, Subscription, Window};
+use subspace_client_github::Client;
 use subspace_dashboard::anchored::Anchor;
 use subspace_dashboard::menu::MenuAnchors;
 use subspace_dashboard::repositories::{
-    PickerSetup, RepositoryPicker, RepositoryPickerEvent, RepositorySearch, toggled,
+    OrganisationRepositories, PickerSetup, RepositoryPicker, RepositoryPickerEvent,
+    RepositorySearch, toggled,
 };
 
 /// The anchor of the Add repository… button.
@@ -55,6 +59,7 @@ impl RepositoryList {
     pub(super) fn open_search(
         &mut self,
         search: RepositorySearch,
+        organisations: Option<OrganisationRepositories>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -64,7 +69,17 @@ impl RepositoryList {
             search,
         };
         let anchor = self.anchor(cx);
-        let Some(picker) = RepositoryPicker::open(&self.anchors, anchor, setup, window, cx) else {
+        let picker = match organisations {
+            Some(load) => RepositoryPicker::open_scoped(
+                &self.anchors,
+                anchor,
+                setup.with_organisation_repositories(load),
+                window,
+                cx,
+            ),
+            None => RepositoryPicker::open(&self.anchors, anchor, setup, window, cx),
+        };
+        let Some(picker) = picker else {
             self.picker = None;
             return;
         };
@@ -83,35 +98,59 @@ impl RepositoryList {
 
 /// The GitHub repository search as `account` (the Settings account, else
 /// the active gh account), in the background.
-pub(super) fn github_search(account: Option<String>, cx: &App) -> Option<RepositorySearch> {
+fn github_search(
+    account: Option<String>,
+    cx: &App,
+) -> Option<(RepositorySearch, OrganisationRepositories)> {
     let services = cx.try_global::<subspace_dashboard::Services>()?;
-    let client = subspace_client_github::Client::new(services.credentials.clone());
-    Some(std::sync::Arc::new(move |text: &str| {
-        let login = match &account {
-            Some(login) => login.clone(),
-            None => client
-                .accounts()
-                .ok()
-                .and_then(|accounts| accounts.active.or_else(|| accounts.logins.first().cloned()))
-                .ok_or("No GitHub account is signed in.")?,
-        };
-        client
+    let client = Arc::new(Client::new(services.credentials.clone()));
+    let lookup_client = client.clone();
+    let login = OnceLock::new();
+    let resolve = Arc::new(move || {
+        login
+            .get_or_init(|| repository_login(&lookup_client, account.as_deref()))
+            .clone()
+    });
+    let all_client = client.clone();
+    let all_login = resolve.clone();
+    let search: RepositorySearch = Arc::new(move |text: &str| {
+        let login = all_login()?;
+        all_client
             .repositories(&login, text)
             .map(|found| found.into_iter().map(|repo| repo.full_name).collect())
             .map_err(|error| error.to_string())
-    }))
+    });
+    let organisations: OrganisationRepositories = Arc::new(move || {
+        let login = resolve()?;
+        client
+            .organisation_repositories(&login)
+            .map(|found| found.into_iter().map(|repo| repo.full_name).collect())
+            .map_err(|error| error.to_string())
+    });
+    Some((search, organisations))
+}
+
+fn repository_login(client: &Client, selected: Option<&str>) -> Result<String, String> {
+    if let Some(login) = selected {
+        return Ok(login.to_owned());
+    }
+    client
+        .accounts()
+        .ok()
+        .and_then(|accounts| accounts.active.or_else(|| accounts.logins.first().cloned()))
+        .ok_or_else(|| "No GitHub account is signed in.".to_owned())
 }
 
 impl super::Settings {
     /// Add repository…: the search as the account the draft selects.
     pub(super) fn add_repository(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let account = self.account.read(cx).selected_value().cloned();
-        let Some(search) = github_search(account, cx) else {
+        let Some((search, organisations)) = github_search(account, cx) else {
             return;
         };
-        self.form
-            .repos
-            .update(cx, |list, cx| list.open_search(search, window, cx));
+        self.form.repos.update(cx, |list, cx| {
+            list.open_search(search, Some(organisations), window, cx);
+        });
     }
 
     pub(super) fn remove_repository(&mut self, repo: &str, cx: &mut Context<Self>) {

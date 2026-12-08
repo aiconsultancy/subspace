@@ -10,7 +10,7 @@ the user asked it to watch.
 It is read-only. It never starts a task, sends a steering message or stops a
 session.
 
-The board prefers the shared GitHub account saved in Settings when it is a
+The board prefers the shared GitHub account saved in Settings › Account when it is a
 configured `gh` login (case-insensitive match). Otherwise it uses the first
 enterprise managed-user (EMU) login ending in `_shortcode`. Credentials are
 still verified against the selected login. Settings account/token changes

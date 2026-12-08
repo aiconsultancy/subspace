@@ -221,7 +221,7 @@ impl Credentials {
             .find(login)
             .filter(|account| account.expired)?;
         let next = if self.sign_in_offered {
-            "Sign in with GitHub again in Settings."
+            "Sign in with GitHub again in Settings › Account."
         } else {
             "Set GH_TOKEN, or run `gh auth login`."
         };
@@ -364,7 +364,7 @@ fn no_accounts(sign_in_offered: bool) -> CredentialError {
 /// the app offers it.
 fn token_sources(sign_in_offered: bool, config: &str) -> String {
     let lead = if sign_in_offered {
-        "Sign in with GitHub in Settings, set"
+        "Sign in with GitHub in Settings › Account, set"
     } else {
         "Set"
     };

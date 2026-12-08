@@ -188,12 +188,23 @@ variable, a sign-in or a CLI login.
 
 ### Sign in with GitHub
 
-Every GitHub Space's page (PRs, Actions, Copilot Agents) starts with
-**GitHub accounts**: each account with where its token comes from (**Signed
-in**, **Sign-in expired** or **GitHub CLI**), **Sign out** for signed-in
-accounts, and **Sign in with GitHub**. Sign-in and sign-out apply at once;
-they are not part of the Save draft. The **Account** select below chooses
-the account the Spaces and chat use, and that choice still waits for Save.
+GitHub is set up once, in the **GitHub** section of **Settings >
+Application > Account**, and every Space that uses GitHub follows it. The
+section lists **GitHub accounts**: each account with where its token comes
+from (**Signed in**, **Sign-in expired** or **GitHub CLI**), **Sign out**
+for signed-in accounts, and **Sign in with GitHub**. Sign-in and sign-out
+apply at once; they are not part of the Save draft. The **Active account**
+select below chooses the account the Spaces, Web Spaces, the updater and
+chat use, and that choice waits for Save. **Advanced** opens the **GitHub
+token** field, which overrides the accounts; it starts open while a token is
+saved.
+
+The PRs, Actions and Copilot Agents pages and **Settings > Web Spaces**
+show one line for GitHub instead: the active account, with where its token
+comes from, and **Go to Account**, which opens **Application > Account**.
+The line shows an account chosen on Account before Save too. **Favourite
+repositories** stays on the Space pages. Account is listed whenever a Space
+or page uses GitHub, also in a build without the Subspace account.
 
 - A release build opens GitHub in the browser. Approve Subspace there, then
   GitHub sends the browser back to Subspace, which shows the new account and
@@ -211,8 +222,9 @@ the account the Spaces and chat use, and that choice still waits for Save.
 - A build without an OAuth App (`SUBSPACE_GITHUB_OAUTH_CLIENT_ID` set empty
   at build time; see
   [Build configuration](installation.md#build-configuration)) offers no
-  **Sign in with GitHub** and no **Sign out**; the page lists the `gh`
-  accounts and its notes name only `gh auth login`.
+  **Sign in with GitHub** and no **Sign out**; Account lists the `gh`
+  accounts, and its notes say to run `gh auth login` in a terminal and
+  reopen Settings to add one.
 
 Signed-in tokens go to the system keychain (debug builds: an owner-only file
 beside `state.json`), never to `config.json`, `state.json` or a Settings
@@ -223,9 +235,10 @@ working account. See [Settings and stored state](../README.md#settings-and-store
 
 **Favourite repositories** lists the GitHub repositories (`repos`) that the
 PRs board's **All open**, Copilot Agents, Actions and the agent tools use.
-Each row has **Remove**; **Add repository…** opens the shared repository search
-(your recently pushed repositories, or GitHub's search as you type), where a
-pick stars or unstars a repository. These edits stay in the draft and apply on
+Each row has **Remove**. **Add repository…** opens the shared picker, which
+starts with repositories from the active GitHub account's organisations.
+Turn on **Search all GitHub** to search outside them. Pick a repository to star
+or unstar it. These edits stay in the draft and apply on
 **Save** without a restart. The PRs board's own **Repositories** control edits
 the same list but saves each star at once.
 
@@ -257,7 +270,7 @@ in the private config file, not in Keychain, UI state, or theme files.
 Issues uses one built-in **Subspace API** profile (`subspace-api`) at the
 API URL the build config or `SUBSPACE_API_URL` names (by default the local
 stack, `http://127.0.0.1:3000`). Requests carry the bearer token of the
-account in **Settings > Account**, from the identity provider the build
+account in **Settings > Application > Account**, from the identity provider the build
 selects; see
 [Identity providers and the API URL](../README.md#identity-providers-and-the-api-url).
 There is no organisation or profile picker or saved issue profile

@@ -128,10 +128,10 @@ fn add_repository_searches_and_stars_into_the_draft(cx: &mut TestAppContext) {
         Arc::new(|_: &str| Ok(vec!["acme/web".to_owned(), "acme/api".to_owned()]));
     settings
         .update(cx, |settings, window, cx| {
-            settings
-                .form
-                .repos
-                .update(cx, |list, cx| list.open_search(search, window, cx));
+            settings.form.repos.update(cx, |list, cx| {
+                let organisations = Arc::new(|| Ok(vec!["acme/web".into(), "acme/api".into()]));
+                list.open_search(search, Some(organisations), window, cx);
+            });
         })
         .unwrap();
     draw(settings, cx);
@@ -139,9 +139,16 @@ fn add_repository_searches_and_stars_into_the_draft(cx: &mut TestAppContext) {
         assert!(window.try_find("menu").is_some());
     })
     .unwrap();
-    // The favourite acme/web, then the result acme/api.
+    // Typing highlights the first repository. Enter stars it without
+    // activating the all-GitHub control that precedes the result.
     let mut visual = gpui_kit::VisualTestContext::from_window(settings.into(), cx);
-    visual.simulate_keystrokes("down enter");
+    visual.simulate_keystrokes("a p i");
+    visual
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(300));
+    draw(settings, cx);
+    draw(settings, cx);
+    visual.simulate_keystrokes("enter");
     draw(settings, cx);
     draw(settings, cx);
     assert_eq!(draft(settings, cx), ["acme/web", "acme/api"]);

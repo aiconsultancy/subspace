@@ -216,7 +216,9 @@ pub struct Menu {
     options: Vec<MenuOption>,
     input: Entity<InputState>,
     /// Position in the filtered list.
-    active: usize,
+    active: Option<usize>,
+    /// A control that needs deliberate selection and has no digit shortcut.
+    secondary_choice: Option<&'static str>,
     keep_open: bool,
     owner_filtered: bool,
     /// A muted line under the options, such as a search in progress.
@@ -233,7 +235,7 @@ impl Menu {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(contents.placeholder));
         let subscription = cx.subscribe(&input, |menu: &mut Self, input, event, cx| {
             if matches!(event, InputEvent::Change) {
-                menu.active = 0;
+                menu.active = None;
                 if menu.owner_filtered {
                     cx.emit(MenuEvent::Query(input.read(cx).value()));
                 }
@@ -244,7 +246,8 @@ impl Menu {
             label: contents.label,
             options: contents.options,
             input,
-            active,
+            active: Some(active),
+            secondary_choice: None,
             keep_open: contents.keep_open,
             owner_filtered: contents.owner_filtered,
             note: None,
@@ -268,6 +271,12 @@ impl Menu {
         cx.notify();
     }
 
+    pub(crate) fn set_secondary_choice(&mut self, value: &'static str, cx: &mut Context<Self>) {
+        self.secondary_choice = Some(value);
+        self.active = None;
+        cx.notify();
+    }
+
     /// Shows `note` under the options, or nothing.
     pub fn set_note(&mut self, note: Option<SharedString>, cx: &mut Context<Self>) {
         self.note = note;
@@ -281,9 +290,27 @@ impl Menu {
         }
     }
 
+    fn is_primary(&self, index: usize) -> bool {
+        self.secondary_choice != Some(self.options[index].value.as_ref())
+    }
+
+    fn active_position(&self, shown: &[usize]) -> Option<usize> {
+        let last = shown.len().checked_sub(1)?;
+        self.active
+            .map(|active| active.min(last))
+            .or_else(|| shown.iter().position(|index| self.is_primary(*index)))
+    }
+
     fn step(&mut self, step: isize, cx: &mut Context<Self>) {
-        let count = self.shown(cx).len().max(1) as isize;
-        self.active = (self.active as isize + step).rem_euclid(count) as usize;
+        let shown = self.shown(cx);
+        let count = shown.len().max(1) as isize;
+        let active = self.active_position(&shown).map(|active| active as isize);
+        let next = match active {
+            Some(active) => (active + step).rem_euclid(count),
+            None if step < 0 => count - 1,
+            None => 0,
+        };
+        self.active = Some(next as usize);
         cx.notify();
     }
 
@@ -298,7 +325,13 @@ impl Menu {
     /// else types the digit.
     fn pick_digit(&mut self, n: usize, cx: &mut Context<Self>) {
         if self.input.read(cx).value().is_empty() {
-            self.pick(n - 1, cx);
+            let shown = self.shown(cx);
+            let position = (0..shown.len())
+                .filter(|position| self.is_primary(shown[*position]))
+                .nth(n - 1);
+            if let Some(position) = position {
+                self.pick(position, cx);
+            }
         } else {
             cx.propagate();
         }
@@ -306,8 +339,8 @@ impl Menu {
 
     /// Moves the highlight to the row the pointer is over.
     fn hover(&mut self, position: usize, cx: &mut Context<Self>) {
-        if self.active != position {
-            self.active = position;
+        if self.active != Some(position) {
+            self.active = Some(position);
             cx.notify();
         }
     }
@@ -330,20 +363,20 @@ mod view;
 struct RowAt {
     index: usize,
     position: usize,
-    active: usize,
-    numbered: bool,
+    active: Option<usize>,
+    shortcut: Option<usize>,
 }
 
 impl RowAt {
     /// Whether this row carries the highlight.
     fn is_active(self) -> bool {
-        self.position == self.active
+        self.active == Some(self.position)
     }
 
     /// Whether this row shows a digit badge: only the first nine, and only
     /// while no filter is typed.
-    fn shows_badge(self) -> bool {
-        self.numbered && self.position < DIGIT_PICKS
+    fn badge(self) -> Option<usize> {
+        self.shortcut.filter(|position| *position < DIGIT_PICKS)
     }
 }
 
@@ -368,8 +401,8 @@ mod tests {
         RowAt {
             index: 0,
             position,
-            active,
-            numbered,
+            active: Some(active),
+            shortcut: numbered.then_some(position),
         }
     }
 
@@ -426,9 +459,9 @@ mod tests {
 
     #[test]
     fn the_first_nine_rows_show_a_digit_badge_while_no_filter_is_typed() {
-        assert!(row(0, 0, true).shows_badge());
-        assert!(row(8, 0, true).shows_badge());
-        assert!(!row(9, 0, true).shows_badge(), "past the ninth row");
-        assert!(!row(0, 0, false).shows_badge(), "a filter is typed");
+        assert_eq!(row(0, 0, true).badge(), Some(0));
+        assert_eq!(row(8, 0, true).badge(), Some(8));
+        assert_eq!(row(9, 0, true).badge(), None, "past the ninth row");
+        assert_eq!(row(0, 0, false).badge(), None, "a filter is typed");
     }
 }
