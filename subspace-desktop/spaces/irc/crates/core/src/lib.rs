@@ -2,6 +2,8 @@
 //! from the IRC runtime's events, the transcript's grouping of lines, and
 //! the live status of agent requests. No GPUI, so any app can share it.
 
+#![warn(unreachable_pub, unnameable_types)]
+
 pub mod lines;
 pub mod nick;
 pub mod state;

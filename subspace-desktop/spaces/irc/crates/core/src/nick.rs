@@ -3,7 +3,7 @@
 /// Nick characters beyond letters and digits (RFC 2812 `special` and `-`).
 const NICK_SPECIAL: &[char] = &['[', ']', '\\', '`', '_', '^', '{', '|', '}', '-'];
 
-pub fn is_nick_char(character: char) -> bool {
+pub(crate) fn is_nick_char(character: char) -> bool {
     character.is_alphanumeric() || NICK_SPECIAL.contains(&character)
 }
 

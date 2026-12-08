@@ -26,12 +26,12 @@ impl Statuses {
     }
 
     /// Forgets `nick`'s status, under any spelling.
-    pub fn remove(&mut self, nick: &str) {
+    pub(crate) fn remove(&mut self, nick: &str) {
         self.0.retain(|held, _| !held.eq_ignore_ascii_case(nick));
     }
 
     /// Forgets every status, as when the connection ends.
-    pub fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.0.clear();
     }
 

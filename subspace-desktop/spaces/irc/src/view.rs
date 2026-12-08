@@ -126,7 +126,7 @@ pub(crate) fn sync(board: &mut Irc, cx: &mut Context<Irc>) {
         .dock
         .open
         .keys()
-        .filter(|buffer| state.joins.retired(buffer))
+        .filter(|buffer| state.is_retired(buffer))
         .cloned()
         .collect();
     board.networks = state.networks().to_vec();
@@ -191,7 +191,7 @@ pub(crate) fn show_notified(board: &mut Irc, buffer: &BufferKey, cx: &mut Contex
     if board
         .hub
         .as_ref()
-        .is_some_and(|hub| hub.read(cx).state.joins.retired(buffer))
+        .is_some_and(|hub| hub.read(cx).state.is_retired(buffer))
     {
         return;
     }

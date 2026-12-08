@@ -122,7 +122,7 @@ pub(super) fn restore(board: &mut Irc, window: &mut Window, cx: &mut Context<Irc
             && board
                 .hub
                 .as_ref()
-                .is_none_or(|hub| !hub.read(cx).state.joins.retired(buffer))
+                .is_none_or(|hub| !hub.read(cx).state.is_retired(buffer))
     });
     board.dock.buffers = layout.buffers;
     board.dock.members = layout.members;

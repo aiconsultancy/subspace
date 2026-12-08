@@ -77,7 +77,7 @@ fn target<'a>(
     state.buffers().find(|(key, _)| {
         key.network == source.network
             && matches!(&key.target, Target::Channel(name) if name.eq_ignore_ascii_case(channel))
-            && !state.joins.retired(key)
+            && !state.is_retired(key)
     })
 }
 

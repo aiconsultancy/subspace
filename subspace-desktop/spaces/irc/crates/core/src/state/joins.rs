@@ -5,24 +5,24 @@ use subspace_client_irc::{BufferKey, Event};
 use super::removed::{Removed, same};
 
 #[derive(Debug, Clone, Default)]
-pub struct Joins {
+pub(crate) struct Joins {
     requested: Vec<BufferKey>,
     initiative: Option<BufferKey>,
     retired: Removed,
 }
 
 impl Joins {
-    pub fn request(&mut self, buffer: &BufferKey) {
+    pub(crate) fn request(&mut self, buffer: &BufferKey) {
         if !self.requested.contains(buffer) {
             self.requested.push(buffer.clone());
         }
     }
 
-    pub fn focus(&mut self, buffer: Option<BufferKey>) {
+    pub(crate) fn focus(&mut self, buffer: Option<BufferKey>) {
         self.initiative = buffer;
     }
 
-    pub fn show(&mut self, buffer: &BufferKey) -> bool {
+    pub(crate) fn show(&mut self, buffer: &BufferKey) -> bool {
         let before = self.requested.len();
         self.requested.retain(|asked| !same(asked, buffer));
         let initiative = self
@@ -35,12 +35,12 @@ impl Joins {
         initiative || self.requested.len() != before
     }
 
-    pub fn retired(&self, buffer: &BufferKey) -> bool {
+    pub(crate) fn retired(&self, buffer: &BufferKey) -> bool {
         self.retired.get(buffer).is_some()
     }
 
     /// Preserve retired buffers in history but hide them until the next join.
-    pub fn admit(&mut self, event: &Event) -> bool {
+    pub(crate) fn admit(&mut self, event: &Event) -> bool {
         if let Event::AutojoinRetired(buffer) = event {
             self.retired.insert(buffer, None);
             if self

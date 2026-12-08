@@ -14,12 +14,12 @@ use subspace_client_irc::{ListedChannel, NetworkConfig, NetworkId};
 pub const CACHE_FILE: &str = "irc-channel-list.json";
 /// The most channels kept per network: the busiest, so a large network's
 /// list stays quick to draw and search.
-pub const KEPT: usize = 500;
+pub(crate) const KEPT: usize = 500;
 
 /// One network's public channels and when they were listed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Directory {
-    pub fetched: DateTime<Utc>,
+    pub(crate) fetched: DateTime<Utc>,
     pub channels: Vec<ListedChannel>,
 }
 
@@ -54,7 +54,7 @@ impl Directories {
 
     /// Replaces `network`'s list with `channels`, listed at `now`: its
     /// [`KEPT`] busiest channels, by name.
-    pub fn replace(
+    pub(crate) fn replace(
         &mut self,
         network: &NetworkId,
         mut channels: Vec<ListedChannel>,

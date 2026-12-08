@@ -21,14 +21,14 @@ mod statuses;
 #[cfg(test)]
 mod tests;
 
-pub use directory::{CACHE_FILE as DIRECTORY_CACHE, Directories};
-pub use removed::{KEY as REMOVED_KEY, Removed};
+pub use directory::{CACHE_FILE as DIRECTORY_CACHE, Directories, Directory};
+pub use removed::{KEY as REMOVED_KEY, Removal, Removed};
 pub use statuses::Statuses;
 
 /// Lines kept per buffer; older live lines are dropped first.
 pub const LINE_CAP: usize = 2000;
 /// The most lines a buffer holds after loading older history.
-pub const HISTORY_MAX: usize = 10_000;
+pub(crate) const HISTORY_MAX: usize = 10_000;
 /// IRCv3 `+typing`: an active notice expires after 6 s, a paused one after 30 s.
 const TYPING_ACTIVE_SECS: i64 = 6;
 const TYPING_PAUSED_SECS: i64 = 30;
@@ -65,7 +65,7 @@ pub struct Entry {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Topic {
     pub text: String,
-    pub set_by: Option<String>,
+    pub(crate) set_by: Option<String>,
 }
 
 /// Older-history requests for one buffer.
@@ -73,7 +73,7 @@ pub struct Topic {
 pub struct History {
     pub state: HistoryState,
     /// Lines kept beyond `LINE_CAP` because history loaded them.
-    pub extra: usize,
+    pub(crate) extra: usize,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -104,7 +104,7 @@ pub struct Buffer {
     pub unread_entries: HashSet<i64>,
     /// The unread messages shown while reading this buffer.
     opened_unread: HashSet<i64>,
-    pub read_marker: Option<DateTime<Utc>>,
+    pub(crate) read_marker: Option<DateTime<Utc>>,
     pub joined: bool,
     pub history: History,
     /// The held lines that are trusted request progress, by sequence: the
@@ -161,7 +161,7 @@ pub struct IrcState {
     /// Every network's public channels from its last `LIST`. The hub loads
     /// and saves them in a cache file.
     pub directories: Directories,
-    pub joins: joins::Joins,
+    joins: joins::Joins,
     /// Request endings the store kept for buffers that held no lines when
     /// it restored, by buffer, until the buffer holds lines.
     parked: BTreeMap<BufferKey, Vec<(String, crate::thread_status::Ending)>>,
@@ -208,6 +208,18 @@ impl IrcState {
             removed,
             ..Self::new(configs, highlights)
         }
+    }
+
+    /// Whether `buffer`'s autojoin was retired by a switch: its history is
+    /// kept but it stays hidden until the next join.
+    pub fn is_retired(&self, buffer: &BufferKey) -> bool {
+        self.joins.retired(buffer)
+    }
+
+    /// Chooses `buffer` as the conversation to show once the runtime joins
+    /// it, as an initiative switch asks; `None` forgets the choice.
+    pub fn focus_join(&mut self, buffer: Option<BufferKey>) {
+        self.joins.focus(buffer);
     }
 
     /// The channels left and private conversations closed from the list.
@@ -648,7 +660,7 @@ fn is_highlight(line: &Line, words: &[String]) -> bool {
 }
 
 /// True when `text` contains one of the lower-case `words` as a whole word.
-pub fn mentions(text: &str, words: &[String]) -> bool {
+pub(crate) fn mentions(text: &str, words: &[String]) -> bool {
     let text = subspace_client_irc::format::strip(text).to_lowercase();
     words.iter().any(|word| {
         text.match_indices(word.as_str()).any(|(at, _)| {

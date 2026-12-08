@@ -24,8 +24,9 @@ pub use model::{
     RequestStatus, Settled, Shown, Statuses, agent_name, expire_groups, invisible,
     next_group_expiry, shown_entry, statuses,
 };
-pub use requests::{Arrival, Ending, REMEMBERED, Requests};
-pub use trust::{arrival, asked, notices};
+pub(crate) use requests::Arrival;
+pub use requests::{Ending, REMEMBERED, Requests};
+pub(crate) use trust::{arrival, asked, notices};
 
 /// The client-only tag that marks request progress on a `NOTICE`. Its value
 /// is a stage; a stage before the end may carry `,disconnected`. The IRC
@@ -87,13 +88,13 @@ pub enum Stage {
 pub struct Marker {
     pub phase: Phase,
     /// The agent lost its own event stream, so the stage may be out of date.
-    pub disconnected: bool,
+    pub(crate) disconnected: bool,
 }
 
 impl Phase {
     /// What the status line says; `None` once the request ended. `own` says
     /// the request is ours, so a question waits for our answer.
-    pub fn label(self, own: bool) -> Option<&'static str> {
+    pub(crate) fn label(self, own: bool) -> Option<&'static str> {
         Some(match self {
             Self::Unconfirmed => "Receipt unconfirmed",
             Self::Accepted => "Accepted",
@@ -109,7 +110,7 @@ impl Phase {
         })
     }
 
-    pub fn active(self) -> bool {
+    pub(crate) fn active(self) -> bool {
         matches!(self, Self::Thinking | Self::Tool | Self::Writing)
     }
 

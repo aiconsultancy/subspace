@@ -57,9 +57,9 @@ struct Channel {
 impl Inbox {
     pub(crate) fn refresh(&mut self, state: &IrcState) {
         self.channels
-            .retain(|buffer, _| state.buffer(buffer).is_some() && !state.joins.retired(buffer));
+            .retain(|buffer, _| state.buffer(buffer).is_some() && !state.is_retired(buffer));
         for (key, buffer) in state.buffers() {
-            if matches!(key.target, Target::Channel(_)) && !state.joins.retired(key) {
+            if matches!(key.target, Target::Channel(_)) && !state.is_retired(key) {
                 self.channels
                     .entry(key.clone())
                     .or_default()

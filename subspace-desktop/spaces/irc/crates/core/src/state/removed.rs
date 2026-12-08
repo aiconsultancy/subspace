@@ -17,14 +17,14 @@ pub const KEY: &str = "irc.removed";
 /// One removed channel or private conversation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Removal {
-    pub buffer: BufferKey,
+    pub(crate) buffer: BufferKey,
     /// The server time of the newest line it held when it was removed. Only
     /// a newer message brings a private conversation back, so replayed
     /// history does not. `None` when it held no line: then any message
     /// brings it back, as the local clock cannot be compared with the
     /// server's.
     #[serde(default)]
-    pub since: Option<DateTime<Utc>>,
+    pub(crate) since: Option<DateTime<Utc>>,
 }
 
 /// Every removal, oldest first.
@@ -57,7 +57,7 @@ impl Removed {
     }
 
     /// Forgets `buffer`'s removal. True when it was removed.
-    pub fn forget(&mut self, buffer: &BufferKey) -> bool {
+    pub(crate) fn forget(&mut self, buffer: &BufferKey) -> bool {
         let before = self.0.len();
         self.0.retain(|removal| !same(&removal.buffer, buffer));
         self.0.len() != before
@@ -73,7 +73,7 @@ impl Removed {
     /// our own join of the channel or opening of the private conversation,
     /// our own join line, and a message in a private conversation newer than
     /// its removal.
-    pub fn admit(&mut self, event: &Event) -> bool {
+    pub(crate) fn admit(&mut self, event: &Event) -> bool {
         let Some(buffer) = buffer_of(event) else {
             return true;
         };

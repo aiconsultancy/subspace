@@ -12,7 +12,7 @@ use crate::state::Entry;
 
 /// A message continues its sender's group when it follows their previous
 /// message within this many minutes.
-pub const GROUP_MINUTES: i64 = 5;
+pub(crate) const GROUP_MINUTES: i64 = 5;
 
 /// One transcript row. Indexes point into the buffer's entries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
