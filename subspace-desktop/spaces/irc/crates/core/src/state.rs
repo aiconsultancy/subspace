@@ -510,8 +510,10 @@ impl IrcState {
     }
 
     /// Removes a channel or private conversation from the list until it is
-    /// joined, opened or, for a private conversation, messaged again. The
-    /// server buffer stays. False when nothing was removed.
+    /// joined, opened or, for a private conversation, messaged again. Drops
+    /// the buffer and parked endings held under exactly `key` and records
+    /// the removal, after the buffer's newest message, even when nothing was
+    /// held. False only for the server buffer, which stays.
     pub fn remove(&mut self, key: &BufferKey) -> bool {
         if key.target == Target::Server {
             return false;

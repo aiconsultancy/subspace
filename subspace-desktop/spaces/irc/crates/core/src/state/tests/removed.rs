@@ -6,6 +6,7 @@ use subspace_client_irc::{Event, LineKind, Target, Typing};
 use super::state;
 use crate::state::{AttentionKind, server_key};
 use crate::test_support::fixtures::{at, channel, line, member, message, network_id, query};
+use crate::thread_status::{Ending, Outcome};
 
 #[test]
 fn a_closed_query_stays_out_through_replays_until_a_new_message() {
@@ -151,5 +152,41 @@ fn a_left_channel_stays_out_until_joined_again() {
     assert!(
         !state.remove(&server_key(&network_id())),
         "the server stays"
+    );
+}
+
+#[test]
+fn removing_drops_the_buffer_and_parked_endings_held_under_that_key() {
+    let mut state = state();
+    let room = channel("#ops");
+    state.apply(
+        Event::Joined {
+            buffer: room.clone(),
+        },
+        at(0),
+    );
+    state.apply(Event::Line(message(&room, "alice", "hello", 3)), at(3));
+    let crew = channel("#crew");
+    let ending = Ending {
+        outcome: Some(Outcome::Completed),
+        at: Some(at(1)),
+    };
+    state.restore_buffer(&crew, Vec::new(), &[("first".to_owned(), ending)]);
+    assert!(
+        state.parked.contains_key(&crew),
+        "endings without lines wait"
+    );
+
+    assert!(state.remove(&room));
+    assert!(state.buffer(&room).is_none());
+    assert_eq!(
+        state.removed.get(&room).map(|found| found.since),
+        Some(Some(at(3)))
+    );
+    assert!(state.remove(&crew), "a key held only by parked endings");
+    assert!(state.parked.is_empty());
+    assert_eq!(
+        state.removed.get(&crew).map(|found| found.since),
+        Some(None)
     );
 }
