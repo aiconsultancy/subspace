@@ -121,9 +121,7 @@ fn issue_rows_name_both_roles_and_empty_slots(cx: &mut gpui_kit::TestAppContext)
     groups[0].rows[0].fields.owner = Some(
         serde_json::from_value(subspace_issues_core::test_support::person("Rosa Fixture")).unwrap(),
     );
-    board.update(cx, |board, cx| {
-        crate::tests::show_groups(board, groups, true, cx)
-    });
+    board.update(cx, |board, cx| crate::tests::show_groups(board, groups, cx));
     render(cx);
 
     for (id, expected) in [

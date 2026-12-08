@@ -251,9 +251,8 @@ fn hidden_count_only_offers_recovery_for_a_settled_list(cx: &mut TestAppContext)
 
     let (board, cx) = listed(cx);
     board.update(cx, |board, _| {
-        subspace_issues_core::test_support::show_groups(&mut board.listing, Vec::new(), "", |_| {
-            false
-        });
+        let list = subspace_issues_core::test_support::list_snapshot(&board.listing, Vec::new());
+        board.listing.apply_snapshot(list, "", |_| false, |_| None);
         assert_eq!(board.hidden_subissue_recovery(), None);
 
         let my_issues = board.listing.my_issues_count();

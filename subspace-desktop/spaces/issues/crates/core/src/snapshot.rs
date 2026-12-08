@@ -38,11 +38,26 @@ impl ListSnapshot {
     }
 }
 
+/// A group page the caller must ask the hub for. The hub's index for the group
+/// is resolved when the read begins, so the request can be sent even after a
+/// failure has cleared the rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageRead {
+    pub group: String,
+    pub index: usize,
+}
+
 /// What adopting one snapshot changed, for the caller's own reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdoptedList {
     /// The snapshot named another list, so results derived from the old one are stale.
     pub list_changed: bool,
     /// Groups whose first page the snapshot's read asked for.
-    pub first_pages: Vec<String>,
+    pub first_pages: Vec<PageRead>,
+    /// The next page the caller chose to follow when no first page opened.
+    pub next_page: Option<PageRead>,
 }
+
+#[cfg(test)]
+#[path = "tests/snapshot.rs"]
+mod tests;

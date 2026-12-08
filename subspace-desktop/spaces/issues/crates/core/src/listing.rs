@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 pub use crate::list_parts::{
     Content, Failure, IssueGroup, ListId, More, exact_search_match, prepare_search_groups, updated,
 };
-pub use crate::snapshot::{AdoptedList, ListSnapshot};
+pub use crate::snapshot::{AdoptedList, ListSnapshot, PageRead};
 
 /// Activating the board reads the list again once its last read is older.
 pub(crate) const STALE_AFTER: Duration = Duration::from_secs(60);
@@ -221,45 +221,51 @@ impl Listing {
     }
 
     /// Begin reading a group's first page: an unread group becomes Loading and
-    /// records that its page was asked for, in one step. Returns whether a read
-    /// began.
-    pub fn read_first_page(&mut self, key: &str) -> bool {
-        let Some(group) = self.group_mut(key) else {
-            return false;
-        };
+    /// records that its page was asked for, in one step. While the list itself
+    /// is read the hub declines page reads, so none begins. Returns the read to
+    /// ask for, if one began.
+    pub fn read_first_page(&mut self, key: &str) -> Option<PageRead> {
+        if self.status == Status::Loading {
+            return None;
+        }
+        let group = self.group_mut(key)?;
         if group.more != More::Unread {
-            return false;
+            return None;
         }
         group.more = More::Loading;
+        let index = group.index;
         self.asked_first_page(key);
-        true
+        Some(PageRead {
+            group: key.to_owned(),
+            index,
+        })
     }
 
     /// Begin reading a group's next page, when one waits or failed. Returns
-    /// whether a read should be asked for.
-    pub fn read_more(&mut self, key: &str) -> bool {
-        let Some(group) = self.group_mut(key) else {
-            return false;
-        };
+    /// the read to ask for, if one began.
+    pub fn read_more(&mut self, key: &str) -> Option<PageRead> {
+        let group = self.group_mut(key)?;
         if !matches!(group.more, More::Available | More::Failed) {
-            return false;
+            return None;
         }
         group.more = More::Loading;
-        true
+        Some(PageRead {
+            group: key.to_owned(),
+            index: group.index,
+        })
     }
 
     /// Store the groups the hub read, shaped for `query`: empty groups during a
     /// search give way, an exact match is preferred, and the first pages of the
     /// groups `may_read` opens become Loading. A first page it opens is
     /// recorded as asked for, so an empty answer ends it rather than asking
-    /// again on every snapshot. Returns the groups whose first page the caller
-    /// must read.
-    pub(crate) fn show_groups(
+    /// again on every snapshot. Returns the first pages the caller must read.
+    fn show_groups(
         &mut self,
         mut groups: Vec<IssueGroup>,
         query: &str,
         may_read: impl Fn(&IssueGroup) -> bool,
-    ) -> Vec<String> {
+    ) -> Vec<PageRead> {
         prepare_search_groups(&mut groups, query);
         self.settle_unread(&mut groups);
         let mut first_pages = Vec::new();
@@ -267,33 +273,59 @@ impl Listing {
             if may_read(group) && group.more == More::Unread {
                 group.more = More::Loading;
                 self.pending.insert(group.key.clone());
-                first_pages.push(group.key.clone());
+                first_pages.push(PageRead {
+                    group: group.key.clone(),
+                    index: group.index,
+                });
             }
         }
         self.loaded(groups, Instant::now());
         first_pages
     }
 
+    /// Begin the next page `choose` picks from the stored groups, if any.
+    fn follow_page(
+        &mut self,
+        choose: impl FnOnce(&[IssueGroup]) -> Option<String>,
+    ) -> Option<PageRead> {
+        let key = choose(self.groups().unwrap_or_default())?;
+        self.read_more(&key)
+    }
+
     /// Adopt one snapshot's list: reconcile the list identity, request revision
-    /// and counts, shape and store its groups, set the read time, and apply how
-    /// the read ended. A new list or revision resets paging before the groups
-    /// are settled, so the snapshot's groups are never kept against another
-    /// snapshot's paging. A lost connection keeps the rows under the Offline
-    /// banner; every other failure clears them.
+    /// and counts, shape and store its groups, open the reads they call for,
+    /// set the read time, and apply how the read ended. A new list or revision
+    /// resets paging before the groups are settled, so the snapshot's groups
+    /// are never kept against another snapshot's paging. The first pages of
+    /// the groups `may_read` opens are read; when none is, the next page
+    /// `next_page` picks from the stored groups is. While the snapshot's list
+    /// is still being read the hub declines page reads, so neither begins. The
+    /// reads carry the hub's group index, so the caller can ask for them even
+    /// when the failure that follows clears the rows. A lost connection keeps
+    /// the rows under the Offline banner; every other failure clears them.
     pub fn apply_snapshot(
         &mut self,
         snapshot: ListSnapshot,
         query: &str,
         may_read: impl Fn(&IssueGroup) -> bool,
+        next_page: impl FnOnce(&[IssueGroup]) -> Option<String>,
     ) -> AdoptedList {
         let list_changed = self.follow_list(snapshot.list);
         self.follow_request(snapshot.request_revision);
         self.set_counts(snapshot.hidden_subissues_count, snapshot.my_issues_count);
-        let first_pages = match snapshot.groups {
-            Some(groups) => self.show_groups(groups, query, may_read),
+        let reading = snapshot.status != Status::Loading;
+        let (first_pages, next_page) = match snapshot.groups {
+            Some(groups) => {
+                let first_pages =
+                    self.show_groups(groups, query, |group| reading && may_read(group));
+                let next_page = (reading && first_pages.is_empty())
+                    .then(|| self.follow_page(next_page))
+                    .flatten();
+                (first_pages, next_page)
+            }
             None => {
                 self.forget_groups();
-                Vec::new()
+                (Vec::new(), None)
             }
         };
         if let Some(read_at) = snapshot.read_at {
@@ -303,6 +335,23 @@ impl Listing {
         AdoptedList {
             list_changed,
             first_pages,
+            next_page,
+        }
+    }
+
+    /// A settled snapshot of `groups` for the list, revision and counts this
+    /// listing follows.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn settled_read(&self, groups: Vec<IssueGroup>) -> ListSnapshot {
+        ListSnapshot {
+            groups: Some(groups),
+            list_project: None,
+            read_at: None,
+            list: self.paged_for,
+            request_revision: self.request_revision,
+            status: Status::Idle,
+            hidden_subissues_count: self.hidden_subissues_count,
+            my_issues_count: self.my_issues_count,
         }
     }
 

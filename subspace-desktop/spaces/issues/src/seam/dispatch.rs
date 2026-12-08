@@ -70,18 +70,7 @@ impl Issues {
                 hub.close_decision();
                 Ok(())
             }
-            Request::More { group } | Request::Group { group } => match self.group_index(&group) {
-                Some(index) => hub.load_more(index),
-                None => Ok(()),
-            },
+            Request::More(page) | Request::Group(page) => hub.load_more(page.index),
         }
-    }
-
-    fn group_index(&self, key: &str) -> Option<usize> {
-        let groups = self.listing.groups()?;
-        groups
-            .iter()
-            .find(|group| group.key == key)
-            .map(|group| group.index)
     }
 }

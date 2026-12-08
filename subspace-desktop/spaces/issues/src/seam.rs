@@ -224,46 +224,37 @@ impl Issues {
         if self.initiative_id.is_some() && (self.project != previous || previous_list) {
             return;
         }
-        self.apply_list(parts.list, status != Status::Loading, cx);
+        self.apply_list(parts.list, cx);
         self.show_status(status, cx);
         self.check_hidden_matches(cx);
     }
 
-    /// Adopt one snapshot's list and ask for what it leaves to read.
-    fn apply_list(&mut self, list: ListSnapshot, ask: bool, cx: &mut Context<Self>) {
+    /// Adopt one snapshot's list and ask for the reads it opened. Their hub
+    /// indexes come with them, so they are asked for even when the snapshot's
+    /// failure cleared the rows.
+    pub(crate) fn apply_list(&mut self, list: ListSnapshot, cx: &mut Context<Self>) {
         let nested = self.sub_issues == crate::model::SubIssues::Nested;
         let query = &self.query;
         let folds = &self.folds;
         let search_folds = &self.search_folds;
-        let adopted = self.listing.apply_snapshot(list, query, |group| {
-            ask && (nested || !crate::board::group_folded(folds, search_folds, query, group))
-        });
+        let search_pages = &mut self.search_pages;
+        let projects = &self.projects;
+        let adopted = self.listing.apply_snapshot(
+            list,
+            query,
+            |group| nested || !crate::board::group_folded(folds, search_folds, query, group),
+            |groups| crate::board::next_search_page(search_pages, query, projects, groups),
+        );
         if adopted.list_changed {
             self.invalidate_search_result();
         }
-        self.read_after_groups(adopted.first_pages, ask, cx);
-    }
-
-    /// Ask for the first pages a list read opened, then the next search page or
-    /// the redraw.
-    pub(crate) fn read_after_groups(
-        &mut self,
-        first_pages: Vec<String>,
-        ask: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let nothing_asked = first_pages.is_empty();
-        for group in first_pages {
-            self.request(Request::Group { group }, cx);
+        for page in adopted.first_pages {
+            self.request(Request::Group(page), cx);
         }
-        let next = (ask && nothing_asked)
-            .then(|| self.next_search_page())
-            .flatten();
-        if let Some(group) = next {
-            self.read_more(&group, cx);
-        } else {
-            self.sync_lines(cx);
+        if let Some(page) = adopted.next_page {
+            self.request(Request::More(page), cx);
         }
+        self.sync_lines(cx);
     }
 
     fn show_status(&mut self, status: Status, cx: &mut Context<Self>) {

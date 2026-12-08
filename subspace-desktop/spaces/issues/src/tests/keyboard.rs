@@ -4,6 +4,7 @@
 use gpui_kit::TestAppContext;
 use gpui_kit::test::TestWindowExt as _;
 use subspace_framework::dashboard::ListDashboard as _;
+use subspace_issues_core::listing::PageRead;
 
 use super::{choice, listed, mount, press, render, requests, selected};
 use crate::model::{SubIssues, Tab};
@@ -142,9 +143,10 @@ fn stepping_forward_at_the_end_of_nested_results_requests_the_next_page(cx: &mut
         board.step_issue(true, cx);
         assert_eq!(
             board.requests,
-            [crate::requests::Request::More {
-                group: "state-todo".into()
-            }]
+            [crate::requests::Request::More(PageRead {
+                group: "state-todo".into(),
+                index: 1,
+            })]
         );
     });
 }

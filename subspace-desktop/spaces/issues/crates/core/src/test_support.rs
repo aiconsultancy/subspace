@@ -108,15 +108,11 @@ pub fn view(access: Access, projects: Vec<Project>, groups: Option<Vec<IssueGrou
     }
 }
 
-/// A test list read: store these groups as the list's rows, shaped for
-/// `query`, and return the first pages the caller must ask for.
-pub fn show_groups(
-    listing: &mut Listing,
-    groups: Vec<IssueGroup>,
-    query: &str,
-    may_read: impl Fn(&IssueGroup) -> bool,
-) -> Vec<String> {
-    listing.show_groups(groups, query, may_read)
+/// A settled read of these groups for the list `listing` already follows,
+/// with its revision and counts, for a test to adopt as a hub snapshot.
+// qual:test_helper
+pub fn list_snapshot(listing: &Listing, groups: Vec<IssueGroup>) -> ListSnapshot {
+    listing.settled_read(groups)
 }
 
 /// The counts the hub reports for the list, as a test saves them.

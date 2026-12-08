@@ -12,7 +12,7 @@ use super::{choice, connected, design_groups, listed, mount, press, render, requ
 use crate::model::{ProjectScope, SubIssues, Tab};
 use crate::requests::Request;
 use crate::view::lanes::more_retry_id;
-use subspace_issues_core::listing::More;
+use subspace_issues_core::listing::{More, PageRead};
 use subspace_issues_core::test_support::{issue, project};
 
 #[gpui_kit::test]
@@ -49,9 +49,10 @@ fn unfolding_done_reads_its_rows_and_remembers_the_fold(cx: &mut TestAppContext)
     });
     assert_eq!(
         requests(&board, cx),
-        [Request::Group {
-            group: "state-done".into()
-        }]
+        [Request::Group(PageRead {
+            group: "state-done".into(),
+            index: 2,
+        })]
     );
     board.update(cx, |board, cx| {
         let mut groups = design_groups();
@@ -62,7 +63,7 @@ fn unfolding_done_reads_its_rows_and_remembers_the_fold(cx: &mut TestAppContext)
             serde_json::json!({}),
         )];
         groups[2].more = More::None;
-        super::show_groups(board, groups, true, cx);
+        super::show_groups(board, groups, cx);
     });
     render(cx);
     assert_eq!(
@@ -83,15 +84,16 @@ fn selecting_near_a_groups_end_reads_its_next_page(cx: &mut TestAppContext) {
     });
     assert_eq!(
         requests(&board, cx),
-        [Request::More {
-            group: "state-todo".into()
-        }]
+        [Request::More(PageRead {
+            group: "state-todo".into(),
+            index: 1,
+        })]
     );
     board.update(cx, |board, cx| {
         let mut groups = design_groups();
         groups[1].more = More::Failed;
         groups[2].more = More::None;
-        super::show_groups(board, groups, true, cx);
+        super::show_groups(board, groups, cx);
     });
     render(cx);
     cx.update(|_, cx| {
@@ -109,9 +111,10 @@ fn selecting_near_a_groups_end_reads_its_next_page(cx: &mut TestAppContext) {
     board.update(cx, |board, cx| board.read_more("state-todo", cx));
     assert_eq!(
         requests(&board, cx),
-        [Request::More {
-            group: "state-todo".into()
-        }],
+        [Request::More(PageRead {
+            group: "state-todo".into(),
+            index: 1,
+        })],
         "Retry reads the page again"
     );
 }

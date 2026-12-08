@@ -8,7 +8,7 @@ use subspace_framework::dashboard::{DashboardHandle, ListDashboard as _, seconda
 
 use super::{design_groups, listed, requests};
 use crate::requests::Request;
-use subspace_issues_core::listing::More;
+use subspace_issues_core::listing::{More, PageRead};
 use subspace_issues_core::test_support::issue;
 
 struct FindView(AnyView);
@@ -72,12 +72,13 @@ fn an_exact_match_in_done_replaces_other_results_once_its_page_loads(cx: &mut Te
     requests(&board, cx);
     board.update(cx, |board, cx| {
         board.query = "sub-131".into();
-        super::show_groups(board, groups.clone(), true, cx);
+        super::show_groups(board, groups.clone(), cx);
         assert!(!board.list().is_folded("group:state-done"));
     });
-    assert!(requests(&board, cx).contains(&Request::Group {
+    assert!(requests(&board, cx).contains(&Request::Group(PageRead {
         group: "state-done".into(),
-    }));
+        index: 2,
+    })));
     let done = &mut groups[2];
     done.rows.push(issue(
         "SUB-131",
@@ -87,7 +88,7 @@ fn an_exact_match_in_done_replaces_other_results_once_its_page_loads(cx: &mut Te
     ));
     done.more = More::Available;
     board.update(cx, |board, cx| {
-        super::show_groups(board, groups, true, cx);
+        super::show_groups(board, groups, cx);
         assert_eq!(board.listing.issue_count(), Some(1));
         assert_eq!(board.list().groups().len(), 1);
         assert_eq!(
@@ -108,12 +109,12 @@ fn searching_opens_populated_groups_without_changing_list_preferences(cx: &mut T
     board.update(cx, |board, cx| {
         board.folds.record("state-started", groups[0].kind, true);
         board.query = "fixture words".into();
-        super::show_groups(board, groups.clone(), true, cx);
+        super::show_groups(board, groups.clone(), cx);
         assert!(!board.list().is_folded("group:state-started"));
         assert!(board.list().is_folded("group:state-done"));
         assert_eq!(board.listing.issue_count(), Some(32));
         board.query.clear();
-        super::show_groups(board, groups, true, cx);
+        super::show_groups(board, groups, cx);
         assert!(board.list().is_folded("group:state-started"));
     });
 }
@@ -129,20 +130,21 @@ fn identifier_search_checks_later_pages_once_while_text_search_keeps_normal_pagi
     requests(&board, cx);
     board.update(cx, |board, cx| {
         board.query = "reference words".into();
-        super::show_groups(board, groups.clone(), true, cx);
+        super::show_groups(board, groups.clone(), cx);
     });
     assert!(requests(&board, cx).is_empty());
     board.update(cx, |board, cx| {
         board.query = "sub-131".into();
-        super::show_groups(board, groups.clone(), true, cx);
+        super::show_groups(board, groups.clone(), cx);
     });
     assert_eq!(
         requests(&board, cx),
-        [Request::More {
-            group: "state-todo".into()
-        }]
+        [Request::More(PageRead {
+            group: "state-todo".into(),
+            index: 1,
+        })]
     );
-    board.update(cx, |board, cx| super::show_groups(board, groups, true, cx));
+    board.update(cx, |board, cx| super::show_groups(board, groups, cx));
     assert!(
         requests(&board, cx).is_empty(),
         "the earlier page made no progress"

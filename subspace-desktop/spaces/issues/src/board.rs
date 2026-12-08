@@ -14,11 +14,11 @@ use crate::lines::{self, Folds, Line};
 use crate::model::{ProjectScope, SubIssues, Tab, chosen_project};
 use crate::requests::Request;
 use crate::view;
-use subspace_issues_core::listing::{Listing, More, Status};
+use subspace_issues_core::listing::{Listing, More};
 use subspace_issues_core::scope::Access;
 
 mod search;
-pub(crate) use search::{SearchFallback, group_folded};
+pub(crate) use search::{SearchFallback, group_folded, next_search_page};
 
 /// Selecting a row this close to its group's end reads the next page.
 const NEAR_END_ROWS: usize = 3;
@@ -278,19 +278,20 @@ impl Issues {
     fn fold_changing(&mut self, group: &str, cx: &mut Context<Self>) {
         let key = lines::group_key(group);
         let folding = !self.list.is_folded(&key);
-        let ask = *self.listing.status() != Status::Loading;
         let found = self
             .listing
             .groups()
             .and_then(|groups| groups.iter().find(|found| found.key == group))
-            .map(|found| (found.kind, found.more == More::Unread));
-        if let Some((kind, unread)) = found {
-            let first_read = !folding && ask && unread;
-            let reading = first_read && self.listing.read_first_page(group);
+            .map(|found| found.kind);
+        if let Some(kind) = found {
+            let reading = if folding {
+                None
+            } else {
+                self.listing.read_first_page(group)
+            };
             self.record_fold(group, kind, folding, cx);
-            if reading {
-                let group = group.to_owned();
-                self.request(Request::Group { group }, cx);
+            if let Some(page) = reading {
+                self.request(Request::Group(page), cx);
             }
         }
         if self.sub_issues == SubIssues::Nested {
@@ -302,11 +303,10 @@ impl Issues {
 
     /// Reads a group's next page when it waits or failed.
     pub(crate) fn read_more(&mut self, group: &str, cx: &mut Context<Self>) {
-        if !self.listing.read_more(group) {
+        let Some(page) = self.listing.read_more(group) else {
             return;
-        }
-        let group = group.to_owned();
-        self.request(Request::More { group }, cx);
+        };
+        self.request(Request::More(page), cx);
         self.sync_lines(cx);
     }
 

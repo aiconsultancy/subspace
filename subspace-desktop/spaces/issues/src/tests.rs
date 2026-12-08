@@ -40,25 +40,11 @@ use subspace_issues_core::listing::{IssueGroup, More};
 use subspace_issues_core::scope::Access;
 use subspace_issues_core::test_support::{issue, person};
 
-/// Stores groups as a test list read, through the transition the hub's
-/// snapshot uses.
-pub(crate) fn show_groups(
-    board: &mut Issues,
-    groups: Vec<IssueGroup>,
-    ask: bool,
-    cx: &mut Context<Issues>,
-) {
-    let nested = board.sub_issues == SubIssues::Nested;
-    let query = &board.query;
-    let folds = &board.folds;
-    let search_folds = &board.search_folds;
-    let waiting = subspace_issues_core::test_support::show_groups(
-        &mut board.listing,
-        groups,
-        query,
-        |group| ask && (nested || !crate::board::group_folded(folds, search_folds, query, group)),
-    );
-    board.read_after_groups(waiting, ask, cx);
+/// Stores groups as a settled list read of the list the board follows,
+/// adopted through the same transition as a hub snapshot.
+pub(crate) fn show_groups(board: &mut Issues, groups: Vec<IssueGroup>, cx: &mut Context<Issues>) {
+    let list = subspace_issues_core::test_support::list_snapshot(&board.listing, groups);
+    board.apply_list(list, cx);
 }
 
 /// The design's capture size.
@@ -244,7 +230,7 @@ pub(crate) fn listed_at(
         );
         board.set_access(connected(), cx);
         board.set_project(ProjectScope::Project("SUB".into()), cx);
-        show_groups(board, design_groups(), true, cx);
+        show_groups(board, design_groups(), cx);
     });
     render(cx);
     (board, cx)

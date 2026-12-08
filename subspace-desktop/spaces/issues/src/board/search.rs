@@ -1,10 +1,12 @@
 //! The issue-list search is scoped to the active board and debounced.
+use std::collections::HashMap;
 use std::time::Duration;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{Context, Entity, Task};
 
 use subspace_api_client::hub::WiderSearch;
+use subspace_api_client::model::Project;
 use subspace_framework::contracts::issues::recognition::ReferenceRecognizer;
 use subspace_framework::dashboard::prefs;
 
@@ -279,36 +281,35 @@ impl Issues {
             self.search_folds.insert(group.to_owned(), folded);
         }
     }
+}
 
-    /// Follow identifier-like searches through the existing scoped pages.
-    /// Read one at a time and stop retrying a cursor if no rows were added.
-    pub(crate) fn next_search_page(&mut self) -> Option<String> {
-        if !self.searches_for_identifier() {
-            return None;
-        }
-        let found = self
-            .listing
-            .groups()
-            .unwrap_or_default()
-            .iter()
-            .find(|group| match group.more {
-                More::Available => self.search_pages.get(&group.key) != Some(&group.rows.len()),
-                More::Loading => true,
-                _ => false,
-            })?;
-        if found.more == More::Loading {
-            return None;
-        }
-        self.search_pages
-            .insert(found.key.clone(), found.rows.len());
-        Some(found.key.clone())
+/// Follow identifier-like searches through the existing scoped pages.
+/// Read one at a time and stop retrying a cursor if no rows were added.
+pub(crate) fn next_search_page(
+    search_pages: &mut HashMap<String, usize>,
+    query: &str,
+    projects: &[Project],
+    groups: &[IssueGroup],
+) -> Option<String> {
+    if !searches_for_identifier(query, projects) {
+        return None;
     }
+    let found = groups.iter().find(|group| match group.more {
+        More::Available => search_pages.get(&group.key) != Some(&group.rows.len()),
+        More::Loading => true,
+        _ => false,
+    })?;
+    if found.more == More::Loading {
+        return None;
+    }
+    search_pages.insert(found.key.clone(), found.rows.len());
+    Some(found.key.clone())
+}
 
-    fn searches_for_identifier(&self) -> bool {
-        let identifier = self.query.to_ascii_uppercase();
-        ReferenceRecognizer::new(self.projects.iter().map(|project| project.key.as_str()), [])
-            .recognises(&identifier)
-    }
+fn searches_for_identifier(query: &str, projects: &[Project]) -> bool {
+    let identifier = query.to_ascii_uppercase();
+    ReferenceRecognizer::new(projects.iter().map(|project| project.key.as_str()), [])
+        .recognises(&identifier)
 }
 
 /// Whether a group draws folded: its saved fold, or a search's temporary one.

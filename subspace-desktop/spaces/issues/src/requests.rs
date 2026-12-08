@@ -3,6 +3,7 @@
 
 use subspace_api_client::hub::ActivitySection;
 use subspace_api_client::{ActivityQuery, ListQuery};
+use subspace_issues_core::listing::PageRead;
 
 use crate::model::{ProjectScope, SubIssues, Tab};
 
@@ -113,14 +114,10 @@ pub(crate) enum Request {
     Reload(ListChoice),
     ReloadProjects,
     /// The next page of one group, near its end.
-    More {
-        group: String,
-    },
+    More(PageRead),
     /// A folded Done, Cancelled or Duplicate group's first page, once
     /// unfolded.
-    Group {
-        group: String,
-    },
+    Group(PageRead),
 }
 
 #[cfg(test)]

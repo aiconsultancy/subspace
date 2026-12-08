@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 use subspace_framework::dashboard::{Dashboard as _, ListDashboard as _};
+use subspace_issues_core::listing::Status;
 
 use super::offline::{DONE, Offline, board_with_hub, fixture_hub, offline, settle_board, wait_for};
 use super::{press, render, row_name, row_shown};
@@ -60,6 +61,25 @@ fn unfolding_during_a_failed_reload_does_not_complete_an_unqueued_page(cx: &mut 
     );
     settle_board(&board, cx, |board| done_rows(board) == Some(1));
     assert_eq!(done_reads(&offline), 1, "the open group can still be read");
+}
+
+#[gpui_kit::test]
+fn a_failed_reload_still_asks_for_a_cancelled_nested_first_page(cx: &mut TestAppContext) {
+    let offline = offline();
+    let (board, cx) = board_with_hub(&offline, cx);
+    settle_board(&board, cx, |board| board.listing.content().is_some());
+    offline.switches.hold_pages.store(true, Ordering::Relaxed);
+    board.update(cx, |board, cx| board.toggle_sub_issues(cx));
+    settle_board(&board, cx, |_| done_reads(&offline) == 1);
+    offline.switches.fail_lists.store(true, Ordering::Relaxed);
+    board.update(cx, |board, cx| board.reload_list(cx));
+    settle_board(&board, cx, |board| {
+        matches!(board.listing.status(), Status::Failed(_)) && board.listing.content().is_none()
+    });
+    offline.switches.hold_pages.store(false, Ordering::Relaxed);
+    // The failed snapshot still carried the hub's groups: the page the
+    // reload cancelled is asked for before the failure clears the rows.
+    settle_board(&board, cx, |_| done_reads(&offline) == 2);
 }
 
 #[gpui_kit::test]
