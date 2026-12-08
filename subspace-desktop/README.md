@@ -383,6 +383,7 @@ spaces/actions              subspace-actions-board         experimental GitHub A
 spaces/space-lab            subspace-space-lab-board       alpha native dashboards and managed runtimes (macOS ARM64; `space-lab` feature)
 spaces/space-lab/crates/mxc-worker subspace-mxc-worker     MXC Seatbelt worker adapter; unsupported platforms fail closed
 spaces/irc                  subspace-irc-board             IRC networks, channels and private messages ([docs](docs/irc.md))
+spaces/irc/crates/core      subspace-irc-core              UI-free Channels state: networks, buffers, transcript lines and request status
 spaces/issues               subspace-issues-board          Subspace issues, activity, comments and attachments
 spaces/decisions            subspace-decisions-board       Subspace decisions and revision history
 spaces/web                  subspace-web-board             web pages and installed web Spaces in a native web view

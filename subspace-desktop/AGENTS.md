@@ -140,6 +140,9 @@ forwards the app's targets here.
     Space-owned support crates under `spaces/<id>/crates/`. A Space depends on
     `subspace-framework` (default features, or `agent`), its own crates and
     desktop clients, never on another Space, a product or the terminal.
+    `spaces/irc/crates/core` (`subspace-irc-core`) is the Channels Space's
+    UI-free state; it uses no GPUI, so a product without the Space can
+    depend on it.
   - `clients/` holds the desktop's service clients (`irc`, `subspace-api`). Clients
     depend on clients and `subspace-framework` only.
   - `products/` holds the thin app binary (`products/subspace`, whose
