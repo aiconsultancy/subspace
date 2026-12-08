@@ -188,6 +188,7 @@ if ! rustup target list --installed | grep -qx aarch64-apple-ios; then
   exit 1
 fi
 IPHONEOS_DEPLOYMENT_TARGET=18.0 cargo check --locked --target aarch64-apple-ios -p subspace-api-client --lib
+IPHONEOS_DEPLOYMENT_TARGET=18.0 cargo check --locked --target aarch64-apple-ios -p subspace-issues-core
 IPHONEOS_DEPLOYMENT_TARGET=18.0 cargo check --locked --target aarch64-apple-ios -p subspace-irc-core
 '''
 

@@ -9,7 +9,7 @@ publish.workspace = true
 [dependencies]
 gpui-kit.workspace = true
 subspace-framework = { workspace = true, features = ["host", "search-onnx", "gpui-kit-text-patch"] }
-subspace-api-client.workspace = true
+subspace-api-client = { workspace = true, features = ["gpui"] }
 subspace-client-fleet.workspace = true
 subspace-client-irc.workspace = true
 subspace-github-board = { path = "../../spaces/github" }
