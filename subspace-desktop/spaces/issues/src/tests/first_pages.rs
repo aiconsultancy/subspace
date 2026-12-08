@@ -18,7 +18,7 @@ fn a_cancelled_first_page_is_read_again_after_an_offline_reload(cx: &mut TestApp
     let offline = offline();
     offline.switches.hold_pages.store(true, Ordering::Relaxed);
     let (board, cx) = board_with_hub(&offline, cx);
-    settle_board(&board, cx, |board| board.listing.content.is_some());
+    settle_board(&board, cx, |board| board.listing.content().is_some());
     unfold_done(&board, cx);
     wait_for(|| done_reads(&offline) == 1);
     offline
@@ -40,7 +40,7 @@ fn a_cancelled_first_page_is_read_again_after_an_offline_reload(cx: &mut TestApp
 fn unfolding_during_a_failed_reload_does_not_complete_an_unqueued_page(cx: &mut TestAppContext) {
     let offline = offline();
     let (board, cx) = board_with_hub(&offline, cx);
-    settle_board(&board, cx, |board| board.listing.content.is_some());
+    settle_board(&board, cx, |board| board.listing.content().is_some());
     offline.switches.hold_lists.store(true, Ordering::Relaxed);
     offline.switches.hold_pages.store(true, Ordering::Relaxed);
     offline
@@ -70,7 +70,7 @@ fn nested_view_loads_done_children_under_an_open_parent(cx: &mut TestAppContext)
         .nested_done_child
         .store(true, Ordering::Relaxed);
     let (board, cx) = board_with_hub(&offline, cx);
-    settle_board(&board, cx, |board| board.listing.content.is_some());
+    settle_board(&board, cx, |board| board.listing.content().is_some());
     assert_eq!(done_reads(&offline), 0);
     board.update(cx, |board, cx| board.toggle_sub_issues(cx));
     settle_board(&board, cx, |board| done_rows(board) == Some(1));
@@ -94,7 +94,7 @@ fn release_page_after_offline_reload(
     cx: &mut VisualTestContext,
 ) -> subspace_issues_core::listing::More {
     settle_board(board, cx, |board| board.listing.offline().is_some());
-    let more = cx.update(|_, cx| board.read(cx).listing.content.as_ref().unwrap().groups[1].more);
+    let more = cx.update(|_, cx| board.read(cx).listing.content().unwrap().groups()[1].more);
     offline.switches.hold_pages.store(false, Ordering::Relaxed);
     more
 }
@@ -110,7 +110,7 @@ fn done_reads(offline: &Offline) -> usize {
 
 /// The Done group's rows, once the board has its content.
 fn done_rows(board: &Issues) -> Option<usize> {
-    Some(board.listing.content.as_ref()?.groups.get(1)?.rows.len())
+    Some(board.listing.content()?.groups().get(1)?.rows.len())
 }
 
 /// Unfolds Done with Enter, as the list does.
@@ -136,10 +136,10 @@ fn done_empty<'a>(
 ) -> (Entity<Issues>, &'a mut VisualTestContext) {
     offline.switches.empty_pages.store(true, Ordering::Relaxed);
     let (board, cx) = board_with_hub(offline, cx);
-    settle_board(&board, cx, |board| board.listing.content.is_some());
+    settle_board(&board, cx, |board| board.listing.content().is_some());
     unfold_done(&board, cx);
     settle_board(&board, cx, |board| {
-        board.listing.content.as_ref().unwrap().groups[1].more
+        board.listing.content().unwrap().groups()[1].more
             == subspace_issues_core::listing::More::None
     });
     assert_eq!(cx.update(|_, cx| done_rows(board.read(cx))), Some(0));

@@ -220,13 +220,7 @@ impl Issues {
     /// The issue a row key names.
     pub(crate) fn issue(&self, key: &str) -> Option<&IssueListItem> {
         let (group, row) = *self.index.get(key)?;
-        self.listing
-            .content
-            .as_ref()?
-            .groups
-            .get(group)?
-            .rows
-            .get(row)
+        self.listing.content()?.groups().get(group)?.rows.get(row)
     }
 
     /// Redraws the list lines from the listing, keeping folds and selection.
@@ -234,10 +228,9 @@ impl Issues {
         // Known empty status groups give way to the list's recovery state.
         let groups = self
             .listing
-            .content
-            .as_ref()
+            .content()
             .filter(|_| !self.query.is_empty() || self.hidden_subissue_recovery().is_none())
-            .map(|content| content.groups.as_slice())
+            .map(|content| content.groups())
             .unwrap_or_default();
         self.index = lines::row_index(groups);
         let folded: Vec<_> = groups
@@ -285,7 +278,7 @@ impl Issues {
     fn fold_changing(&mut self, group: &str, cx: &mut Context<Self>) {
         let key = lines::group_key(group);
         let folding = !self.list.is_folded(&key);
-        let ask = self.listing.status != Status::Loading;
+        let ask = *self.listing.status() != Status::Loading;
         if let Some(found) = self.listing.group_mut(group) {
             let kind = found.kind;
             let first_read = !folding && ask && found.more == More::Unread;
@@ -337,8 +330,8 @@ impl Issues {
         let Some(&(group, row)) = self.index.get(&key) else {
             return;
         };
-        let near = self.listing.content.as_ref().and_then(|content| {
-            let found = content.groups.get(group)?;
+        let near = self.listing.groups().and_then(|groups| {
+            let found = groups.get(group)?;
             (found.more == More::Available && row + NEAR_END_ROWS >= found.rows.len())
                 .then(|| found.key.clone())
         });

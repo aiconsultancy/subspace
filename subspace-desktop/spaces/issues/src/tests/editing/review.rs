@@ -1,7 +1,7 @@
 use super::{create_and_submit, issue, open_editor, submit_text};
 use crate::tests::{
     has, label,
-    offline::{offline_with, row, settle_board},
+    offline::{offline_with, settle_board},
     render,
 };
 use gpui_kit::{TestAppContext, test::TestWindowExt as _};
@@ -11,6 +11,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 use subspace_api_client::issue_writes::IssueSaveError;
+use subspace_issues_core::test_support::row;
 
 #[gpui_kit::test]
 fn several_create_matches_keep_the_editor_frozen_and_submit_disabled(cx: &mut TestAppContext) {

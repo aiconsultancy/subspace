@@ -8,7 +8,7 @@ mod review;
 mod summary;
 mod tracker;
 const CREATE_SUMMARY: &str = "Explain the work so people can decide what to do next.";
-use super::offline::{Offline, board_with_hub, offline_with, row, settle_board};
+use super::offline::{Offline, board_with_hub, offline_with, settle_board};
 use super::{has, render};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
@@ -19,6 +19,7 @@ use std::sync::{
 };
 use subspace_framework::client_test_support::Request;
 use subspace_framework::dashboard::Dashboard as _;
+use subspace_issues_core::test_support::row;
 
 fn issue(title: &str, version: u32) -> String {
     let mut value = row("2", title);

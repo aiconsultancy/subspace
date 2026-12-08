@@ -2,10 +2,11 @@ use gpui_kit::TestAppContext;
 use gpui_kit::test::TestWindowExt as _;
 use serde_json::json;
 use subspace_framework::client_test_support::Request;
+use subspace_issues_core::test_support::row;
 
 use crate::{
     model::{SubIssues, Tab},
-    tests::offline::{offline_with, row, settle_board},
+    tests::offline::{offline_with, settle_board},
 };
 
 use super::{open, results, search, search_read};
@@ -92,7 +93,7 @@ fn an_exact_issue_id_does_not_offer_child_text_matches(cx: &mut TestAppContext) 
     board.update(cx, |board, _| board.filters.kind = Some("tracker".into()));
     search(&board, cx, "sub-4");
     settle_board(&board, cx, |board| {
-        board.issue("issue:4").is_some() && board.listing.hidden_subissues_count == Some(2)
+        board.issue("issue:4").is_some() && board.listing.hidden_subissues_count() == Some(2)
     });
     assert!(board.read_with(cx, |board, _| board.hidden_subissue_recovery().is_none()));
 }

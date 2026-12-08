@@ -591,7 +591,7 @@ mod tests {
             {"id":"project-OPS","key":"OPS","name":"Operations","defaultStateId":"ops-started"}],"nextCursor":null}).to_string()));
         }
         if path == "/api/v1/issues/2" {
-            let mut issue = crate::tests::offline::row("2", "Fixture");
+            let mut issue = subspace_issues_core::test_support::row("2", "Fixture");
             issue["description"] = json!("");
             issue["todos"] = json!([]);
             return Some((200, issue.to_string()));

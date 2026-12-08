@@ -129,8 +129,9 @@ mod recovery;
 
 #[gpui_kit::test]
 fn a_relation_opens_the_related_issue_in_the_same_detail_view(cx: &mut TestAppContext) {
-    use super::offline::{offline_with, row};
+    use super::offline::offline_with;
     use gpui_kit::test::TestWindowExt as _;
+    use subspace_issues_core::test_support::row;
     let fixture = offline_with(|request| {
         if !request.path.ends_with("/issues/SUB-1") {
             return None;

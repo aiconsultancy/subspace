@@ -125,9 +125,7 @@ pub(crate) fn group_mark(issues: &Issues, group: &Group, cx: &App) -> Option<Any
     };
     let kind = issues
         .listing
-        .content
-        .as_ref()?
-        .groups
+        .groups()?
         .iter()
         .find(|found| found.key == key)?
         .kind;
@@ -177,9 +175,7 @@ fn open_row(issues: &Issues, key: &SharedString) -> AnyElement {
 fn more_retry(issues: &Issues, group: &str) -> Option<AnyElement> {
     let failed = issues
         .listing
-        .content
-        .as_ref()?
-        .groups
+        .groups()?
         .iter()
         .any(|found| found.key == group && found.more == More::Failed);
     let entity = issues.weak.clone();

@@ -142,7 +142,7 @@ impl Issues {
     }
 
     fn search_is_empty(&self) -> bool {
-        self.listing.status == Status::Idle
+        *self.listing.status() == Status::Idle
             && self.listing.issue_count() == Some(0)
             && !self.activity.visible
             && self.issue_view.snapshot.is_none()
@@ -179,8 +179,8 @@ impl Issues {
     }
 
     pub(crate) fn hidden_subissue_recovery(&self) -> Option<u32> {
-        let groups = &self.listing.content.as_ref()?.groups;
-        if self.listing.status != Status::Idle {
+        let groups = self.listing.groups()?;
+        if *self.listing.status() != Status::Idle {
             return None;
         }
         let can_reveal = if self.query.is_empty() {
@@ -190,7 +190,7 @@ impl Issues {
                 && exact_search_match(groups, &self.query).is_none()
         };
         self.listing
-            .hidden_subissues_count
+            .hidden_subissues_count()
             .filter(|count| can_reveal && *count > 0)
     }
 

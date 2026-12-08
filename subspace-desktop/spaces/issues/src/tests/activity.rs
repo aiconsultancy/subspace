@@ -7,8 +7,9 @@ use gpui_kit::TestAppContext;
 use serde_json::json;
 use subspace_api_client::hub::IssueStatus;
 use subspace_framework::dashboard::ListDashboard as _;
+use subspace_issues_core::test_support::row;
 
-use super::offline::{Offline, board_with_hub, offline_with, row, settle_board};
+use super::offline::{Offline, board_with_hub, offline_with, settle_board};
 use super::{has, press, render};
 use crate::Issues;
 

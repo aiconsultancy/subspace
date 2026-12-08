@@ -12,21 +12,138 @@ use crate::model::StateKind;
 use crate::scope::Access;
 
 /// The board's state from one snapshot.
+///
+/// Its parts are read through accessors, and only [`view`] builds one. The
+/// list's groups and the paging identity that read them travel together in
+/// [`ListSnapshot`], so they cannot be paired across snapshots.
 #[derive(Debug, Clone)]
 pub struct HubView {
-    pub profile_name: String,
-    pub access: Access,
-    pub projects: Vec<Project>,
-    pub groups: Option<Vec<IssueGroup>>,
-    pub list_project: Option<String>,
-    pub read_at: Option<Instant>,
-    /// Which grouped list the groups come from.
-    pub list: Option<ListId>,
-    pub request_revision: u64,
-    pub status: Status,
-    pub hidden_subissues_count: Option<u32>,
-    pub my_issues_count: Option<u32>,
-    pub live: LiveStatus,
+    profile_name: String,
+    access: Access,
+    projects: Vec<Project>,
+    list: ListSnapshot,
+    live: LiveStatus,
+}
+
+impl HubView {
+    // qual:allow(dry, boilerplate) reason: "Only `view` builds one, so its parts stay coupled."
+    pub fn profile_name(&self) -> &str {
+        &self.profile_name
+    }
+
+    // qual:allow(dry, boilerplate) reason: "Only `view` builds one, so its parts stay coupled."
+    pub fn access(&self) -> &Access {
+        &self.access
+    }
+
+    // qual:allow(dry, boilerplate) reason: "Only `view` builds one, so its parts stay coupled."
+    pub fn projects(&self) -> &[Project] {
+        &self.projects
+    }
+
+    // qual:allow(dry, boilerplate) reason: "Only `view` builds one, so its parts stay coupled."
+    pub fn list(&self) -> &ListSnapshot {
+        &self.list
+    }
+
+    /// The list parts, for the list that keeps them.
+    // qual:allow(dry, boilerplate) reason: "Hands the list parts to the one owner that keeps them; the view itself is not a field holder."
+    pub fn into_list(self) -> ListSnapshot {
+        self.list
+    }
+
+    // qual:allow(dry, boilerplate) reason: "Only `view` builds one, so its parts stay coupled."
+    pub fn live(&self) -> LiveStatus {
+        self.live
+    }
+
+    /// A view carrying only this list, for the Space's tests.
+    // Only the Space's tests call this; the core's own tests use the hub.
+    #[cfg(any(test, feature = "test-support"))]
+    #[allow(dead_code)]
+    pub fn fixture(
+        access: Access,
+        projects: Vec<Project>,
+        groups: Option<Vec<IssueGroup>>,
+    ) -> Self {
+        HubView {
+            profile_name: "Fixture".into(),
+            access,
+            projects,
+            list: ListSnapshot {
+                groups,
+                list_project: None,
+                read_at: None,
+                list: None,
+                request_revision: 0,
+                status: Status::Idle,
+                hidden_subissues_count: None,
+                my_issues_count: None,
+            },
+            live: LiveStatus::Off,
+        }
+    }
+}
+
+/// The list parts of one snapshot: the groups read, the list and request
+/// revision they belong to, and how that read ended. Built only by [`view`].
+// qual:allow(srp, god_struct) reason: "The parts are one snapshot's facts, read separately; the coupling that matters is that only `view` builds them."
+#[derive(Debug, Clone)]
+pub struct ListSnapshot {
+    groups: Option<Vec<IssueGroup>>,
+    list_project: Option<String>,
+    read_at: Option<Instant>,
+    list: Option<ListId>,
+    request_revision: u64,
+    status: Status,
+    hidden_subissues_count: Option<u32>,
+    my_issues_count: Option<u32>,
+}
+
+impl ListSnapshot {
+    pub fn list_project(&self) -> Option<&str> {
+        self.list_project.as_deref()
+    }
+
+    // qual:allow(dry, boilerplate) reason: "Only `view` builds one, so its parts stay coupled."
+    pub fn read_at(&self) -> Option<Instant> {
+        self.read_at
+    }
+
+    // qual:allow(dry, boilerplate) reason: "Only `view` builds one, so its parts stay coupled."
+    pub fn list_id(&self) -> Option<ListId> {
+        self.list
+    }
+
+    // qual:allow(dry, boilerplate) reason: "Only `view` builds one, so its parts stay coupled."
+    pub fn request_revision(&self) -> u64 {
+        self.request_revision
+    }
+
+    // qual:allow(dry, boilerplate) reason: "Only `view` builds one, so its parts stay coupled."
+    pub fn status(&self) -> &Status {
+        &self.status
+    }
+
+    // qual:allow(dry, boilerplate) reason: "Only `view` builds one, so its parts stay coupled."
+    pub fn hidden_subissues_count(&self) -> Option<u32> {
+        self.hidden_subissues_count
+    }
+
+    // qual:allow(dry, boilerplate) reason: "Only `view` builds one, so its parts stay coupled."
+    pub fn my_issues_count(&self) -> Option<u32> {
+        self.my_issues_count
+    }
+
+    pub fn has_groups(&self) -> bool {
+        self.groups.is_some()
+    }
+
+    /// The groups this snapshot read, for the board to shape and keep.
+    // qual:allow(dry, boilerplate) reason: "Only `view` builds one, so its parts stay coupled."
+    pub fn into_groups(self) -> Option<Vec<IssueGroup>> {
+        self.groups
+    }
 }
 
 pub fn view(snapshot: &HubSnapshot) -> HubView {
@@ -35,19 +152,21 @@ pub fn view(snapshot: &HubSnapshot) -> HubView {
         profile_name: snapshot.profile_name().to_owned(),
         access: access(snapshot.status(), snapshot.me()),
         projects: snapshot.projects().to_vec(),
-        groups: snapshot
-            .list()
-            .map(|list| groups(list, snapshot.projects(), pages)),
-        list_project: snapshot.list_project().map(str::to_owned),
-        read_at: snapshot.updated_at(),
-        list: snapshot.list_id().map(|installation| ListId {
-            generation: snapshot.generation(),
-            installation,
-        }),
-        request_revision: snapshot.list_revision(),
-        status: list_status(snapshot.status(), snapshot.list_loading()),
-        hidden_subissues_count: snapshot.hidden_subissues_count(),
-        my_issues_count: snapshot.my_issues_count(),
+        list: ListSnapshot {
+            groups: snapshot
+                .list()
+                .map(|list| groups(list, snapshot.projects(), pages)),
+            list_project: snapshot.list_project().map(str::to_owned),
+            read_at: snapshot.updated_at(),
+            list: snapshot.list_id().map(|installation| ListId {
+                generation: snapshot.generation(),
+                installation,
+            }),
+            request_revision: snapshot.list_revision(),
+            status: list_status(snapshot.status(), snapshot.list_loading()),
+            hidden_subissues_count: snapshot.hidden_subissues_count(),
+            my_issues_count: snapshot.my_issues_count(),
+        },
         live: snapshot.live(),
     }
 }

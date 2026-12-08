@@ -10,6 +10,7 @@ use subspace_api_client::model::{IssueDetail, IssueFields, Person, Project};
 use subspace_framework::dashboard::action::{Intent, icon_button};
 use subspace_framework::dashboard::{Tokens, avatar};
 use subspace_framework::lucide::IconName;
+use subspace_issues_core::model::teams;
 
 mod labels;
 mod preview;
@@ -77,7 +78,7 @@ fn context(f: &IssueFields, projects: &[Project], names: &LinkedNames<'_>) -> Ve
     );
     // In NETT the desktop project is the issue team, and the planning
     // project is a separate, optional link.
-    let mut facts = if crate::pickers::teams() {
+    let mut facts = if teams() {
         vec![
             Fact::new("Team", namespace),
             Fact::new(

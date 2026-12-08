@@ -1,6 +1,6 @@
 use super::{
     has, label, labelled,
-    offline::{api, board_with_hub, offline_with, row, settle_board},
+    offline::{api, board_with_hub, offline_with, settle_board},
     render,
 };
 use crate::view::lanes::lead_id;
@@ -8,6 +8,7 @@ use gpui_kit::{TestAppContext, test::TestWindowExt as _};
 use serde_json::{Value, json};
 use std::time::Duration;
 use subspace_framework::client_test_support::Request;
+use subspace_issues_core::test_support::row;
 
 fn properties(row: &mut Value) {
     row["owner"] = subspace_issues_core::test_support::person("Rosa Fixture");

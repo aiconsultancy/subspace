@@ -78,8 +78,18 @@ impl Failure {
 /// What the list read, and when.
 #[derive(Debug, Clone)]
 pub struct Content {
-    pub groups: Vec<IssueGroup>,
-    pub read_at: Instant,
+    groups: Vec<IssueGroup>,
+    read_at: Instant,
+}
+
+impl Content {
+    pub fn groups(&self) -> &[IssueGroup] {
+        &self.groups
+    }
+
+    pub fn read_at(&self) -> Instant {
+        self.read_at
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,12 +109,16 @@ pub struct ListId {
 }
 
 /// The list's content and read status for the current scope.
+///
+/// The rows and the status are private: a caller changes them through the
+/// transitions below, so rows and a read status cannot be paired at will. Only
+/// the Offline failure keeps rows; every other failure clears them.
 #[derive(Debug, Clone)]
 pub struct Listing {
-    pub hidden_subissues_count: Option<u32>,
-    pub my_issues_count: Option<u32>,
-    pub content: Option<Content>,
-    pub status: Status,
+    hidden_subissues_count: Option<u32>,
+    my_issues_count: Option<u32>,
+    content: Option<Content>,
+    status: Status,
     /// Completed empty first pages in `paged_for`. Pending reads are separate:
     /// a refresh cancels them without ending their groups. State ids only.
     paged: HashSet<String>,
@@ -129,8 +143,37 @@ impl Default for Listing {
 }
 
 impl Listing {
+    pub fn content(&self) -> Option<&Content> {
+        self.content.as_ref()
+    }
+
+    /// The rows the list read, for callers that only draw them.
+    pub fn groups(&self) -> Option<&[IssueGroup]> {
+        self.content.as_ref().map(Content::groups)
+    }
+
+    // qual:allow(dry, boilerplate) reason: "Rows and status stay private so callers cannot pair them at will."
+    pub fn status(&self) -> &Status {
+        &self.status
+    }
+
+    // qual:allow(dry, boilerplate) reason: "Rows and status stay private so callers cannot pair them at will."
+    pub fn hidden_subissues_count(&self) -> Option<u32> {
+        self.hidden_subissues_count
+    }
+
+    // qual:allow(dry, boilerplate) reason: "Rows and status stay private so callers cannot pair them at will."
+    pub fn my_issues_count(&self) -> Option<u32> {
+        self.my_issues_count
+    }
+
     pub fn start_read(&mut self) {
         self.status = Status::Loading;
+    }
+
+    /// The read settled with no failure.
+    pub fn idle(&mut self) {
+        self.status = Status::Idle;
     }
 
     /// The hub's groups belong to `list`: a new list may read every first
@@ -149,6 +192,23 @@ impl Listing {
         if self.request_revision != revision {
             self.pending.clear();
             self.request_revision = revision;
+        }
+    }
+
+    /// The counts the hub read with this list.
+    pub fn set_counts(
+        &mut self,
+        hidden_subissues_count: Option<u32>,
+        my_issues_count: Option<u32>,
+    ) {
+        self.hidden_subissues_count = hidden_subissues_count;
+        self.my_issues_count = my_issues_count;
+    }
+
+    /// When the rows were read, as the hub reports it.
+    pub fn set_read_at(&mut self, read_at: Instant) {
+        if let Some(content) = &mut self.content {
+            content.read_at = read_at;
         }
     }
 
@@ -173,6 +233,12 @@ impl Listing {
         self.paged.clear();
         self.pending.clear();
         self.paged_for = None;
+    }
+
+    /// The hub carried no groups for this list: the rows go, and the counts
+    /// and status stay for the caller's own transition.
+    pub fn forget_groups(&mut self) {
+        self.content = None;
     }
 
     /// Drops what was read but remembers which first pages were asked
@@ -225,7 +291,7 @@ impl Listing {
 
     /// Issues in the list: the groups' totals, or their rows without one.
     pub fn issue_count(&self) -> Option<u32> {
-        let groups = &self.content.as_ref()?.groups;
+        let groups = self.content.as_ref()?.groups();
         Some(
             groups
                 .iter()

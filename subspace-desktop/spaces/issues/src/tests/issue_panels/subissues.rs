@@ -1,13 +1,14 @@
 use super::{has, label, opened, render};
 use crate::tests::{
     labelled,
-    offline::{Offline, api, offline_with, row, settle_board},
+    offline::{Offline, api, offline_with, settle_board},
 };
 use gpui_kit::TestAppContext;
 use gpui_kit::test::TestWindowExt as _;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use subspace_issues_core::test_support::row;
 
 fn empty_tracker() -> Offline {
     let saved = AtomicBool::new(false);

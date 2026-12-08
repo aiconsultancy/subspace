@@ -10,6 +10,7 @@ use subspace_framework::dashboard::{
     action::{Intent, action_button, icon_button, menu_button},
 };
 use subspace_framework::lucide::IconName;
+use subspace_issues_core::model::teams;
 const CONTENT_WIDTH_REM: f32 = 48.;
 
 pub(crate) fn render(board: &Issues, tokens: &Tokens, cx: &mut Context<Issues>) -> AnyElement {
@@ -193,11 +194,7 @@ pub(crate) fn inline(
     _tokens: &Tokens,
     cx: &mut Context<Issues>,
 ) -> Option<AnyElement> {
-    let namespace = if crate::pickers::teams() {
-        "Team"
-    } else {
-        "Project"
-    };
+    let namespace = if teams() { "Team" } else { "Project" };
     if label != namespace {
         return None;
     }

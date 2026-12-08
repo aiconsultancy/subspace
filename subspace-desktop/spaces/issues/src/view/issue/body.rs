@@ -29,7 +29,7 @@ pub(super) fn render(
         IssueStatus::Loading => loading(identifier, tokens),
         IssueStatus::Error(reason) => {
             let screen = Screen::Failed(subspace_issues_core::sync::failure(reason));
-            states::render_screen(issues, &screen, Some(identifier), tokens, cx)
+            states::render_screen(&screen, Some(identifier), tokens, cx)
         }
         IssueStatus::Unavailable | IssueStatus::Loaded => unavailable(identifier, tokens),
     }

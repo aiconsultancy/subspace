@@ -26,8 +26,9 @@ use subspace_framework::lucide::IconName;
 
 pub(crate) use actions_view::{edit_button, new_button};
 
-use super::{Field, IssueEditor, Phase};
+use super::{IssueEditor, Phase};
 use crate::Issues;
+use subspace_issues_core::properties::Field;
 
 actions!(issue_editor, [CancelIssueEditor, SubmitIssueEditor]);
 const EDITOR_CONTEXT: &str = "IssueEditor";

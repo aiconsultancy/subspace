@@ -1,9 +1,6 @@
 //! Editable inspector rows and their save acknowledgement.
 use super::{Fact, panel, value};
-use crate::{
-    Issues,
-    editing::{EditTarget, ready_for_agents_reason},
-};
+use crate::{Issues, editing::EditTarget};
 use gpui_kit::component::{Disableable as _, tooltip::Tooltip};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -18,6 +15,7 @@ use subspace_framework::{
     },
     lucide::IconName,
 };
+use subspace_issues_core::properties::ready_for_agents_reason;
 
 pub(super) fn property_row(
     issues: &Issues,

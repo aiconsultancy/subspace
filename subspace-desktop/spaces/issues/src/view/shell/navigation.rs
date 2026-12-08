@@ -4,6 +4,7 @@ use gpui_kit::{ClickEvent, Context};
 use subspace_framework::dashboard::overflow_toolbar::OverflowUnit;
 use subspace_framework::dashboard::workspace::{NavRow, Navigator};
 use subspace_framework::lucide::IconName;
+use subspace_issues_core::model::teams;
 
 use crate::model::ProjectScope;
 use crate::navigator::{self, Entry, View};
@@ -23,11 +24,7 @@ pub(crate) fn navigator(issues: &Issues, cx: &mut Context<Issues>) -> Navigator 
     navigator = navigator.section("Views").rows(view_rows(issues, cx));
     let projects = project_rows(issues, cx);
     if !projects.is_empty() {
-        let title = if pickers::teams() {
-            "Teams"
-        } else {
-            "Projects"
-        };
+        let title = if teams() { "Teams" } else { "Projects" };
         navigator = navigator.section(title).rows(projects);
     }
     let initiatives = initiative_rows(issues, cx);
@@ -53,7 +50,7 @@ fn new_issue(cx: &Context<Issues>) -> OverflowUnit {
 /// selected. A row makes the same change as its key, `1` to `5`.
 fn view_rows(issues: &Issues, cx: &Context<Issues>) -> Vec<NavRow> {
     let current = View::current(issues.tab, issues.activity.visible);
-    navigator::views(current, issues.listing.my_issues_count)
+    navigator::views(current, issues.listing.my_issues_count())
         .into_iter()
         .map(|entry| {
             let view = entry.view;

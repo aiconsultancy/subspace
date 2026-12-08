@@ -172,9 +172,9 @@ fn activation_reads_again_only_after_a_minute(cx: &mut TestAppContext) {
     cx.update(|window, cx| board.update(cx, |board, cx| board.activate(window, cx)));
     assert!(requests(&board, cx).is_empty(), "read moments ago");
     board.update(cx, |board, _| {
-        if let Some(content) = board.listing.content.as_mut() {
-            content.read_at = Instant::now() - Duration::from_secs(61);
-        }
+        board
+            .listing
+            .set_read_at(Instant::now() - Duration::from_secs(61));
     });
     cx.update(|window, cx| board.update(cx, |board, cx| board.activate(window, cx)));
     assert_eq!(
@@ -199,6 +199,6 @@ fn reload_reads_the_visible_list_and_keeps_its_rows(cx: &mut TestAppContext) {
     cx.update(|_, cx| {
         let board = board.read(cx);
         assert!(board.busy(cx));
-        assert!(board.listing.content.is_some(), "Reload keeps the rows");
+        assert!(board.listing.content().is_some(), "Reload keeps the rows");
     });
 }

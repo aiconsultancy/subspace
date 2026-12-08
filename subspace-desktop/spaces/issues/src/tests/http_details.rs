@@ -15,7 +15,7 @@ fn a_real_500_copies_its_status_without_response_content(cx: &mut TestAppContext
     fixture.switches.fail_lists.store(true, Ordering::Relaxed);
     let (board, cx) = board_with_hub(&fixture, cx);
     settle_board(&board, cx, |board| {
-        matches!(board.listing.status, Status::Failed(_))
+        matches!(board.listing.status(), Status::Failed(_))
     });
     render(cx);
     cx.update(|window, cx| window.click("issues-copy-details", cx));

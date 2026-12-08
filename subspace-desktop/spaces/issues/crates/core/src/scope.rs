@@ -103,7 +103,7 @@ pub fn body(access: &Access, listing: &Listing) -> Body {
     }
 }
 fn list_body(listing: &Listing) -> Body {
-    match (&listing.content, &listing.status) {
+    match (listing.content(), listing.status()) {
         (Some(_), _) => Body::List,
         (None, Status::Failed(failure)) => Body::Screen {
             controls: !failure.is_account_level(),
@@ -123,7 +123,7 @@ pub struct ScreenText {
     pub message: String,
     pub error: bool,
 }
-pub fn screen_text(screen: &Screen, _profile: &str) -> ScreenText {
+pub fn screen_text(screen: &Screen) -> ScreenText {
     let Screen::Failed(failure) = screen;
     let service = subspace_api_client::service_name();
     let (title, message) = match failure {
@@ -223,13 +223,13 @@ pub fn status_line(
         };
     }
     let context = context_line(profile, access, live);
-    match (&listing.content, listing.issue_count()) {
+    match (listing.content(), listing.issue_count()) {
         (Some(content), Some(count)) => format!(
             "{context} · {count} {} · {}",
             if count == 1 { "issue" } else { "issues" },
-            updated(content.read_at, now)
+            updated(content.read_at(), now)
         ),
-        _ if listing.status == Status::Loading => format!("{context} · Loading issues…"),
+        _ if *listing.status() == Status::Loading => format!("{context} · Loading issues…"),
         _ => context,
     }
 }

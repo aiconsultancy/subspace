@@ -2,9 +2,10 @@ use gpui_kit::{AppContext as _, Context, Entity};
 use subspace_api_client::issue_writes::{ChoiceSource, IssueChoice, IssueSaveError};
 use subspace_framework::dashboard::menu::Menu;
 
-use super::super::super::{Field, IssueEditor};
+use super::super::super::IssueEditor;
 use super::options;
 use crate::Issues;
+use subspace_issues_core::properties::Field;
 
 pub(super) fn load(
     board: &Issues,

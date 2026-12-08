@@ -13,8 +13,9 @@ use subspace_framework::dashboard::{
 };
 use subspace_framework::lucide::{IconName, SvgIcon};
 
-use super::super::{EditTarget, Field, IssueEditor};
+use super::super::{EditTarget, IssueEditor};
 use crate::Issues;
+use subspace_issues_core::properties::Field;
 
 pub(super) fn render(
     board: &Issues,
@@ -167,21 +168,21 @@ fn pick(board: &mut Issues, field: Field, value: &str, cx: &mut Context<Issues>)
     true
 }
 
-/// Each field's glyph, in [`Field`]'s order, drawn beside its name.
-const FIELD_ICONS: [SvgIcon; 11] = [
-    IconName::Folder,
-    IconName::CircleDot,
-    IconName::SignalHigh,
-    IconName::UserRound,
-    IconName::Tags,
-    IconName::Gauge,
-    IconName::Layers,
-    IconName::Flag,
-    IconName::Calendar,
-    IconName::Shield,
-    IconName::Flag,
-];
-
+/// The field's glyph, drawn beside its name. Matched exhaustively so a new
+/// field in the shared model fails to compile here.
+// qual:allow(dry, boilerplate) reason: "Exhaustive so a new shared field fails to compile here; a table would silently drift."
 fn icon(field: Field) -> SvgIcon {
-    FIELD_ICONS[field as usize]
+    match field {
+        Field::Project => IconName::Folder,
+        Field::State => IconName::CircleDot,
+        Field::Priority => IconName::SignalHigh,
+        Field::Assignee => IconName::UserRound,
+        Field::Labels => IconName::Tags,
+        Field::Estimate => IconName::Gauge,
+        Field::Type => IconName::Layers,
+        Field::Milestone => IconName::Flag,
+        Field::Cycle => IconName::Calendar,
+        Field::Owner => IconName::Shield,
+        Field::ReadyForAgents => IconName::Flag,
+    }
 }

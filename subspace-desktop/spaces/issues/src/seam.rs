@@ -204,13 +204,19 @@ impl Issues {
 
     /// The board's state follows one snapshot.
     pub(crate) fn apply_view(&mut self, view: HubView, cx: &mut Context<Self>) {
-        self.profile_label = Some(view.profile_name);
-        self.live = view.live;
-        self.set_access(view.access, cx);
+        let profile_name = view.profile_name().to_owned();
+        let access = view.access().clone();
+        let projects = view.projects().to_vec();
+        let live = view.live();
+        let list = view.into_list();
+        self.profile_label = Some(profile_name);
+        self.live = live;
+        self.set_access(access, cx);
         let previous = self.project.clone();
-        self.set_projects(view.projects, cx);
+        self.set_projects(projects, cx);
+        let status = list.status().clone();
         if crate::initiative::no_initiative_projects(self) {
-            self.show_status(view.status, cx);
+            self.show_status(status, cx);
             return;
         }
         // The hub names no team for All teams, as the list query does.
@@ -218,35 +224,36 @@ impl Issues {
             crate::model::ProjectScope::Project(key) => Some(key.as_str()),
             crate::model::ProjectScope::AllProjects => None,
         };
-        let previous_list = view.groups.is_some() && view.list_project.as_deref() != listed;
+        let previous_list = list.has_groups() && list.list_project() != listed;
         if self.initiative_id.is_some() && (self.project != previous || previous_list) {
             return;
         }
-        if self.listing.follow_list(view.list) {
+        if self.listing.follow_list(list.list_id()) {
             self.invalidate_search_result();
         }
-        self.listing.follow_request(view.request_revision);
-        self.listing.hidden_subissues_count = view.hidden_subissues_count;
-        self.listing.my_issues_count = view.my_issues_count;
-        match view.groups {
-            Some(groups) => self.show_groups(groups, view.status != Status::Loading, cx),
-            None => self.listing.content = None,
+        self.listing.follow_request(list.request_revision());
+        self.listing
+            .set_counts(list.hidden_subissues_count(), list.my_issues_count());
+        let read_at = list.read_at();
+        match list.into_groups() {
+            Some(groups) => self.show_groups(groups, status != Status::Loading, cx),
+            None => self.listing.forget_groups(),
         }
-        if let (Some(content), Some(read_at)) = (self.listing.content.as_mut(), view.read_at) {
-            content.read_at = read_at;
+        if let Some(read_at) = read_at {
+            self.listing.set_read_at(read_at);
         }
-        self.show_status(view.status, cx);
+        self.show_status(status, cx);
         self.check_hidden_matches(cx);
     }
 
     fn show_status(&mut self, status: Status, cx: &mut Context<Self>) {
         match status {
-            Status::Failed(Failure::Network) if self.listing.content.is_some() => {
+            Status::Failed(Failure::Network) if self.listing.content().is_some() => {
                 return self.show_failure(Failure::Offline, cx);
             }
             Status::Failed(failure) => return self.show_failure(failure, cx),
             Status::Loading => self.listing.start_read(),
-            Status::Idle => self.listing.status = Status::Idle,
+            Status::Idle => self.listing.idle(),
         }
         self.sync_lines(cx);
     }

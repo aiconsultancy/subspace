@@ -19,23 +19,17 @@ use subspace_issues_core::scope::{self, Screen, ScreenAction, ScreenText};
 
 const INSTANCE: &str = "issues-state";
 
-pub(super) fn render(
-    issues: &Issues,
-    screen: &Screen,
-    tokens: &Tokens,
-    cx: &mut Context<Issues>,
-) -> AnyElement {
-    render_screen(issues, screen, None, tokens, cx)
+pub(super) fn render(screen: &Screen, tokens: &Tokens, cx: &mut Context<Issues>) -> AnyElement {
+    render_screen(screen, None, tokens, cx)
 }
 
 pub(super) fn render_screen(
-    issues: &Issues,
     screen: &Screen,
     identifier: Option<&str>,
     tokens: &Tokens,
     cx: &mut Context<Issues>,
 ) -> AnyElement {
-    let text = screen_text(screen, issues.profile_name(), identifier);
+    let text = screen_text(screen, identifier);
     let instance = if identifier.is_some() {
         "issues-detail-error"
     } else {
@@ -163,8 +157,8 @@ fn details(screen: &Screen, issue_read: bool, text: &ScreenText) -> ErrorDetails
     }
 }
 
-fn screen_text(screen: &Screen, profile: &str, identifier: Option<&str>) -> ScreenText {
-    let mut text = scope::screen_text(screen, profile);
+fn screen_text(screen: &Screen, identifier: Option<&str>) -> ScreenText {
+    let mut text = scope::screen_text(screen);
     if let Some(identifier) = identifier {
         text.title = format!("Couldn't load {identifier}");
     }

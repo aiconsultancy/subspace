@@ -78,7 +78,7 @@ impl Issues {
     }
 
     fn group_index(&self, key: &str) -> Option<usize> {
-        let groups = &self.listing.content.as_ref()?.groups;
+        let groups = self.listing.groups()?;
         groups
             .iter()
             .find(|group| group.key == key)
