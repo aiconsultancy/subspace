@@ -184,6 +184,9 @@ impl HubSnapshot {
 pub(super) struct State {
     pub snapshot: HubSnapshot,
     pub initial_access_retry: bool,
+    /// A readiness signal arrived while startup was still running. Bootstrap
+    /// consumes it if it settles on SignInNeeded.
+    pub initial_access_ready: bool,
     pub api_origin: String,
     pub member_initiatives: BTreeSet<String>,
     pub query: Option<ListQuery>,
@@ -236,6 +239,7 @@ impl State {
                 scope_epoch: 0,
             },
             initial_access_retry: true,
+            initial_access_ready: false,
             api_origin: origin.into(),
             member_initiatives: BTreeSet::new(),
             query: None,

@@ -53,18 +53,25 @@ pub(super) fn bootstrap(shared: &Shared, job: &Job) {
             state.project_refresh.replaced();
             state.snapshot.status = HubStatus::Ready;
             state.initial_access_retry = false;
+            state.initial_access_ready = false;
             if retire {
                 enqueue_open(shared, &mut state);
             } else {
                 resume_reads(shared, &mut state, job);
             }
         }
-        Err(error) => reject_catalogue(&mut state, error),
+        Err(error) => {
+            if reject_catalogue(&mut state, error) {
+                shared.enqueue(&mut state, Task::Bootstrap, ReadPriority::Visible);
+            }
+        }
     }
     state.changed();
 }
 
-fn reject_catalogue(state: &mut super::State, error: Error) {
+/// Record a failed bootstrap. Returns whether a readiness signal that arrived
+/// while it ran earns the one automatic retry.
+fn reject_catalogue(state: &mut super::State, error: Error) -> bool {
     let reason: crate::hub::ReadError = error.into();
     if let Some(issue) = state
         .snapshot
@@ -74,8 +81,17 @@ fn reject_catalogue(state: &mut super::State, error: Error) {
     {
         issue.status = IssueStatus::Error(reason.clone());
     }
+    let retry = state.initial_access_ready
+        && state.initial_access_retry
+        && reason == crate::hub::ReadError::SignInNeeded;
+    state.initial_access_ready = false;
     state.snapshot.status = HubStatus::Error(reason);
     state.snapshot.list_loading = false;
+    if retry {
+        state.initial_access_retry = false;
+        state.snapshot.status = HubStatus::Loading;
+    }
+    retry
 }
 
 struct AccessCatalogue {

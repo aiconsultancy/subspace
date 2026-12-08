@@ -26,20 +26,27 @@ impl Hub {
     /// Resume the initial connection once `ready` says the native account is
     /// usable. A host without GPUI passes its own readiness check; the
     /// desktop's `reconnect_when_account_ready` passes GPUI's.
+    ///
+    /// A signal that arrives while startup is still running is held until
+    /// bootstrap settles, so a one-shot readiness callback is not lost.
     pub fn reconnect_when(&self, ready: impl FnOnce() -> bool) {
         let mut state = lock(&self.0.state);
-        if !state.initial_access_retry
-            || state.snapshot.list_loading
-            || state.snapshot.status != HubStatus::Error(ReadError::SignInNeeded)
-            || !ready()
-        {
+        if !state.initial_access_retry {
             return;
         }
-        state.initial_access_retry = false;
-        state.snapshot.status = HubStatus::Loading;
-        state.changed();
-        self.0
-            .enqueue(&mut state, Task::Bootstrap, ReadPriority::Visible);
+        if !ready() {
+            return;
+        }
+        if state.snapshot.status == HubStatus::Error(ReadError::SignInNeeded) {
+            state.initial_access_ready = false;
+            state.initial_access_retry = false;
+            state.snapshot.status = HubStatus::Loading;
+            state.changed();
+            self.0
+                .enqueue(&mut state, Task::Bootstrap, ReadPriority::Visible);
+        } else if state.snapshot.status == HubStatus::Loading || state.snapshot.list_loading {
+            state.initial_access_ready = true;
+        }
     }
 }
 

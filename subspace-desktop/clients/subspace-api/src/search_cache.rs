@@ -101,6 +101,9 @@ pub fn register(environment: &ToolEnvironment, source: Source) {
 /// Rebind retained scopes once, after the host knows its account is ready.
 /// A GPUI host's `start` calls this on its own timer; a host without GPUI
 /// calls it from a background thread after `use_native_account_credentials`.
+///
+/// Returns the bound account generation, or `None` when the client or its
+/// retained cache cannot be opened.
 pub fn rebind(source: Source) -> Option<u64> {
     Client::new()
         .ok()
