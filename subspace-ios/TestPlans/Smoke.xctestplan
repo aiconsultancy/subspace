@@ -1,0 +1,20 @@
+{
+  "configurations" : [
+    {
+      "id" : "B1C2D3E4-F5A6-4789-8012-3456789ABCDE",
+      "name" : "Default",
+      "options" : { }
+    }
+  ],
+  "defaultOptions" : { },
+  "testTargets" : [
+    {
+      "target" : {
+        "containerPath" : "container:Subspace.xcodeproj",
+        "identifier" : "A34B6E5F23C41F6D7AC723C3",
+        "name" : "SubspaceUITests"
+      }
+    }
+  ],
+  "version" : 1
+}
