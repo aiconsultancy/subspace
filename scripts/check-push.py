@@ -33,7 +33,7 @@ def project_checks(paths):
         and file != PurePosixPath("subspace-ios", "prek.toml")
         for file in files
     ):
-        yield "subspace-ios", ("make", "-C", "subspace-ios", "lint-checks")
+        yield "subspace-ios", ("make", "lint-checks")
 
     for project in RUST_PROJECTS:
         changed = [file for file in files if file.parts[0] == project]

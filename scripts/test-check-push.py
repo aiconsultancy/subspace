@@ -66,9 +66,17 @@ class CheckPush(unittest.TestCase):
                                      "subspace-web/prek.toml", "subspace-ios/prek.toml"), [])
 
     def test_ios_paths_run_non_xcode_checks(self):
-        self.assertEqual(self.checks("subspace-ios/Subspace/App/RootView.swift"), [
-            ("subspace-ios", ("make", "-C", "subspace-ios", "lint-checks")),
-        ])
+        result = self.checks("subspace-ios/Subspace/App/RootView.swift")
+        self.assertEqual(result, [("subspace-ios", ("make", "lint-checks"))])
+        for project, command in result:
+            if command[0] == "make":
+                subprocess.run(
+                    ["make", "-n", command[-1]],
+                    cwd=Path(HOOK["ROOT"]) / project,
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
 
     def test_pushed_diff_keeps_deleted_paths_and_both_sides_of_rename(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -112,7 +120,7 @@ class CheckPush(unittest.TestCase):
                 "subspace-desktop/guide.md",
             ])
             self.assertIn(
-                ("subspace-ios", ("make", "-C", "subspace-ios", "lint-checks")),
+                ("subspace-ios", ("make", "lint-checks")),
                 self.checks(*paths),
             )
 
