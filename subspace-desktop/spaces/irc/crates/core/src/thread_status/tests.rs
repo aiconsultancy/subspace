@@ -1,13 +1,13 @@
 use chrono::{DateTime, Utc};
 use subspace_client_irc::BufferKey;
 
-use super::test_support::{
+use super::{Settled, Shown, statuses};
+use crate::state::IrcState;
+use crate::test_support::fixtures::network_id;
+use crate::test_support::requests::{
     connected, follow_up, joined, live, notice_from, progress, request, room, said, ship,
     status_event,
 };
-use super::{Settled, Shown, statuses};
-use crate::fixtures::network_id;
-use crate::state::IrcState;
 
 mod accounts;
 mod endings;

@@ -5,8 +5,8 @@
 use subspace_client_irc::{ConnectionStatus, Event, Typing};
 
 use super::state;
-use crate::fixtures::{at, channel, member, message, network_id};
 use crate::state::IrcState;
+use crate::test_support::fixtures::{at, channel, member, message, network_id};
 
 fn status(nick: &str, text: Option<&str>) -> Event {
     Event::NickStatus {
@@ -227,15 +227,16 @@ fn a_dropped_connection_leaves_nothing_stale_after_reconnecting() {
 
 #[test]
 fn reconnecting_waits_for_each_channels_new_join() {
-    let mut state = crate::state::IrcState::new(&[crate::fixtures::config()], Vec::new());
-    let room = crate::fixtures::channel("#example-ship");
+    let mut state =
+        crate::state::IrcState::new(&[crate::test_support::fixtures::config()], Vec::new());
+    let room = crate::test_support::fixtures::channel("#example-ship");
     let set_status = |state: &mut crate::state::IrcState, status| {
         state.apply(
             subspace_client_irc::Event::Status {
                 network: room.network.clone(),
                 status,
             },
-            crate::fixtures::at(0),
+            crate::test_support::fixtures::at(0),
         );
     };
     let connected = subspace_client_irc::ConnectionStatus::Connected {
@@ -245,7 +246,7 @@ fn reconnecting_waits_for_each_channels_new_join() {
     let joined = subspace_client_irc::Event::Joined {
         buffer: room.clone(),
     };
-    state.apply(joined.clone(), crate::fixtures::at(0));
+    state.apply(joined.clone(), crate::test_support::fixtures::at(0));
     assert!(state.buffer(&room).unwrap().joined);
 
     set_status(
@@ -255,6 +256,6 @@ fn reconnecting_waits_for_each_channels_new_join() {
     set_status(&mut state, connected);
     assert!(!state.buffer(&room).unwrap().joined);
 
-    state.apply(joined, crate::fixtures::at(0));
+    state.apply(joined, crate::test_support::fixtures::at(0));
     assert!(state.buffer(&room).unwrap().joined);
 }

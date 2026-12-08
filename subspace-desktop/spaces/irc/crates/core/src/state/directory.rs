@@ -92,7 +92,7 @@ mod tests {
     use subspace_client_irc::{ListedChannel, NetworkId};
 
     use super::{Directories, KEPT};
-    use crate::fixtures::{at, config, network_id};
+    use crate::test_support::fixtures::{at, config, network_id};
 
     fn listed(name: &str, users: u32) -> ListedChannel {
         ListedChannel {

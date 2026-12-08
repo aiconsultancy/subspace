@@ -1,7 +1,9 @@
 use subspace_client_irc::{ConnectionStatus, Event, LineKind, Typing};
 
 use super::{AttentionKind, IrcState, LINE_CAP, mentions, server_key};
-use crate::fixtures::{at, channel, config, line, member, message, network_id, query};
+use crate::test_support::fixtures::{
+    at, channel, config, line, member, message, network_id, query,
+};
 
 mod attention;
 mod backfill;

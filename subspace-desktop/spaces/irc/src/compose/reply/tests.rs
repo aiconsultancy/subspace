@@ -4,7 +4,7 @@ use super::{CHANNEL_ONLY, COMMAND, GONE, command};
 use crate::fixtures::{at, channel, network_id, query};
 use crate::state::Network;
 use crate::thread::{MESSAGE_TAGS, NO_REPLY_TAG, NOT_CONNECTED};
-use crate::thread_status::test_support::joined;
+use subspace_irc_core::test_support::requests::joined;
 
 fn network(caps: &[&str]) -> Network {
     let mut state = joined(Vec::new());

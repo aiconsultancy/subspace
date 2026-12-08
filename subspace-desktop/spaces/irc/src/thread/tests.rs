@@ -6,7 +6,7 @@ use subspace_client_irc::{BufferKey, Event};
 use super::{Thread, build};
 use crate::fixtures::{at, channel, message};
 use crate::state::IrcState;
-use crate::thread_status::test_support::{
+use subspace_irc_core::test_support::requests::{
     follow_up, joined, live, progress, request, room, said, ship,
 };
 

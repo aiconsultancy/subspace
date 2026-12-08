@@ -4,8 +4,8 @@
 use subspace_client_irc::{BufferKey, Event};
 
 use super::{is_folded, joined, label, live, notice_from, progress, request, room, ship, status};
-use crate::fixtures::{at, member, query};
 use crate::state::{AttentionKind, IrcState};
+use crate::test_support::fixtures::{at, member, query};
 
 #[test]
 fn only_the_addressed_ships_server_account_is_trusted() {

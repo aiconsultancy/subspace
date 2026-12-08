@@ -5,7 +5,7 @@ use subspace_client_irc::{BufferKey, Event, Line, LineKind};
 
 use super::super::{Attention, AttentionKind, server_key};
 use super::state;
-use crate::fixtures::{at, channel, line, message, network_id, query};
+use crate::test_support::fixtures::{at, channel, line, message, network_id, query};
 
 /// A message the runtime marked as mentioning us, as it does for `@subspace`.
 fn tagged(buffer: &BufferKey, from: &str, text: &str, minute: i64) -> Line {

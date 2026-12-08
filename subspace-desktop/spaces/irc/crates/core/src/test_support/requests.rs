@@ -3,9 +3,9 @@
 
 use subspace_client_irc::{BufferKey, ConnectionStatus, Event, Line, LineKind, Member};
 
-use super::PROGRESS_TAG;
-use crate::fixtures::{at, channel, config, line, member, message, network_id};
+use super::fixtures::{at, channel, config, line, member, message, network_id};
 use crate::state::IrcState;
+use crate::thread_status::PROGRESS_TAG;
 
 /// The fixture ship's account, as the server reports it: named after its
 /// nick, as fleet servers require.
@@ -63,7 +63,7 @@ pub fn progress(buffer: &BufferKey, request: &str, value: &str, minute: i64) -> 
 }
 
 /// A visible message from astra; a reply to `request` when one is given.
-// qual:api - used by the Channels Space's tests through the test-support feature.
+// qual:test_helper
 pub fn said(buffer: &BufferKey, request: Option<&str>, id: &str, minute: i64) -> Line {
     let mut line = message(buffer, "astra", "Visible text.", minute);
     line.id = Some(id.into());

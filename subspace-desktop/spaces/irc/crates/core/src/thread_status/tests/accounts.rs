@@ -5,7 +5,7 @@
 use subspace_client_irc::{Event, Member};
 
 use super::{is_folded, joined, label, live, notice_from, progress, request, room, ship};
-use crate::fixtures::{at, member, message};
+use crate::test_support::fixtures::{at, member, message};
 
 /// Another account holding the ship's nick.
 fn taker() -> Member {

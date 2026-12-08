@@ -5,8 +5,8 @@
 use subspace_client_irc::{BufferKey, Event, Line};
 
 use super::{connected, is_folded, joined, label, live, notice_from, progress, request, room};
-use crate::fixtures::{at, config, member};
 use crate::state::IrcState;
+use crate::test_support::fixtures::{at, config, member};
 use crate::thread_status::Ending;
 
 /// After a restart: the stored `lines` and endings of the room, then the

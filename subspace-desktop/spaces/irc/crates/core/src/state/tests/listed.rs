@@ -3,7 +3,7 @@
 use subspace_client_irc::{Command, Event, ListedChannel, NetworkId};
 
 use super::state;
-use crate::fixtures::{at, channel, network_id};
+use crate::test_support::fixtures::{at, channel, network_id};
 
 fn list(network: NetworkId, names: &[&str]) -> Event {
     Event::ChannelList {

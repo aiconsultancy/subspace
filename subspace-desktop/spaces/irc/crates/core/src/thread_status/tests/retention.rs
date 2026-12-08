@@ -6,8 +6,8 @@ use chrono::{DateTime, Utc};
 use subspace_client_irc::{Event, Line};
 
 use super::{is_folded, joined, label, live, progress, request, room, settled, ship};
-use crate::fixtures::{at, message};
 use crate::state::{Buffer, IrcState, LINE_CAP};
+use crate::test_support::fixtures::{at, message};
 use crate::thread_status::shown_entry;
 use crate::thread_status::{Outcome, Settled};
 

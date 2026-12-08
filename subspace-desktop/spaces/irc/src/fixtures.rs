@@ -1,6 +1,6 @@
 //! Synthetic networks, buffers and lines for tests. No real hosts or people.
 
-pub(crate) use subspace_irc_core::fixtures::{
+pub(crate) use subspace_irc_core::test_support::fixtures::{
     at, channel, config, line, member, message, network_id, query,
 };
 

@@ -10,4 +10,4 @@ pub mod state;
 pub mod thread_status;
 
 #[cfg(any(test, feature = "test-support"))]
-pub mod fixtures;
+pub mod test_support;

@@ -3,7 +3,7 @@
 use subspace_client_irc::Event;
 
 use crate::fixtures::{at, member};
-use crate::thread_status::test_support::{
+use subspace_irc_core::test_support::requests::{
     joined, live, notice_from, progress, request, room, said, ship,
 };
 

@@ -9,8 +9,8 @@ use subspace_client_irc::Event;
 use super::{
     connected, joined, label, live, progress, request, room, settled, ship, shown_line as line,
 };
-use crate::fixtures::{at, config, member};
 use crate::state::IrcState;
+use crate::test_support::fixtures::{at, config, member};
 use crate::thread_status::{Ending, Outcome, Settled, Stage};
 
 #[test]

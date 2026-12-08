@@ -4,7 +4,7 @@ use subspace_client_irc::{BufferKey, Event, Line, LineKind};
 
 use super::super::{HISTORY_MAX, HistoryState, IrcState, LINE_CAP};
 use super::state;
-use crate::fixtures::{at, channel, line, message, query};
+use crate::test_support::fixtures::{at, channel, line, message, query};
 
 /// One history page of `count` lines ending a minute before `end`.
 fn page(room: &BufferKey, end: i64, count: i64) -> Vec<Line> {

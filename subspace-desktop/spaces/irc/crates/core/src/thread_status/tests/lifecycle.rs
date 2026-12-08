@@ -7,8 +7,8 @@ use super::{
     connected, follow_up, is_folded, joined, label, live, progress, request, room, said, ship,
     shown, status, status_event,
 };
-use crate::fixtures::{at, config, message};
 use crate::state::IrcState;
+use crate::test_support::fixtures::{at, config, message};
 use crate::thread_status::{PROGRESS_TAG, shown_entry};
 
 #[test]

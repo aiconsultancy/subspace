@@ -1,4 +1,4 @@
-//! Synthetic networks, buffers and lines for tests. No real hosts or people.
+//! Synthetic networks, buffers and lines.
 
 use chrono::{DateTime, TimeZone as _, Utc};
 use subspace_client_irc::{BufferKey, Line, LineKind, Member, NetworkConfig, NetworkId, Target};

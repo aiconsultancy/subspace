@@ -4,8 +4,8 @@
 use subspace_client_irc::{Line, LineKind};
 
 use super::{is_folded, joined, label, live, progress, request, room, ship};
-use crate::fixtures::network_id;
 use crate::state::server_key;
+use crate::test_support::fixtures::network_id;
 use crate::thread_status::model::agent_name;
 use crate::thread_status::{Marker, PROGRESS_TAG, Phase, marker};
 

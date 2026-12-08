@@ -20,7 +20,7 @@ use subspace_client_irc::{Line, LineKind, Target};
 
 use super::requests::{Arrival, Asked, Ending, Notice};
 use super::{Phase, marker};
-use crate::nick::{is_nick, is_nick_char};
+use crate::nick::{is_mention_nick, is_nick_char};
 use crate::state::{Buffer, IrcState};
 
 /// What live `line`, to be held as `seq`, brings to its buffer's requests:
@@ -151,7 +151,7 @@ fn leading_mention(word: &str) -> Option<&str> {
     word.strip_prefix('@')?
         .split(|character| character != '@' && !is_nick_char(character))
         .next()
-        .filter(|nick| is_nick(nick))
+        .filter(|nick| is_mention_nick(nick))
 }
 
 /// A leading bare `nick:` or `nick,` is also an address. The comma
@@ -162,7 +162,7 @@ fn leading_nick(text: &str) -> Option<&str> {
     first
         .strip_suffix(':')
         .or_else(|| comma.then(|| first.strip_suffix(',')).flatten())
-        .filter(|nick| is_nick(nick))
+        .filter(|nick| is_mention_nick(nick))
 }
 
 /// Explicit tagged addressees, including a list after an attribution or
@@ -171,5 +171,5 @@ fn mentions(text: &str) -> impl Iterator<Item = &str> {
     text.split_whitespace()
         .filter(|word| !word.contains("://"))
         .flat_map(|word| word.split(|character| character != '@' && !is_nick_char(character)))
-        .filter_map(|word| word.strip_prefix('@').filter(|nick| is_nick(nick)))
+        .filter_map(|word| word.strip_prefix('@').filter(|nick| is_mention_nick(nick)))
 }

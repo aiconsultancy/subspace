@@ -4,8 +4,8 @@
 use subspace_client_irc::{Event, LineKind, Target, Typing};
 
 use super::state;
-use crate::fixtures::{at, channel, line, member, message, network_id, query};
 use crate::state::{AttentionKind, server_key};
+use crate::test_support::fixtures::{at, channel, line, member, message, network_id, query};
 
 #[test]
 fn a_closed_query_stays_out_through_replays_until_a_new_message() {

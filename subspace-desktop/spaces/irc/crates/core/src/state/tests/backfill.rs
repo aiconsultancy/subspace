@@ -5,8 +5,8 @@
 use subspace_client_irc::{Event, Line, Target};
 
 use super::state;
-use crate::fixtures::{at, channel, message, network_id, query};
 use crate::state::IrcState;
+use crate::test_support::fixtures::{at, channel, message, network_id, query};
 
 fn with_id(mut line: Line, id: &str) -> Line {
     line.id = Some(id.into());

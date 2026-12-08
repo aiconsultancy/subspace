@@ -6,8 +6,8 @@ use subspace_client_irc::LineKind;
 use chrono::NaiveDate;
 
 use super::{Item, day_label, item_id, items, membership_summary};
-use crate::fixtures::{channel, line, message};
 use crate::state::Entry;
+use crate::test_support::fixtures::{channel, line, message};
 
 fn entries(lines: Vec<subspace_client_irc::Line>) -> VecDeque<Entry> {
     lines

@@ -163,7 +163,7 @@ mod tests {
     use subspace_client_irc::{NetworkId, Target};
 
     use super::Removed;
-    use crate::fixtures::{at, channel, network_id, query};
+    use crate::test_support::fixtures::{at, channel, network_id, query};
 
     #[test]
     fn removals_match_any_case_and_round_trip() {
