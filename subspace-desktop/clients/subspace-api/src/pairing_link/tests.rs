@@ -24,9 +24,17 @@ fn raw(fields: &[(&str, String)]) -> String {
     format!("{PREFIX}{}", serializer.finish())
 }
 
-fn with_field(name: &'static str, value: &str) -> Vec<(&'static str, String)> {
-    let mut fields = without_field(name);
-    fields.push((name, value.into()));
+/// The base fields with each given field replaced or added.
+fn with(replaced: &[(&'static str, &str)]) -> Vec<(&'static str, String)> {
+    let mut fields: Vec<_> = base_fields()
+        .into_iter()
+        .filter(|(name, _)| !replaced.iter().any(|(other, _)| other == name))
+        .collect();
+    fields.extend(
+        replaced
+            .iter()
+            .map(|(name, value)| (*name, value.to_string())),
+    );
     fields
 }
 
@@ -35,6 +43,10 @@ fn without_field(name: &str) -> Vec<(&'static str, String)> {
         .into_iter()
         .filter(|(field, _)| *field != name)
         .collect()
+}
+
+fn parse_fields(fields: &[(&str, String)]) -> Result<PairingLink, PairingLinkError> {
+    PairingLink::parse(&raw(fields), NOW)
 }
 
 fn full_link() -> PairingLink {
@@ -50,7 +62,7 @@ fn full_link() -> PairingLink {
 
 #[test]
 fn minimal_link_parses_each_required_field() {
-    let link = PairingLink::parse(&raw(&base_fields()), NOW).unwrap();
+    let link = parse_fields(&base_fields()).unwrap();
 
     assert_eq!(
         link.api.origin().ascii_serialization(),
@@ -65,12 +77,13 @@ fn minimal_link_parses_each_required_field() {
 
 #[test]
 fn optional_fields_parse() {
-    let mut fields = base_fields();
-    fields.push(("control", "https://headscale.example.com".into()));
-    fields.push(("key", "hskey-example".into()));
-    fields.push(("ca", "AB".repeat(32)));
+    let fields = with(&[
+        ("control", "https://headscale.example.com"),
+        ("key", "hskey-example"),
+        ("ca", &"AB".repeat(32)),
+    ]);
 
-    let link = PairingLink::parse(&raw(&fields), NOW).unwrap();
+    let link = parse_fields(&fields).unwrap();
 
     assert_eq!(
         link.control.unwrap().as_str(),
@@ -129,18 +142,18 @@ fn percent_encoded_invite_decodes_to_the_same_invite() {
 
 #[test]
 fn ca_fingerprint_is_stored_in_lowercase() {
-    let fields = with_field("ca", &"AB".repeat(32));
+    let fields = with(&[("ca", &"AB".repeat(32))]);
 
-    let link = PairingLink::parse(&raw(&fields), NOW).unwrap();
+    let link = parse_fields(&fields).unwrap();
 
     assert_eq!(link.ca_fingerprint, Some("ab".repeat(32)));
 }
 
 #[test]
 fn control_without_key_is_accepted() {
-    let fields = with_field("control", "https://headscale.example.com");
+    let fields = with(&[("control", "https://headscale.example.com")]);
 
-    assert!(PairingLink::parse(&raw(&fields), NOW).is_ok());
+    assert!(parse_fields(&fields).is_ok());
 }
 
 #[test]
@@ -159,130 +172,122 @@ fn expiry_at_or_before_now_is_rejected() {
 }
 
 #[test]
-fn rejects_each_invalid_link() {
-    let cases: Vec<(&str, String, PairingLinkError)> = vec![
-        (
-            "not a pairing link",
-            "https://example.com/#v=1".into(),
-            PairingLinkError::NotPairingLink,
-        ),
-        (
-            "missing version",
-            raw(&without_field("v")),
-            PairingLinkError::MissingField("v"),
-        ),
-        (
-            "unknown version",
-            raw(&[("v", "2".into()), ("api", "https://example.com".into())]),
-            PairingLinkError::UnknownVersion,
-        ),
-        (
-            "missing api",
-            raw(&without_field("api")),
-            PairingLinkError::MissingField("api"),
-        ),
-        (
-            "plain http api",
-            raw(&with_field("api", "http://example.com")),
-            PairingLinkError::InsecureApi,
-        ),
-        (
-            "api with a path",
-            raw(&with_field("api", "https://example.com/api")),
-            PairingLinkError::InvalidApi,
-        ),
-        (
-            "unparsable api",
-            raw(&with_field("api", "not a url")),
-            PairingLinkError::InvalidApi,
-        ),
-        (
-            "missing invite",
-            raw(&without_field("invite")),
-            PairingLinkError::MissingField("invite"),
-        ),
-        (
-            "invite without the prefix",
-            raw(&with_field(
-                "invite",
-                &invite().replace("spair1.", "spair2."),
-            )),
-            PairingLinkError::InvalidInvite,
-        ),
-        (
-            "short invite",
-            raw(&with_field("invite", "spair1.abc")),
-            PairingLinkError::InvalidInvite,
-        ),
-        (
-            "missing expiry",
-            raw(&without_field("exp")),
-            PairingLinkError::MissingField("exp"),
-        ),
-        (
-            "expiry that is not a number",
-            raw(&with_field("exp", "soon")),
-            PairingLinkError::InvalidExpiry,
-        ),
-        (
-            "plain http coordinator",
-            raw(&with_field("control", "http://headscale.example.com")),
-            PairingLinkError::InsecureControl,
-        ),
-        (
-            "unparsable coordinator",
-            raw(&with_field("control", "not a url")),
-            PairingLinkError::InvalidControl,
-        ),
-        (
-            "key without coordinator",
-            raw(&with_field("key", "hskey-example")),
-            PairingLinkError::KeyWithoutControl,
-        ),
-        (
-            "empty key",
-            raw(&[
-                ("control", "https://headscale.example.com".into()),
-                ("key", String::new()),
-            ]
-            .into_iter()
-            .chain(base_fields())
-            .collect::<Vec<_>>()),
-            PairingLinkError::InvalidKey,
-        ),
-        (
-            "short CA fingerprint",
-            raw(&with_field("ca", "abcd")),
-            PairingLinkError::InvalidFingerprint,
-        ),
-        (
-            "CA fingerprint that is not hex",
-            raw(&with_field("ca", &"zz".repeat(32))),
-            PairingLinkError::InvalidFingerprint,
-        ),
-        (
-            "unknown field",
-            raw(&with_field("extra", "1")),
-            PairingLinkError::UnknownField,
-        ),
-        (
-            "repeated field",
-            raw(&[
-                ("v", "1".into()),
-                ("v", "1".into()),
-                ("api", "https://example.com".into()),
-            ]),
-            PairingLinkError::DuplicateField("v"),
-        ),
-    ];
+fn rejects_a_link_that_is_not_a_pairing_link() {
+    assert_eq!(
+        PairingLink::parse("https://example.com/#v=1", NOW),
+        Err(PairingLinkError::NotPairingLink)
+    );
+}
 
-    for (case, link, expected) in cases {
+#[test]
+fn rejects_each_missing_required_field() {
+    for field in ["v", "api", "invite", "exp"] {
         assert_eq!(
-            PairingLink::parse(&link, NOW),
-            Err(expected),
-            "case: {case}"
+            parse_fields(&without_field(field)),
+            Err(PairingLinkError::MissingField(field)),
         );
     }
+}
+
+#[test]
+fn rejects_an_unknown_version() {
+    assert_eq!(
+        parse_fields(&with(&[("v", "2")])),
+        Err(PairingLinkError::UnknownVersion)
+    );
+}
+
+#[test]
+fn rejects_an_api_that_is_not_an_https_origin() {
+    assert_eq!(
+        parse_fields(&with(&[("api", "http://example.com")])),
+        Err(PairingLinkError::InsecureApi)
+    );
+    assert_eq!(
+        parse_fields(&with(&[("api", "https://example.com/api")])),
+        Err(PairingLinkError::InvalidApi)
+    );
+    assert_eq!(
+        parse_fields(&with(&[("api", "not a url")])),
+        Err(PairingLinkError::InvalidApi)
+    );
+}
+
+#[test]
+fn rejects_an_invalid_invite() {
+    let prefixed = invite().replace("spair1.", "spair2.");
+    let short = "spair1.abc";
+
+    assert_eq!(
+        parse_fields(&with(&[("invite", &prefixed)])),
+        Err(PairingLinkError::InvalidInvite)
+    );
+    assert_eq!(
+        parse_fields(&with(&[("invite", short)])),
+        Err(PairingLinkError::InvalidInvite)
+    );
+}
+
+#[test]
+fn rejects_an_expiry_that_is_not_a_number() {
+    assert_eq!(
+        parse_fields(&with(&[("exp", "soon")])),
+        Err(PairingLinkError::InvalidExpiry)
+    );
+}
+
+#[test]
+fn rejects_a_coordinator_that_is_not_a_valid_https_url() {
+    assert_eq!(
+        parse_fields(&with(&[("control", "http://headscale.example.com")])),
+        Err(PairingLinkError::InsecureControl)
+    );
+    assert_eq!(
+        parse_fields(&with(&[("control", "not a url")])),
+        Err(PairingLinkError::InvalidControl)
+    );
+}
+
+#[test]
+fn rejects_a_key_without_a_coordinator_and_an_empty_key() {
+    assert_eq!(
+        parse_fields(&with(&[("key", "hskey-example")])),
+        Err(PairingLinkError::KeyWithoutControl)
+    );
+    assert_eq!(
+        parse_fields(&with(&[
+            ("control", "https://headscale.example.com"),
+            ("key", ""),
+        ])),
+        Err(PairingLinkError::InvalidKey)
+    );
+}
+
+#[test]
+fn rejects_a_ca_fingerprint_that_is_not_64_hex_digits() {
+    assert_eq!(
+        parse_fields(&with(&[("ca", "abcd")])),
+        Err(PairingLinkError::InvalidFingerprint)
+    );
+    assert_eq!(
+        parse_fields(&with(&[("ca", &"zz".repeat(32))])),
+        Err(PairingLinkError::InvalidFingerprint)
+    );
+}
+
+#[test]
+fn rejects_unknown_and_repeated_fields() {
+    assert_eq!(
+        parse_fields(&with(&[("extra", "1")])),
+        Err(PairingLinkError::UnknownField)
+    );
+
+    let mut repeated = base_fields();
+    repeated.push(("v", "1".into()));
+    assert_eq!(
+        parse_fields(&repeated),
+        Err(PairingLinkError::DuplicateField("v"))
+    );
 }
 
 #[test]

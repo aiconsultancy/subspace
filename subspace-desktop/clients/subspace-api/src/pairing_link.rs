@@ -88,69 +88,7 @@ impl PairingLink {
     /// Parses a link. `now` is the current Unix time in seconds; an invite
     /// that expires at or before it is rejected.
     pub fn parse(link: &str, now: u64) -> Result<Self, PairingLinkError> {
-        let fragment = link
-            .strip_prefix(PREFIX)
-            .ok_or(PairingLinkError::NotPairingLink)?;
-        let mut fields = Fields::default();
-        for (name, value) in form_urlencoded::parse(fragment.as_bytes()) {
-            let (field, slot) = fields.slot(&name).ok_or(PairingLinkError::UnknownField)?;
-            if slot.replace(value.into_owned()).is_some() {
-                return Err(PairingLinkError::DuplicateField(field));
-            }
-        }
-
-        let version = fields
-            .version
-            .as_deref()
-            .ok_or(PairingLinkError::MissingField("v"))?;
-        if version != VERSION {
-            return Err(PairingLinkError::UnknownVersion);
-        }
-        let api = parse_api(
-            fields
-                .api
-                .as_deref()
-                .ok_or(PairingLinkError::MissingField("api"))?,
-        )?;
-        let invite = parse_invite(
-            fields
-                .invite
-                .as_deref()
-                .ok_or(PairingLinkError::MissingField("invite"))?,
-        )?;
-        let expires_at = parse_expiry(
-            fields
-                .expires_at
-                .as_deref()
-                .ok_or(PairingLinkError::MissingField("exp"))?,
-        )?;
-        if expires_at <= now {
-            return Err(PairingLinkError::Expired);
-        }
-        let control = fields.control.as_deref().map(parse_control).transpose()?;
-        let key = fields
-            .key
-            .map(|key| {
-                if key.is_empty() {
-                    Err(PairingLinkError::InvalidKey)
-                } else {
-                    Ok(Secret::new(key))
-                }
-            })
-            .transpose()?;
-        if key.is_some() && control.is_none() {
-            return Err(PairingLinkError::KeyWithoutControl);
-        }
-        let ca_fingerprint = fields.ca.as_deref().map(parse_fingerprint).transpose()?;
-
-        Ok(Self {
-            api,
-            invite,
-            expires_at,
-            control,
-            key,
-            ca_fingerprint,
-        })
+        Fields::read(link)?.validate(now)
     }
 }
 
@@ -166,6 +104,42 @@ struct Fields {
 }
 
 impl Fields {
+    fn read(link: &str) -> Result<Self, PairingLinkError> {
+        let fragment = link
+            .strip_prefix(PREFIX)
+            .ok_or(PairingLinkError::NotPairingLink)?;
+        form_urlencoded::parse(fragment.as_bytes())
+            .try_fold(Self::default(), |fields, (name, value)| {
+                fields.insert(&name, value.into_owned())
+            })
+    }
+
+    fn insert(mut self, name: &str, value: String) -> Result<Self, PairingLinkError> {
+        let (field, slot) = self.slot(name).ok_or(PairingLinkError::UnknownField)?;
+        store(field, slot, value)?;
+        Ok(self)
+    }
+
+    fn validate(self, now: u64) -> Result<PairingLink, PairingLinkError> {
+        check_version(required(&self.version, "v")?)?;
+        let api = parse_api(required(&self.api, "api")?)?;
+        let invite = Secret::new(parse_invite(required(&self.invite, "invite")?)?);
+        let expires_at = unexpired(parse_expiry(required(&self.expires_at, "exp")?)?, now)?;
+        let control = self.control.as_deref().map(parse_control).transpose()?;
+        let key = self.key.map(parse_key).transpose()?.map(Secret::new);
+        require_control_for_key(key.is_some(), control.is_some())?;
+        let ca_fingerprint = self.ca.as_deref().map(parse_fingerprint).transpose()?;
+
+        Ok(PairingLink {
+            api,
+            invite,
+            expires_at,
+            control,
+            key,
+            ca_fingerprint,
+        })
+    }
+
     fn slot(&mut self, name: &str) -> Option<(&'static str, &mut Option<String>)> {
         match name {
             "v" => Some(("v", &mut self.version)),
@@ -178,6 +152,54 @@ impl Fields {
             _ => None,
         }
     }
+}
+
+fn store(
+    field: &'static str,
+    slot: &mut Option<String>,
+    value: String,
+) -> Result<(), PairingLinkError> {
+    if slot.replace(value).is_some() {
+        return Err(PairingLinkError::DuplicateField(field));
+    }
+    Ok(())
+}
+
+fn required<'a>(
+    value: &'a Option<String>,
+    field: &'static str,
+) -> Result<&'a str, PairingLinkError> {
+    value
+        .as_deref()
+        .ok_or(PairingLinkError::MissingField(field))
+}
+
+fn check_version(version: &str) -> Result<(), PairingLinkError> {
+    if version != VERSION {
+        return Err(PairingLinkError::UnknownVersion);
+    }
+    Ok(())
+}
+
+fn unexpired(expires_at: u64, now: u64) -> Result<u64, PairingLinkError> {
+    if expires_at <= now {
+        return Err(PairingLinkError::Expired);
+    }
+    Ok(expires_at)
+}
+
+fn require_control_for_key(has_key: bool, has_control: bool) -> Result<(), PairingLinkError> {
+    if has_key && !has_control {
+        return Err(PairingLinkError::KeyWithoutControl);
+    }
+    Ok(())
+}
+
+fn parse_key(value: String) -> Result<String, PairingLinkError> {
+    if value.is_empty() {
+        return Err(PairingLinkError::InvalidKey);
+    }
+    Ok(value)
 }
 
 fn parse_api(value: &str) -> Result<Url, PairingLinkError> {
@@ -197,7 +219,7 @@ fn parse_api(value: &str) -> Result<Url, PairingLinkError> {
     Ok(url)
 }
 
-fn parse_invite(value: &str) -> Result<Secret, PairingLinkError> {
+fn parse_invite(value: &str) -> Result<&str, PairingLinkError> {
     let secret = value
         .strip_prefix(INVITE_PREFIX)
         .ok_or(PairingLinkError::InvalidInvite)?;
@@ -208,7 +230,7 @@ fn parse_invite(value: &str) -> Result<Secret, PairingLinkError> {
     if !is_valid {
         return Err(PairingLinkError::InvalidInvite);
     }
-    Ok(Secret::new(value))
+    Ok(value)
 }
 
 fn parse_expiry(value: &str) -> Result<u64, PairingLinkError> {
