@@ -183,15 +183,27 @@ mod tests {
                 ChildRead::Unknown
             ));
         }
-        let fields = crate::fixtures::issue(
-            "SUB-11",
-            "A moved child",
-            ("Todo", "unstarted"),
-            serde_json::json!({"id":"child","parentId":"new-parent"}),
-        );
-        let mut detail = serde_json::to_value(fields).unwrap();
-        detail["todos"] = serde_json::json!([]);
-        let moved: IssueDetail = serde_json::from_value(detail).unwrap();
+        let moved: IssueDetail = serde_json::from_value(serde_json::json!({
+            "id": "child",
+            "identifier": "SUB-11",
+            "projectId": "project-SUB",
+            "projectKey": "SUB",
+            "type": "issue",
+            "title": "A moved child",
+            "state": {"id": "todo", "name": "Todo", "type": "unstarted"},
+            "priority": 0,
+            "labels": [],
+            "parentId": "new-parent",
+            "blocked": false,
+            "createdAt": "2026-11-01T09:00:00Z",
+            "updatedAt": "2026-11-14T09:00:00Z",
+            "version": 1,
+            "commentCount": 0,
+            "todoCounts": {"total": 0, "done": 0},
+            "lastActivityAt": "2026-11-14T09:00:00Z",
+            "todos": [],
+        }))
+        .unwrap();
         assert!(matches!(
             classify(Ok(moved), "child", "parent"),
             ChildRead::Gone
