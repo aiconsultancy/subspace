@@ -49,8 +49,28 @@ side of REQ-05.
   SOCKS5 route is one HTTP/1.1 connection through hyper; the direct route
   keeps reqwest.
 - **TLS is required** on a SOCKS5 route and verifies the original host name
-  against system trust, or the pinned CA alone. IRC's
+  or IP address against system trust, or the pinned CA alone. IRC's
   `accept_invalid_certs` and plaintext are refused on that route.
+- **Trust evaluation fetches nothing.** Apple's trust evaluation may fetch
+  missing intermediates or revocation data over the network, which would
+  leave the route. On a SOCKS5 route without a pinned CA, the route crate
+  evaluates system trust itself with `SecTrustSetNetworkFetchAllowed`
+  off, since rustls-platform-verifier has no such switch; a server that
+  does not send its whole chain then fails. A bundled root list such as
+  webpki-roots would avoid the system altogether, but its licence
+  (CDLA-Permissive-2.0) is outside the desktop's licence policy and it
+  would ignore roots the user installed. Desktop's direct route keeps the
+  platform verifier. All three transports (IRC, the blocking API agent and
+  the update stream) use the route crate's TLS, so the blocking agent does
+  its own TLS in ureq's connector chain.
+- **A refused route stays refused.** When the proxy refuses the
+  credentials or answers outside the protocol, the route's `Socks5` value
+  and its clones fail at once from then on, without contacting the proxy:
+  IRC stops retrying, API reads return `Error::ProxyRefused`, and the
+  update stream stops. The host supplies a new route, as after a node
+  restart, and builds new clients on it.
+- **Route changes keep IRC links.** Configuring a network again with only
+  a new route keeps its current link; the next dial takes the new route.
 
 ## Work
 
@@ -58,7 +78,12 @@ side of REQ-05.
       verification against the original host name.
 - [x] Tests against a local SOCKS5 fixture: host names and IPv6 addresses,
       a pinned private CA, a certificate for another host, refused and
-      skipped credentials, plaintext and unverified certificates.
+      skipped credentials, plaintext and unverified certificates, a refused
+      route not retried, a stream that goes silent, a slow proxy within the
+      request budget, and a route change that keeps an IRC link.
+- [ ] Deferred to task 10: a routed pairing agent, and a typed failure
+      kind for Automatic. See
+      [task 10](task-10-ios-network.md#rust-follow-ups-from-task-08).
 
 ## Acceptance and verification
 
