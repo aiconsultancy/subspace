@@ -24,6 +24,7 @@ use crate::connection::{self, BoxStream, Timeouts};
 use crate::model::{Command, ConnectionStatus, Event, NetworkConfig, Update};
 use crate::proto::{self, Message};
 use crate::session::{self, Carry, Ending, Output, Session};
+use subspace_client_route::Route;
 
 const TICK: Duration = Duration::from_secs(10);
 const IDLE_LIMIT: Duration = Duration::from_secs(120);
@@ -72,22 +73,46 @@ pub(crate) fn into_event(update: Update) -> Option<Event> {
     }
 }
 
+/// The route a network's next dial takes, which its owner may change while
+/// a link is up without ending it.
+pub(crate) type SharedRoute = Arc<Mutex<Route>>;
+
+pub(crate) fn set_route(shared: &SharedRoute, route: Route) {
+    if let Ok(mut current) = shared.lock() {
+        *current = route;
+    }
+}
+
 pub(crate) async fn run(
     config: NetworkConfig,
     commands: UnboundedReceiver<NetCommand>,
     events: EventSink,
+    route: SharedRoute,
 ) {
-    run_with(config, commands, events, Timeouts::default()).await;
+    run_routed(config, commands, events, Timeouts::default(), route).await;
 }
 
+#[cfg(test)]
 async fn run_with(
     config: NetworkConfig,
     commands: UnboundedReceiver<NetCommand>,
     events: EventSink,
     timeouts: Timeouts,
 ) {
+    let route = Arc::new(Mutex::new(config.route.clone()));
+    run_routed(config, commands, events, timeouts, route).await;
+}
+
+async fn run_routed(
+    config: NetworkConfig,
+    commands: UnboundedReceiver<NetCommand>,
+    events: EventSink,
+    timeouts: Timeouts,
+    route: SharedRoute,
+) {
     let connect_now = config.auto_connect;
     let mut network = Network {
+        route,
         config,
         commands,
         events,
@@ -142,6 +167,7 @@ enum Waiting {
 }
 
 struct Network {
+    route: SharedRoute,
     config: NetworkConfig,
     commands: UnboundedReceiver<NetCommand>,
     events: EventSink,
@@ -218,6 +244,9 @@ impl Network {
 
     async fn connect(&mut self, timeouts: Timeouts) -> Result<(BoxStream, Option<IpAddr>), End> {
         self.status(ConnectionStatus::Connecting);
+        if let Ok(route) = self.route.lock() {
+            self.config.route = route.clone();
+        }
         let config = self.config.clone();
         self.while_waiting(connection::connect_to(&config, timeouts))
             .await?

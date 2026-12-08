@@ -82,6 +82,8 @@ struct Handle {
     config: NetworkConfig,
     commands: UnboundedSender<NetCommand>,
     task: JoinHandle<()>,
+    /// The route the network's next dial takes.
+    route: network::SharedRoute,
 }
 
 /// Routes commands to network tasks until every `Runtime` clone is gone.
@@ -121,7 +123,8 @@ fn forward(networks: &BTreeMap<NetworkId, Handle>, command: Command, events: &Ev
 }
 
 /// Keeps unchanged networks connected, restarts changed ones, stops removed
-/// ones and starts new ones.
+/// ones and starts new ones. A network whose route alone changed keeps its
+/// link; its next dial takes the new route.
 fn configure(
     networks: &mut BTreeMap<NetworkId, Handle>,
     configs: Vec<NetworkConfig>,
@@ -131,6 +134,15 @@ fn configure(
         .into_iter()
         .map(|config| (config.id.clone(), config))
         .collect();
+    for (id, handle) in networks.iter_mut() {
+        if let Some(config) = wanted
+            .get(id)
+            .filter(|config| same_but_route(config, &handle.config))
+        {
+            handle.config.route = config.route.clone();
+            network::set_route(&handle.route, config.route.clone());
+        }
+    }
     let stale: Vec<NetworkId> = networks
         .iter()
         .filter(|(id, handle)| wanted.get(*id) != Some(&handle.config))
@@ -152,13 +164,29 @@ fn configure(
         });
 }
 
+fn same_but_route(a: &NetworkConfig, b: &NetworkConfig) -> bool {
+    let route = subspace_client_route::Route::Direct;
+    NetworkConfig {
+        route: route.clone(),
+        ..a.clone()
+    } == NetworkConfig { route, ..b.clone() }
+}
+
 fn spawn(config: NetworkConfig, events: &EventSink) -> Handle {
     let (commands, receiver) = mpsc::unbounded_channel();
-    let task = tokio::spawn(network::run(config.clone(), receiver, events.clone()));
+    let route = network::SharedRoute::default();
+    network::set_route(&route, config.route.clone());
+    let task = tokio::spawn(network::run(
+        config.clone(),
+        receiver,
+        events.clone(),
+        route.clone(),
+    ));
     Handle {
         config,
         commands,
         task,
+        route,
     }
 }
 
@@ -230,6 +258,67 @@ mod tests {
                 id: 1,
                 result: SendResult::Refused("This IRC network is no longer available.".into()),
             }]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_new_route_keeps_the_link_and_takes_effect_at_the_next_dial() {
+        use subspace_client_route::{PrivateCa, Route, Socks5};
+        use subspace_proxy_fixture::{Answer, Requests, socks5_proxy, tls_destination};
+        const LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+        let destination = tls_destination("irc.example.invalid", None).await;
+        let ca = PrivateCa::new(&destination.ca_pem, &destination.ca_fingerprint).unwrap();
+        let answer = Answer::Credentials("tsnet", "proxy-password-for-tests");
+        let (first, second) = (Requests::default(), Requests::default());
+        let route = |address| Route::Socks5 {
+            proxy: Socks5::new(address, "tsnet", "proxy-password-for-tests").unwrap(),
+            ca: Some(ca.clone()),
+        };
+        let first_route = route(socks5_proxy(destination.address, answer, first.clone()).await);
+        let second_route = route(socks5_proxy(destination.address, answer, second.clone()).await);
+        let mut config: crate::NetworkConfig = serde_json::from_value(serde_json::json!({
+            "id": "private", "host": "irc.example.invalid", "nickname": "ada"
+        }))
+        .unwrap();
+        config.route = first_route;
+        let events = EventSink::default();
+        let mut networks = BTreeMap::new();
+        super::configure(&mut networks, vec![config.clone()], &events);
+        tokio::time::timeout(LIMIT, destination.wait_for_handshakes(1))
+            .await
+            .unwrap();
+        let task = networks[&config.id].task.id();
+
+        config.route = second_route.clone();
+        super::configure(&mut networks, vec![config.clone()], &events);
+        let handle = &networks[&config.id];
+        assert_eq!(handle.task.id(), task, "the link was not restarted");
+        assert!(!handle.task.is_finished());
+        assert_eq!(*handle.route.lock().unwrap(), second_route);
+        assert!(second.lock().unwrap().is_empty());
+
+        forward(
+            &networks,
+            Command::Disconnect {
+                network: config.id.clone(),
+                reason: "test".into(),
+            },
+            &events,
+        );
+        forward(&networks, Command::Connect(config.id.clone()), &events);
+        tokio::time::timeout(LIMIT, destination.wait_for_handshakes(2))
+            .await
+            .unwrap();
+        assert_eq!(first.lock().unwrap().len(), 1);
+        assert_eq!(second.lock().unwrap().len(), 1);
+
+        config.nickname = "grace".into();
+        super::configure(&mut networks, vec![config.clone()], &events);
+        assert_ne!(
+            networks[&config.id].task.id(),
+            task,
+            "other changes restart it"
         );
     }
 }

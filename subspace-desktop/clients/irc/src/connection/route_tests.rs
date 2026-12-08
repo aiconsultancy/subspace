@@ -7,7 +7,7 @@ use std::{
 };
 use subspace_client_route::{PrivateCa, Route, Socks5, Socks5Error};
 use subspace_proxy_fixture::{
-    ATYP_DOMAIN, Answer, Requests, TlsDestination, socks5_proxy, tls_destination,
+    ATYP_DOMAIN, ATYP_IPV6, Answer, Requests, TlsDestination, socks5_proxy, tls_destination,
 };
 use tokio::time::timeout;
 
@@ -51,6 +51,30 @@ async fn without_a_pinned_ca_the_network_s_own_ca_file_still_applies() {
     let mut config = config(true, route(address, PASSWORD, None));
     config.ca_cert = Some(ca_file.path().to_path_buf());
     connect(&config).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_bracketed_ipv6_server_is_sent_as_an_address_and_verified_as_one() {
+    let destination = tls_destination("::1", None).await;
+    let (address, requests) = proxy(&destination, Answer::Credentials(USERNAME, PASSWORD)).await;
+    let mut config = config(true, route(address, PASSWORD, Some(pinned(&destination))));
+    config.host = "[::1]".into();
+    connect(&config).await.unwrap();
+    assert_eq!(
+        *requests.lock().unwrap(),
+        vec![(ATYP_IPV6, "::1".to_owned(), PORT)]
+    );
+}
+
+#[tokio::test]
+async fn without_a_pinned_ca_a_private_certificate_is_not_trusted() {
+    let destination = tls_destination(HOST, None).await;
+    let (address, _) = proxy(&destination, Answer::Credentials(USERNAME, PASSWORD)).await;
+    let error = connect(&config(true, route(address, PASSWORD, None)))
+        .await
+        .err()
+        .expect("system trust does not know the test CA");
+    assert!(matches!(error, ConnectError::Handshake(_)), "{error}");
 }
 
 #[tokio::test]

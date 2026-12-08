@@ -17,7 +17,11 @@ use subspace_client_route::Route;
 pub(super) async fn prepare(
     config: &NetworkConfig,
 ) -> Result<(TlsConnector, ServerName<'static>), ConnectError> {
-    let name = ServerName::try_from(config.host.clone()).map_err(configuration)?;
+    let name = match config.route {
+        Route::Socks5 { .. } => subspace_client_route::tls::server_name(&config.host)
+            .ok_or_else(|| configuration("invalid DNS name or IP address"))?,
+        Route::Direct => ServerName::try_from(config.host.clone()).map_err(configuration)?,
+    };
     let provider = Arc::new(crypto::aws_lc_rs::default_provider());
     let verifier = server_verifier(config, &provider).await?;
     let builder = ClientConfig::builder_with_provider(provider)
@@ -44,11 +48,19 @@ async fn server_verifier(
     config: &NetworkConfig,
     provider: &Arc<CryptoProvider>,
 ) -> Result<Arc<dyn ServerCertVerifier>, ConnectError> {
-    let pinned = match &config.route {
-        Route::Socks5 { ca, .. } => ca.as_ref().map(|ca| ca.certificate().clone()),
-        Route::Direct => super::proxy::local_ca(config),
-    };
-    if let Some(ca) = pinned {
+    if let Route::Socks5 { ca, .. } = &config.route {
+        let extra_roots = match &config.ca_cert {
+            Some(path) => certificates(path).await?,
+            None => Vec::new(),
+        };
+        return subspace_client_route::tls::server_verifier(
+            ca.as_ref(),
+            extra_roots,
+            Arc::clone(provider),
+        )
+        .map_err(configuration);
+    }
+    if let Some(ca) = super::proxy::local_ca(config) {
         let mut roots = rustls::RootCertStore::empty();
         roots.add(ca).map_err(configuration)?;
         let verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(
@@ -59,7 +71,7 @@ async fn server_verifier(
         .map_err(configuration)?;
         return Ok(verifier);
     }
-    if config.accept_invalid_certs && config.route == Route::Direct {
+    if config.accept_invalid_certs {
         return Ok(Arc::new(UncheckedCertificate(Arc::clone(provider))));
     }
     let verifier = if let Some(path) = &config.ca_cert {
