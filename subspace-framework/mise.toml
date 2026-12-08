@@ -69,6 +69,23 @@ run = "cargo deny --manifest-path Cargo.toml check --config deny.toml advisories
 description = "Check layer directions, source includes and source rules"
 run = ["python3 scripts/test-architecture.py", "python3 scripts/test-icon-buttons.py", "python3 scripts/test-copy-details.py", "python3 scripts/check-architecture.py"]
 
+[tasks.ios-check]
+description = "Check subspace-core for the iOS device target (macOS only)"
+shell = "bash -c"
+run = '''
+if [ "$(uname -s)" != "Darwin" ]; then
+  echo "iOS check skipped: macOS is required"
+  exit 0
+fi
+if ! rustup target list --installed | grep -qx aarch64-apple-ios; then
+  echo "aarch64-apple-ios is not installed; run: rustup target add aarch64-apple-ios" >&2
+  exit 1
+fi
+export IPHONEOS_DEPLOYMENT_TARGET=18.0
+cargo check --locked --target aarch64-apple-ios -p subspace-core
+cargo check --locked --tests --target aarch64-apple-ios -p subspace-core
+'''
+
 [tasks.board-docs]
 description = "Check the Framework Spaces' guides, local links and embedded image sources"
 run = ["python3 scripts/test-board-docs.py", "python3 scripts/check-board-docs.py"]
@@ -101,7 +118,7 @@ run = [
 
 [tasks.check]
 description = "Architecture, docs, format check, lint, Rust tests and packaging"
-depends = ["architecture", "board-docs", "docs-index", "fmt-check", "lint", "test", "package", "publish-script-test"]
+depends = ["architecture", "board-docs", "docs-index", "fmt-check", "lint", "ios-check", "test", "package", "publish-script-test"]
 run = "bash scripts/check-stamp.sh check"
 
 [tasks.cache-stats]
