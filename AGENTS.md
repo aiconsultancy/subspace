@@ -301,7 +301,7 @@ Run project commands from the owning folder.
 | IRC | `docker compose config --quiet` validates the configuration. `docker compose up --build -d` starts the server. |
 | API | `bun install --frozen-lockfile` installs pinned dependencies. Run `bun test` and use the scripts in `package.json` for linting, type checking and running the API. `bun run` lists them. |
 | Web app | `mise run deps` installs pinned dependencies and `mise run check` runs everything a pull request must pass. `mise run dev` starts Vite on `http://localhost:5173` against the API from `make stack-up`, and `mise run dev:mock` runs without an API. Run `mise run api-types` after changing `subspace-api/openapi.json`, and `mise run e2e` for the browser tests. |
-| iOS app | `mise install`, `make project`, `make build`, `make test`, `make check`. |
+| iOS app | `mise install`, `make project`, `make build`, `make test`, `make smoke`, `make check`. |
 | Installer | Use `bash -n` and `shellcheck` on changed scripts, including the root `install.sh`. Run `python3 -B subspace-installer/tests/policy_test.py` (Python 3.10 or later). Follow the installer README for the fleet setup commands and VM checks, and INSTALL.md for the host installer. |
 
 See the project guidance for prerequisites, integration checks and release

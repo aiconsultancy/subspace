@@ -1,58 +1,36 @@
 import SwiftUI
 
-private enum Destination: String, CaseIterable, Identifiable {
-    case channels = "Channels"
-    case issues = "Issues"
-    case settings = "Settings"
-    var id: String { rawValue }
-    var symbol: String {
-        switch self {
-        case .channels: "bubble.left.and.bubble.right"
-        case .issues: "checklist"
-        case .settings: "gearshape"
-        }
-    }
-}
-
 struct RootView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
-    @State private var selection: Destination? = .channels
+    @State private var selection: AppSection? = AppSection.defaultSelection
 
     var body: some View {
         if sizeClass == .regular {
             NavigationSplitView {
-                List(Destination.allCases, selection: $selection) { destination in
-                    Label(destination.rawValue, systemImage: destination.symbol)
-                        .tag(destination as Destination?)
+                List(AppSection.allCases, selection: $selection) { section in
+                    Label(section.title, systemImage: section.symbol)
+                        .tag(section as AppSection?)
                 }
                 .navigationTitle("Subspace")
             } detail: {
-                destinationView(selection ?? .channels)
+                PlaceholderView(section: selection ?? AppSection.defaultSelection)
             }
         } else {
-            TabView {
-                ForEach(Destination.allCases) { destination in
-                    destinationView(destination)
-                        .tabItem { Label(destination.rawValue, systemImage: destination.symbol) }
+            TabView(selection: $selection) {
+                ForEach(AppSection.allCases) { section in
+                    PlaceholderView(section: section)
+                        .tabItem { Label(section.title, systemImage: section.symbol) }
+                        .tag(section as AppSection?)
                 }
             }
-        }
-    }
-
-    @ViewBuilder
-    private func destinationView(_ destination: Destination) -> some View {
-        switch destination {
-        case .channels: PlaceholderView(title: "Channels")
-        case .issues: PlaceholderView(title: "Issues")
-        case .settings: PlaceholderView(title: "Settings")
         }
     }
 }
 
 private struct PlaceholderView: View {
-    let title: String
+    let section: AppSection
     var body: some View {
-        ContentUnavailableView(title, systemImage: "link", description: Text("Not paired yet"))
-            .navigationTitle(title)
+        ContentUnavailableView(section.title, systemImage: "link", description: Text("Not paired yet"))
+            .navigationTitle(section.title)
     }
 }

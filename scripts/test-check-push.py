@@ -63,7 +63,12 @@ class CheckPush(unittest.TestCase):
     def test_hook_only(self):
         self.assertEqual(self.checks("prek.toml", "scripts/check-push.py",
                                      "subspace-framework/prek.toml", "subspace-desktop/prek.toml",
-                                     "subspace-web/prek.toml"), [])
+                                     "subspace-web/prek.toml", "subspace-ios/prek.toml"), [])
+
+    def test_ios_paths_run_non_xcode_checks(self):
+        self.assertEqual(self.checks("subspace-ios/Subspace/App/RootView.swift"), [
+            ("subspace-ios", ("make", "-C", "subspace-ios", "lint-checks")),
+        ])
 
     def test_pushed_diff_keeps_deleted_paths_and_both_sides_of_rename(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -79,16 +84,19 @@ class CheckPush(unittest.TestCase):
 
             git("init", "-q")
             deleted = root / "subspace-api" / "tests" / "removed.ts"
+            deleted_ios = root / "subspace-ios" / "docs" / "removed.md"
             moved = root / "subspace-framework" / "guide.md"
             destination = root / "subspace-desktop" / "guide.md"
-            for file in (deleted, moved, destination):
+            for file in (deleted, deleted_ios, moved, destination):
                 file.parent.mkdir(parents=True, exist_ok=True)
             deleted.write_text("export const removed = true;\n")
+            deleted_ios.write_text("# Removed iOS guide\n")
             moved.write_text("# Guide\n")
             git("add", ".")
             git("commit", "-qm", "Before")
             before = git("rev-parse", "HEAD")
             deleted.unlink()
+            deleted_ios.unlink()
             moved.rename(destination)
             git("add", "-A")
             git("commit", "-qm", "After")
@@ -99,9 +107,14 @@ class CheckPush(unittest.TestCase):
             ):
                 paths = HOOK["changed_paths"]()
             self.assertCountEqual(paths, [
-                "subspace-api/tests/removed.ts", "subspace-framework/guide.md",
+                "subspace-api/tests/removed.ts", "subspace-ios/docs/removed.md",
+                "subspace-framework/guide.md",
                 "subspace-desktop/guide.md",
             ])
+            self.assertIn(
+                ("subspace-ios", ("make", "-C", "subspace-ios", "lint-checks")),
+                self.checks(*paths),
+            )
 
 
 if __name__ == "__main__":

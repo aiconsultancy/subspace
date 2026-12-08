@@ -5,7 +5,7 @@ identifiers and signing credentials out of this public project.
 
 | Area | Folder | Rules | Documentation | Tests |
 | --- | --- | --- | --- | --- |
-| App shell | `Subspace/App` | [AGENTS.md](Subspace/App/AGENTS.md) | [Architecture](docs/architecture.md) | Smoke |
+| App shell | `Subspace/App` | [AGENTS.md](Subspace/App/AGENTS.md) | [Architecture](docs/architecture.md) | Unit, Smoke |
 | Shared primitives | `Subspace/Core` | [AGENTS.md](Subspace/Core/AGENTS.md) | [Architecture](docs/architecture.md) | Unit |
 | Pairing | `Subspace/Pairing` | [AGENTS.md](Subspace/Pairing/AGENTS.md) | [Pairing](docs/pairing.md) | Unit |
 | Network lifecycle | `Subspace/Network` | [AGENTS.md](Subspace/Network/AGENTS.md) | [Network](docs/network.md) | Unit |
@@ -23,8 +23,9 @@ unfinished features so unavailable capabilities are not presented as working.
 SwiftUI owns screens; use UIKit only where a SwiftUI list cannot keep up. Views
 must not perform side effects: networking, pasteboard access and URL opening
 go through services. Inject services rather than adding business singletons.
-Access the shared Rust core only through the UniFFI module from task 07. The
-state architecture decision remains deferred to tasks 07/09.
+Access shared domain logic through the shared Rust module
+(`subspace-mobile-core`, exposed through UniFFI). Keep the state architecture
+simple until its design is agreed.
 
 ## File size
 

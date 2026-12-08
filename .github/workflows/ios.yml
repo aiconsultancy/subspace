@@ -29,9 +29,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Select Xcode 26.6 and report simulator runtimes
+        run: |
+          sudo xcode-select --switch /Applications/Xcode_26.6.app/Contents/Developer
+          xcodebuild -version
+          xcrun simctl list runtimes
       - uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
         with:
           working_directory: subspace-ios
-      - run: mise install
-      - run: make check
-      - run: make test
+      - name: Check layout, documentation and build
+        run: make check
+      - name: Run Unit test plan
+        run: make test
+      - name: Run Smoke UI test plan
+        run: make smoke

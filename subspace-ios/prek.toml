@@ -1,0 +1,14 @@
+# iOS-local source, documentation and script checks. Root prek configuration
+# handles common file hygiene; push routing runs the same Xcode-free target.
+
+[[repos]]
+repo = "local"
+
+[[repos.hooks]]
+id = "ios-lint-checks"
+name = "iOS layout, documentation and checker tests"
+entry = "make lint-checks"
+language = "system"
+stages = ["pre-commit"]
+files = "\\.(swift|md|json|py|sh)$|^Project\\.swift$|^Tuist\\.swift$|^prek\\.toml$"
+pass_filenames = false

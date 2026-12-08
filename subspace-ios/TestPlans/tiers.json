@@ -1,6 +1,6 @@
 {
   "Unit": {
-    "areas": ["Core", "Pairing", "Network", "Issues", "Channels", "Settings"],
+    "areas": ["App", "Core", "Pairing", "Network", "Issues", "Channels", "Settings"],
     "plan": "Unit.xctestplan"
   },
   "Smoke": {
