@@ -124,7 +124,8 @@ fn forward(networks: &BTreeMap<NetworkId, Handle>, command: Command, events: &Ev
 
 /// Keeps unchanged networks connected, restarts changed ones, stops removed
 /// ones and starts new ones. A network whose route alone changed keeps its
-/// link; its next dial takes the new route.
+/// link; its next dial takes the new route, and one that failed or is
+/// waiting to retry dials at once.
 fn configure(
     networks: &mut BTreeMap<NetworkId, Handle>,
     configs: Vec<NetworkConfig>,
@@ -139,8 +140,13 @@ fn configure(
             .get(id)
             .filter(|config| same_but_route(config, &handle.config))
         {
-            handle.config.route = config.route.clone();
+            // The owner's value replaces the old one even when equal, so a
+            // route rebuilt after a refusal is tried afresh.
             network::set_route(&handle.route, config.route.clone());
+            if config.route != handle.config.route {
+                handle.config.route = config.route.clone();
+                let _ = handle.commands.send(NetCommand::RouteChanged);
+            }
         }
     }
     let stale: Vec<NetworkId> = networks
@@ -320,5 +326,63 @@ mod tests {
             task,
             "other changes restart it"
         );
+    }
+
+    #[tokio::test]
+    async fn a_new_route_wakes_a_network_that_failed_on_the_old_one() {
+        use crate::model::ConnectionStatus;
+        use subspace_client_route::{PrivateCa, Route, Socks5};
+        use subspace_proxy_fixture::{Answer, Requests, socks5_proxy, tls_destination};
+        const LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+        let destination = tls_destination("irc.example.invalid", None).await;
+        let ca = PrivateCa::new(&destination.ca_pem, &destination.ca_fingerprint).unwrap();
+        let requests = Requests::default();
+        let address = socks5_proxy(
+            destination.address,
+            Answer::Credentials("tsnet", "proxy-password-for-tests"),
+            requests.clone(),
+        )
+        .await;
+        let route = |password| Route::Socks5 {
+            proxy: Socks5::new(address, "tsnet", password).unwrap(),
+            ca: Some(ca.clone()),
+        };
+        let mut config: crate::NetworkConfig = serde_json::from_value(serde_json::json!({
+            "id": "private", "host": "irc.example.invalid", "nickname": "ada"
+        }))
+        .unwrap();
+        config.route = route("refused-password");
+        let events = EventSink::default();
+        let mut networks = BTreeMap::new();
+        super::configure(&mut networks, vec![config.clone()], &events);
+        let reached =
+            |wanted: fn(&ConnectionStatus) -> bool| {
+                let events = events.clone();
+                async move {
+                    while !events.events().iter().any(
+                        |event| matches!(event, Event::Status { status, .. } if wanted(status)),
+                    ) {
+                        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                    }
+                }
+            };
+        tokio::time::timeout(
+            LIMIT,
+            reached(|status| matches!(status, ConnectionStatus::Failed { .. })),
+        )
+        .await
+        .expect("the refused route fails without retrying");
+        assert!(requests.lock().unwrap().is_empty());
+
+        config.route = route("proxy-password-for-tests");
+        super::configure(&mut networks, vec![config.clone()], &events);
+        tokio::time::timeout(
+            LIMIT,
+            reached(|status| matches!(status, ConnectionStatus::Registering)),
+        )
+        .await
+        .expect("the new route is dialled with no Connect command");
+        assert_eq!(requests.lock().unwrap().len(), 1);
     }
 }

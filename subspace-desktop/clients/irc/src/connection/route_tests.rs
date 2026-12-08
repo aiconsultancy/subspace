@@ -44,6 +44,15 @@ async fn each_dial_uses_its_own_route_and_verifies_the_host_name_with_the_pinned
 }
 
 #[tokio::test]
+async fn with_a_pinned_ca_the_network_s_ca_file_is_not_read() {
+    let destination = tls_destination(HOST, None).await;
+    let (address, _) = proxy(&destination, Answer::Credentials(USERNAME, PASSWORD)).await;
+    let mut config = config(true, route(address, PASSWORD, Some(pinned(&destination))));
+    config.ca_cert = Some("/nonexistent/subspace-test-ca.pem".into());
+    connect(&config).await.unwrap();
+}
+
+#[tokio::test]
 async fn without_a_pinned_ca_the_network_s_own_ca_file_still_applies() {
     let destination = tls_destination(HOST, None).await;
     let (address, _) = proxy(&destination, Answer::Credentials(USERNAME, PASSWORD)).await;

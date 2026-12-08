@@ -49,9 +49,10 @@ async fn server_verifier(
     provider: &Arc<CryptoProvider>,
 ) -> Result<Arc<dyn ServerCertVerifier>, ConnectError> {
     if let Route::Socks5 { ca, .. } = &config.route {
-        let extra_roots = match &config.ca_cert {
-            Some(path) => certificates(path).await?,
-            None => Vec::new(),
+        // A pinned CA is the only trust, so the CA file is not even read.
+        let extra_roots = match (ca, &config.ca_cert) {
+            (None, Some(path)) => certificates(path).await?,
+            _ => Vec::new(),
         };
         return subspace_client_route::tls::server_verifier(
             ca.as_ref(),

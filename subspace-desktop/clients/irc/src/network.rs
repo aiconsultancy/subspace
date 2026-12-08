@@ -36,6 +36,9 @@ const MAX_RETRY_DELAY_SECS: u64 = 60;
 #[derive(Debug)]
 pub(crate) enum NetCommand {
     Connect,
+    /// The owner gave the network a new route: a network that failed or is
+    /// waiting to retry dials again at once.
+    RouteChanged,
     Session(Command),
     Shutdown,
 }
@@ -210,6 +213,14 @@ impl Network {
             match command {
                 None | Some(NetCommand::Shutdown) => return false,
                 Some(NetCommand::Connect) => return true,
+                Some(NetCommand::RouteChanged) => {
+                    if self.config.auto_connect
+                        && matches!(waiting, Waiting::Failed | Waiting::RetryAt(_))
+                    {
+                        self.attempt = 0;
+                        return true;
+                    }
+                }
                 Some(NetCommand::Session(Command::Disconnect { .. })) => {
                     self.attempt = 0;
                     waiting = Waiting::Disconnected;
@@ -234,7 +245,7 @@ impl Network {
             match command {
                 None | Some(NetCommand::Shutdown) => return Err(End::Shutdown),
                 Some(NetCommand::Session(Command::Disconnect { .. })) => return Err(End::Quit),
-                Some(NetCommand::Connect) => {}
+                Some(NetCommand::Connect | NetCommand::RouteChanged) => {}
                 Some(NetCommand::Session(command)) => {
                     answer_offline(&self.config, &self.events, &mut self.carry, &command);
                 }
@@ -444,7 +455,7 @@ impl Link {
                 let output = self.session.command(command, Utc::now());
                 self.deliver(output).await
             }
-            Some(NetCommand::Connect) => None,
+            Some(NetCommand::Connect | NetCommand::RouteChanged) => None,
             None | Some(NetCommand::Shutdown) => {
                 let output = self.session.command(
                     Command::Disconnect {
