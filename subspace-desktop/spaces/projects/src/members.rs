@@ -2,7 +2,7 @@
 
 mod request;
 mod target;
-use request::load;
+use request::request;
 mod view;
 use target::{Target, selected_target};
 pub(super) use view::{commands, render, units};
@@ -134,68 +134,4 @@ struct Change {
     user: String,
     role: Option<Role>,
     version: u64,
-}
-
-fn request(board: &mut Projects, change: Option<Change>, cx: &mut Context<Projects>) {
-    let account = board.account;
-    let Some(dialog) = board
-        .member_editor
-        .as_mut()
-        .filter(|dialog| dialog.pending.is_none())
-    else {
-        return;
-    };
-    if signed_in_generation() != account {
-        return;
-    }
-    let Some(admin) = board.membership_admin.as_ref() else {
-        return;
-    };
-    let actor = admin.user_id.clone();
-    let client = Client::new();
-    if signed_in_generation() != account {
-        return;
-    }
-    let selection = dialog.selection.clone();
-    let active_selection = selection.clone();
-    dialog.error = None;
-    dialog.saving = change.is_some();
-    let read = cx.background_spawn(async move {
-        let client = client.map_err(|error| error.to_string())?;
-        load(&client, &actor, &selection, change)
-    });
-    dialog.pending = Some(cx.spawn(async move |board, cx| {
-        let result = read.await;
-        _ = board.update(cx, |board, cx| {
-            if board.account == account && signed_in_generation() == account {
-                finish(board, &active_selection, result, cx);
-            }
-        });
-    }));
-    cx.notify();
-}
-
-fn finish(
-    board: &mut Projects,
-    selection: &Selection,
-    result: Result<Data, String>,
-    cx: &mut Context<Projects>,
-) {
-    let Some(dialog) = board
-        .member_editor
-        .as_mut()
-        .filter(|dialog| &dialog.selection == selection)
-    else {
-        return;
-    };
-    dialog.pending = None;
-    dialog.saving = false;
-    match result {
-        Ok(data) => dialog.data = Some(data),
-        Err(error) => {
-            dialog.error = Some(error);
-            dialog.data = None;
-        }
-    }
-    cx.notify();
 }
