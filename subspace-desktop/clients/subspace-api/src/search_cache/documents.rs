@@ -1,12 +1,26 @@
 //! Search text comes from the same typed records that the Spaces render.
 
-use subspace_framework::dashboard::{full_text::Document, search_adapter::bounded_text};
+use subspace_framework::search::Document;
 
 use crate::model::{DecisionDetail, DecisionListItem, IssueFields};
 use crate::projects::{Milestone, PlanningProject};
 
 const TITLE_BYTES: usize = 1024;
 const SEARCHABLE_BODY_BYTES: usize = 8192;
+
+/// Bounds indexed text with an explicit truncation marker. The search service
+/// has no text helper of its own; the desktop's `search_adapter` depends on
+/// GPUI, so its `bounded_text` cannot be used here.
+fn bounded_text(text: String, limit: usize, marker: &str) -> String {
+    if text.len() <= limit {
+        return text;
+    }
+    let mut end = limit.saturating_sub(marker.len());
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{marker}", &text[..end])
+}
 
 pub(crate) struct Entry {
     pub id: String,

@@ -1,8 +1,10 @@
 //! One automatic retry for a native session that becomes usable after startup.
 
+#[cfg(feature = "gpui")]
 use gpui_kit::App;
 
 use super::{Hub, HubStatus, ReadError, ReadPriority, Shared, State, Task, lock};
+#[cfg(feature = "gpui")]
 use crate::{NativeLease, native};
 
 impl ReadError {
@@ -26,6 +28,7 @@ impl ReadError {
 }
 
 impl Hub {
+    #[cfg(feature = "gpui")]
     /// Resume the initial connection once this hub's native account is usable.
     pub fn reconnect_when_account_ready(&self, cx: &App) {
         if let Some(NativeLease(lease)) = self.0.client.native_lease {
@@ -33,6 +36,7 @@ impl Hub {
         }
     }
 
+    #[cfg_attr(not(feature = "gpui"), allow(dead_code))]
     pub(crate) fn retry_initial_access(&self, ready: impl FnOnce() -> bool) {
         let mut state = lock(&self.0.state);
         if !state.initial_access_retry

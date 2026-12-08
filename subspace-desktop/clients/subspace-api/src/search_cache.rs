@@ -3,19 +3,22 @@
 //! typed record payload written together.
 
 mod documents;
+#[cfg(feature = "gpui")]
 mod watching;
 
 use std::sync::{
     Mutex, OnceLock,
     atomic::{AtomicU64, Ordering},
 };
+#[cfg(feature = "gpui")]
 use std::time::Duration;
 
+#[cfg(feature = "gpui")]
 use gpui_kit::{App, AppContext as _, Global, Task};
 
 use serde::{Serialize, de::DeserializeOwned};
 use subspace_framework::agent_tools::{ToolEnvironment, ToolHost};
-use subspace_framework::dashboard::full_text::{
+use subspace_framework::search::{
     Document, Filters, Hit, Lease, ReadPermit, RecordQuery, Scope, Service, Target,
 };
 
@@ -40,6 +43,7 @@ impl Source {
     }
 }
 
+#[cfg(feature = "gpui")]
 const BIND_RETRY: Duration = Duration::from_secs(5);
 const RECORD_PAGE_SIZE: usize = 100;
 const CACHE_PAYLOAD_BYTES: usize = 32_000;
@@ -97,10 +101,13 @@ pub fn register(environment: &ToolEnvironment, source: Source) {
     }
 }
 
+#[cfg(feature = "gpui")]
 #[derive(Default)]
 struct BindingTasks(Vec<(Source, Task<()>)>);
+#[cfg(feature = "gpui")]
 impl Global for BindingTasks {}
 
+#[cfg(feature = "gpui")]
 /// Reopen retained scopes after sign-in, even before the Space is visited.
 pub fn start(source: Source, cx: &mut App) {
     let task = cx.spawn(async move |cx| {
@@ -125,6 +132,7 @@ pub fn start(source: Source, cx: &mut App) {
     watching::start(cx);
 }
 
+#[cfg(feature = "gpui")]
 pub fn stop(source: Source, cx: &mut App) {
     let tasks = &mut cx.default_global::<BindingTasks>().0;
     tasks.retain(|(active, _)| *active != source);

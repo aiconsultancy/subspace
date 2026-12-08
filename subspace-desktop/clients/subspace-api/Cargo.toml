@@ -7,13 +7,19 @@ license.workspace = true
 publish.workspace = true
 
 [features]
+# The desktop half: the GPUI initiative catalogue and pickers, document
+# previews, the search cache's GPUI binding and the account readiness check.
+# A client that builds no GPUI, such as the iOS app, leaves it off.
+gpui = ["dep:gpui-kit", "subspace-framework/space"]
 test-support = []
 
 [dependencies]
-gpui-kit.workspace = true
+gpui-kit = { workspace = true, optional = true }
 chrono.workspace = true
 base64.workspace = true
-uuid.workspace = true
+# Pairing and upload payloads carry UUIDs, so the type needs `serde` itself;
+# before the split it arrived only through GPUI Kit.
+uuid = { workspace = true, features = ["serde"] }
 unicode-general-category.workspace = true
 image.workspace = true
 markdown = "=1.0.0"
@@ -26,12 +32,16 @@ sha2.workspace = true
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-subspace-framework = { workspace = true }
+# The facade's UI-free modules only. `gpui` adds `space` for the desktop.
+# A workspace dependency cannot turn default features off, so this is a path.
+subspace-framework = { path = "../../../subspace-framework", version = "0.15.1", default-features = false, features = ["client"] }
 thiserror.workspace = true
 ureq.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+# The tests cover the desktop half, so the test build turns `gpui` on.
+subspace-api-client = { path = ".", features = ["gpui"] }
 # The NETT catalogue test drives the shared initiative catalogue.
 gpui-kit = { workspace = true, features = ["test-support"] }
 log.workspace = true

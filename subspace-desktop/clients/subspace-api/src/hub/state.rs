@@ -65,7 +65,7 @@ pub struct HubSnapshot {
     pub(super) profile_id: String,
     pub(super) profile_name: String,
     pub(super) me: Option<Me>,
-    pub(super) identity: Option<crate::initiatives::IdentityObservation>,
+    pub(super) identity: Option<crate::IdentityObservation>,
     pub(super) projects: Vec<Project>,
     pub(super) selected_project: Option<String>,
     pub(super) status: HubStatus,
@@ -103,7 +103,7 @@ impl HubSnapshot {
         self.selected_project.as_deref()
     }
 
-    pub fn identity(&self) -> Option<&crate::initiatives::IdentityObservation> {
+    pub fn identity(&self) -> Option<&crate::IdentityObservation> {
         self.identity.as_ref()
     }
 

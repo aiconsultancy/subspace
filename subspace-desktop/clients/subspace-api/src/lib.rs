@@ -11,6 +11,7 @@ pub mod documents;
 mod embedded_proxy;
 mod fixture;
 pub mod hub;
+#[cfg(feature = "gpui")]
 pub mod initiatives;
 mod irc_credential;
 pub mod issue_moves;
@@ -51,9 +52,11 @@ pub use fixture::fixture_from_env;
 pub use irc_credential::IrcCredential;
 pub use list::{ListQuery, ListTab};
 pub use management::ManagementSession;
+#[cfg(feature = "gpui")]
+pub use native::use_native_account;
 pub use native::{
     api_base, configure_api_origin, configure_nett_origin, configured_api_origin,
-    signed_in_generation, use_native_account, use_token_renewal,
+    signed_in_generation, use_native_account_credentials, use_token_renewal,
 };
 pub use query::{DecisionQuery, IssueQuery, MAX_DECISION_PAGE_SIZE, PageRequest};
 use serde::de::DeserializeOwned;
@@ -63,6 +66,9 @@ use url::Url;
 pub use writing::{CommentIntent, CommentPost, WriteError};
 
 pub const PROFILE_ID: &str = "subspace-api";
+
+/// When the hub last read the signed-in identity, and what it read.
+pub type IdentityObservation = (std::time::Instant, Result<String, Error>);
 
 #[derive(Clone, Copy)]
 struct NativeLease(Option<u64>);

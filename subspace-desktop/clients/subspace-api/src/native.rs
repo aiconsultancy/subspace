@@ -1,4 +1,5 @@
 //! Native credentials stay inside the API transport and are scoped to one origin.
+#[cfg(feature = "gpui")]
 use gpui_kit::App;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,11 +15,12 @@ static ORIGIN: OnceLock<Url> = OnceLock::new();
 
 struct Account {
     generation: Box<dyn Fn() -> u64 + Send + Sync>,
-    ready_generation: fn(&App) -> Option<u64>,
     token: Box<dyn Fn() -> Result<Secret, Error> + Send + Sync>,
 }
 
 static ACCOUNT: OnceLock<Account> = OnceLock::new();
+#[cfg(feature = "gpui")]
+static READY_GENERATION: OnceLock<fn(&App) -> Option<u64>> = OnceLock::new();
 
 /// Installs the configured API base URL once, before Spaces start. It is the
 /// server's origin, optionally followed by `/api` (`http://127.0.0.1:3000` and
@@ -90,14 +92,24 @@ pub fn configured_api_origin() -> Option<&'static str> {
 
 /// Installs the trusted desktop account callbacks before the API-backed Spaces start.
 /// The readiness callback reads local state and must not acquire a token.
+#[cfg(feature = "gpui")]
 pub fn use_native_account(
     generation: impl Fn() -> u64 + Send + Sync + 'static,
     ready_generation: fn(&App) -> Option<u64>,
     token: impl Fn() -> Result<Secret, Error> + Send + Sync + 'static,
 ) {
+    let _ = READY_GENERATION.set(ready_generation);
+    use_native_account_credentials(generation, token);
+}
+
+/// Installs the account's generation and token source, without the
+/// desktop's readiness check. A non-GPUI host calls this directly.
+pub fn use_native_account_credentials(
+    generation: impl Fn() -> u64 + Send + Sync + 'static,
+    token: impl Fn() -> Result<Secret, Error> + Send + Sync + 'static,
+) {
     let _ = ACCOUNT.set(Account {
         generation: Box::new(generation),
-        ready_generation,
         token: Box::new(token),
     });
 }
@@ -204,9 +216,13 @@ pub(crate) fn generation() -> Option<u64> {
 /// Whether the product has a usable session for this client's account
 /// generation. A NETT client's lease also names its organisation, so it is
 /// compared with the current lease as a whole.
+#[cfg(feature = "gpui")]
 pub(crate) fn ready(cx: &App, lease: Option<u64>) -> bool {
+    let Some(ready_generation) = READY_GENERATION.get() else {
+        return false;
+    };
     ACCOUNT.get().is_some_and(|account| {
-        (account.ready_generation)(cx).is_some_and(|ready| {
+        ready_generation(cx).is_some_and(|ready| {
             (account.generation)() == ready && lease.is_some() && lease == generation()
         })
     })
