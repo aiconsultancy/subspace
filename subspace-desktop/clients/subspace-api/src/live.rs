@@ -33,6 +33,10 @@ pub(crate) enum LiveError {
     Refused,
     #[error("The issue update stream could not be reached.")]
     Network,
+    /// The private network's proxy refused this route; the stream stops
+    /// until the host builds a client on a new one.
+    #[error("The private network refused the issue update stream.")]
+    ProxyRefused,
     #[error("The issue update stream sent an invalid message.")]
     Protocol,
     #[error("The issue update stream closed.")]
@@ -60,11 +64,7 @@ pub(crate) enum Http {
 
 pub(crate) fn http_client(client: &Client) -> Result<Http, LiveError> {
     if let Route::Socks5 { proxy, ca } = &client.route {
-        let tls = tls(ca.as_ref().map(|ca| ca.certificate().clone()))?;
-        return Ok(Http::Socks5(crate::route::stream::Stream::new(
-            proxy.clone(),
-            tls,
-        )));
+        return crate::route::stream::Stream::new(proxy.clone(), ca.as_ref()).map(Http::Socks5);
     }
     let proxy = (client.native_lease.is_some() && client.backend == crate::Backend::Subspace)
         .then(crate::embedded_proxy::streaming)
@@ -89,7 +89,7 @@ pub(crate) fn http_client_with_proxy(
     builder.build().map_err(|_| LiveError::Network)
 }
 
-/// The pinned CA alone, or system trust.
+/// Desktop's trust: its private CA alone, or system trust.
 fn tls(
     ca: Option<rustls::pki_types::CertificateDer<'static>>,
 ) -> Result<rustls::ClientConfig, LiveError> {
@@ -129,7 +129,7 @@ impl Http {
 
 enum Response {
     Direct(reqwest::Response),
-    Socks5(hyper::Response<hyper::body::Incoming>),
+    Socks5(hyper::Response<crate::route::stream::Body>),
 }
 
 impl Response {
@@ -151,9 +151,7 @@ impl Response {
 async fn chunk(response: &mut Response) -> Result<Option<hyper::body::Bytes>, LiveError> {
     match response {
         Response::Direct(response) => response.chunk().await.map_err(|_| LiveError::Network),
-        Response::Socks5(response) => {
-            crate::route::stream::chunk(response.body_mut(), IDLE_TIMEOUT).await
-        }
+        Response::Socks5(response) => response.body_mut().chunk().await,
     }
 }
 

@@ -1,25 +1,34 @@
 //! The API's two transports on a host-supplied SOCKS5 route. Both come from
-//! the [`Route`] a client was built with, so a client never changes route
-//! and the host's next client takes a new one. The handshake is the shared
-//! one: credentials only as RFC 1929 bytes, the host name for the proxy to
-//! resolve, and TLS verifying that name against system trust or the pinned CA.
+//! the [`Route`](subspace_client_route::Route) a client was built with, so a
+//! client never changes route and the host's next client takes a new one.
+//! The handshake is the shared one: credentials only as RFC 1929 bytes, the
+//! host name for the proxy to resolve. TLS is the route's own
+//! ([`subspace_client_route::tls`]): the pinned CA alone, or system trust
+//! that fetches nothing over the network.
 pub(crate) mod stream;
 
-use std::{net::SocketAddr, sync::Arc};
+use std::{
+    io::{Read as _, Write as _},
+    net::SocketAddr,
+    sync::Arc,
+};
 
+use rustls::{ClientConnection, StreamOwned};
 use subspace_client_route::{PrivateCa, Socks5, Socks5Error};
 use ureq::{
     config::Config,
     http::Uri,
-    tls::{Certificate, RootCerts, TlsConfig},
     unversioned::{
         resolver::{ResolvedSocketAddrs, Resolver},
         transport::{
-            ConnectionDetails, Connector, NextTimeout, RustlsConnector, TcpConnector, Transport,
-            TransportAdapter,
+            Buffers, ConnectionDetails, Connector, LazyBuffers, NextTimeout, TcpConnector,
+            Transport, TransportAdapter,
+            time::{Duration, Instant},
         },
     },
 };
+
+use crate::Error;
 
 #[cfg(test)]
 mod tests;
@@ -29,22 +38,37 @@ const HTTPS_PORT: u16 = 443;
 /// The blocking agent for `config` through `proxy`. `config` must have no
 /// proxy of its own: every connection goes to `proxy`, and no name is
 /// resolved on this device.
-pub(crate) fn agent(config: Config, proxy: &Socks5) -> ureq::Agent {
-    let connector = TcpConnector::default()
+pub(crate) fn agent(
+    config: Config,
+    proxy: &Socks5,
+    ca: Option<&PrivateCa>,
+) -> Result<ureq::Agent, Error> {
+    let tls = subspace_client_route::tls::client_config(ca).map_err(|_| Error::InvalidRequest)?;
+    let connector = Gate(proxy.clone())
+        .chain(TcpConnector::default())
         .chain(Handshake(proxy.clone()))
-        .chain(RustlsConnector::default());
-    ureq::Agent::with_parts(config, connector, ProxyOnly(proxy.address()))
+        .chain(Tls(Arc::new(tls)));
+    Ok(ureq::Agent::with_parts(
+        config,
+        connector,
+        ProxyOnly(proxy.address()),
+    ))
 }
 
-/// The blocking agent's trust: the pinned CA alone, or system trust.
-pub(crate) fn tls(ca: Option<&PrivateCa>) -> TlsConfig {
-    let roots = ca.map_or(RootCerts::PlatformVerifier, |ca| {
-        RootCerts::new_with_certs(&[Certificate::from_der(ca.certificate().as_ref()).to_owned()])
-    });
-    TlsConfig::builder()
-        .root_certs(roots)
-        .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
-        .build()
+/// What a failed blocking request means: a proxy that refuses the route,
+/// which no retry mends, or a network that may come back.
+// qual:allow(coupling, deh) reason: "ureq carries a connector's error only as a boxed error; this is where the route's own type comes back."
+pub(crate) fn blocking_failure(error: &ureq::Error) -> Error {
+    match error {
+        ureq::Error::Other(error)
+            if error
+                .downcast_ref::<Socks5Error>()
+                .is_some_and(Socks5Error::refuses_route) =>
+        {
+            Error::ProxyRefused
+        }
+        _ => Error::Network,
+    }
 }
 
 /// Every host "resolves" to the proxy, which resolves the real name.
@@ -64,6 +88,42 @@ impl Resolver for ProxyOnly {
     }
 }
 
+/// What is left of the connection's budget, which started when the
+/// connection did: opening it to the proxy has already spent some.
+fn remaining(details: &ConnectionDetails) -> Result<NextTimeout, ureq::Error> {
+    left(details.timeout, details.now, (details.current_time)())
+}
+
+fn left(
+    mut timeout: NextTimeout,
+    started: Instant,
+    now: Instant,
+) -> Result<NextTimeout, ureq::Error> {
+    if let (Duration::Exact(after), Instant::Exact(started), Instant::Exact(now)) =
+        (timeout.after, started, now)
+    {
+        let after = after.saturating_sub(now.saturating_duration_since(started));
+        if after.is_zero() {
+            return Err(ureq::Error::Timeout(timeout.reason));
+        }
+        timeout.after = Duration::Exact(after);
+    }
+    Ok(timeout)
+}
+
+/// Stops a connection before it opens when the proxy has refused the route.
+#[derive(Debug)]
+struct Gate(Socks5);
+
+impl Connector<()> for Gate {
+    type Out = ();
+
+    fn connect(&self, _: &ConnectionDetails, _: Option<()>) -> Result<Option<()>, ureq::Error> {
+        self.0.check().map_err(blocking_error)?;
+        Ok(None)
+    }
+}
+
 /// The SOCKS5 handshake on the TCP connection to the proxy, before TLS.
 #[derive(Debug)]
 struct Handshake(Socks5);
@@ -78,7 +138,7 @@ impl<In: Transport> Connector<In> for Handshake {
     ) -> Result<Option<In>, ureq::Error> {
         let transport = chained.ok_or(ureq::Error::ConnectionFailed)?;
         let mut stream = TransportAdapter::new(transport, details.current_time.clone());
-        stream.set_timeout(details.timeout);
+        stream.set_timeout(remaining(details)?);
         let authority = details.uri.authority().ok_or(ureq::Error::HostNotFound)?;
         // The agent is HTTPS-only.
         let port = authority.port_u16().unwrap_or(HTTPS_PORT);
@@ -95,5 +155,80 @@ fn blocking_error(error: Socks5Error) -> ureq::Error {
     match error {
         Socks5Error::Unreachable(error) => ureq::Error::Io(error),
         error => ureq::Error::Other(Box::new(error)),
+    }
+}
+
+/// TLS with the route's own client configuration, in place of ureq's,
+/// which offers no way to turn off the system's network fetches.
+#[derive(Debug)]
+struct Tls(Arc<rustls::ClientConfig>);
+
+impl<In: Transport> Connector<In> for Tls {
+    type Out = TlsTransport;
+
+    fn connect(
+        &self,
+        details: &ConnectionDetails,
+        chained: Option<In>,
+    ) -> Result<Option<TlsTransport>, ureq::Error> {
+        let transport = chained.ok_or(ureq::Error::ConnectionFailed)?;
+        if !details.needs_tls() {
+            return Err(ureq::Error::TlsRequired);
+        }
+        let host = details.uri.authority().ok_or(ureq::Error::HostNotFound)?;
+        let name = subspace_client_route::tls::server_name(host.host())
+            .ok_or(ureq::Error::Tls("invalid server name"))?;
+        let mut connection = ClientConnection::new(Arc::clone(&self.0), name)?;
+        let mut socket = TransportAdapter::new(transport.boxed(), details.current_time.clone());
+        socket.set_timeout(remaining(details)?);
+        connection.complete_io(&mut socket)?;
+        Ok(Some(TlsTransport {
+            buffers: LazyBuffers::new(
+                details.config.input_buffer_size(),
+                details.config.output_buffer_size(),
+            ),
+            stream: StreamOwned::new(connection, socket),
+        }))
+    }
+}
+
+/// As ureq's own rustls transport, on the route's configuration.
+struct TlsTransport {
+    buffers: LazyBuffers,
+    stream: StreamOwned<ClientConnection, TransportAdapter>,
+}
+
+impl std::fmt::Debug for TlsTransport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TlsTransport").finish_non_exhaustive()
+    }
+}
+
+impl Transport for TlsTransport {
+    fn buffers(&mut self) -> &mut dyn Buffers {
+        &mut self.buffers
+    }
+
+    fn transmit_output(&mut self, amount: usize, timeout: NextTimeout) -> Result<(), ureq::Error> {
+        self.stream.get_mut().set_timeout(timeout);
+        let output = &self.buffers.output()[..amount];
+        self.stream.write_all(output)?;
+        Ok(())
+    }
+
+    fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, ureq::Error> {
+        self.stream.get_mut().set_timeout(timeout);
+        let input = self.buffers.input_append_buf();
+        let amount = self.stream.read(input)?;
+        self.buffers.input_appended(amount);
+        Ok(amount > 0)
+    }
+
+    fn is_open(&mut self) -> bool {
+        self.stream.get_mut().get_mut().is_open()
+    }
+
+    fn is_tls(&self) -> bool {
+        true
     }
 }

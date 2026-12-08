@@ -37,7 +37,7 @@ impl Client {
         let url = self.endpoint(&["fleets", &fleet.to_string(), service], &[])?;
         let response =
             transport::post_json(self, &url, &serde_json::json!({}), transport::READ_TIMEOUT)
-                .map_err(|_| Error::Network)?;
+                .map_err(|error| crate::route::blocking_failure(&error))?;
         self.read(transport::check_response(response)?)
     }
 }

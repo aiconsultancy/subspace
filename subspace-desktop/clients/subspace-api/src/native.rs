@@ -227,7 +227,7 @@ pub(crate) fn check_route(
     Ok(())
 }
 
-pub(crate) fn agent(lease: Option<u64>, route: &Route) -> ureq::Agent {
+pub(crate) fn agent(lease: Option<u64>, route: &Route) -> Result<ureq::Agent, Error> {
     agent_with(
         lease,
         crate::backend::backend() == crate::Backend::Nett,
@@ -236,40 +236,42 @@ pub(crate) fn agent(lease: Option<u64>, route: &Route) -> ureq::Agent {
 }
 
 /// The native agent on `route`, with NETT's flow control when `nett`.
-fn agent_with(lease: Option<u64>, nett: bool, route: &Route) -> ureq::Agent {
-    let (proxy, tls, https_only) = match route {
-        Route::Socks5 { ca, .. } => (None, crate::route::tls(ca.as_ref()), true),
-        Route::Direct => {
-            let proxy = (!nett).then(crate::embedded_proxy::blocking).flatten();
-            let tls = if proxy.is_some() {
-                crate::embedded_proxy::tls()
-            } else {
-                subspace_framework::core::http::agent()
-                    .config()
-                    .tls_config()
-                    .clone()
-            };
-            (
-                proxy,
-                tls,
-                origin().is_some_and(|base| base.scheme() == "https"),
-            )
-        }
-    };
-    let config = ureq::Agent::config_builder()
-        .tls_config(tls)
-        .proxy(proxy)
-        .https_only(https_only)
+fn agent_with(lease: Option<u64>, nett: bool, route: &Route) -> Result<ureq::Agent, Error> {
+    let builder = ureq::Agent::config_builder()
         .http_status_as_error(false)
         .max_redirects(0)
         .middleware(move |request: Request<SendBody>, next: MiddlewareNext| {
             authenticate(request, next, lease, nett)
-        })
-        .build();
-    match route {
-        Route::Socks5 { proxy, .. } => crate::route::agent(config, proxy),
-        Route::Direct => config.into(),
+        });
+    routed(builder, route, nett)
+}
+
+/// `builder`'s agent on `route`: through the proxy and its own TLS on a
+/// SOCKS5 route, otherwise Desktop's transport as it has always been.
+pub(crate) fn routed(
+    builder: ureq::config::ConfigBuilder<ureq::typestate::AgentScope>,
+    route: &Route,
+    nett: bool,
+) -> Result<ureq::Agent, Error> {
+    if let Route::Socks5 { proxy, ca } = route {
+        let config = builder.proxy(None).https_only(true).build();
+        return crate::route::agent(config, proxy, ca.as_ref());
     }
+    let proxy = (!nett).then(crate::embedded_proxy::blocking).flatten();
+    let tls = if proxy.is_some() {
+        crate::embedded_proxy::tls()
+    } else {
+        subspace_framework::core::http::agent()
+            .config()
+            .tls_config()
+            .clone()
+    };
+    Ok(builder
+        .tls_config(tls)
+        .proxy(proxy)
+        .https_only(origin().is_some_and(|base| base.scheme() == "https"))
+        .build()
+        .into())
 }
 
 fn authenticate(
@@ -407,6 +409,7 @@ mod tests {
             .collect();
         let queued = std::thread::spawn(move || {
             super::agent_with(lease, true, &subspace_client_route::Route::Direct)
+                .unwrap()
                 .get(format!("{FIXTURE_ORIGIN}/v1/me"))
                 .call()
                 .map(|response| response.status().as_u16())
@@ -461,6 +464,7 @@ mod tests {
         assert!(after.organisations.is_empty() && after.selected.is_none());
         assert!(!crate::nett::scope::select(FIXTURE_ORG));
         let result = agent(lease, &subspace_client_route::Route::Direct)
+            .unwrap()
             .get(format!("{FIXTURE_ORIGIN}/v1/me"))
             .call()
             .unwrap();

@@ -75,7 +75,7 @@ impl Client {
         let url = self.endpoint(&["me", "irc-credential"], &[])?;
         let body = serde_json::json!({ "host": host, "port": port });
         let response = transport::post_json(self, &url, &body, transport::READ_TIMEOUT)
-            .map_err(|_| Error::Network)?;
+            .map_err(|error| crate::route::blocking_failure(&error))?;
         let response = transport::check_response(response)?;
         let answered = server_time(transport::header(&response, "date"));
         let wire: Wire = transport::read_json(response)?;

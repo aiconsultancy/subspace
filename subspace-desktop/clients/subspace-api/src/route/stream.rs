@@ -1,6 +1,7 @@
 //! The issue update stream on a SOCKS5 route: one HTTP/1.1 connection per
-//! stream, through the shared handshake. reqwest cannot take a connector of
-//! its own, so this path uses hyper, which reqwest is built on.
+//! stream, through the shared handshake and the route's own TLS. reqwest
+//! cannot take a connector of its own, so this path uses hyper, which
+//! reqwest is built on.
 use std::{net::IpAddr, sync::Arc, time::Duration};
 
 use http_body_util::{BodyExt as _, Empty};
@@ -11,8 +12,8 @@ use hyper::{
 };
 use hyper_util::rt::TokioIo;
 use rustls::pki_types::ServerName;
-use subspace_client_route::{Socks5, Socks5Error};
-use tokio::time::timeout;
+use subspace_client_route::{PrivateCa, Socks5, Socks5Error};
+use tokio::time::{Instant, timeout, timeout_at};
 use tokio_rustls::TlsConnector;
 use url::{Host, Url};
 
@@ -23,22 +24,33 @@ pub(crate) struct Stream {
     tls: Arc<rustls::ClientConfig>,
 }
 
+/// A response body that fails once `idle` passes without data. The
+/// deadline lives here, not in one read, so a caller that abandons reads
+/// (as the hub does on every tick) cannot keep a silent stream alive.
+pub(crate) struct Body {
+    body: Incoming,
+    idle: Duration,
+    deadline: Instant,
+}
+
 impl Stream {
-    pub(crate) fn new(proxy: Socks5, tls: rustls::ClientConfig) -> Self {
-        Self {
+    pub(crate) fn new(proxy: Socks5, ca: Option<&PrivateCa>) -> Result<Self, LiveError> {
+        let tls = subspace_client_route::tls::client_config(ca).map_err(|_| LiveError::Network)?;
+        Ok(Self {
             proxy,
             tls: Arc::new(tls),
-        }
+        })
     }
 
     /// Sends a GET for `url` with `headers`. Setting up the connection has
-    /// `connect` to finish, and the response head `idle` to arrive.
+    /// `connect` to finish, and the response head `idle` to arrive; the
+    /// body then has `idle` between pieces of data.
     pub(crate) async fn get(
         &self,
         url: &Url,
         headers: HeaderMap,
         (connect, idle): (Duration, Duration),
-    ) -> Result<Response<Incoming>, LiveError> {
+    ) -> Result<Response<Body>, LiveError> {
         let (host, name) = destination(url)?;
         let port = url.port_or_known_default().ok_or(LiveError::Refused)?;
         let mut request = Request::get(&url[url::Position::BeforePath..url::Position::AfterQuery])
@@ -69,25 +81,33 @@ impl Stream {
         tokio::spawn(async move {
             let _ = connection.await;
         });
-        timeout(idle, sender.send_request(request))
+        let response = timeout(idle, sender.send_request(request))
             .await
             .map_err(|_| LiveError::Network)?
-            .map_err(|_| LiveError::Network)
+            .map_err(|_| LiveError::Network)?;
+        Ok(response.map(|body| Body {
+            body,
+            idle,
+            deadline: Instant::now() + idle,
+        }))
     }
 }
 
-/// The next piece of `body`'s data, `None` at its end.
-pub(crate) async fn chunk(body: &mut Incoming, idle: Duration) -> Result<Option<Bytes>, LiveError> {
-    loop {
-        let frame = timeout(idle, body.frame())
-            .await
-            .map_err(|_| LiveError::Network)?;
-        match frame {
-            None => return Ok(None),
-            Some(Err(_)) => return Err(LiveError::Network),
-            Some(Ok(frame)) => {
-                if let Ok(data) = frame.into_data() {
-                    return Ok(Some(data));
+impl Body {
+    /// The next piece of data, `None` at the end.
+    pub(crate) async fn chunk(&mut self) -> Result<Option<Bytes>, LiveError> {
+        loop {
+            let frame = timeout_at(self.deadline, self.body.frame())
+                .await
+                .map_err(|_| LiveError::Network)?;
+            match frame {
+                None => return Ok(None),
+                Some(Err(_)) => return Err(LiveError::Network),
+                Some(Ok(frame)) => {
+                    if let Ok(data) = frame.into_data() {
+                        self.deadline = Instant::now() + self.idle;
+                        return Ok(Some(data));
+                    }
                 }
             }
         }
@@ -111,11 +131,13 @@ fn destination(url: &Url) -> Result<(String, ServerName<'static>), LiveError> {
     Ok((host, name))
 }
 
-/// A refused credential or a broken proxy will not mend on a retry, so the
-/// stream gives way to polling; a proxy or server that cannot be reached
-/// now may be reachable later.
+/// A proxy that refuses the route stops the stream until the host supplies
+/// a new one; a request the proxy will never carry gives way to polling; a
+/// proxy or server that cannot be reached now may be later.
 fn proxy_error(error: Socks5Error) -> LiveError {
-    if error.retryable() {
+    if error.refuses_route() {
+        LiveError::ProxyRefused
+    } else if error.retryable() {
         LiveError::Network
     } else {
         LiveError::Refused

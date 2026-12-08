@@ -26,6 +26,10 @@ pub enum Error {
     NotFound,
     #[error("The service could not be reached. Try again.")]
     Network,
+    /// The private network's proxy refused this route, so nothing more is
+    /// sent through it until the host supplies a new one.
+    #[error("The private network refused this connection.")]
+    ProxyRefused,
     #[error("The service returned an unexpected response ({0}).")]
     UnexpectedStatus(u16),
     #[error("The service returned an invalid or oversized response.")]
@@ -181,7 +185,7 @@ fn send_get<T: DeserializeOwned>(
         .max_redirects_will_error(false)
         .build()
         .call()
-        .map_err(|_| Error::Network)?;
+        .map_err(|error| crate::route::blocking_failure(&error))?;
     read_json(check_response(response)?)
 }
 
@@ -228,7 +232,7 @@ pub(crate) fn get_bytes_with_timeout(
         .max_redirects_will_error(false)
         .build()
         .call()
-        .map_err(|_| Error::Network)?;
+        .map_err(|error| crate::route::blocking_failure(&error))?;
     let mut response = check_response(response)?;
     if header(&response, "content-type") != mime
         || !header(&response, "x-content-type-options").eq_ignore_ascii_case("nosniff")

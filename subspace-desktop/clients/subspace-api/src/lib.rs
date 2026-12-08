@@ -135,7 +135,7 @@ impl Client {
             base: native::origin().ok_or(Error::InvalidRequest)?.clone(),
             access_jwt: None,
             live: true,
-            agent: native::agent(native_generation, &route),
+            agent: native::agent(native_generation, &route)?,
             native_lease: Some(NativeLease(native_generation)),
             backend,
             org: (backend == Backend::Nett)
