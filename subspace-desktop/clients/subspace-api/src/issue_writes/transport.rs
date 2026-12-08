@@ -61,7 +61,13 @@ impl Client {
             .max_redirects_will_error(false)
             .build()
             .send(body.to_string().as_bytes())
-            .map_err(|_| IssueSaveError::Unconfirmed)?;
+            .map_err(|error| {
+                if crate::route::proxy_refused(&error) {
+                    IssueSaveError::NotSent
+                } else {
+                    IssueSaveError::Unconfirmed
+                }
+            })?;
         decode(self, response, reference)
     }
 }

@@ -1,12 +1,4 @@
-use std::{
-    collections::BTreeSet,
-    net::SocketAddr,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
-    time::Duration,
-};
+use std::{collections::BTreeSet, net::SocketAddr, sync::atomic::Ordering, time::Duration};
 
 use subspace_client_route::{PrivateCa, Route, Socks5};
 use subspace_proxy_fixture::{
@@ -16,6 +8,7 @@ use tokio::time::timeout;
 
 use crate::live::{self, LiveError};
 
+mod refusal;
 mod timing;
 
 const USERNAME: &str = "tsnet";
@@ -56,7 +49,7 @@ fn agent_within(proxy: &Socks5, ca: Option<&PrivateCa>, budget: Duration) -> ure
         proxy: proxy.clone(),
         ca: ca.cloned(),
     };
-    crate::native::routed(builder, &route, false).unwrap()
+    crate::native::routed(super::gated(builder, proxy), &route, false).unwrap()
 }
 
 async fn blocking_get(agent: ureq::Agent, url: String) -> Result<u16, ureq::Error> {
@@ -215,53 +208,6 @@ fn a_socks5_route_carries_only_the_subspace_api_over_https() {
     assert!(check(&socks5, crate::Backend::Subspace, None).is_err());
     assert!(check(&socks5, crate::Backend::Nett, Some(&https)).is_err());
     assert!(check(&Route::Direct, crate::Backend::Nett, Some(&http)).is_ok());
-}
-
-/// A proxy that refuses every greeting, counting the connections it gets.
-async fn refusing_proxy() -> (SocketAddr, Arc<AtomicUsize>) {
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let accepted = Arc::new(AtomicUsize::new(0));
-    let counted = accepted.clone();
-    tokio::spawn(async move {
-        while let Ok((mut socket, _)) = listener.accept().await {
-            counted.fetch_add(1, Ordering::SeqCst);
-            let mut greeting = [0; 3];
-            if socket.read_exact(&mut greeting).await.is_ok() {
-                let _ = socket.write_all(&[5, 0xff]).await;
-            }
-        }
-    });
-    (address, accepted)
-}
-
-#[tokio::test]
-async fn a_refused_route_is_not_tried_again_by_either_transport() {
-    let (address, accepted) = refusing_proxy().await;
-    let refused = socks(address, PASSWORD);
-    let route = Route::Socks5 {
-        proxy: refused.clone(),
-        ca: None,
-    };
-    let client = client(ORIGIN, route);
-    for _ in 0..2 {
-        let read = blocking_get(agent(&refused, None), ME.to_owned())
-            .await
-            .unwrap_err();
-        assert_eq!(super::blocking_failure(&read), crate::Error::ProxyRefused);
-        assert_eq!(stream(&client).await, Err(LiveError::ProxyRefused));
-    }
-    assert_eq!(accepted.load(Ordering::SeqCst), 1, "asked once");
-    let replaced = self::client(
-        ORIGIN,
-        Route::Socks5 {
-            proxy: socks(address, PASSWORD),
-            ca: None,
-        },
-    );
-    assert_eq!(stream(&replaced).await, Err(LiveError::ProxyRefused));
-    assert_eq!(accepted.load(Ordering::SeqCst), 2, "a new route is tried");
 }
 
 #[tokio::test]

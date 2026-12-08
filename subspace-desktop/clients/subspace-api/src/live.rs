@@ -37,6 +37,10 @@ pub(crate) enum LiveError {
     /// until the host builds a client on a new one.
     #[error("The private network refused the issue update stream.")]
     ProxyRefused,
+    /// The private network's proxy will never carry this stream, such as a
+    /// destination its rules forbid; it stops, and the route stays usable.
+    #[error("The private network does not carry the issue update stream.")]
+    NotCarried,
     #[error("The issue update stream sent an invalid message.")]
     Protocol,
     #[error("The issue update stream closed.")]

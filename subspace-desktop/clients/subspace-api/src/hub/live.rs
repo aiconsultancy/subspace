@@ -110,7 +110,7 @@ async fn run_subspace(weak: &Weak<Shared>, client: &crate::Client, http: &crate:
             backoff.reset();
         }
         if !set_status(weak, retry_status(error), Some(scope.generation))
-            || error == LiveError::ProxyRefused
+            || matches!(error, LiveError::ProxyRefused | LiveError::NotCarried)
         {
             return;
         }
@@ -132,9 +132,10 @@ async fn run_subspace(weak: &Weak<Shared>, client: &crate::Client, http: &crate:
 
 fn retry_status(error: LiveError) -> LiveStatus {
     match error {
-        LiveError::Unavailable | LiveError::Refused | LiveError::ProxyRefused => {
-            LiveStatus::Polling
-        }
+        LiveError::Unavailable
+        | LiveError::Refused
+        | LiveError::ProxyRefused
+        | LiveError::NotCarried => LiveStatus::Polling,
         _ => LiveStatus::Reconnecting,
     }
 }

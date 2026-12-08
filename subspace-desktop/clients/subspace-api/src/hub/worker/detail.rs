@@ -64,7 +64,7 @@ fn publish(
             }
 
             Err(error) => {
-                if error != Error::Network {
+                if !error.is_unreachable() {
                     issue.detail = None;
                     issue.milestone_name = None;
                     issue.milestone_loading = false;

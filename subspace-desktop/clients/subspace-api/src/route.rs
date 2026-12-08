@@ -16,8 +16,11 @@ use std::{
 use rustls::{ClientConnection, StreamOwned};
 use subspace_client_route::{PrivateCa, Socks5, Socks5Error};
 use ureq::{
-    config::Config,
-    http::Uri,
+    SendBody,
+    config::{Config, ConfigBuilder},
+    http::{Request, Uri},
+    middleware::MiddlewareNext,
+    typestate::AgentScope,
     unversioned::{
         resolver::{ResolvedSocketAddrs, Resolver},
         transport::{
@@ -39,13 +42,13 @@ const HTTPS_PORT: u16 = 443;
 /// proxy of its own: every connection goes to `proxy`, and no name is
 /// resolved on this device.
 pub(crate) fn agent(
-    config: Config,
+    builder: ConfigBuilder<AgentScope>,
     proxy: &Socks5,
     ca: Option<&PrivateCa>,
 ) -> Result<ureq::Agent, Error> {
     let tls = subspace_client_route::tls::client_config(ca).map_err(|_| Error::InvalidRequest)?;
-    let connector = Gate(proxy.clone())
-        .chain(TcpConnector::default())
+    let config = builder.proxy(None).https_only(true).build();
+    let connector = TcpConnector::default()
         .chain(Handshake(proxy.clone()))
         .chain(Tls(Arc::new(tls)));
     Ok(ureq::Agent::with_parts(
@@ -55,20 +58,36 @@ pub(crate) fn agent(
     ))
 }
 
+/// `builder` with a first middleware that fails every request at once once
+/// `proxy` has refused the route. It runs before the connection pool, so a
+/// pooled tunnel does not outlive a refusal, and before any other
+/// middleware, so nothing such as a bearer is prepared for a dead route.
+pub(crate) fn gated(
+    builder: ConfigBuilder<AgentScope>,
+    proxy: &Socks5,
+) -> ConfigBuilder<AgentScope> {
+    let gate = proxy.clone();
+    builder.middleware(move |request: Request<SendBody>, next: MiddlewareNext| {
+        gate.check().map_err(blocking_error)?;
+        next.handle(request)
+    })
+}
+
 /// What a failed blocking request means: a proxy that refuses the route,
 /// which no retry mends, or a network that may come back.
-// qual:allow(coupling, deh) reason: "ureq carries a connector's error only as a boxed error; this is where the route's own type comes back."
 pub(crate) fn blocking_failure(error: &ureq::Error) -> Error {
-    match error {
-        ureq::Error::Other(error)
-            if error
-                .downcast_ref::<Socks5Error>()
-                .is_some_and(Socks5Error::refuses_route) =>
-        {
-            Error::ProxyRefused
-        }
-        _ => Error::Network,
+    if proxy_refused(error) {
+        Error::ProxyRefused
+    } else {
+        Error::Network
     }
+}
+
+/// Whether the proxy refused the route, before anything was sent.
+// qual:allow(coupling, deh) reason: "ureq carries a connector's error only as a boxed error; this is where the route's own type comes back."
+pub(crate) fn proxy_refused(error: &ureq::Error) -> bool {
+    matches!(error, ureq::Error::Other(error)
+        if error.downcast_ref::<Socks5Error>().is_some_and(Socks5Error::refuses_route))
 }
 
 /// Every host "resolves" to the proxy, which resolves the real name.
@@ -111,19 +130,6 @@ fn left(
     Ok(timeout)
 }
 
-/// Stops a connection before it opens when the proxy has refused the route.
-#[derive(Debug)]
-struct Gate(Socks5);
-
-impl Connector<()> for Gate {
-    type Out = ();
-
-    fn connect(&self, _: &ConnectionDetails, _: Option<()>) -> Result<Option<()>, ureq::Error> {
-        self.0.check().map_err(blocking_error)?;
-        Ok(None)
-    }
-}
-
 /// The SOCKS5 handshake on the TCP connection to the proxy, before TLS.
 #[derive(Debug)]
 struct Handshake(Socks5);
@@ -159,7 +165,9 @@ fn blocking_error(error: Socks5Error) -> ureq::Error {
 }
 
 /// TLS with the route's own client configuration, in place of ureq's,
-/// which offers no way to turn off the system's network fetches.
+/// which offers no way to turn off the system's network fetches. This and
+/// [`TlsTransport`] follow ureq 3.5.2's `RustlsConnector` and
+/// `RustlsTransport` (src/tls/rustls.rs); check them on a ureq upgrade.
 #[derive(Debug)]
 struct Tls(Arc<rustls::ClientConfig>);
 

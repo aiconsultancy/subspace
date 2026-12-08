@@ -74,7 +74,7 @@ fn issue(binding: &Arc<Binding>, login: &ServerLogin, device: &str) -> Result<Is
 pub(crate) fn reason(unavailable: Unavailable) -> String {
     let service = subspace_api_client::service_name();
     match unavailable {
-        Unavailable::Api(Error::Network) => format!(
+        Unavailable::Api(error) if error.is_unreachable() => format!(
             "IRC sign-in is waiting for the API. {}",
             subspace_api_client::unreachable_message()
         ),

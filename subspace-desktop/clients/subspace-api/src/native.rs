@@ -237,7 +237,11 @@ pub(crate) fn agent(lease: Option<u64>, route: &Route) -> Result<ureq::Agent, Er
 
 /// The native agent on `route`, with NETT's flow control when `nett`.
 fn agent_with(lease: Option<u64>, nett: bool, route: &Route) -> Result<ureq::Agent, Error> {
-    let builder = ureq::Agent::config_builder()
+    let mut builder = ureq::Agent::config_builder();
+    if let Route::Socks5 { proxy, .. } = route {
+        builder = crate::route::gated(builder, proxy);
+    }
+    let builder = builder
         .http_status_as_error(false)
         .max_redirects(0)
         .middleware(move |request: Request<SendBody>, next: MiddlewareNext| {
@@ -247,15 +251,15 @@ fn agent_with(lease: Option<u64>, nett: bool, route: &Route) -> Result<ureq::Age
 }
 
 /// `builder`'s agent on `route`: through the proxy and its own TLS on a
-/// SOCKS5 route, otherwise Desktop's transport as it has always been.
+/// SOCKS5 route, where `builder` is already [`gated`](crate::route::gated),
+/// otherwise Desktop's transport as it has always been.
 pub(crate) fn routed(
     builder: ureq::config::ConfigBuilder<ureq::typestate::AgentScope>,
     route: &Route,
     nett: bool,
 ) -> Result<ureq::Agent, Error> {
     if let Route::Socks5 { proxy, ca } = route {
-        let config = builder.proxy(None).https_only(true).build();
-        return crate::route::agent(config, proxy, ca.as_ref());
+        return crate::route::agent(builder, proxy, ca.as_ref());
     }
     let proxy = (!nett).then(crate::embedded_proxy::blocking).flatten();
     let tls = if proxy.is_some() {

@@ -132,14 +132,14 @@ fn destination(url: &Url) -> Result<(String, ServerName<'static>), LiveError> {
 }
 
 /// A proxy that refuses the route stops the stream until the host supplies
-/// a new one; a request the proxy will never carry gives way to polling; a
-/// proxy or server that cannot be reached now may be later.
+/// a new one; a stream the proxy will never carry stops and gives way to
+/// polling; a proxy or server that cannot be reached now may be later.
 fn proxy_error(error: Socks5Error) -> LiveError {
     if error.refuses_route() {
         LiveError::ProxyRefused
     } else if error.retryable() {
         LiveError::Network
     } else {
-        LiveError::Refused
+        LiveError::NotCarried
     }
 }

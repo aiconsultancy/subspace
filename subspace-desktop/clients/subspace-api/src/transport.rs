@@ -40,6 +40,14 @@ pub enum Error {
     OrganisationNeeded,
 }
 
+impl Error {
+    /// Whether the service could not be reached: the network, or a private
+    /// network's proxy that refused the route. Either way nothing was read.
+    pub fn is_unreachable(&self) -> bool {
+        matches!(self, Self::Network | Self::ProxyRefused)
+    }
+}
+
 pub(crate) fn endpoint(
     base: &Url,
     path: &[&str],
