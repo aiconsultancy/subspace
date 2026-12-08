@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use gpui_kit::{App, AppContext as _, Context, Entity, Global, Task};
 
-use crate::{Error, model::MemberInitiative};
+use crate::{Error, IdentityObservation, model::MemberInitiative};
 
 mod fleet_retry;
 mod identity;
@@ -28,9 +28,6 @@ const UNAVAILABLE: &str = "Initiatives unavailable. Reload to retry.";
 pub const NO_MEMBERSHIPS: &str = "Not a member of any initiative yet";
 /// What the Spaces say while the memberships are first read.
 pub const CHECKING: &str = "Checking initiatives…";
-
-/// The time the request began and the API's independent identity result.
-pub use crate::IdentityObservation;
 
 mod access;
 pub(crate) use access::discard_initiatives;

@@ -6,6 +6,8 @@ mod decision;
 mod decisions;
 mod documents;
 mod files;
+#[cfg(feature = "gpui")]
+mod gpui;
 mod images;
 mod issue;
 mod issue_writes;

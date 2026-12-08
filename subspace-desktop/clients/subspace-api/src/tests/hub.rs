@@ -128,11 +128,11 @@ fn startup_access_recovers_when_the_account_is_ready() {
     let hub = Hub::from_client(client(&mock), crate::PROFILE_NAME);
     let blocked = HubStatus::Error(crate::hub::ReadError::SignInNeeded);
     wait(&hub, |snapshot| snapshot.status() == &blocked);
-    hub.retry_initial_access(|| false);
+    hub.reconnect_when(|| false);
     assert_eq!(hub.snapshot().status(), &blocked);
 
     restored.store(true, Ordering::SeqCst);
-    hub.retry_initial_access(|| true);
+    hub.reconnect_when(|| true);
 
     let connected = wait(&hub, |snapshot| snapshot.status() == &HubStatus::Ready);
     assert_eq!(connected.me().unwrap().display_name, "Ada Fixture");
@@ -146,10 +146,10 @@ fn persistent_access_refusal_does_not_repeat_automatic_reconnects() {
     let hub = Hub::from_client(client(&mock), crate::PROFILE_NAME);
     let blocked = HubStatus::Error(crate::hub::ReadError::SignInNeeded);
     wait(&hub, |snapshot| snapshot.status() == &blocked);
-    hub.retry_initial_access(|| true);
+    hub.reconnect_when(|| true);
     wait(&hub, |snapshot| snapshot.status() == &blocked);
 
-    hub.retry_initial_access(|| panic!("the automatic retry was already used"));
+    hub.reconnect_when(|| panic!("the automatic retry was already used"));
 
     assert_eq!(mock.requests().len(), 2);
     hub.stop();

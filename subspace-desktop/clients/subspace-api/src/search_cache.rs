@@ -2,19 +2,18 @@
 //! own retained documents in the Framework store, with the index and the
 //! typed record payload written together.
 
+#[cfg(feature = "gpui")]
+mod binding;
 mod documents;
 #[cfg(feature = "gpui")]
 mod watching;
 
+#[cfg(feature = "gpui")]
+pub use binding::{start, stop};
 use std::sync::{
     Mutex, OnceLock,
     atomic::{AtomicU64, Ordering},
 };
-#[cfg(feature = "gpui")]
-use std::time::Duration;
-
-#[cfg(feature = "gpui")]
-use gpui_kit::{App, AppContext as _, Global, Task};
 
 use serde::{Serialize, de::DeserializeOwned};
 use subspace_framework::agent_tools::{ToolEnvironment, ToolHost};
@@ -43,8 +42,6 @@ impl Source {
     }
 }
 
-#[cfg(feature = "gpui")]
-const BIND_RETRY: Duration = Duration::from_secs(5);
 const RECORD_PAGE_SIZE: usize = 100;
 const CACHE_PAYLOAD_BYTES: usize = 32_000;
 // A batch must fit the store's 1 MiB encoded write limit.
@@ -101,45 +98,13 @@ pub fn register(environment: &ToolEnvironment, source: Source) {
     }
 }
 
-#[cfg(feature = "gpui")]
-#[derive(Default)]
-struct BindingTasks(Vec<(Source, Task<()>)>);
-#[cfg(feature = "gpui")]
-impl Global for BindingTasks {}
-
-#[cfg(feature = "gpui")]
-/// Reopen retained scopes after sign-in, even before the Space is visited.
-pub fn start(source: Source, cx: &mut App) {
-    let task = cx.spawn(async move |cx| {
-        let mut bound = None;
-        loop {
-            let current = signed_in_generation();
-            let ready = cx.update(|cx| crate::native::ready(cx, current));
-            if ready && bound != current {
-                let activated = cx
-                    .background_spawn(async move {
-                        Client::new().ok().and_then(|client| {
-                            Cache::for_client(&client, source).map(|cache| cache.generation)
-                        })
-                    })
-                    .await;
-                bound = activated;
-            }
-            cx.background_executor().timer(BIND_RETRY).await;
-        }
-    });
-    cx.default_global::<BindingTasks>().0.push((source, task));
-    watching::start(cx);
-}
-
-#[cfg(feature = "gpui")]
-pub fn stop(source: Source, cx: &mut App) {
-    let tasks = &mut cx.default_global::<BindingTasks>().0;
-    tasks.retain(|(active, _)| *active != source);
-    if tasks.is_empty() {
-        watching::stop(cx);
-        project_access_changed();
-    }
+/// Rebind retained scopes once, after the host knows its account is ready.
+/// A GPUI host's `start` calls this on its own timer; a host without GPUI
+/// calls it from a background thread after `use_native_account_credentials`.
+pub fn rebind(source: Source) -> Option<u64> {
+    Client::new()
+        .ok()
+        .and_then(|client| Cache::for_client(&client, source).map(|cache| cache.generation))
 }
 
 fn current_scope(scope: &Scope) -> bool {

@@ -1,11 +1,6 @@
 //! One automatic retry for a native session that becomes usable after startup.
 
-#[cfg(feature = "gpui")]
-use gpui_kit::App;
-
 use super::{Hub, HubStatus, ReadError, ReadPriority, Shared, State, Task, lock};
-#[cfg(feature = "gpui")]
-use crate::{NativeLease, native};
 
 impl ReadError {
     pub(super) fn transient(&self) -> bool {
@@ -28,16 +23,10 @@ impl ReadError {
 }
 
 impl Hub {
-    #[cfg(feature = "gpui")]
-    /// Resume the initial connection once this hub's native account is usable.
-    pub fn reconnect_when_account_ready(&self, cx: &App) {
-        if let Some(NativeLease(lease)) = self.0.client.native_lease {
-            self.retry_initial_access(|| native::ready(cx, lease));
-        }
-    }
-
-    #[cfg_attr(not(feature = "gpui"), allow(dead_code))]
-    pub(crate) fn retry_initial_access(&self, ready: impl FnOnce() -> bool) {
+    /// Resume the initial connection once `ready` says the native account is
+    /// usable. A host without GPUI passes its own readiness check; the
+    /// desktop's `reconnect_when_account_ready` passes GPUI's.
+    pub fn reconnect_when(&self, ready: impl FnOnce() -> bool) {
         let mut state = lock(&self.0.state);
         if !state.initial_access_retry
             || state.snapshot.list_loading
