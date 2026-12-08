@@ -118,9 +118,33 @@ fn phone_invite_requests_five_minutes_and_reads_the_redeemed_label() {
     );
     let status = client.own_pairing_invite(id).unwrap();
     assert_eq!(
-        status.redeemed_device.map(|device| device.label).as_deref(),
+        status
+            .redeemed_device
+            .and_then(|device| device.label)
+            .as_deref(),
         Some("Test phone")
     );
+}
+
+#[test]
+fn a_redeemed_device_without_a_label_still_reads() {
+    let server = Mock::new(|_| {
+        (
+            200,
+            json!({
+                "redeemedAt": "2090-01-01T00:01:00Z",
+                "revokedAt": null,
+                "redeemedDevice": {"id": DEVICE, "label": null}
+            })
+            .to_string(),
+        )
+    });
+    let status = super::client(&server)
+        .own_pairing_invite(Uuid::from_u128(3))
+        .unwrap();
+    let device = status.redeemed_device.unwrap();
+    assert_eq!(device.id, DEVICE);
+    assert!(device.label.is_none());
 }
 
 #[test]

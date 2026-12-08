@@ -48,7 +48,8 @@ pub struct Invite {
 #[serde(rename_all = "camelCase")]
 pub struct RedeemedDevice {
     pub id: Uuid,
-    pub label: String,
+    /// The label stored when the device paired; the API allows none.
+    pub label: Option<String>,
 }
 
 pub enum MemberInvite {

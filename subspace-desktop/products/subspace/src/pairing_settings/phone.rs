@@ -212,8 +212,8 @@ impl Page {
                 let Some(device) = record.redeemed_device else {
                     return false;
                 };
-                self.phone
-                    .status(Some((device.id.to_string(), device.label)));
+                let label = device.label.unwrap_or_else(|| "an unnamed device".into());
+                self.phone.status(Some((device.id.to_string(), label)));
                 cx.notify();
                 false
             }
