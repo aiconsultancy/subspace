@@ -30,8 +30,8 @@ def definitions(path, accounts, operator, default_founder, seeded_accounts):
     by_founder = defaultdict(list)
     for index, channel in enumerate(channels, start=1):
         entry = f"Channel seed entry {index}"
-        if not isinstance(channel, dict) or channel.keys() - {"name", "topic", "modes", "founder", "privateAccounts"}:
-            raise SeedError(f"{entry} must be an object with name and optional topic, modes, founder and privateAccounts")
+        if not isinstance(channel, dict) or channel.keys() - {"name", "topic", "modes", "founder", "privateAccounts", "apiAccounts"}:
+            raise SeedError(f"{entry} must be an object with name and optional topic, modes, founder, privateAccounts and apiAccounts")
         name = channel.get("name")
         if not isinstance(name, str) or not re.fullmatch(r"#[!-~]{1,63}", name) or set(name) & set(",*?"):
             raise SeedError(f"{entry} needs a valid ASCII IRC channel name up to 64 characters")
@@ -54,10 +54,19 @@ def definitions(path, accounts, operator, default_founder, seeded_accounts):
             or len(set(modes) - {"+", "-"}) != sum(char in FLAGS for char in modes)
         ):
             raise SeedError(f"{entry} needs +/- channel flags ({FLAGS}) with each flag used once")
+        external = channel.get("apiAccounts", [])
+        if (not isinstance(external, list) or any(
+            not isinstance(account, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", account)
+            or account in seeded_accounts for account in external
+        )):
+            raise SeedError(f"{entry} apiAccounts must name separately authenticated API accounts")
         private = channel.get("privateAccounts", [])
-        if not isinstance(private, list) or any(not isinstance(account, str) or account not in seeded_accounts
+        allowed = seeded_accounts | set(external)
+        if not isinstance(private, list) or any(not isinstance(account, str) or account not in allowed
                                                 for account in private):
-            raise SeedError(f"{entry} privateAccounts must list accounts from the account seed")
+            raise SeedError(f"{entry} privateAccounts must list seeded or API-authenticated accounts")
+        if not set(external) <= set(private):
+            raise SeedError(f"{entry} apiAccounts must be part of privateAccounts")
         if "privateAccounts" in channel and "modes" in channel:
             raise SeedError(f"{entry} privateAccounts sets its own channel modes")
         by_founder[founder].append(channel)
@@ -176,7 +185,7 @@ class Client:
         for account in sorted(expired & existing.keys()):
             self.voice(name, "-v", account)
         for account in sorted(expired & members):
-            self.send(f"KICK {name} {account} :Fleet Audit access removed")
+            self.send(f"KICK {name} {account} :Channel access removed")
             self.expect("KICK", "removal from the private channel")
         # Ergo admits accounts with a persistent mode to an invite-only channel.
         for account in sorted(accounts - existing.keys() - {founder}):

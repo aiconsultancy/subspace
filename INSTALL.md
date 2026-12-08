@@ -878,6 +878,19 @@ to each fleet and to the desktop's IRC settings. With Tailscale, `tailscale
 cert` gives a trusted certificate for the MagicDNS name instead. Adding a
 fleet restarts Ergo for a moment; agents reconnect on their own.
 
+Use one managed shared IRC server per organisation. The installer creates
+the private `#org-hq` room when that organisation adds its second fleet.
+The fleet bundles supply the rear admirals. A configured Subspace IRC auth
+hook supplies the active organisation administrators who have IRC usernames.
+Update the API to a release with the HQ admin roster before upgrading the
+managed IRC server. On a server with local sign-in,
+`irc-server --admin` supplies the administrator IRC accounts. Run the
+shared server setup with `--hq-all-operators` to also admit all human IRC
+accounts provisioned by the installer. Use `--no-hq-all-operators` to return
+to the default. The shared server applies roster changes when setup or an
+install updates it. Desktop shows the room under **HQ** and preserves its
+configured autojoin across initiative changes.
+
 An IRC server the installer does not manage works too, such as one in a
 container; see the next section.
 

@@ -645,6 +645,9 @@ json_string() {
 network_entry() {
     local id name host port tls password ca channels='' channel
     for channel in $SUBSPACE_CHANNELS; do channels="$channels${channels:+, }$(json_string "$channel")"; done
+    if [ -n "$IRC_TARGET" ] && [ -f "$home/targets/$IRC_TARGET/hq-$SUBSPACE_ADMIN_ACCOUNT" ]; then
+        channels="$channels${channels:+, }$(json_string '#org-hq')"
+    fi
     if [ "$SUBSPACE_IRC_MODE" = remote ]; then
         id=$IRC_TARGET name="Shared IRC ($SUBSPACE_IRC_HOST)" host=$SUBSPACE_IRC_HOST port=$SUBSPACE_IRC_PORT tls=true
         password=$home/targets/$IRC_TARGET/$SUBSPACE_ADMIN_ACCOUNT.password
@@ -1138,6 +1141,14 @@ do_install() {
         rm -f "$bundle"
         on_target "$irc_target" fetch_private "$home/targets/$irc_target/$SUBSPACE_ADMIN_ACCOUNT.password" \
             sudo -n subspace-setup irc-server secret "$SUBSPACE_ADMIN_ACCOUNT"
+        local hq hq_file=$home/targets/$irc_target/hq-$SUBSPACE_ADMIN_ACCOUNT
+        if hq=$(on_target "$irc_target" vm sudo -n subspace-setup irc-server hq "$SUBSPACE_ADMIN_ACCOUNT" 2>/dev/null); then
+            if [ "$hq" = '#org-hq' ]; then
+                printf '%s\n' "$hq" > "$hq_file"
+            else
+                rm -f "$hq_file"
+            fi
+        fi
         printf '%s\n' "$irc_target" > "$state/irc-target"
     fi
     if [ "$SUBSPACE_STARGATE_API" = 1 ]; then

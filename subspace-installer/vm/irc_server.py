@@ -3,10 +3,9 @@
 
 With a shared server, every fleet keeps its own standard channels (Starbase,
 fleet command and one ship channel per captain) on one network. The desktop
-stays connected to that one network, and picking an initiative in Channels
-joins that initiative's channels on its fleet, so
-switching between fleets is just switching initiative. Stargate on each fleet
-VM connects its agents to their channels with their own SASL accounts.
+stays connected to that one network. Its fleet and initiative choices are
+independent. Stargate on each fleet VM connects its agents to their channels
+with their own SASL accounts. The shared server serves one organisation.
 
 Commands (as root, through `subspace-setup irc-server`):
   setup [options]   install or update the server (the default command)
@@ -14,6 +13,7 @@ Commands (as root, through `subspace-setup irc-server`):
   remove SLUG       stop seeding a fleet's accounts (existing accounts remain)
   ca                print the server's TLS certificate for fleets and desktops
   secret ACCOUNT    print a human account's password
+  hq ACCOUNT        print the HQ channel if the account has access
   status            show the fleets, humans and container state
 """
 
@@ -25,11 +25,14 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import ssl
 import subprocess
 import sys
+from urllib.error import URLError
 from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
-from fleet_setup import PAYLOAD, SetupError, password_file, read_json, require, run, say, write_json, write_private
+from fleet_setup import PAYLOAD, SetupError, password_file, read_json, require, run, say, setup_lock, write_json, write_private
 import standard_channels  # On the path through fleet_setup, from the installer's lib.
 
 HERE = Path(__file__).resolve().parent
@@ -42,6 +45,7 @@ ACCOUNT = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 CHANNEL = re.compile(r"#[^\s,:\x00-\x1f]{1,49}")
 HOSTNAME = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+")
 OPERATOR = "ircop"
+ORG_HQ = "#org-hq"
 DB_PROJECT = "subspace-irc-db"
 POSTGRES_IMAGE = "postgres:17.12-alpine@sha256:d3244e8ce3f165ee3c93d9c4a4b1d0fe48b3a89e2287b717fdcbbde92d405065"
 
@@ -98,10 +102,14 @@ def gather(args, saved):
     answers["port"] = args.port or answers.get("port", 6697)
     answers["history"] = args.history or answers.get("history", "postgresql")
     humans = [name.strip().lower() for name in (args.admin or "").split(",") if name.strip()]
+    if getattr(args, "hq_all_operators", None) is not None:
+        answers["hqAllOperators"] = args.hq_all_operators
     if humans:
+        answers["hqAdmins"] = sorted(set(answers.get("hqAdmins", [])) | set(humans))
         answers["humans"] = sorted(set(answers.get("humans", [])) | set(humans))
     elif not answers.get("humans"):
         answers["humans"] = [(ask("Your IRC account name", "admiral") or "admiral").lower()]
+        answers["hqAdmins"] = list(answers["humans"])
     for key, value in (("tlsCert", args.tls_cert), ("tlsKey", args.tls_key)):
         if value:
             answers[key] = value
@@ -217,7 +225,48 @@ def database(answers):
     return {"password": secret, "network": f"{DB_PROJECT}_default"}
 
 
-def render(answers, db=None):
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def api_administrators(answers):
+    """The IRC hook is scoped to one organisation and returns only account names."""
+    if not answers.get("authApiUrl"):
+        return set()
+    url, token, ca = auth_api(answers)
+    request = Request(f"{url}/api/v1/irc/org-hq/admins", headers={"Authorization": f"Bearer {token}"})
+    try:
+        context = ssl.create_default_context(cafile=ca)
+        opener = build_opener(NoRedirect(), HTTPSHandler(context=context))
+        with opener.open(request, timeout=15) as response:
+            roster = json.loads(response.read(256 * 1024))
+    except (OSError, URLError, ValueError):
+        raise SetupError("Could not read the organisation admin roster from the IRC auth API.") from None
+    names = roster.get("accounts") if isinstance(roster, dict) else None
+    require(isinstance(names, list) and all(isinstance(name, str) and ACCOUNT.fullmatch(name) for name in names),
+            "The IRC auth API returned an invalid organisation admin roster.")
+    return set(names)
+
+
+def hq_enabled(answers, fleet_count):
+    return bool(answers.get("hqEnabled") or fleet_count > 1)
+
+
+def org_hq(answers, fleets, local_accounts, api_admins):
+    if api_admins is None:
+        return None
+    admiral = {bundle.get("rearAdmiral") or bundle["accounts"][0]["name"] for bundle in fleets.values()}
+    admins = set(answers.get("hqAdmins", []))
+    operators = set(answers["humans"]) if answers.get("hqAllOperators") else set()
+    # Existing local accounts are distinct identities from API-managed users.
+    external = api_admins - local_accounts - {OPERATOR}
+    return {"name": ORG_HQ, "topic": "Organisation headquarters",
+            "privateAccounts": sorted(admiral | admins | operators | external),
+            **({"apiAccounts": sorted(external)} if external else {})}
+
+
+def render(answers, db, api_admins):
     fleets = {path.stem: read_json(path) for path in sorted((STATE / "fleets").glob("*.json"))}
     accounts, owners, channels = {}, {}, {}
     for human in answers["humans"]:
@@ -231,9 +280,13 @@ def render(answers, db=None):
             accounts[name], owners[name] = row, slug
         for row in bundle["channels"]:
             channels.setdefault(row["name"], row.get("topic", ""))
+    channel_seed = [{"name": name, **({"topic": topic} if topic else {})}
+                    for name, topic in sorted(channels.items())]
+    hq = org_hq(answers, fleets, set(accounts), api_admins)
+    if hq:
+        channel_seed.insert(0, hq)
     ergo_file(ETC / "accounts.json", json.dumps([accounts[name] for name in sorted(accounts)], indent=2))
-    ergo_file(ETC / "channels.json", json.dumps(
-        [{"name": name, **({"topic": topic} if topic else {})} for name, topic in sorted(channels.items())], indent=2))
+    ergo_file(ETC / "channels.json", json.dumps(channel_seed, indent=2))
     ergo_file(ETC / "operator-password", password("irc-operator") + "\n")
     bind = f"[{answers['bind']}]" if ":" in answers["bind"] else answers["bind"]
     write_private(ETC / "compose.env", "".join(f"{key}={value}\n" for key, value in {
@@ -287,6 +340,10 @@ def setup(args):
     (STATE / "fleets").mkdir(mode=0o700, exist_ok=True)
     answers = gather(args, read_json(STATE / "answers.json", {}))
     check(answers)
+    api_admins = None
+    if hq_enabled(answers, len(list((STATE / "fleets").glob("*.json")))):
+        api_admins = api_administrators(answers)
+        answers["hqEnabled"] = True
     write_json(STATE / "answers.json", answers)
     run(HERE / "docker.sh")
     staging = SOURCE.with_name("irc.new")
@@ -297,7 +354,7 @@ def setup(args):
     ETC.mkdir(mode=0o700, exist_ok=True)
     # No agents run here, but keep everyone but root and the operator off cloud metadata from the start.
     run(HERE / "lockdown.sh", "isolate", "--operator", answers["operator"], "--protect-metadata")
-    render(answers, database(answers))
+    render(answers, database(answers), api_admins)
     restart()
     lockdown_id = ""
     if answers["lockdown"]:
@@ -339,8 +396,13 @@ def add(source):
             require(row.keys() == {"name", "password"} and isinstance(row["password"], str)
                     and 1 <= len(row["password"].encode()) <= 72 and not re.search(r"\s", row["password"]),
                     f"Invalid password for {row['name']}.")
+    accounts = bundle.get("accounts", [])
+    require(accounts, "The fleet bundle has no officer accounts.")
+    rear = bundle.get("rearAdmiral", accounts[0]["name"])
+    require(rear == accounts[0]["name"], "The fleet bundle must list the rear admiral's account first.")
     for row in bundle.get("channels", []):
-        require(CHANNEL.fullmatch(row.get("name", "")), f"Invalid channel {row.get('name')}.")
+        name = row.get("name", "")
+        require(CHANNEL.fullmatch(name) and name.lower() != ORG_HQ, f"Invalid or reserved channel {name}.")
     names = {row["name"] for row in bundle.get("channels", [])}
     require(set(standard_channels.standard(slug, [])) <= names,
             f"The bundle for fleet {slug} lacks its standard channels ({standard_channels.summary(slug)}). "
@@ -351,12 +413,18 @@ def add(source):
     path = STATE / "fleets" / f"{slug}.json"
     previous = path.read_text() if path.is_file() else None
     saved_answers = (STATE / "answers.json").read_text()
+    fleet_count = len(list((STATE / "fleets").glob("*.json")))
+    had_hq = hq_enabled(answers, fleet_count)
+    api_admins = None
+    if hq_enabled(answers, fleet_count + (previous is None)):
+        api_admins = api_administrators(answers)
+        answers["hqEnabled"] = True
     if missing:
         answers["humans"] = sorted(set(answers["humans"]) | set(missing))
-        write_json(STATE / "answers.json", answers)
-    write_json(path, {key: bundle[key] for key in ("fleet", "accounts", "channels")})
+    write_json(path, {**{key: bundle[key] for key in ("fleet", "accounts", "channels")}, "rearAdmiral": rear})
+    write_json(STATE / "answers.json", answers)
     try:
-        render(answers, database(answers))
+        render(answers, database(answers), api_admins)
         restart()
     except SetupError:
         # Ergo refuses to start when a seeded password differs from an existing account's.
@@ -367,7 +435,7 @@ def add(source):
             write_private(path, previous)
         write_private(STATE / "answers.json", saved_answers)
         answers = read_json(STATE / "answers.json")
-        render(answers, database(answers))
+        render(answers, database(answers), api_admins if had_hq else None)
         restart()
         raise SetupError(f"Could not add fleet {slug}. If Ergo already has some of its accounts with other "
                          "passwords (for example from a fleet VM that was rebuilt), drop those accounts first "
@@ -400,9 +468,11 @@ def conflicts(slug, bundle):
 def remove(slug):
     path = STATE / "fleets" / f"{slug}.json"
     require(path.is_file(), f"No fleet {slug} on this server.")
-    path.unlink()
     answers = read_json(STATE / "answers.json")
-    render(answers, database(answers))
+    fleet_count = len(list((STATE / "fleets").glob("*.json"))) - 1
+    api_admins = api_administrators(answers) if hq_enabled(answers, fleet_count) else None
+    path.unlink()
+    render(answers, database(answers), api_admins)
     restart()
     say(f"fleet {slug} removed from the seed list. Its accounts remain in Ergo until you drop them with NickServ.")
 
@@ -426,6 +496,8 @@ def main(argv):
         parser.add_argument("--history", choices=["postgresql", "sqlite"],
                             help="where Ergo keeps history: its own PostgreSQL container (default) or SQLite in its volume")
         parser.add_argument("--admin", help="comma-separated human IRC accounts (default admiral)")
+        parser.add_argument("--hq-all-operators", action=argparse.BooleanOptionalAction, default=None,
+                            help="include all locally provisioned human operators in the organisation HQ")
         parser.add_argument("--tls-cert", help="absolute path to a certificate chain for the server name")
         parser.add_argument("--tls-key", help="absolute path to its private key")
         parser.add_argument("--auth-api-url", help="HTTPS origin of the API that verifies IRC sign-in; '' disables it")
@@ -436,13 +508,17 @@ def main(argv):
         parser.add_argument("--ssh-from", help="comma-separated addresses or CIDRs allowed to SSH in")
         parser.add_argument("--no-lockdown", dest="lockdown", action="store_false", default=None)
         parser.add_argument("--non-interactive", action="store_true")
-        setup(parser.parse_args(rest))
+        args = parser.parse_args(rest)
+        with setup_lock():
+            setup(args)
     elif command == "add":
         require(len(rest) == 1, "Usage: subspace-setup irc-server add FILE|-")
-        add(rest[0])
+        with setup_lock():
+            add(rest[0])
     elif command == "remove":
         require(len(rest) == 1, "Usage: subspace-setup irc-server remove SLUG")
-        remove(rest[0])
+        with setup_lock():
+            remove(rest[0])
     elif command == "ca":
         certificate()
     elif command == "secret":
@@ -450,6 +526,12 @@ def main(argv):
         answers = read_json(STATE / "answers.json", {})
         require(rest[0] in answers.get("humans", []), f"{rest[0]} is not a human account on this server.")
         sys.stdout.write(generated()[f"irc-{rest[0]}"] + "\n")
+    elif command == "hq":
+        require(len(rest) == 1, "Usage: subspace-setup irc-server hq ACCOUNT")
+        for channel in read_json(ETC / "channels.json", []):
+            if channel["name"] == ORG_HQ and rest[0] in channel.get("privateAccounts", []):
+                print(ORG_HQ)
+                break
     elif command == "status":
         answers = read_json(STATE / "answers.json", {})
         print(f"server: {answers.get('serverName')}:{answers.get('port')} on {answers.get('bind')}")

@@ -326,6 +326,10 @@ test("Entra registration, WorkOS membership and the IRC hook use the SQLite data
     });
     expect(hook.status).toBe(200);
     expect(await hook.json()).toEqual({ success: true, accountName: "orion" });
+    expect((await call("/irc/org-hq/admins", token)).status).toBe(401);
+    const administrators = await call("/irc/org-hq/admins", hookToken);
+    expect(administrators.status).toBe(200);
+    expect(await administrators.json()).toEqual({ accounts: [] });
   } finally {
     await Effect.runPromise(Scope.close(scope, Exit.void));
     await fixture.drop();

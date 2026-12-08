@@ -865,6 +865,7 @@ class SetupInputsTests(unittest.TestCase):
         self.assertEqual(cfg["irc"]["channels"], [row["name"] for row in bundle["channels"]])
         self.assertIn("dispatch", bundle["channels"][1]["topic"])
         self.assertEqual(bundle["humans"], ["admiral"])
+        self.assertEqual(bundle["rearAdmiral"], "atlas")
 
     def test_the_sizing_counts_the_api_setup_runs_on_this_vm_whatever_its_sign_in(self):
         base = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion", "--no-demo"]
@@ -3420,6 +3421,10 @@ class IrcCertificateSetupTests(unittest.TestCase):
         self.assertEqual(bundle["accounts"],
                          [{"name": name, "fingerprint": fingerprint} for name, (_, fingerprint) in fingerprints.items()])
         self.assertEqual(fleet_setup.read_json(fleet_setup.INPUTS / "irc-bundle.json"), bundle)
+        fleet_setup.write_json(fleet_setup.INPUTS / "answers.json", answers)
+        with patch("sys.stdout") as output:
+            fleet_setup.main(["irc-bundle"])
+            self.assertEqual(fleet_setup.json.loads(output.write.call_args.args[0]), bundle)
 
     def test_a_remote_server_signs_officers_in_by_certificate_unless_told_otherwise(self):
         answers, _ = self.answers()
@@ -5069,6 +5074,67 @@ class IrcServerTests(unittest.TestCase):
                     irc_server.conflicts("one", {"accounts": [{"name": "one-atlas", "password": "changed"}]})
                 with self.assertRaises(fleet_setup.SetupError):
                     irc_server.conflicts("two", {"accounts": [{"name": "one-atlas", "password": "p1"}]})
+
+    def test_org_hq_roster_is_shared_and_operator_access_is_opt_in(self):
+        import irc_server
+        answers = {"humans": ["admin-local", "operator"], "hqAdmins": ["admin-local"]}
+        fleets = {
+            "one": {"accounts": [{"name": "one-admiral"}, {"name": "one-captain"}]},
+            "two": {"rearAdmiral": "two-admiral", "accounts": [{"name": "two-admiral"}]},
+        }
+        local = {"admin-local", "operator", "one-admiral", "two-admiral", "one-captain"}
+        self.assertIsNone(irc_server.org_hq(answers, {"one": fleets["one"]}, local, None))
+        api_admins = {"admin-api", "operator"}
+        hq = irc_server.org_hq(answers, fleets, local, api_admins)
+        self.assertEqual(hq["name"], "#org-hq")
+        self.assertEqual(hq["apiAccounts"], ["admin-api"])
+        self.assertEqual(hq["privateAccounts"], ["admin-api", "admin-local", "one-admiral", "two-admiral"])
+        hq = irc_server.org_hq({**answers, "hqAllOperators": True}, fleets, local, api_admins)
+        self.assertIn("operator", hq["privateAccounts"])
+        hq = irc_server.org_hq(answers, {"one": fleets["one"]}, local, api_admins)
+        self.assertNotIn("two-admiral", hq["privateAccounts"])
+
+    def test_adding_fleets_reconciles_one_persistent_hq_seed(self):
+        import irc_server
+
+        def bundle(slug):
+            return {"fleet": slug, "rearAdmiral": f"{slug}-admiral",
+                    "accounts": [{"name": f"{slug}-admiral", "password": f"{slug}-fixture"}],
+                    "channels": [{"name": channel} for channel in (
+                        f"#{slug}-starbase", f"#{slug}-{COMMAND_SUFFIX}")],
+                    "humans": ["operator"]}
+
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            (state / "fleets").mkdir()
+            (state / "etc").mkdir()
+            fleet_setup.write_json(state / "answers.json", {
+                "humans": ["admin"], "hqAdmins": ["admin"],
+                "bind": "10.0.0.25", "port": 6697, "serverName": "irc.example.com", "history": "sqlite",
+            })
+
+            def seed():
+                return fleet_setup.read_json(state / "etc/channels.json")
+
+            with patch.object(irc_server, "STATE", state), patch.object(irc_server, "ETC", state / "etc"), \
+                    patch.object(irc_server, "ergo_file", fleet_setup.write_private), \
+                    patch.object(irc_server, "restart"):
+                for slug in ("one", "two", "three"):
+                    path = state / "bundle.json"
+                    fleet_setup.write_json(path, bundle(slug))
+                    irc_server.add(path)
+                    rows = [channel for channel in seed() if channel["name"] == "#org-hq"]
+                    self.assertEqual(len(rows), int(slug != "one"))
+                self.assertEqual(rows[0]["privateAccounts"], ["admin", "one-admiral", "three-admiral", "two-admiral"])
+                with patch.object(irc_server, "api_administrators",
+                                  side_effect=fleet_setup.SetupError("Admin roster unavailable")):
+                    with self.assertRaisesRegex(fleet_setup.SetupError, "Admin roster unavailable"):
+                        irc_server.remove("two")
+                    self.assertTrue((state / "fleets/two.json").exists())
+                irc_server.remove("two")
+                irc_server.remove("three")
+                hq = next(row for row in seed() if row["name"] == "#org-hq")
+                self.assertEqual(hq["privateAccounts"], ["admin", "one-admiral"])
 
     def test_fleet_bundles_carry_the_standard_channels(self):
         import irc_server

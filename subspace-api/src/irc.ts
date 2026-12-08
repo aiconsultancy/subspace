@@ -349,6 +349,41 @@ export const decideIrcSignInWith = (
 
 const noStore = { "Cache-Control": "no-store" };
 
+function hookAuthorized(authorization: string | undefined, hook: Hook) {
+  const bearer = /^Bearer ([^\s]+)$/iu.exec(authorization ?? "")?.[1];
+  return Boolean(bearer && sameSecret(bearer, hook.token));
+}
+
+function hookUnauthorized() {
+  return HttpServerResponse.jsonUnsafe(problem(401, "A valid IRC auth hook token is required."), {
+    status: 401,
+    contentType: "application/problem+json",
+    headers: { ...noStore, "WWW-Authenticate": "Bearer" },
+  });
+}
+
+function orgHqAdministratorsRoute(hook: Hook) {
+  return HttpRouter.add("GET", "/api/v1/irc/org-hq/admins", (request) =>
+    Effect.gen(function* () {
+      if (!hookAuthorized(request.headers.authorization, hook)) return hookUnauthorized();
+      const administrators = yield* onBackend({
+        postgres: (db) => ircSignInStorePostgres(db).administrators(hook),
+        sqlite: ({ db }) => ircSignInStoreSqlite(db).administrators(hook),
+      }).pipe(
+        Effect.map((rows) => rows.flatMap(({ username }) => (username ? [username] : [])).sort()),
+        Effect.match({ onSuccess: (accounts) => ({ accounts }) as const, onFailure: () => null }),
+      );
+      return administrators === null
+        ? HttpServerResponse.jsonUnsafe(problem(503, "The IRC admin roster is unavailable."), {
+            status: 503,
+            contentType: "application/problem+json",
+            headers: noStore,
+          })
+        : HttpServerResponse.jsonUnsafe(administrators, { headers: noStore });
+    }),
+  );
+}
+
 /**
  * `POST /api/v1/irc/authenticate`, for Ergo's auth-script only: on the main listener, outside the
  * OpenAPI document, the MCP tools and the bearer middleware. Only the hook token authorises it.
@@ -360,16 +395,7 @@ const noStore = { "Cache-Control": "no-store" };
 export function ircAuthenticateRoute(hook: Hook, secret: Secret, hosts: readonly string[]) {
   return HttpRouter.add("POST", ircAuthenticatePath, (request) =>
     Effect.gen(function* () {
-      const bearer = /^Bearer ([^\s]+)$/iu.exec(request.headers.authorization ?? "")?.[1];
-      if (!bearer || !sameSecret(bearer, hook.token))
-        return HttpServerResponse.jsonUnsafe(
-          problem(401, "A valid IRC auth hook token is required."),
-          {
-            status: 401,
-            contentType: "application/problem+json",
-            headers: { ...noStore, "WWW-Authenticate": "Bearer" },
-          },
-        );
+      if (!hookAuthorized(request.headers.authorization, hook)) return hookUnauthorized();
       const decision = yield* request.text.pipe(
         Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.kibibytes(256)),
         Effect.flatMap((text) =>
@@ -402,9 +428,12 @@ export function ircAuthenticateRoute(hook: Hook, secret: Secret, hosts: readonly
 /** The hook's route when the hook token, organisation, credential secret and servers are set. */
 export const ircAuthenticateLayer = (irc: Config["irc"]) =>
   irc.hook && irc.credentialSecret && irc.servers.length > 0
-    ? ircAuthenticateRoute(
-        irc.hook,
-        irc.credentialSecret,
-        irc.servers.map((server) => server.host),
+    ? Layer.merge(
+        ircAuthenticateRoute(
+          irc.hook,
+          irc.credentialSecret,
+          irc.servers.map((server) => server.host),
+        ),
+        orgHqAdministratorsRoute(irc.hook),
       )
     : Layer.empty;

@@ -678,6 +678,7 @@ function Write-IrcNetwork($s, [string]$IrcName) {
         $ca = Join-Path $ircState 'ca.pem'
         if (Test-Path $ca) { $entry.caCert = $ca }
         $password = Join-Path $ircState "$($s.SUBSPACE_ADMIN_ACCOUNT).password"
+        if (Test-Path (Join-Path $ircState "hq-$($s.SUBSPACE_ADMIN_ACCOUNT)")) { $channels += '#org-hq' }
     } else {
         $entry = [ordered]@{ id = $s.SUBSPACE_FLEET_SLUG; name = "$($s.SUBSPACE_FLEET_NAME) (fleet VM)"; host = '127.0.0.1'
             port = 6667; tls = $false }
@@ -913,6 +914,12 @@ function Invoke-Install {
                     Die 'Could not add the fleet to the shared IRC server.'
                 }
                 Save-Private (Join-Path $State "$($s.SUBSPACE_ADMIN_ACCOUNT).password") @('sudo', '-n', 'subspace-setup', 'irc-server', 'secret', $s.SUBSPACE_ADMIN_ACCOUNT)
+                $hq = Read-Vm @('sudo', '-n', 'subspace-setup', 'irc-server', 'hq', $s.SUBSPACE_ADMIN_ACCOUNT) 2>$null
+                if ($hq.Code -eq 0) {
+                    $hqFile = Join-Path $State "hq-$($s.SUBSPACE_ADMIN_ACCOUNT)"
+                    if ($hq.Text.Trim() -ceq '#org-hq') { Write-Private $hqFile "#org-hq`n" }
+                    else { Remove-Item -Force $hqFile -ErrorAction SilentlyContinue }
+                }
             }
             Write-Private (Join-Path $State 'irc-target') "$IrcTarget`n"
         } finally { Remove-Item -Force $bundle -ErrorAction SilentlyContinue }
