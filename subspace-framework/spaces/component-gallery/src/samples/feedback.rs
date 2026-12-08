@@ -31,7 +31,7 @@ pub(crate) const ITEMS: &[Item] = &[
     Item {
         name: "github_sign_in::status",
         source: "board-kit/dashboard/src/github_sign_in/view.rs",
-        used_in: "Sign in with GitHub in Settings (GitHub Spaces) and in chat when its account is missing or rejected. Fixture codes only in this gallery.",
+        used_in: "Sign in with GitHub on Settings › Account and in chat when its account is missing or rejected. Fixture codes only in this gallery.",
         samples: super::github_sign_in::samples,
         kit: None,
     },

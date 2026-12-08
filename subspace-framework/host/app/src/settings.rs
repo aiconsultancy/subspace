@@ -328,6 +328,12 @@ impl Settings {
         }
     }
 
+    /// Opens or closes Advanced, with the GitHub token, on the Account page.
+    fn toggle_github_advanced(&mut self, cx: &mut Context<Self>) {
+        self.github.advanced = !self.github.advanced;
+        cx.notify();
+    }
+
     fn draft(
         mut file: SettingsFile,
         accounts: GitHubAccounts,
@@ -350,6 +356,7 @@ impl Settings {
             board_fields: board_fields::load(&boards, &file, window, cx),
             board_editors: loaded.editors,
             connection_secrets: loaded.secrets,
+            github: AccountList::new(accounts, file.token_present("github"), cx),
             file,
             form,
             mcp: mcp_draft::McpDraft::new(&file_values.mcp, mcp_token, window, cx),
@@ -373,7 +380,6 @@ impl Settings {
             fleet_universe: fleet_universe::draft(window, cx),
             account,
             initial_account,
-            github: AccountList::new(accounts, cx),
             error: error.or_else(|| warning_message(loaded.errors)),
             notice: None,
             services_saved: false,
@@ -1014,13 +1020,17 @@ fn font_controls(
 struct AccountList {
     accounts: GitHubAccounts,
     sign_in: Option<Entity<GitHubSignIn>>,
+    /// Whether the Account page's Advanced disclosure, with the token, is
+    /// open. A saved token overrides the accounts, so it starts open then.
+    advanced: bool,
 }
 
 impl AccountList {
-    fn new(accounts: GitHubAccounts, cx: &App) -> Self {
+    fn new(accounts: GitHubAccounts, advanced: bool, cx: &App) -> Self {
         Self {
             accounts,
             sign_in: github_sign_in::shared(cx),
+            advanced,
         }
     }
 

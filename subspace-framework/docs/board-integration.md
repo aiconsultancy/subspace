@@ -350,8 +350,11 @@ terminal panel is an example.
 
 - **What**: `connection_settings()` lists the shared service editor's fields the
   board needs: `ConnectionField::GitHubCredentials`, `Token(…)`,
-   `Repositories`, a `Note` or a Space-named `Secret(SecretField)`. Tokens stay
-   in the private config editor; never copy saved tokens into UI state.
+  `Repositories`, a `Note` or a Space-named `Secret(SecretField)`. Tokens stay
+  in the private config editor. `GitHubCredentials` shows one line on the board's
+  page, the active GitHub account with **Go to Account**; the accounts,
+  sign-in and token are on **Application › Account**, which the shell lists
+  whenever an included board asks for them.
 - **Use it when**: the board uses a shared service account (GitHub today) or
   needs to keep, replace and clear a token in its own settings file.
 - **Example**: `spaces/github/src/lib.rs`, `spaces/actions/src/dashboard.rs`.

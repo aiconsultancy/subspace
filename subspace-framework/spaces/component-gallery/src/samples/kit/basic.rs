@@ -132,7 +132,7 @@ pub(crate) const ITEMS: &[Item] = &[
     Item {
         name: "gpui_kit::component::collapsible::Collapsible",
         source: kit_source!("collapsible.rs"),
-        used_in: "Disclosure sections in Help contents, chat failure details and Report issue diagnostics.",
+        used_in: "Disclosure sections in Help contents, chat failure details, Report issue diagnostics and the GitHub token under Advanced on Settings › Account.",
         samples: status::collapsibles,
         kit: Some(Kit {
             paths: &["collapsible::Collapsible"],

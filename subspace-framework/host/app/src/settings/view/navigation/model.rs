@@ -117,7 +117,7 @@ pub(super) fn app_items(account: bool) -> Vec<AppItem> {
             IconName::Settings,
         ),
         (
-            "app:account",
+            ACCOUNT_ITEM,
             "Account",
             SettingsPage::Account,
             IconName::KeyRound,
@@ -170,6 +170,9 @@ pub(in crate::settings) fn last_app_item() -> (String, SettingsPage) {
     };
     (format!("settings-{id}"), page)
 }
+
+/// The Account page's navigation id.
+pub(in crate::settings) const ACCOUNT_ITEM: &str = "app:account";
 
 /// The Developer page's navigation id.
 #[cfg(debug_assertions)]

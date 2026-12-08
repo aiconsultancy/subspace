@@ -76,6 +76,15 @@ pub(super) fn show(settings: WindowHandle<Settings>, board: &'static str, cx: &m
         .unwrap();
 }
 
+pub(super) fn show_account(settings: WindowHandle<Settings>, cx: &mut TestAppContext) {
+    settings
+        .update(cx, |settings, _, cx| {
+            settings.page = SettingsPage::Account;
+            cx.notify();
+        })
+        .unwrap();
+}
+
 pub(super) fn control_ids(
     settings: WindowHandle<Settings>,
     board: &str,
@@ -85,11 +94,9 @@ pub(super) fn control_ids(
         .read_with(cx, |_, _| {
             let repositories = "settings-repositories-list".into();
             match board {
-                "actions" | "github-copilot-agents" => vec![
-                    "settings-github-account".into(),
-                    "secret-input".into(),
-                    repositories,
-                ],
+                "actions" | "github-copilot-agents" => {
+                    vec!["settings-github-summary".into(), repositories]
+                }
                 _ => Vec::new(),
             }
         })

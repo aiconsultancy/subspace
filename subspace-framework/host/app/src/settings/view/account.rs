@@ -1,6 +1,7 @@
-//! Immediate account actions, using the shell's existing settings treatment.
+//! Application › Account: the app's own account, with immediate actions, and
+//! GitHub for the Spaces that use it, using the shell's settings treatment.
 
-use super::{Settings, labelled, note};
+use super::{Settings, github_credentials, labelled, note};
 use crate::account::{
     self as native, NativeAccount, Status, account_label, sign_in_label, status_text,
 };
@@ -14,17 +15,32 @@ use subspace_dashboard::Tokens;
 use subspace_dashboard::action::{Intent, action_button};
 use subspace_lucide::IconName;
 
-pub(super) fn page(tokens: &Tokens, cx: &mut Context<Settings>) -> AnyElement {
-    super::page_frame(
-        "Use one account across the features of this app that sign in to its services.",
-        render(tokens, cx),
-        tokens,
-        cx,
-    )
-    .into_any_element()
+pub(super) fn page(settings: &Settings, tokens: &Tokens, cx: &mut Context<Settings>) -> AnyElement {
+    let native = native::shared(cx).is_some();
+    let github = github_credentials::used(
+        &settings.boards,
+        crate::settings::extensions::registrations(cx),
+    );
+    let body = v_flex()
+        .gap_6()
+        .children(native.then(|| render(github, tokens, cx)))
+        .children(github.then(|| github_credentials::account_section(settings, tokens, cx)));
+    super::page_frame(description(native, github), body, tokens, cx).into_any_element()
 }
 
-fn render(tokens: &Tokens, cx: &mut Context<Settings>) -> Div {
+/// The page's description for the accounts it holds.
+fn description(native: bool, github: bool) -> &'static str {
+    match (native, github) {
+        (true, true) => {
+            "Use one account across the features of this app that sign in to its services, and one GitHub account across the Spaces that use GitHub."
+        }
+        (false, true) => "Use one GitHub account across the Spaces that use GitHub.",
+        _ => "Use one account across the features of this app that sign in to its services.",
+    }
+}
+
+/// The app's own account. `github` says whether the GitHub section follows.
+fn render(github: bool, tokens: &Tokens, cx: &mut Context<Settings>) -> Div {
     let Some(entity) = native::shared(cx) else {
         return v_flex();
     };
@@ -58,7 +74,11 @@ fn render(tokens: &Tokens, cx: &mut Context<Settings>) -> Div {
         label,
         body.child(actions).child(note(
             tokens,
-            "Account changes apply immediately. They do not change your GitHub sign-in.",
+            if github {
+                "Account changes apply immediately. GitHub has its own section below."
+            } else {
+                "Account changes apply immediately."
+            },
         )),
     ));
     match &provider.detail {

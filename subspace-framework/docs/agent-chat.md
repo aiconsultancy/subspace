@@ -364,7 +364,7 @@ can have other causes; the error's SDK category and RPC code, when available,
 help distinguish them.
 
 Chat uses the same account as the GitHub (pull request) dashboard. Choose it
-in **Settings > GitHub > Account**; the list shows the github.com accounts signed
+in **Settings > Application > Account**, under **GitHub**; the list shows the github.com accounts signed
 in through Subspace and those that `gh auth status` shows. Subspace uses the
 account's sign-in when it has one, else its token from
 `gh auth token --user <login>`, when chat starts. `GH_TOKEN` and `GITHUB_TOKEN`

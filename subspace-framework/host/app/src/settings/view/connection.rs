@@ -43,7 +43,7 @@ fn field_row(
         ConnectionField::Token(token) => settings.token_field(token as usize, locked, tokens, cx),
         ConnectionField::Secret(spec) => settings.connection_secret_field(spec, locked, tokens, cx),
         ConnectionField::GitHubCredentials => {
-            github_credentials::render(settings, locked, tokens, cx).into_any_element()
+            github_credentials::summary(settings, tokens, cx).into_any_element()
         }
         ConnectionField::Repositories => {
             repository_fields(settings, locked, tokens, cx).into_any_element()

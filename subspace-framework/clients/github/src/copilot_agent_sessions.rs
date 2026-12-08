@@ -40,7 +40,7 @@ const ENDPOINT_QUERY: &str = "query { viewer { copilotEndpoints { api } } }";
 /// naming Sign in with GitHub only when the app offers it.
 pub fn needs_oauth_login(sign_in_offered: bool) -> String {
     let lead = if sign_in_offered {
-        "Sign in with GitHub in Settings or run"
+        "Sign in with GitHub in Settings › Account or run"
     } else {
         "Run"
     };
@@ -228,7 +228,7 @@ mod tests {
         assert!(matches!(error, Error::Status { status: 403, .. }));
         assert_eq!(error.to_string(), needs_oauth_login(false));
         assert!(!needs_oauth_login(false).contains("Sign in with GitHub"));
-        assert!(needs_oauth_login(true).contains("Sign in with GitHub in Settings"));
+        assert!(needs_oauth_login(true).contains("Sign in with GitHub in Settings › Account"));
     }
 
     #[test]
