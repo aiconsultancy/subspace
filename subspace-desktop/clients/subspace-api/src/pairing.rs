@@ -44,6 +44,13 @@ pub struct Invite {
     network: Option<NetworkInvite>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RedeemedDevice {
+    pub id: Uuid,
+    pub label: String,
+}
+
 pub enum MemberInvite {
     Issued { invite: Invite, member_id: Uuid },
     AlreadyCreated(Uuid),
@@ -87,6 +94,10 @@ impl Invite {
     pub fn network(&self) -> Option<&NetworkInvite> {
         self.network.as_ref()
     }
+
+    pub fn id(&self) -> Option<Uuid> {
+        self.invite_id
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -104,6 +115,8 @@ pub struct InviteOptions {
 pub struct InviteRecord {
     pub redeemed_at: Option<DateTime<Utc>>,
     pub revoked_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub redeemed_device: Option<RedeemedDevice>,
 }
 
 #[derive(Deserialize)]
@@ -138,9 +151,35 @@ impl Client {
         self.get(&["me", "pairing", "invites", &id.to_string()], &[])
     }
 
+    /// Cancels a pending invite. Already-final invites are successful no-ops.
+    pub fn cancel_own_pairing_invite(&self, id: Uuid) -> Result<(), Error> {
+        self.pairing_available()?;
+        let url = self.endpoint(&["me", "pairing", "invites", &id.to_string()], &[])?;
+        let response =
+            transport::delete(self, &url, transport::READ_TIMEOUT).map_err(|_| Error::Network)?;
+        if matches!(
+            response.status(),
+            StatusCode::NOT_FOUND | StatusCode::CONFLICT
+        ) {
+            return Ok(());
+        }
+        self.read::<serde_json::Value>(transport::check_response(response)?)?;
+        Ok(())
+    }
+
     /// Issues a sign-in invite once. Only the issuing response contains its code.
     pub fn issue_device_invite(&self, member: Option<Uuid>) -> Result<Invite, Error> {
         self.request_device_invite(member, None)
+    }
+
+    /// Issues a 5-minute invite for pairing a phone or tablet.
+    pub fn issue_phone_invite(&self, coordinator: Option<&str>) -> Result<Invite, Error> {
+        let response = self.post_invite(
+            &["me", "pairing", "invites"],
+            json!({ "expiresInSeconds": 300 }),
+            coordinator,
+        )?;
+        self.read_invite(response, coordinator)
     }
 
     pub fn issue_headscale_invite(
