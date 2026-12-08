@@ -1,0 +1,20 @@
+{
+  "title": "Self-invites wait for a phone invite request",
+  "description": "Closed while its request was still in flight: the browser, device and sign-in invites for yourself stay off, with a note, until it finishes.",
+  "background": "#212730",
+  "crop": [
+    516,
+    200,
+    1566,
+    1100
+  ],
+  "panels": [
+    {
+      "image": "phone-pair-entry.png"
+    },
+    {
+      "image": "phone-pair-self-invites-wait.png"
+    }
+  ],
+  "layout": "side-by-side"
+}
