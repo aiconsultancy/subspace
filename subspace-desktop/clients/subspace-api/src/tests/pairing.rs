@@ -148,6 +148,31 @@ fn a_redeemed_device_without_a_label_still_reads() {
 }
 
 #[test]
+fn a_phone_invite_without_its_grant_keeps_its_id_for_cancelling() {
+    let id = Uuid::from_u128(4);
+    let server = Mock::new(move |_| {
+        (
+            201,
+            json!({
+                "inviteId": id,
+                "invite": format!("spair1.{}", "a".repeat(64)),
+                "expiresAt": "2090-01-01T00:05:00Z"
+            })
+            .to_string(),
+        )
+    });
+    let invite = super::client(&server)
+        .issue_phone_invite(Some("https://headscale.example.com"))
+        .unwrap();
+    assert_eq!(invite.invite_id, Some(id));
+    assert!(invite.network().is_none());
+    assert_eq!(
+        serde_json::from_str::<Value>(&server.requests()[0].body).unwrap()["headscaleCoordinator"],
+        "https://headscale.example.com"
+    );
+}
+
+#[test]
 fn a_fresh_invite_is_judged_by_the_api_clock() {
     let issued = |date: &'static str| {
         let server = Mock::with_headers(move |_| {

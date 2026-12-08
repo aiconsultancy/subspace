@@ -182,13 +182,17 @@ impl Client {
         self.request_device_invite(member, None)
     }
 
-    /// Issues a 5-minute invite for pairing a phone or tablet.
+    /// Issues a 5-minute invite for pairing a phone or tablet. Unlike the
+    /// other invites, its Headscale grant is not checked here: the caller
+    /// checks it, so that it still has the invite's ID to cancel one that
+    /// came back without the grant it asked for.
     pub fn issue_phone_invite(&self, coordinator: Option<&str>) -> Result<Invite, Error> {
-        self.request_invite(
+        let response = self.post_invite(
             &["me", "pairing", "invites"],
             json!({ "expiresInSeconds": 300 }),
             coordinator,
-        )
+        )?;
+        self.read_invite(response, None)
     }
 
     pub fn issue_headscale_invite(
