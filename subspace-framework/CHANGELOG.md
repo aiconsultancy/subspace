@@ -4,6 +4,31 @@ Release Please adds an entry for each release of the Subspace Framework, from
 the conventional commits that touch `subspace-framework/`. See
 [Publishing the Framework](docs/publishing.md).
 
+## [0.16.0](https://github.com/aiconsultancy/subspace/compare/subspace-framework-v0.15.1...subspace-framework-v0.16.0) (2026-12-08)
+
+
+### ⚠ BREAKING CHANGES
+
+* **framework:** The Framework requires Rust 1.100 and GPUI Kit 0.13. Await gpui_kit::open_window before using the handle, and pass the application context to is_action_available_in.
+
+### Features
+
+* **desktop:** separate fleet and initiative selection and add organisation HQ ([9cb39a7](https://github.com/aiconsultancy/subspace/commit/9cb39a7a97cc3bf2e9ee591c00d42dd3b3c9e68d))
+* **desktop:** separate fleet browsing and add membership controls ([10410de](https://github.com/aiconsultancy/subspace/commit/10410def9d224e0f037b01e187c70d065cbb592f))
+* **desktop:** set up device pairing at startup ([376fa36](https://github.com/aiconsultancy/subspace/commit/376fa362c347dca0930f320e7a38a5b45a78fe64))
+* **framework:** host product setup before the workspace ([af87088](https://github.com/aiconsultancy/subspace/commit/af8708874f8d45f6d956b38ca04ba96890e453dd))
+
+
+### Bug Fixes
+
+* **framework:** correct quality annotations ([d5ddd4a](https://github.com/aiconsultancy/subspace/commit/d5ddd4a9fe7e683f160b32a78dc8aa06eeec46db))
+* **framework:** make startup diagnostics selectable ([200c6fa](https://github.com/aiconsultancy/subspace/commit/200c6faab920746ea09ed7704f1fe90a1a12ff47))
+* **framework:** preserve Markdown footnotes with stock GPUI Base ([fdfa1e4](https://github.com/aiconsultancy/subspace/commit/fdfa1e49d6ee5dd1a828022865154c97b9cac558))
+* **framework:** preserve source with published GPUI Base ([4e2dca6](https://github.com/aiconsultancy/subspace/commit/4e2dca6d89021285f2a29eb7e6c9c9febe0ebe6d))
+* **framework:** respect configured Markdown parsing for footnotes ([b05499a](https://github.com/aiconsultancy/subspace/commit/b05499a14d4ceb491043170de7e4584bd9a17911))
+* **shell:** route notifications queued while a window opens ([654e859](https://github.com/aiconsultancy/subspace/commit/654e859612100422aa678ca89acaf397401aa5d7))
+* **subspace:** adopt GPUI Fast 0.1.22 ([5607383](https://github.com/aiconsultancy/subspace/commit/56073834b0b6d6716ba401f3dc1e48753537a94a))
+
 ## [0.15.1](https://github.com/aiconsultancy/subspace/compare/subspace-framework-v0.15.0...subspace-framework-v0.15.1) (2026-12-05)
 
 
