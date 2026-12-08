@@ -24,6 +24,7 @@ mod native;
 pub mod nett;
 mod pacing;
 pub mod pairing;
+pub mod pairing_link;
 mod parent_search;
 pub mod projects;
 mod query;
