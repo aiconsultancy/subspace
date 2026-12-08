@@ -26,7 +26,10 @@ const EDIT_PROJECT: &str = "Edit project";
 pub(super) fn render(this: &mut Projects, cx: &mut Context<Projects>) -> AnyElement {
     let owner = cx.entity().downgrade();
     let page = page_action(this, owner.clone());
-    let units = std::iter::once(refresh_unit(owner)).chain(page).collect();
+    let units = std::iter::once(refresh_unit(owner))
+        .chain(crate::members::units(this, cx))
+        .chain(page)
+        .collect();
     let trailing = OverflowToolbar::sync(&mut this.trailing, units, cx);
     div()
         .min_w_0()

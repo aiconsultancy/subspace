@@ -39,6 +39,10 @@ this pass: a live public network, SASL against a real account and macOS
 notification delivery.
 -->
 
+The Fleet selector appears when you have more than one fleet to choose
+from. On a shared network, the private `#org-hq` channel appears under
+**HQ**, outside the individual fleets.
+
 ## Overview
 
 The Channels Space connects to the IRC networks in its own settings file,
@@ -294,15 +298,20 @@ position while you read earlier messages. On networks that echo messages
 without identifying the sending connection, use **Jump to latest** to see
 an echoed message while reading earlier messages.
 
-### Switch initiatives
+### Switch fleets and initiatives
 
 If you have Subspace initiative memberships and a Subspace IRC connection,
 Channels joins the channels of the initiative you last chose, or of your
-first one. To switch, open the initiative menu at the start of the toolbar.
-Search for an initiative and select it to join its channels and show its
-own first channel, or its fleet's Starbase when it has none of its own. The
-initiative choice also filters the Projects menu in Issues. You can change
-the selection from either Space.
+first one. Use the **Fleet** and **Initiative** menus in the navigator.
+The fleet menu shows the fleets assigned across your initiatives, including
+inherited assignments. Choosing a fleet opens its channel group without
+changing the initiative.
+
+Choosing an initiative joins its channels on the IRC server the API records
+for it. The selected fleet stays in place. Channels opens the first
+initiative channel when it belongs to the fleet you are browsing. The
+initiative choice also scopes the Projects menu in Issues. When the
+navigator is hidden, the toolbar offers both menus.
 
 One verified Subspace IRC connection uses the selected list. Other
 networks, private conversations and manually joined channels stay open.

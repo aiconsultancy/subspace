@@ -14,6 +14,8 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 SPEC = importlib.util.spec_from_file_location('fixture', Path(__file__).with_name('subspace_api_test_server.py'))
 FIXTURE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(FIXTURE)
@@ -580,6 +582,24 @@ class FixtureTests(unittest.TestCase):
             issuing.shutdown()
             issuing.server_close()
             worker.join()
+
+    def test_managed_irc_hook_accepts_only_the_issued_passphrase(self):
+        self.server.fixture.fleet = True
+        self.server.irc_credential = True
+        self.server.managed_irc = '1'
+        fleet = {'host': 'irc.example.test', 'port': 6697}
+        status, issued, _ = self.request('/me/irc-credential', body=fleet, method='POST')
+        self.assertEqual(status, 200)
+        for credentials, accepted in (
+            ({'accountName': 'ada@fixture', 'passphrase': issued['password']}, True),
+            ({'accountName': 'someone-else', 'passphrase': issued['password']}, False),
+            ({'accountName': 'ada', 'passphrase': 'sirc1.not-issued'}, False),
+        ):
+            status, verdict, _ = self.request('/irc/authenticate', body=credentials, method='POST')
+            self.assertEqual(status, 200)
+            self.assertEqual(verdict['success'], accepted)
+        self.server.managed_irc = 'credential-error'
+        self.assertEqual(self.request('/me/irc-credential', body=fleet, method='POST')[0], 503)
 
     def test_decision_scenarios_leave_other_issue_reads_available(self):
         current = self.get('/decisions?status=accepted')['items'][0]

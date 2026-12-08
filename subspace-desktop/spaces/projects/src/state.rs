@@ -49,6 +49,8 @@ impl Projects {
         self.retained = None;
         self.milestones_stale = false;
         self.editor = None;
+        self.membership_admin = None;
+        self.member_editor = None;
         self.error = None;
         self.blocked_write = false;
         self.tab = Tab::Overview;
@@ -64,7 +66,10 @@ impl Projects {
     /// Whether an editor is open or a write is under way, which holds the
     /// selection, refreshes and the initiative choice.
     pub(crate) fn editing_held(&self) -> bool {
-        self.editor.is_some() || self.write_task.is_some() || self.documents.stays_open()
+        self.editor.is_some()
+            || self.member_editor.is_some()
+            || self.write_task.is_some()
+            || self.documents.stays_open()
     }
 
     pub(super) fn reconcile_selection(&mut self, cx: &mut Context<Self>) {

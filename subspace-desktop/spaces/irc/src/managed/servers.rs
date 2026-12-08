@@ -23,6 +23,7 @@ pub(crate) struct Entry {
     pub server: Server,
     pub login: Arc<ServerLogin>,
     probe: Probe,
+    failure: Option<Unavailable>,
     /// Probes in a row that failed.
     failures: u32,
 }
@@ -65,6 +66,7 @@ impl Servers {
                     login: Arc::new(ServerLogin::new(&server.endpoint)),
                     server,
                     probe: Probe::Due(None),
+                    failure: None,
                     failures: 0,
                 },
             });
@@ -116,12 +118,23 @@ impl Servers {
         else {
             return false;
         };
+        if !matches!(answer, Err(Unavailable::Waiting)) {
+            entry.failure = answer.as_ref().err().copied();
+        }
         entry.probe = probe(answer, entry.failures, now);
         entry.failures = match entry.probe {
             Probe::Due(_) => entry.failures.saturating_add(1),
             _ => 0,
         };
         matches!(entry.probe, Probe::Vouched(_))
+    }
+
+    pub fn failure(&self, endpoint: &Endpoint) -> Option<Unavailable> {
+        self.entries
+            .iter()
+            .find(|entry| same_endpoint(&entry.server.endpoint, endpoint))?
+            .failure
+            .filter(|failure| !matches!(failure, Unavailable::Api(Error::NotFound)))
     }
 
     /// The servers the API vouches for, with the account name it issued.
@@ -188,6 +201,7 @@ mod tests {
         assert!(servers.due(now).is_empty(), "asked once");
         assert!(servers.answer(&due[0].0, Ok("ada".into()), now));
         assert!(!servers.answer(&due[1].0, Err(Unavailable::Api(Error::NotFound)), now));
+        assert_eq!(servers.failure(&due[1].0), None);
         assert_eq!(
             vouched(&servers),
             [("irc.example.com".into(), "ada".into())]
@@ -205,10 +219,18 @@ mod tests {
         servers.follow(vec![server("irc.example.com")]);
         let due = servers.due(now);
         servers.answer(&due[0].0, Err(Unavailable::Api(Error::Network)), now);
+        assert_eq!(
+            servers.failure(&due[0].0),
+            Some(Unavailable::Api(Error::Network))
+        );
         assert!(servers.due(now + Duration::from_secs(4)).is_empty());
         assert_eq!(servers.due(now + Duration::from_secs(5)).len(), 1);
         let again = now + Duration::from_secs(5);
-        servers.answer(&due[0].0, Err(Unavailable::Api(Error::Forbidden)), again);
+        servers.answer(&due[0].0, Err(Unavailable::Waiting), again);
+        assert_eq!(
+            servers.failure(&due[0].0),
+            Some(Unavailable::Api(Error::Network))
+        );
         assert!(
             servers.due(again + Duration::from_secs(9)).is_empty(),
             "the wait doubles"
@@ -218,6 +240,8 @@ mod tests {
             1,
             "refusals are asked again too"
         );
+        assert!(servers.answer(&due[0].0, Ok("ada".into()), again + Duration::from_secs(10)));
+        assert_eq!(servers.failure(&due[0].0), None);
     }
 
     #[test]

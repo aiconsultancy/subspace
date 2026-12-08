@@ -1,0 +1,20 @@
+{
+  "title": "Organisation headquarters in Channels",
+  "description": "HQ has its own group. A single fleet needs only the initiative selector.",
+  "background": "#212730",
+  "crop": [
+    0,
+    38,
+    390,
+    385
+  ],
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "single-fleet-before.png"
+    },
+    {
+      "image": "channels-hq.png"
+    }
+  ]
+}

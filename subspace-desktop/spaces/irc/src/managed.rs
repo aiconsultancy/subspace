@@ -207,6 +207,11 @@ impl Managed {
         self.schedule.unreachable
     }
 
+    pub(crate) fn sign_in_problem(&self, endpoint: &Endpoint) -> Option<String> {
+        self.binding.as_ref().filter(|binding| binding.current())?;
+        self.servers.failure(endpoint).map(source::reason)
+    }
+
     /// Asks the API again at once, as Reload does: the account check while
     /// it has not settled, and the login of each server.
     pub(crate) fn retry_now(&mut self) {
@@ -372,15 +377,14 @@ fn answered(
     (answer, reached): (Result<String, login::Unavailable>, Option<bool>),
     cx: &mut Context<Hub>,
 ) {
-    let current = hub.managed.epoch == epoch;
-    if current
-        && let Some(reached) = reached
-        && hub.managed.note_reach(!reached)
-    {
-        cx.notify();
+    if hub.managed.epoch != epoch {
+        return;
     }
-    if current && hub.managed.servers.answer(endpoint, answer, Instant::now()) {
+    if let Some(reached) = reached {
+        hub.managed.note_reach(!reached);
+    }
+    if hub.managed.servers.answer(endpoint, answer, Instant::now()) {
         hub.reconcile(cx);
-        cx.notify();
     }
+    cx.notify();
 }

@@ -59,7 +59,7 @@ fn local_network_actions_live_in_the_pane_toolbar(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_toolbar_leads_with_the_picker_and_trails_with_the_actions(cx: &mut TestAppContext) {
+fn the_navigator_holds_the_picker_and_the_toolbar_keeps_its_actions(cx: &mut TestAppContext) {
     let (board, hub, cx) = mount(cx, settings());
     member_of_the_catalogue(&hub, cx);
     inject(
@@ -74,13 +74,19 @@ fn the_toolbar_leads_with_the_picker_and_trails_with_the_actions(cx: &mut TestAp
     );
     settle(cx);
     cx.update(|window, cx| {
+        assert!(
+            window
+                .within("workspace-navigator")
+                .find("irc-initiative-button")
+                .visible()
+        );
         let row = window.within("irc-toolbar");
-        let picker = row.find("irc-initiative-button").bounds();
+        assert!(row.try_find("irc-initiative-button").is_none());
         let heading = row.find("irc-header").bounds();
         let more = row.find("irc-more").bounds();
         assert!(
-            picker.right() <= heading.left() && heading.right() <= more.left(),
-            "the picker {picker:?}, the heading {heading:?}, then More {more:?}"
+            heading.right() <= more.left(),
+            "the heading {heading:?} then More {more:?}"
         );
         // With no tab strip the toolbar is the pane's strip, level with
         // both docks' headers.
@@ -123,6 +129,29 @@ fn without_pickers_the_heading_starts_at_the_text_edge(cx: &mut TestAppContext) 
             (heading.left() - edge).abs() < gpui_kit::px(0.5),
             "the heading starts at {:?}, the text edge at {edge:?}",
             heading.left()
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn a_single_fleet_keeps_only_the_initiative_selector(cx: &mut TestAppContext) {
+    let (_, hub, cx) = mount(cx, settings());
+    let catalog = hub.read_with(cx, |hub, _| hub.initiatives.catalog.clone());
+    let memberships = serde_json::from_value(serde_json::json!([{
+        "id": "aurora-work", "name": "Aurora Work", "channels": "#aurora-work",
+        "fleetId": "aurora",
+        "fleet": {"id": "aurora", "name": "Aurora", "ircHost": "irc.example.test", "ircPort": 6697, "ircTls": true}
+    }])).unwrap();
+    catalog.update(cx, |catalog, cx| {
+        catalog.set_memberships_for_test(Some("fixture-user".into()), Ok(memberships), cx);
+    });
+    settle(cx);
+    cx.update(|window, _| {
+        let nav = window.within("workspace-navigator");
+        assert!(nav.try_find("irc-fleet-button").is_none());
+        assert_eq!(
+            nav.find("irc-initiative-button").label(),
+            Some("Initiative: Aurora Work")
         );
     });
 }

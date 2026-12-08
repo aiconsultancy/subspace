@@ -19,6 +19,7 @@ mod list;
 mod live;
 mod management;
 pub mod media;
+pub mod memberships;
 pub mod model;
 mod native;
 pub mod nett;

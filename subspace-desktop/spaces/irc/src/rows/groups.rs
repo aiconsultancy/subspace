@@ -12,8 +12,8 @@ use subspace_framework::dashboard::{Glyph, Group, Row, Tone};
 
 use super::sections::{Entry, Sections};
 use super::{
-    Layout, activity, arrange, fleet_group_key, listed_row, people_group_key, row, status_label,
-    status_tone, title,
+    Layout, activity, arrange, fleet_group_key, headquarters_group_key, listed_row,
+    people_group_key, row, status_label, status_tone, title,
 };
 use crate::fleet::{ChannelKind, FleetPlace, Roster, short_name};
 use crate::live::{FleetLive, Lives};
@@ -53,7 +53,20 @@ pub(super) fn network(
         people,
         rest,
     };
-    let groups = arrange::groups(network, roster.fleets(), parts);
+    let headquarters = sections.headquarters.as_ref().map(|entry| {
+        let row = entry_row(entry, layout);
+        Group {
+            key: headquarters_group_key(&network.id),
+            icon: Glyph::new("", Tone::Muted),
+            count: None,
+            name: "HQ".into(),
+            rows: vec![row],
+        }
+    });
+    let groups = headquarters
+        .into_iter()
+        .chain(arrange::groups(network, roster.fleets(), parts))
+        .collect();
     push_groups(layout, network, groups);
 }
 

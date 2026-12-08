@@ -1,0 +1,17 @@
+{
+  "title": "Project members",
+  "description": "Manage the selected project’s direct grants.",
+  "background": "#212730",
+  "crop": [
+    300,
+    240,
+    1140,
+    670
+  ],
+  "layout": "stacked",
+  "panels": [
+    {
+      "image": "project-members.png"
+    }
+  ]
+}

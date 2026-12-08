@@ -65,16 +65,28 @@ if [[ ! -f "$dist/default.yaml" ]]; then
   exit 1
 fi
 
-run="$cache/run"
-rm -rf "$run"
-mkdir -p "$run"
+if [ -n "${IRC_TEST_RUN_DIR:-}" ]; then
+  run="$IRC_TEST_RUN_DIR"
+  mkdir -p "$run"
+else
+  run="$cache/run"
+  rm -rf "$run"
+  mkdir -p "$run"
+fi
+listener='{}'
+auth_config=(-e "s|^    path: ircd.db\$|    path: $run/ircd.db|"
+  -e "s|^lock-file:.*\$|lock-file: \"$run/ircd.lock\"|")
+if [ -n "${IRC_TEST_AUTH_HOOK:-}" ]; then
+  listener='{require-sasl: true}'
+  auth_config+=(-e '/^    auth-script:/,/^    oauth2:/ s|^        enabled: false$|        enabled: true|'
+    -e "s|/usr/local/bin/authenticate-irc-user|$IRC_TEST_AUTH_HOOK|")
+fi
 # The release's default config with only the loopback plaintext listener
 # (no TLS certificate needed) and the database under .cache.
-sed \
-  -e "s|^        \"127.0.0.1:6667\":.*\$|        \"$LISTEN\": {}|" \
+sed "${auth_config[@]}" \
+  -e "s|^        \"127.0.0.1:6667\":.*\$|        \"$LISTEN\": $listener|" \
   -e '/^        "\[::1\]:6667":/d' \
   -e '/^        ":6697":/,/min-tls-version: 1.2/d' \
-  -e "s|^    path: ircd.db\$|    path: $run/ircd.db|" \
   "$dist/default.yaml" > "$run/ergo.yaml"
 
 echo "irc-test-server: Ergo $("$bin" version 2>/dev/null || echo "$VERSION") on $LISTEN; set IRC_TEST_SERVER=$LISTEN" >&2

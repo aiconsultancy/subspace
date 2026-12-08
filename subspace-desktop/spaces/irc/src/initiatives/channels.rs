@@ -4,6 +4,8 @@ use std::collections::HashSet;
 
 use subspace_api_client::model::MemberInitiative;
 
+pub(crate) const ORG_HQ: &str = "#org-hq";
+
 const MAX_CHANNEL_BYTES: usize = 200;
 
 /// The channels an initiative joins: its fleet's standard channels as the
@@ -34,6 +36,19 @@ pub(crate) fn initiative_channels(initiative: &MemberInitiative) -> Vec<String> 
         .chain(std::iter::once(initiative.channels.as_str()))
         .collect();
     channel_names(&text.join(","))
+}
+
+/// A locally configured HQ stays joined while its network follows an initiative.
+pub(super) fn keep_org_hq(channels: &mut Vec<String>, local: &[String]) {
+    let is_hq = |entry: &String| {
+        entry
+            .split_whitespace()
+            .next()
+            .is_some_and(|name| name.eq_ignore_ascii_case(ORG_HQ))
+    };
+    if local.iter().any(is_hq) && !channels.iter().any(is_hq) {
+        channels.push(ORG_HQ.into());
+    }
 }
 
 /// The channel to show when `initiative` is chosen: its own first channel,
@@ -88,13 +103,23 @@ mod tests {
     use serde_json::json;
     use subspace_api_client::model::MemberInitiative;
 
-    use super::focus_channel;
+    use super::{focus_channel, keep_org_hq};
 
     fn initiative(channels: &str, fleet: serde_json::Value) -> MemberInitiative {
         serde_json::from_value(json!({
             "id": "one", "name": "One", "channels": channels, "fleetId": "aurora", "fleet": fleet
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn only_a_configured_hq_is_kept_on_initiative_switch() {
+        let mut channels = vec!["#work".into()];
+        keep_org_hq(&mut channels, &["#local".into()]);
+        assert_eq!(channels, ["#work"]);
+        keep_org_hq(&mut channels, &["#ORG-HQ".into()]);
+        keep_org_hq(&mut channels, &["#org-hq".into()]);
+        assert_eq!(channels, ["#work", "#org-hq"]);
     }
 
     #[test]

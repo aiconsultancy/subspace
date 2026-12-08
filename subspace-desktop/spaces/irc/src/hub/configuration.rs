@@ -29,6 +29,13 @@ impl Hub {
         })
     }
 
+    pub(crate) fn running_channels(&self, network: &NetworkId) -> &[String] {
+        self.running
+            .iter()
+            .find(|config| config.id == *network)
+            .map_or(&[], |config| config.channels.as_slice())
+    }
+
     pub(crate) fn configured_initiative_network(&self) -> Option<NetworkId> {
         self.initiatives.network(&self.running)
     }
@@ -49,6 +56,13 @@ impl Hub {
 
     pub(crate) fn missing_initiative_network(&self) -> Option<String> {
         self.initiatives.missing_network(&self.applied.networks)
+    }
+
+    pub(crate) fn initiative_sign_in_problem(&self) -> Option<String> {
+        if self.initiatives.network(&self.applied.networks).is_some() {
+            return None;
+        }
+        self.managed.sign_in_problem(&self.initiatives.endpoint()?)
     }
 
     /// Configures the runtime with `networks` when they differ from what it

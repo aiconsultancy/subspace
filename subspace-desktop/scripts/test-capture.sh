@@ -10,6 +10,7 @@ source "$root/scripts/product-fixture.sh"
 setup_product_fixture ""
 host_platform="$(/usr/bin/uname -s)"
 cp "$root/scripts/"{capture.sh,github_test_server.py,subspace_api_test_server.py,fleet_api_test_server.py} "$fixture/scripts/"
+cp "$root/scripts/"subspace_api_fixture_*.py "$fixture/scripts/"
 
 # The capture launcher is macOS-only, but its shell contract is portable:
 # validate the generated plist without depending on macOS's plutil binary.
