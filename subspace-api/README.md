@@ -1520,7 +1520,15 @@ from the request's `Host`.
 An invite is one line: `spair1.` followed by the unpadded base64url encoding of 48
 bytes, 71 characters in all. A client treats it as opaque apart from the prefix,
 which is its version. It is sent only in the request body, never in a URL, a query
-or a header.
+or a header, with one exception: the fragment of a pairing link. The link is
+`subspace://pair#` followed by form-encoded fields: `v` (`1`), `api` (the API's
+HTTPS origin), `invite`, `exp` (Unix seconds), and optionally `control` (the
+Headscale coordinator's HTTPS URL), `key` (a Headscale pre-auth key, which needs
+`control`) and `ca` (a SHA-256 fingerprint of a private CA). Clients reject
+unknown and repeated fields, an unknown version, a missing required field, a
+non-HTTPS address and an expired link. A fragment is never sent to a server, so
+the invite stays out of request lines and proxy logs. The desktop's encoder and
+parser are in `subspace-desktop/clients/subspace-api/src/pairing_link.rs`.
 
 The workstation generates an Ed25519 key (the algorithm every client implements;
 ECDSA P-256 is also accepted) and a self-signed certificate for it, as an agent's

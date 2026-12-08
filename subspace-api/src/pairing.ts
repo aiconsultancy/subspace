@@ -89,7 +89,10 @@ const PairingCapabilities = Schema.Struct({
 
 const maxInviteLength = 256;
 const Redemption = Schema.Struct({
-  /** The invite, as one line: never in a URL, a query or a header that a proxy logs. */
+  /**
+   * The invite, as one line: never in a URL, a query or a header that a proxy logs. The one
+   * exception is the fragment of a `subspace://pair#` link, which no server receives.
+   */
   invite: Schema.String.check(Schema.isMaxLength(maxInviteLength)),
   certificate: CertificatePem,
   label: Schema.optional(Schema.NullOr(Line(120))),
