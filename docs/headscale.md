@@ -154,9 +154,10 @@ that an ordinary workstation cannot reach the gateway.
 ### OfficerCode
 
 OfficerCode is an optional macOS Space for paired fleet administrators. It
-follows the active initiative and opens one officer's OpenCode Web UI at a
-time. Each officer's existing OpenCode service keeps its own Linux user,
-workspace and sessions.
+opens one officer's OpenCode Web UI at a time without requiring an initiative.
+If the profile includes more than one fleet with OfficerCode routes, choose
+the fleet in the Space. Each officer's existing OpenCode service keeps its own
+Linux user, workspace and sessions.
 
 On the Subspace API, include the fleet UUID in `FLEET_OFFICER_CODE_FLEETS`
 and configure the existing `FLEET_MANAGEMENT_SESSION_SECRET_FILE` (or its
@@ -199,7 +200,7 @@ Review the installer dry run before applying. Merge the generated
 addresses in that map. Merge the entries from
 `/etc/subspace-fleet/officer-code-network.json` into the matching coordinator's
 `operator_https` map.
-Restart Subspace and open **OfficerCode** for an initiative on that fleet. Check
+Restart Subspace, open **OfficerCode**, and select the fleet if prompted. Check
 that switching officers shows their separate OpenCode sessions. Verify that
 the addresses are inaccessible to an ordinary workstation and that the
 gateway rejects new requests using an expired or revoked operator session.

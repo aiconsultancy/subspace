@@ -110,10 +110,15 @@ fn private_registrations(config: &Config) -> impl Iterator<Item = BoardRegistrat
                 .all(|board| board.id != service.id())
     })
     .map(|service| {
+        let description = if service == Service::OfficerCode {
+            "Open an officer's private OpenCode sessions"
+        } else {
+            "A private service on the selected initiative’s fleet"
+        };
         BoardRegistration::configured::<subspace_web_board::WebBoard>(
             service.id(),
             service.title(),
-            "A private service on the selected initiative’s fleet",
+            description,
             move |window, cx| {
                 subspace_web_board::create_fleet_site(
                     service,

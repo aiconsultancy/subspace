@@ -267,5 +267,6 @@ listed in that profile.
 map in the fleet's `fleet_sites` entry in `embedded-network.json`. Each officer
 entry has a `name` and a distinct HTTPS `url`. Merge the installer-generated
 profile fragments into the fleet service settings and the matching coordinator's
-`operator_https` map. The macOS Space follows the fleet of the active initiative
-and signs its WebView in using the paired administrator device.
+`operator_https` map. When more than one fleet has OfficerCode routes, choose
+one in the macOS Space. OfficerCode signs its WebView in using the paired
+administrator device and does not use the active initiative.
