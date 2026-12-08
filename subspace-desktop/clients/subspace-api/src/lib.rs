@@ -235,6 +235,13 @@ impl Client {
         self.native_lease
             .is_some_and(|NativeLease(generation)| generation != native::generation())
     }
+
+    /// Whether this client can still apply account-scoped results on the app thread.
+    pub fn account_ready(&self, cx: &gpui_kit::App) -> bool {
+        self.native_lease
+            .is_none_or(|NativeLease(generation)| native::ready(cx, generation))
+    }
+
     fn get<T: DeserializeOwned>(
         &self,
         path: &[&str],

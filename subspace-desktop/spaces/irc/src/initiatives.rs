@@ -429,7 +429,10 @@ impl Hub {
             .selection
             .as_ref()
             .is_some_and(|initiative| {
-                initiative.fleet_id.as_deref() == self.initiatives.selected_fleet()
+                self.initiatives.selected_fleet().map_or_else(
+                    || initiative.fleet_id.is_none(),
+                    |id| initiative.includes_fleet(id),
+                )
             });
         let show = self.initiatives.focus_pending && intent.is_some() && same_fleet;
         if show || (left && self.initiatives.selected_fleet().is_none()) {

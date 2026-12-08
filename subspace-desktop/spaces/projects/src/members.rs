@@ -9,7 +9,7 @@ pub(super) use view::{commands, render, units};
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{AppContext as _, Context, Entity, FocusHandle, Subscription, Task, Window};
-use subspace_api_client::memberships::{Candidate, MembershipError, Role, Roster, Scope};
+use subspace_api_client::memberships::{Candidate, Role, Roster, Scope};
 use subspace_api_client::{Client, signed_in_generation};
 
 use crate::Projects;
@@ -139,10 +139,21 @@ fn request(board: &mut Projects, change: Option<Change>, cx: &mut Context<Projec
     if signed_in_generation() != account {
         return;
     }
+    let Some(admin) = board.membership_admin.as_ref() else {
+        return;
+    };
+    let actor = admin.user_id.clone();
+    let client = Client::new();
+    if signed_in_generation() != account {
+        return;
+    }
     let selection = dialog.selection.clone();
     let active_selection = selection.clone();
     dialog.error = None;
-    let read = cx.background_spawn(async move { load(&selection, change) });
+    let read = cx.background_spawn(async move {
+        let client = client.map_err(|error| error.to_string())?;
+        load(&client, &actor, &selection, change)
+    });
     dialog.pending = Some(cx.spawn(async move |board, cx| {
         let result = read.await;
         _ = board.update(cx, |board, cx| {
@@ -157,7 +168,7 @@ fn request(board: &mut Projects, change: Option<Change>, cx: &mut Context<Projec
 fn finish(
     board: &mut Projects,
     selection: &Selection,
-    result: Result<Data, MembershipError>,
+    result: Result<Data, String>,
     cx: &mut Context<Projects>,
 ) {
     let Some(dialog) = board
@@ -171,7 +182,7 @@ fn finish(
     match result {
         Ok(data) => dialog.data = Some(data),
         Err(error) => {
-            dialog.error = Some(error.to_string());
+            dialog.error = Some(error);
             dialog.data = None;
         }
     }
