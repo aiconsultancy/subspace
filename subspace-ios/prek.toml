@@ -10,5 +10,5 @@ name = "iOS layout, documentation and checker tests"
 entry = "make lint-checks"
 language = "system"
 stages = ["pre-commit"]
-files = "\\.(swift|md|json|py|sh)$|^Project\\.swift$|^Tuist\\.swift$|^prek\\.toml$"
+files = "\\.(swift|md|json|py|sh)$|^prek\\.toml$"
 pass_filenames = false

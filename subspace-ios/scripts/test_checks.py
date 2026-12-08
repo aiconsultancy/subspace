@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 from pathlib import Path
 from importlib.util import module_from_spec, spec_from_file_location
-import sys
 import tempfile
 import unittest
 
@@ -19,6 +18,9 @@ def load_checker(name: str, filename: str):
 
 check_links = load_checker("check_doc_links", "check-doc-links.py").check_links
 check_layout = load_checker("check_layout", "check-layout.py").check_layout
+select_simulator = load_checker(
+    "simulator_destination", "simulator-destination.py"
+).destination_for_devices
 
 
 AREAS = ["App", "Core", "Pairing", "Network", "Issues", "Channels", "Settings"]
@@ -78,6 +80,18 @@ class ProjectChecks(unittest.TestCase):
             (root / "README.md").write_text("[missing](absent.md)\n")
             self.assertTrue(any("missing absent.md" in error for error in check_links(root)))
 
+    def test_broken_nested_documentation_link_fails(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            make_tree(root)
+            nested = root / "docs" / "guides" / "mobile"
+            nested.mkdir(parents=True)
+            (nested / "network.md").write_text("[missing](absent.md)\n")
+            self.assertTrue(any(
+                "docs/guides/mobile/network.md: missing absent.md" in error
+                for error in check_links(root)
+            ))
+
     def test_tier_and_subsystem_must_match(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -85,6 +99,62 @@ class ProjectChecks(unittest.TestCase):
             tiers = root / "TestPlans" / "tiers.json"
             tiers.write_text(tiers.read_text().replace(',"Settings"', ""))
             self.assertTrue(any("missing from TestPlans/tiers.json" in error for error in check_layout(root)))
+
+    def test_simulator_selection_chooses_newest_iphone(self):
+        devices = {
+            "devices": {
+                "com.apple.CoreSimulator.SimRuntime.iOS-26-2": [
+                    {"name": "iPhone 16", "udid": "older", "isAvailable": True},
+                    {"name": "Apple Watch Series 10", "udid": "watch", "isAvailable": True},
+                ],
+                "com.apple.CoreSimulator.SimRuntime.iOS-26-5": [
+                    {"name": "iPhone 17", "udid": "newer", "isAvailable": True},
+                    {"name": "iPad Pro", "udid": "tablet", "isAvailable": True},
+                ],
+                "com.apple.CoreSimulator.SimRuntime.watchOS-11-0": [
+                    {"name": "Apple Watch Series 10", "udid": "watch-runtime", "isAvailable": True},
+                ],
+            }
+        }
+        self.assertEqual(select_simulator(devices), "platform=iOS Simulator,id=newer")
+
+    def test_simulator_override_rejects_watchos_device(self):
+        devices = {
+            "devices": {
+                "com.apple.CoreSimulator.SimRuntime.iOS-26-5": [
+                    {"name": "iPhone 17", "udid": "phone", "isAvailable": True},
+                ],
+                "com.apple.CoreSimulator.SimRuntime.watchOS-11-0": [
+                    {"name": "Apple Watch", "udid": "watch-uuid", "isAvailable": True},
+                ],
+            }
+        }
+        with self.assertRaisesRegex(ValueError, "watch-uuid.*available iOS simulator"):
+            select_simulator(devices, "watch-uuid")
+
+    def test_simulator_override_accepts_available_ios_device(self):
+        devices = {
+            "devices": {
+                "com.apple.CoreSimulator.SimRuntime.iOS-26-5": [
+                    {"name": "iPhone 17", "udid": "phone-uuid", "isAvailable": True},
+                ],
+            }
+        }
+        self.assertEqual(
+            select_simulator(devices, "phone-uuid"),
+            "platform=iOS Simulator,id=phone-uuid",
+        )
+
+    def test_simulator_selection_fails_without_ios_device(self):
+        devices = {
+            "devices": {
+                "com.apple.CoreSimulator.SimRuntime.watchOS-11-0": [
+                    {"name": "Apple Watch", "udid": "watch-uuid", "isAvailable": True},
+                ],
+            }
+        }
+        with self.assertRaisesRegex(ValueError, "No available iPhone iOS simulator"):
+            select_simulator(devices)
 
 
 if __name__ == "__main__":

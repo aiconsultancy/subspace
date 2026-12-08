@@ -13,7 +13,7 @@ def check_links(root: Path) -> list[str]:
         root / "README.md",
         root / "AGENTS.md",
         *sorted((root / "Subspace").glob("*/AGENTS.md")),
-        *sorted((root / "docs").glob("*.md")),
+        *sorted((root / "docs").rglob("*.md")),
     ]
     errors = []
     for source in files:

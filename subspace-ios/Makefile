@@ -5,14 +5,14 @@ help:
 XCODEBUILD = xcodebuild -project Subspace.xcodeproj -scheme Subspace -derivedDataPath DerivedData CODE_SIGNING_ALLOWED=NO
 
 project:
-	@./scripts/ensure-project.sh
+	mise exec -- tuist generate --no-open
 build: project
 	$(XCODEBUILD) -destination 'generic/platform=iOS Simulator' build
 
 test: project
-	$(XCODEBUILD) -destination "$$(./scripts/simulator-destination.sh)" -testPlan Unit test
+	dest=$$(python3 scripts/simulator-destination.py) && $(XCODEBUILD) -destination "$$dest" -testPlan Unit test
 smoke: project
-	$(XCODEBUILD) -destination "$$(./scripts/simulator-destination.sh)" -testPlan Smoke test
+	dest=$$(python3 scripts/simulator-destination.py) && $(XCODEBUILD) -destination "$$dest" -testPlan Smoke test
 lint-checks:
 	@python3 scripts/check-layout.py
 	@python3 scripts/check-doc-links.py
