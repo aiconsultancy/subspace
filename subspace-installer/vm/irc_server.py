@@ -18,6 +18,7 @@ Commands (as root, through `subspace-setup irc-server`):
 """
 
 import argparse
+from contextlib import ExitStack, contextmanager
 import ipaddress
 import json
 import os
@@ -28,6 +29,7 @@ import shutil
 import ssl
 import subprocess
 import sys
+import tempfile
 from urllib.error import URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
@@ -268,8 +270,9 @@ def org_hq(answers, fleets, local_accounts, api_admins):
             **({"apiAccounts": sorted(external)} if external else {})}
 
 
-def render(answers, db, api_admins):
-    fleets = {path.stem: read_json(path) for path in sorted((STATE / "fleets").glob("*.json"))}
+def render(answers, db, api_admins, *, omit_fleet=None):
+    fleets = {path.stem: read_json(path) for path in sorted((STATE / "fleets").glob("*.json"))
+              if path.stem != omit_fleet}
     accounts, owners, channels = {}, {}, {}
     for human in answers["humans"]:
         accounts[human] = {"name": human, "password": password(f"irc-{human}")}
@@ -336,6 +339,82 @@ def restart():
     compose("up", "--detach", "--wait", "--wait-timeout", "120", "--build", "--force-recreate")
 
 
+def copy_owned(source, target):
+    shutil.copy2(source, target)
+    owner = os.stat(source)
+    os.chown(target, owner.st_uid, owner.st_gid)
+
+
+@contextmanager
+def replace_directory(path, *, copy_previous=False):
+    """Keep the original directory on its filesystem until activation succeeds."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=f".{path.name}-update-", dir=path.parent) as scratch:
+        old = Path(scratch) / "previous"
+        if path.exists():
+            path.rename(old)
+        try:
+            if copy_previous:
+                if old.exists():
+                    shutil.copytree(old, path, symlinks=True, copy_function=copy_owned)
+                else:
+                    path.mkdir(mode=0o700)
+            yield
+        except BaseException:
+            if path.exists():
+                path.rename(Path(scratch) / "failed")
+            if old.exists():
+                old.rename(path)
+            raise
+
+
+@contextmanager
+def update_service(*state_files, install_source=False):
+    previous_service = (ETC / "override.yaml").is_file()
+    previous = {path: path.read_text() if path.exists() else None for path in state_files}
+    starting = False
+
+    def activate():
+        nonlocal starting
+        if previous_service:
+            check_running_accounts()
+        starting = True
+        restart()
+
+    try:
+        with ExitStack() as rollback:
+            rollback.enter_context(replace_directory(ETC, copy_previous=True))
+            if install_source:
+                rollback.enter_context(replace_directory(SOURCE))
+            yield activate
+    except BaseException:
+        for path, saved in previous.items():
+            if saved is not None:
+                write_private(path, saved)
+            else:
+                path.unlink(missing_ok=True)
+        if previous_service and starting:
+            say("Restored the previous IRC configuration. Restarting Ergo with it.")
+            restart()
+        raise
+
+
+def check_running_accounts():
+    """Reject retained local accounts before Compose replaces the running server."""
+    accounts = sorted({name for row in read_json(ETC / "channels.json", [])
+                       for name in row.get("apiAccounts", [])})
+    if not accounts:
+        return
+    container = compose("ps", "--status", "running", "--quiet", "irc", capture=True)
+    if not container:
+        return
+    # Use the new checker even when the running image predates HQ. Credentials
+    # stay inside the container. Bootstrap checks any recorded account again.
+    script = (PAYLOAD / "subspace-irc/check-api-accounts.py").read_text()
+    run("docker", "exec", "-i", container, "python3", "-I", "-",
+        "/ircd/ircd.db", json.dumps(accounts), "--candidate", input_text=script, timeout=30)
+
+
 def setup(args):
     require(os.geteuid() == 0, "Run as root (sudo).")
     STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -346,18 +425,14 @@ def setup(args):
     if hq_enabled(answers, len(list((STATE / "fleets").glob("*.json")))):
         api_admins = api_administrators(answers)
         answers["hqEnabled"] = True
-    write_json(STATE / "answers.json", answers)
     run(HERE / "docker.sh")
-    staging = SOURCE.with_name("irc.new")
-    shutil.rmtree(staging, ignore_errors=True)
-    shutil.copytree(PAYLOAD / "subspace-irc", staging, ignore=shutil.ignore_patterns(".env", "__pycache__"))
-    shutil.rmtree(SOURCE, ignore_errors=True)
-    staging.rename(SOURCE)
-    ETC.mkdir(mode=0o700, exist_ok=True)
-    # No agents run here, but keep everyone but root and the operator off cloud metadata from the start.
-    run(HERE / "lockdown.sh", "isolate", "--operator", answers["operator"], "--protect-metadata")
-    render(answers, database(answers), api_admins)
-    restart()
+    with update_service(STATE / "answers.json", install_source=True) as activate:
+        shutil.copytree(PAYLOAD / "subspace-irc", SOURCE, ignore=shutil.ignore_patterns(".env", "__pycache__"))
+        # No agents run here, but keep everyone but root and the operator off cloud metadata from the start.
+        run(HERE / "lockdown.sh", "isolate", "--operator", answers["operator"], "--protect-metadata")
+        render(answers, database(answers), api_admins)
+        activate()
+        write_json(STATE / "answers.json", answers)
     lockdown_id = ""
     if answers["lockdown"]:
         command = [HERE / "lockdown.sh", "apply", "--operator", answers["operator"], "--allow-port", str(answers["port"]),
@@ -413,35 +488,18 @@ def add(source):
     humans = [name for name in bundle.get("humans", []) if ACCOUNT.fullmatch(name)]
     missing = [name for name in humans if name not in answers["humans"]]
     path = STATE / "fleets" / f"{slug}.json"
-    previous = path.read_text() if path.is_file() else None
-    saved_answers = (STATE / "answers.json").read_text()
     fleet_count = len(list((STATE / "fleets").glob("*.json")))
-    had_hq = hq_enabled(answers, fleet_count)
     api_admins = None
-    if hq_enabled(answers, fleet_count + (previous is None)):
+    if hq_enabled(answers, fleet_count + (not path.is_file())):
         api_admins = api_administrators(answers)
         answers["hqEnabled"] = True
     if missing:
         answers["humans"] = sorted(set(answers["humans"]) | set(missing))
-    write_json(path, {**{key: bundle[key] for key in ("fleet", "accounts", "channels")}, "rearAdmiral": rear})
-    write_json(STATE / "answers.json", answers)
-    try:
+    with update_service(path, STATE / "answers.json") as activate:
+        write_json(path, {**{key: bundle[key] for key in ("fleet", "accounts", "channels")}, "rearAdmiral": rear})
         render(answers, database(answers), api_admins)
-        restart()
-    except SetupError:
-        # Ergo refuses to start when a seeded password differs from an existing account's.
-        say("Ergo did not accept the fleet's accounts; restoring the previous accounts and channels")
-        if previous is None:
-            path.unlink()
-        else:
-            write_private(path, previous)
-        write_private(STATE / "answers.json", saved_answers)
-        answers = read_json(STATE / "answers.json")
-        render(answers, database(answers), api_admins if had_hq else None)
-        restart()
-        raise SetupError(f"Could not add fleet {slug}. If Ergo already has some of its accounts with other "
-                         "passwords (for example from a fleet VM that was rebuilt), drop those accounts first "
-                         "or give the fleet a new ID.") from None
+        activate()
+        write_json(STATE / "answers.json", answers)
     if missing:
         say(f"added human account(s) {', '.join(missing)}; read a password with 'subspace-setup irc-server secret <account>'")
     say(f"fleet {slug} added: {len(bundle['accounts'])} accounts, {len(bundle['channels'])} channels.")
@@ -473,16 +531,10 @@ def remove(slug):
     answers = read_json(STATE / "answers.json")
     fleet_count = len(list((STATE / "fleets").glob("*.json"))) - 1
     api_admins = api_administrators(answers) if hq_enabled(answers, fleet_count) else None
-    previous = path.read_text()
-    path.unlink()
-    try:
-        render(answers, database(answers), api_admins)
-        restart()
-    except SetupError:
-        write_private(path, previous)
-        render(answers, database(answers), api_admins)
-        restart()
-        raise
+    with update_service() as activate:
+        render(answers, database(answers), api_admins, omit_fleet=slug)
+        activate()
+        path.unlink()
     say(f"fleet {slug} removed from the seed list. Its accounts remain in Ergo until you drop them with NickServ.")
 
 

@@ -5131,8 +5131,10 @@ class IrcServerTests(unittest.TestCase):
                     with self.assertRaisesRegex(fleet_setup.SetupError, "Admin roster unavailable"):
                         irc_server.remove("two")
                     self.assertTrue((state / "fleets/two.json").exists())
-                with patch.object(irc_server, "restart",
-                                  side_effect=[fleet_setup.SetupError("Restart failed"), None]):
+                with patch.object(irc_server, "api_administrators", return_value={"new-administrator"}), \
+                        patch.object(irc_server, "check_running_accounts"), \
+                        patch.object(irc_server, "restart",
+                                     side_effect=[fleet_setup.SetupError("Restart failed"), None]):
                     with self.assertRaisesRegex(fleet_setup.SetupError, "Restart failed"):
                         irc_server.remove("two")
                 self.assertTrue((state / "fleets/two.json").exists())

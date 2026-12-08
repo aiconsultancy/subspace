@@ -29,7 +29,7 @@ def commands(database):
             yield parts
 
 
-def check(database, accounts):
+def check(database, accounts, *, candidate=False):
     keys = {b"account.credentials " + name.encode(): name for name in accounts}
     credentials = {}
     for parts in commands(database):
@@ -51,6 +51,8 @@ def check(database, accounts):
                 raise ValueError
     for key, name in keys.items():
         raw = credentials.get(key)
+        if raw is None and candidate:
+            continue
         if raw is None:
             raise ValueError
         entry = json.loads(raw)
@@ -61,8 +63,10 @@ def check(database, accounts):
 
 
 if __name__ == "__main__":
-    database, names = map(Path, sys.argv[1:])
+    database, names, *flags = sys.argv[1:]
     try:
-        check(database, names.read_text(encoding="utf-8").splitlines())
+        candidate = flags == ["--candidate"]
+        accounts = json.loads(names) if candidate else Path(names).read_text(encoding="utf-8").splitlines()
+        check(Path(database), accounts, candidate=candidate)
     except (OSError, ValueError):
         sys.exit("Could not verify existing IRC account credentials for the HQ roster")

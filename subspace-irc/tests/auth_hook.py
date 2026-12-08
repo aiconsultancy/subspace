@@ -248,6 +248,13 @@ def smoke():
                 agent.send("JOIN #org-hq")
                 agent.expect(f" 473 {AGENT} #org-hq ")
             assert account_exists(plain, "hook-member")
+            def check_candidates(*accounts, check=True):
+                return irc_exec("python3", "-I", "/ircd-bin/check-api-accounts.py",
+                                "/ircd/ircd.db", json.dumps(accounts), "--candidate", check=check)
+
+            check_candidates("hook-member", "not-provisioned")
+            collision = check_candidates(AGENT, check=False)
+            assert collision.returncode != 0 and "has local credentials" in collision.stderr
             # A sirc2. password, bound to a key credential, reaches the API too.
             signs_in(plain, "hook-bound-user", "sirc2.valid", "hook-bound").__exit__()
             # Extra fields are ignored; Ergo gets a fresh object with the validated name.
