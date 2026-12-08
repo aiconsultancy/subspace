@@ -15,6 +15,13 @@ use subspace_framework::lucide::IconName;
 impl Render for Page {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = Tokens::current(cx);
+        if !matches!(self.phone.state(), super::phone::State::Closed) {
+            return v_flex()
+                .id("headscale-settings")
+                .min_w_0()
+                .gap_4()
+                .child(self.phone_section(&tokens, cx));
+        }
         let busy = self.working || self.loading;
         v_flex()
             .id("headscale-settings")
@@ -42,10 +49,6 @@ impl Render for Page {
             )
             .children(
                 (!self.unavailable && !self.loading).then(|| self.invite_section(&tokens, cx)),
-            )
-            .children(
-                (!matches!(self.phone, super::phone::State::Cancelled))
-                    .then(|| self.phone_section(&tokens, cx)),
             )
             .children(
                 self.loading
@@ -154,7 +157,7 @@ impl Page {
         let phone = action_button(
             "pair-phone-or-tablet",
             Intent::Neutral,
-            None,
+            Some(IconName::Smartphone),
             "Pair a phone or tablet",
         )
         .disabled(!available || unavailable)

@@ -1,7 +1,8 @@
 //! Keep invite work and feedback available across Settings windows.
 use super::{InviteNetwork, Member, Page, error_message};
 use gpui_kit::{
-    AnyView, AnyWindowHandle, App, AppContext, Context, Entity, Global, WeakEntity, Window,
+    AnyView, AnyWindowHandle, App, AppContext, Context, Entity, Global, IntoElement, Render,
+    WeakEntity, Window,
 };
 use subspace_api_client::{Error, issue_writes::IssueSaveError, signed_in_generation};
 use uuid::Uuid;
@@ -30,7 +31,7 @@ pub(super) fn retained_page(window: &mut Window, cx: &mut App) -> AnyView {
                 }
             });
         }
-        return page.clone().into();
+        return settings_view(page.clone(), cx);
     }
     let message = previous.and_then(|page| page.read(cx).member_invite_message());
     let view = cx.new(|cx| Page::new(window, message, cx));
@@ -38,7 +39,28 @@ pub(super) fn retained_page(window: &mut Window, cx: &mut App) -> AnyView {
         account,
         view: view.clone(),
     });
-    view.into()
+    settings_view(view, cx)
+}
+
+/// The page as one Settings window shows it. The page outlives Settings, so
+/// Pair a phone or tablet closes when this view goes with its window.
+pub(super) struct SettingsView(pub(super) Entity<Page>);
+
+impl Render for SettingsView {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.0.clone()
+    }
+}
+
+fn settings_view(page: Entity<Page>, cx: &mut App) -> AnyView {
+    cx.new(|cx: &mut Context<SettingsView>| {
+        cx.on_release(|view, cx| {
+            view.0.update(cx, |page, cx| page.close_phone_pairing(cx));
+        })
+        .detach();
+        SettingsView(page)
+    })
+    .into()
 }
 
 #[derive(Clone)]

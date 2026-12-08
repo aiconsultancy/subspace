@@ -1,288 +1,224 @@
-//! GPUI-free lifecycle for pairing a phone or tablet.
-use super::{InviteNetwork, Page};
-use gpui_kit::{AppContext as _, ClipboardItem, Context};
-use std::time::Duration;
+//! The lifecycle of Pair a phone or tablet, without GPUI.
+//!
+//! Each opening of the screen is an attempt. Work for an earlier attempt,
+//! such as an invite that arrives after the screen closed, is recognised by
+//! its attempt number and never shown; an invite it created is handed back
+//! for cancelling.
 use subspace_api_client::{
-    Client, Error,
     pairing::{Invite, InviteRecord},
     pairing_link::{LinkParts, PairingLink},
-    signed_in_generation,
 };
 use subspace_framework::core::Secret;
 use url::Url;
 use uuid::Uuid;
 
-const STATUS_INTERVAL: Duration = Duration::from_secs(3);
+/// How often a shown invite's status is read, in countdown ticks.
+pub(super) const STATUS_EVERY_TICKS: u64 = 3;
 
 pub(super) enum State {
+    Closed,
     Creating,
-    Showing { link: Secret, expires_at: u64 },
+    Showing(Shown),
     Expired,
-    Paired { label: String },
-    Failed { message: String },
-    Cancelled,
+    Paired { label: Option<String> },
+    Failed(Failure),
 }
 
-impl State {
-    pub(super) fn fail(&mut self, message: String) {
-        *self = Self::Failed { message };
+/// An issued invite and its pairing link. The link holds the invite and any
+/// Headscale key, so it stays a [`Secret`].
+pub(super) struct Shown {
+    pub(super) id: Uuid,
+    pub(super) link: Secret,
+    pub(super) expires_at: u64,
+    pub(super) sign_in_only: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Failure {
+    /// The profile's private API certificate cannot be pinned.
+    PrivateRoot,
+    /// The API did not issue a usable invite.
+    Issue,
+    /// The invite was revoked or is unknown to the API.
+    Gone,
+}
+
+impl Failure {
+    pub(super) fn message(self) -> &'static str {
+        match self {
+            Self::PrivateRoot => {
+                "Could not read the private API certificate in this device's network profile."
+            }
+            Self::Issue => {
+                "Could not create a pairing invite. Check your connection and try again."
+            }
+            Self::Gone => "This invite can no longer be used. Create a new invite.",
+        }
+    }
+}
+
+/// What the API reports for a shown invite.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Status {
+    Pending,
+    Redeemed { label: Option<String> },
+    Gone,
+}
+
+impl Status {
+    pub(super) fn from_record(record: InviteRecord) -> Self {
+        match (
+            record.redeemed_device,
+            record.redeemed_at,
+            record.revoked_at,
+        ) {
+            (Some(device), _, _) => Self::Redeemed {
+                label: device.label,
+            },
+            (None, Some(_), _) => Self::Redeemed { label: None },
+            (None, None, Some(_)) => Self::Gone,
+            (None, None, None) => Self::Pending,
+        }
+    }
+}
+
+pub(super) struct PhonePairing {
+    state: State,
+    attempt: u64,
+}
+
+impl Default for PhonePairing {
+    fn default() -> Self {
+        Self {
+            state: State::Closed,
+            attempt: 0,
+        }
+    }
+}
+
+impl PhonePairing {
+    pub(super) fn state(&self) -> &State {
+        &self.state
     }
 
-    pub(super) fn renew(&mut self) -> bool {
-        if matches!(self, Self::Expired | Self::Failed { .. }) {
-            *self = Self::Creating;
-            true
-        } else {
-            false
+    /// Starts a new invite unless one is being created or shown. Returns the
+    /// attempt that its results must name.
+    pub(super) fn open(&mut self) -> Option<u64> {
+        if matches!(self.state, State::Creating | State::Showing(_)) {
+            return None;
+        }
+        self.attempt += 1;
+        self.state = State::Creating;
+        Some(self.attempt)
+    }
+
+    /// Shows an issued invite or its failure. An invite for an attempt that
+    /// is no longer current is returned so that it can be cancelled.
+    pub(super) fn created(&mut self, attempt: u64, result: Result<Shown, Failure>) -> Option<Uuid> {
+        if attempt != self.attempt || !matches!(self.state, State::Creating) {
+            return result.ok().map(|shown| shown.id);
+        }
+        self.state = match result {
+            Ok(shown) => State::Showing(shown),
+            Err(failure) => State::Failed(failure),
+        };
+        None
+    }
+
+    /// Whether `attempt` is still creating or showing its invite.
+    pub(super) fn is_live(&self, attempt: u64) -> bool {
+        attempt == self.attempt && matches!(self.state, State::Creating | State::Showing(_))
+    }
+
+    /// The invite whose status is due, when `attempt` is showing one.
+    pub(super) fn shown_invite(&self, attempt: u64) -> Option<Uuid> {
+        match &self.state {
+            State::Showing(shown) if attempt == self.attempt => Some(shown.id),
+            _ => None,
         }
     }
 
     pub(super) fn tick(&mut self, now: u64) {
-        if matches!(self, Self::Showing { expires_at, .. } if *expires_at <= now) {
-            *self = Self::Expired;
+        if matches!(&self.state, State::Showing(shown) if shown.expires_at <= now) {
+            self.state = State::Expired;
         }
     }
 
-    pub(super) fn status(&mut self, redeemed_device: Option<(String, String)>) {
-        if let (Self::Showing { .. }, Some((_, label))) = (&self, redeemed_device) {
-            *self = Self::Paired { label };
+    /// Applies the API's status of invite `id`, if it is still shown.
+    pub(super) fn status(&mut self, id: Uuid, status: Status) {
+        if !matches!(&self.state, State::Showing(shown) if shown.id == id) {
+            return;
+        }
+        match status {
+            Status::Pending => {}
+            Status::Redeemed { label } => self.state = State::Paired { label },
+            Status::Gone => self.state = State::Failed(Failure::Gone),
         }
     }
 
-    pub(super) fn cancel(&mut self) -> bool {
-        let unused = matches!(self, Self::Showing { .. });
-        *self = Self::Cancelled;
-        unused
+    /// Closes the screen. Returns the shown invite, which is still unused as
+    /// far as this device knows, for cancelling.
+    pub(super) fn close(&mut self) -> Option<Uuid> {
+        self.attempt += 1;
+        match std::mem::replace(&mut self.state, State::Closed) {
+            State::Showing(shown) => Some(shown.id),
+            _ => None,
+        }
     }
 
     pub(super) fn remaining_seconds(&self, now: u64) -> Option<u64> {
-        match self {
-            Self::Showing { expires_at, .. } => Some(expires_at.saturating_sub(now)),
+        match &self.state {
+            State::Showing(shown) => Some(shown.expires_at.saturating_sub(now)),
             _ => None,
         }
     }
 
     pub(super) fn link(&self) -> Option<&Secret> {
-        match self {
-            Self::Showing { link, .. } => Some(link),
-            _ => None,
-        }
-    }
-
-    pub(super) fn label(&self) -> Option<&str> {
-        match self {
-            Self::Paired { label } => Some(label),
-            _ => None,
-        }
-    }
-
-    pub(super) fn error(&self) -> Option<&str> {
-        match self {
-            Self::Failed { message } => Some(message),
+        match &self.state {
+            State::Showing(shown) => Some(&shown.link),
             _ => None,
         }
     }
 }
 
-impl Page {
-    // qual:allow(iosp) reason: "The state transition and its entity-owned poller start together so no invite can be shown without being watched."
-    pub(super) fn start_phone_pairing(&mut self, cx: &mut Context<Self>) {
-        if self.working
-            || self.loading
-            || !matches!(
-                self.phone,
-                State::Cancelled | State::Expired | State::Failed { .. }
-            )
-            || matches!(self.invite_network, InviteNetwork::Unavailable)
-        {
-            return;
-        }
-        if matches!(self.phone, State::Expired | State::Failed { .. }) {
-            self.phone.renew();
-        }
-        self.phone = State::Creating;
-        self.phone_invite_id = None;
-        let network = self.invite_network.clone();
-        let generation = signed_in_generation();
-        cx.notify();
-        Self::watch_phone_invite(generation, cx);
-        cx.spawn(async move |page, cx| {
-            let result = cx
-                .background_spawn(async move {
-                    let api = Client::new()?;
-                    if generation != signed_in_generation() {
-                        return Err(Error::SignInNeeded);
-                    }
-                    let coordinator = match network {
-                        InviteNetwork::Managed(origin) => Some(origin),
-                        InviteNetwork::Separate => None,
-                        InviteNetwork::Unavailable => return Err(Error::NotFound),
-                    };
-                    let invite = api.issue_phone_invite(coordinator.as_deref())?;
-                    let link = pairing_link(&api, &invite)?;
-                    Ok::<_, Error>((invite, link))
-                })
-                .await;
-            _ = page.update(cx, |page, cx| {
-                if generation != signed_in_generation() {
-                    page.phone = State::Cancelled;
-                } else {
-                    page.finish_phone_invite(result);
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+/// Builds the shown invite and its `subspace://pair#…` link. A managed
+/// invite carries its Headscale coordinator and key; a sign-in invite carries
+/// neither, even if the API returned a grant.
+pub(super) fn shown(
+    invite: &Invite,
+    api: &Url,
+    managed: bool,
+    ca_fingerprint: Option<&str>,
+) -> Result<Shown, Failure> {
+    let id = invite.invite_id.ok_or(Failure::Issue)?;
+    let grant = invite.network().filter(|_| managed);
+    if managed && grant.is_none() {
+        return Err(Failure::Issue);
     }
-
-    fn finish_phone_invite(&mut self, result: Result<(Invite, Secret), Error>) {
-        match result {
-            Ok((invite, link)) => match invite.invite_id {
-                Some(id) => {
-                    self.phone_invite_id = Some(id);
-                    self.phone = State::Showing {
-                        link,
-                        expires_at: invite.expires_at().timestamp().max(0) as u64,
-                    };
-                }
-                None => {
-                    self.phone = State::Failed {
-                        message: "Could not read the pairing invite.".into(),
-                    }
-                }
-            },
-            Err(_) => {
-                self.phone_invite_id = None;
-                self.phone = State::Failed {
-                    message:
-                        "Could not create a pairing invite. Check your connection and try again."
-                            .into(),
-                };
-            }
-        }
-    }
-
-    fn watch_phone_invite(generation: Option<u64>, cx: &mut Context<Self>) {
-        cx.spawn(async move |page, cx| {
-            loop {
-                cx.background_executor().timer(STATUS_INTERVAL).await;
-                if generation != signed_in_generation() {
-                    _ = page.update(cx, |page, cx| {
-                        page.phone = State::Cancelled;
-                        page.phone_invite_id = None;
-                        cx.notify();
-                    });
-                    break;
-                }
-                let current = page.update(cx, |page, _| {
-                    (
-                        page.phone_invite_id,
-                        matches!(page.phone, State::Creating | State::Showing { .. }),
-                    )
-                });
-                let Ok((Some(id), true)) = current else {
-                    if matches!(current, Ok((None, true))) {
-                        continue;
-                    }
-                    break;
-                };
-                let result = cx
-                    .background_spawn(async move { Client::new()?.own_pairing_invite(id) })
-                    .await;
-                let pending = page.update(cx, |page, cx| page.update_phone_status(id, result, cx));
-                if !matches!(pending, Ok(true)) {
-                    break;
-                }
-            }
-        })
-        .detach();
-    }
-
-    fn update_phone_status(
-        &mut self,
-        id: Uuid,
-        result: Result<InviteRecord, Error>,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if self.phone_invite_id != Some(id) {
-            return false;
-        }
-        match result {
-            Ok(record) if record.redeemed_device.is_some() => {
-                let Some(device) = record.redeemed_device else {
-                    return false;
-                };
-                let label = device.label.unwrap_or_else(|| "an unnamed device".into());
-                self.phone.status(Some((device.id.to_string(), label)));
-                cx.notify();
-                false
-            }
-            Ok(record) if record.revoked_at.is_some() => {
-                self.phone
-                    .fail("This invite is no longer available.".into());
-                cx.notify();
-                false
-            }
-            Err(Error::NotFound) => {
-                self.phone
-                    .fail("This invite is no longer available.".into());
-                cx.notify();
-                false
-            }
-            _ => {
-                self.phone.tick(unix_now());
-                cx.notify();
-                matches!(self.phone, State::Showing { .. })
-            }
-        }
-    }
-
-    pub(super) fn renew_phone_invite(&mut self, cx: &mut Context<Self>) {
-        self.start_phone_pairing(cx);
-    }
-
-    pub(super) fn close_phone_pairing(&mut self, cx: &mut Context<Self>) {
-        let cancel = self.phone.cancel();
-        let id = cancel.then_some(self.phone_invite_id).flatten();
-        self.phone_invite_id = None;
-        cx.notify();
-        if let Some(id) = id {
-            cx.spawn(async move |_, cx| {
-                let _ = cx
-                    .background_spawn(async move {
-                        let _ = Client::new()?.cancel_own_pairing_invite(id);
-                        Ok::<(), Error>(())
-                    })
-                    .await;
-            })
-            .detach();
-        }
-    }
-
-    pub(super) fn copy_phone_link(&self, cx: &mut Context<Self>) {
-        if let Some(link) = self.phone.link() {
-            cx.write_to_clipboard(ClipboardItem::new_string(link.expose().to_owned()));
-        }
-    }
-}
-
-fn pairing_link(api: &Client, invite: &Invite) -> Result<Secret, Error> {
-    let api_url = Url::parse(api.api_origin()).map_err(|_| Error::InvalidResponse)?;
-    let grant = invite.network();
     let control = grant
         .map(|grant| Url::parse(grant.coordinator()))
         .transpose()
-        .map_err(|_| Error::InvalidResponse)?;
+        .map_err(|_| Failure::Issue)?;
+    let expires_at = u64::try_from(invite.expires_at().timestamp()).map_err(|_| Failure::Issue)?;
     let link = PairingLink::new(LinkParts {
-        api: &api_url,
+        api,
         invite: invite.code().expose(),
-        expires_at: invite.expires_at().timestamp().max(0) as u64,
+        expires_at,
         control: control.as_ref(),
         key: grant.map(|grant| grant.key().expose()),
-        ca_fingerprint: None,
+        ca_fingerprint,
     })
-    .map_err(|_| Error::InvalidResponse)?;
-    Ok(link.encode())
+    .map_err(|_| Failure::Issue)?;
+    Ok(Shown {
+        id,
+        link: link.encode(),
+        expires_at,
+        sign_in_only: !managed,
+    })
+}
+
+pub(super) fn countdown(seconds: u64) -> String {
+    format!("Expires in {}:{:02}", seconds / 60, seconds % 60)
 }
 
 pub(super) fn unix_now() -> u64 {
@@ -293,54 +229,4 @@ pub(super) fn unix_now() -> u64 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::State;
-    use subspace_framework::core::Secret;
-
-    fn now() -> u64 {
-        1_800_000_000
-    }
-
-    #[test]
-    fn showing_expires_and_can_be_renewed() {
-        let mut state = State::Showing {
-            link: Secret::new("private-link"),
-            expires_at: now() + 300,
-        };
-        assert_eq!(state.remaining_seconds(now()), Some(300));
-        state.tick(now() + 300);
-        assert!(state.remaining_seconds(now()).is_none());
-        assert!(state.renew());
-        assert!(state.link().is_none());
-    }
-
-    #[test]
-    fn redeemed_status_pairs_with_label_and_does_not_cancel() {
-        let mut state = State::Showing {
-            link: Secret::new("private-link"),
-            expires_at: now() + 300,
-        };
-        state.status(Some(("device-id".into(), "Test phone".into())));
-        assert_eq!(state.label(), Some("Test phone"));
-        assert!(!state.cancel());
-    }
-
-    #[test]
-    fn close_only_requests_cancellation_for_showing_invite() {
-        let mut state = State::Creating;
-        assert!(!state.cancel());
-        let mut state = State::Showing {
-            link: Secret::new("private-link"),
-            expires_at: now() + 300,
-        };
-        assert!(state.cancel());
-    }
-
-    #[test]
-    fn failed_state_can_be_retried() {
-        let mut state = State::Creating;
-        state.fail("Unavailable".into());
-        assert_eq!(state.error(), Some("Unavailable"));
-        assert!(state.renew());
-    }
-}
+mod tests;

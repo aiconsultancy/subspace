@@ -4,6 +4,7 @@ mod invite;
 mod lifecycle;
 mod member_invite;
 mod phone;
+mod phone_flow;
 mod phone_view;
 mod view;
 
@@ -48,8 +49,8 @@ struct Page {
     invite_network: InviteNetwork,
     browser_url: Option<url::Url>,
     browser_invite: browser::BrowserInvite,
-    phone: phone::State,
-    phone_invite_id: Option<Uuid>,
+    phone: phone::PhonePairing,
+    phone_qr: Option<std::sync::Arc<gpui_kit::Image>>,
     selected: Option<Uuid>,
     devices: Vec<Device>,
     loading: bool,
@@ -83,8 +84,8 @@ impl Page {
             invite_network: InviteNetwork::Unavailable,
             browser_url: None,
             browser_invite: browser::BrowserInvite::None,
-            phone: phone::State::Cancelled,
-            phone_invite_id: None,
+            phone: phone::PhonePairing::default(),
+            phone_qr: None,
             selected,
             devices: Vec::new(),
             loading: true,
