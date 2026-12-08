@@ -332,14 +332,43 @@ mod retry_tests {
         wait(&hub, |snapshot| {
             matches!(snapshot.status(), HubStatus::Error(_))
         });
-        let shared = &hub.0;
-        let mut state = super::lock(&shared.state);
-        assert!(shared.retry_catalogue(&mut state));
-        drop(state);
+        retry_catalogue(&hub);
 
         let connected = wait(&hub, |snapshot| snapshot.status() == &HubStatus::Ready);
         assert!(connected.me().is_some());
         hub.stop();
+    }
+
+    #[test]
+    fn a_signal_after_a_transient_error_is_latched_for_the_next_bootstrap() {
+        let calls = AtomicUsize::new(0);
+        let mock = Mock::new(move |request| match calls.fetch_add(1, Ordering::SeqCst) {
+            0 => (503, String::new()),
+            1 => (401, String::new()),
+            _ => common(request),
+        });
+        let client = Client::loopback(&format!("{}/api", mock.base_url()), None)
+            .unwrap()
+            .without_live();
+        let hub = Hub::from_client(client, crate::PROFILE_NAME);
+
+        wait(&hub, |snapshot| {
+            matches!(snapshot.status(), HubStatus::Error(_))
+        });
+        // The retry is still available, so the hub has never reached Ready;
+        // the signal must be held for the next bootstrap.
+        hub.reconnect_when(|| true);
+        retry_catalogue(&hub);
+
+        let connected = wait(&hub, |snapshot| snapshot.status() == &HubStatus::Ready);
+        assert!(connected.me().is_some());
+        hub.stop();
+    }
+
+    fn retry_catalogue(hub: &Hub) {
+        let shared = &hub.0;
+        let mut state = super::lock(&shared.state);
+        assert!(shared.retry_catalogue(&mut state));
     }
 }
 

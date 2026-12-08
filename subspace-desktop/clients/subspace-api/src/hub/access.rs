@@ -50,7 +50,9 @@ impl Hub {
             state.changed();
             self.0
                 .enqueue(&mut state, Task::Bootstrap, ReadPriority::Visible);
-        } else if state.snapshot.status == HubStatus::Loading || state.snapshot.list_loading {
+        } else {
+            // The retry is still available, so the hub has never reached
+            // Ready; holding the signal for the next bootstrap is safe.
             state.initial_access_ready = true;
         }
     }
