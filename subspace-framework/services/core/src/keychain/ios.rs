@@ -17,8 +17,7 @@ use keyring_core::api::CredentialStoreApi;
 
 use super::{KeychainError, StoreError};
 
-static STORE: LazyLock<Arc<Store>> =
-    LazyLock::new(|| Store::new().expect("the iOS protected keychain store is always available"));
+static STORE: LazyLock<Option<Arc<Store>>> = LazyLock::new(|| Store::new().ok());
 
 pub(super) fn get(service: &str, account: &str) -> Result<String, StoreError> {
     Ok(entry(service, account)?.get_password()?)
@@ -43,6 +42,7 @@ pub(super) fn find(_pattern: &str) -> Result<Vec<String>, KeychainError> {
 }
 
 fn entry(service: &str, account: &str) -> Result<keyring_core::Entry, StoreError> {
+    let store = STORE.as_ref().ok_or(StoreError::Other)?;
     let modifiers = HashMap::from([("access-policy", "after-first-unlock-this-device-only")]);
-    Ok(STORE.build(service, account, Some(&modifiers))?)
+    Ok(store.build(service, account, Some(&modifiers))?)
 }
