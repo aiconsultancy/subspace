@@ -1541,15 +1541,15 @@ or backslash, uppercase host, IPv4 shorthand, leading zeros, percent escape in t
 host or port 0. A non-ASCII host is rejected; write its punycode form. The
 outcomes for edge cases are:
 
-| `api` in the link | Outcome |
-| --- | --- |
-| `https://[0:0::1]` | Rejected: canonical form is `[::1]` |
-| `https://[::A]` | Rejected: canonical form is `[::a]` |
-| `https://example.com:08443` | Rejected: canonical port is `8443` |
-| `https://010.0.0.1` | Rejected: a leading zero is read as octal, so the canonical host is `8.0.0.1` |
-| `https://ex%61mple.com` | Rejected: canonical host is `example.com` |
-| `https://example.com.` | Accepted: the trailing dot is kept as written |
-| `https://[::1]:8443` | Accepted |
+| `api` in the link           | Outcome                                                                       |
+| --------------------------- | ----------------------------------------------------------------------------- |
+| `https://[0:0::1]`          | Rejected: canonical form is `[::1]`                                           |
+| `https://[::A]`             | Rejected: canonical form is `[::a]`                                           |
+| `https://example.com:08443` | Rejected: canonical port is `8443`                                            |
+| `https://010.0.0.1`         | Rejected: a leading zero is read as octal, so the canonical host is `8.0.0.1` |
+| `https://ex%61mple.com`     | Rejected: canonical host is `example.com`                                     |
+| `https://example.com.`      | Accepted: the trailing dot is kept as written                                 |
+| `https://[::1]:8443`        | Accepted                                                                      |
 
 Error precedence is fixed. The fragment is read in order first: the raw size,
 the prefix, empty, malformed, repeated and unknown fields, and percent escapes
