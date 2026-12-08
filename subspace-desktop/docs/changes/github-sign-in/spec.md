@@ -61,11 +61,12 @@ Headless, no GPUI, depends only on services.
   `github_sign_in::status`). The browser opens with `open_url`; after a
   browser sign-in the window comes to the front (`activate(true)`). A device
   code never opens the browser by itself.
-- Settings, every page with `ConnectionField::GitHubCredentials`: **GitHub
-  accounts** lists each account with its source, **Sign out** for signed-in
-  ones, **Sign in with GitHub** and the running sign-in's status. Sign-in and
-  sign-out apply at once; the copy says so. The **Account** select lists
-  every account and still waits for Save.
+- Settings › Application › Account, **GitHub** section (see
+  [One sign-in on Account](#one-sign-in-on-account)): **GitHub accounts**
+  lists each account with its source, **Sign out** for signed-in ones,
+  **Sign in with GitHub** and the running sign-in's status. Sign-in and
+  sign-out apply at once; the copy says so. The **Active account** select
+  lists every account and still waits for Save.
 - Chat: `Event::SignInRequired(SignInOffer)`. No account, an expired or
   rejected sign-in, or a rejected non-active gh account offer the in-app
   sign-in (the shared status shows under the error, and the panel reconnects
@@ -81,3 +82,42 @@ stable release without it and passes it only to the packaging.
 `package-macos.sh` passes it only to the Cargo build, warns without it, and
 fails if the built executable does not contain it (a stale build cache).
 `build.rs` declares `cargo:rerun-if-env-changed`.
+
+## One sign-in on Account
+
+- **Where Account shows.** The Settings tree lists **Application ›
+  Account** when the product registers its own account provider or when any
+  included Space or Settings extension declares
+  `ConnectionField::GitHubCredentials` (`github_credentials::used`). The
+  Subspace App always has one: PRs and Actions declare it, and so do Copilot
+  Agents and the Web Spaces page.
+- **Account page.** The app's own account, when there is one, then the
+  **GitHub** section (`settings-github`): **GitHub accounts**
+  (`settings-github-accounts`, unchanged rows and Sign in with GitHub), the
+  **Active account** select (`settings-github-account`, the same shared
+  `Choice` draft) and its note, then **Advanced**: a native GPUI Kit
+  `Collapsible` with an `IconButton` disclosure (`settings-github-advanced`,
+  `aria-expanded`), the treatment chat failure details use. It holds the
+  **GitHub token** field and its `GH_TOKEN` note, and starts open while a
+  token is saved, because that token overrides the accounts. Whether it is
+  open is presentation, not part of the draft. The page description names
+  what the page holds; the app account's note no longer says it does not
+  change the GitHub sign-in, but that GitHub has its own section below.
+- **Space and extension pages.** `ConnectionField::GitHubCredentials` and
+  `SettingsExtension::with_github_credentials` render one line,
+  **GitHub account** (`settings-github-summary`, a labelled group named
+  after what it shows): the login the Active account draft holds, so a
+  choice not yet saved shows too, with its source (Signed in, Sign-in
+  expired, GitHub CLI), or **No account chosen**; and **Go to Account**
+  (`settings-github-open-account`), a neutral `action_button` with the
+  KeyRound glyph that selects Account in the tree, as **Developer
+  settings…** selects Developer. A note says GitHub is set up once there.
+  It stays available on a Space that is turned off: GitHub is not that
+  Space's to lock. Favourite repositories stay on the Space pages.
+- **No OAuth App.** Account lists the `gh` accounts with no sign-in or
+  sign-out, and its note says to run `gh auth login` in a terminal and
+  reopen Settings. Following the Framework rule, nothing names Sign in with
+  GitHub; the Space line never does either way.
+- **Copy elsewhere.** Errors and guidance that said "in Settings" now say
+  "in Settings › Account" (credentials, the updater, transport and Copilot
+  session logs), only where they already named Sign in with GitHub.

@@ -22,8 +22,10 @@ guide and the keyboard shortcuts. Copilot can read the same guide through
 
 ## Before you start
 
-1. Sign in to GitHub: in **Settings > Spaces > PRs**, choose **Sign in with
-   GitHub** and approve Subspace on GitHub. Subspace uses the first credential
+1. Sign in to GitHub: in **Settings > Application > Account**, under
+   **GitHub**, choose **Sign in with GitHub** and approve Subspace on GitHub.
+   **Settings > Spaces > PRs** shows the active account, with **Go to
+   Account**. Subspace uses the first credential
    that it finds: `GH_TOKEN`, then `GITHUB_TOKEN`, then `github.token` in
    `config.json`, then the chosen account's sign-in, then its `gh` CLI login.
    You can also run `gh auth login` instead.
@@ -94,10 +96,12 @@ Involved add the same `repo:` qualifiers to their searches.
 The favourites are the `repos` list that Actions, Copilot Agents and the agent
 tools share. Manage them here or in Settings:
 
-- **Repositories…** (star icon, `Shift+F`) opens a search. With nothing typed
-  it lists your favourites, then **Your repositories**: the repositories you
-  own or belong to, most recently pushed first. Typing searches GitHub
-  (**GitHub results**). A filled star marks a favourite.
+- **Repositories…** (star icon, `Shift+F`) opens the picker. It lists your
+  favourites and repositories you can access through the active GitHub
+  account's organisation memberships, most recently pushed first. Type to
+  find an organisation or repository by name. Turn on **Search all GitHub**
+  to look for a personal repository or a repository outside your organisations.
+  A filled star marks a favourite.
 - Pick a repository (click, or the arrows and Enter) to star or unstar it. The
   search stays open. Each change is saved at once to the config file, and
   All open, Actions, Copilot Agents and the agent tools follow it without a
@@ -137,7 +141,7 @@ Subspace shows the pull requests that it saved on the last run first, then
 refreshes them from GitHub. It keeps the saved lists in `github-cache.json`.
 
 - **Cannot load GitHub**: Subspace could not read the account. A message such as
-  `No GitHub accounts found. Sign in with GitHub in Settings, …` explains why.
+  `No GitHub accounts found. Sign in with GitHub in Settings › Account, …` explains why.
 - **Showing saved results. Refresh failed:** the section kept its saved list.
 - **Cannot load this section**: no saved list exists and the load failed.
 
@@ -498,8 +502,7 @@ Open **Settings > Boards > PRs**.
 | **Enabled** | On | Save applies the board choice without a restart. |
 | **Background updates** | On | Save applies without a restart. Off pauses automatic reads. Manual reload and opening the board still load data. |
 | **Update interval** | **Default** | **Default**, 30 seconds, 1, 2, 5, 10, 15 and 30 minutes, or 1 hour. **Default** keeps the 5 minute refresh age. |
-| **Account** | Not set | Choose a `gh` account (**Choose a gh account**), or see **No gh accounts found**. Restart Subspace to apply the account to other GitHub boards and Copilot chat. |
-| **GitHub token** | Not set | The input never shows a saved token. **Clear saved token** removes it on Save. `GH_TOKEN` and `GITHUB_TOKEN` take priority. |
+| **GitHub account** | The active account | One line: the account chosen in **Settings > Application > Account**, where its token comes from, and **Go to Account**, which opens that page. GitHub is signed in there once for every Space: the accounts, **Sign in with GitHub**, the **Active account** and, under **Advanced**, the **GitHub token**. |
 | **Favourite repositories** | Empty | The repositories of **All open**. Shared with Actions, Copilot Agents and the agent tools. **Remove** takes one out; **Add repository…** opens the same search as **Repositories…**. Save applies the list without a restart. |
 
 Background updates also need the global **Load and refresh boards
@@ -512,7 +515,7 @@ change them. They are not Settings fields.
 
 | Symptom | Check |
 | --- | --- |
-| **Cannot load GitHub** | Choose **Sign in with GitHub** in Settings, run `gh auth login`, or set `GH_TOKEN`. Press `r`; restart Subspace after a token change. |
+| **Cannot load GitHub** | Choose **Sign in with GitHub** in **Settings > Application > Account**, run `gh auth login`, or set `GH_TOKEN`. Press `r`; restart Subspace after a token change. |
 | **Showing saved results. Refresh failed:** | Read the error. Press `r` to try again. Check the token and network. |
 | **Cannot load this section** | The first load of the section failed. Read the error. Check the token scopes and any SSO authorization for your organization. |
 | A pull request is missing. | The board shows open pull requests that match the section search, newest 50 only. Items in organizations that need SSO authorization can be missing until the token is authorized. |

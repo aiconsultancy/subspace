@@ -43,3 +43,26 @@ unchanged.
   and **Open GitHub** through `links::open`; no token, code or secret is
   logged.
 - [x] Testing and evidence: see [delivery](delivery.md).
+
+## Follow-up: one sign-in on Account
+
+- [x] Account lists GitHub whenever a Space or extension declares the
+  shared credentials, with or without the app's own account.
+- [x] Account's GitHub section: accounts, Sign in with GitHub, Active
+  account, token under a native `Collapsible` Advanced disclosure.
+- [x] One line on PRs, Actions, Copilot Agents and Web Spaces: the active
+  account with **Go to Account**; favourite repositories unchanged.
+- [x] No OAuth App: gh accounts and how to add one, no sign-in button.
+- [x] Copy: settings help, the Account note, errors naming Settings ›
+  Account; README credentials; settings, PRs, Actions, Copilot Agents and
+  Web Spaces guides; the UI catalogue; the Collapsible and sign-in gallery
+  cards' `used_in`.
+- [x] Tests: Framework Settings (Account section, the line, navigation to
+  Account, draft follow-through, no-OAuth build), Desktop declarations.
+- [x] Evidence with `make capture` in Twilight Two.
+
+Board checklist for PRs, Actions and Copilot Agents: only their Settings
+page changes, from the full credentials block to the one line, through the
+same `ConnectionField::GitHubCredentials` declaration; no board-ID
+dispatch. Sign-in stays outside the Save draft and the copy says so. Their
+Help guides name Settings › Application › Account.

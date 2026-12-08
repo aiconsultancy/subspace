@@ -1,0 +1,10 @@
+{
+  "title": "Repository search defaults to your organisations",
+  "description": "Search all GitHub widens the current query without closing the picker.",
+  "layout": "side-by-side",
+  "crop": [300, 91, 653, 409],
+  "panels": [
+    {"image": "before-query.png"},
+    {"image": "organisation-query.png"}
+  ]
+}

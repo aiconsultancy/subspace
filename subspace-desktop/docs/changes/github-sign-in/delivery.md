@@ -59,3 +59,49 @@ real browser.
 - Device flow is disabled on the app today; GitHub answers
   `device_flow_disabled`, which the UI explains.
 - Revocation (`DELETE /applications/{client_id}/grant`).
+
+## Follow-up: one sign-in on Account
+
+### Checks
+
+- Framework (`subspace-shell`): `view/github_credentials/tests.rs` (every
+  Space and the extension show the line with the active account, Go to
+  Account opens Account, which holds the one draft; choosing an account on
+  Account shows on every Space before Save; clear and replace stay in the
+  draft), `sign_in_tests.rs` (sign-in states on Account; the no-OAuth build
+  has no sign-in on Account or on the Space line), `connection_tests.rs`
+  (form labels and order, Account listed without an account provider,
+  Advanced closed with no saved token and opening on click, a turned-off
+  Space still reaching Account).
+- Desktop (`subspace`): `settings_tests.rs` checks that PRs, Actions,
+  Copilot Agents (with `copilot`) and the Web Spaces page are the ones that
+  take GitHub from Account.
+
+### Evidence
+
+Captured with `make capture` in Twilight Two, 1440 × 900, fixture `gh`
+accounts `octo-dev` and `octo-dev_acme`; the fixture signs in as `mona`.
+The before images are from an `origin/main` build of the same day; that
+build lists no Account page, as capture builds have no app account.
+
+![Before: Settings › Space › PRs with the full GitHub accounts block](evidence/before-account-settings-prs.png)
+
+![After: Settings › Space › PRs with one GitHub account line and Go to Account; favourite repositories unchanged](evidence/after-account-settings-prs.png)
+
+![Before: Settings › Web Spaces with the full accounts, account and token block](evidence/before-account-web-spaces.png)
+
+![After: Settings › Web Spaces with the one GitHub account line](evidence/after-account-web-spaces.png)
+
+![After: Go to Account opens Application › Account, with the GitHub section and gh accounts](evidence/after-account-gh-accounts.png)
+
+![After integration with current main: GitHub in Application › Account](evidence/after-account-current.png)
+
+![After: Advanced open, with the GitHub token field and its note](evidence/after-account-advanced.png)
+
+![After: signed in as the fixture account with Sign out, no Save needed](evidence/after-account-signed-in.png)
+
+![After, without gh: no accounts yet, with Sign in with GitHub](evidence/after-account-signed-out.png)
+
+![After, without gh: the PRs line says No account chosen](evidence/after-account-settings-prs-no-account.png)
+
+![After, no OAuth App (SUBSPACE_GITHUB_OAUTH_CLIENT_ID= make capture): gh accounts, how to add one, no sign-in button](evidence/after-account-no-oauth-app.png)

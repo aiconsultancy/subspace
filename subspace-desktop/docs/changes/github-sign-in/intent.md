@@ -21,3 +21,19 @@ Owner decisions:
 The design follows Zed's sign-in (loopback listener, `open_url`, activate the
 window on return, a credentials provider with a development store and a test
 fake), adapted to GitHub's OAuth App flow with PKCE.
+
+## Follow-up: one sign-in on Account
+
+The first delivery put **GitHub accounts**, the account select and the token
+on every page that uses GitHub (PRs, Actions, Copilot Agents and Web
+Spaces), so the same controls appeared four times and it was unclear where
+GitHub was set up. The owner asked for GitHub to be signed in once, on
+**Settings › Application › Account**, with every Space following it:
+
+- Account gains a **GitHub** section: the accounts with **Sign in with
+  GitHub** and **Sign out**, the active account, and the token under an
+  **Advanced** disclosure.
+- Each page that uses GitHub shows one line: the active account and a way
+  to Account. Favourite repositories stay where they are.
+- A build without an OAuth App lists the `gh` accounts, says how to add one
+  and offers no sign-in.

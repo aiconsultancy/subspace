@@ -69,3 +69,33 @@ fn a_build_without_copilot_has_no_space_or_settings() {
             .all(|board| board.id != id)
     );
 }
+
+/// GitHub is signed in once, on Settings › Account: the Spaces and the
+/// Settings page that declare the shared credentials are what list Account,
+/// so it is there even in a build without the app's own account.
+#[test]
+fn the_github_spaces_and_web_spaces_take_github_from_account() {
+    let mut using: Vec<_> = super::board_registrations()
+        .iter()
+        .filter(|board| {
+            board
+                .connection_settings()
+                .fields()
+                .contains(&Field::GitHubCredentials)
+        })
+        .map(|board| board.id)
+        .collect();
+    using.sort_unstable();
+    let expected: &[&str] = if cfg!(feature = "copilot") {
+        &["actions", "github", "github-copilot-agents"]
+    } else {
+        &["actions", "github"]
+    };
+    assert_eq!(using, expected);
+    let pages: Vec<_> = super::SETTINGS_EXTENSIONS
+        .iter()
+        .filter(|extension| extension.has_github_credentials())
+        .map(|extension| extension.id)
+        .collect();
+    assert_eq!(pages, ["web-boards"]);
+}
