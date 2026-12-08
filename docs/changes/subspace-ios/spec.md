@@ -107,16 +107,20 @@ If redemption fails or its response is lost, the app follows the API's
 redemption contract (`subspace-api/src/pairing.ts`). While the invite may
 still be usable, it retries with the same invite and certificate, then checks
 with a freshly signed `GET /api/v1/me`; a 200 confirms pairing. It asks for a
-new link only after the invite is refused as unusable and a fresh
-`GET /api/v1/me` still returns 401. Until then the pending identity survives
-restarts and a new link does not overwrite it; a new link pairs with a new
-key. The app discards the invite and pre-auth key once pairing is confirmed
-or abandoned.
+new link only when the API refuses the invite with the
+`pairing-invite-unusable` problem type and a fresh `GET /api/v1/me`, signed
+with the profile's audience and the device clock checked against the API's
+`Date` header, still returns 401. Until then the pending identity survives
+restarts, a new link does not overwrite it, and the app shows that it is
+still confirming. A new link pairs with a new key; an abandoned pending key is
+deleted only once a later pairing is confirmed. The app discards the invite
+and pre-auth key once pairing is confirmed or abandoned. When the API then
+refuses an invite, the app says the invite can no longer be used, since the
+API does not say why.
 
-The app reports an expired link from `exp` before contacting the API,
-allowing the device token profile's clock tolerance, since the API judges
-expiry by its own clock. Any other refused invite shows that the invite can
-no longer be used and asks for a new link, since the API does not say why. Pairing to a
+Before contacting the API, the app reports an expired link from `exp`,
+allowing 5 minutes of clock skew, since the API judges expiry by its own
+clock and a fresh install has not read the token profile yet. Pairing to a
 second deployment is out of scope; pairing again replaces the identity
 after confirmation.
 
@@ -193,8 +197,10 @@ credentials.
 The API removes a revoked device's Headscale node, so a device whose only
 route is the embedded network may never hear the revocation. Unreachable
 servers and network errors never wipe data: the app shows that it cannot
-reach the deployment and keeps retrying. The member can remove the app's
-data on the device with **Unpair** in Settings, which needs no network. The
+reach the deployment and keeps retrying. **Unpair** in Settings first asks
+the API to revoke the device when it can reach it, then removes the app's
+data either way, so it also works with no network; when the API could not be
+reached, it tells the member to revoke the device from Desktop. The
 member's other devices keep working.
 
 ### REQ-10: iPad
@@ -254,7 +260,11 @@ issues.
   the API only (not over IRC), lost-response recovery follows the API's
   redemption contract, expiry allows the clock tolerance, an embedded-only
   device that cannot be reached keeps its data with a local **Unpair**, and
-  A-19 was added.
+  A-19 was added. A third round: one rule for when to ask for a new link
+  (typed refusal plus a checked `GET /api/v1/me` 401), a fixed 5-minute skew
+  allowance for the local expiry check, deletion of an abandoned pending key
+  only after a later pairing is confirmed, and **Unpair** revoking through the
+  API when reachable.
 
 ## Exclusions and unresolved decisions
 

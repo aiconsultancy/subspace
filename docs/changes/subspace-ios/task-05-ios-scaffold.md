@@ -25,7 +25,7 @@ Scaffold the app. Covers REQ-10.
 - [ ] One folder per subsystem (`App`, `Core`, `Pairing`, `Network`, `Issues`, `Channels`, `Settings`), each with an `AGENTS.md` naming what lives there and its traps; `subspace-ios/AGENTS.md` with the subsystem table, rules and test tiers; area docs under `docs/`.
 - [ ] A minimal SwiftUI app shell: a tab bar on iPhone and a sidebar on iPad with empty Channels and Issues screens.
 - [ ] Test plans by tier (`Unit`, `Smoke`) and a `tiers.json`.
-- [ ] Scripts: a layout check (every Swift file in a subsystem folder, under 1,200 lines), a doc link check and `scripts/ensure-project.sh`.
+- [ ] Scripts: a layout check (every Swift file in a subsystem folder, under 1,200 lines), a doc link check and a `make project` target that runs `tuist generate`.
 - [ ] A `mise.toml` pinning Tuist and a `Makefile` with `make project`, `make build`, `make test`, `make check`.
 - [ ] A GitHub workflow on macOS that runs `make check` and the unit tier for pull requests touching `subspace-ios/`, and a prek hook for the layout and doc checks.
 - [ ] Write every file ourselves: follow the OpenCode iOS client's patterns without copying its text.
