@@ -2,6 +2,7 @@
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::json;
+use std::time::Duration;
 use subspace_framework::core::Secret;
 use ureq::{
     Body,
@@ -42,9 +43,6 @@ pub struct Invite {
     member_id: Option<Uuid>,
     expires_at: DateTime<Utc>,
     network: Option<NetworkInvite>,
-    /// The API's clock when it answered, from the response's `Date` header.
-    #[serde(skip)]
-    server_date: Option<DateTime<Utc>>,
 }
 
 #[derive(Deserialize)]
@@ -85,14 +83,6 @@ impl NetworkInvite {
 }
 
 impl Invite {
-    /// How long the invite has left by the API's clock, or by this device's
-    /// when the response had no `Date`; zero once it has expired. Judging by
-    /// the API's clock keeps a fresh invite when this device's clock runs ahead.
-    pub fn time_left(&self) -> std::time::Duration {
-        (self.expires_at - self.server_date.unwrap_or_else(Utc::now))
-            .to_std()
-            .unwrap_or_default()
-    }
     pub fn expires_at(&self) -> DateTime<Utc> {
         self.expires_at
     }
@@ -180,8 +170,13 @@ impl Client {
     /// Issues a 5-minute invite for pairing a phone or tablet. Unlike the
     /// other invites, its Headscale grant is not checked here: the caller
     /// checks it, so that it still has the invite's ID to cancel one that
-    /// came back without the grant it asked for.
-    pub fn issue_phone_invite(&self, coordinator: Option<&str>) -> Result<Invite, Error> {
+    /// came back without the grant it asked for. Returns how long the invite
+    /// has left by the API's clock, so a caller can count it down without
+    /// trusting this device's wall clock.
+    pub fn issue_phone_invite(
+        &self,
+        coordinator: Option<&str>,
+    ) -> Result<(Invite, Duration), Error> {
         let response = self.post_invite(
             &["me", "pairing", "invites"],
             json!({ "expiresInSeconds": 300 }),
@@ -220,7 +215,7 @@ impl Client {
                 _ => Err(Error::UnexpectedStatus(StatusCode::CONFLICT.as_u16())),
             };
         }
-        let invite = self.read_invite(response, coordinator)?;
+        let (invite, _) = self.read_invite(response, coordinator)?;
         let member_id = invite.member_id.ok_or(Error::InvalidResponse)?;
         Ok(MemberInvite::Issued { invite, member_id })
     }
@@ -245,6 +240,7 @@ impl Client {
     ) -> Result<Invite, Error> {
         let response = self.post_invite(path, body, coordinator)?;
         self.read_invite(response, coordinator)
+            .map(|(invite, _)| invite)
     }
 
     fn post_invite(
@@ -261,19 +257,24 @@ impl Client {
         transport::post_json(self, &url, &body, transport::READ_TIMEOUT).map_err(|_| Error::Network)
     }
 
+    /// Reads an issued invite and how long it has left. Expiry is judged by the
+    /// API's clock when the response gives one, so a fresh invite is kept when
+    /// this device's clock runs ahead.
     fn read_invite(
         &self,
         response: Response<Body>,
         coordinator: Option<&str>,
-    ) -> Result<Invite, Error> {
+    ) -> Result<(Invite, Duration), Error> {
         let server_date = response
             .headers()
             .get("date")
             .and_then(|value| value.to_str().ok())
             .and_then(|value| DateTime::parse_from_rfc2822(value).ok())
             .map(|date| date.with_timezone(&Utc));
-        let mut invite: Invite = self.read(transport::check_response(response)?)?;
-        invite.server_date = server_date;
+        let invite: Invite = self.read(transport::check_response(response)?)?;
+        let time_left = (invite.expires_at - server_date.unwrap_or_else(Utc::now))
+            .to_std()
+            .unwrap_or_default();
         let valid = invite
             .invite
             .expose()
@@ -285,7 +286,7 @@ impl Client {
                         .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
             });
         if !valid
-            || invite.time_left().is_zero()
+            || time_left.is_zero()
             || (coordinator.is_some_and(|coordinator| {
                 invite
                     .network()
@@ -294,7 +295,7 @@ impl Client {
         {
             return Err(Error::InvalidResponse);
         }
-        Ok(invite)
+        Ok((invite, time_left))
     }
 
     /// Revokes a device's Subspace sign-in. The coordinator has its own node records.

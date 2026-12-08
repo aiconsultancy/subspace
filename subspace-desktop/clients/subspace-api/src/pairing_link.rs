@@ -183,6 +183,7 @@ impl PairingLink {
         self.ca_fingerprint.as_deref()
     }
 
+    // qual:api — the app checks a scanned link with it; no production caller in this crate yet.
     /// Whether the device should stop: more than [`EXPIRY_SKEW_SECONDS`] past `exp`.
     pub fn is_expired(&self, now: u64) -> bool {
         now > self.expires_at.saturating_add(EXPIRY_SKEW_SECONDS)

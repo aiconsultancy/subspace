@@ -128,7 +128,7 @@ fn issue(
         .transpose()
         .map_err(|_| phone::Failure::PrivateRoot)?;
     let origin = link_api_origin(&api).ok_or(phone::Failure::Issue)?;
-    let invite = api
+    let (invite, _) = api
         .issue_phone_invite(coordinator.as_deref())
         .map_err(|_| phone::Failure::Issue)?;
     phone::shown(

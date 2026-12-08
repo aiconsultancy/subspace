@@ -110,7 +110,7 @@ fn phone_invite_requests_five_minutes_and_reads_the_redeemed_label() {
         ),
     });
     let client = super::client(&server);
-    let invite = client.issue_phone_invite(None).unwrap();
+    let (invite, _) = client.issue_phone_invite(None).unwrap();
     assert_eq!(invite.invite_id, Some(id));
     assert_eq!(
         serde_json::from_str::<Value>(&server.requests()[0].body).unwrap(),
@@ -161,7 +161,7 @@ fn a_phone_invite_without_its_grant_keeps_its_id_for_cancelling() {
             .to_string(),
         )
     });
-    let invite = super::client(&server)
+    let (invite, _) = super::client(&server)
         .issue_phone_invite(Some("https://headscale.example.com"))
         .unwrap();
     assert_eq!(invite.invite_id, Some(id));
@@ -189,7 +189,7 @@ fn a_fresh_invite_is_judged_by_the_api_clock() {
         });
         super::client(&server)
             .issue_phone_invite(None)
-            .map(|invite| invite.time_left())
+            .map(|(_, time_left)| time_left)
     };
     // This device's clock is years ahead of the API's: the invite is fresh.
     let left = issued("Wed, 01 Jan 2020 00:00:00 GMT").unwrap();
