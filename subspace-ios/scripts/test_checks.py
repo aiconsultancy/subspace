@@ -116,7 +116,58 @@ class ProjectChecks(unittest.TestCase):
                 ],
             }
         }
-        self.assertEqual(select_simulator(devices), "platform=iOS Simulator,id=newer")
+        self.assertEqual(
+            select_simulator(devices, sdk_version="26.5"),
+            "platform=iOS Simulator,id=newer",
+        )
+
+    def test_simulator_selection_ranks_runtime_before_generation(self):
+        devices = {
+            "devices": {
+                "com.apple.CoreSimulator.SimRuntime.iOS-26-2": [
+                    {"name": "iPhone 18", "udid": "newer-generation", "isAvailable": True},
+                ],
+                "com.apple.CoreSimulator.SimRuntime.iOS-26-5": [
+                    {"name": "iPhone 17", "udid": "newer-runtime", "isAvailable": True},
+                ],
+            }
+        }
+        self.assertEqual(
+            select_simulator(devices, sdk_version="26.5"),
+            "platform=iOS Simulator,id=newer-runtime",
+        )
+
+    def test_simulator_selection_skips_below_deployment_target(self):
+        devices = {
+            "devices": {
+                "com.apple.CoreSimulator.SimRuntime.iOS-17-7": [
+                    {"name": "iPhone 20", "udid": "below-minimum", "isAvailable": True},
+                ],
+                "com.apple.CoreSimulator.SimRuntime.iOS-26-5": [
+                    {"name": "iPhone 17", "udid": "eligible", "isAvailable": True},
+                ],
+            }
+        }
+        self.assertEqual(
+            select_simulator(devices, sdk_version="26.5"),
+            "platform=iOS Simulator,id=eligible",
+        )
+
+    def test_simulator_selection_skips_runtime_newer_than_sdk(self):
+        devices = {
+            "devices": {
+                "com.apple.CoreSimulator.SimRuntime.iOS-27-0": [
+                    {"name": "iPhone 99", "udid": "newer-than-sdk", "isAvailable": True},
+                ],
+                "com.apple.CoreSimulator.SimRuntime.iOS-26-5": [
+                    {"name": "iPhone 17", "udid": "sdk-supported", "isAvailable": True},
+                ],
+            }
+        }
+        self.assertEqual(
+            select_simulator(devices, sdk_version="26.5"),
+            "platform=iOS Simulator,id=sdk-supported",
+        )
 
     def test_simulator_override_rejects_watchos_device(self):
         devices = {
@@ -129,8 +180,22 @@ class ProjectChecks(unittest.TestCase):
                 ],
             }
         }
-        with self.assertRaisesRegex(ValueError, "watch-uuid.*available iOS simulator"):
-            select_simulator(devices, "watch-uuid")
+        with self.assertRaisesRegex(ValueError, "watch-uuid.*not an iOS simulator runtime"):
+            select_simulator(devices, "watch-uuid", sdk_version="26.5")
+
+    def test_simulator_override_rejects_runtime_below_deployment_target(self):
+        devices = {
+            "devices": {
+                "com.apple.CoreSimulator.SimRuntime.iOS-17-7": [
+                    {"name": "iPhone 17", "udid": "below-target", "isAvailable": True},
+                ],
+            }
+        }
+        with self.assertRaisesRegex(
+            ValueError,
+            "below-target.*runtime 17.7 is below deployment target 18.0",
+        ):
+            select_simulator(devices, "below-target", sdk_version="26.5")
 
     def test_simulator_override_accepts_available_ios_device(self):
         devices = {
@@ -141,7 +206,7 @@ class ProjectChecks(unittest.TestCase):
             }
         }
         self.assertEqual(
-            select_simulator(devices, "phone-uuid"),
+            select_simulator(devices, "phone-uuid", sdk_version="26.5"),
             "platform=iOS Simulator,id=phone-uuid",
         )
 
@@ -154,7 +219,7 @@ class ProjectChecks(unittest.TestCase):
             }
         }
         with self.assertRaisesRegex(ValueError, "No available iPhone iOS simulator"):
-            select_simulator(devices)
+            select_simulator(devices, sdk_version="26.5")
 
 
 if __name__ == "__main__":
