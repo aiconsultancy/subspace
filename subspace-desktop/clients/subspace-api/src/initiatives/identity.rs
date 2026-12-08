@@ -1,7 +1,7 @@
 use gpui_kit::Context;
 
-use super::{Catalog, IdentityObservation};
-use crate::Error;
+use super::Catalog;
+use crate::{Error, IdentityObservation};
 
 impl Catalog {
     /// Retire the old membership and cancel an in-flight refresh on a proven

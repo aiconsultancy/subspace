@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use gpui_kit::{App, AppContext as _, Context, Entity, Global, Task};
 
-use crate::{Error, IdentityObservation, model::MemberInitiative};
+use crate::{Error, model::MemberInitiative};
 
 mod fleet_retry;
 mod identity;

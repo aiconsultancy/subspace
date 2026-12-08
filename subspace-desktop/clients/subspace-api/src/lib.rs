@@ -244,6 +244,7 @@ impl Client {
     }
 
     /// Whether this client can still apply account-scoped results on the app thread.
+    #[cfg(feature = "gpui")]
     pub fn account_ready(&self, cx: &gpui_kit::App) -> bool {
         self.native_lease
             .is_none_or(|NativeLease(generation)| native::ready(cx, generation))
