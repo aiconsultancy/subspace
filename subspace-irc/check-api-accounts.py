@@ -29,7 +29,7 @@ def commands(database):
             yield parts
 
 
-def check(database, accounts, *, candidate=False):
+def local_credentials(database, accounts, *, candidate=False):
     keys = {b"account.credentials " + name.encode(): name for name in accounts}
     credentials = {}
     for parts in commands(database):
@@ -49,6 +49,7 @@ def check(database, accounts, *, candidate=False):
                 credentials.pop(arguments[0], None)
             case _:
                 raise ValueError
+    local = []
     for key, name in keys.items():
         raw = credentials.get(key)
         if raw is None and candidate:
@@ -59,14 +60,20 @@ def check(database, accounts, *, candidate=False):
         if not isinstance(entry, dict) or entry.get("Version") != 1 or not {"PassphraseHash", "Certfps"} <= entry.keys():
             raise ValueError
         if entry["PassphraseHash"] not in (None, "") or entry["Certfps"] not in (None, []):
-            sys.exit(f"IRC account {name} has local credentials and cannot be granted API administrator HQ access")
+            local.append(name)
+    return local
 
 
 if __name__ == "__main__":
     database, names, *flags = sys.argv[1:]
     try:
-        candidate = flags == ["--candidate"]
+        report = flags == ["--list-collisions"]
+        candidate = report or flags == ["--candidate"]
         accounts = json.loads(names) if candidate else Path(names).read_text(encoding="utf-8").splitlines()
-        check(Path(database), accounts, candidate=candidate)
+        local = local_credentials(Path(database), accounts, candidate=candidate)
+        if report:
+            print(json.dumps(local))
+        elif local:
+            sys.exit(f"IRC account {local[0]} has local credentials and cannot be granted API administrator HQ access")
     except (OSError, ValueError):
         sys.exit("Could not verify existing IRC account credentials for the HQ roster")

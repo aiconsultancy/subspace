@@ -255,6 +255,9 @@ def smoke():
             check_candidates("hook-member", "not-provisioned")
             collision = check_candidates(AGENT, check=False)
             assert collision.returncode != 0 and "has local credentials" in collision.stderr
+            reported = irc_exec("python3", "-I", "/ircd-bin/check-api-accounts.py",
+                                "/ircd/ircd.db", json.dumps([AGENT, "hook-member"]), "--list-collisions")
+            assert json.loads(reported.stdout) == [AGENT]
             # A sirc2. password, bound to a key credential, reaches the API too.
             signs_in(plain, "hook-bound-user", "sirc2.valid", "hook-bound").__exit__()
             # Extra fields are ignored; Ergo gets a fresh object with the validated name.
@@ -411,6 +414,13 @@ def smoke():
             assert "hook-custom-user" in requests and "certfp" in requests, requests
             assert "hook-sirc-user" not in requests, requests
             print("Passed the passphrase prefix and certificate forwarding")
+
+            # A demoted administrator can still sign in but loses persistent HQ access.
+            compose("up", "--wait", "--wait-timeout", "60", "--force-recreate", "--no-deps", "irc",
+                    overrides={"IRC_CHANNELS_JSON": json.dumps([{"name": "#org-hq", "privateAccounts": []}])})
+            with signs_in(port(), "hook-presented", "sirc1.valid", "hook-member") as member:
+                member.send("JOIN #org-hq")
+                member.expect(" 473 hook-member #org-hq ")
 
             # An API-only server: no operator, seeded accounts or extra local accounts,
             # so the local-only list is empty, and people still sign in through the API.

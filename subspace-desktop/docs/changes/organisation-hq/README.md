@@ -6,6 +6,10 @@ and changes to the fleet list. It admits the fleets' rear admirals and
 organisation administrators. The server's `--hq-all-operators` option also
 admits the locally provisioned human operators.
 
+The managed server refreshes API administrator grants every five minutes.
+An effective change briefly restarts Ergo so a demoted administrator loses
+HQ access while their ordinary IRC account remains usable.
+
 Channels shows the room under a separate **HQ** heading. A configured HQ
 autojoin persists through initiative switches. The Fleet selector appears
 when the user has at least two distinct fleets to choose from.

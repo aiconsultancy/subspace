@@ -11,6 +11,7 @@ Commands (as root, through `subspace-setup irc-server`):
   setup [options]   install or update the server (the default command)
   add FILE|-        add or update a fleet from its irc-bundle.json and restart Ergo
   remove SLUG       stop seeding a fleet's accounts (existing accounts remain)
+  refresh-hq        reconcile API administrator access to the private HQ
   ca                print the server's TLS certificate for fleets and desktops
   secret ACCOUNT    print a human account's password
   hq ACCOUNT        print the HQ channel if the account has access
@@ -41,6 +42,7 @@ HERE = Path(__file__).resolve().parent
 STATE = Path("/root/irc")
 ETC = Path("/etc/subspace-irc")
 SOURCE = Path("/opt/subspace/irc")
+SYSTEMD = Path("/etc/systemd/system")
 PROJECT = "subspace-irc"
 ERGO_GID = 10001
 ACCOUNT = re.compile(r"[a-z][a-z0-9_-]{0,31}")
@@ -48,6 +50,7 @@ CHANNEL = re.compile(r"#[^\s,:\x00-\x1f]{1,49}")
 HOSTNAME = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+")
 OPERATOR = "ircop"
 ORG_HQ = "#org-hq"
+HQ_REFRESH = "subspace-irc-hq-refresh"
 DB_PROJECT = "subspace-irc-db"
 POSTGRES_IMAGE = "postgres:17.12-alpine@sha256:d3244e8ce3f165ee3c93d9c4a4b1d0fe48b3a89e2287b717fdcbbde92d405065"
 
@@ -107,7 +110,7 @@ def gather(args, saved):
     if getattr(args, "hq_all_operators", None) is not None:
         answers["hqAllOperators"] = args.hq_all_operators
     if humans:
-        answers["hqAdmins"] = sorted(set(answers.get("hqAdmins", [])) | set(humans))
+        answers["hqAdmins"] = sorted(set(humans))
         answers["humans"] = sorted(set(answers.get("humans", [])) | set(humans))
     elif not answers.get("humans"):
         answers["humans"] = [(ask("Your IRC account name", "admiral") or "admiral").lower()]
@@ -264,10 +267,14 @@ def org_hq(answers, fleets, local_accounts, api_admins):
     admins = set(answers.get("hqAdmins", []))
     operators = set(answers["humans"]) if answers.get("hqAllOperators") else set()
     # Existing local accounts are distinct identities from API-managed users.
-    external = api_admins - local_accounts - {OPERATOR}
+    external = api_hq_accounts(api_admins, local_accounts)
     return {"name": ORG_HQ, "topic": "Organisation headquarters",
             "privateAccounts": sorted(admiral | admins | operators | external),
             **({"apiAccounts": sorted(external)} if external else {})}
+
+
+def api_hq_accounts(api_admins, local_accounts):
+    return api_admins - local_accounts - {OPERATOR}
 
 
 def render(answers, db, api_admins, *, omit_fleet=None):
@@ -399,20 +406,82 @@ def update_service(*state_files, install_source=False):
         raise
 
 
-def check_running_accounts():
-    """Reject retained local accounts before Compose replaces the running server."""
-    accounts = sorted({name for row in read_json(ETC / "channels.json", [])
-                       for name in row.get("apiAccounts", [])})
+def running_account_collisions(accounts):
     if not accounts:
-        return
+        return set()
     container = compose("ps", "--status", "running", "--quiet", "irc", capture=True)
     if not container:
-        return
+        return set()
     # Use the new checker even when the running image predates HQ. Credentials
     # stay inside the container. Bootstrap checks any recorded account again.
     script = (PAYLOAD / "subspace-irc/check-api-accounts.py").read_text()
-    run("docker", "exec", "-i", container, "python3", "-I", "-",
-        "/ircd/ircd.db", json.dumps(accounts), "--candidate", input_text=script, timeout=30)
+    result = run("docker", "exec", "-i", container, "python3", "-I", "-",
+                 "/ircd/ircd.db", json.dumps(sorted(accounts)), "--list-collisions",
+                 capture=True, input_text=script, timeout=30)
+    collisions = json.loads(result)
+    require(isinstance(collisions, list) and all(isinstance(name, str) and name in accounts for name in collisions),
+            "The IRC account checker returned an invalid list of HQ conflicts.")
+    return set(collisions)
+
+
+def hq_seed():
+    return next((row for row in read_json(ETC / "channels.json", [])
+                 if row["name"] == ORG_HQ), {})
+
+
+def check_running_accounts():
+    """Reject retained local accounts before Compose replaces the running server."""
+    collisions = running_account_collisions(hq_seed().get("apiAccounts", []))
+    require(not collisions, f"IRC accounts with local credentials cannot be granted API HQ access: "
+                            f"{', '.join(sorted(collisions))}")
+
+
+def refresh_hq():
+    answers = read_json(STATE / "answers.json", {})
+    if not answers.get("authApiUrl") or not answers.get("hqEnabled"):
+        return
+    local = {row["name"] for row in read_json(ETC / "accounts.json")}
+    current = set(hq_seed().get("apiAccounts", []))
+    desired = api_hq_accounts(api_administrators(answers), local)
+    if desired == current:
+        return
+    collisions = running_account_collisions(desired)
+    if collisions:
+        say(f"HQ skipped API administrators with local IRC credentials: {', '.join(sorted(collisions))}")
+    safe = desired - collisions
+    if safe != current:
+        with update_service() as activate:
+            render(answers, database(answers), safe)
+            activate()
+
+
+def configure_hq_refresh(enabled):
+    timer = f"{HQ_REFRESH}.timer"
+    if not enabled:
+        if (SYSTEMD / timer).is_file():
+            run("systemctl", "disable", "--now", timer)
+        return
+    write_private(SYSTEMD / f"{HQ_REFRESH}.service", """[Unit]
+Description=Reconcile the Subspace IRC headquarters roster
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/subspace-setup irc-server refresh-hq
+""", mode=0o644)
+    write_private(SYSTEMD / timer, """[Unit]
+Description=Refresh the Subspace IRC headquarters roster every five minutes
+
+[Timer]
+OnActiveSec=5min
+OnUnitInactiveSec=5min
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
+""", mode=0o644)
+    run("systemctl", "daemon-reload")
+    run("systemctl", "enable", "--now", timer)
 
 
 def setup(args):
@@ -433,6 +502,7 @@ def setup(args):
         render(answers, database(answers), api_admins)
         activate()
         write_json(STATE / "answers.json", answers)
+    configure_hq_refresh(bool(answers.get("authApiUrl")))
     lockdown_id = ""
     if answers["lockdown"]:
         command = [HERE / "lockdown.sh", "apply", "--operator", answers["operator"], "--allow-port", str(answers["port"]),
@@ -589,10 +659,12 @@ def main(argv):
         sys.stdout.write(generated()[f"irc-{rest[0]}"] + "\n")
     elif command == "hq":
         require(len(rest) == 1, "Usage: subspace-setup irc-server hq ACCOUNT")
-        for channel in read_json(ETC / "channels.json", []):
-            if channel["name"] == ORG_HQ and rest[0] in channel.get("privateAccounts", []):
-                print(ORG_HQ)
-                break
+        if rest[0] in hq_seed().get("privateAccounts", []):
+            print(ORG_HQ)
+    elif command == "refresh-hq":
+        require(not rest, "Usage: subspace-setup irc-server refresh-hq")
+        with setup_lock():
+            refresh_hq()
     elif command == "status":
         answers = read_json(STATE / "answers.json", {})
         print(f"server: {answers.get('serverName')}:{answers.get('port')} on {answers.get('bind')}")

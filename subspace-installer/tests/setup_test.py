@@ -5054,6 +5054,18 @@ class IrcServerTests(unittest.TestCase):
         args.auth_api_token_file = None
         self.assertEqual(irc_server.gather(args, saved)["authApiTokenFile"], "/example/old-token")
 
+    def test_explicit_administrators_replace_the_hq_list_and_keep_irc_accounts(self):
+        import irc_server
+
+        saved = {"humans": ["previous-admin", "operator"], "hqAdmins": ["previous-admin"]}
+        args = argparse.Namespace(non_interactive=True, server_name="irc.example.com", bind="10.0.0.4",
+                                  port=None, history=None, admin="new-admin", tls_cert=None, tls_key=None,
+                                  auth_api_ca_file=None, auth_api_url=None, auth_api_token_file=None,
+                                  operator="operator", access=None, ssh_from=None, lockdown=None)
+        answers = irc_server.gather(args, saved)
+        self.assertEqual(answers["hqAdmins"], ["new-admin"])
+        self.assertEqual(answers["humans"], ["new-admin", "operator", "previous-admin"])
+
     def test_private_addresses_only(self):
         import irc_server
         for address in ("10.0.0.4", "192.168.64.2", "100.101.102.103", "fd7a:115c:a1e0::1"):
@@ -5148,6 +5160,44 @@ class IrcServerTests(unittest.TestCase):
         import irc_server
         with self.assertRaisesRegex(fleet_setup.SetupError, "--admin and the existing administrator"):
             irc_server.api_administrators({"humans": ["admin", "operator"]})
+
+    def test_hq_refresh_revokes_a_demoted_admin_even_if_a_new_grant_collides(self):
+        import irc_server
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            answers = {"authApiUrl": "https://subspace.example.com", "hqEnabled": True}
+            fleet_setup.write_json(path / "answers.json", answers)
+            fleet_setup.write_json(path / "accounts.json", [{"name": "local"}])
+            fleet_setup.write_json(path / "channels.json", [
+                {"name": "#org-hq", "apiAccounts": ["unchanged", "demoted"]},
+            ])
+            with patch.object(irc_server, "STATE", path), patch.object(irc_server, "ETC", path), \
+                    patch.object(irc_server, "api_administrators", return_value={"unchanged", "demoted"}), \
+                    patch.object(irc_server, "running_account_collisions", return_value={"colliding"}), \
+                    patch.object(irc_server, "database", return_value=None), \
+                    patch.object(irc_server, "render") as render, patch.object(irc_server, "restart") as restart:
+                irc_server.refresh_hq()
+                restart.assert_not_called()
+                with patch.object(irc_server, "api_administrators",
+                                  return_value={"unchanged", "local", "colliding"}):
+                    irc_server.refresh_hq()
+                render.assert_called_once_with(answers, None, {"unchanged"})
+                restart.assert_called_once()
+
+    def test_the_timer_runs_the_shared_server_refresh_command(self):
+        import irc_server
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            with patch.object(irc_server, "SYSTEMD", path), patch.object(irc_server, "run") as run:
+                irc_server.configure_hq_refresh(True)
+                self.assertIn("ExecStart=/usr/local/sbin/subspace-setup irc-server refresh-hq",
+                              (path / "subspace-irc-hq-refresh.service").read_text())
+                self.assertIn("OnUnitInactiveSec=5min", (path / "subspace-irc-hq-refresh.timer").read_text())
+                run.assert_called_with("systemctl", "enable", "--now", "subspace-irc-hq-refresh.timer")
+                irc_server.configure_hq_refresh(False)
+                run.assert_called_with("systemctl", "disable", "--now", "subspace-irc-hq-refresh.timer")
 
     def test_fleet_bundles_carry_the_standard_channels(self):
         import irc_server
