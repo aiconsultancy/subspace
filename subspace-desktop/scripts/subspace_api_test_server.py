@@ -46,6 +46,13 @@ ADA = person('Ada Fixture')
 # Ada's username, which is also her IRC account name.
 IRC_ACCOUNT = 'ada'
 GRACE = person('Grace Fixture')
+PHONE_PAIRING_STATES = ('creating', 'showing', 'expired', 'paired', 'failed', 'signin-only')
+PHONE_PAIRING_INVITE_ID = '4b6f6ef0-466f-4cb0-859c-f49bac624210'
+PHONE_PAIRING_INVITE = 'spair1.' + 'A' * 64
+PHONE_PAIRING_KEY = 'fixture-headscale-key'
+PHONE_PAIRING_COORDINATOR = 'https://headscale.example.test'
+PHONE_PAIRING_CREATING_SECONDS = 8
+PHONE_PAIRING_EXPIRED_SECONDS = 3
 AGENT = dict(person('Orbit Fixture'), kind='agent')
 EXAMPLE_ISSUE_DOCUMENT = dict(
     id=uid('first-run-guide'), reference='SUB-DOC-1', title='First run guide',
@@ -1438,11 +1445,14 @@ class FixtureServer(ThreadingHTTPServer):
     def __init__(self, port, access_jwt, fail_chat_uploads=None, updates_stream=True, change_after=None,
                  decision_scenario='normal', fleet=False, fleet_api_url=None, irc_credential=False,
                  memberships=True, initiatives_delay=0.0, fleet_irc_port=None, headscale_settings=False,
-                 fleet_checkout=False):
+                 fleet_checkout=False, phone_pairing=None):
         if not access_jwt:
             raise ValueError('A non-empty fixture Access JWT is required.')
         self.access_jwt = access_jwt
         self.headscale_settings = headscale_settings
+        # A phone-pairing state from PHONE_PAIRING_STATES, or None to leave the routes out.
+        self.phone_pairing = phone_pairing
+        self.phone_pairing_cancelled = []
         self.fleet_checkout = fleet_checkout
         self.checkout_repositories = {}
         # Opt-in failure injection: (file-name prefix, HTTP status) or None.
@@ -1746,8 +1756,10 @@ class Handler(AttachmentHandler, BaseHTTPRequestHandler):
                                 if self.server.direct_project_role else {}))
         if method == 'GET' and self.server.headscale_settings:
             if path == '/api/v1/me/pairing':
-                return 200, dict(headscaleCoordinator='https://headscale.example.test',
-                                 memberInviteRequests=True, browserPairingUrl='https://web.example.test/pair')
+                coordinator = ({} if self.server.phone_pairing == 'signin-only'
+                               else dict(headscaleCoordinator=PHONE_PAIRING_COORDINATOR))
+                return 200, dict(**coordinator, memberInviteRequests=True,
+                                 browserPairingUrl='https://web.example.test/pair')
             if path == f"/api/v1/members/{GRACE['userId']}/devices":
                 return 200, dict(items=[])
             if path == '/api/v1/me/devices':
@@ -1759,6 +1771,9 @@ class Handler(AttachmentHandler, BaseHTTPRequestHandler):
                     dict(id=uid('removed-device'), label='Previous workstation', current=False, headscale='removed',
                          createdAt='2026-09-12T12:00:00Z', revokedAt='2026-10-21T09:00:00Z'),
                 ])
+        invite_match = re.fullmatch(r'/api/v1/me/pairing/invites(?:/([^/]+))?', path)
+        if invite_match and self.server.headscale_settings and self.server.phone_pairing:
+            return self.phone_pairing_invite(method, invite_match[1])
         if method == 'POST' and path == '/api/v1/irc/authenticate':
             return self.authenticate_irc()
         if method == 'POST' and path == '/api/v1/me/irc-credential':
@@ -2038,6 +2053,42 @@ class Handler(AttachmentHandler, BaseHTTPRequestHandler):
             return 200, MediaBytes(record[1], record[0]['contentType'], record[0]['fileName'], record[0]['contentType'].startswith('image/')) if match[2] else record[0]
         return None
 
+    def phone_pairing_invite(self, method, invite_id):
+        """Pair a phone or tablet: one fixed invite whose outcome the fixture's state chooses."""
+        state = self.server.phone_pairing
+        if method == 'POST' and invite_id is None:
+            request = self.read_json()
+            if request.get('expiresInSeconds') != 300:
+                raise Problem(400, 'Phone pairing invites must expire in five minutes.')
+            if state == 'failed':
+                raise Problem(500, 'Fixture invite failure.')
+            if state == 'creating':
+                time.sleep(PHONE_PAIRING_CREATING_SECONDS)
+            lifetime = PHONE_PAIRING_EXPIRED_SECONDS if state == 'expired' else 300
+            coordinator = request.get('headscaleCoordinator')
+            return 201, dict(
+                inviteId=PHONE_PAIRING_INVITE_ID, memberId=ADA['userId'], memberCreated=False,
+                invite=PHONE_PAIRING_INVITE,
+                expiresAt=(datetime.now(timezone.utc) + timedelta(seconds=lifetime)).isoformat(),
+                **(dict(network=dict(coordinator=coordinator, key=PHONE_PAIRING_KEY))
+                   if coordinator == PHONE_PAIRING_COORDINATOR else {}),
+            )
+        if invite_id != PHONE_PAIRING_INVITE_ID:
+            raise Problem(404, 'Not found.')
+        if method == 'GET':
+            redeemed = state == 'paired'
+            return 200, dict(
+                redeemedAt=datetime.now(timezone.utc).isoformat() if redeemed else None,
+                revokedAt=None,
+                redeemedDevice=dict(id=uid('fixture-phone'), label='Fixture phone') if redeemed else None,
+            )
+        if method == 'DELETE':
+            if state == 'paired':
+                raise Problem(409, 'The invite was already used.')
+            self.server.phone_pairing_cancelled.append(invite_id)
+            return 200, dict(id=invite_id)
+        raise Problem(405, 'Method not allowed.')
+
     def read_json(self):
         try:
             size = int(self.headers.get('Content-Length', '0'))
@@ -2105,6 +2156,8 @@ def main():
                         help='The fixture person belongs to no initiative: GET /api/v1/me/initiatives lists none.')
     parser.add_argument('--headscale-settings', action='store_true',
                         help='Serve fictional paired devices for the Headscale settings.')
+    parser.add_argument('--phone-pairing', choices=PHONE_PAIRING_STATES,
+                        help='Serve Pair a phone or tablet with the Headscale settings, in this state.')
     parser.add_argument('--fleet-checkout', action='store_true',
                         help='Serve fictional linked repositories and fleet checkout controls.')
     parser.add_argument('--member-management', action='store_true',
@@ -2118,7 +2171,8 @@ def main():
                        fleet_api_url=args.fleet_api_url, irc_credential=args.irc_credential,
                        memberships=not args.no_memberships,
                        initiatives_delay=args.initiatives_delay, fleet_irc_port=args.fleet_irc_port,
-                       headscale_settings=args.headscale_settings, fleet_checkout=args.fleet_checkout) as server:
+                       headscale_settings=args.headscale_settings, fleet_checkout=args.fleet_checkout,
+                       phone_pairing=args.phone_pairing) as server:
         if args.direct_project_role:
             server.direct_project_role = args.direct_project_role
             server.memberships = False

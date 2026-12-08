@@ -342,6 +342,36 @@ class FixtureTests(unittest.TestCase):
             self.assertTrue(all(s['projectId'] == project['id'] for s in states))
             self.assertEqual([s['id'] for s in states if s['isDefault']], [project['defaultStateId']])
 
+    def issue_phone_invite(self, body):
+        return self.request('/me/pairing/invites', dict(expiresInSeconds=300, **body), method='POST')
+
+    def test_phone_pairing_fixture_issues_a_managed_invite_and_reports_the_phone(self):
+        self.server.headscale_settings = True
+        self.server.phone_pairing = 'paired'
+        coordinator = self.get('/me/pairing')['headscaleCoordinator']
+        status, invite, _ = self.issue_phone_invite(dict(headscaleCoordinator=coordinator))
+        self.assertEqual(status, 201)
+        self.assertEqual(invite['invite'], 'spair1.' + 'A' * 64)
+        self.assertEqual(invite['network'], dict(coordinator=coordinator, key='fixture-headscale-key'))
+        redeemed = self.get('/me/pairing/invites/' + invite['inviteId'])
+        self.assertEqual(redeemed['redeemedDevice']['label'], 'Fixture phone')
+        self.assertEqual(self.request('/me/pairing/invites/' + invite['inviteId'], method='DELETE')[0], 409)
+
+    def test_phone_pairing_fixture_issues_a_sign_in_invite_and_cancels_it(self):
+        self.server.headscale_settings = True
+        self.server.phone_pairing = 'signin-only'
+        self.assertNotIn('headscaleCoordinator', self.get('/me/pairing'))
+        status, invite, _ = self.issue_phone_invite({})
+        self.assertEqual(status, 201)
+        self.assertNotIn('network', invite)
+        self.assertIsNone(self.get('/me/pairing/invites/' + invite['inviteId'])['redeemedDevice'])
+        self.assertEqual(self.request('/me/pairing/invites/' + invite['inviteId'], method='DELETE')[0], 200)
+        self.assertEqual(self.server.phone_pairing_cancelled, [invite['inviteId']])
+
+    def test_phone_pairing_routes_are_absent_unless_chosen(self):
+        self.server.headscale_settings = True
+        self.assertEqual(self.request('/me/pairing/invites/' + str(uuid.uuid4()))[0], 404)
+
     def test_tracker_children_relations_and_activity_wire_fields(self):
         rows = self.get('/issues')['items']
         self.assertTrue(all(set(r) == ISSUE_FIELDS for r in rows))
