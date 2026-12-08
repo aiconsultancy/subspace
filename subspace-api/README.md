@@ -1523,26 +1523,61 @@ characters follow it, and that they are from `A-Z`, `a-z`, `0-9`, `-` and `_`.
 The prefix is its version. It is sent only in the request body, never in a URL,
 a query or a header, with one exception: the fragment of a pairing link.
 
-The link is `subspace://pair#` followed by `&`-separated form-encoded fields:
-`v` (`1`), `api` (the API's HTTPS origin), `invite`, `exp` (Unix seconds), and
-optionally `control` (the Headscale coordinator's HTTPS origin), `key` (a
-Headscale pre-auth key, which needs `control`) and `ca` (the SHA-256 of the
-private root certificate's DER encoding, 64 hex digits, written lowercase and
-accepted in either case). An origin is `https://host[:port]` in canonical form,
-optionally followed by one `/`. It has no credentials, query, fragment or other
-path, no whitespace or backslash, no IPv4 shorthand, port 0 or uppercase host,
-and no non-ASCII host: write a punycode host instead. A key is printable ASCII
-without spaces.
+The link is `subspace://pair#` followed by `&`-separated form-encoded fields, in
+this order: `v` (`1`), `api` (the API's HTTPS origin), `invite`, `exp` (Unix
+seconds), and optionally `control` (the Headscale coordinator's HTTPS origin),
+`key` (a Headscale pre-auth key, which needs `control`) and `ca` (the SHA-256 of
+the private root certificate's DER encoding, 64 hex digits, written lowercase and
+accepted in either case). A key is printable ASCII without spaces.
+
+The encoder percent-encodes reserved characters, so `?` becomes `%3F`. The parser
+also accepts `=` unescaped inside a value, since only the first `=` of a field
+separates its name.
+
+Origins. In the link text `api` and `control` must be in WHATWG canonical form:
+`https://host[:port]`, with the default port `:443` omitted and at most one
+trailing `/`. They have no credentials, query, fragment or other path, whitespace
+or backslash, uppercase host, IPv4 shorthand, leading zeros, percent escape in the
+host or port 0. A non-ASCII host is rejected; write its punycode form. The
+outcomes for edge cases are:
+
+| `api` in the link | Outcome |
+| --- | --- |
+| `https://[0:0::1]` | Rejected: canonical form is `[::1]` |
+| `https://[::A]` | Rejected: canonical form is `[::a]` |
+| `https://example.com:08443` | Rejected: canonical port is `8443` |
+| `https://010.0.0.1` | Rejected: a leading zero is read as octal, so the canonical host is `8.0.0.1` |
+| `https://ex%61mple.com` | Rejected: canonical host is `example.com` |
+| `https://example.com.` | Accepted: the trailing dot is kept as written |
+| `https://[::1]:8443` | Accepted |
+
+Error precedence is fixed. The fragment is read in order first: the raw size,
+the prefix, empty, malformed, repeated and unknown fields, and percent escapes
+and UTF-8. Then the version is checked, then the values in link order: `api`,
+`invite`, `exp`, `control`, `key`, `ca`. Last, a `key` without a `control` is
+reported. So a missing `v` is reported before any value, and an unknown field
+before an invalid `api`.
+
+Size. Both the incoming link and the encoder's output must fit in 2048 bytes
+(`MAX_LINK_BYTES`). Parsing measures the incoming text as given, before decoding,
+so a link of 2049 bytes is too large. Building a link computes the encoded length
+from its fields without building the string, and refuses a link whose encoding
+would be longer.
+
+Expiry. A device rejects a link more than 5 minutes past `exp` by the device
+clock; the API judges expiry. A link is plausible when `exp` is at most one day
+(86400 seconds) ahead of the device clock. A link further ahead is malformed or
+its clock is wrong.
 
 Clients trim surrounding whitespace before parsing. They reject an empty field,
 a malformed percent escape, text that is not UTF-8, an unknown or repeated field,
 an unknown version, a missing required field and a link longer than 2048 bytes.
-A device rejects a link more than 5 minutes past `exp` by the device clock; the
-API judges expiry. A fragment is never sent to a server, so the invite stays out
-of request lines and proxy logs. The desktop's encoder and parser are in
+A fragment is never sent to a server, so the invite stays out of request lines and
+proxy logs. The desktop's encoder and parser are in
 `subspace-desktop/clients/subspace-api/src/pairing_link.rs`, and
 `subspace-desktop/clients/subspace-api/tests/pairing_link_vectors.json` holds the
-shared test vectors.
+shared test vectors, which the Swift side can reuse. The vectors give each link's
+expected result, including the full error with its field name.
 
 The workstation generates an Ed25519 key (the algorithm every client implements;
 ECDSA P-256 is also accepted) and a self-signed certificate for it, as an agent's
