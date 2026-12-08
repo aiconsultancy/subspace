@@ -21,24 +21,24 @@ use crate::state::{Buffer, Entry};
 
 /// The status line under each request that has trusted progress or has
 /// ended, by the request line's sequence.
-pub(crate) type Statuses = BTreeMap<i64, RequestStatus>;
+pub type Statuses = BTreeMap<i64, RequestStatus>;
 
 /// A shared request keeps its own presentation from the first report.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum RequestStatus {
+pub enum RequestStatus {
     Single(Shown),
     Group(Vec<Shown>),
 }
 
 impl RequestStatus {
-    pub(crate) fn agents(&self) -> &[Shown] {
+    pub fn agents(&self) -> &[Shown] {
         match self {
             Self::Single(shown) => std::slice::from_ref(shown),
             Self::Group(agents) => agents,
         }
     }
 
-    pub(crate) fn ticking(&self) -> bool {
+    pub fn ticking(&self) -> bool {
         matches!(self, Self::Single(shown) if shown.ticking())
     }
 }
@@ -50,7 +50,7 @@ const AGENT_CHARS: usize = 32;
 
 /// The status line under a request.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Shown {
+pub struct Shown {
     /// The agent's nick, as its newest progress notice spelt it, else as
     /// the request addressed it.
     pub agent: String,
@@ -74,7 +74,7 @@ pub(crate) struct Shown {
 
 impl Shown {
     /// Whether the line is still running and current, so its clock ticks.
-    pub(crate) fn ticking(&self) -> bool {
+    pub fn ticking(&self) -> bool {
         self.settled.is_none() && self.stale.is_none()
     }
 
@@ -89,7 +89,7 @@ impl Shown {
     }
 }
 
-pub(crate) fn next_group_expiry(statuses: &Statuses) -> Option<DateTime<Utc>> {
+pub fn next_group_expiry(statuses: &Statuses) -> Option<DateTime<Utc>> {
     statuses
         .values()
         .flat_map(group_agents)
@@ -97,7 +97,7 @@ pub(crate) fn next_group_expiry(statuses: &Statuses) -> Option<DateTime<Utc>> {
         .min()
 }
 
-pub(crate) fn expire_groups(statuses: &mut Statuses, now: DateTime<Utc>) {
+pub fn expire_groups(statuses: &mut Statuses, now: DateTime<Utc>) {
     for status in statuses.values_mut() {
         if let RequestStatus::Group(agents) = status {
             for agent in agents {
@@ -116,7 +116,7 @@ fn group_agents(status: &RequestStatus) -> &[Shown] {
 
 /// How a finished request's line reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Settled {
+pub struct Settled {
     /// How it ended; `None` for an ending stored before outcomes were
     /// kept.
     pub outcome: Option<Outcome>,
@@ -142,7 +142,7 @@ type Progress<'a> = BTreeMap<&'a str, BTreeMap<String, Observation>>;
 /// current connection began, `None` while it is down: notices among them,
 /// or any notice while it is down, are stale. An ended request settles for
 /// good: no other notice, older or later, reopens it.
-pub(crate) fn statuses(held: &Buffer, connected: Option<&Range<i64>>) -> Statuses {
+pub fn statuses(held: &Buffer, connected: Option<&Range<i64>>) -> Statuses {
     let progress = progress(held);
     held.entries
         .iter()
@@ -186,7 +186,7 @@ fn observation(entry: &Entry) -> Option<(&str, String, Observation)> {
 /// ([`subspace_client_irc::status_text`]: IRC formatting, controls and bidi
 /// overrides removed), without whitespace or invisible format characters,
 /// and cut to [`AGENT_CHARS`] with an ellipsis.
-pub(crate) fn agent_name(nick: &str) -> String {
+pub fn agent_name(nick: &str) -> String {
     let clean = subspace_client_irc::status_text(nick).unwrap_or_default();
     let mut plain = clean
         .chars()
@@ -201,7 +201,7 @@ pub(crate) fn agent_name(nick: &str) -> String {
 
 /// Zero-width, joining, direction and other format characters, which would
 /// let a nick hide text or read as another.
-pub(crate) fn invisible(c: char) -> bool {
+pub fn invisible(c: char) -> bool {
     matches!(
         c,
         '\u{ad}'
@@ -356,7 +356,7 @@ fn stale(observation: &Observation, connected: Option<&Range<i64>>) -> Option<Da
 /// Where the line numbered `seq` shows in `held`, as a position and a
 /// sequence: the line itself, or, for folded progress, the held request it
 /// answers. `None` when neither is held.
-pub(crate) fn shown_entry(held: &Buffer, seq: i64) -> Option<(usize, i64)> {
+pub fn shown_entry(held: &Buffer, seq: i64) -> Option<(usize, i64)> {
     let at = held.entries.iter().position(|entry| entry.seq == seq)?;
     let shown = shown_position(held, at)?;
     Some((shown, held.entries.get(shown)?.seq))

@@ -7,6 +7,7 @@ use crate::fixtures::{channel, message};
 
 mod history;
 mod preview;
+mod requests;
 
 #[gpui_kit::test]
 fn inactive_comms_is_a_side_tree_item_and_tab_stop_with_top_selected(cx: &mut TestAppContext) {

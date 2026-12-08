@@ -12,11 +12,11 @@ use serde::{Deserialize, Serialize};
 use subspace_client_irc::{BufferKey, Event, Line, LineKind, NetworkId, Target};
 
 /// The state-file key.
-pub(crate) const KEY: &str = "irc.removed";
+pub const KEY: &str = "irc.removed";
 
 /// One removed channel or private conversation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Removal {
+pub struct Removal {
     pub buffer: BufferKey,
     /// The server time of the newest line it held when it was removed. Only
     /// a newer message brings a private conversation back, so replayed
@@ -29,7 +29,7 @@ pub(crate) struct Removal {
 
 /// Every removal, oldest first.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Removed(Vec<Removal>);
+pub struct Removed(Vec<Removal>);
 
 impl Removed {
     /// The stored removals; none when there are none or they cannot be read.

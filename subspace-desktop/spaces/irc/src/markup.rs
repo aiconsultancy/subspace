@@ -9,6 +9,7 @@
 use std::ops::Range;
 
 use subspace_api_client::documents::{DocumentLink, supports_references};
+use subspace_irc_core::nick::is_nick;
 
 mod issue;
 mod link;
@@ -35,8 +36,6 @@ pub(super) const BULLETS: &[&str] = &["- ", "* ", "• ", "+ "];
 const MAX_NUMBER_DIGITS: usize = 9;
 /// What indents a line in Markdown.
 const INDENT: &[char] = &[' ', '\t'];
-/// Nick characters beyond letters and digits (RFC 2812 `special` and `-`).
-const NICK_SPECIAL: &[char] = &['[', ']', '\\', '`', '_', '^', '{', '|', '}', '-'];
 
 /// Something in message text that the board can open.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,14 +118,6 @@ fn is_channel_name(name: &str) -> bool {
         && name.starts_with('#')
         && name.chars().any(char::is_alphabetic)
         && !name[1..].contains(NOT_IN_CHANNEL)
-}
-
-pub(crate) fn is_nick_char(character: char) -> bool {
-    character.is_alphanumeric() || NICK_SPECIAL.contains(&character)
-}
-
-pub(crate) fn is_nick(name: &str) -> bool {
-    !name.is_empty() && name.chars().all(is_nick_char)
 }
 
 /// What `word` holds: a pull request, a URL, a `#channel`, an

@@ -22,7 +22,6 @@ mod hub;
 mod initiatives;
 mod issues;
 mod join;
-mod lines;
 mod listing;
 mod live;
 mod managed;
@@ -38,12 +37,10 @@ mod reveal;
 mod rows;
 mod schema;
 mod setup;
-mod state;
 mod store;
 mod style;
 mod text;
 mod thread;
-mod thread_status;
 mod tiles;
 mod toolbar;
 mod tracker;
@@ -67,6 +64,7 @@ use subspace_framework::dashboard::notifications::{Mode, Preferences, Sound, Sty
 use subspace_framework::dashboard::settings::{BoardSettings, SettingsEditorFactory};
 use subspace_framework::dashboard::workspace::{SpaceDock, SpaceDocks};
 use subspace_framework::dashboard::{BoardArtwork, Dashboard, DashboardEvent, ListState};
+use subspace_irc_core::{lines, state, thread_status};
 
 /// The board id, also the notification source and the settings key.
 pub(crate) const ID: &str = "irc";

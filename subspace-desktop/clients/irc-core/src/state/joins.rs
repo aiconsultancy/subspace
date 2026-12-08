@@ -5,7 +5,7 @@ use subspace_client_irc::{BufferKey, Event};
 use super::removed::{Removed, same};
 
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Joins {
+pub struct Joins {
     requested: Vec<BufferKey>,
     initiative: Option<BufferKey>,
     retired: Removed,

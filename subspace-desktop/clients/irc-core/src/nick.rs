@@ -1,0 +1,12 @@
+//! IRC nick syntax, shared by message markup and request trust.
+
+/// Nick characters beyond letters and digits (RFC 2812 `special` and `-`).
+const NICK_SPECIAL: &[char] = &['[', ']', '\\', '`', '_', '^', '{', '|', '}', '-'];
+
+pub fn is_nick_char(character: char) -> bool {
+    character.is_alphanumeric() || NICK_SPECIAL.contains(&character)
+}
+
+pub fn is_nick(name: &str) -> bool {
+    !name.is_empty() && name.chars().all(is_nick_char)
+}

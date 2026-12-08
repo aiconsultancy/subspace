@@ -21,21 +21,21 @@ mod statuses;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use directory::{CACHE_FILE as DIRECTORY_CACHE, Directories};
-pub(crate) use removed::{KEY as REMOVED_KEY, Removed};
-pub(crate) use statuses::Statuses;
+pub use directory::{CACHE_FILE as DIRECTORY_CACHE, Directories};
+pub use removed::{KEY as REMOVED_KEY, Removed};
+pub use statuses::Statuses;
 
 /// Lines kept per buffer; older live lines are dropped first.
-pub(crate) const LINE_CAP: usize = 2000;
+pub const LINE_CAP: usize = 2000;
 /// The most lines a buffer holds after loading older history.
-pub(crate) const HISTORY_MAX: usize = 10_000;
+pub const HISTORY_MAX: usize = 10_000;
 /// IRCv3 `+typing`: an active notice expires after 6 s, a paused one after 30 s.
 const TYPING_ACTIVE_SECS: i64 = 6;
 const TYPING_PAUSED_SECS: i64 = 30;
 
 /// One configured network and what the runtime reported about it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Network {
+pub struct Network {
     pub id: NetworkId,
     pub name: String,
     pub status: ConnectionStatus,
@@ -55,7 +55,7 @@ pub(crate) struct Network {
 /// A line with a local sequence number: a stable identity for lines that
 /// have no `msgid`. Live lines count up; prepended history counts down.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Entry {
+pub struct Entry {
     pub seq: i64,
     pub line: Line,
     /// The line mentions us, from the runtime or a configured highlight word.
@@ -63,21 +63,21 @@ pub(crate) struct Entry {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Topic {
+pub struct Topic {
     pub text: String,
     pub set_by: Option<String>,
 }
 
 /// Older-history requests for one buffer.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct History {
+pub struct History {
     pub state: HistoryState,
     /// Lines kept beyond `LINE_CAP` because history loaded them.
     pub extra: usize,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum HistoryState {
+pub enum HistoryState {
     /// Older lines may load on request.
     #[default]
     Idle,
@@ -90,7 +90,7 @@ pub(crate) enum HistoryState {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Buffer {
+pub struct Buffer {
     pub entries: VecDeque<Entry>,
     /// Live outgoing message echoes while their lines are held.
     pub sent_echoes: SentEchoes,
@@ -130,7 +130,7 @@ impl Buffer {
 /// A live, unread line that may deserve a notification when its buffer is
 /// not visible.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Attention {
+pub struct Attention {
     pub buffer: BufferKey,
     pub kind: AttentionKind,
     /// The sender's nick.
@@ -138,13 +138,13 @@ pub(crate) struct Attention {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AttentionKind {
+pub enum AttentionKind {
     Highlight,
     Query,
 }
 
 #[derive(Debug, Clone, Default)]
-pub(crate) struct IrcState {
+pub struct IrcState {
     networks: Vec<Network>,
     buffers: BTreeMap<BufferKey, Buffer>,
     highlights: Vec<String>,
@@ -152,7 +152,7 @@ pub(crate) struct IrcState {
     first_seq: i64,
     /// A private conversation the user just opened with `/query`, for the
     /// board to show.
-    pub(crate) opened: Option<BufferKey>,
+    pub opened: Option<BufferKey>,
     /// Channels left and private conversations closed from the list, which
     /// stay out of it until joined, opened or messaged again. The hub loads
     /// and saves it with the state file.
@@ -489,12 +489,12 @@ impl IrcState {
     }
 
     /// Switcher badge: every highlight plus unread private messages.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn attention_count(&self) -> usize {
         self.attention_count_for(|_| true)
     }
 
-    pub(crate) fn attention_count_for(&self, include: impl Fn(&BufferKey) -> bool) -> usize {
+    pub fn attention_count_for(&self, include: impl Fn(&BufferKey) -> bool) -> usize {
         self.buffers()
             .filter(|(key, _)| include(key))
             .map(|(key, buffer)| match key.target {
@@ -514,7 +514,7 @@ impl IrcState {
 }
 
 /// The server buffer's key on `network`.
-pub(crate) fn server_key(network: &NetworkId) -> BufferKey {
+pub fn server_key(network: &NetworkId) -> BufferKey {
     BufferKey {
         network: network.clone(),
         target: Target::Server,
@@ -562,11 +562,11 @@ fn newest_received(buffer: &Buffer) -> Option<DateTime<Utc>> {
 /// Arrival of a verified echo is independent of the displayed line's
 /// sequence when its unlabelled delivery arrived first.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct SentEchoes {
+pub struct SentEchoes {
     by_entry: BTreeMap<i64, i64>,
     /// Recent own messages received live, separate from history and replay.
     recent_own: VecDeque<i64>,
-    pub(crate) latest: Option<i64>,
+    pub latest: Option<i64>,
 }
 
 impl SentEchoes {
@@ -586,7 +586,7 @@ impl SentEchoes {
         }
     }
 
-    pub(crate) fn received_live(&self, seq: i64) -> bool {
+    pub fn received_live(&self, seq: i64) -> bool {
         self.recent_own.contains(&seq)
     }
 
@@ -603,13 +603,13 @@ impl SentEchoes {
         self.by_entry.remove(&entry);
     }
 
-    pub(crate) fn after(&self, entry: i64, watermark: Option<i64>) -> bool {
+    pub fn after(&self, entry: i64, watermark: Option<i64>) -> bool {
         self.by_entry.get(&entry).copied() > watermark
     }
 }
 
 /// Lines that count as unread conversation, not membership noise.
-pub(crate) fn is_message(kind: LineKind) -> bool {
+pub fn is_message(kind: LineKind) -> bool {
     matches!(
         kind,
         LineKind::Privmsg | LineKind::Action | LineKind::Notice
@@ -623,7 +623,7 @@ fn is_highlight(line: &Line, words: &[String]) -> bool {
 }
 
 /// True when `text` contains one of the lower-case `words` as a whole word.
-pub(crate) fn mentions(text: &str, words: &[String]) -> bool {
+pub fn mentions(text: &str, words: &[String]) -> bool {
     let text = subspace_client_irc::format::strip(text).to_lowercase();
     words.iter().any(|word| {
         text.match_indices(word.as_str()).any(|(at, _)| {

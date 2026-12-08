@@ -11,21 +11,21 @@ use serde::{Deserialize, Serialize};
 use subspace_client_irc::{ListedChannel, NetworkConfig, NetworkId};
 
 /// The cache file beside the state file.
-pub(crate) const CACHE_FILE: &str = "irc-channel-list.json";
+pub const CACHE_FILE: &str = "irc-channel-list.json";
 /// The most channels kept per network: the busiest, so a large network's
 /// list stays quick to draw and search.
-pub(crate) const KEPT: usize = 500;
+pub const KEPT: usize = 500;
 
 /// One network's public channels and when they were listed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Directory {
+pub struct Directory {
     pub fetched: DateTime<Utc>,
     pub channels: Vec<ListedChannel>,
 }
 
 /// The public channels of every configured network that has listed them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Directories {
+pub struct Directories {
     by_network: BTreeMap<NetworkId, Directory>,
     /// Changed since the hub last saved them.
     changed: bool,

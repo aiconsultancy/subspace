@@ -20,12 +20,12 @@ use subspace_client_irc::{Line, LineKind, Target};
 
 use super::requests::{Arrival, Asked, Ending, Notice};
 use super::{Phase, marker};
-use crate::markup::{is_nick, is_nick_char};
+use crate::nick::{is_nick, is_nick_char};
 use crate::state::{Buffer, IrcState};
 
 /// What live `line`, to be held as `seq`, brings to its buffer's requests:
 /// progress, trusted or not, or a request.
-pub(crate) fn arrival(state: &IrcState, line: &Line, seq: i64) -> Arrival {
+pub fn arrival(state: &IrcState, line: &Line, seq: i64) -> Arrival {
     if let Some(notice) = notice(line, seq) {
         let trusted = state
             .buffer(&line.buffer)
@@ -36,7 +36,7 @@ pub(crate) fn arrival(state: &IrcState, line: &Line, seq: i64) -> Arrival {
 }
 
 /// Every request `held` holds.
-pub(crate) fn asked(held: &Buffer) -> Vec<Asked> {
+pub fn asked(held: &Buffer) -> Vec<Asked> {
     held.entries
         .iter()
         .filter_map(|entry| request(&entry.line))
@@ -44,7 +44,7 @@ pub(crate) fn asked(held: &Buffer) -> Vec<Asked> {
 }
 
 /// Every progress notice `held` holds.
-pub(crate) fn notices(held: &Buffer) -> Vec<Notice> {
+pub fn notices(held: &Buffer) -> Vec<Notice> {
     held.entries
         .iter()
         .filter_map(|entry| notice(&entry.line, entry.seq))

@@ -12,30 +12,32 @@
 
 mod model;
 mod requests;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests;
 mod trust;
 
 use subspace_client_irc::{Line, LineKind, Target};
 
-pub(crate) use model::{
+pub use model::{
     RequestStatus, Settled, Shown, Statuses, agent_name, expire_groups, invisible,
     next_group_expiry, shown_entry, statuses,
 };
-pub(crate) use requests::{Arrival, Ending, REMEMBERED, Requests};
-pub(crate) use trust::{arrival, asked, notices};
+pub use requests::{Arrival, Ending, REMEMBERED, Requests};
+pub use trust::{arrival, asked, notices};
 
 /// The client-only tag that marks request progress on a `NOTICE`. Its value
 /// is a stage; a stage before the end may carry `,disconnected`. The IRC
 /// client keeps it, among the few client-only tags it keeps at all.
-pub(crate) const PROGRESS_TAG: &str = subspace_client_irc::PROGRESS_TAG;
+pub const PROGRESS_TAG: &str = subspace_client_irc::PROGRESS_TAG;
 
 /// The value suffix by which the agent says it lost its own event stream.
 const DISCONNECTED: &str = "disconnected";
 
 /// Where a request stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Phase {
+pub enum Phase {
     /// `received`, `submitting`: the agent's runtime has not confirmed
     /// receipt.
     Unconfirmed,
@@ -62,7 +64,7 @@ pub(crate) enum Phase {
 /// How a request ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Outcome {
+pub enum Outcome {
     Completed,
     Failed,
 }
@@ -72,7 +74,7 @@ pub(crate) enum Outcome {
 /// working; `waiting` and `clarified` are waiting; `reply` is the reply;
 /// `completed` and `failed` are done.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Stage {
+pub enum Stage {
     Accepted,
     Working,
     Waiting,
@@ -82,7 +84,7 @@ pub(crate) enum Stage {
 
 /// What one progress notice says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Marker {
+pub struct Marker {
     pub phase: Phase,
     /// The agent lost its own event stream, so the stage may be out of date.
     pub disconnected: bool,
@@ -91,7 +93,7 @@ pub(crate) struct Marker {
 impl Phase {
     /// What the status line says; `None` once the request ended. `own` says
     /// the request is ours, so a question waits for our answer.
-    pub(crate) fn label(self, own: bool) -> Option<&'static str> {
+    pub fn label(self, own: bool) -> Option<&'static str> {
         Some(match self {
             Self::Unconfirmed => "Receipt unconfirmed",
             Self::Accepted => "Accepted",
@@ -107,12 +109,12 @@ impl Phase {
         })
     }
 
-    pub(crate) fn active(self) -> bool {
+    pub fn active(self) -> bool {
         matches!(self, Self::Thinking | Self::Tool | Self::Writing)
     }
 
     /// The thread timeline group for this phase.
-    pub(crate) fn stage(self) -> Stage {
+    pub fn stage(self) -> Stage {
         match self {
             Self::Unconfirmed | Self::Accepted | Self::Queued => Stage::Accepted,
             Self::Thinking | Self::Tool | Self::Retrying => Stage::Working,
@@ -126,7 +128,7 @@ impl Phase {
 /// The progress marker on `line`: a `NOTICE` from someone else, in a
 /// channel or private conversation, replying to a message, whose tag value
 /// this board knows. It says nothing about whether the sender is trusted.
-pub(crate) fn marker(line: &Line) -> Option<Marker> {
+pub fn marker(line: &Line) -> Option<Marker> {
     tagged(line).and_then(parse)
 }
 

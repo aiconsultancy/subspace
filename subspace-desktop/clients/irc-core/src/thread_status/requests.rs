@@ -17,11 +17,11 @@ use crate::state::HISTORY_MAX;
 /// The most endings a buffer remembers, oldest forgotten first, in memory
 /// and in the store. A buffer holds at most [`HISTORY_MAX`] lines, so this
 /// covers every held request and as many that are no longer held.
-pub(crate) const REMEMBERED: usize = 2 * HISTORY_MAX;
+pub const REMEMBERED: usize = 2 * HISTORY_MAX;
 
 /// A held request: its message ID and addressed nicks in ASCII lower case.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Asked {
+pub struct Asked {
     pub id: String,
     pub nicks: Vec<String>,
 }
@@ -29,7 +29,7 @@ pub(crate) struct Asked {
 /// How and when a request ended, as far as is known: an ending stored
 /// before outcomes were kept has neither.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct Ending {
+pub struct Ending {
     pub outcome: Option<Outcome>,
     /// The server time of the notice that ended it.
     pub at: Option<DateTime<Utc>>,
@@ -37,7 +37,7 @@ pub(crate) struct Ending {
 
 /// A held progress notice and the request it answers.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Notice {
+pub struct Notice {
     pub seq: i64,
     pub request: String,
     /// How the request ended, when the notice says it completed or failed.
@@ -49,7 +49,7 @@ pub(crate) struct Notice {
 /// What a live line brings to its buffer's requests, decided before it is
 /// held.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Arrival {
+pub enum Arrival {
     /// Progress, `trusted` when it folds.
     Progress {
         notice: Notice,
@@ -61,7 +61,7 @@ pub(crate) enum Arrival {
 
 impl Arrival {
     /// Trusted progress, which never counts as unread.
-    pub(crate) fn folds(&self) -> bool {
+    pub fn folds(&self) -> bool {
         matches!(self, Self::Progress { trusted: true, .. })
     }
 }
@@ -102,7 +102,7 @@ impl Recent {
 
 /// One buffer's requests.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Requests {
+pub struct Requests {
     /// The addressed nicks of each held request, by message ID.
     held: HashMap<String, Vec<String>>,
     /// The folded notices of each held request, by its message ID.
@@ -120,26 +120,26 @@ pub(crate) struct Requests {
 
 impl Requests {
     /// How request `id` ended, once it has.
-    pub(crate) fn ending(&self, id: &str) -> Option<&Ending> {
+    pub fn ending(&self, id: &str) -> Option<&Ending> {
         self.ended.get(id)
     }
 
     /// The sole addressee of a single-agent request, as used by its
     /// persisted ending and thread timeline.
-    pub(crate) fn asked(&self, id: &str) -> Option<&str> {
+    pub fn asked(&self, id: &str) -> Option<&str> {
         match self.held.get(id)?.as_slice() {
             [nick] => Some(nick),
             _ => None,
         }
     }
 
-    pub(crate) fn is_group(&self, id: &str) -> bool {
+    pub fn is_group(&self, id: &str) -> bool {
         self.held.get(id).is_some_and(|nicks| nicks.len() > 1)
     }
 
     /// Whether `notice` folds: its request is held, and its server account
     /// is the nick that request asks.
-    pub(crate) fn trusts(&self, notice: &Notice) -> bool {
+    pub fn trusts(&self, notice: &Notice) -> bool {
         let Some((account, asked)) = notice
             .account
             .as_deref()
@@ -152,7 +152,7 @@ impl Requests {
 
     /// Holds a request. True when it is newly held and held progress names
     /// it, so the buffer must fold again.
-    pub(crate) fn hold(&mut self, asked: &Asked) -> bool {
+    pub fn hold(&mut self, asked: &Asked) -> bool {
         let fresh = self
             .held
             .insert(asked.id.clone(), asked.nicks.clone())
@@ -162,7 +162,7 @@ impl Requests {
 
     /// Records a held progress notice: folded into `folded` when trusted,
     /// with its request's ending; otherwise kept as unfolded.
-    pub(crate) fn note(&mut self, notice: &Notice, folded: &mut HashSet<i64>) {
+    pub fn note(&mut self, notice: &Notice, folded: &mut HashSet<i64>) {
         if !self.trusts(notice) {
             self.unfolded
                 .entry(notice.request.clone())
@@ -187,7 +187,7 @@ impl Requests {
     }
 
     /// Takes in a live line now held. True when the buffer must fold again.
-    pub(crate) fn arrive(&mut self, arrival: &Arrival, folded: &mut HashSet<i64>) -> bool {
+    pub fn arrive(&mut self, arrival: &Arrival, folded: &mut HashSet<i64>) -> bool {
         match arrival {
             Arrival::Progress { notice, .. } => {
                 self.note(notice, folded);
@@ -200,7 +200,7 @@ impl Requests {
 
     /// Starts again from `asked`, every request the buffer holds, keeping
     /// endings.
-    pub(crate) fn rehold(&mut self, asked: &[Asked]) {
+    pub fn rehold(&mut self, asked: &[Asked]) {
         self.held.clear();
         self.notices.clear();
         self.unfolded.clear();
@@ -209,14 +209,14 @@ impl Requests {
 
     /// Folds `notices`, every progress notice the buffer holds, into
     /// `folded` afresh.
-    pub(crate) fn refold(&mut self, notices: &[Notice], folded: &mut HashSet<i64>) {
+    pub fn refold(&mut self, notices: &[Notice], folded: &mut HashSet<i64>) {
         folded.clear();
         notices.iter().for_each(|notice| self.note(notice, folded));
     }
 
     /// Forgets request `id`, no longer held: its notices no longer fold.
     /// Returns their sequences. Its ending stays, should it load again.
-    pub(crate) fn release(&mut self, id: &str) -> Vec<i64> {
+    pub fn release(&mut self, id: &str) -> Vec<i64> {
         self.held.remove(id);
         let notices = self.notices.remove(id).unwrap_or_default();
         if !notices.is_empty() {
@@ -229,7 +229,7 @@ impl Requests {
     }
 
     /// Forgets notice `seq` on request `request`, no longer held.
-    pub(crate) fn forget_notice(&mut self, request: &str, seq: i64) {
+    pub fn forget_notice(&mut self, request: &str, seq: i64) {
         if let Some(seqs) = self.notices.get_mut(request) {
             seqs.retain(|held| *held != seq);
         }
@@ -242,7 +242,7 @@ impl Requests {
     }
 
     /// Loads the endings the store kept, oldest first.
-    pub(crate) fn load(&mut self, ended: &[(String, Ending)]) {
+    pub fn load(&mut self, ended: &[(String, Ending)]) {
         ended
             .iter()
             .for_each(|(id, ending)| _ = self.ended.insert(id, *ending));
@@ -250,7 +250,7 @@ impl Requests {
 
     /// The requests that ended since the last call, with how each ended,
     /// for the store.
-    pub(crate) fn take_endings(&mut self) -> Vec<(String, Ending)> {
+    pub fn take_endings(&mut self) -> Vec<(String, Ending)> {
         std::mem::take(&mut self.changed)
             .into_iter()
             .filter_map(|id| {

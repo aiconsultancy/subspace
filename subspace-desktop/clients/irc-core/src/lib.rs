@@ -1,0 +1,11 @@
+//! The Channels Space's state without a UI: every network and buffer built
+//! from the IRC runtime's events, the transcript's grouping of lines, and
+//! the live status of agent requests. No GPUI, so any app can share it.
+
+pub mod lines;
+pub mod nick;
+pub mod state;
+pub mod thread_status;
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod fixtures;

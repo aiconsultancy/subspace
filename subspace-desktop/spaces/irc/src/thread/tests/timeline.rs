@@ -7,7 +7,9 @@ use super::super::{StepKind, build};
 use super::{reply_ids, thread};
 use crate::fixtures::at;
 use crate::state::{Buffer, Entry};
-use crate::thread_status::tests::{joined, live, notice_from, progress, request, room, said, ship};
+use crate::thread_status::test_support::{
+    joined, live, notice_from, progress, request, room, said, ship,
+};
 use crate::thread_status::{Ending, Outcome, Stage};
 
 #[test]
@@ -153,7 +155,7 @@ fn a_lone_ending_notice_still_says_the_earlier_steps_are_not_loaded() {
 
 #[test]
 fn a_follow_up_request_shows_its_own_steps_and_the_replies_to_it() {
-    use crate::thread_status::tests::follow_up;
+    use crate::thread_status::test_support::follow_up;
     let mut state = joined(vec![ship()]);
     live(
         &mut state,

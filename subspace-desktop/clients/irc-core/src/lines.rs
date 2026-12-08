@@ -12,11 +12,11 @@ use crate::state::Entry;
 
 /// A message continues its sender's group when it follows their previous
 /// message within this many minutes.
-pub(crate) const GROUP_MINUTES: i64 = 5;
+pub const GROUP_MINUTES: i64 = 5;
 
 /// One transcript row. Indexes point into the buffer's entries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Item {
+pub enum Item {
     Day(NaiveDate),
     /// A message from someone, with their avatar and name unless it
     /// `continues` the group of their previous message.
@@ -61,7 +61,7 @@ fn kind(entry: &Entry, conversation: bool) -> Kind {
 /// within [`GROUP_MINUTES`]. A change of account starts a new group, so a
 /// continuation never sits under an avatar and rank the server no longer
 /// vouches for: a rank is verified from the nick and account alone.
-pub(crate) fn continues(previous: &Entry, next: &Entry) -> bool {
+pub fn continues(previous: &Entry, next: &Entry) -> bool {
     let (before, after) = (&previous.line, &next.line);
     let same = |left: &Option<String>, right: &Option<String>| match (left, right) {
         (Some(left), Some(right)) => left.eq_ignore_ascii_case(right),
@@ -82,7 +82,7 @@ pub(crate) fn continues(previous: &Entry, next: &Entry) -> bool {
 /// The rows for `entries`, dated in `zone`. `conversation` is false for a
 /// server buffer, whose lines stay compact. The `folded` lines, request
 /// progress that a status line shows instead, make no row.
-pub(crate) fn items<Tz: TimeZone>(
+pub fn items<Tz: TimeZone>(
     entries: &VecDeque<Entry>,
     folded: &HashSet<i64>,
     zone: &Tz,
@@ -143,7 +143,7 @@ fn assemble(positions: &[usize], kinds: &[Kind], dates: &[NaiveDate], links: &[b
 }
 
 /// A stable identity for `item`: it changes only when the row's content does.
-pub(crate) fn item_id(item: Item, entries: &VecDeque<Entry>) -> String {
+pub fn item_id(item: Item, entries: &VecDeque<Entry>) -> String {
     let seq = |index: usize| entries.get(index).map_or(0, |entry| entry.seq);
     match item {
         Item::Day(date) => format!("day:{date}"),
@@ -156,7 +156,7 @@ pub(crate) fn item_id(item: Item, entries: &VecDeque<Entry>) -> String {
 
 /// A day separator's label: `Today`, `Yesterday`, else the weekday and
 /// date, with the year when it is not `today`'s.
-pub(crate) fn day_label(date: NaiveDate, today: NaiveDate) -> String {
+pub fn day_label(date: NaiveDate, today: NaiveDate) -> String {
     let yesterday = today.pred_opt();
     if date == today {
         "Today".to_owned()
@@ -170,7 +170,7 @@ pub(crate) fn day_label(date: NaiveDate, today: NaiveDate) -> String {
 }
 
 /// `alice, bob joined · carol left · dave quit · erin is now erin2`.
-pub(crate) fn membership_summary(entries: &[&Entry]) -> String {
+pub fn membership_summary(entries: &[&Entry]) -> String {
     let mut groups: Vec<(LineKind, Vec<String>)> = Vec::new();
     for entry in entries {
         let name = actor(entry);

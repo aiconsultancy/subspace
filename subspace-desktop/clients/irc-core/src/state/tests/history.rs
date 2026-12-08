@@ -122,29 +122,6 @@ fn repeated_msgids_in_one_history_page_are_kept_once() {
 }
 
 #[test]
-fn an_unavailable_history_answer_hides_the_older_messages_row() {
-    let mut state = state();
-    let room = channel("#subspace");
-    state.apply(Event::Line(message(&room, "alice", "hello", 1)), at(1));
-    let rows = |state: &IrcState| {
-        crate::transcript::rows(state.buffer(&room).unwrap(), &room, &chrono::Utc, false)
-    };
-    assert_eq!(rows(&state)[0], crate::transcript::Row::History);
-    assert!(state.begin_history(&room));
-    state.apply(
-        Event::History {
-            buffer: room.clone(),
-            lines: Vec::new(),
-            complete: true,
-        },
-        at(2),
-    );
-    let buffer = state.buffer(&room).unwrap();
-    assert_eq!(buffer.history.state, HistoryState::Complete);
-    assert!(!rows(&state).contains(&crate::transcript::Row::History));
-}
-
-#[test]
 fn a_repeated_msgid_is_shown_once_and_a_query_open_is_reported() {
     let mut state = state();
     let room = channel("#subspace");

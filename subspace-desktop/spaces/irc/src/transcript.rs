@@ -327,7 +327,7 @@ mod tests {
     use super::{Row, rows, unread_label};
     use crate::fixtures::{at, channel, config, line, message};
     use crate::lines::Item;
-    use crate::state::IrcState;
+    use crate::state::{HistoryState, IrcState};
 
     #[test]
     fn divider_follows_the_remote_read_position_and_breaks_a_sender_group() {
@@ -377,5 +377,26 @@ mod tests {
         state.switch_unread(Some(&room), None);
         let held = state.buffer(&room).unwrap();
         assert!(held.shown_unread().is_empty());
+    }
+
+    #[test]
+    fn an_unavailable_history_answer_hides_the_older_messages_row() {
+        let mut state = IrcState::new(&[config()], vec!["Rocket".into()]);
+        let room = channel("#subspace");
+        state.apply(Event::Line(message(&room, "alice", "hello", 1)), at(1));
+        let rows = |state: &IrcState| rows(state.buffer(&room).unwrap(), &room, &Utc, false);
+        assert_eq!(rows(&state)[0], Row::History);
+        assert!(state.begin_history(&room));
+        state.apply(
+            Event::History {
+                buffer: room.clone(),
+                lines: Vec::new(),
+                complete: true,
+            },
+            at(2),
+        );
+        let buffer = state.buffer(&room).unwrap();
+        assert_eq!(buffer.history.state, HistoryState::Complete);
+        assert!(!rows(&state).contains(&Row::History));
     }
 }

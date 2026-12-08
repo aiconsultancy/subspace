@@ -9,9 +9,9 @@ use subspace_client_irc::status_text;
 
 /// Each nick's status on one network, under the spelling the runtime sent.
 /// The Space does not know the network's case mapping, so nicks compare
-/// ignoring ASCII case, as [`crate::members::note`] does.
+/// ignoring ASCII case, as the Channels Space's `members::note` does.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Statuses(BTreeMap<String, String>);
+pub struct Statuses(BTreeMap<String, String>);
 
 impl Statuses {
     /// Holds `nick`'s status, replacing one held under any spelling of it.
