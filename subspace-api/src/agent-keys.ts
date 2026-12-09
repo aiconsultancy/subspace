@@ -216,22 +216,17 @@ const checkToken = (context: TokenContext): Effect.Effect<TokenCheck> =>
 
 type TokenRefusal = ReturnType<typeof problem<401>>;
 
+type RevokedContext = Omit<TokenContext, "credential"> & {
+  readonly store: KeyTokenStore;
+  readonly policy: KeyTokenPolicy;
+};
+
 /**
  * Refuses a device token whose key was revoked, but only after the token verified under that key
  * and every claim held, and only when its owner is a person of an organisation this deployment
  * serves. A replayed token, an agent's revoked key and a token that only names a revoked
  * fingerprint stay the generic 401.
  */
-interface RevokedContext {
-  readonly store: KeyTokenStore;
-  readonly policy: KeyTokenPolicy;
-  readonly token: string;
-  readonly header: ReturnType<typeof decodeProtectedHeader>;
-  readonly kind: TokenKind;
-  readonly audience: string;
-  readonly fingerprint: string;
-}
-
 const revokedRefusal = (
   context: RevokedContext,
 ): Effect.Effect<void, TokenRefusal | KeyTokenStoreError> =>
