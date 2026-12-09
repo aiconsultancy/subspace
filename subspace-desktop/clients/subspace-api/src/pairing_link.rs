@@ -104,48 +104,13 @@ impl PairingLink {
     /// non-ASCII host is already punycode in a `Url`.
     /// Rejects a link whose encoding is longer than [`MAX_LINK_BYTES`].
     pub fn new(parts: LinkParts<'_>) -> Result<Self, PairingLinkError> {
-        Self::validate_parts(parts, true)
+        let checked = validate_parts(parts)?;
+        ensure_encoded_size(&checked)?;
+        Ok(checked.into_link())
     }
 
     pub(super) fn build(parts: LinkParts<'_>) -> Result<Self, PairingLinkError> {
-        Self::validate_parts(parts, false)
-    }
-
-    fn validate_parts(
-        parts: LinkParts<'_>,
-        check_encoded_size: bool,
-    ) -> Result<Self, PairingLinkError> {
-        if parts.key.is_some_and(|key| key.len() > MAX_LINK_BYTES) {
-            return Err(PairingLinkError::TooLarge);
-        }
-        let api = values::api_origin(parts.api)?;
-        let invite = values::parse_invite(parts.invite)?;
-        let control = parts.control.map(values::control_origin).transpose()?;
-        let key = parts.key.map(values::parse_key).transpose()?;
-        let ca_fingerprint = parts
-            .ca_fingerprint
-            .map(values::parse_fingerprint)
-            .transpose()?;
-        values::require_control_for_key(key.is_some(), control.is_some())?;
-        if check_encoded_size {
-            let encoded = encode_parts(LinkParts {
-                api: &api,
-                invite,
-                expires_at: parts.expires_at,
-                control: control.as_ref(),
-                key,
-                ca_fingerprint: ca_fingerprint.as_deref(),
-            });
-            ensure_size(encoded.expose().len())?;
-        }
-        Ok(Self {
-            api,
-            invite: Secret::new(invite),
-            expires_at: parts.expires_at,
-            control,
-            key: key.map(Secret::new),
-            ca_fingerprint,
-        })
+        Ok(validate_parts(parts)?.into_link())
     }
 
     /// Parses a link. Checks the text strictly, so `api` and `control` must be
@@ -211,6 +176,71 @@ impl PairingLink {
     pub fn is_plausible(&self, now: u64) -> bool {
         self.expires_at <= now.saturating_add(MAX_EXPIRY_AHEAD_SECONDS)
     }
+}
+
+struct ValidatedParts<'a> {
+    api: Url,
+    invite: &'a str,
+    expires_at: u64,
+    control: Option<Url>,
+    key: Option<&'a str>,
+    ca_fingerprint: Option<String>,
+}
+
+impl ValidatedParts<'_> {
+    fn as_parts(&self) -> LinkParts<'_> {
+        LinkParts {
+            api: &self.api,
+            invite: self.invite,
+            expires_at: self.expires_at,
+            control: self.control.as_ref(),
+            key: self.key,
+            ca_fingerprint: self.ca_fingerprint.as_deref(),
+        }
+    }
+
+    fn into_link(self) -> PairingLink {
+        PairingLink {
+            api: self.api,
+            invite: Secret::new(self.invite),
+            expires_at: self.expires_at,
+            control: self.control,
+            key: self.key.map(Secret::new),
+            ca_fingerprint: self.ca_fingerprint,
+        }
+    }
+}
+
+fn validate_parts(parts: LinkParts<'_>) -> Result<ValidatedParts<'_>, PairingLinkError> {
+    ensure_key_fits(parts.key)?;
+    let api = values::api_origin(parts.api)?;
+    let invite = values::parse_invite(parts.invite)?;
+    let control = parts.control.map(values::control_origin).transpose()?;
+    let key = parts.key.map(values::parse_key).transpose()?;
+    let ca_fingerprint = parts
+        .ca_fingerprint
+        .map(values::parse_fingerprint)
+        .transpose()?;
+    values::require_control_for_key(key.is_some(), control.is_some())?;
+    Ok(ValidatedParts {
+        api,
+        invite,
+        expires_at: parts.expires_at,
+        control,
+        key,
+        ca_fingerprint,
+    })
+}
+
+fn ensure_key_fits(key: Option<&str>) -> Result<(), PairingLinkError> {
+    if key.is_some_and(|key| key.len() > MAX_LINK_BYTES) {
+        return Err(PairingLinkError::TooLarge);
+    }
+    Ok(())
+}
+
+fn ensure_encoded_size(parts: &ValidatedParts<'_>) -> Result<(), PairingLinkError> {
+    ensure_size(encode_parts(parts.as_parts()).expose().len())
 }
 
 fn ensure_size(encoded_len: usize) -> Result<(), PairingLinkError> {
