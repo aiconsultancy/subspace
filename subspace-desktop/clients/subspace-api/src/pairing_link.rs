@@ -239,6 +239,7 @@ impl fmt::Debug for PairingLink {
             .field("invite", &Redacted)
             .field("key", &self.key.as_ref().map(|_| Redacted))
             .field("expires_at", &self.expires_at)
+            // Validated 64-hex-digit fingerprint, not secret.
             .field("ca_fingerprint", &self.ca_fingerprint)
             .finish()
     }
@@ -252,6 +253,7 @@ impl fmt::Debug for LinkParts<'_> {
             .field("expires_at", &self.expires_at)
             .field("control", &self.control.map(origin_text))
             .field("key", &self.key.map(|_| Redacted))
+            // Unchecked caller input could carry anything; hide its value.
             .field("ca_fingerprint", &self.ca_fingerprint.is_some())
             .finish()
     }
