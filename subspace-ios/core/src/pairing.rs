@@ -220,4 +220,92 @@ mod tests {
         assert!(reply.date.is_none());
         assert!(matches!(reply.outcome, PairingOutcome::LinkMismatch));
     }
+
+    #[test]
+    fn transport_errors_map_to_the_failure_the_app_shows() {
+        use subspace_api_client::Error;
+
+        use super::{PairingFailure, failure};
+
+        assert!(matches!(
+            failure(Error::MissingRoot),
+            PairingFailure::MissingRoot
+        ));
+        assert!(matches!(
+            failure(Error::RootMismatch),
+            PairingFailure::RootMismatch
+        ));
+        assert!(matches!(
+            failure(Error::SigningFailed),
+            PairingFailure::Signing
+        ));
+        assert!(matches!(
+            failure(Error::UnexpectedStatus(503)),
+            PairingFailure::Http { status: 503 }
+        ));
+        for error in [Error::Network, Error::ProxyRefused] {
+            assert!(matches!(failure(error), PairingFailure::Network));
+        }
+        for error in [
+            Error::SignInNeeded,
+            Error::Forbidden,
+            Error::NotFound,
+            Error::InvalidResponse,
+            Error::InvalidRequest,
+            Error::OrganisationNeeded,
+        ] {
+            assert!(matches!(failure(error), PairingFailure::InvalidResponse));
+        }
+    }
+
+    #[test]
+    fn answers_convert_to_outcomes_and_keep_the_date() {
+        use subspace_api_client::device_pairing::{Answer, Outcome};
+
+        use super::{PairingFailure, convert};
+
+        let dated = |outcome| Answer {
+            date: Some("Sat, 10 Oct 2026 10:00:00 GMT".to_owned()),
+            outcome,
+        };
+        let reply = convert(dated(Outcome::Success(())), |()| PairingOutcome::Redeemed);
+        assert!(matches!(reply.outcome, PairingOutcome::Redeemed));
+        assert_eq!(reply.date.as_deref(), Some("Sat, 10 Oct 2026 10:00:00 GMT"));
+
+        let unusable = convert(
+            dated(Outcome::Refused {
+                status: 401,
+                invite_unusable: true,
+            }),
+            |()| PairingOutcome::Redeemed,
+        );
+        assert!(matches!(unusable.outcome, PairingOutcome::InviteUnusable));
+        let refused = convert(
+            dated(Outcome::Refused {
+                status: 409,
+                invite_unusable: false,
+            }),
+            |()| PairingOutcome::Redeemed,
+        );
+        assert!(matches!(
+            refused.outcome,
+            PairingOutcome::Refused { status: 409 }
+        ));
+        let revoked = convert(dated(Outcome::DeviceRevoked), |()| PairingOutcome::Redeemed);
+        assert!(matches!(revoked.outcome, PairingOutcome::DeviceRevoked));
+        let unknown = convert(
+            dated(Outcome::Unknown(subspace_api_client::Error::Network)),
+            |()| PairingOutcome::Redeemed,
+        );
+        assert!(matches!(
+            unknown.outcome,
+            PairingOutcome::Unknown {
+                reason: PairingFailure::Network
+            }
+        ));
+        assert_eq!(
+            unknown.date.as_deref(),
+            Some("Sat, 10 Oct 2026 10:00:00 GMT")
+        );
+    }
 }
