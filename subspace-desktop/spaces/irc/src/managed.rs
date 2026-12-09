@@ -6,11 +6,8 @@
 //! gone on sign-out. A saved network on the same server is kept instead,
 //! and Settings offers to switch.
 
-mod account;
 mod device;
-mod env;
 mod ids;
-mod login;
 mod plan;
 mod servers;
 mod source;
@@ -32,9 +29,10 @@ pub(crate) use ids::reserved;
 pub(crate) use plan::{Server, same_server};
 
 use crate::hub::Hub;
-use crate::initiatives::Endpoint;
-use env::Env;
 use source::Binding;
+use subspace_irc_core::endpoint::Endpoint;
+use subspace_irc_core::managed::env::Env;
+use subspace_irc_core::managed::{account, env, login};
 
 /// The account's side of the hub: who is signed in, this install's
 /// device, the account's servers and the networks last derived.

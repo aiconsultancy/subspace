@@ -9,6 +9,7 @@ use subspace_api_client::IdentityObservation;
 use subspace_api_client::initiatives::{Catalog, not_a_member};
 use subspace_api_client::model::{Fleet, MemberInitiative};
 use subspace_client_irc::{BufferKey, Command, NetworkConfig, NetworkId, Target};
+use subspace_irc_core::endpoint::Endpoint;
 
 use crate::Irc;
 use crate::fleet::Roster;
@@ -16,12 +17,10 @@ use crate::hub::Hub;
 
 mod browse;
 mod channels;
-mod endpoint;
 mod picker;
 use browse::{FleetBrowse, fleet_preference};
 pub(crate) use channels::{ORG_HQ, channel_names, initiative_channels};
 
-pub(crate) use endpoint::{Endpoint, comparable_host};
 pub(crate) use picker::{
     Picker, commands, dismiss_stale_picker, hint, navigator_controls, set_toolbar, units,
 };

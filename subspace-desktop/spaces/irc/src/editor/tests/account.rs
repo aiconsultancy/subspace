@@ -8,8 +8,8 @@ use subspace_framework::dashboard::settings::BoardSettingsEditor as _;
 
 use super::super::{IrcSettings, account_view};
 use super::{mount, saved};
-use crate::initiatives::Endpoint;
 use crate::managed::{AccountNetworks, Server};
+use subspace_irc_core::endpoint::Endpoint;
 
 /// Signed in as ada, with the aurora fleet on `host`.
 fn account(host: &str) -> AccountNetworks {
@@ -17,7 +17,7 @@ fn account(host: &str) -> AccountNetworks {
         account: Some("ada".into()),
         servers: vec![Server {
             endpoint: Endpoint {
-                host: crate::initiatives::comparable_host(host),
+                host: subspace_irc_core::endpoint::comparable_host(host),
                 port: 6697,
                 tls: true,
             },

@@ -10,8 +10,8 @@ use subspace_api_client::{Client, Error};
 use subspace_client_irc::{CredentialSource, IssuedLogin, IssuedPassword};
 
 use super::device::sasl_username;
-use super::env::Env;
-use super::login::{ServerLogin, Unavailable};
+use subspace_irc_core::managed::env::Env;
+use subspace_irc_core::managed::login::{ServerLogin, Unavailable};
 
 /// The account a check verified, with the client it used and the account
 /// generation it began in. A source refuses once that generation is over.
