@@ -4,8 +4,10 @@ struct RootView: View {
     var channelsService: (any ChannelsService)?
     var liveChannels: LiveChannels?
     @Bindable var pairingModel: PairingModel
+    let networkService: NetworkServiceProtocol
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.scenePhase) private var scenePhase
     @State private var selection: AppSection? = AppSection.defaultSelection
     /// While a replacement is pending, whether the pairing screen or the paired shell shows.
     @State private var showsPendingPairing = false
@@ -62,6 +64,11 @@ struct RootView: View {
         .onChange(of: pairingModel.announcedNotice) { _, message in
             if let message {
                 AccessibilityNotification.Announcement(message).post()
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            Task {
+                await networkService.handleScenePhase(phase)
             }
         }
     }
@@ -137,7 +144,7 @@ struct RootView: View {
         case .issues:
             placeholder(for: section)
         case .settings:
-            SettingsView(pairingModel: pairingModel)
+            SettingsView(pairingModel: pairingModel, networkService: networkService)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("subspace.pane.settings")
         }

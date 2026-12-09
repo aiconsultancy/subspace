@@ -1,8 +1,10 @@
 import SwiftUI
 
-/// Settings screen showing the paired member and device details, plus Unpair (REQ-04, REQ-09).
+/// Settings: the paired member and device with Unpair (REQ-04, REQ-09), then the network mode
+/// and tailnet (REQ-05).
 struct SettingsView: View {
     @Bindable var pairingModel: PairingModel
+    let networkService: NetworkServiceProtocol
     @State private var isConfirmingUnpair = false
 
     var body: some View {
@@ -52,6 +54,52 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
                 }
             }
+
+            Section {
+                ForEach(NetworkMode.allCases) { mode in
+                    modeRow(for: mode)
+                }
+            } header: {
+                Text("Network mode")
+            } footer: {
+                if !networkService.isNodeJoined {
+                    Text("Embedded mode becomes available once the device has joined the tailnet.")
+                }
+            }
+
+            Section("Active route") {
+                LabeledContent("Effective mode") {
+                    Text(networkService.effectiveMode.title)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("effective-network-mode")
+                }
+            }
+
+            Section {
+                LabeledContent("Embedded node") {
+                    Text(networkService.nodeState.label)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("embedded-node-status")
+                }
+
+                if networkService.isNodeJoined {
+                    Button(role: .destructive) {
+                        Task {
+                            await networkService.leaveTailnet()
+                        }
+                    } label: {
+                        Text("Leave tailnet")
+                    }
+                    .accessibilityIdentifier("leave-tailnet-button")
+                }
+            } header: {
+                Text("Tailnet")
+            } footer: {
+                if let error = networkService.lastError {
+                    Text(error)
+                        .foregroundStyle(.red)
+                }
+            }
         }
         .navigationTitle("Settings")
         .confirmationDialog(
@@ -70,6 +118,43 @@ struct SettingsView: View {
         } message: {
             Text("This device's identity and local data will be removed. If the deployment cannot be reached, revoke this device from Desktop afterwards.")
         }
+        .task {
+            await networkService.refresh()
+        }
+    }
+
+    @ViewBuilder
+    private func modeRow(for mode: NetworkMode) -> some View {
+        let isSelected = networkService.requestedMode == mode
+        let isDisabled = mode == .embedded && !networkService.isNodeJoined
+
+        Button {
+            Task {
+                await networkService.selectMode(mode)
+            }
+        } label: {
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(mode.title)
+                        .foregroundStyle(isDisabled ? .secondary : .primary)
+                    Text(mode.explanation)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 8)
+                if isSelected {
+                    Image(systemName: "checkmark")
+                        .foregroundStyle(Color.accentColor)
+                        .accessibilityHidden(true)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(isDisabled)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityIdentifier("network-mode-\(mode.rawValue)")
     }
 
     private func trustDescription(_ trustMode: PairingTrustMode) -> String {
@@ -99,7 +184,7 @@ struct SettingsView: View {
     let store = InMemoryPairingIdentityStore(confirmedIdentity: identity)
     let model = PairingModel(service: FakePairingService(), store: store)
     return NavigationStack {
-        SettingsView(pairingModel: model)
+        SettingsView(pairingModel: model, networkService: NetworkController())
     }
 }
 #endif

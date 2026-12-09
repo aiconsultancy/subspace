@@ -1,0 +1,240 @@
+import Foundation
+import XCTest
+@testable import Subspace
+
+final class NetworkModeTests: XCTestCase {
+    private var suiteName = ""
+    private var defaults: UserDefaults!
+
+    override func setUp() {
+        super.setUp()
+        suiteName = "com.example.subspace.tests.\(UUID().uuidString)"
+        defaults = UserDefaults(suiteName: suiteName)
+    }
+
+    override func tearDown() {
+        defaults.removePersistentDomain(forName: suiteName)
+        defaults = nil
+        super.tearDown()
+    }
+
+    func testNetworkModeDefaultsToAutomaticAndPersistsInUserDefaults() {
+        let store = UserDefaultsNetworkModeStore(defaults: defaults, key: "mode")
+        XCTAssertEqual(store.loadMode(), .automatic)
+
+        store.saveMode(.existingNetwork)
+        let reloaded = UserDefaultsNetworkModeStore(defaults: defaults, key: "mode")
+        XCTAssertEqual(reloaded.loadMode(), .existingNetwork)
+    }
+
+    func testSocksEndpointRedactsPasswordInDescriptions() {
+        let endpoint = Socks5Endpoint(
+            host: "127.0.0.1",
+            port: 1080,
+            username: "subspace",
+            password: "super-secret-socks-password"
+        )
+        XCTAssertFalse(String(describing: endpoint).contains("super-secret-socks-password"))
+        XCTAssertFalse(String(reflecting: endpoint).contains("super-secret-socks-password"))
+    }
+
+    func testAutomaticSwitchesToEmbeddedOnlyOnDnsConnectOrTimeout() async throws {
+        let api = RouteTarget.api(URL(string: "https://api.example.com")!)
+        let irc = RouteTarget.irc(id: "fleet", host: "irc.example.com", port: 6697, tls: true)
+        let node = FakeEmbeddedNode(initialJoined: true)
+        let rawEndpoint = await node.socksEndpoint
+        let endpoint = try XCTUnwrap(rawEndpoint)
+
+        for reason in [UnreachableReason.dns, .connect, .timeout] {
+            let prober = StubProber(outcomes: [
+                api: .unreachable(reason),
+                irc: .unreachable(reason),
+            ])
+            let selector = RouteSelector(embeddedNode: node, prober: prober)
+            let routes = await selector.selectRoutes(mode: .automatic, targets: [api, irc])
+            XCTAssertEqual(routes[api], .embedded(endpoint))
+            XCTAssertEqual(routes[irc], .embedded(endpoint))
+        }
+    }
+
+    func testAutomaticTimeoutTriggersAtThreeSecondsWithInjectedClock() async throws {
+        let api = RouteTarget.api(URL(string: "https://api.example.com")!)
+        let node = FakeEmbeddedNode(initialJoined: true)
+        let rawEndpoint = await node.socksEndpoint
+        let endpoint = try XCTUnwrap(rawEndpoint)
+        let prober = HangingProber()
+        let clock = RecordingTimeoutClock()
+        let selector = RouteSelector(
+            embeddedNode: node,
+            prober: prober,
+            probeTimeout: .seconds(3),
+            sleepForTimeout: { duration in
+                await clock.sleep(duration)
+            }
+        )
+
+        let routes = await selector.selectRoutes(mode: .automatic, targets: [api])
+        let recorded = await clock.recordedDurations
+        XCTAssertEqual(recorded, [.seconds(3)])
+        XCTAssertEqual(routes[api], .embedded(endpoint))
+    }
+
+    func testAutomaticNeverSwitchesOnAuthOrCertificateFailure() async {
+        let api = RouteTarget.api(URL(string: "https://api.example.com")!)
+        let irc = RouteTarget.irc(id: "fleet", host: "irc.example.com", port: 6697, tls: true)
+        let node = FakeEmbeddedNode(initialJoined: true)
+
+        for failure in [ProbeOutcome.authFailure, .certificateError, .otherFailure("bad status")] {
+            let prober = StubProber(outcomes: [api: failure, irc: failure])
+            let selector = RouteSelector(embeddedNode: node, prober: prober)
+            let routes = await selector.selectRoutes(mode: .automatic, targets: [api, irc])
+            XCTAssertEqual(routes[api], .existingNetwork)
+            XCTAssertEqual(routes[irc], .existingNetwork)
+        }
+    }
+
+    func testAutomaticRechecksOnForegroundAndNetworkChangeWithoutMovingWorkingIrc() async throws {
+        let api = RouteTarget.api(URL(string: "https://api.example.com")!)
+        let ircWorking = RouteTarget.irc(id: "working", host: "irc1.example.com", port: 6697, tls: true)
+        let ircDropped = RouteTarget.irc(id: "dropped", host: "irc2.example.com", port: 6697, tls: true)
+        let node = FakeEmbeddedNode(initialJoined: true)
+        let rawEndpoint = await node.socksEndpoint
+        let endpoint = try XCTUnwrap(rawEndpoint)
+
+        let prober = MutableProber(outcomes: [
+            api: .reachable,
+            ircWorking: .reachable,
+            ircDropped: .reachable,
+        ])
+        let selector = RouteSelector(embeddedNode: node, prober: prober)
+
+        let initial = await selector.selectRoutes(
+            mode: .automatic,
+            targets: [api, ircWorking, ircDropped]
+        )
+        XCTAssertEqual(initial[api], .existingNetwork)
+        XCTAssertEqual(initial[ircWorking], .existingNetwork)
+        XCTAssertEqual(initial[ircDropped], .existingNetwork)
+
+        // Now all servers become unreachable on ordinary networking, but "working" stays connected.
+        await prober.setOutcome(.unreachable(.connect), for: api)
+        await prober.setOutcome(.unreachable(.connect), for: ircWorking)
+        await prober.setOutcome(.unreachable(.connect), for: ircDropped)
+
+        let afterForeground = await selector.handleForeground(
+            mode: .automatic,
+            targets: [api, ircWorking, ircDropped],
+            workingIrcIds: ["working"]
+        )
+        XCTAssertEqual(afterForeground[api], .embedded(endpoint))
+        XCTAssertEqual(afterForeground[ircWorking], .existingNetwork)
+        XCTAssertEqual(afterForeground[ircDropped], .embedded(endpoint))
+
+        // On network change, ordinary networking recovers, but "dropped" (now working on embedded) stays put.
+        await prober.setOutcome(.reachable, for: api)
+        await prober.setOutcome(.reachable, for: ircWorking)
+        await prober.setOutcome(.reachable, for: ircDropped)
+        let afterPathChange = await selector.handleNetworkPathChanged(
+            mode: .automatic,
+            targets: [api, ircWorking, ircDropped],
+            workingIrcIds: ["dropped"]
+        )
+        XCTAssertEqual(afterPathChange[api], .existingNetwork)
+        XCTAssertEqual(afterPathChange[ircWorking], .existingNetwork)
+        XCTAssertEqual(afterPathChange[ircDropped], .embedded(endpoint))
+    }
+
+    @MainActor
+    func testControllerDisablesEmbeddedUntilJoinedAndResetsOnLeave() async throws {
+        let store = UserDefaultsNetworkModeStore(defaults: defaults, key: "mode")
+        let node = FakeEmbeddedNode(initialJoined: false)
+        let pathMonitor = FakeNetworkPathMonitor()
+        let api = RouteTarget.api(URL(string: "https://api.example.com")!)
+        let prober = StubProber(outcomes: [api: .reachable])
+
+        let controller = NetworkController(
+            store: store,
+            embeddedNode: node,
+            prober: prober,
+            pathMonitor: pathMonitor,
+            targetsProvider: { [api] }
+        )
+
+        await controller.refresh()
+        XCTAssertFalse(controller.isNodeJoined)
+        XCTAssertEqual(controller.requestedMode, .automatic)
+
+        // Cannot select embedded while not joined.
+        await controller.selectMode(.embedded)
+        XCTAssertEqual(controller.requestedMode, .automatic)
+        XCTAssertNotNil(controller.lastError)
+
+        // Join the fake node, then select embedded.
+        try await node.join(controlURL: URL(string: "https://headscale.example.com")!, preAuthKey: "k-1")
+        await controller.selectMode(.embedded)
+        XCTAssertEqual(controller.requestedMode, .embedded)
+        XCTAssertEqual(controller.effectiveMode, .embedded)
+        XCTAssertNil(controller.lastError)
+        XCTAssertTrue(controller.route(for: api).isEmbedded)
+
+        // Leaving resets embedded back to automatic.
+        await controller.leaveTailnet()
+        XCTAssertFalse(controller.isNodeJoined)
+        XCTAssertEqual(controller.requestedMode, .automatic)
+        XCTAssertEqual(controller.effectiveMode, .automaticExisting)
+        XCTAssertEqual(controller.route(for: api), .existingNetwork)
+
+        controller.stopMonitoring()
+    }
+}
+
+private struct StubProber: NetworkProbing {
+    let outcomes: [RouteTarget: ProbeOutcome]
+
+    func probe(_ target: RouteTarget) async -> ProbeOutcome {
+        outcomes[target] ?? .reachable
+    }
+}
+
+private actor MutableProber: NetworkProbing {
+    private var outcomes: [RouteTarget: ProbeOutcome]
+
+    init(outcomes: [RouteTarget: ProbeOutcome]) {
+        self.outcomes = outcomes
+    }
+
+    func setOutcome(_ outcome: ProbeOutcome, for target: RouteTarget) {
+        outcomes[target] = outcome
+    }
+
+    func probe(_ target: RouteTarget) async -> ProbeOutcome {
+        outcomes[target] ?? .reachable
+    }
+}
+
+private struct HangingProber: NetworkProbing {
+    func probe(_ target: RouteTarget) async -> ProbeOutcome {
+        try? await Task.sleep(for: .seconds(30))
+        return .reachable
+    }
+}
+
+private actor RecordingTimeoutClock {
+    private(set) var recordedDurations: [Duration] = []
+
+    func sleep(_ duration: Duration) async {
+        recordedDurations.append(duration)
+    }
+}
+
+private final class FakeNetworkPathMonitor: NetworkPathMonitoring, @unchecked Sendable {
+    private var onChange: (@Sendable () -> Void)?
+
+    func start(onChange: @escaping @Sendable () -> Void) {
+        self.onChange = onChange
+    }
+
+    func stop() {
+        onChange = nil
+    }
+}
