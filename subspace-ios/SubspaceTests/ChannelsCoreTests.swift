@@ -70,6 +70,22 @@ final class ChannelsCoreTests: XCTestCase {
         }
     }
 
+    func testSaslCredentialsRedactPasswordInSwiftRepresentations() {
+        let secret = "super-secret-sasl-password"
+        let creds = IrcSaslCredentials(username: "ada@ios", password: secret)
+
+        let described = String(describing: creds)
+        let reflected = String(reflecting: creds)
+        var dumped = ""
+        dump(creds, to: &dumped)
+
+        for output in [described, reflected, dumped] {
+            XCTAssertTrue(output.contains("ada@ios"), output)
+            XCTAssertFalse(output.contains(secret), output)
+            XCTAssertTrue(output.contains("***"), output)
+        }
+    }
+
     func testConnectsJoinsAndObservesFormattedMessageAndReaction() throws {
         let server = try FakeIrcServer()
         defer { server.stop() }
