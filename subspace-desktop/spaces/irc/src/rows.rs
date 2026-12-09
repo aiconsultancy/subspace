@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui_kit::SharedString;
+use subspace_api_client::model::MemberInitiative;
 use subspace_client_irc::{BufferKey, ConnectionStatus, ListedChannel, NetworkId, Target};
 use subspace_framework::dashboard::{Glyph, Group, ItemSearch, Row, SearchDoc, Tone};
 
@@ -50,6 +51,35 @@ pub(crate) struct Layout {
     pub captions: HashMap<SharedString, Vec<(SharedString, &'static str)>>,
     /// Each network's name, for search.
     pub network_names: HashMap<NetworkId, SharedString>,
+}
+
+impl Layout {
+    /// Scope the navigator's fleet sections while retaining buffer lookups for
+    /// open conversations and the inbox.
+    pub(crate) fn scope_fleets(&mut self, initiative: &MemberInitiative) {
+        self.groups.retain(|group| {
+            self.fleets
+                .get(&group.key)
+                .is_none_or(|id| initiative.includes_fleet(id))
+        });
+        self.fleets.retain(|_, id| initiative.includes_fleet(id));
+        for fleet in initiative.assigned_fleets() {
+            if self.fleets.values().any(|id| id == &fleet.id) {
+                continue;
+            }
+            let name = [&fleet.name, &fleet.slug, &fleet.id]
+                .into_iter()
+                .find(|name| !name.is_empty())
+                .unwrap_or(&fleet.id);
+            self.groups.push(Group {
+                key: format!("irc{SEPARATOR}unavailable{SEPARATOR}{}", fleet.id).into(),
+                icon: Glyph::new("●", Tone::Muted),
+                count: Some("Disconnected".into()),
+                name: name.to_owned().into(),
+                rows: Vec::new(),
+            });
+        }
+    }
 }
 
 /// The navigator: on each network, one group per fleet holding its

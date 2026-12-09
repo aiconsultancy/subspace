@@ -66,7 +66,6 @@ pub(crate) fn new(window: &mut Window, cx: &mut Context<Irc>) -> Irc {
         threads: Default::default(),
         seen_groups: Default::default(),
         selection_group: None,
-        navigator_fleet: None,
         hub: None,
         hub_subscription: None,
         networks: Vec::new(),

@@ -284,6 +284,13 @@ Thread tab; `--reactions` has people react to some lines and, with
 `--thread`, sela react with ✋ to the running request; restart the server
 and the fixture before each capture.
 
+For the README Channels screenshots, add `CAPTURE_SHARED_FLEETS=1` and
+`CAPTURE_FLEET_API=1`. The fixture selects **Navigation console** first,
+assigns Aurora and Borealis to it and keeps **Design Studio** and
+**Observatory** in the Initiative menu. Both fleets use the fixture server
+unless `CAPTURE_SECONDARY_FLEET_IRC_PORT` names a second loopback server
+included in `CAPTURE_IRC_CONFIG`.
+
 The Subspace API fixture also takes Channels' tracker writes: `readyForAgents`
 by the API's rule, the aurora fleet's captains as assignees by the user IDs
 the fleet record gives them, and `POST /decisions` as the signed-in fixture

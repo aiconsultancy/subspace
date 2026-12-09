@@ -397,12 +397,11 @@ fleets on one network claim belongs to neither.
   one.
 - Every row with unread messages is emphasised. A mention adds an `@` mark
   in `Tone::Red` before the count, which keeps the accent.
-- A fleet group outside the current fleet choice starts folded the first
-  time it appears. Picking a fleet opens its group. A network's only fleet's group, which
-  takes in the network's other channels and Server row, keeps the fold of
-  the network's group instead. Revealing a row in a folded group
-  unfolds it, a folded group the selected row moves into opens, and later
-  syncs leave it as the user left it.
+- With initiative channels enabled, the chosen initiative scopes the fleet
+  groups to all its effective assignments. An assigned fleet has its own
+  collapsible group, including when its connection is unavailable. Disclosure
+  stays as the user left it while switching initiatives. Revealing a row in a
+  folded group unfolds it.
 - `People` stays a group of its own: it is a different kind of row from a
   fleet's channels, and the design guide's caption is for runs inside one
   group.

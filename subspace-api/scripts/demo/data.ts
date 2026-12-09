@@ -28,12 +28,13 @@ export const labels = [
   { name: "reliability", color: "#008c95" },
 ];
 
-// Each initiative lists its fleet's Starbase and command channels and the ship
-// channels of the captains working on its projects.
+// Initiative channels live on the primary fleet's IRC server. Additional
+// fleets bring their standard channels through their own assignment.
 export const initiatives = [
   {
     name: "Navigation console",
     fleet: "aurora",
+    additionalFleets: ["borealis"],
     channels: "#aurora-starbase #aurora-command #aurora-lyra #aurora-orion",
     description: "Get survey crews from route planning to the first verified burn.",
     stakeholders: ["mira", "sela"],

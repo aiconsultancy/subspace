@@ -1,0 +1,11 @@
+{
+  "title": "Initiative fleets in Channels",
+  "description": "One initiative picker above Comms, with both assigned fleets visible.",
+  "background": "#212730",
+  "crop": [0, 38, 240, 475],
+  "layout": "side-by-side",
+  "panels": [
+    { "image": "channels-before.png" },
+    { "image": "channels.png" }
+  ]
+}

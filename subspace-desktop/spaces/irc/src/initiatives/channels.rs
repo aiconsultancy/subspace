@@ -1,41 +1,64 @@
 //! The channels an initiative's autojoin names.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
-use subspace_api_client::model::MemberInitiative;
+use subspace_api_client::model::{Fleet, MemberInitiative};
+use subspace_client_irc::{NetworkConfig, NetworkId};
+use subspace_irc_core::endpoint::Endpoint;
+
+use super::network_for;
 
 pub(crate) const ORG_HQ: &str = "#org-hq";
 
 const MAX_CHANNEL_BYTES: usize = 200;
 
-/// The channels an initiative joins: its fleet's standard channels as the
-/// fleet records them (the Starbase, the command channel, then each ship's),
-/// then the initiative's own. A fleet that records none adds none: joining
-/// a guessed name would create that channel on the server.
-pub(crate) fn initiative_channels(initiative: &MemberInitiative) -> Vec<String> {
-    let fleet = initiative.fleet.as_ref();
-    let standard = fleet.into_iter().flat_map(|fleet| {
-        let ships = fleet
+/// Route each fleet's recorded channels to its server. The initiative's
+/// own channels keep the route supplied by the existing API contract.
+pub(super) fn autojoin(
+    initiative: &MemberInitiative,
+    networks: &[NetworkConfig],
+    primary: Option<&NetworkId>,
+    loopback: bool,
+) -> BTreeMap<NetworkId, Vec<String>> {
+    let mut plan: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for fleet in initiative.assigned_fleets() {
+        if let Some(network) = Endpoint::from_fleet(fleet)
+            .and_then(|endpoint| network_for(networks, &endpoint, loopback))
+        {
+            plan.entry(network)
+                .or_default()
+                .extend(fleet_channels(fleet));
+        }
+    }
+    if let Some(primary) = primary {
+        plan.entry(primary.clone())
+            .or_default()
+            .push(&initiative.channels);
+    }
+    plan.into_iter()
+        .map(|(network, channels)| (network, channel_names(&channels.join(","))))
+        .collect()
+}
+
+fn fleet_channels(fleet: &Fleet) -> impl Iterator<Item = &str> {
+    [
+        fleet.starbase_channel.as_deref(),
+        fleet.command_channel.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .chain(
+        fleet
             .ships
             .iter()
-            .filter_map(|ship| ship.channel.as_deref());
-        let agents = fleet
+            .filter_map(|ship| ship.channel.as_deref()),
+    )
+    .chain(
+        fleet
             .agents
             .iter()
-            .filter_map(|agent| agent.ship_channel.as_deref());
-        [
-            fleet.starbase_channel.as_deref(),
-            fleet.command_channel.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
-        .chain(ships)
-        .chain(agents)
-    });
-    let text: Vec<&str> = standard
-        .chain(std::iter::once(initiative.channels.as_str()))
-        .collect();
-    channel_names(&text.join(","))
+            .filter_map(|agent| agent.ship_channel.as_deref()),
+    )
 }
 
 /// A locally configured HQ stays joined while its network follows an initiative.
@@ -54,32 +77,19 @@ pub(super) fn keep_org_hq(channels: &mut Vec<String>, local: &[String]) {
 /// The channel to show when `initiative` is chosen: its own first channel,
 /// so two initiatives of one fleet each land in their own place; else its
 /// fleet's recorded Starbase; else the first channel it joins.
-fn focus_channel(initiative: &MemberInitiative) -> Option<String> {
-    let starbase = || {
-        let fleet = initiative.fleet.as_ref()?;
-        channel_names(fleet.starbase_channel.as_deref()?)
-            .into_iter()
-            .next()
-    };
-    let joined = || initiative_channels(initiative).into_iter().next();
+pub(super) fn focus_channel(initiative: &MemberInitiative) -> Option<String> {
     channel_names(&initiative.channels)
         .into_iter()
         .next()
-        .or_else(starbase)
-        .or_else(joined)
-}
-
-pub(super) fn focus_for_fleet(
-    initiative: &MemberInitiative,
-    fleet: Option<&str>,
-) -> Option<String> {
-    if initiative.fleet_id.as_deref() == fleet {
-        return focus_channel(initiative);
-    }
-    if fleet.is_some_and(|id| initiative.includes_fleet(id)) {
-        return channel_names(&initiative.channels).into_iter().next();
-    }
-    None
+        .or_else(|| {
+            let fleet = initiative
+                .fleet
+                .as_ref()
+                .filter(|fleet| initiative.includes_fleet(&fleet.id))?;
+            channel_names(&fleet_channels(fleet).collect::<Vec<_>>().join(","))
+                .into_iter()
+                .next()
+        })
 }
 
 /// A JOIN accepts a single channel token. Store and show the first spelling,
@@ -116,7 +126,7 @@ mod tests {
     use serde_json::json;
     use subspace_api_client::model::MemberInitiative;
 
-    use super::{focus_channel, focus_for_fleet, keep_org_hq};
+    use super::{focus_channel, keep_org_hq};
 
     fn initiative(channels: &str, fleet: serde_json::Value) -> MemberInitiative {
         serde_json::from_value(json!({
@@ -133,22 +143,6 @@ mod tests {
         keep_org_hq(&mut channels, &["#ORG-HQ".into()]);
         keep_org_hq(&mut channels, &["#org-hq".into()]);
         assert_eq!(channels, ["#work", "#org-hq"]);
-    }
-
-    #[test]
-    fn an_inherited_fleet_opens_own_channels_without_using_another_starbase() {
-        let mut initiative: MemberInitiative = serde_json::from_value(json!({
-            "id": "one", "name": "One", "channels": "",
-            "fleetId": "aurora", "effectiveFleetIds": ["aurora", "borealis"],
-            "fleet": {"id": "aurora", "slug": "aurora", "starbaseChannel": "#aurora-starbase"}
-        }))
-        .unwrap();
-        assert_eq!(focus_for_fleet(&initiative, Some("borealis")), None);
-        initiative.channels = "#work".into();
-        assert_eq!(
-            focus_for_fleet(&initiative, Some("borealis")).as_deref(),
-            Some("#work")
-        );
     }
 
     #[test]

@@ -79,6 +79,10 @@ def check_demo():
         "Warp diagnostics": "borealis",
         "Relay reliability": "aurora",
     }
+    fleet_slugs = {fleet["id"]: fleet["slug"] for fleet in fleets}
+    assert {fleet_slugs[fleet] for fleet in initiatives["Navigation console"]["effectiveFleetIds"]} == {
+        "aurora", "borealis",
+    }
     assert sum(len(row["stakeholders"]) for row in initiatives.values()) == 6
     check_crews(fleets, initiatives)
     navigation = get(f"/initiatives/{initiatives['Navigation console']['id']}")

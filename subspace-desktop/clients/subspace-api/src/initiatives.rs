@@ -128,12 +128,6 @@ impl Catalog {
         Some((self.scope, self.actor.as_deref()?))
     }
 
-    /// Opaque account and organisation key for settings owned by a Space.
-    pub fn preference_scope(&self) -> Option<&str> {
-        self.verified_for()?;
-        self.place.as_deref()
-    }
-
     /// The caller's initiatives, in the API's order.
     // qual:api
     pub fn memberships(&self) -> &[MemberInitiative] {

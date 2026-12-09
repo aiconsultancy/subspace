@@ -36,6 +36,10 @@ impl Hub {
             .map_or(&[], |config| config.channels.as_slice())
     }
 
+    pub(crate) fn running_networks(&self) -> &[NetworkConfig] {
+        &self.running
+    }
+
     pub(crate) fn configured_initiative_network(&self) -> Option<NetworkId> {
         self.initiatives.network(&self.running)
     }

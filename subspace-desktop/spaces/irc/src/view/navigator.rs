@@ -38,10 +38,14 @@ pub(super) fn apply(board: &mut Irc, hub: &Entity<Hub>, cx: &mut Context<Irc>) {
         .iter()
         .map(|network| (network.id.clone(), held.roster(&network.id, cx)))
         .collect();
-    let layout = rows::layout(state, &rosters, &held.fleets);
-    let selected = held.initiatives.selected_fleet();
+    let mut layout = rows::layout(state, &rosters, &held.fleets);
+    if subspace_api_client::capabilities().initiative_channels
+        && let Some(initiative) = held.initiatives.selected()
+    {
+        layout.scope_fleets(initiative);
+    }
     board.search = std::rc::Rc::new(rows::search(&layout));
-    folding::apply(board, &layout, selected);
+    folding::apply(board, &layout);
     board.buffers = layout.buffers;
     board.listed = layout.listed;
     board.group_networks = layout.networks;

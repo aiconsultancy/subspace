@@ -41,9 +41,8 @@ this pass: a live public network, SASL against a real account and macOS
 notification delivery.
 -->
 
-The Fleet selector appears when you have more than one fleet to choose
-from. On a shared network, the private `#org-hq` channel appears under
-**HQ**, outside the individual fleets.
+On a shared network, the private `#org-hq` channel appears under **HQ**,
+outside the individual fleets.
 
 ## Overview
 
@@ -300,29 +299,26 @@ position while you read earlier messages. On networks that echo messages
 without identifying the sending connection, use **Jump to latest** to see
 an echoed message while reading earlier messages.
 
-### Switch fleets and initiatives
+### Switch initiatives
 
-If you have Subspace initiative memberships and a Subspace IRC connection,
-Channels joins the channels of the initiative you last chose, or of your
-first one. Use the **Fleet** and **Initiative** menus in the navigator.
-The fleet menu shows the fleets assigned across your initiatives, including
-inherited assignments. Choosing a fleet opens its channel group without
-changing the initiative.
+Use **Initiative** in the navigator, above Comms. Channels shows every fleet
+assigned to the selected initiative, including fleets inherited from a parent
+initiative. Click a fleet heading to collapse or expand its channels. A
+collapsed heading can still show that there are unread messages or mentions.
+When the navigator is hidden, the toolbar offers the initiative menu.
 
-Choosing an initiative joins its channels on the IRC server the API records
-for it. The selected fleet stays in place. Channels opens the first
-initiative channel when it belongs to the fleet you are browsing. The
-initiative choice also scopes the Projects menu in Issues. When the
-navigator is hidden, the toolbar offers both menus.
+Channels joins each fleet's recorded channels on its IRC server. The
+initiative's own channels join on the server the API records for them.
+Fleets on the same server share a connection. Choosing an initiative opens
+its first channel when available and also scopes the Projects menu in Issues.
 
-One verified Subspace IRC connection uses the selected list. Other
-networks, private conversations and manually joined channels stay open.
-A channel you leave can still appear in the server's public channel list.
-Subspace remembers your choice for your account and organisation the next
-time it starts. The IRC server still controls which channels you can join.
+Subspace remembers the last initiative you chose for your account and
+organisation, or opens the first one on a new profile. The IRC server still
+controls which channels you can join. Other connections, private
+conversations and manually joined channels stay open.
 
-Your initiative's channels take the place of the channels to join that you
-set for the same server in **Settings > Channels**. When Subspace starts, it
+The initiative's auto-join list takes the place of the configured channels
+to join on each participating server. When Subspace starts, it
 says it is checking your initiatives and connects once it knows them, so it
 does not join those channels first only to leave them. If you are signed
 out, or the Subspace API is slow to answer, it waits up to 45 seconds and
@@ -350,8 +346,7 @@ Subspace API is temporarily unreachable.
 | **Show inspector** / **Hide inspector** | The last button of the status bar shows or hides the member list. |
 | **More** | Acts on the selected row, or while the navigator is hidden on the conversation in front. **Connect** or **Disconnect** connects or disconnects its network, and is disabled until you select one. **Join…** opens **Join a channel on** that network; the **+** in the navigator's header does the same. The command palette offers all three too. **Leave channel** leaves the selected channel and removes it from the list; for a channel you are no longer in, it reads **Remove from list**. **Close conversation** removes the selected private conversation from the list. Each is disabled for other kinds of row, as is **Leave channel** for a channel you are in while its network is not connected. |
 
-The board has no filters. Reload (`r`) connects every network that is
-disconnected or failed.
+Reload (`r`) connects every network that is disconnected or failed.
 
 ## Details
 

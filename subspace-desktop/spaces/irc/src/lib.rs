@@ -107,7 +107,6 @@ pub struct Irc {
     /// The group that held the selected row at the last layout, so a
     /// folded group the selection moves into opens.
     selection_group: Option<SharedString>,
-    navigator_fleet: Option<String>,
     hub: Option<Entity<hub::Hub>>,
     hub_subscription: Option<Subscription>,
     /// The networks as last synced, for panels that read without a context.

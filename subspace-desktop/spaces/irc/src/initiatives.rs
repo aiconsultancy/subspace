@@ -1,7 +1,7 @@
 //! Applies the desktop initiative selection to the verified IRC runtime.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 use gpui_kit::{Context, Entity, Subscription};
@@ -15,11 +15,9 @@ use crate::Irc;
 use crate::fleet::Roster;
 use crate::hub::Hub;
 
-mod browse;
 mod channels;
 mod picker;
-use browse::{FleetBrowse, fleet_preference};
-pub(crate) use channels::{ORG_HQ, channel_names, initiative_channels};
+pub(crate) use channels::{ORG_HQ, channel_names};
 
 pub(crate) use picker::{
     Picker, commands, dismiss_stale_picker, hint, navigator_controls, set_toolbar, units,
@@ -32,10 +30,8 @@ pub(crate) const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_s
 pub(crate) struct InitiativeIrc {
     pub(crate) catalog: Entity<Catalog>,
     selection: Option<MemberInitiative>,
-    /// The fleet the person is browsing in Channels, independent of initiative.
-    fleet: FleetBrowse,
-    /// The network on which an initiative replaces local autojoin.
-    network: Option<NetworkId>,
+    /// The networks on which an initiative replaces local autojoin.
+    autojoin_networks: BTreeSet<NetworkId>,
     /// Whether the person switched to the selected initiative and its first
     /// channel is still to be shown, once a network carries its channels.
     focus_pending: bool,
@@ -64,8 +60,7 @@ impl InitiativeIrc {
         Self {
             catalog,
             selection: None,
-            fleet: FleetBrowse::default(),
-            network: None,
+            autojoin_networks: BTreeSet::new(),
             focus_pending: false,
             picks: 0,
             actor: None,
@@ -91,10 +86,7 @@ impl InitiativeIrc {
     /// initiative's autojoin stays off until the fleet lookup succeeds.
     pub(crate) fn network(&self, networks: &[NetworkConfig]) -> Option<NetworkId> {
         let endpoint = self.endpoint()?;
-        match eligible(networks, &endpoint, self.loopback_fixture)[..] {
-            [network] => Some(network.id.clone()),
-            _ => None,
-        }
+        network_for(networks, &endpoint, self.loopback_fixture)
     }
 
     /// Whether any of `initiatives` (or the default server) has exactly one
@@ -107,10 +99,15 @@ impl InitiativeIrc {
         let unique =
             |endpoint: &Endpoint| eligible(networks, endpoint, self.loopback_fixture).len() == 1;
         unique(&self.default)
-            || initiatives
-                .iter()
-                .filter_map(|item| Endpoint::for_initiative(Some(item), &self.default))
-                .any(|endpoint| unique(&endpoint))
+            || initiatives.iter().any(|item| {
+                Endpoint::for_initiative(Some(item), &self.default)
+                    .as_ref()
+                    .is_some_and(unique)
+                    || item
+                        .assigned_fleets()
+                        .filter_map(Endpoint::from_fleet)
+                        .any(|endpoint| unique(&endpoint))
+            })
     }
 
     /// Names the server to add when no configured network serves the
@@ -134,34 +131,13 @@ impl InitiativeIrc {
         })
     }
 
-    pub(crate) fn selected_fleet(&self) -> Option<&str> {
-        self.fleet.id.as_deref()
-    }
-
-    pub(crate) fn select_fleet(&mut self, id: &str, cx: &gpui_kit::App) -> bool {
-        let catalog = self.catalog.read(cx);
-        if !catalog
-            .memberships()
-            .iter()
-            .any(|item| item.includes_fleet(id))
-        {
-            return false;
-        }
-        self.fleet.id = Some(id.to_owned());
-        true
-    }
-
-    pub(crate) fn remember_fleet(&self, cx: &mut gpui_kit::App) {
-        if let Some(key) = fleet_preference(self.catalog.read(cx))
-            && let Some(id) = self.selected_fleet()
-        {
-            subspace_framework::dashboard::prefs::set(cx, &key, id);
-        }
+    pub(crate) fn selected(&self) -> Option<&MemberInitiative> {
+        self.selection.as_ref()
     }
 
     #[cfg(test)]
     pub(crate) fn selected_for_runtime(&self) -> bool {
-        self.network.is_some()
+        !self.autojoin_networks.is_empty()
     }
 
     /// Whether Channels is closed until the person belongs to an initiative.
@@ -394,46 +370,50 @@ impl Hub {
         }
     }
 
-    /// Synchronise the selected initiative with the configured Subspace
-    /// IRC connection. Also called after run-time settings replace a connection.
-    /// Leaving a network takes the focus with it; arriving on one shows the
-    /// initiative's first channel only after the person switched to it, so
-    /// the selection made for them at start never takes the conversation
-    /// they are in.
+    /// Apply the initiative's joins on each verified network. When a route
+    /// leaves the plan, return it to its configured autojoin.
     pub(crate) fn apply_initiative(&mut self) {
+        let primary = self.configured_initiative_network();
         let selection = self
             .initiatives
-            .selection
-            .as_ref()
-            .filter(|_| subspace_api_client::capabilities().initiative_channels)
-            .zip(self.configured_initiative_network());
-        let intent = selection.map(|(initiative, network)| {
-            let focus = channels::focus_for_fleet(initiative, self.initiatives.selected_fleet());
-            let mut channels = initiative_channels(initiative);
-            channels::keep_org_hq(&mut channels, self.running_channels(&network));
-            (network, channels, focus)
+            .selected()
+            .filter(|_| subspace_api_client::capabilities().initiative_channels);
+        let plan = selection.map_or_else(Default::default, |initiative| {
+            channels::autojoin(
+                initiative,
+                self.running_networks(),
+                primary.as_ref(),
+                self.initiatives.loopback_fixture,
+            )
         });
-        let new_network = intent.as_ref().map(|(network, ..)| network.clone());
-        let old_network = std::mem::replace(&mut self.initiatives.network, new_network.clone());
-        let changed_network = old_network != new_network;
-        let left = changed_network && old_network.is_some();
-        if let Some(network) = old_network.filter(|_| changed_network) {
+        if self.initiatives.focus_pending {
+            let focus = selection
+                .zip(primary.as_ref())
+                .and_then(|(initiative, network)| {
+                    Some(BufferKey {
+                        network: network.clone(),
+                        target: Target::Channel(channels::focus_channel(initiative)?),
+                    })
+                });
+            if focus.is_some() || primary.is_some() {
+                self.focus_initiative(focus);
+                self.initiatives.focus_pending = false;
+            }
+        }
+        let active = plan.keys().cloned().collect();
+        let previous = std::mem::replace(&mut self.initiatives.autojoin_networks, active);
+        let retired: Vec<_> = previous
+            .difference(&self.initiatives.autojoin_networks)
+            .cloned()
+            .collect();
+        for network in retired {
             self.send(Command::SetAutojoin {
                 network,
                 channels: None,
             });
         }
-        if self.initiatives.focus_pending
-            && let Some(focus) = intent.as_ref().and_then(first_channel)
-        {
-            self.focus_initiative(Some(focus));
-        } else if left && self.initiatives.selected_fleet().is_none() {
-            self.focus_initiative(None);
-        }
-        if intent.is_some() {
-            self.initiatives.focus_pending = false;
-        }
-        if let Some((network, channels, _)) = intent {
+        for (network, mut channels) in plan {
+            channels::keep_org_hq(&mut channels, self.running_channels(&network));
             self.send(Command::SetAutojoin {
                 network,
                 channels: Some(channels),
@@ -454,10 +434,6 @@ impl InitiativeIrc {
         if self.keeps_through_scope_read(catalog, &selected) {
             return false;
         }
-        if self.actor.as_deref() != catalog.actor() {
-            self.fleet = FleetBrowse::default();
-        }
-        self.fleet.sync(catalog, cx);
         if self.selection == selected {
             self.actor = catalog.actor().map(str::to_owned);
             return false;
@@ -532,14 +508,15 @@ fn eligible<'a>(
     if exact.is_empty() { loopback } else { exact }
 }
 
-/// The channel shown when an initiative is chosen, on its network.
-fn first_channel(
-    (network, _, focus): &(NetworkId, Vec<String>, Option<String>),
-) -> Option<BufferKey> {
-    Some(BufferKey {
-        network: network.clone(),
-        target: Target::Channel(focus.clone()?),
-    })
+fn network_for(
+    networks: &[NetworkConfig],
+    endpoint: &Endpoint,
+    loopback: bool,
+) -> Option<NetworkId> {
+    match eligible(networks, endpoint, loopback)[..] {
+        [network] => Some(network.id.clone()),
+        _ => None,
+    }
 }
 
 pub(crate) fn refresh(board: &Irc, cx: &mut Context<Irc>) {
@@ -604,58 +581,6 @@ mod tests {
     }
 
     #[test]
-    fn an_assigned_secondary_fleet_has_its_own_roster_on_the_shared_server() {
-        let primary = serde_json::json!({
-            "id": "aurora", "name": "Aurora", "ircHost": "irc.example.com",
-            "ircPort": 6697, "ircTls": true, "starbaseChannel": "#aurora-starbase"
-        });
-        let secondary = serde_json::json!({
-            "id": "borealis", "name": "Borealis", "ircHost": "irc.example.com",
-            "ircPort": 6697, "ircTls": true, "starbaseChannel": "#borealis-starbase"
-        });
-        let api = subspace_framework::client_test_support::Mock::new(move |request| match request
-            .path
-            .as_str()
-        {
-            "/api/v1/me/initiatives" => (
-                200,
-                serde_json::json!({"items": [{
-                    "id": "one", "name": "One", "channels": "#planning",
-                    "fleetId": "aurora", "fleet": primary,
-                    "effectiveFleetIds": ["aurora", "borealis"],
-                }]})
-                .to_string(),
-            ),
-            "/api/v1/fleets/borealis" => (200, secondary.to_string()),
-            _ => (404, "{}".into()),
-        });
-        let client =
-            subspace_api_client::Client::loopback(&format!("{}/api", api.base_url()), None)
-                .unwrap();
-        let initiatives = client.member_initiatives().unwrap();
-        let mut network = config();
-        network.host = "irc.example.com".into();
-        network.port = 6697;
-        network.tls = true;
-        let roster = crate::fleet::Roster::for_catalogue(
-            &super::fleets_on(
-                &initiatives,
-                std::slice::from_ref(&network),
-                &network.id,
-                false,
-            ),
-            true,
-        );
-        let [primary, secondary] = roster.fleets() else {
-            panic!("expected both assigned fleets");
-        };
-        assert_eq!((&*primary.id, &*secondary.id), ("aurora", "borealis"));
-        assert!(primary.holds("#planning"));
-        assert!(secondary.holds("#borealis-starbase"));
-        assert!(!secondary.holds("#planning"));
-    }
-
-    #[test]
     fn fleet_roles_belong_only_to_the_network_on_the_fleet_s_server() {
         let initiatives: Vec<subspace_api_client::model::MemberInitiative> =
             serde_json::from_value(serde_json::json!([
@@ -715,6 +640,21 @@ mod tests {
         );
     }
 
+    fn planned_channels(initiative: &subspace_api_client::model::MemberInitiative) -> Vec<String> {
+        let mut network = config();
+        network.host = "irc.example.test".into();
+        network.port = 6697;
+        network.tls = true;
+        super::channels::autojoin(
+            initiative,
+            std::slice::from_ref(&network),
+            Some(&network.id),
+            false,
+        )
+        .remove(&network.id)
+        .unwrap()
+    }
+
     #[test]
     fn an_initiative_joins_its_fleet_s_recorded_channels_then_its_own() {
         let initiative: subspace_api_client::model::MemberInitiative =
@@ -722,6 +662,7 @@ mod tests {
                 "id": "one", "name": "One", "channels": "#aurora-nav, #Aurora-Starbase",
                 "fleetId": "aurora",
                 "fleet": {"id": "aurora", "slug": "aurora",
+                          "ircHost": "irc.example.test", "ircPort": 6697, "ircTls": true,
                           "starbaseChannel": "#aurora-starbase", "commandChannel": "#aurora-command",
                           "agents": [{"name": "Lyra", "rank": "captain", "ircNick": "aurora-lyra",
                                       "shipChannel": "#aurora-lyra"}],
@@ -730,7 +671,7 @@ mod tests {
             }))
             .unwrap();
         assert_eq!(
-            super::initiative_channels(&initiative),
+            planned_channels(&initiative),
             [
                 "#aurora-starbase",
                 "#aurora-command",
@@ -747,7 +688,7 @@ mod tests {
             }))
             .unwrap();
         assert_eq!(
-            super::initiative_channels(&unrecorded),
+            planned_channels(&unrecorded),
             ["#local"],
             "no guessed standard names are joined"
         );
