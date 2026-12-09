@@ -64,9 +64,17 @@ final class PairingTransportTests: XCTestCase {
         let confirmed = try await pairingConfirm(api: api, signer: signer, certificate: certificate, audience: "https://api.example.test")
         XCTAssertEqual(confirmed.outcome, .confirmed(userId: "person-1", displayName: "Ada"))
         let token = try XCTUnwrap(api.capturedToken())
-        for value in [String(reflecting: link), String(reflecting: redeemed), String(reflecting: confirmed)] {
-            XCTAssertFalse(value.contains(invite))
-            XCTAssertFalse(value.contains(token))
+        let replies: [PairingReply] = [
+            profile, redeemed, confirmed,
+            PairingReply(date: nil, outcome: .refused(status: 401)),
+            PairingReply(date: nil, outcome: .inviteUnusable),
+            PairingReply(date: nil, outcome: .deviceRevoked),
+            PairingReply(date: nil, outcome: .unknown(reason: .network)),
+        ]
+        for value in [String(reflecting: link)] + replies.flatMap({ [String(describing: $0), String(reflecting: $0), String(reflecting: $0.outcome)] }) {
+            for secret in [invite, token, certificate] {
+                XCTAssertFalse(value.contains(secret))
+            }
         }
     }
 }

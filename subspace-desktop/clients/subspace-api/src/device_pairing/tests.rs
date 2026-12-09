@@ -7,6 +7,8 @@ use crate::{
     device_token::{self, Algorithm, DeviceSigner},
 };
 
+mod capture;
+
 const DATE: &str = "Sat, 10 Oct 2026 10:00:00 GMT";
 const PROBE: &[u8] = b"HTTP/1.1 200 OK\r\nDate: Sat, 10 Oct 2026 10:00:00 GMT\r\nConnection: close\r\n\r\n{\"enabled\":true,\"inviteVersion\":\"spair1\",\"redeemPath\":\"/api/v1/pairing/redeem\",\"deviceToken\":{\"type\":\"subspace-device+jwt\",\"issuer\":\"subspace-device\",\"audience\":\"https://api.example.test\",\"algorithms\":[\"EdDSA\",\"ES256\"],\"maxLifetimeSeconds\":300}}";
 const CREATED: &[u8] =
