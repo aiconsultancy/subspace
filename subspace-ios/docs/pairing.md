@@ -67,6 +67,9 @@ retry or manage the lifecycle budget; `PairingModel` does.
 - A replacement link is unlocked only after `pairing-invite-unusable` and a
   fresh `GET /api/v1/me` 401. Abandoned pending keys are deleted only after a
   later pairing is confirmed.
-- Only `device-revoked` wipes the identity automatically. **Unpair** in
+- Only `device-revoked` wipes the identity automatically, and only from a
+  signed request. While a replacement is confirming, it concerns only the
+  pending key: the app discards the pending identity and stays paired with the
+  confirmed one. The unsigned profile call never wipes anything. **Unpair** in
   Settings asks the API to revoke the device when reachable and removes local
   data either way.

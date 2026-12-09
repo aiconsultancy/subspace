@@ -271,6 +271,29 @@ final class PairingModel {
         )
     }
 
+    /// A revocation while confirming concerns only the pending key. With a confirmed identity to
+    /// fall back on, discard the pending identity alone; otherwise the pending key is the identity.
+    private func handlePendingRevoked(_ pending: PendingPairingIdentity) async {
+        guard let confirmed = try? store.loadConfirmedIdentity(),
+              confirmed.deviceKey.keyReference != pending.deviceKey.keyReference
+        else {
+            await handleDeviceRevoked()
+            return
+        }
+
+        do {
+            try await service.deleteDeviceKey(reference: pending.deviceKey.keyReference)
+        } catch {
+            try? store.addAbandonedKeyReference(pending.deviceKey.keyReference)
+        }
+        try? store.deletePendingRecord()
+        state = .paired(confirmed)
+        transientBanner = PairingNotice(
+            kind: .error,
+            message: "The deployment refused the new pairing because that device was revoked. This device stays paired with \(confirmed.api)."
+        )
+    }
+
     /// Asks the API to revoke the device when reachable, then wipes local state either way (REQ-09).
     @discardableResult
     func unpair() async -> UnpairOutcome {
@@ -464,7 +487,10 @@ final class PairingModel {
             )
 
         case .deviceRevoked:
-            await handleDeviceRevoked()
+            // The profile call is unsigned, so it says nothing about this device: never wipe.
+            restoreOrFailUnpaired(
+                PairingNotice(kind: .error, message: "The deployment refused to start pairing.")
+            )
 
         case .inviteUnusable:
             restoreOrFailUnpaired(
@@ -547,7 +573,7 @@ final class PairingModel {
                     )
 
                 case .deviceRevoked:
-                    await handleDeviceRevoked()
+                    await handlePendingRevoked(pending)
                     return
 
                 case .certificateError(let certError):
@@ -657,7 +683,7 @@ final class PairingModel {
             return .done
 
         case .deviceRevoked:
-            await handleDeviceRevoked()
+            await handlePendingRevoked(pending)
             return .done
 
         case .definiteRefusal(let statusCode, _):

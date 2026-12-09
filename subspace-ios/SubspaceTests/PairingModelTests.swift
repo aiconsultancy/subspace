@@ -469,6 +469,36 @@ final class PairingModelTests: XCTestCase {
         XCTAssertTrue(notice?.message.contains("revoked") == true)
     }
 
+    func testRevokedReplacementDiscardsOnlyThePendingIdentity() async throws {
+        let previous = pairingTestConfirmed(keyReference: "previous-key")
+        let service = FakePairingService(confirmOutcomes: [.deviceRevoked(apiDate: baseNow)])
+        let store = InMemoryPairingIdentityStore(confirmedIdentity: previous)
+        let (model, _, _, _, _, _) = makeHarness(service: service, store: store)
+
+        await model.openLink(makeLink())
+        await model.confirmReplaceExistingIdentity()
+
+        XCTAssertEqual(model.state, .paired(previous))
+        XCTAssertEqual(try store.loadConfirmedIdentity(), previous)
+        XCTAssertNil(try store.loadPendingRecord())
+        XCTAssertEqual(service.deletedKeyReferences, ["fake-key-1"])
+        XCTAssertNotNil(model.transientBanner)
+    }
+
+    func testUnsignedProfileRevocationNeverWipes() async throws {
+        let previous = pairingTestConfirmed(keyReference: "previous-key")
+        let service = FakePairingService(profileOutcomes: [.deviceRevoked(apiDate: baseNow)])
+        let store = InMemoryPairingIdentityStore(confirmedIdentity: previous)
+        let (model, _, _, _, _, _) = makeHarness(service: service, store: store)
+
+        await model.openLink(makeLink())
+        await model.confirmReplaceExistingIdentity()
+
+        XCTAssertEqual(model.state, .paired(previous))
+        XCTAssertEqual(try store.loadConfirmedIdentity(), previous)
+        XCTAssertTrue(service.deletedKeyReferences.isEmpty)
+    }
+
     func testUnpairWorksOfflineAndInstructsRevokingFromDesktop() async throws {
         let service = FakePairingService(defaultUnpairOutcome: .unreachable)
         let (model, _, store, _, _, _) = makeHarness(service: service)
