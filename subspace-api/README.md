@@ -1551,12 +1551,17 @@ outcomes for edge cases are:
 | `https://example.com.`      | Accepted: the trailing dot is kept as written                                 |
 | `https://[::1]:8443`        | Accepted                                                                      |
 
-Error precedence is fixed. The fragment is read in order first: the raw size,
-the prefix, empty, malformed, repeated and unknown fields, and percent escapes
-and UTF-8. Then the version is checked, then the values in link order: `api`,
-`invite`, `exp`, `control`, `key`, `ca`. Last, a `key` without a `control` is
-reported. So a missing `v` is reported before any value, and an unknown field
-before an invalid `api`.
+Errors are reported in this order: the raw length (`TooLarge`); the prefix
+(`NotPairingLink`); then each field in the order it appears in the link,
+checking in turn that it is not empty (`EmptyField`), that it has a `=`
+(`MalformedField`), that its name and then its value decode (`InvalidEncoding`),
+that its name is known (`UnknownField`) and that it is not repeated
+(`DuplicateField`); then `v`, which is checked for presence (`MissingField`) and
+then version (`UnknownVersion`); then `api`, `invite` and `exp`, each checked
+for presence (`MissingField`) and then validity, and then `control`, `key` and
+`ca`, each checked for validity when present, using the field's own error; then
+a `key` without a `control` (`KeyWithoutControl`); then the encoded length
+(`TooLarge`).
 
 Size. Both the incoming link and the encoder's output must fit in 2048 bytes
 (`MAX_LINK_BYTES`). Parsing measures the incoming text as given, before decoding,
