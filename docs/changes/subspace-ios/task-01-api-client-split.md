@@ -1,6 +1,6 @@
 ---
 from: delivery.md
-status: completed
+status: in-progress
 created: "2026-12-08"
 approval:
   by: Jack
@@ -29,13 +29,15 @@ Split GPUI from the API client. Covers REQ-11.
 
 ## Acceptance and verification
 
-- [x] `cargo check -p subspace-api-client --no-default-features --target aarch64-apple-ios` and `--target aarch64-apple-ios-sim` succeed with `IPHONEOS_DEPLOYMENT_TARGET=18.0`.
+- [ ] `cargo check -p subspace-api-client --no-default-features --target aarch64-apple-ios` and `--target aarch64-apple-ios-sim` succeed with `IPHONEOS_DEPLOYMENT_TARGET=18.0`.
 - [ ] `make check` and `make test` pass in `subspace-framework/` and `subspace-desktop/`, and Desktop behaves as before.
 
 ## Evidence
 
 Merged in #219. `cargo test --locked -p subspace-api-client` passed, with 516
-unit tests and the integration suites. `mise run ios-check` passed for the
-device and simulator targets in the Framework and in Desktop, and Clippy with
-`-D warnings` passed with `gpui` on and off. Not verified: a keychain round
-trip from a signed app on a device.
+unit tests and the integration suites (PR body). Clippy with `-D warnings`
+passed with `gpui` on and off (PR body). The `ios-check` tasks in the
+Framework and in Desktop check the device target only, without
+`--no-default-features`, so the acceptance check for the simulator and for
+`--no-default-features` is not recorded and stays unticked. Not verified: a
+keychain round trip from a signed app on a device.

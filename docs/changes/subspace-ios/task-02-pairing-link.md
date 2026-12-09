@@ -1,6 +1,6 @@
 ---
 from: delivery.md
-status: completed
+status: in-progress
 created: "2026-12-08"
 approval:
   by: Jack

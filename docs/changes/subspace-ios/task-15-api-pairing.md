@@ -40,5 +40,7 @@ skipped, none failed. The tests cover cancellation by the issuer, a second
 device and a provider account, 404 and 409 cases, cancel-versus-redeem races
 on both engines, replay across revocation, and the query plans on both engines
 with the new index. Type check, lint, format and an idempotent
-`bun run openapi` passed, and the web app's check passed on Node 26.5.0. Open
+`bun run openapi` passed, and the web app's check passed on Node 26.5.0. The
+Web app workflow, run 48034033470, passed on head `1eaeb40`. No hosted run
+covers `bun test` for that head; the test counts are the PR's local run. Open
 follow-ups are on SUB-122.

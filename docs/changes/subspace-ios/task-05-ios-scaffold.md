@@ -38,6 +38,6 @@ Scaffold the app. Covers REQ-10.
 ## Evidence
 
 Merged in #216. `make check`, `make test` (Unit), `make smoke` (Smoke) and
-`make lint-checks` passed locally with Xcode 27.2. Hosted CI run 48011750036
-passed check, Unit and Smoke on `macos-26` with Xcode 26.6 for head
-`92f45ca2e`. The push hooks passed on the whole range.
+`make lint-checks` passed locally with Xcode 27.2. The iOS app workflow, run
+48011750036, passed on head `92f45ca2e` (its `check` job on `macos-26`; the PR
+records the Unit and Smoke tiers passing on that head). The push hooks passed on the whole range.
