@@ -8,6 +8,7 @@ use subspace_api_client::documents;
 use subspace_framework::contracts::{
     decisions, github::recognition::PullRequestLink, issues::recognition::ReferenceRecognizer,
 };
+use subspace_framework::core::text::escape_markdown;
 use subspace_framework::dashboard::{rich, row_menu::MenuChat};
 
 use crate::{Decisions, open_issue};
@@ -96,7 +97,7 @@ fn pr_links(text: &str, start: usize, links: &mut Vec<(Range<usize>, String)>) {
         let end = at + PR_MARKER.len() + key.len() + 1;
         links.push((
             start + at..start + end,
-            format!("[{}]({})", rich::escape_markdown(key), pr.url()),
+            format!("[{}]({})", escape_markdown(key), pr.url()),
         ));
     }
 }

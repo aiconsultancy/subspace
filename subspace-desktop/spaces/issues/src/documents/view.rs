@@ -5,6 +5,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px,
 };
 use subspace_api_client::documents::{DocumentSummary, link_markdown, linked_markdown, previews};
+use subspace_framework::core::text::safe_url;
 use subspace_framework::dashboard::action::{Intent, action_button};
 use subspace_framework::dashboard::rich::{RichText, rich_text_prepared};
 use subspace_framework::dashboard::row_menu::MenuChat;
@@ -36,7 +37,7 @@ fn rich(id: String, source: String, cx: &Context<Issues>) -> RichText {
         owner
             .update(cx, |this, cx| this.follow_document_url(url, cx))
             .unwrap_or(false)
-            || subspace_framework::dashboard::links::safe_url(url).is_none()
+            || safe_url(url).is_none()
             || url.starts_with("subspace-search:")
     })
 }

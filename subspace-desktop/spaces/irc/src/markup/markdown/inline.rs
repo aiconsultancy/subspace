@@ -5,7 +5,7 @@
 
 use std::ops::Range;
 
-use subspace_framework::dashboard::rich::escape_markdown;
+use subspace_framework::core::text::escape_markdown;
 
 use super::super::link::ref_url;
 use super::super::{Found, Mentions, Ref, classify};

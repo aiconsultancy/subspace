@@ -6,7 +6,7 @@
 //! and copy. A marker without an owner, or a bare `#123`, is never guessed.
 
 use subspace_framework::contracts::github::recognition::PullRequestLink;
-use subspace_framework::dashboard::links::safe_url;
+use subspace_framework::core::text::safe_url;
 
 use super::TRAILING;
 

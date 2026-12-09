@@ -1431,7 +1431,7 @@ The rules, in order of precedence:
    end of a line closes the block; text after a closing fence is a line of
    its own. An unclosed block is closed at the end of the message.
 3. **Links and URLs.** `[text](url)` is a link only when the link policy
-   opens its URL (`http`, `https` or `mailto`, through `links::safe_url`);
+   opens its URL (`http`, `https` or `mailto`, through `core::text::safe_url`);
    otherwise it shows as typed. Its text shows as typed, and the typed URL
    ends at the `)` that balances its parentheses, at most 32 deep, as the
    parser allows. Bare `http` and `https` URLs are links, unless they hold

@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use subspace_framework::dashboard::links::safe_url;
+use subspace_framework::core::text::safe_url;
 
 use super::super::TRAILING;
 

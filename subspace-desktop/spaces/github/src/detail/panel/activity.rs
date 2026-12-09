@@ -7,6 +7,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, div, px,
 };
 use subspace_framework::client_github::model::{GhEvent, display_name};
+use subspace_framework::core::text::safe_url;
 use subspace_framework::dashboard::rich::{Format, rich_text};
 use subspace_framework::dashboard::{Tokens, links};
 
@@ -84,10 +85,7 @@ fn event_header(
         .author
         .as_ref()
         .map_or("ghost".to_string(), |user| display_name(user).to_string());
-    let url = event
-        .url
-        .clone()
-        .filter(|url| links::safe_url(url).is_some());
+    let url = event.url.clone().filter(|url| safe_url(url).is_some());
     let when = format!("{} ago", age(&event.created_at, input.now));
     h_flex()
         .gap_2()

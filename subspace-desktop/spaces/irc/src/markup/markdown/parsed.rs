@@ -6,7 +6,7 @@
 
 use markdown::mdast::Node;
 use markdown::{ParseOptions, to_mdast};
-use subspace_framework::dashboard::links::safe_url;
+use subspace_framework::core::text::safe_url;
 
 use super::super::{Mentions, Ref, parse_ref_url};
 use super::to_markdown;

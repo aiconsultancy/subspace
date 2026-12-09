@@ -2,6 +2,7 @@ use gpui_kit::{
     AnyElement, App, Context, IntoElement as _, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div,
 };
+use subspace_framework::core::text::safe_url;
 use subspace_framework::dashboard::row_menu::MenuChat;
 use subspace_framework::dashboard::{Tokens, links, rich, workspace};
 
@@ -21,7 +22,7 @@ pub(crate) fn evidence(
         .kind
         .map(|kind| fact_line("Kind", kind, SharedString::from(kind), cx));
     let reference = evidence.reference.as_deref().map(|reference| {
-        let value = match links::safe_url(reference) {
+        let value = match safe_url(reference) {
             Some(url) => links::external_marked(
                 SharedString::from(format!("decisions-{scope}-evidence-link")),
                 reference.to_owned(),

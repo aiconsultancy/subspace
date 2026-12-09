@@ -9,6 +9,7 @@ use gpui_kit::{
     TestSupportExt as _, Window, div, px,
 };
 use subspace_framework::client_github::model::{GhItem, GhItemDetail, ItemKind, display_name};
+use subspace_framework::core::text::safe_url;
 use subspace_framework::dashboard::action::{Intent, action_button};
 use subspace_framework::dashboard::anchored::{self, Anchor};
 use subspace_framework::dashboard::panel::IconName;
@@ -284,10 +285,7 @@ fn check_row(
     tokens: &Tokens,
 ) -> impl IntoElement {
     let (mark, word) = check_glyph(check.state);
-    let url = check
-        .url
-        .clone()
-        .filter(|url| links::safe_url(url).is_some());
+    let url = check.url.clone().filter(|url| safe_url(url).is_some());
     h_flex()
         .gap_2()
         .child(glyph(mark, tokens))

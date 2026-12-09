@@ -14,6 +14,7 @@ use gpui_kit::{
     MouseButton, MouseDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _,
     Styled as _, StyledText, UnderlineStyle, Window, div, px,
 };
+use subspace_framework::core::text::safe_url;
 use subspace_framework::dashboard::{Tokens, rich};
 
 use super::{Opens, RefHandlers, look, targets};
@@ -268,8 +269,7 @@ impl References {
 fn same_target(original: &Opens, shown: &Opens) -> bool {
     match (original, shown) {
         (Opens::Url(original), Opens::Url(shown)) => {
-            subspace_framework::dashboard::links::safe_url(original).as_deref()
-                == Some(shown.as_str())
+            safe_url(original).as_deref() == Some(shown.as_str())
         }
         _ => original == shown,
     }
@@ -483,7 +483,7 @@ mod tests {
                     look: Arc::new(|_, _| None),
                     styled: Some(styled),
                 });
-                let url = subspace_framework::dashboard::links::safe_url(raw).unwrap();
+                let url = subspace_framework::core::text::safe_url(raw).unwrap();
                 let style = refs.style(&Opens::Url(url), 0);
                 assert!(style.link, "link underline survives: {text:?}");
                 assert!(style.focused, "keyboard focus survives: {text:?}");
@@ -508,7 +508,7 @@ mod tests {
         styled = style::with_focus(styled, Some(second));
         let markdown = text::literal(&styled, &Tokens::one_dark()).markdown;
         let prefix = &markdown[..markdown.rfind('[').unwrap()];
-        let url = subspace_framework::dashboard::links::safe_url(raw).unwrap();
+        let url = subspace_framework::core::text::safe_url(raw).unwrap();
         let occurrence = link_occurrence(prefix, &url);
         assert_eq!(occurrence, 1);
         let refs = References::new(RefHandlers {

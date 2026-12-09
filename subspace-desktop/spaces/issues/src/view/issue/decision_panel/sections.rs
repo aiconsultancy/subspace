@@ -11,6 +11,7 @@ use gpui_kit::{
     TestSupportExt as _, div,
 };
 use subspace_api_client::model::{DecisionDetail, DecisionSummary};
+use subspace_framework::core::text::safe_url;
 use subspace_framework::dashboard::avatar::FleetUniverse;
 use subspace_framework::dashboard::{
     Tokens,
@@ -146,7 +147,7 @@ fn evidence(detail: &DecisionDetail, scroll: &ScrollHandle, tokens: &Tokens) -> 
 
 fn evidence_reference(value: &str, scroll: &ScrollHandle, tokens: &Tokens) -> AnyElement {
     const ID: &str = "decision-evidence-reference";
-    let Some(safe) = links::safe_url(value) else {
+    let Some(safe) = safe_url(value) else {
         return feedback::empty_line(tokens, ID, value.to_owned()).into_any_element();
     };
     let parsed = url::Url::parse(&safe).ok();
