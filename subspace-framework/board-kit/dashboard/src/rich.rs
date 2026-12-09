@@ -4,7 +4,7 @@
 //!   forms and similar elements are dropped with their content, and other
 //!   tags lose their attributes.
 //! - A link opens in the system browser only for `http`, `https` and
-//!   `mailto` ([`crate::links::safe_url`]); other links do nothing.
+//!   `mailto` ([`subspace_core::text::safe_url`]); other links do nothing.
 //! - A remote image becomes a `[alt ↗]` link; a `data:image/(png|gif|jpeg|
 //!   webp)` image shows. `TextView` would load any image URL, so the source is
 //!   rewritten first, and the view's image resolver refuses every source but
@@ -21,7 +21,9 @@ use gpui_kit::{
 };
 
 use crate::html::{DROP, Markup, attribute, link_target, markup, skip_element};
-use crate::links::{self, safe_url};
+use subspace_core::text::safe_url;
+
+use crate::links;
 use crate::row_menu::MenuChat;
 
 pub(crate) mod markdown_guard;
@@ -106,18 +108,8 @@ fn selected_or_fallback(selected: &str, fallback: &str) -> String {
     }
 }
 
-/// Backslash-escapes every ASCII punctuation character, which CommonMark
-/// allows for all of them, so nothing in `value` is read as markup.
-pub fn escape_markdown(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for character in value.chars() {
-        if character.is_ascii_punctuation() {
-            out.push('\\');
-        }
-        out.push(character);
-    }
-    out
-}
+// Kept until the apps that name it here move to `subspace_core::text`.
+pub use subspace_core::text::escape_markdown;
 
 /// The rich text element for `source`. `id` must be unique in the view.
 pub fn rich_text(id: impl Into<ElementId>, format: Format, source: &str) -> RichText {
@@ -343,9 +335,7 @@ pub(crate) fn image_markdown(src: &str, alt: &str, linked: bool) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        data_image, escape_markdown, image_source, prepare_markdown, selected_or_fallback,
-    };
+    use super::{data_image, image_source, prepare_markdown, selected_or_fallback};
     use crate::html::to_markdown;
     use crate::row_menu::MenuChat;
     use gpui_kit::ImageSource;
@@ -355,6 +345,7 @@ mod tests {
         Context, InteractiveElement as _, IntoElement, Modifiers, MouseButton, ParentElement as _,
         Render, Styled as _, TestAppContext, Window, div, point, px,
     };
+    use subspace_core::text::escape_markdown;
 
     const PIXEL: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
@@ -367,15 +358,6 @@ mod tests {
             assert_eq!(style.link(), tokens.accent);
             assert_eq!(style.code_background(), tokens.pane);
         });
-    }
-
-    #[test]
-    fn a_plain_value_keeps_its_punctuation() {
-        assert_eq!(escape_markdown("Open"), "Open");
-        assert_eq!(escape_markdown("src/main.rs:12"), "src\\/main\\.rs\\:12");
-        assert_eq!(escape_markdown("*release*"), "\\*release\\*");
-        assert_eq!(escape_markdown("a_b \\ c"), "a\\_b \\\\ c");
-        assert_eq!(escape_markdown(""), "");
     }
 
     #[test]

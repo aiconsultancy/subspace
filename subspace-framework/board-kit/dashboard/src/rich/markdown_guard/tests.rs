@@ -19,7 +19,10 @@ fn parser_panics_return_errors_and_small_crashes_remain_readable() {
             .expect_err("regression input");
         assert_eq!(error.reason, "The Markdown parser failed on this text.");
         let checked = prepare(source.to_owned().into());
-        assert_eq!(checked.as_ref(), crate::rich::escape_markdown(source));
+        assert_eq!(
+            checked.as_ref(),
+            subspace_core::text::escape_markdown(source)
+        );
         assert!(parses(&checked));
     }
 }
