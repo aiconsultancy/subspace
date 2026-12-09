@@ -732,6 +732,7 @@ fn convert_network_config(config: IrcNetworkConfig) -> Result<NetworkConfig, Cha
         client_key: None,
         route: Default::default(),
         tls_verifier,
+        normalise_sasl_outcomes: true,
     })
 }
 
@@ -1832,6 +1833,137 @@ mod tests {
                     )
             })
         });
+
+        client.shutdown();
+        server_thread.join().unwrap();
+    }
+
+    #[test]
+    fn sasl_failure_echoing_password_is_normalised_in_snapshot() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader as TokioBufReader};
+
+        let ca_key = rcgen::KeyPair::generate().unwrap();
+        let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+        ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let ca = ca_params.self_signed(&ca_key).unwrap();
+        let issuer = rcgen::Issuer::from_params(&ca_params, &ca_key);
+        let leaf_key = rcgen::KeyPair::generate().unwrap();
+        let leaf = rcgen::CertificateParams::new(vec!["127.0.0.1".to_owned()])
+            .unwrap()
+            .signed_by(&leaf_key, &issuer)
+            .unwrap();
+        let key_der = rustls::pki_types::PrivateKeyDer::Pkcs8(leaf_key.serialize_der().into());
+        let fingerprint: String = sha2::Sha256::digest(ca.der().as_ref())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+
+        let server_config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![leaf.der().clone(), ca.der().clone()], key_der)
+        .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_config));
+
+        let std_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = std_listener.local_addr().unwrap().port();
+        std_listener.set_nonblocking(true).unwrap();
+
+        let server_thread = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async move {
+                let listener = tokio::net::TcpListener::from_std(std_listener).unwrap();
+                let Ok((stream, _)) = listener.accept().await else {
+                    return;
+                };
+                let Ok(tls_stream) = acceptor.accept(stream).await else {
+                    return;
+                };
+                let (read_half, mut write_half) = tokio::io::split(tls_stream);
+                let mut reader = TokioBufReader::new(read_half);
+                let mut line = String::new();
+                let mut authed = false;
+                loop {
+                    line.clear();
+                    match reader.read_line(&mut line).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
+                    }
+                    let trimmed = line.trim_end_matches(['\r', '\n']);
+                    if trimmed == "CAP LS 302" {
+                        let _ = write_half
+                            .write_all(b":irc.test CAP * LS :sasl=PLAIN\r\n")
+                            .await;
+                    } else if trimmed.starts_with("CAP REQ ") {
+                        let req = trimmed
+                            .strip_prefix("CAP REQ ")
+                            .unwrap_or("")
+                            .trim_start_matches(':');
+                        let _ = write_half
+                            .write_all(format!(":irc.test CAP * ACK :{req}\r\n").as_bytes())
+                            .await;
+                    } else if trimmed == "AUTHENTICATE PLAIN" {
+                        let _ = write_half.write_all(b"AUTHENTICATE +\r\n").await;
+                    } else if trimmed.starts_with("AUTHENTICATE ") && !authed {
+                        authed = true;
+                        let _ = write_half
+                            .write_all(
+                                b":irc.test 904 ada :Authentication failed for super-secret-password\r\n",
+                            )
+                            .await;
+                    }
+                }
+            });
+        });
+
+        let observer = Arc::new(TestObserver::new());
+        let client = ChannelsClient::new();
+        client.set_observer(Some(Box::new(SharedObserver(Arc::clone(&observer)))));
+
+        let mut config = local_network_config(port);
+        config.tls = true;
+        config.ca_fingerprint = Some(fingerprint);
+        config.sasl = Some(IrcSaslCredentials {
+            username: "ada".to_owned(),
+            password: "super-secret-password".to_owned(),
+        });
+        client.configure_networks(vec![config], vec![]).unwrap();
+
+        let snap = observer.wait_until(|snap| {
+            snap.buffers.iter().any(|buf| {
+                buf.key.network_id == "local"
+                    && buf.key.target == IrcTarget::Server
+                    && buf
+                        .lines
+                        .iter()
+                        .any(|line| line.kind == super::IrcLineKind::Error)
+            })
+        });
+
+        let server_buf = snap
+            .buffers
+            .iter()
+            .find(|buf| buf.key.network_id == "local" && buf.key.target == IrcTarget::Server)
+            .unwrap();
+        for line in &server_buf.lines {
+            assert!(
+                !line.plain_text.contains("super-secret-password"),
+                "password leaked into snapshot: {}",
+                line.plain_text
+            );
+        }
+        assert!(
+            server_buf
+                .lines
+                .iter()
+                .any(|line| line.plain_text == "The server did not accept the sign-in (904)")
+        );
 
         client.shutdown();
         server_thread.join().unwrap();

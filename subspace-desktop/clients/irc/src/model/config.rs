@@ -113,6 +113,9 @@ pub struct NetworkConfig {
     /// never read from or written to the settings file.
     #[serde(skip)]
     pub tls_verifier: Option<TlsVerifier>,
+    /// Replace SASL server text with fixed outcomes for secret-bearing clients.
+    #[serde(skip)]
+    pub normalise_sasl_outcomes: bool,
 }
 
 pub(super) fn default_port() -> u16 {
