@@ -68,10 +68,10 @@ Desktop Pair a phone or tablet. Covers REQ-01.
   `api_ca_pem`, the certificate Desktop's API client trusts as its only
   root. A profile whose `irc_ca_pem` names a different certificate, or that
   has one only for IRC, cannot be paired with a link, and the screen says so.
-- Follow-up for the spec: a Desktop on the system transport that trusts a
-  private root through the operating system's store has no profile
-  certificate, so its sign-in links carry no `ca`. Neither the API nor the
-  deployment configuration publishes a pin it could use.
+- A Desktop on the system transport that trusts a private root through the
+  operating system's store has no profile certificate, so its sign-in links
+  carry no `ca`. The deployment must install that root on the phone
+  (D-00121-SUB, spec REQ-02).
 
 ## Evidence
 

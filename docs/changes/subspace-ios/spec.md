@@ -64,11 +64,17 @@ non-HTTPS `api` or `control`, or an expiry in the past. Desktop never writes
 the link to a log, a file or the clipboard history beyond the user's own copy.
 
 `ca` is for deployments whose API and IRC certificates chain to a private
-root. The fingerprint pins that root; it does not carry it. Such a
+root. One `ca` covers both, so such a deployment issues both certificates from
+one private root. Desktop refuses to create a link when its API and IRC roots
+differ. The fingerprint pins that root; it does not carry it. Such a
 deployment must send the root in the certificate chain its servers present,
 so the phone can match it before sending any credential. Where the servers do
 not send it, pairing stops with a message naming that cause. Deployments with
-publicly trusted certificates leave `ca` out.
+publicly trusted certificates leave `ca` out. A Desktop that trusts a private
+root only through the operating system's trust store has no certificate to
+pin, so it creates a link without `ca`; such a deployment must install the
+root on the phone, for example through device management (MDM). Neither case
+changes the API.
 
 ### REQ-03: API changes for phone pairing
 
@@ -140,7 +146,7 @@ Settings offers **Automatic** (default), **Existing network** and
   changes, and does not move a working IRC connection.
 
 TLS always verifies the original host name, against system trust or the
-pinned `ca` fingerprint.
+pinned `ca` fingerprint, which covers the API and IRC alike (REQ-02).
 
 ### REQ-06: Issues
 
@@ -265,6 +271,13 @@ issues.
   allowance for the local expiry check, deletion of an abandoned pending key
   only after a later pairing is confirmed, and **Unpair** revoking through the
   API when reachable.
+- 9 December 2026, owner decisions on `ca`. D-00120-SUB: one `ca` covers the
+  API and IRC, so a deployment issues both certificates from one private root,
+  and Desktop refuses to create a link when its API and IRC roots differ
+  (implemented in #226). D-00121-SUB: a Desktop that trusts a private root only
+  through the operating system's trust store issues a link without `ca`, and
+  such a deployment must install the root on the phone, for example through
+  MDM. Neither decision changes the API.
 
 ## Exclusions and unresolved decisions
 
