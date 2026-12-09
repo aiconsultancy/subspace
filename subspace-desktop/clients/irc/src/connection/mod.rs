@@ -105,6 +105,17 @@ async fn open(config: &NetworkConfig) -> Result<(BoxStream, Option<IpAddr>), Con
         let stream = proxy.connect(&config.host, config.port).await?;
         return Ok((Box::new(stream), None));
     }
+    if let Route::DirectVerified { .. } = &config.route {
+        if !config.tls || config.accept_invalid_certs {
+            return Err(ConnectError::Configuration(
+                "A verified IRC route needs TLS with a verified certificate".into(),
+            ));
+        }
+        let tcp = TcpStream::connect((config.host.as_str(), config.port)).await?;
+        tcp.set_nodelay(true)?;
+        let peer = tcp.peer_addr()?.ip().to_canonical();
+        return Ok((Box::new(tcp), Some(peer)));
+    }
     let proxy = proxy::configured_for(config);
     let tcp = match &proxy {
         Some(_) if !config.tls => {

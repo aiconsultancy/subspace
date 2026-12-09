@@ -58,6 +58,50 @@ async fn blocking_get(agent: ureq::Agent, url: String) -> Result<u16, ureq::Erro
         .unwrap()
 }
 
+#[tokio::test]
+async fn direct_verified_route_trusts_only_its_root_and_matching_host() {
+    let destination = tls_destination("127.0.0.1", Some(EVENTS)).await;
+    let base = format!("https://{}", destination.address);
+    let wrong_host = format!("https://localhost:{}", destination.address.port());
+    let other = tls_destination("127.0.0.1", Some(EVENTS)).await;
+    let request = |ca, origin: String| async move {
+        let route = Route::DirectVerified { ca };
+        let builder = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .timeout_global(Some(LIMIT));
+        let agent = crate::native::routed(builder, &route, false).unwrap();
+        blocking_get(agent, format!("{origin}/api/v1/me")).await
+    };
+    assert_eq!(
+        request(Some(pinned(&destination)), base.clone())
+            .await
+            .unwrap(),
+        200
+    );
+    assert!(request(Some(pinned(&other)), base.clone()).await.is_err());
+    assert!(request(None, base).await.is_err());
+    assert!(
+        request(Some(pinned(&destination)), wrong_host)
+            .await
+            .is_err()
+    );
+    let origin = format!("https://{}/api", destination.address);
+    let good = client(
+        &origin,
+        Route::DirectVerified {
+            ca: Some(pinned(&destination)),
+        },
+    );
+    assert!(stream(&good).await.is_ok());
+    let bad = client(
+        &origin,
+        Route::DirectVerified {
+            ca: Some(pinned(&other)),
+        },
+    );
+    assert_eq!(stream(&bad).await, Err(LiveError::Network));
+}
+
 /// A native client on `route`, signed in to nothing, so the stream goes
 /// out without a bearer.
 fn client(origin: &str, route: Route) -> crate::Client {

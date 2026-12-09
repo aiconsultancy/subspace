@@ -18,8 +18,10 @@ pub(super) async fn prepare(
     config: &NetworkConfig,
 ) -> Result<(TlsConnector, ServerName<'static>), ConnectError> {
     let name = match config.route {
-        Route::Socks5 { .. } => subspace_client_route::tls::server_name(&config.host)
-            .ok_or_else(|| configuration("invalid DNS name or IP address"))?,
+        Route::Socks5 { .. } | Route::DirectVerified { .. } => {
+            subspace_client_route::tls::server_name(&config.host)
+                .ok_or_else(|| configuration("invalid DNS name or IP address"))?
+        }
         Route::Direct => ServerName::try_from(config.host.clone()).map_err(configuration)?,
     };
     let provider = Arc::new(crypto::aws_lc_rs::default_provider());
@@ -48,6 +50,14 @@ async fn server_verifier(
     config: &NetworkConfig,
     provider: &Arc<CryptoProvider>,
 ) -> Result<Arc<dyn ServerCertVerifier>, ConnectError> {
+    if let Route::DirectVerified { ca } = &config.route {
+        return subspace_client_route::tls::server_verifier(
+            ca.as_ref(),
+            Vec::new(),
+            Arc::clone(provider),
+        )
+        .map_err(configuration);
+    }
     if let Route::Socks5 { ca, .. } = &config.route {
         // A pinned CA is the only trust, so the CA file is not even read.
         let extra_roots = match (ca, &config.ca_cert) {

@@ -18,6 +18,33 @@ const PORT: u16 = 6697;
 const LIMIT: Duration = Duration::from_secs(5);
 
 #[tokio::test]
+async fn verified_direct_irc_requires_tls_and_the_matching_pinned_root() {
+    let destination = tls_destination("127.0.0.1", None).await;
+    let other = tls_destination("127.0.0.1", None).await;
+    let mut config = config(
+        true,
+        Route::DirectVerified {
+            ca: Some(pinned(&destination)),
+        },
+    );
+    config.host = "127.0.0.1".into();
+    config.port = destination.address.port();
+    connect(&config).await.unwrap();
+    config.route = Route::DirectVerified {
+        ca: Some(pinned(&other)),
+    };
+    assert!(connect(&config).await.is_err());
+    config.route = Route::DirectVerified { ca: None };
+    config.ca_cert = Some(write_ca(&destination.ca_pem).path().to_path_buf());
+    assert!(connect(&config).await.is_err());
+    config.tls = false;
+    assert!(matches!(
+        connect(&config).await,
+        Err(ConnectError::Configuration(_))
+    ));
+}
+
+#[tokio::test]
 async fn each_dial_uses_its_own_route_and_verifies_the_host_name_with_the_pinned_ca() {
     let destination = tls_destination(HOST, None).await;
     let (first, first_requests) =

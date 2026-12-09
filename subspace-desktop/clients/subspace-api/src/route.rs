@@ -22,7 +22,7 @@ use ureq::{
     middleware::MiddlewareNext,
     typestate::AgentScope,
     unversioned::{
-        resolver::{ResolvedSocketAddrs, Resolver},
+        resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver},
         transport::{
             Buffers, ConnectionDetails, Connector, LazyBuffers, NextTimeout, TcpConnector,
             Transport, TransportAdapter,
@@ -37,6 +37,20 @@ use crate::Error;
 mod tests;
 
 const HTTPS_PORT: u16 = 443;
+
+pub(crate) fn direct_agent(
+    builder: ConfigBuilder<AgentScope>,
+    ca: Option<&PrivateCa>,
+) -> Result<ureq::Agent, Error> {
+    let tls = subspace_client_route::tls::client_config(ca).map_err(|_| Error::InvalidRequest)?;
+    let config = builder.proxy(None).https_only(true).build();
+    let connector = TcpConnector::default().chain(Tls(Arc::new(tls)));
+    Ok(ureq::Agent::with_parts(
+        config,
+        connector,
+        DefaultResolver::default(),
+    ))
+}
 
 /// The blocking agent for `config` through `proxy`. `config` must have no
 /// proxy of its own: every connection goes to `proxy`, and no name is

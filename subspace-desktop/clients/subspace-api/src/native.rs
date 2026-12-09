@@ -221,7 +221,7 @@ pub(crate) fn check_route(
 ) -> Result<(), Error> {
     let private =
         backend == crate::Backend::Subspace && origin.is_some_and(|url| url.scheme() == "https");
-    if matches!(route, Route::Socks5 { .. }) && !private {
+    if matches!(route, Route::Socks5 { .. } | Route::DirectVerified { .. }) && !private {
         return Err(Error::InvalidRequest);
     }
     Ok(())
@@ -260,6 +260,9 @@ pub(crate) fn routed(
 ) -> Result<ureq::Agent, Error> {
     if let Route::Socks5 { proxy, ca } = route {
         return crate::route::agent(builder, proxy, ca.as_ref());
+    }
+    if let Route::DirectVerified { ca } = route {
+        return crate::route::direct_agent(builder, ca.as_ref());
     }
     let proxy = (!nett).then(crate::embedded_proxy::blocking).flatten();
     let tls = if proxy.is_some() {

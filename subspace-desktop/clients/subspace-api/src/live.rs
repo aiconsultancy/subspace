@@ -70,6 +70,20 @@ pub(crate) fn http_client(client: &Client) -> Result<Http, LiveError> {
     if let Route::Socks5 { proxy, ca } = &client.route {
         return crate::route::stream::Stream::new(proxy.clone(), ca.as_ref()).map(Http::Socks5);
     }
+    if let Route::DirectVerified { ca } = &client.route {
+        let tls = subspace_client_route::tls::client_config(ca.as_ref())
+            .map_err(|_| LiveError::Network)?;
+        return reqwest::Client::builder()
+            .user_agent(transport::USER_AGENT)
+            .redirect(Policy::none())
+            .no_proxy()
+            .connect_timeout(CONNECT_TIMEOUT)
+            .read_timeout(IDLE_TIMEOUT)
+            .tls_backend_preconfigured(tls)
+            .build()
+            .map(Http::Direct)
+            .map_err(|_| LiveError::Network);
+    }
     let proxy = (client.native_lease.is_some() && client.backend == crate::Backend::Subspace)
         .then(crate::embedded_proxy::streaming)
         .flatten();
