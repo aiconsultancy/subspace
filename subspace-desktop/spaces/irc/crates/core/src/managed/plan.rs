@@ -7,11 +7,11 @@ use subspace_client_irc::{CredentialSource, NetworkConfig, NetworkId, Sasl};
 
 use super::device::sasl_username;
 use super::ids::network_id;
-use subspace_irc_core::endpoint::{Endpoint, comparable_host};
+use crate::endpoint::{Endpoint, comparable_host};
 
 /// One IRC server the account's fleets use.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Server {
+pub struct Server {
     pub endpoint: Endpoint,
     /// The names of the fleets on it, each once, in the API's order.
     pub fleets: Vec<String>,
@@ -33,7 +33,7 @@ impl Server {
 /// safely counts: over TLS, or named as this computer, which the IRC client
 /// checks again against the address it reaches before it signs in. A
 /// plaintext server elsewhere is left to a saved network.
-pub(crate) fn servers(initiatives: &[MemberInitiative]) -> Vec<Server> {
+pub fn servers(initiatives: &[MemberInitiative]) -> Vec<Server> {
     let mut servers: Vec<Server> = Vec::new();
     for fleet in initiatives
         .iter()
@@ -69,21 +69,18 @@ pub(crate) fn servers(initiatives: &[MemberInitiative]) -> Vec<Server> {
     servers
 }
 
-pub(crate) fn same_endpoint(one: &Endpoint, other: &Endpoint) -> bool {
+pub fn same_endpoint(one: &Endpoint, other: &Endpoint) -> bool {
     one.host == other.host && one.port == other.port && one.tls == other.tls
 }
 
 /// Whether a network on `host` and `port` connects to `server`, whatever
 /// its TLS settings: a second connection there would be one too many.
-pub(crate) fn same_server(host: &str, port: u16, server: &Server) -> bool {
+pub fn same_server(host: &str, port: u16, server: &Server) -> bool {
     comparable_host(host.trim()) == server.endpoint.host && port == server.endpoint.port
 }
 
 /// The saved network that connects to `server`, if any.
-pub(crate) fn saved_on<'a>(
-    saved: &'a [NetworkConfig],
-    server: &Server,
-) -> Option<&'a NetworkConfig> {
+pub fn saved_on<'a>(saved: &'a [NetworkConfig], server: &Server) -> Option<&'a NetworkConfig> {
     saved
         .iter()
         .find(|network| same_server(&network.host, network.port, server))
@@ -91,7 +88,7 @@ pub(crate) fn saved_on<'a>(
 
 /// One server the API vouches for: the account name its login was issued
 /// for, and the source of that server's logins.
-pub(crate) struct Vouched<'a> {
+pub struct Vouched<'a> {
     pub server: &'a Server,
     pub account: &'a str,
     pub source: CredentialSource,
@@ -100,7 +97,7 @@ pub(crate) struct Vouched<'a> {
 /// The account's networks: one for each `vouched` server that no `saved`
 /// network connects to, for the person with the API's `user_id`, signing
 /// in from `device` with that server's own source.
-pub(crate) fn networks(
+pub fn networks(
     vouched: Vec<Vouched<'_>>,
     saved: &[NetworkConfig],
     (person, device): (&str, &str),
@@ -153,8 +150,8 @@ mod tests {
     use subspace_client_irc::{CredentialSource, NetworkConfig};
 
     use super::{Server, Vouched, networks, saved_on, servers};
-    use crate::fixtures::config;
     use crate::managed::ids::network_id;
+    use crate::test_support::fixtures::config;
 
     /// Each of `servers`, vouched for as `ada`.
     fn vouched(servers: &[Server]) -> Vec<Vouched<'_>> {

@@ -25,12 +25,12 @@ mod notice;
 mod stop_action;
 use crate::reactions::gate::{self, Gate, Via};
 use crate::reactions::stop::{self, Stops, explanation, stop_sent};
-use crate::reactions::{Shown, refusal_text};
 use crate::transcript::{Row, replies};
 pub(super) use menu::open_choices;
 pub(crate) use menu::open_choices_for;
 pub(super) use notice::notice;
 pub(crate) use stop_action::request_stop;
+use subspace_irc_core::reactions::{Shown, refusal_text};
 
 /// One conversation's reactions for the current sync and what it is
 /// waiting to hear.

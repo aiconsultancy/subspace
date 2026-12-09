@@ -3,12 +3,11 @@
 
 use markdown::mdast::Node;
 use markdown::{ParseOptions, to_mdast};
-use subspace_framework::dashboard::Tone;
 
 use super::literal;
 use crate::markup::link::ref_url;
 use crate::markup::{Mentions, Ref};
-use crate::style::{Styled, styled, with_refs};
+use crate::styled::{Colour, Styled, styled, with_refs};
 
 /// The inline tags the literal Markdown may hold, as the parser reads them.
 const TAGS: &[&str] = &[
@@ -151,7 +150,7 @@ fn mirc_formatting_becomes_inline_tags_and_code() {
 
 #[test]
 fn mirc_colours_become_tints_and_markers_beside_them_stay_literal() {
-    let tint = |tone: Tone| (tone == Tone::Red).then(|| "#ff000029".to_owned());
+    let tint = |colour: Colour| (colour == Colour::Red).then(|| "#ff000029".to_owned());
     let markdown = literal(&styled("\u{3}4red\u{3} and *star*"), &tint);
     assert_eq!(
         markdown,
@@ -181,7 +180,7 @@ fn neighbouring_code_written_alike_is_one_span_so_backticks_never_touch() {
         "the untinted colour does not split the code"
     );
     assert_eq!(parsed(&markdown), ("abc".to_owned(), Vec::new()));
-    let tint = |tone: Tone| (tone == Tone::Red).then(|| "#ff000029".to_owned());
+    let tint = |colour: Colour| (colour == Colour::Red).then(|| "#ff000029".to_owned());
     let tinted = literal(&styled(text), &tint);
     assert_eq!(tinted, "`a`<mark color=\"#ff000029\">`b`</mark>`c`");
     assert_eq!(parsed(&tinted), ("abc".to_owned(), Vec::new()));

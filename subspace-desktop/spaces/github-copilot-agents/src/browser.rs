@@ -3,7 +3,8 @@
 use subspace_framework::client_github::copilot_agents::{
     COPILOT_AGENTS_HOME_URL, session_browser_url,
 };
-use subspace_framework::dashboard::{ServiceLink, links};
+use subspace_framework::core::text::safe_url;
+use subspace_framework::dashboard::ServiceLink;
 
 use crate::model::{AgentRow, Kind};
 
@@ -11,7 +12,7 @@ pub(crate) fn link(row: &AgentRow) -> Option<ServiceLink> {
     if row.kind != Kind::Cloud {
         return None;
     }
-    let url = links::safe_url(&row.html_url)
+    let url = safe_url(&row.html_url)
         .or_else(|| session_browser_url(&row.pull_request.as_ref()?.url, None))
         .unwrap_or_else(|| COPILOT_AGENTS_HOME_URL.to_owned());
     let label = if url == COPILOT_AGENTS_HOME_URL {

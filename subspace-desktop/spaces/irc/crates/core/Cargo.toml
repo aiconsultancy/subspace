@@ -1,6 +1,6 @@
 [package]
 name = "subspace-irc-core"
-description = "UI-free Channels state: networks, buffers, transcript lines and request status"
+description = "UI-free Channels state: networks, buffers, transcript lines, request status, message markup, reactions, account networks and network settings"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -17,8 +17,16 @@ subspace-api-client.workspace = true
 subspace-client-irc.workspace = true
 subspace-framework = { workspace = true, features = ["client"] }
 chrono.workspace = true
+hex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+subspace-api-client = { workspace = true, features = ["test-support"] }
+subspace-client-irc = { workspace = true, features = ["test-support"] }
+markdown = "=1.0.0"
 
 [lints]
 workspace = true

@@ -10,8 +10,8 @@ use gpui_kit::{AnyView, App, Hsla, SharedString, Window};
 use subspace_framework::dashboard::{Tokens, Tone, rich};
 
 use crate::markup::{self, Ref, Rendered};
-use crate::style::Styled;
 use crate::transcript::Claim;
+use subspace_irc_core::styled::{Colour, Styled};
 
 pub(crate) mod look;
 mod references;
@@ -59,7 +59,10 @@ pub(crate) struct RefHandlers {
 
 /// `styled` as literal Markdown, with mIRC colours as tints.
 pub(crate) fn literal(styled: &Styled, tokens: &Tokens) -> Rendered {
-    let tint = |tone: Tone| tinted(tone).then(|| css_hex(tokens.tone(tone).opacity(MIRC_TINT)));
+    let tint = |colour: Colour| {
+        let tone = crate::style::tone(colour);
+        tinted(tone).then(|| css_hex(tokens.tone(tone).opacity(MIRC_TINT)))
+    };
     Rendered {
         markdown: markup::literal(styled, &tint),
         plain: styled.text.clone(),

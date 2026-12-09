@@ -31,7 +31,7 @@ pub(crate) fn message_targets(
 }
 
 pub(super) fn targets(
-    styled: &style::Styled,
+    styled: &subspace_irc_core::styled::Styled,
     rendered: Option<&Rendered>,
 ) -> Vec<(std::ops::Range<usize>, Opens)> {
     let targets = text::targets(styled, true);

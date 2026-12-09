@@ -7,7 +7,7 @@ const FALLBACK_ID: &str = "network";
 
 /// A lower-case id from a network's name: letters and digits, words joined
 /// by `-`.
-pub(crate) fn slug(name: &str) -> String {
+pub fn slug(name: &str) -> String {
     let words: Vec<String> = name
         .split(|character: char| !character.is_ascii_alphanumeric())
         .filter(|word| !word.is_empty())
@@ -17,7 +17,7 @@ pub(crate) fn slug(name: &str) -> String {
 }
 
 /// `base`, else `base-2`, `base-3`… so no two networks share an id.
-pub(crate) fn unique_id(base: &str, taken: &[String]) -> String {
+pub fn unique_id(base: &str, taken: &[String]) -> String {
     let base = if base.is_empty() { FALLBACK_ID } else { base };
     let mut candidate = base.to_owned();
     let mut suffix = 2;
@@ -29,7 +29,7 @@ pub(crate) fn unique_id(base: &str, taken: &[String]) -> String {
 }
 
 /// The id a new network gets from its name, else its host.
-pub(crate) fn new_id(text: &NetworkText, taken: &[String]) -> String {
+pub fn new_id(text: &NetworkText, taken: &[String]) -> String {
     let from_name = slug(&text.name);
     let base = if from_name.is_empty() {
         slug(&text.host)

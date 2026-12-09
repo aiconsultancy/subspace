@@ -3,6 +3,7 @@
 use subspace_framework::client_github::copilot_agents::{
     TaskDetail, TaskSession, session_browser_url,
 };
+use subspace_framework::core::text::safe_url;
 use subspace_framework::dashboard::{Detail, Section};
 
 use crate::dates;
@@ -41,7 +42,7 @@ fn row_props(row: &AgentRow) -> Vec<(gpui_kit::SharedString, gpui_kit::SharedStr
 /// The single clickable pull request reference, when its URL is safe.
 fn pull_section(row: &AgentRow) -> Option<Section> {
     let pull = row.pull_request.as_ref()?;
-    let url = subspace_framework::dashboard::links::safe_url(&pull.url)?;
+    let url = safe_url(&pull.url)?;
     Some(Section::markdown(
         "Pull request",
         format!(

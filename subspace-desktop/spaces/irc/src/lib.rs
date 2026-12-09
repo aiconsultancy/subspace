@@ -25,7 +25,6 @@ mod join;
 mod listing;
 mod live;
 mod managed;
-mod markup;
 mod members;
 mod message_preview;
 mod notice;
@@ -64,7 +63,7 @@ use subspace_framework::dashboard::notifications::{Mode, Preferences, Sound, Sty
 use subspace_framework::dashboard::settings::{BoardSettings, SettingsEditorFactory};
 use subspace_framework::dashboard::workspace::{SpaceDock, SpaceDocks};
 use subspace_framework::dashboard::{BoardArtwork, Dashboard, DashboardEvent, ListState};
-use subspace_irc_core::{lines, state, thread_status};
+use subspace_irc_core::{lines, markup, state, thread_status};
 
 /// The board id, also the notification source and the settings key.
 pub(crate) const ID: &str = "irc";

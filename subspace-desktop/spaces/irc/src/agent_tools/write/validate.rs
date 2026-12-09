@@ -3,7 +3,7 @@
 use subspace_client_irc::check_inline_text;
 
 use super::Write;
-use crate::editor::validate::{is_channel, is_nick};
+use subspace_irc_core::editor::validate::{is_channel, is_nick};
 
 const MAX_OPERATIONS: usize = 10;
 pub(super) const MAX_TEXT_CHARS: usize = 2000;

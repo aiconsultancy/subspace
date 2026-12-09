@@ -10,7 +10,7 @@ use crate::markup::{self, Mentions, Ref};
 /// `text` as [`styled`] does, with `#channel`, member and issue references
 /// marked where they do not overlap a link. An issue link is a reference,
 /// not a link.
-pub(crate) fn with_refs(text: &str, mentions: &Mentions) -> Styled {
+pub fn with_refs(text: &str, mentions: &Mentions) -> Styled {
     let mut styled = styled(text);
     let found = markup::refs(&styled.text, mentions);
     styled.links = without_issues(&styled.links, &found);
@@ -37,7 +37,7 @@ fn without_issues(
 }
 
 /// `styled` with the runs inside `range` marked as keyboard focus.
-pub(crate) fn with_focus(mut styled: Styled, range: Option<Range<usize>>) -> Styled {
+pub fn with_focus(mut styled: Styled, range: Option<Range<usize>>) -> Styled {
     let Some(focus) = range else {
         return styled;
     };
@@ -59,7 +59,7 @@ pub(crate) fn with_focus(mut styled: Styled, range: Option<Range<usize>>) -> Sty
 
 /// `styled` with the issue references that `unavailable` names marked, so
 /// they show muted.
-pub(crate) fn with_unavailable(mut styled: Styled, unavailable: impl Fn(&str) -> bool) -> Styled {
+pub fn with_unavailable(mut styled: Styled, unavailable: impl Fn(&str) -> bool) -> Styled {
     let muted: Vec<Range<usize>> = styled
         .refs
         .iter()

@@ -151,7 +151,7 @@ fn row_text(
                 .take(last - first + 1)
                 .collect();
             let first = *run.first()?;
-            let styled = style::Styled {
+            let styled = subspace_irc_core::styled::Styled {
                 text: lines::membership_summary(&run),
                 ..Default::default()
             };

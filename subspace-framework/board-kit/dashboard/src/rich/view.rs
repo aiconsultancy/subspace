@@ -131,7 +131,8 @@ impl RichTextContext {
             .ok()
             .and_then(|mut target| target.take())
             .filter(|url| {
-                crate::links::safe_url(url).is_some() || subspace_search::parse_link(url).is_some()
+                subspace_core::text::safe_url(url).is_some()
+                    || subspace_search::parse_link(url).is_some()
             })
     }
 }

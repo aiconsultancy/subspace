@@ -4,7 +4,11 @@ The Channels Space (`spaces/irc`, board id `irc`) is an IRC client with IRCv3
 support. It was called IRC until 0.4.0; its id, crates, settings file and
 stored data keep the `irc` name. The protocol, connections and session state live in
 `clients/irc` (`subspace-client-irc`); the board applies the runtime's events
-and sends it commands. The in-app guide is
+and sends it commands. Its state without a UI (networks and buffers,
+transcript lines, request status, message markup, reactions, account
+networks and the network settings' rules) is in `spaces/irc/crates/core`
+(`subspace-irc-core`), which an app without the Space can share; file names
+below are in either crate's `src`. The in-app guide is
 [spaces/irc/help.md](../spaces/irc/help.md).
 
 ## Fleet Audit
@@ -1431,7 +1435,7 @@ The rules, in order of precedence:
    end of a line closes the block; text after a closing fence is a line of
    its own. An unclosed block is closed at the end of the message.
 3. **Links and URLs.** `[text](url)` is a link only when the link policy
-   opens its URL (`http`, `https` or `mailto`, through `links::safe_url`);
+   opens its URL (`http`, `https` or `mailto`, through `core::text::safe_url`);
    otherwise it shows as typed. Its text shows as typed, and the typed URL
    ends at the `)` that balances its parentheses, at most 32 deep, as the
    parser allows. Bare `http` and `https` URLs are links, unless they hold
@@ -1589,7 +1593,7 @@ IRC shows issue references through the `issues` contract
   share the same identifier rule (`[A-Z][A-Z0-9]{1,9}`). The scope carries
   `profile_id`, `profile_name`, `api_origin` and `project_keys`. Links to
   other trackers stay links. Code spans stay plain.
-  An issue link is a reference, not a link (`style/marks.rs`).
+  An issue link is a reference, not a link (`styled/marks.rs`).
 - **Resolving** (`issues.rs`): each message row the transcript draws reports
   its identifiers; the first new one of a frame defers one request until the
   frame is drawn, so a frame's references go in one `resolve` of at most 50
@@ -1969,8 +1973,11 @@ messages after its anchor.
   has no HTML and no images, so the row shows it with
   `rich::rich_text_prepared`, without `prepare_markdown`. Plain text, text
   with mIRC codes, server lines and membership lines go through the same
-  view as literal Markdown (`style.rs`, `markup/markdown/literal.rs`,
-  `text.rs`; see [Selecting and copying](#selecting-and-copying)).
+  view as literal Markdown (`styled.rs`, `style.rs`,
+  `markup/markdown/literal.rs`, `text.rs`; see
+  [Selecting and copying](#selecting-and-copying)). The core gives each
+  mIRC colour as a `Colour`, what it stands for, and `style::tone` maps it
+  to a theme tone.
   A day starts with quiet text between two hairlines. Times are in quiet
   monospace: beside the sender's name, and in the avatar-wide gutter of
   compact lines, so they read as a column. Senders' names are semibold in

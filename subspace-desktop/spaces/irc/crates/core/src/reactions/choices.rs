@@ -4,7 +4,7 @@ use subspace_client_irc::reactions::ReactionSummary;
 use subspace_client_irc::reactions::agent_stop::reaction_key;
 
 /// The common reactions, each with a plain name for its menu item.
-pub(crate) const COMMON: &[(&str, &str)] = &[
+pub const COMMON: &[(&str, &str)] = &[
     ("\u{1F44D}", "Thumbs up"),
     ("\u{2764}\u{FE0F}", "Heart"),
     ("\u{1F604}", "Smile"),
@@ -17,7 +17,7 @@ pub(crate) const COMMON: &[(&str, &str)] = &[
 /// One reaction to choose, and whether ours is already on the message, so
 /// choosing it again takes ours back.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Choice {
+pub struct Choice {
     pub reaction: String,
     pub name: &'static str,
     pub mine: bool,
@@ -46,7 +46,7 @@ impl Choice {
 }
 
 /// The ordinary choices and the exact values the user can take back.
-pub(crate) fn choices(summaries: &[ReactionSummary]) -> Vec<Choice> {
+pub fn choices(summaries: &[ReactionSummary]) -> Vec<Choice> {
     let own = |reaction: &str| {
         let key = reaction_key(reaction);
         summaries

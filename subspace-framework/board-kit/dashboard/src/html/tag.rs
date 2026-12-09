@@ -1,6 +1,6 @@
 use super::parser::{Tag, attribute};
 use super::writer::{Writer, escape_markdown, link_target};
-use crate::links::safe_url;
+use subspace_core::text::safe_url;
 
 pub(crate) fn write_tag(writer: &mut Writer, tag: &Tag<'_>) {
     if writer.pre.is_some() && !(tag.name == "pre" && tag.closing) {

@@ -1,4 +1,5 @@
 use serde_json::{Map, Value, json};
+use subspace_framework::core::Secret;
 
 use super::super::ids::{new_id, slug, unique_id};
 use super::super::validate::{Field, is_channel, is_nick, problems};
@@ -52,17 +53,31 @@ fn secret_edits_keep_replace_or_remove() {
     assert_eq!(SecretEdit::new(false, false, ""), SecretEdit::Remove);
     assert_eq!(
         SecretEdit::new(true, true, "new"),
-        SecretEdit::Replace("new".into())
+        SecretEdit::Replace(Secret::new("new"))
     );
     let raw = saved();
     let text = from_saved(&raw);
     let secrets = Secrets {
         server: SecretEdit::Remove,
-        sasl: SecretEdit::Replace("changed".into()),
+        sasl: SecretEdit::Replace(Secret::new("changed")),
     };
     let written = to_json(&raw, "example", &text, &secrets);
     assert!(written.get("password").is_none());
     assert_eq!(written["sasl"]["password"], "changed");
+}
+
+#[test]
+fn formatting_a_draft_s_secrets_never_shows_a_password() {
+    let secrets = Secrets {
+        server: SecretEdit::new(false, false, "server-pass"),
+        sasl: SecretEdit::new(true, false, "sasl-pass"),
+    };
+    let shown = format!("{secrets:?}");
+    assert!(!shown.contains("server-pass") && !shown.contains("sasl-pass"));
+    assert_eq!(
+        shown,
+        "Secrets { server: Replace(***), sasl: Replace(***) }"
+    );
 }
 
 #[test]

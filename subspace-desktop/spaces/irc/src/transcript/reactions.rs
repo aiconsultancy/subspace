@@ -5,8 +5,9 @@
 //!
 //! Selecting a pill adds or takes back our reaction. The row ends with
 //! **Add reaction**, a menu of a short fixed set of reactions
-//! ([`crate::reactions::choices`]) with the separate `Stop <ship>` control in the message toolbar. Every
-//! selection goes through [`reacting::toggle`] and its one rule
+//! ([`subspace_irc_core::reactions::choices`]) with the separate
+//! `Stop <ship>` control in the message toolbar. Every selection goes
+//! through [`reacting::toggle`] and its one rule
 //! ([`crate::reactions::gate`]): a new ✋ or 🛑 of ours is sent only from
 //! that labelled menu item, never from a pill or the `+N` menu, whether or
 //! not the app recognises the message as an agent's; elsewhere selecting
@@ -39,10 +40,10 @@ use subspace_framework::dashboard::panel::IconName;
 
 use super::RowContext;
 use crate::conversation::{Conversation, reacting};
-use crate::reactions::choices::Choice;
 use crate::reactions::stop::AgentMessage;
 use crate::state::Entry;
 use crate::thread_status::{agent_name, invisible};
+use subspace_irc_core::reactions::choices::Choice;
 
 mod layout;
 

@@ -4,8 +4,8 @@ use gpui_kit::component::h_flex;
 use gpui_kit::{AnyElement, IntoElement as _, ParentElement as _, Styled as _};
 
 use super::{Entry, ReactionSummary, RowContext, SHOWN_PILLS, add_control, frame, overflow, pill};
-use crate::reactions::choices::choices;
 use crate::transcript::actions::thread_stop;
+use subspace_irc_core::reactions::choices::choices;
 
 /// The reactions row under a transcript message, if it has reactions.
 pub(crate) fn row(entry: &Entry, context: &RowContext) -> Option<AnyElement> {

@@ -120,7 +120,7 @@ impl Hub {
         let started: Vec<NetworkId> = settings
             .networks
             .iter()
-            .filter(|network| crate::managed::reserved(&network.id.0))
+            .filter(|network| subspace_irc_core::managed::ids::reserved(&network.id.0))
             .filter(|network| !self.applied.networks.iter().any(|old| old.id == network.id))
             .map(|network| network.id.clone())
             .collect();

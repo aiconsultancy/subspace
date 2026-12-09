@@ -30,7 +30,7 @@ pub(crate) fn prepare(source: SharedString) -> SharedString {
     if valid {
         source
     } else {
-        super::escape_markdown(&source).into()
+        subspace_core::text::escape_markdown(&source).into()
     }
 }
 

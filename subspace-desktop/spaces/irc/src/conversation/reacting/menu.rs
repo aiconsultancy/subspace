@@ -4,9 +4,9 @@ use gpui_kit::{Context, Entity, Window};
 use subspace_framework::dashboard::anchored::Anchor;
 
 use crate::conversation::Conversation;
-use crate::reactions::choices::choices;
 use crate::reactions::gate;
 use crate::transcript::reactions as pills;
+use subspace_irc_core::reactions::choices::choices;
 
 /// Opens the reaction choices for the keyboard-focused message, at that
 /// message, when it can take reactions.

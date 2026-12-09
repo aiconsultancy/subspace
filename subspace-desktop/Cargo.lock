@@ -10560,7 +10560,6 @@ dependencies = [
  "chrono",
  "gpui-kit",
  "hex",
- "markdown",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -10571,7 +10570,6 @@ dependencies = [
  "subspace-irc-core",
  "tempfile",
  "tokio",
- "uuid",
 ]
 
 [[package]]
@@ -10579,11 +10577,15 @@ name = "subspace-irc-core"
 version = "0.15.0"
 dependencies = [
  "chrono",
+ "hex",
+ "markdown",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "subspace-api-client",
  "subspace-client-irc",
  "subspace-framework",
+ "uuid",
 ]
 
 [[package]]

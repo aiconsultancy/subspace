@@ -8,6 +8,7 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled as _, div,
 };
 use subspace_framework::client_github::model::GhItemDetail;
+use subspace_framework::core::text::safe_url;
 use subspace_framework::dashboard::workspace;
 use subspace_framework::dashboard::{Tokens, avatar, links, truncated};
 
@@ -49,7 +50,7 @@ pub(super) fn status_row(
     tokens: &Tokens,
 ) -> AnyElement {
     let colour = tokens.glyph(&row.glyph);
-    let url = row.url.and_then(|url| links::safe_url(&url).map(|_| url));
+    let url = row.url.and_then(|url| safe_url(&url).map(|_| url));
     let name_id = SharedString::from(format!("{prefix}-name:{index}"));
     let name = row.name.clone();
     h_flex()

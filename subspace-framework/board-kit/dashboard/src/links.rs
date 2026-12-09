@@ -12,6 +12,8 @@ use gpui_kit::{
     ParentElement as _, SharedString, Styled as _, div,
 };
 
+use subspace_core::text::safe_url;
+
 use crate::anchored::AnchoredContextMenuExt as _;
 
 /// A themed external resource link with native keyboard activation and a
@@ -124,12 +126,6 @@ fn link(
         })
 }
 
-/// The URL when it is absolute and `http`, `https` or `mailto`; else `None`.
-pub fn safe_url(raw: &str) -> Option<String> {
-    let url = url::Url::parse(raw.trim()).ok()?;
-    matches!(url.scheme(), "http" | "https" | "mailto").then(|| url.to_string())
-}
-
 type ExternalOpener = dyn Fn(&str) -> bool + Send + Sync;
 static EXTERNAL_OPENER: OnceLock<Box<ExternalOpener>> = OnceLock::new();
 
@@ -140,8 +136,8 @@ pub fn configure_external_opener(opener: impl Fn(&str) -> bool + Send + Sync + '
     EXTERNAL_OPENER.set(Box::new(opener)).is_ok()
 }
 
-/// Opens `url` in the system browser when [`safe_url`] allows it. Returns
-/// whether it did.
+/// Opens `url` in the system browser when
+/// [`subspace_core::text::safe_url`] allows it. Returns whether it did.
 pub fn open(url: &str, cx: &App) -> bool {
     match safe_url(url) {
         Some(url) => {
@@ -183,31 +179,10 @@ mod interaction_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::{folder_opener, safe_url};
+    use super::folder_opener;
 
     #[test]
     fn the_folder_opener_is_a_known_program() {
         assert!(["open", "explorer", "xdg-open"].contains(&folder_opener()));
-    }
-
-    #[test]
-    fn only_web_and_mail_links_pass() {
-        assert_eq!(
-            safe_url(" https://dev.azure.com/x?a=1 ").as_deref(),
-            Some("https://dev.azure.com/x?a=1")
-        );
-        assert!(safe_url("http://example.com").is_some());
-        assert!(safe_url("mailto:user@example.com").is_some());
-        for bad in [
-            "javascript:alert(1)",
-            "JavaScript:alert(1)",
-            "data:text/html,<script>",
-            "file:///etc/passwd",
-            "/relative/path",
-            "vbscript:x",
-            "",
-        ] {
-            assert_eq!(safe_url(bad), None, "{bad}");
-        }
     }
 }

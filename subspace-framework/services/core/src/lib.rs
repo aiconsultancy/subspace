@@ -27,6 +27,7 @@ mod secret;
 pub mod settings;
 pub mod state;
 pub mod task_state;
+pub mod text;
 pub mod vault;
 
 pub use secret::Secret;

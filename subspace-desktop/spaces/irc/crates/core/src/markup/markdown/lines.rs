@@ -2,7 +2,7 @@
 //! with its marker, a quoted line after `> `, and a paragraph line without
 //! the block syntax Markdown would read at its start.
 
-use subspace_framework::dashboard::rich::escape_markdown;
+use subspace_framework::core::text::escape_markdown;
 
 use super::super::{Mentions, indent, list_marker};
 use super::blocks::Block;

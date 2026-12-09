@@ -1,18 +1,14 @@
-//! IRC presentation rules: stable nick tones, mIRC colours mapped to theme
-//! tones (never raw colours), and formatted text as styled runs with links.
+//! IRC presentation rules: stable nick tones, the core's mIRC colours
+//! mapped to theme tones (never raw colours), and how each line reads.
 
 use std::ops::Range;
 
 use subspace_client_irc::LineKind;
-use subspace_client_irc::format::{self, Span};
 use subspace_framework::dashboard::Tone;
+use subspace_irc_core::styled::{Colour, RunStyle, Styled, styled, with_refs};
 
-use crate::markup::{Mentions, Ref};
+use crate::markup::Mentions;
 use crate::state::Entry;
-
-mod marks;
-
-pub(crate) use marks::{with_focus, with_refs, with_unavailable};
 
 /// Nick tones, picked by a stable hash so a nick keeps its colour.
 const NICK_TONES: [Tone; 7] = [
@@ -26,8 +22,6 @@ const NICK_TONES: [Tone; 7] = [
 ];
 const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
-/// Trailing characters that end a sentence rather than a URL.
-const URL_TRAILING: &[char] = &['.', ',', ';', ':', '!', '?', ')', ']', '\'', '"', '>'];
 
 /// The tone of `nick`, the same for every case of it.
 pub(crate) fn nick_tone(nick: &str) -> Tone {
@@ -38,96 +32,21 @@ pub(crate) fn nick_tone(nick: &str) -> Tone {
     NICK_TONES[index]
 }
 
-/// The theme tone nearest an mIRC colour. White and black follow the text
-/// colour, so they stay readable in light and dark themes; the extended
-/// colours 16–98 keep the default text colour.
-pub(crate) fn mirc_tone(code: u8) -> Option<Tone> {
-    Some(match code {
-        0 => Tone::Strong,
-        2 | 12 => Tone::Blue,
-        3 | 9 => Tone::Green,
-        4 => Tone::Red,
-        5 | 7 => Tone::Orange,
-        6 | 13 => Tone::Magenta,
-        8 => Tone::Yellow,
-        10 | 11 => Tone::Cyan,
-        14 | 15 => Tone::Muted,
-        _ => return None,
-    })
-}
-
-/// The style of one run of text.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct RunStyle {
-    pub bold: bool,
-    pub italic: bool,
-    pub underline: bool,
-    pub strikethrough: bool,
-    pub monospace: bool,
-    pub tone: Option<Tone>,
-    pub link: bool,
-    /// A `#channel`, member or issue reference the board opens.
-    pub reference: bool,
-    /// An issue reference its tracker reports as unavailable.
-    pub unavailable: bool,
-    /// The link or reference that has keyboard focus.
-    pub focused: bool,
-}
-
-/// Formatted text: the plain text, styled byte ranges, link targets and
-/// references.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Styled {
-    pub text: String,
-    pub runs: Vec<(Range<usize>, RunStyle)>,
-    pub links: Vec<(Range<usize>, String)>,
-    pub refs: Vec<(Range<usize>, Ref)>,
-}
-
-/// `text` with its mIRC codes as runs, and `http(s)` URLs as links.
-pub(crate) fn styled(text: &str) -> Styled {
-    let mut styled = Styled::default();
-    for span in format::parse(text) {
-        let start = styled.text.len();
-        styled.text.push_str(&span.text);
-        let style = run_style(&span);
-        if style != RunStyle::default() && !span.text.is_empty() {
-            styled.runs.push((start..styled.text.len(), style));
-        }
+/// The theme tone for what an mIRC colour stands for. The strong colour
+/// follows the text colour, so it stays readable in light and dark themes.
+// qual:allow(dry, boilerplate) reason: "The core names what an mIRC colour means and the dashboard names theme tones; this is where the two meet."
+pub(crate) fn tone(colour: Colour) -> Tone {
+    match colour {
+        Colour::Strong => Tone::Strong,
+        Colour::Blue => Tone::Blue,
+        Colour::Green => Tone::Green,
+        Colour::Red => Tone::Red,
+        Colour::Orange => Tone::Orange,
+        Colour::Magenta => Tone::Magenta,
+        Colour::Yellow => Tone::Yellow,
+        Colour::Cyan => Tone::Cyan,
+        Colour::Muted => Tone::Muted,
     }
-    styled.links = links(&styled.text);
-    styled
-}
-
-fn run_style(span: &Span) -> RunStyle {
-    RunStyle {
-        bold: span.bold,
-        italic: span.italic,
-        underline: span.underline,
-        strikethrough: span.strikethrough,
-        monospace: span.monospace,
-        tone: span.fg.and_then(mirc_tone),
-        link: false,
-        reference: false,
-        unavailable: false,
-        focused: false,
-    }
-}
-
-/// Every `http://` or `https://` URL in `text`, without trailing punctuation.
-pub(crate) fn links(text: &str) -> Vec<(Range<usize>, String)> {
-    let mut found = Vec::new();
-    let mut offset = 0;
-    for word in text.split_inclusive(char::is_whitespace) {
-        let trimmed = word.trim_end();
-        let url = trimmed.trim_end_matches(URL_TRAILING);
-        let scheme = url.starts_with("https://") || url.starts_with("http://");
-        if scheme && url.len() > "https://".len() {
-            found.push((offset..offset + url.len(), url.to_owned()));
-        }
-        offset += word.len();
-    }
-    found
 }
 
 /// How one transcript line reads: its text with the sender, the tone of
@@ -153,7 +72,7 @@ const SENDER: RunStyle = RunStyle {
     underline: false,
     strikethrough: false,
     monospace: false,
-    tone: None,
+    colour: None,
     link: false,
     reference: false,
     unavailable: false,

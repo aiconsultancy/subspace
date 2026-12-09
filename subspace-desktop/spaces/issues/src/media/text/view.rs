@@ -10,12 +10,13 @@ use gpui_kit::{
     px, relative,
 };
 use subspace_api_client::media::MAX_TEXT_BYTES;
+use subspace_framework::core::text::safe_url;
 use subspace_framework::dashboard::action::{Intent, icon_button};
 use subspace_framework::dashboard::feedback::{self, Words};
 use subspace_framework::dashboard::panel::resizable_left_edge;
 use subspace_framework::dashboard::rich::{plain_text_with, rich_text_prepared};
 use subspace_framework::dashboard::row_menu::MenuChat;
-use subspace_framework::dashboard::{Tokens, heading_font, links, truncated};
+use subspace_framework::dashboard::{Tokens, heading_font, truncated};
 use subspace_framework::lucide::IconName;
 
 /// The panel never grows past its parent pane, as the shared detail panel.
@@ -210,7 +211,7 @@ fn markdown(
     );
     crate::media::view::markdown(
         rich_text_prepared(id, text, |url, _, _| {
-            links::safe_url(url).is_none() || url.starts_with("subspace-search:")
+            safe_url(url).is_none() || url.starts_with("subspace-search:")
         }),
         issues,
     )

@@ -6,7 +6,7 @@ use subspace_framework::contracts::issues::recognition::ReferenceRecognizer;
 
 /// Project keys only, never issue content.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct IssueKeys {
+pub struct IssueKeys {
     references: ReferenceRecognizer,
 }
 

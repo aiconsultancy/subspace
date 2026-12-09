@@ -20,7 +20,9 @@ use std::rc::Rc;
 use gpui_kit::SharedString;
 use subspace_lucide::IconName;
 
-use crate::links::{self, safe_url};
+use subspace_core::text::safe_url;
+
+use crate::links;
 use crate::{Activate, AddSelectionToChat, AddToChat, Callback, Row, set_selection};
 
 /// Whether a menu offers to send what it shows to the chat. Menus offer it
