@@ -143,7 +143,18 @@ fn is_valid_domain(domain: &str) -> bool {
         }
         last_label = label;
     }
-    !last_label.bytes().all(|byte| byte.is_ascii_digit())
+    // The url crate already parses a final label that reads as an IPv4 number
+    // (all digits, or `0x` and hex digits) as an IP address, so this is not
+    // reached from a parsed URL. It keeps the grammar's rule explicit.
+    !is_ipv4_number(last_label)
+}
+
+fn is_ipv4_number(label: &str) -> bool {
+    let all_digits = label.bytes().all(|byte| byte.is_ascii_digit());
+    let hexadecimal = label
+        .strip_prefix("0x")
+        .is_some_and(|hex| hex.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    all_digits || hexadecimal
 }
 
 fn is_valid_label(label: &str) -> bool {

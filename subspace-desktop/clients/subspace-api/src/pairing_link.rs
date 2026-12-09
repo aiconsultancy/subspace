@@ -102,7 +102,10 @@ impl PairingLink {
     /// contribute their origin: an `api` path must be empty, `/` or `/api`
     /// (`/api` is dropped), and a coordinator path must be empty or `/`.
     /// Userinfo, query, fragment and port 0 are rejected for both, and a
-    /// non-ASCII host is already punycode in a `Url`.
+    /// non-ASCII host is already punycode in a `Url`. A host is a domain name
+    /// or an IP literal: a domain's final label must not be an IPv4 number
+    /// (all digits, or `0x` and hex digits), and the grammar is set out in
+    /// `subspace-api/README.md`, under Redeeming an invite.
     /// Rejects a link whose encoding is longer than [`MAX_LINK_BYTES`].
     pub fn new(parts: LinkParts<'_>) -> Result<Self, PairingLinkError> {
         let link = Self::build(parts)?;
