@@ -20,6 +20,9 @@ subspace-api-client = { path = "../../subspace-desktop/clients/subspace-api" }
 uniffi = "=0.29.4"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros"] }
+# Trace logging is compiled out of every crate in the app: ureq-proto dumps
+# raw requests, bearer tokens included, at trace level (REQ-12).
+log = { version = "0.4.35", features = ["max_level_debug"] }
 
 [dev-dependencies]
 serde_json = "1"

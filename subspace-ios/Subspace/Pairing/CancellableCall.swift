@@ -70,3 +70,35 @@ func deviceCertificate(signer: any DeviceKeySigner) async throws -> String {
         try await createDeviceCertificate(signer: signer, cancellation: cancellation)
     }
 }
+
+/// Task 09: read the profile without retrying.
+func pairingProfile(api: any PairingApiProtocol) async throws -> PairingReply {
+    let cancellation = Cancellation()
+    return try await cancellableCall(onCancel: { cancellation.cancel() }) {
+        try await api.profile(cancellation: cancellation)
+    }
+}
+
+/// Task 09: a cancelled redemption may still have committed on the server.
+func pairingRedeem(
+    api: any PairingApiProtocol, secrets: PairingSecrets, certificate: String, label: String
+) async throws -> PairingReply {
+    let cancellation = Cancellation()
+    return try await cancellableCall(onCancel: { cancellation.cancel() }) {
+        try await api.redeem(
+            secrets: secrets, certificate: certificate, label: label, cancellation: cancellation
+        )
+    }
+}
+
+/// Task 09: confirm once with a newly signed token.
+func pairingConfirm(
+    api: any PairingApiProtocol, signer: any DeviceKeySigner, certificate: String, audience: String
+) async throws -> PairingReply {
+    let cancellation = Cancellation()
+    return try await cancellableCall(onCancel: { cancellation.cancel() }) {
+        try await api.confirm(
+            signer: signer, certificate: certificate, audience: audience, cancellation: cancellation
+        )
+    }
+}

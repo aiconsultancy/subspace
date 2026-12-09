@@ -96,6 +96,18 @@ pub(crate) fn gated(
 /// What a failed blocking request means: a proxy that refuses the route,
 /// which no retry mends, or a network that may come back.
 pub(crate) fn blocking_failure(error: &ureq::Error) -> Error {
+    let root = match error {
+        ureq::Error::Io(error) => error
+            .get_ref()
+            .and_then(|error| subspace_client_route::tls::root_error(error)),
+        ureq::Error::Other(error) => subspace_client_route::tls::root_error(error.as_ref()),
+        _ => None,
+    };
+    match root {
+        Some(subspace_client_route::tls::RootError::Missing) => return Error::MissingRoot,
+        Some(subspace_client_route::tls::RootError::Mismatch) => return Error::RootMismatch,
+        None => {}
+    }
     if proxy_refused(error) {
         Error::ProxyRefused
     } else {

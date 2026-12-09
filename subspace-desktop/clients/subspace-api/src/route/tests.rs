@@ -3,6 +3,7 @@ use std::{collections::BTreeSet, net::SocketAddr, sync::atomic::Ordering, time::
 use subspace_client_route::{PrivateCa, Route, Socks5};
 use subspace_proxy_fixture::{
     ATYP_DOMAIN, ATYP_IPV6, Answer, Requests, TlsDestination, socks5_proxy, tls_destination,
+    tls_destination_with_root,
 };
 use tokio::time::timeout;
 
@@ -101,6 +102,48 @@ async fn direct_verified_route_trusts_only_its_root_and_matching_host() {
         },
     );
     assert_eq!(stream(&bad).await, Err(LiveError::Network));
+}
+
+#[tokio::test]
+async fn presented_fingerprint_root_is_checked_on_direct_and_socks_routes() {
+    let destination = tls_destination_with_root("127.0.0.1", Some(EVENTS)).await;
+    let absent = tls_destination("127.0.0.1", Some(EVENTS)).await;
+    let other = tls_destination_with_root("127.0.0.1", Some(EVENTS)).await;
+    let ca = PrivateCa::from_fingerprint(&destination.ca_fingerprint).unwrap();
+    let direct = || Route::DirectVerified {
+        ca: Some(ca.clone()),
+    };
+    let request = |server: &TlsDestination, route: Route| {
+        let address = server.address;
+        async move {
+            let builder = ureq::Agent::config_builder().timeout_global(Some(LIMIT));
+            let agent = crate::native::routed(builder, &route, false).unwrap();
+            blocking_get(agent, format!("https://{address}/api/v1/me")).await
+        }
+    };
+    assert_eq!(request(&destination, direct()).await.unwrap(), 200);
+    let error = request(&absent, direct()).await.unwrap_err();
+    assert_eq!(
+        super::blocking_failure(&error),
+        crate::Error::MissingRoot,
+        "{error:?}"
+    );
+    let error = request(&other, direct()).await.unwrap_err();
+    assert_eq!(super::blocking_failure(&error), crate::Error::RootMismatch);
+    let wrong_host = tls_destination_with_root("other.example.invalid", Some(EVENTS)).await;
+    let wrong_route = Route::DirectVerified {
+        ca: Some(PrivateCa::from_fingerprint(&wrong_host.ca_fingerprint).unwrap()),
+    };
+    let error = request(&wrong_host, wrong_route).await.unwrap_err();
+    assert!(
+        matches!(error, ureq::Error::Io(ref io) if io.kind() == std::io::ErrorKind::InvalidData)
+    );
+    let (address, _) = proxy(&destination, Answer::Credentials(USERNAME, PASSWORD)).await;
+    let route = Route::Socks5 {
+        proxy: socks(address, PASSWORD),
+        ca: Some(ca),
+    };
+    assert_eq!(request(&destination, route).await.unwrap(), 200);
 }
 
 /// A native client on `route`, signed in to nothing, so the stream goes

@@ -51,25 +51,47 @@ impl TlsDestination {
 /// read. Without one, the connection is drained until the client closes it.
 // qual:api — the client tests use this fixture as their TLS destination.
 pub async fn tls_destination(host: &str, reply: Option<&'static [u8]>) -> TlsDestination {
-    start(host, reply, false, false).await
+    start(host, reply, false, false, false).await
 }
 
 /// A loopback IPv6 destination for direct connection tests.
 // qual:test_helper
 pub async fn tls_destination_ipv6(host: &str) -> TlsDestination {
-    start(host, None, false, true).await
+    start(host, None, false, true, false).await
+}
+
+/// A destination that sends its self-signed root as part of the TLS chain.
+// qual:test_helper
+pub async fn tls_destination_with_root(host: &str, reply: Option<&'static [u8]>) -> TlsDestination {
+    start(host, reply, false, false, true).await
 }
 
 /// Like [`tls_destination`], but after its `reply` the server keeps the
 /// connection open and sends nothing more, as a stalled stream would.
 // qual:api — the update stream test needs a server that goes silent.
 pub async fn tls_destination_stalling(host: &str, reply: &'static [u8]) -> TlsDestination {
-    start(host, Some(reply), true, false).await
+    start(host, Some(reply), true, false, false).await
+}
+
+/// Like [`tls_destination_stalling`], but the chain includes the
+/// self-signed root, so a fingerprint-pinned client gets past TLS.
+// qual:test_helper
+pub async fn tls_destination_stalling_with_root(
+    host: &str,
+    reply: &'static [u8],
+) -> TlsDestination {
+    start(host, Some(reply), true, false, true).await
 }
 
 // qual:allow(complexity, error_handling) reason: "Fixture setup panics on a bad harness, and it runs only in tests."
-async fn start(host: &str, reply: Option<&'static [u8]>, hold: bool, ipv6: bool) -> TlsDestination {
-    let (ca_pem, ca_der, leaf_der, acceptor) = tls_acceptor(host);
+async fn start(
+    host: &str,
+    reply: Option<&'static [u8]>,
+    hold: bool,
+    ipv6: bool,
+    send_root: bool,
+) -> TlsDestination {
+    let (ca_pem, ca_der, leaf_der, acceptor) = tls_acceptor(host, send_root);
     let bind = if ipv6 { "[::1]:0" } else { "127.0.0.1:0" };
     let listener = TcpListener::bind(bind).await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -98,6 +120,7 @@ async fn start(host: &str, reply: Option<&'static [u8]>, hold: bool, ipv6: bool)
 // qual:allow(complexity, error_handling) reason: "Fixture setup panics on a bad harness, and it runs only in tests."
 fn tls_acceptor(
     host: &str,
+    send_root: bool,
 ) -> (
     String,
     CertificateDer<'static>,
@@ -115,13 +138,17 @@ fn tls_acceptor(
         .signed_by(&leaf_key, &issuer)
         .unwrap();
     let key = PrivateKeyDer::try_from(leaf_key.serialize_der()).unwrap();
+    let mut chain = vec![leaf.der().clone()];
+    if send_root {
+        chain.push(ca.der().clone());
+    }
     let config = rustls::ServerConfig::builder_with_provider(Arc::new(
         rustls::crypto::aws_lc_rs::default_provider(),
     ))
     .with_safe_default_protocol_versions()
     .unwrap()
     .with_no_client_auth()
-    .with_single_cert(vec![leaf.der().clone()], key)
+    .with_single_cert(chain, key)
     .unwrap();
     (
         ca.pem(),

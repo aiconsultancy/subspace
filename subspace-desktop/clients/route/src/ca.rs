@@ -4,14 +4,19 @@ use std::fmt;
 use rustls::pki_types::{CertificateDer, pem::PemObject as _};
 use sha2::{Digest as _, Sha256};
 
+pub(crate) const FINGERPRINT_BYTES: usize = 32;
+const FINGERPRINT_HEX_BYTES: usize = FINGERPRINT_BYTES * 2;
+const HEX_RADIX: u32 = 16;
+
 #[cfg(test)]
 mod tests;
 
-/// A root certificate that the host fetched and checked against the
-/// fingerprint it was given, such as the `ca` field of a pairing link.
+/// A pinned root, either supplied as a certificate or identified by the
+/// fingerprint in a pairing link.
 #[derive(Clone, PartialEq, Eq)]
 pub struct PrivateCa {
-    certificate: CertificateDer<'static>,
+    pub(crate) certificate: Option<CertificateDer<'static>>,
+    pub(crate) fingerprint: [u8; FINGERPRINT_BYTES],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -26,15 +31,41 @@ impl PrivateCa {
         rustls::RootCertStore::empty()
             .add(certificate.clone())
             .map_err(|_| InvalidCa)?;
-        if !hex(&Sha256::digest(&certificate)).eq_ignore_ascii_case(fingerprint) {
-            return Err(InvalidCa);
-        }
-        Ok(Self { certificate })
+        let expected = Self::from_fingerprint(fingerprint)?;
+        verify_fingerprint(&certificate, expected.fingerprint)?;
+        Ok(Self {
+            certificate: Some(certificate),
+            fingerprint: expected.fingerprint,
+        })
     }
 
-    pub fn certificate(&self) -> &CertificateDer<'static> {
-        &self.certificate
+    /// A fingerprint whose root must be presented by each TLS server.
+    pub fn from_fingerprint(fingerprint: &str) -> Result<Self, InvalidCa> {
+        if fingerprint.len() != FINGERPRINT_HEX_BYTES || !fingerprint.is_ascii() {
+            return Err(InvalidCa);
+        }
+        let mut bytes = [0; FINGERPRINT_BYTES];
+        let (pairs, _) = fingerprint.as_bytes().as_chunks::<2>();
+        for (slot, pair) in bytes.iter_mut().zip(pairs) {
+            let pair = std::str::from_utf8(pair).map_err(|_| InvalidCa)?;
+            *slot = u8::from_str_radix(pair, HEX_RADIX).map_err(|_| InvalidCa)?;
+        }
+        Ok(Self {
+            certificate: None,
+            fingerprint: bytes,
+        })
     }
+}
+
+fn verify_fingerprint(
+    certificate: &CertificateDer<'_>,
+    fingerprint: [u8; FINGERPRINT_BYTES],
+) -> Result<(), InvalidCa> {
+    let actual: [u8; FINGERPRINT_BYTES] = Sha256::digest(certificate).into();
+    if actual != fingerprint {
+        return Err(InvalidCa);
+    }
+    Ok(())
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -44,7 +75,7 @@ fn hex(bytes: &[u8]) -> String {
 impl fmt::Debug for PrivateCa {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("PrivateCa")
-            .field(&hex(&Sha256::digest(&self.certificate)))
+            .field(&hex(&self.fingerprint))
             .finish()
     }
 }

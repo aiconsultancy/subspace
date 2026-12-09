@@ -133,6 +133,14 @@ pub fn fingerprint(certificate: &[u8]) -> String {
         .collect()
 }
 
+/// Fingerprint a PEM certificate for use in a device token.
+pub fn fingerprint_pem(certificate: &str) -> Result<String, Error> {
+    use rustls::pki_types::{CertificateDer, pem::PemObject as _};
+    let der = CertificateDer::from_pem_slice(certificate.as_bytes())
+        .map_err(|_| Error::InvalidRequest)?;
+    Ok(fingerprint(der.as_ref()))
+}
+
 #[derive(Serialize)]
 struct Header<'a> {
     alg: &'static str,
