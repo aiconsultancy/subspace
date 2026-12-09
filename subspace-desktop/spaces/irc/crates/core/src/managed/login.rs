@@ -126,9 +126,6 @@ impl ServerLogin {
         fetch: impl FnOnce(&str, u16) -> Result<IrcCredential, Error>,
     ) -> (Result<Login, Unavailable>, Option<bool>) {
         let superseded = (Err(Unavailable::Api(Error::SignInNeeded)), None);
-        if !current() {
-            return superseded;
-        }
         let now = Instant::now();
         {
             let mut held = self.held();
@@ -487,7 +484,6 @@ mod tests {
     #[test]
     fn account_switch_while_waiting_for_cache_lock_never_returns_a_login() {
         use std::sync::atomic::{AtomicBool, Ordering};
-        use std::sync::mpsc;
 
         let login = server();
         let current = AtomicBool::new(true);
@@ -495,20 +491,14 @@ mod tests {
         let mut held = login.held();
         held.take(credential(Duration::from_secs(600)), (ADA, now), now)
             .unwrap();
-        let (checked, wait) = mpsc::channel();
         std::thread::scope(|scope| {
             let task = scope.spawn(|| {
                 login.ask_with(
                     ADA,
-                    || {
-                        let result = current.load(Ordering::SeqCst);
-                        checked.send(()).unwrap();
-                        result
-                    },
+                    || current.load(Ordering::SeqCst),
                     |_, _| unreachable!("cached"),
                 )
             });
-            wait.recv().unwrap();
             current.store(false, Ordering::SeqCst);
             drop(held);
             let (answer, reached) = task.join().unwrap();
@@ -520,7 +510,7 @@ mod tests {
     #[test]
     fn account_switch_while_answer_waits_for_cache_lock_discards_it() {
         use std::sync::atomic::{AtomicBool, Ordering};
-        use std::sync::mpsc;
+        use std::sync::{TryLockError, mpsc};
 
         let login = server();
         let current = AtomicBool::new(true);
@@ -532,7 +522,13 @@ mod tests {
             let task = scope.spawn(move || {
                 login.ask_with(
                     ADA,
-                    || current.load(Ordering::SeqCst),
+                    || {
+                        assert!(
+                            matches!(login.held.try_lock(), Err(TryLockError::WouldBlock)),
+                            "the check runs under the cache lock"
+                        );
+                        current.load(Ordering::SeqCst)
+                    },
                     |_, _| {
                         fetched.send(()).unwrap();
                         resumed.recv().unwrap();
