@@ -28,10 +28,12 @@ pub(super) fn resolve(
         let mut read = |id: &String| {
             resolve(id)
                 .inspect_err(|error| {
-                    if matches!(
-                        error,
-                        Error::Network | Error::UnexpectedStatus(429 | 500..=599)
-                    ) {
+                    if error.is_unreachable()
+                        || matches!(
+                            error,
+                            Error::InvalidResponse | Error::UnexpectedStatus(408 | 429 | 500..=599)
+                        )
+                    {
                         retry.push(id.clone());
                     }
                 })

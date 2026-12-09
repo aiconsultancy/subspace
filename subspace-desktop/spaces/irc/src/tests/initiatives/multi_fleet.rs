@@ -2,7 +2,7 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, px};
 use serde_json::json;
 use subspace_api_client::model::MemberInitiative;
-use subspace_client_irc::{BufferKey, Command, Event, NetworkId, Target};
+use subspace_client_irc::{BufferKey, Command, ConnectionStatus, Event, NetworkId, Target};
 use subspace_framework::client_test_support::Mock;
 use subspace_framework::dashboard::ListDashboard as _;
 
@@ -117,7 +117,7 @@ fn joins_each_fleet_on_its_server_and_restores_routes_after_switching(cx: &mut T
 }
 
 #[gpui_kit::test]
-fn a_joined_channel_of_another_fleet_is_still_available_on_its_network(cx: &mut TestAppContext) {
+fn a_channel_from_another_fleet_stays_available_through_reconnect(cx: &mut TestAppContext) {
     let (board, hub, cx) = setup(cx, false);
     let room = BufferKey {
         network: secondary(),
@@ -133,7 +133,7 @@ fn a_joined_channel_of_another_fleet_is_still_available_on_its_network(cx: &mut 
         cx,
     );
     settle(cx);
-    board.read_with(cx, |board, _| {
+    let assert_visible = |board: &Irc| {
         let other = rows::other_group_key(&secondary());
         let group = board
             .list
@@ -154,7 +154,22 @@ fn a_joined_channel_of_another_fleet_is_still_available_on_its_network(cx: &mut 
                 .iter()
                 .any(|group| group.key == rows::fleet_group_key(&secondary(), "borealis"))
         );
-    });
+    };
+    board.read_with(cx, |board, _| assert_visible(board));
+    inject(
+        &hub,
+        vec![Event::Status {
+            network: secondary(),
+            status: ConnectionStatus::Reconnecting {
+                attempt: 1,
+                delay_secs: 5,
+                error: String::new(),
+            },
+        }],
+        cx,
+    );
+    settle(cx);
+    board.read_with(cx, |board, _| assert_visible(board));
 }
 
 #[gpui_kit::test]

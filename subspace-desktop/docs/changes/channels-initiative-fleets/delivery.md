@@ -15,9 +15,11 @@ the spacing above the Comms row and both connected fleets. The [clean main captu
 selectors on a shared server. The [review card](evidence/channels-review.png)
 compares the picker and Comms spacing with the two-server capture.
 
-A channel that stays joined outside the selected initiative remains reachable
-under its network. A temporary fleet lookup failure keeps the last fleet
-record for the same verified account and organisation while the app retries.
+A held channel outside the selected initiative remains reachable under its
+network through reconnects. A temporary fleet lookup failure keeps the last
+fleet record for the same verified account and organisation while the app
+retries. A secondary fleet without recorded channels leaves its server's
+configured auto-joins in place.
 
 The README's Channels, thread and tracker-command screenshots use the
 [shared-fleet capture data](../../capture.md#fleet-fixture). The local stack

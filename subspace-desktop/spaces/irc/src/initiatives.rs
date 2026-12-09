@@ -387,19 +387,14 @@ impl Hub {
             let channel = selection
                 .zip(primary.as_ref())
                 .and_then(|(initiative, network)| {
-                    Some((network, channels::focus_channel(initiative)?))
+                    Some(BufferKey {
+                        network: network.clone(),
+                        target: Target::Channel(channels::focus_channel(initiative)?),
+                    })
                 })
-                .or_else(|| {
-                    plan.iter()
-                        .find_map(|(network, channels)| Some((network, channels.first()?.clone())))
-                });
-            if channel.is_some() || primary.is_some() {
-                self.focus_initiative(channel.map(|(network, name)| BufferKey {
-                    network: network.clone(),
-                    target: Target::Channel(name),
-                }));
-                self.initiatives.focus_pending = false;
-            }
+                .or_else(|| channels::available_channel(&plan, &self.state));
+            self.initiatives.focus_pending = channel.is_none() && selection.is_some();
+            self.focus_initiative(channel);
         }
         let active = plan.keys().cloned().collect();
         let previous = std::mem::replace(&mut self.initiatives.autojoin_networks, active);

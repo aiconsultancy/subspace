@@ -288,8 +288,9 @@ For the README Channels screenshots, add `CAPTURE_SHARED_FLEETS=1` and
 `CAPTURE_FLEET_API=1`. The fixture selects **Navigation console** first,
 assigns Aurora and Borealis to it and keeps **Design Studio** and
 **Observatory** in the Initiative menu. Both fleets use the fixture server
-unless `CAPTURE_SECONDARY_FLEET_IRC_PORT` names a second loopback server
-included in `CAPTURE_IRC_CONFIG`.
+by default. With two loopback servers in `CAPTURE_IRC_CONFIG`, set their
+ports using `CAPTURE_FLEET_IRC_PORT` for Aurora and
+`CAPTURE_SECONDARY_FLEET_IRC_PORT` for Borealis.
 
 The Subspace API fixture also takes Channels' tracker writes: `readyForAgents`
 by the API's rule, the aurora fleet's captains as assignees by the user IDs

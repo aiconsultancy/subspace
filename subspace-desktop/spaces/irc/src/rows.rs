@@ -66,7 +66,7 @@ impl Layout {
             });
         self.groups = visible;
         for group in hidden {
-            self.keep_joined_channels(group, state);
+            self.keep_channel_buffers(group, state);
         }
         self.fleets.retain(|_, id| initiative.includes_fleet(id));
         for fleet in initiative.assigned_fleets() {
@@ -87,9 +87,9 @@ impl Layout {
         }
     }
 
-    /// Keep a conversation the person is still in accessible on its network.
-    /// The runtime retires old auto-joins without touching manual joins.
-    fn keep_joined_channels(&mut self, group: Group, state: &IrcState) {
+    /// Keep existing channel buffers accessible through reconnects. Listed
+    /// channels belong to the fleet, and retired auto-joins stay hidden.
+    fn keep_channel_buffers(&mut self, group: Group, state: &IrcState) {
         let Some(network) = self.networks.get(&group.key) else {
             return;
         };
@@ -106,9 +106,7 @@ impl Layout {
             .rows
             .extend(group.rows.into_iter().filter_map(|mut row| {
                 let buffer = self.buffers.get(&row.key)?;
-                if !state.buffer(buffer).is_some_and(|buffer| buffer.joined)
-                    || state.is_retired(buffer)
-                {
+                if state.is_retired(buffer) {
                     return None;
                 }
                 row.title = title(buffer).to_owned().into();

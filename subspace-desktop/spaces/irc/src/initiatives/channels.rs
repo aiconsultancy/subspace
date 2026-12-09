@@ -3,10 +3,11 @@
 use std::collections::{BTreeMap, HashSet};
 
 use subspace_api_client::model::{Fleet, MemberInitiative};
-use subspace_client_irc::{NetworkConfig, NetworkId};
+use subspace_client_irc::{BufferKey, ConnectionStatus, NetworkConfig, NetworkId, Target};
 use subspace_irc_core::endpoint::Endpoint;
 
 use super::network_for;
+use crate::state::IrcState;
 
 pub(crate) const ORG_HQ: &str = "#org-hq";
 
@@ -37,7 +38,30 @@ pub(super) fn autojoin(
     }
     plan.into_iter()
         .map(|(network, channels)| (network, channel_names(&channels.join(","))))
+        .filter(|(network, channels)| Some(network) == primary || !channels.is_empty())
         .collect()
+}
+
+/// Prefer an already joined channel, then a connected server. Keep the
+/// plan's order within each so the fallback is stable through refreshes.
+pub(super) fn available_channel(
+    plan: &BTreeMap<NetworkId, Vec<String>>,
+    state: &IrcState,
+) -> Option<BufferKey> {
+    plan.iter()
+        .flat_map(|(network, channels)| {
+            channels.iter().map(|name| BufferKey {
+                network: network.clone(),
+                target: Target::Channel(name.clone()),
+            })
+        })
+        .min_by_key(|key| {
+            let joined = state.buffer(key).is_some_and(|buffer| buffer.joined);
+            let connected = state.network(&key.network).is_some_and(|network| {
+                matches!(network.status, ConnectionStatus::Connected { .. })
+            });
+            (!joined, !connected)
+        })
 }
 
 fn fleet_channels(fleet: &Fleet) -> impl Iterator<Item = &str> {
@@ -123,16 +147,59 @@ fn valid_channel(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use serde_json::json;
     use subspace_api_client::model::MemberInitiative;
+    use subspace_client_irc::{ConnectionStatus, Event, NetworkId};
 
-    use super::{focus_channel, keep_org_hq};
+    use super::{autojoin, available_channel, focus_channel, keep_org_hq};
+    use crate::{fixtures, state::IrcState};
 
     fn initiative(channels: &str, fleet: serde_json::Value) -> MemberInitiative {
         serde_json::from_value(json!({
             "id": "one", "name": "One", "channels": channels, "fleetId": "aurora", "fleet": fleet
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn a_channel_less_fleet_keeps_configured_joins_on_its_server() {
+        let primary = fixtures::config();
+        let mut secondary = primary.clone();
+        secondary.id = NetworkId("secondary".into());
+        secondary.port += 1;
+        let item = initiative(
+            "#work",
+            json!({"id": "aurora", "ircHost": secondary.host, "ircPort": secondary.port}),
+        );
+        let primary_id = primary.id.clone();
+        let plan = autojoin(&item, &[primary, secondary], Some(&primary_id), true);
+        assert_eq!(plan, BTreeMap::from([(primary_id, vec!["#work".into()])]));
+    }
+
+    #[test]
+    fn fallback_focus_prefers_a_connected_network() {
+        let first = fixtures::config();
+        let mut second = first.clone();
+        second.id = NetworkId("secondary".into());
+        let second_id = second.id.clone();
+        let plan = BTreeMap::from([
+            (first.id.clone(), vec!["#first".into()]),
+            (second_id.clone(), vec!["#second".into()]),
+        ]);
+        assert_eq!(plan.keys().next(), Some(&first.id));
+        let mut state = IrcState::new(&[first, second], Vec::new());
+        state.apply(
+            Event::Status {
+                network: second_id.clone(),
+                status: ConnectionStatus::Connected {
+                    nick: "test".into(),
+                },
+            },
+            fixtures::at(1),
+        );
+        assert_eq!(available_channel(&plan, &state).unwrap().network, second_id);
     }
 
     #[test]
