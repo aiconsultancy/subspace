@@ -93,7 +93,9 @@ pub fn parse_pairing_link(link: String) -> Result<PairingLink, PairingLinkError>
     Ok(PairingLink {
         api: parsed.api().origin().ascii_serialization(),
         expires_at: parsed.expires_at(),
-        control: parsed.control().map(ToString::to_string),
+        control: parsed
+            .control()
+            .map(|url| url.origin().ascii_serialization()),
         ca_fingerprint: parsed.ca_fingerprint().map(str::to_owned),
         secrets: PairingSecrets {
             invite: parsed.invite().expose().to_owned(),
