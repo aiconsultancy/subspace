@@ -16,12 +16,14 @@ const PROBE: &[u8] = b"HTTP/1.1 200 OK\r\nDate: Sat, 10 Oct 2026 10:00:00 GMT\r\
 const CREATED: &[u8] =
     b"HTTP/1.1 201 Created\r\nDate: Sat, 10 Oct 2026 10:00:00 GMT\r\nConnection: close\r\n\r\n{}";
 const ME: &[u8] = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"userId\":\"person-1\",\"kind\":\"member\",\"displayName\":\"Ada\"}";
-const UNUSABLE: &[u8] = b"HTTP/1.1 401 Unauthorized\r\nDate: Sat, 10 Oct 2026 10:00:00 GMT\r\nConnection: close\r\n\r\n{\"type\":\"urn:subspace:problem:pairing-invite-unusable\"}";
-const REVOKED: &[u8] = b"HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n{\"type\":\"urn:subspace:problem:device-revoked\"}";
+const UNUSABLE: &[u8] = b"HTTP/1.1 401 Unauthorized\r\nDate: Sat, 10 Oct 2026 10:00:00 GMT\r\nContent-Type: application/problem+json\r\nConnection: close\r\n\r\n{\"type\":\"urn:subspace:problem:pairing-invite-unusable\"}";
+const REVOKED: &[u8] = b"HTTP/1.1 401 Unauthorized\r\nContent-Type: application/problem+json\r\nConnection: close\r\n\r\n{\"type\":\"urn:subspace:problem:device-revoked\"}";
 const REFUSED: &[u8] = b"HTTP/1.1 409 Conflict\r\nConnection: close\r\n\r\n{}";
 const TIMEOUT: &[u8] = b"HTTP/1.1 408 Request Timeout\r\nConnection: close\r\n\r\n";
 const RATE: &[u8] = b"HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n";
 const SERVER_ERROR: &[u8] = b"HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n";
+const PROXY_UNAUTHORIZED: &[u8] = b"HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n";
+const PROXY_FORBIDDEN: &[u8] = b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n";
 
 struct Key(SigningKey);
 impl DeviceSigner for Key {
@@ -121,6 +123,20 @@ async fn definite_refusals_and_unknown_outcomes_are_distinct() {
         assert!(matches!(
             answer.outcome,
             Outcome::Unknown(Error::UnexpectedStatus(408 | 429 | 503))
+        ));
+    }
+}
+
+#[tokio::test]
+async fn a_proxy_access_challenge_is_unknown_not_a_refusal() {
+    for reply in [PROXY_UNAUTHORIZED, PROXY_FORBIDDEN] {
+        let client = client(reply).await;
+        let answer = tokio::task::spawn_blocking(move || client.profile())
+            .await
+            .unwrap();
+        assert!(matches!(
+            answer.outcome,
+            Outcome::Unknown(Error::SignInNeeded)
         ));
     }
 }

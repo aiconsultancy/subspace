@@ -196,7 +196,9 @@ fn answer<T>(
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
     let status = response.status();
-    let outcome = if status.is_success() {
+    let outcome = if transport::is_access_challenge(&response) {
+        Outcome::Unknown(Error::SignInNeeded)
+    } else if status.is_success() {
         match success(response) {
             Ok(value) => Outcome::Success(value),
             Err(error) => Outcome::Unknown(error),
