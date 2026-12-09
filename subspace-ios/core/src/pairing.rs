@@ -37,6 +37,8 @@ pub enum PairingOutcome {
     },
     InviteUnusable,
     DeviceRevoked,
+    /// The link's origin or pinned root differs from the client's, so nothing was sent.
+    LinkMismatch,
     Unknown {
         reason: PairingFailure,
     },
@@ -94,9 +96,7 @@ impl PairingApi {
             if !same {
                 return Ok(PairingReply {
                     date: None,
-                    outcome: PairingOutcome::Unknown {
-                        reason: PairingFailure::InvalidResponse,
-                    },
+                    outcome: PairingOutcome::LinkMismatch,
                 });
             }
             Ok(redeem_reply(client.redeem(
@@ -180,5 +180,44 @@ fn failure(error: Error) -> PairingFailure {
         | Error::InvalidResponse
         | Error::InvalidRequest
         | Error::OrganisationNeeded => PairingFailure::InvalidResponse,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PairingApi, PairingOutcome};
+    use crate::{Cancellation, parse_pairing_link};
+
+    fn valid_link(name: &str) -> String {
+        let vectors: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../subspace-desktop/clients/subspace-api/tests/pairing_link_vectors.json"
+        ))
+        .unwrap();
+        vectors["valid"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["name"] == name)
+            .unwrap()["link"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    #[tokio::test]
+    async fn redeem_with_another_links_secrets_is_a_link_mismatch() {
+        let api = PairingApi::new(parse_pairing_link(valid_link("minimal")).unwrap()).unwrap();
+        let other = parse_pairing_link(valid_link("IPv6 literal with a port")).unwrap();
+        let reply = api
+            .redeem(
+                other.secrets(),
+                "certificate".to_owned(),
+                "Phone".to_owned(),
+                Cancellation::new(),
+            )
+            .await
+            .unwrap();
+        assert!(reply.date.is_none());
+        assert!(matches!(reply.outcome, PairingOutcome::LinkMismatch));
     }
 }
