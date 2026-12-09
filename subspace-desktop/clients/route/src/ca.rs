@@ -41,7 +41,9 @@ impl PrivateCa {
 
     /// A fingerprint whose root must be presented by each TLS server.
     pub fn from_fingerprint(fingerprint: &str) -> Result<Self, InvalidCa> {
-        if fingerprint.len() != FINGERPRINT_HEX_BYTES || !fingerprint.is_ascii() {
+        if fingerprint.len() != FINGERPRINT_HEX_BYTES
+            || !fingerprint.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
             return Err(InvalidCa);
         }
         let mut bytes = [0; FINGERPRINT_BYTES];
