@@ -7,6 +7,6 @@ final class LaunchCaptureTests: CaptureTestCase {
         app.launch()
 
         XCTAssertTrue(app.staticTexts["Channels"].firstMatch.waitForExistence(timeout: 5))
-        shot("launch-shell")
+        shot("launch-shell", app: app)
     }
 }

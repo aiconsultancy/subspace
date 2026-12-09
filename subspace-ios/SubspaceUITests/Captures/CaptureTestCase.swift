@@ -1,4 +1,3 @@
-import UIKit
 import UniformTypeIdentifiers
 import XCTest
 
@@ -8,38 +7,32 @@ class CaptureTestCase: XCTestCase {
         let isCapture = ProcessInfo.processInfo.environment["SUBSPACE_CAPTURE"] == "1"
         try XCTSkipUnless(isCapture, "Capture tests run only via `make capture`")
         continueAfterFailure = false
-        if UIDevice.current.userInterfaceIdiom == .pad {
-            XCUIDevice.shared.orientation = .landscapeLeft
-        } else {
-            XCUIDevice.shared.orientation = .portrait
-        }
     }
 
-    func shot(_ name: String) {
-        let image = XCUIScreen.main.screenshot().image
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = image.scale
-        let normalized: UIImage
-        if UIDevice.current.userInterfaceIdiom == .pad && image.size.width < image.size.height {
-            let targetSize = CGSize(width: image.size.height, height: image.size.width)
-            normalized = UIGraphicsImageRenderer(size: targetSize, format: format).image { context in
-                context.cgContext.translateBy(x: 0, y: targetSize.height)
-                context.cgContext.rotate(by: -.pi / 2)
-                image.draw(in: CGRect(origin: .zero, size: image.size))
-            }
-        } else {
-            normalized = image
+    func shot(_ name: String, app: XCUIApplication) {
+        XCTAssertTrue(app.descendants(matching: .any)["subspace.fixture-mode"].waitForExistence(timeout: 5))
+        let device = ProcessInfo.processInfo.environment["SUBSPACE_CAPTURE_DEVICE"]
+        XCTAssertTrue(device == "ipad" || device == "iphone", "Capture device must be specified")
+        let isPad = device == "ipad"
+        XCUIDevice.shared.orientation = isPad ? .landscapeLeft : .portrait
+        if isPad {
+            XCTAssertEqual(XCUIDevice.shared.orientation, .landscapeLeft)
+            XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: 5))
+            let landscape = expectation(for: NSPredicate { _, _ in
+                let frame = app.windows.firstMatch.frame
+                return frame.width > frame.height
+            }, evaluatedWith: app)
+            wait(for: [landscape], timeout: 10)
         }
-        if let data = normalized.pngData() {
-            let attachment = XCTAttachment(data: data, uniformTypeIdentifier: UTType.png.identifier)
-            attachment.name = name
-            attachment.lifetime = .keepAlways
-            add(attachment)
-        } else {
-            let attachment = XCTAttachment(image: normalized)
-            attachment.name = name
-            attachment.lifetime = .keepAlways
-            add(attachment)
-        }
+        let attachment = XCTAttachment(data: XCUIScreen.main.screenshot().pngRepresentation,
+                                       uniformTypeIdentifier: UTType.png.identifier)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    override func tearDown() {
+        XCUIDevice.shared.orientation = .portrait
+        super.tearDown()
     }
 }

@@ -9,6 +9,9 @@
   "defaultOptions" : { },
   "testTargets" : [
     {
+      "skippedTests" : [
+        "LaunchCaptureTests"
+      ],
       "target" : {
         "containerPath" : "container:Subspace.xcodeproj",
         "identifier" : "A34B6E5F23C41F6D7AC723C3",

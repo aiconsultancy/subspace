@@ -3,6 +3,7 @@ from pathlib import Path
 from importlib.util import module_from_spec, spec_from_file_location
 import tempfile
 import unittest
+from unittest.mock import patch
 
 SCRIPTS = Path(__file__).parent
 
@@ -21,6 +22,51 @@ check_layout = load_checker("check_layout", "check-layout.py").check_layout
 select_simulator = load_checker(
     "simulator_destination", "simulator-destination.py"
 ).destination_for_devices
+capture = load_checker("capture", "capture.py")
+
+
+class CaptureChecks(unittest.TestCase):
+    def test_find_simulator_only_reuses_matching_dedicated_type(self):
+        devices = {"devices": {"com.apple.CoreSimulator.SimRuntime.iOS-26-5": [
+            {"name": "Subspace Capture iPhone", "udid": "wrong", "isAvailable": True,
+             "deviceTypeIdentifier": "other"},
+            {"name": "Subspace Capture iPhone", "udid": "right", "isAvailable": True,
+             "deviceTypeIdentifier": "phone", "state": "Shutdown"},
+        ]}}
+        self.assertEqual(capture.find_simulator(devices, "Subspace Capture iPhone", "phone",
+                                                "com.apple.CoreSimulator.SimRuntime.iOS-26-5"),
+                         ("right", "Shutdown"))
+
+    def test_capture_filter_resolves_method_and_rejects_unknown(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            folder = root / "SubspaceUITests" / "Captures"
+            folder.mkdir(parents=True)
+            (folder / "Example.swift").write_text(
+                "final class ExampleTests: CaptureTestCase { func test_capture_example() {} }"
+            )
+            self.assertEqual(capture.resolve_only_filter(root, "test_capture_example"),
+                             ["-only-testing:SubspaceUITests/ExampleTests/test_capture_example"])
+            with self.assertRaises(RuntimeError):
+                capture.resolve_only_filter(root, "test_capture_missing")
+
+    def test_shot_name_removes_xcode_suffix_and_unsafe_characters(self):
+        self.assertEqual(capture.shot_name({"suggestedHumanReadableName":
+                                            "launch shell_1_ABCDEF12-3456.png"}), "launch-shell")
+
+    def test_unreadable_png_width_fails(self):
+        with patch.object(capture.subprocess, "run") as run:
+            run.return_value.stdout = "no width"
+            with self.assertRaisesRegex(RuntimeError, "Could not read PNG width"):
+                capture.downscale_if_needed(Path("image.png"))
+
+    def test_orientation_check_rejects_wrong_shape(self):
+        with patch.object(capture, "image_dimensions", return_value=(400, 800)):
+            with self.assertRaisesRegex(RuntimeError, "landscape"):
+                capture.verify_orientation(Path("ipad.png"), "ipad")
+        with patch.object(capture, "image_dimensions", return_value=(800, 400)):
+            with self.assertRaisesRegex(RuntimeError, "portrait"):
+                capture.verify_orientation(Path("iphone.png"), "iphone")
 
 
 AREAS = ["App", "Core", "Pairing", "Network", "Issues", "Channels", "Settings"]
