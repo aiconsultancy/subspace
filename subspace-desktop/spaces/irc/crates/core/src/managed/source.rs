@@ -9,13 +9,13 @@ use std::time::Instant;
 use subspace_api_client::{Client, Error};
 use subspace_client_irc::{CredentialSource, IssuedLogin, IssuedPassword};
 
-use subspace_irc_core::managed::device::sasl_username;
-use subspace_irc_core::managed::env::Env;
-use subspace_irc_core::managed::login::{ServerLogin, Unavailable};
+use super::device::sasl_username;
+use crate::managed::env::Env;
+use crate::managed::login::{ServerLogin, Unavailable};
 
 /// The account a check verified, with the client it used and the account
 /// generation it began in. A source refuses once that generation is over.
-pub(crate) struct Binding {
+pub struct Binding {
     pub env: Arc<dyn Env>,
     pub client: Arc<Client>,
     pub generation: Option<u64>,
@@ -37,11 +37,7 @@ impl Binding {
 }
 
 /// The source of the network on the server `login` belongs to.
-pub(crate) fn source(
-    binding: &Arc<Binding>,
-    login: &Arc<ServerLogin>,
-    device: &str,
-) -> CredentialSource {
+pub fn source(binding: &Arc<Binding>, login: &Arc<ServerLogin>, device: &str) -> CredentialSource {
     let key = format!(
         "{} {} {}",
         binding.client.api_origin(),
@@ -71,7 +67,7 @@ fn issue(binding: &Arc<Binding>, login: &ServerLogin, device: &str) -> Result<Is
 }
 
 /// Why no login was issued, shown with the retry: never a server's words.
-pub(crate) fn reason(unavailable: Unavailable) -> String {
+pub fn reason(unavailable: Unavailable) -> String {
     let service = subspace_api_client::service_name();
     match unavailable {
         Unavailable::Api(error) if error.is_unreachable() => format!(

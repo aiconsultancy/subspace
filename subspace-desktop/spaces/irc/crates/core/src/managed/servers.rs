@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use subspace_api_client::Error;
 
 use super::plan::{Server, same_endpoint};
-use subspace_irc_core::endpoint::Endpoint;
-use subspace_irc_core::managed::login::{ServerLogin, Unavailable};
+use crate::endpoint::Endpoint;
+use crate::managed::login::{ServerLogin, Unavailable};
 
 const RETRY_FIRST: Duration = Duration::from_secs(5);
 const RETRY_MAX: Duration = Duration::from_secs(300);
@@ -19,7 +19,7 @@ const REFUSED_MAX: Duration = Duration::from_secs(30 * 60);
 const RETRY_MAX_DOUBLINGS: u32 = 9;
 
 /// One server and what is known of it.
-pub(crate) struct Entry {
+pub struct Entry {
     pub server: Server,
     pub login: Arc<ServerLogin>,
     probe: Probe,
@@ -41,7 +41,7 @@ enum Probe {
 
 /// The account's servers, in the order the fleets name them.
 #[derive(Default)]
-pub(crate) struct Servers {
+pub struct Servers {
     entries: Vec<Entry>,
 }
 
@@ -170,8 +170,8 @@ mod tests {
     use subspace_api_client::Error;
 
     use super::{Servers, Unavailable};
+    use crate::endpoint::Endpoint;
     use crate::managed::plan::Server;
-    use subspace_irc_core::endpoint::Endpoint;
 
     fn server(host: &str) -> Server {
         Server {

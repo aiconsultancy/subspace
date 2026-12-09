@@ -8,9 +8,6 @@
 
 mod device;
 mod ids;
-mod plan;
-mod servers;
-mod source;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -32,7 +29,7 @@ use source::Binding;
 use subspace_irc_core::endpoint::Endpoint;
 use subspace_irc_core::managed::env::Env;
 use subspace_irc_core::managed::ids::{digest, reserved};
-use subspace_irc_core::managed::{account, env, login};
+use subspace_irc_core::managed::{account, env, login, plan, servers, source};
 
 /// The account's side of the hub: who is signed in, this install's
 /// device, the account's servers and the networks last derived.
