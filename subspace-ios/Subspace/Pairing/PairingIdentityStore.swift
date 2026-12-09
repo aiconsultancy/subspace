@@ -267,6 +267,7 @@ final class KeychainPairingIdentityStore: PairingIdentityStore, @unchecked Senda
     }
 }
 
+#if DEBUG
 /// Thread-safe in-memory identity store for unit tests, previews and simulator smoke tests.
 final class InMemoryPairingIdentityStore: PairingIdentityStore, @unchecked Sendable {
     private let lock = NSLock()
@@ -332,3 +333,4 @@ final class InMemoryPairingIdentityStore: PairingIdentityStore, @unchecked Senda
         }
     }
 }
+#endif

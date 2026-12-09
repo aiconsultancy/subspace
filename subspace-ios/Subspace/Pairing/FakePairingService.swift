@@ -1,3 +1,4 @@
+#if DEBUG
 import Foundation
 
 /// Scripted `PairingService` for unit tests, SwiftUI previews and simulator smoke tests.
@@ -150,3 +151,4 @@ final class FakePairingService: PairingService, @unchecked Sendable {
         }
     }
 }
+#endif

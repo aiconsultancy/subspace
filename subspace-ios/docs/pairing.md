@@ -33,6 +33,11 @@ retry or manage the lifecycle budget; `PairingModel` does.
   root mismatch, and anything else that stops a connection is a network
   failure. `FakePairingService` drives unit tests,
   previews and simulator smoke tests with scripted outcomes.
+- Until the service is wired to the core, the app uses
+  `UnwiredPairingService`, which reports itself unavailable: the app then shows
+  its shell without a pairing screen and ignores pairing links. The fake
+  service, the in-memory store, the smoke-test pasteboard and the
+  `-subspace-fake-pairing` launch argument exist only in Debug builds.
 - `PairingIdentityStore` (`Subspace/Pairing/PairingIdentityStore.swift`) wraps
   device-only Keychain storage (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`)
   for the confirmed identity, the pending record (the pending identity and its

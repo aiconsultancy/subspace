@@ -6,6 +6,9 @@ import UIKit
 /// Service boundary for pairing link parsing, key management and the core's single-attempt
 /// pairing calls (REQ-04, REQ-09). The model owns retries, the budget and the lifecycle.
 protocol PairingService: Sendable {
+    /// False while the service is not wired to the core: the app then hides pairing entirely.
+    var isAvailable: Bool { get }
+
     func parseLink(_ rawLink: String) throws(PairingLinkParseError) -> ParsedPairingLink
 
     func fetchTokenProfile(link: ParsedPairingLink) async -> PairingCallOutcome<DeviceTokenProfile>
@@ -33,6 +36,10 @@ protocol PairingService: Sendable {
         deviceKey: DeviceKeyMaterial,
         tokenProfile: DeviceTokenProfile
     ) async -> UnpairOutcome
+}
+
+extension PairingService {
+    var isAvailable: Bool { true }
 }
 
 /// Bridges the shared Rust `parsePairingLink` UniFFI function into Swift pairing types.
@@ -76,6 +83,8 @@ enum CorePairingLinkParser {
 /// while this service is in use.
 struct UnwiredPairingService: PairingService {
     struct Unavailable: Error {}
+
+    var isAvailable: Bool { false }
 
     func parseLink(_ rawLink: String) throws(PairingLinkParseError) -> ParsedPairingLink {
         try CorePairingLinkParser.parse(rawLink)

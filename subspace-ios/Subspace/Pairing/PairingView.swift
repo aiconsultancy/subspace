@@ -406,6 +406,7 @@ private struct PastePairingLinkSheet: View {
     }
 }
 
+#if DEBUG
 #Preview("Unpaired") {
     PairingView(
         model: PairingModel(
@@ -435,3 +436,4 @@ private struct PastePairingLinkSheet: View {
     let model = PairingModel(service: FakePairingService(), store: store)
     return PairingView(model: model)
 }
+#endif

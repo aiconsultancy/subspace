@@ -30,7 +30,7 @@ let project = Project(
                     "NSCameraUsageDescription": "Subspace uses the camera to scan pairing QR codes.",
                     "CFBundleURLTypes": [
                         [
-                            "CFBundleURLName": "com.example.subspace.pairing",
+                            "CFBundleURLName": "$(PRODUCT_BUNDLE_IDENTIFIER).pairing",
                             "CFBundleURLSchemes": ["subspace"],
                         ]
                     ],

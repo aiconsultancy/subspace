@@ -25,7 +25,8 @@ struct RootView: View {
 
     @ViewBuilder private var pairingGate: some View {
         Group {
-            if pairingModel.isPaired {
+            // While pairing is unwired, show the shell rather than a pairing screen that always fails.
+            if pairingModel.isPaired || !pairingModel.isAvailable {
                 pairedShell
             } else {
                 PairingView(model: pairingModel)
@@ -82,7 +83,8 @@ struct RootView: View {
         case .channels, .issues:
             PlaceholderView(
                 section: section,
-                memberName: pairingModel.confirmedIdentity?.member.displayName
+                memberName: pairingModel.confirmedIdentity?.member.displayName,
+                pairingAvailable: pairingModel.isAvailable
             )
         case .settings:
             SettingsView(pairingModel: pairingModel)
@@ -93,14 +95,22 @@ struct RootView: View {
 private struct PlaceholderView: View {
     let section: AppSection
     let memberName: String?
+    let pairingAvailable: Bool
 
     var body: some View {
         ContentUnavailableView(
             section.title,
             systemImage: section.symbol,
-            description: Text(memberName.map { "Signed in as \($0)" } ?? "Not paired yet")
+            description: Text(description)
         )
         .navigationTitle(section.title)
         .accessibilityIdentifier("subspace.pane.\(section.rawValue.lowercased())")
+    }
+
+    private var description: String {
+        if let memberName {
+            return "Signed in as \(memberName)"
+        }
+        return pairingAvailable ? "Not paired yet" : "Pairing is not available in this build yet."
     }
 }

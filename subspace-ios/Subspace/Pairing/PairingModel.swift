@@ -109,6 +109,8 @@ final class PairingModel {
     private var activeAttempt: UUID?
     private var activeTask: Task<Void, Never>?
 
+    var isAvailable: Bool { service.isAvailable }
+
     var isPaired: Bool {
         if case .paired = state { return true }
         return false
@@ -145,7 +147,9 @@ final class PairingModel {
         self.pasteboard = pasteboard
         self.deviceLabelProvider = deviceLabelProvider
 
-        loadInitialStateSync()
+        if isAvailable {
+            loadInitialStateSync()
+        }
     }
 
     /// True while an attempt, an unpair or a stored pending identity owns the pairing state.
@@ -163,7 +167,7 @@ final class PairingModel {
 
     /// Loads stored state and resumes any pending redemption with a fresh 15-minute budget on launch.
     func restoreOnLaunch() async {
-        guard activeAttempt == nil, !isUnpairing, pendingCleanup == nil else { return }
+        guard isAvailable, activeAttempt == nil, !isUnpairing, pendingCleanup == nil else { return }
         loadInitialStateSync()
         if case .confirming = state, let record = try? store.loadPendingRecord() {
             await startAttempt { model, token in
@@ -188,6 +192,7 @@ final class PairingModel {
     /// Opens a `subspace://pair#…` link from the camera (`.external`), the in-app scanner or
     /// Paste link (`.inApp`).
     func openLink(_ rawLink: String, source: PairingLinkSource = .inApp) async {
+        guard isAvailable else { return }
         transientBanner = nil
 
         if pendingCleanup != nil {

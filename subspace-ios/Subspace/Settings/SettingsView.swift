@@ -44,8 +44,12 @@ struct SettingsView: View {
                 }
             } else {
                 Section {
-                    Text("This device is not paired.")
-                        .foregroundStyle(.secondary)
+                    Text(
+                        pairingModel.isAvailable
+                            ? "This device is not paired."
+                            : "Pairing is not available in this build yet."
+                    )
+                    .foregroundStyle(.secondary)
                 }
             }
         }
@@ -78,6 +82,7 @@ struct SettingsView: View {
     }
 }
 
+#if DEBUG
 #Preview("Paired settings") {
     let identity = ConfirmedPairingIdentity(
         api: "https://api.example.com",
@@ -97,3 +102,4 @@ struct SettingsView: View {
         SettingsView(pairingModel: model)
     }
 }
+#endif
