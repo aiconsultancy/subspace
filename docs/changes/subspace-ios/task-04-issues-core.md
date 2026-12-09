@@ -18,7 +18,7 @@ Shared issue logic. Covers REQ-06, REQ-11.
 
 ## Scope and prerequisites
 
-A new crate `subspace-desktop/clients/issues-core` (`subspace-issues-core`) and `subspace-desktop/spaces/issues`.
+A new crate `subspace-desktop/spaces/issues/crates/core` (`subspace-issues-core`) and `subspace-desktop/spaces/issues`.
 
 ## Work
 

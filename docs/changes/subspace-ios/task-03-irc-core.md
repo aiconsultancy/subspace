@@ -18,7 +18,7 @@ Shared Channels state. Covers REQ-07, REQ-08, REQ-11.
 
 ## Scope and prerequisites
 
-A new crate `subspace-desktop/clients/irc-core` (`subspace-irc-core`) and `subspace-desktop/spaces/irc`.
+A new crate `subspace-desktop/spaces/irc/crates/core` (`subspace-irc-core`) and `subspace-desktop/spaces/irc`.
 
 ## Work
 
