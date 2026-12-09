@@ -75,6 +75,11 @@ The work lands as a series of pull requests, each leaving `main` working.
 
 - Embedded pairing and the embedded network (task 10) wait for open
   question 7 in the specification. Task 09 pairs with sign-in invites only.
+- Follow-up, not part of these tasks: the local demo installer
+  (`subspace-installer/vm/local-demo-network.sh` and
+  `subspace-installer/lib/runtime.py`) must issue the API and IRC
+  certificates from one private root, as D-00120-SUB requires for a link's
+  `ca`. The installer is not changed here.
 - libtailscale has unfinished App Store packaging upstream; the app builds
   its own framework from a pinned commit and audits its privacy manifest.
 - `keyring` has no usable default store on iOS at run time; the app keeps its

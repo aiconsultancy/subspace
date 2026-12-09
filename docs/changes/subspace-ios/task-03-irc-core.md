@@ -1,6 +1,6 @@
 ---
 from: delivery.md
-status: ready
+status: in-progress
 created: "2026-12-08"
 approval:
   by: Jack
@@ -18,7 +18,7 @@ Shared Channels state. Covers REQ-07, REQ-08, REQ-11.
 
 ## Scope and prerequisites
 
-A new crate `subspace-desktop/clients/irc-core` (`subspace-irc-core`) and `subspace-desktop/spaces/irc`.
+A new crate `subspace-desktop/spaces/irc/crates/core` (`subspace-irc-core`) and `subspace-desktop/spaces/irc`.
 
 ## Work
 
@@ -30,9 +30,15 @@ A new crate `subspace-desktop/clients/irc-core` (`subspace-irc-core`) and `subsp
 
 ## Acceptance and verification
 
-- [ ] `cargo check -p subspace-irc-core --target aarch64-apple-ios` succeeds.
+- [x] `cargo check -p subspace-irc-core --target aarch64-apple-ios` succeeds.
 - [ ] `make check` and `make test` pass in `subspace-desktop/`, and the moved tests still run.
 
 ## Evidence
 
-None yet.
+Slice 1 merged in #217. The crate at `spaces/irc/crates/core` holds `state`,
+`thread_status` and `lines`, with their tests, and the mention nick helper
+split out of `markup`. It depends only on `subspace-client-irc`, chrono, serde
+and serde_json, and builds for `aarch64-apple-ios` and
+`aarch64-apple-ios-sim`. `cargo test -p subspace-irc-core -p subspace-irc-board`
+passed. Markup, reactions, the editor and managed-network planning follow in
+later slices, so the other work items stay open.

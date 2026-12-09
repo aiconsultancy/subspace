@@ -64,11 +64,44 @@ non-HTTPS `api` or `control`, or an expiry in the past. Desktop never writes
 the link to a log, a file or the clipboard history beyond the user's own copy.
 
 `ca` is for deployments whose API and IRC certificates chain to a private
-root. The fingerprint pins that root; it does not carry it. Such a
-deployment must send the root in the certificate chain its servers present,
-so the phone can match it before sending any credential. Where the servers do
-not send it, pairing stops with a message naming that cause. Deployments with
-publicly trusted certificates leave `ca` out.
+root. The fingerprint pins that root; it does not carry it. One `ca` covers
+both, so the deployment issues both certificates from one private root
+(D-00120-SUB). Desktop refuses to create a link when its profile names
+different roots for the API and IRC, or an IRC root without an API root. When
+it names only an API root, the link assumes IRC uses that root too, as
+D-00120 requires. The deployment must send the root in the certificate chain
+its servers present, so the phone can match it before sending any credential.
+Where the servers do not send it, pairing stops with a message naming that
+cause.
+
+With `ca`, the phone trusts only that root for the API and IRC, on every route,
+and never falls back to system trust. Without `ca`, the phone uses the iOS
+system trust store only. Any failure of the check that applies stops pairing
+before any credential is sent, and the message depends on the failure:
+
+- With `ca`, if the chain ends without a self-signed root, the servers did not
+  send the root. The app says that the deployment's administrator must configure
+  the servers to send it, and that a new link will not help. A pinned link never
+  offers to install a root. If the chain ends in a root other than the pinned
+  one, the app says that the server's certificate is not valid, and that the
+  administrator should check the server chain or the pin. Any other failure,
+  such as an expired certificate or a wrong host name, gets that same plain
+  message.
+- Without `ca`, the app cannot tell a missing private root from an incomplete
+  chain, since trust evaluation fetches nothing. Any untrusted or incomplete
+  chain gets the install-and-trust advice: the root comes from the deployment's
+  administrator, never from the failed connection. By hand, the user also
+  enables the root under Settings › General › About › Certificate Trust
+  Settings; a root that device management installs needs no separate trust
+  step. Any other failure, such as an expired certificate or a wrong host name,
+  gets the plain message.
+
+Deployments with publicly trusted certificates leave `ca` out.
+
+A Desktop that trusts a private root only through the operating system's trust
+store has no certificate to pin, so it creates a link without `ca`
+(D-00121-SUB). Such a deployment must install the root on the phone, for
+example through device management. The API is unchanged.
 
 ### REQ-03: API changes for phone pairing
 
@@ -118,11 +151,37 @@ and pre-auth key once pairing is confirmed or abandoned. When the API then
 refuses an invite, the app says the invite can no longer be used, since the
 API does not say why.
 
-Before contacting the API, the app reports an expired link from `exp`,
-allowing 5 minutes of clock skew, since the API judges expiry by its own
-clock and a fresh install has not read the token profile yet. Pairing to a
-second deployment is out of scope; pairing again replaces the identity
-after confirmation.
+Before any request, including the capability call and the Headscale join, the
+app refuses a link once the device clock is more than 5 minutes past `exp`. A
+refused link causes no API contact and stores nothing. The device clock is the
+only clock the app has before its first API response, and the 5-minute
+allowance covers drift between it and the API's clock. Before redeeming, the app
+checks the link again against the API's `Date` header when that header is
+readable: the link is expired once that time is more than 5 minutes past `exp`,
+and the app then stops without redeeming. Expiry never stops a retry of a
+pending redemption (same invite, same pending key), which follows the rules
+below. Pairing to a second deployment is out of scope; pairing again replaces
+the identity after confirmation.
+
+A pending redemption continues after `exp`. Its retries use the same invite and
+pending key and stop at the first definite answer. A definite answer is a 2xx,
+or a 4xx other than 408 and 429. A network failure, a 5xx, a 408 or a 429 is
+unknown and is retried. A definite `pairing-invite-unusable` settles the invite
+and not the device; only then does the new-link rule above apply. Any other
+definite answer, such as a 400 or a 409, does not end the attempt or discard
+the pending key: the app continues by confirming with a signed
+`GET /api/v1/me` within the budget. A `GET /api/v1/me` 401 alone never unlocks a
+replacement link. Redemption retries and confirmation share one 15-minute
+budget, measured on a clock that ignores wall-clock changes and started at the
+first redemption request. When the budget runs out with the outcome unresolved,
+whatever the redemption response, the app keeps the pending identity and key,
+says that it could not confirm, and offers **Check again**, which starts a fresh
+budget. The budget is not saved: after an app restart or a device reboot the
+app starts with a fresh budget on launch and keeps the pending identity. When
+the outcome stays unknown, the administrator-confirmed path in
+`subspace-api/README.md`, section "Redeeming an invite", applies: an
+administrator confirms that the original invite cannot be redeemed and that the
+pending device is not active.
 
 ### REQ-05: Choose the network
 
@@ -139,8 +198,9 @@ Settings offers **Automatic** (default), **Existing network** and
   It checks again when the app returns to the foreground or the network
   changes, and does not move a working IRC connection.
 
-TLS always verifies the original host name, against system trust or the
-pinned `ca` fingerprint.
+TLS always verifies the original host name. A link with `ca` checks only that
+pinned root; a link without it checks system trust (REQ-02). Every route uses
+the same check.
 
 ### REQ-06: Issues
 
@@ -230,7 +290,7 @@ issues.
 | --- | --- | --- | --- |
 | A-01 | 01, 02, 04, 05 | On cellular with Wi-Fi off, scan the Desktop QR code on a fresh install for a Headscale deployment. | Pairing completes with no VPN prompt and no Tailscale app; the app shows the member's name; Desktop shows **Paired** with the device label. |
 | A-02 | 01, 04, 05 | With the Tailscale app connected, scan a sign-in invite from a Desktop on the existing network. | The app pairs without starting an embedded node and Settings shows **Existing network** in use. |
-| A-03 | 02, 04 | Open a link whose `exp` has passed, then one that was already used. | The first reports the expiry without contacting the API and stores nothing. The second reports that the invite can no longer be used and leaves no active identity. |
+| A-03 | 02, 04 | Open a link whose `exp` is more than 5 minutes before the device clock, then one that was already used. | The first is refused before any request, with no API contact and nothing stored. The second reports that the invite can no longer be used and leaves no active identity. |
 | A-04 | 02 | Open a link with `v=2`, or with `api=http://…`. | The app refuses it and stores nothing. |
 | A-05 | 05 | In Automatic, reject the API with 401 over the existing network. | The app reports the sign-in failure and does not start the embedded node. |
 | A-06 | 06 | Comment on an issue, create one, then change its state while Desktop shows it. | Both clients show the changes; Desktop shows them live. |
@@ -242,9 +302,9 @@ issues.
 | A-12 | 10 | On iPad with a keyboard, use ⌘K to open an issue and ⌘↩ to send a message. | Both work in Split View and in Stage Manager. |
 | A-13 | 11 | Run Desktop's existing tests and checks after the refactor. | They pass, and Channels and Issues behave as before. |
 | A-14 | 12 | Search logs and a crash report after pairing and sending messages. | No invite, pre-auth key, IRC password or device token appears. |
-| A-15 | 04 | Drop the redemption response after the API has committed it; separately, return 401 from `GET /api/v1/me` once before the redemption commits. | The app retries with the same invite and certificate and finishes pairing in both cases, keeping the pending identity across a restart in between. |
+| A-15 | 04 | Drop the redemption response after the API has committed it; separately, return 401 from `GET /api/v1/me` once before the redemption commits. | The app retries with the same invite and certificate and finishes pairing in both cases, keeping the pending identity across a restart in between. If the response is lost near `exp`, pairing still ends in REQ-04's outcome, never an expiry message. A redemption still uncommitted after `exp` keeps retrying until the API answers definitively; if the budget runs out with only unknown answers, the pending key is kept and the app offers Check again and the administrator recovery in REQ-04. |
 | A-16 | 09 | Let the IRC password and the device token expire while offline. | The app keeps its identity and data and reconnects with fresh credentials. |
-| A-17 | 02 | Pair with `ca` set against servers that do not send the private root. | Pairing stops before sending any credential, naming the missing root. |
+| A-17 | 02 | Pair with `ca` set against servers that do not send the private root. | Pairing stops before sending any credential, and the app says the administrator must configure the servers to send the root; a new link does not help. |
 | A-18 | 01, 03 | Close the Desktop pairing screen before the phone redeems. | The invite is cancelled and the phone's later redemption is refused. |
 | A-19 | 09 | Revoke a phone whose only route is the embedded network while it is offline, then bring it online. | The app shows it cannot reach the deployment and keeps its data; **Unpair** removes the data without the network. |
 
@@ -265,6 +325,9 @@ issues.
   allowance for the local expiry check, deletion of an abandoned pending key
   only after a later pairing is confirmed, and **Unpair** revoking through the
   API when reachable.
+- 9 December 2026: owner decisions D-00120-SUB and D-00121-SUB on `ca`, and
+  the trust rules that follow from them, are in REQ-02 and REQ-05. The API is
+  unchanged.
 
 ## Exclusions and unresolved decisions
 

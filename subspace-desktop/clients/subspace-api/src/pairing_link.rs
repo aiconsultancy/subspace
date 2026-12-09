@@ -11,11 +11,8 @@
 //! field is percent-decoded strictly, so a malformed escape or invalid UTF-8 is
 //! an error rather than replaced text.
 //!
-//! Error precedence is fixed. The fragment is read first, in order, so a
-//! structural error (a bad escape, an empty, malformed, unknown or repeated
-//! field) wins over any value error. Then the version is checked, then the
-//! values in link order: `api`, `invite`, `exp`, `control`, `key`, `ca`. Last,
-//! a `key` without a `control` is reported.
+//! The order in which errors are reported is set out in `subspace-api/README.md`,
+//! under Redeeming an invite.
 
 use std::fmt;
 use subspace_framework::core::Secret;
