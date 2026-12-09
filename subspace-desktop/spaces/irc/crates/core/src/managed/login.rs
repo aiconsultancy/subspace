@@ -132,6 +132,9 @@ impl ServerLogin {
         let now = Instant::now();
         {
             let mut held = self.held();
+            if !current() {
+                return superseded;
+            }
             match held.step(now, account) {
                 Step::Keep => {
                     let kept = held.login(now, account);
@@ -143,13 +146,14 @@ impl ServerLogin {
         }
         let answer = fetch(&self.host, self.port);
         let reached = Some(!answer.as_ref().is_err_and(Error::is_unreachable));
+        let mut held = self.held();
         if !current() {
             // The account changed while the API answered: the login was
             // issued for the previous one, so it is neither kept nor given.
-            self.held().asking = false;
+            held.asking = false;
             return (superseded.0, reached);
         }
-        let taken = self.held().take(answer, (account, now), Instant::now());
+        let taken = held.take(answer, (account, now), Instant::now());
         (taken, reached)
     }
 
@@ -478,5 +482,73 @@ mod tests {
             .unwrap();
         let (stale, _) = login.ask_with(ADA, || false, |_, _| unreachable!("not asked"));
         assert_eq!(stale.err(), Some(Unavailable::Api(Error::SignInNeeded)));
+    }
+
+    #[test]
+    fn account_switch_while_waiting_for_cache_lock_never_returns_a_login() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::mpsc;
+
+        let login = server();
+        let current = AtomicBool::new(true);
+        let now = Instant::now();
+        let mut held = login.held();
+        held.take(credential(Duration::from_secs(600)), (ADA, now), now)
+            .unwrap();
+        let (checked, wait) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let task = scope.spawn(|| {
+                login.ask_with(
+                    ADA,
+                    || {
+                        let result = current.load(Ordering::SeqCst);
+                        checked.send(()).unwrap();
+                        result
+                    },
+                    |_, _| unreachable!("cached"),
+                )
+            });
+            wait.recv().unwrap();
+            current.store(false, Ordering::SeqCst);
+            drop(held);
+            let (answer, reached) = task.join().unwrap();
+            assert_eq!(answer.err(), Some(Unavailable::Api(Error::SignInNeeded)));
+            assert_eq!(reached, None);
+        });
+    }
+
+    #[test]
+    fn account_switch_while_answer_waits_for_cache_lock_discards_it() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::mpsc;
+
+        let login = server();
+        let current = AtomicBool::new(true);
+        let (fetched, wait) = mpsc::channel();
+        let (resume, resumed) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let login = &login;
+            let current = &current;
+            let task = scope.spawn(move || {
+                login.ask_with(
+                    ADA,
+                    || current.load(Ordering::SeqCst),
+                    |_, _| {
+                        fetched.send(()).unwrap();
+                        resumed.recv().unwrap();
+                        credential(Duration::from_secs(600))
+                    },
+                )
+            });
+            wait.recv().unwrap();
+            let held = login.held();
+            resume.send(()).unwrap();
+            current.store(false, Ordering::SeqCst);
+            drop(held);
+            let (answer, reached) = task.join().unwrap();
+            assert_eq!(answer.err(), Some(Unavailable::Api(Error::SignInNeeded)));
+            assert_eq!(reached, Some(true));
+            assert!(login.held().kept.is_none());
+        });
     }
 }
