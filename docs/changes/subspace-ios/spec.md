@@ -64,17 +64,28 @@ non-HTTPS `api` or `control`, or an expiry in the past. Desktop never writes
 the link to a log, a file or the clipboard history beyond the user's own copy.
 
 `ca` is for deployments whose API and IRC certificates chain to a private
-root. One `ca` covers both, so such a deployment issues both certificates from
-one private root. Desktop refuses to create a link when its API and IRC roots
-differ. The fingerprint pins that root; it does not carry it. Such a
-deployment must send the root in the certificate chain its servers present,
-so the phone can match it before sending any credential. Where the servers do
-not send it, pairing stops with a message naming that cause. Deployments with
-publicly trusted certificates leave `ca` out. A Desktop that trusts a private
-root only through the operating system's trust store has no certificate to
-pin, so it creates a link without `ca`; such a deployment must install the
-root on the phone, for example through device management (MDM). Neither case
-changes the API.
+root. The fingerprint pins that root; it does not carry it. One `ca` covers
+both, so the deployment issues both certificates from one private root
+(D-00120-SUB). Desktop refuses to create a link when its profile names
+different roots for the API and IRC, or an IRC root without an API root. When
+it names only an API root, the link assumes IRC uses that root too, as
+D-00120 requires. The deployment must send the root in the certificate chain
+its servers present, so the phone can match it before sending any credential.
+Where the servers do not send it, pairing stops with a message naming that
+cause.
+
+With `ca`, the phone trusts only that root for the API and IRC, on every route,
+and never falls back to system trust. Without `ca`, the phone uses the iOS
+system trust store only. If a server's certificate fails that check, pairing
+stops before any credential is sent and tells the user how to fix it: install
+the root and enable it under Settings › General › About › Certificate Trust
+Settings. A root that device management installs needs no separate trust step.
+Deployments with publicly trusted certificates leave `ca` out.
+
+A Desktop that trusts a private root only through the operating system's trust
+store has no certificate to pin, so it creates a link without `ca`
+(D-00121-SUB). Such a deployment must install the root on the phone, for
+example through device management. The API is unchanged.
 
 ### REQ-03: API changes for phone pairing
 
@@ -145,8 +156,9 @@ Settings offers **Automatic** (default), **Existing network** and
   It checks again when the app returns to the foreground or the network
   changes, and does not move a working IRC connection.
 
-TLS always verifies the original host name, against system trust or the
-pinned `ca` fingerprint, which covers the API and IRC alike (REQ-02).
+TLS always verifies the original host name. A link with `ca` checks only that
+pinned root; a link without it checks system trust (REQ-02). Every route uses
+the same check.
 
 ### REQ-06: Issues
 
@@ -248,7 +260,7 @@ issues.
 | A-12 | 10 | On iPad with a keyboard, use ⌘K to open an issue and ⌘↩ to send a message. | Both work in Split View and in Stage Manager. |
 | A-13 | 11 | Run Desktop's existing tests and checks after the refactor. | They pass, and Channels and Issues behave as before. |
 | A-14 | 12 | Search logs and a crash report after pairing and sending messages. | No invite, pre-auth key, IRC password or device token appears. |
-| A-15 | 04 | Drop the redemption response after the API has committed it; separately, return 401 from `GET /api/v1/me` once before the redemption commits. | The app retries with the same invite and certificate and finishes pairing in both cases, keeping the pending identity across a restart in between. |
+| A-15 | 04 | Drop the redemption response after the API has committed it; separately, return 401 from `GET /api/v1/me` once before the redemption commits. | The app retries with the same invite and certificate and finishes pairing in both cases, keeping the pending identity across a restart in between. If the response is lost near `exp` and the link expires before confirmation, pairing still ends in REQ-04's outcome, never an expiry message. |
 | A-16 | 09 | Let the IRC password and the device token expire while offline. | The app keeps its identity and data and reconnects with fresh credentials. |
 | A-17 | 02 | Pair with `ca` set against servers that do not send the private root. | Pairing stops before sending any credential, naming the missing root. |
 | A-18 | 01, 03 | Close the Desktop pairing screen before the phone redeems. | The invite is cancelled and the phone's later redemption is refused. |
@@ -271,13 +283,9 @@ issues.
   allowance for the local expiry check, deletion of an abandoned pending key
   only after a later pairing is confirmed, and **Unpair** revoking through the
   API when reachable.
-- 9 December 2026, owner decisions on `ca`. D-00120-SUB: one `ca` covers the
-  API and IRC, so a deployment issues both certificates from one private root,
-  and Desktop refuses to create a link when its API and IRC roots differ
-  (implemented in #226). D-00121-SUB: a Desktop that trusts a private root only
-  through the operating system's trust store issues a link without `ca`, and
-  such a deployment must install the root on the phone, for example through
-  MDM. Neither decision changes the API.
+- 9 December 2026: owner decisions D-00120-SUB and D-00121-SUB on `ca`, and
+  the trust rules that follow from them, are in REQ-02 and REQ-05. The API is
+  unchanged.
 
 ## Exclusions and unresolved decisions
 
