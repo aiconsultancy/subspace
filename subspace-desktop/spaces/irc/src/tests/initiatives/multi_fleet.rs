@@ -117,6 +117,47 @@ fn joins_each_fleet_on_its_server_and_restores_routes_after_switching(cx: &mut T
 }
 
 #[gpui_kit::test]
+fn a_joined_channel_of_another_fleet_is_still_available_on_its_network(cx: &mut TestAppContext) {
+    let (board, hub, cx) = setup(cx, false);
+    let room = BufferKey {
+        network: secondary(),
+        target: Target::Channel("#borealis-starbase".into()),
+    };
+    let catalog = hub.read_with(cx, |hub, _| hub.initiatives.catalog.clone());
+    catalog.update(cx, |catalog, cx| catalog.pick("two", cx));
+    inject(
+        &hub,
+        vec![Event::Joined {
+            buffer: room.clone(),
+        }],
+        cx,
+    );
+    settle(cx);
+    board.read_with(cx, |board, _| {
+        let other = rows::other_group_key(&secondary());
+        let group = board
+            .list
+            .groups()
+            .iter()
+            .find(|group| group.key == other)
+            .unwrap();
+        assert!(
+            group
+                .rows
+                .iter()
+                .any(|row| row.key == rows::row_key(&room) && row.title == "#borealis-starbase")
+        );
+        assert!(
+            !board
+                .list
+                .groups()
+                .iter()
+                .any(|group| group.key == rows::fleet_group_key(&secondary(), "borealis"))
+        );
+    });
+}
+
+#[gpui_kit::test]
 fn shared_server_joins_both_fleets_and_folding_keeps_the_mention(cx: &mut TestAppContext) {
     let (board, hub, cx) = setup(cx, true);
     let joined = autojoin(

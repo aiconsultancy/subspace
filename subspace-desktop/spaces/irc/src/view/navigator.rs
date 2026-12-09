@@ -42,7 +42,7 @@ pub(super) fn apply(board: &mut Irc, hub: &Entity<Hub>, cx: &mut Context<Irc>) {
     if subspace_api_client::capabilities().initiative_channels
         && let Some(initiative) = held.initiatives.selected()
     {
-        layout.scope_fleets(initiative);
+        layout.scope_fleets(initiative, state);
     }
     board.search = std::rc::Rc::new(rows::search(&layout));
     folding::apply(board, &layout);

@@ -168,8 +168,7 @@ is, when Subspace can read the fleet; hover the dot to see who is working
 and on what. Without the fleet's live state the dot follows the captain's
 own status. Each assigned fleet on the server has a group, even before
 its channels are listed. Expand a fleet to find and join its listed
-channels. On a shared server, fleets other than the initiative's primary
-fleet start folded. Private conversations with people
+channels. Collapse whichever fleet groups you do not need. Private conversations with people
 are listed under **People**, after the fleets, each with a dot that is
 filled while that person is in a channel you share and not away. An older private conversation
 with a fleet agent stays under its network, as agents talk only in channels.
@@ -315,7 +314,8 @@ its first channel when available and also scopes the Projects menu in Issues.
 Subspace remembers the last initiative you chose for your account and
 organisation, or opens the first one on a new profile. The IRC server still
 controls which channels you can join. Other connections, private
-conversations and manually joined channels stay open.
+conversations and manually joined channels stay open. A joined channel
+from another initiative is listed with its network's other channels.
 
 The initiative's auto-join list takes the place of the configured channels
 to join on each participating server. When Subspace starts, it

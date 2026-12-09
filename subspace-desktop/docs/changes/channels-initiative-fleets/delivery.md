@@ -12,7 +12,12 @@ for each fleet.
 
 The [fixture capture](evidence/channels.png) shows the initiative selector,
 the spacing above the Comms row and both connected fleets. The [clean main capture](evidence/channels-before.png) shows the two separate
-selectors. The [review card](evidence/channels-review.png) compares them.
+selectors on a shared server. The [review card](evidence/channels-review.png)
+compares the picker and Comms spacing with the two-server capture.
+
+A channel that stays joined outside the selected initiative remains reachable
+under its network. A temporary fleet lookup failure keeps the last fleet
+record for the same verified account and organisation while the app retries.
 
 The README's Channels, thread and tracker-command screenshots use the
 [shared-fleet capture data](../../capture.md#fleet-fixture). The local stack

@@ -250,10 +250,7 @@ fn fleets_on<'a>(
             let Some(endpoint) = Endpoint::from_fleet(fleet) else {
                 continue;
             };
-            if !eligible(networks, &endpoint, loopback_fixture)
-                .iter()
-                .any(|eligible| eligible.id == *network)
-            {
+            if network_for(networks, &endpoint, loopback_fixture).as_ref() != Some(network) {
                 continue;
             }
             let channels = if initiative
@@ -387,16 +384,20 @@ impl Hub {
             )
         });
         if self.initiatives.focus_pending {
-            let focus = selection
+            let channel = selection
                 .zip(primary.as_ref())
                 .and_then(|(initiative, network)| {
-                    Some(BufferKey {
-                        network: network.clone(),
-                        target: Target::Channel(channels::focus_channel(initiative)?),
-                    })
+                    Some((network, channels::focus_channel(initiative)?))
+                })
+                .or_else(|| {
+                    plan.iter()
+                        .find_map(|(network, channels)| Some((network, channels.first()?.clone())))
                 });
-            if focus.is_some() || primary.is_some() {
-                self.focus_initiative(focus);
+            if channel.is_some() || primary.is_some() {
+                self.focus_initiative(channel.map(|(network, name)| BufferKey {
+                    network: network.clone(),
+                    target: Target::Channel(name),
+                }));
                 self.initiatives.focus_pending = false;
             }
         }

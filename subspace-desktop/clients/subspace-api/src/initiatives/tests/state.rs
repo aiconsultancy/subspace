@@ -50,6 +50,29 @@ fn a_failed_fleet_lookup_is_retried_with_capped_backoff_until_it_resolves() {
 }
 
 #[test]
+fn a_transient_fleet_read_keeps_the_route_in_the_same_scope_and_retries() {
+    let mut catalog = Catalog::default();
+    let mut partial: MemberInitiative = serde_json::from_value(serde_json::json!({
+        "id": "one", "name": "One", "channels": "", "effectiveFleetIds": ["borealis"],
+    }))
+    .unwrap();
+    let mut resolved = partial.clone();
+    resolved.additional_fleets.push(
+        serde_json::from_value(serde_json::json!({
+            "id": "borealis", "ircHost": "irc.example.com", "ircPort": 6697, "ircTls": true,
+        }))
+        .unwrap(),
+    );
+    take(&mut catalog, "first", Ok(vec![resolved]));
+    partial.retry_fleet_ids.push("borealis".into());
+    take(&mut catalog, "first", Ok(vec![partial.clone()]));
+    assert_eq!(catalog.items[0].assigned_fleets().count(), 1);
+    assert_eq!(next_fleet_retry(&mut catalog), Some(Duration::from_secs(5)));
+    take(&mut catalog, "second", Ok(vec![partial]));
+    assert_eq!(catalog.items[0].assigned_fleets().count(), 0);
+}
+
+#[test]
 fn the_memberships_name_the_account_they_were_read_for() {
     let mut catalog = Catalog::default();
     assert_eq!(catalog.verified_for(), None);

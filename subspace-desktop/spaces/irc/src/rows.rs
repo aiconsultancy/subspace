@@ -56,12 +56,18 @@ pub(crate) struct Layout {
 impl Layout {
     /// Scope the navigator's fleet sections while retaining buffer lookups for
     /// open conversations and the inbox.
-    pub(crate) fn scope_fleets(&mut self, initiative: &MemberInitiative) {
-        self.groups.retain(|group| {
-            self.fleets
-                .get(&group.key)
-                .is_none_or(|id| initiative.includes_fleet(id))
-        });
+    pub(crate) fn scope_fleets(&mut self, initiative: &MemberInitiative, state: &IrcState) {
+        let (visible, hidden) = std::mem::take(&mut self.groups)
+            .into_iter()
+            .partition(|group| {
+                self.fleets
+                    .get(&group.key)
+                    .is_none_or(|id| initiative.includes_fleet(id))
+            });
+        self.groups = visible;
+        for group in hidden {
+            self.keep_joined_channels(group, state);
+        }
         self.fleets.retain(|_, id| initiative.includes_fleet(id));
         for fleet in initiative.assigned_fleets() {
             if self.fleets.values().any(|id| id == &fleet.id) {
@@ -74,11 +80,40 @@ impl Layout {
             self.groups.push(Group {
                 key: format!("irc{SEPARATOR}unavailable{SEPARATOR}{}", fleet.id).into(),
                 icon: Glyph::new("●", Tone::Muted),
-                count: Some("Disconnected".into()),
+                count: Some("Unavailable".into()),
                 name: name.to_owned().into(),
                 rows: Vec::new(),
             });
         }
+    }
+
+    /// Keep a conversation the person is still in accessible on its network.
+    /// The runtime retires old auto-joins without touching manual joins.
+    fn keep_joined_channels(&mut self, group: Group, state: &IrcState) {
+        let Some(network) = self.networks.get(&group.key) else {
+            return;
+        };
+        let other = other_group_key(network);
+        let server = group_key(network);
+        let Some(destination) = self
+            .groups
+            .iter_mut()
+            .find(|group| group.key == other || group.key == server)
+        else {
+            return;
+        };
+        destination
+            .rows
+            .extend(group.rows.into_iter().filter_map(|mut row| {
+                let buffer = self.buffers.get(&row.key)?;
+                if !state.buffer(buffer).is_some_and(|buffer| buffer.joined)
+                    || state.is_retired(buffer)
+                {
+                    return None;
+                }
+                row.title = title(buffer).to_owned().into();
+                Some(row)
+            }));
     }
 }
 

@@ -21,6 +21,8 @@ pub struct MemberInitiative {
     effective_fleet_ids: Option<Vec<String>>,
     #[serde(skip)]
     pub(crate) additional_fleets: Vec<Fleet>,
+    #[serde(skip)]
+    pub(crate) retry_fleet_ids: Vec<String>,
 }
 
 impl MemberInitiative {
