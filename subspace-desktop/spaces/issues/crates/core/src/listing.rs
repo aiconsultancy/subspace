@@ -302,17 +302,19 @@ impl Listing {
     /// resets paging before the groups are settled, so the snapshot's groups
     /// are never kept against another snapshot's paging. The first pages of
     /// the groups `may_read` opens are read; when none is, the next page
-    /// `next_page` picks from the stored groups is. While the snapshot's list
-    /// is still being read the hub declines page reads, so neither begins. The
-    /// reads carry the hub's group index, so the caller can ask for them even
-    /// when the failure that follows clears the rows. A lost connection keeps
-    /// the rows under the Offline banner; every other failure clears them.
+    /// `choose_next_page` picks from the stored groups is. `choose_next_page`
+    /// runs at most once, and only when no first page opened. While the
+    /// snapshot's list is still being read the hub declines page reads, so
+    /// neither begins. The reads carry the hub's group index, so the caller can
+    /// ask for them even when the failure that follows clears the rows. A lost
+    /// connection keeps the rows under the Offline banner; every other failure
+    /// clears them.
     pub fn apply_snapshot(
         &mut self,
         snapshot: ListSnapshot,
         query: &str,
         may_read: impl Fn(&IssueGroup) -> bool,
-        next_page: impl FnOnce(&[IssueGroup]) -> Option<String>,
+        choose_next_page: impl FnOnce(&[IssueGroup]) -> Option<String>,
     ) -> AdoptedList {
         let list_changed = self.follow_list(snapshot.list);
         self.follow_request(snapshot.request_revision);
@@ -323,7 +325,7 @@ impl Listing {
                 let first_pages =
                     self.show_groups(groups, query, |group| reading && may_read(group));
                 let next_page = (reading && first_pages.is_empty())
-                    .then(|| self.follow_page(next_page))
+                    .then(|| self.follow_page(choose_next_page))
                     .flatten();
                 (first_pages, next_page)
             }

@@ -44,6 +44,7 @@ impl ListSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PageRead {
     pub group: String,
+    /// Fixed when the read begins: the hub index it names is not looked up again.
     pub index: usize,
 }
 
