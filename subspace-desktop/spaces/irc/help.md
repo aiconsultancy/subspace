@@ -2,21 +2,23 @@
 
 <!--
 Evidence: spaces/irc/src/{lib,view,view/frame,view/conversations,
-view/details,dock,dock/layout,rows,state,state/apply,state/counts,
-state/removed,remove,lines,style,text,transcript,transcript/scroll,
-transcript/fill,transcript/activity,state/statuses,members,compose,
+view/details,dock,dock/layout,rows,remove,style,text,transcript,
+transcript/scroll,transcript/fill,transcript/activity,members,compose,
 compose/recall,compose/complete,
 compose/suggest,compose/offer,join,listing,toolbar,hub,hub/running,config,setup,prompt,schema,editor,
-editor/{draft,validate,form,view,network_view},agent_tools,
+editor/{form,view,network_view},agent_tools,
 agent_tools/{bridge,read,write,read/search},notice,store,store/{mapping,links},
-hub/persist,state/merge,state/directory,reveal,commands,context,issues,issues/{follow,tooltip},
-markup/issue,conversation/keys,transcript/focus,transcript/line/marks,
-thread_status,thread_status/model,thread_status/trust,state/folding,
+hub/persist,reveal,commands,context,issues,issues/{follow,tooltip},
+conversation/keys,transcript/focus,transcript/line/marks,
 transcript/status,transcript/replies,fleet,fleet/places,conversation/header,
 conversation/clock,rows/sections,rows/groups,rows/activity,view/navigator,compose/ask,
 compose/hints,text/look,
-text/references,reactions,reactions/choices,reactions/stop,
+text/references,reactions/stop,
 conversation/reacting,transcript/reactions}.rs;
+spaces/irc/crates/core/src/{state,state/apply,state/counts,state/removed,
+state/statuses,state/merge,state/directory,state/folding,lines,
+thread_status,thread_status/model,thread_status/trust,markup/issue,
+editor/draft,editor/validate,reactions,reactions/choices}.rs;
 scripts/irc-thread-status-fixture.py;
 subspace-framework/services/search
 (records, migration); subspace-framework/board-kit/dashboard/src/
