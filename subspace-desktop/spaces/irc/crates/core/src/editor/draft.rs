@@ -4,6 +4,7 @@
 
 use serde_json::{Map, Value, json};
 use subspace_client_irc::NetworkConfig;
+use subspace_framework::core::Secret;
 
 use super::validate::parse_port;
 
@@ -176,19 +177,25 @@ pub fn split_list(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// A secret's edit on Save.
+/// A secret's edit on Save. A replacement is a [`Secret`], so formatting a
+/// draft never shows a password; only the saved settings JSON holds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SecretEdit {
     Keep,
     Remove,
-    Replace(String),
+    Replace(Secret),
 }
 
 impl SecretEdit {
     /// Typed text replaces; else a saved, uncleared secret is kept.
     pub fn new(saved: bool, clear: bool, typed: &str) -> Self {
+        Self::chosen((saved, clear), typed, Secret::new(typed))
+    }
+
+    /// [`Self::new`], with `typed` already held as `secret`.
+    fn chosen((saved, clear): (bool, bool), typed: &str, secret: Secret) -> Self {
         if !typed.is_empty() {
-            Self::Replace(typed.to_owned())
+            Self::Replace(secret)
         } else if saved && !clear {
             Self::Keep
         } else {
@@ -305,7 +312,7 @@ fn set_secret(object: &mut Map<String, Value>, key: &str, edit: &SecretEdit) {
             object.remove(key);
         }
         SecretEdit::Replace(secret) => {
-            object.insert(key.into(), json!(secret));
+            object.insert(key.into(), json!(secret.expose()));
         }
     }
 }
