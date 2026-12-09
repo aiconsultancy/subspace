@@ -48,8 +48,8 @@ fn origin_text(
     Ok(url)
 }
 
-/// The origin of an API URL. A path is dropped; userinfo, query, fragment and
-/// port 0 are rejected.
+/// The origin of an API URL. Its path must be empty, `/` or `/api` (`/api` is
+/// dropped); userinfo, query, fragment and port 0 are rejected.
 pub(super) fn api_origin(url: &Url) -> Result<Url, PairingLinkError> {
     origin(
         url,
@@ -72,7 +72,7 @@ pub(super) fn control_origin(url: &Url) -> Result<Url, PairingLinkError> {
 
 fn origin(
     url: &Url,
-    path_allowed: bool,
+    allow_api_path: bool,
     insecure: PairingLinkError,
     invalid: PairingLinkError,
 ) -> Result<Url, PairingLinkError> {
@@ -81,8 +81,8 @@ fn origin(
     }
     let credential_free = url.username().is_empty() && url.password().is_none();
     let no_suffix = url.query().is_none() && url.fragment().is_none();
-    let root_path = path_allowed || url.path() == "/";
-    if !(credential_free && no_suffix && root_path) || url.port() == Some(0) {
+    let valid_path = matches!(url.path(), "" | "/") || (allow_api_path && url.path() == "/api");
+    if !(credential_free && no_suffix && valid_path) || url.port() == Some(0) {
         return Err(invalid);
     }
     Url::parse(&url.origin().ascii_serialization()).map_err(|_| invalid)

@@ -98,9 +98,10 @@ pub enum PairingLinkError {
 
 impl PairingLink {
     /// Checks each value and builds the link. The API and coordinator URLs
-    /// contribute their origin: a path on `api` is dropped, and a coordinator
-    /// path must be empty or `/`. Userinfo, query, fragment and port 0 are
-    /// rejected for both, and a non-ASCII host is already punycode in a `Url`.
+    /// contribute their origin: an `api` path must be empty, `/` or `/api`
+    /// (`/api` is dropped), and a coordinator path must be empty or `/`.
+    /// Userinfo, query, fragment and port 0 are rejected for both, and a
+    /// non-ASCII host is already punycode in a `Url`.
     /// Rejects a link whose encoding is longer than [`MAX_LINK_BYTES`].
     pub fn new(parts: LinkParts<'_>) -> Result<Self, PairingLinkError> {
         let link = Self::build(parts)?;

@@ -5,21 +5,47 @@ fn url(text: &str) -> Url {
 }
 
 #[test]
-fn new_takes_the_origin_of_an_api_url_and_drops_its_path() {
-    let api = url("https://example.com/api/v1");
+fn new_accepts_api_urls_with_root_or_api_path_and_keeps_the_origin() {
+    for text in [
+        "https://example.com",
+        "https://example.com/",
+        "https://example.com/api",
+    ] {
+        let api = url(text);
+        let link = PairingLink::new(LinkParts {
+            api: &api,
+            ..valid_parts()
+        })
+        .unwrap();
 
-    let link = PairingLink::new(LinkParts {
-        api: &api,
-        ..valid_parts()
-    })
-    .unwrap();
+        assert_eq!(link.api().as_str(), "https://example.com/", "{text}");
+        assert!(
+            link.encode()
+                .expose()
+                .contains("&api=https%3A%2F%2Fexample.com&"),
+            "{text}"
+        );
+    }
+}
 
-    assert_eq!(link.api().as_str(), "https://example.com/");
-    assert!(
-        link.encode()
-            .expose()
-            .contains("&api=https%3A%2F%2Fexample.com&")
-    );
+#[test]
+fn new_rejects_api_urls_with_other_paths() {
+    for text in [
+        "https://example.com/api/v1",
+        "https://example.com/api/",
+        "https://example.com/other",
+    ] {
+        let api = url(text);
+        assert_eq!(
+            PairingLink::new(LinkParts {
+                api: &api,
+                ..valid_parts()
+            })
+            .map(|_| ()),
+            Err(PairingLinkError::InvalidApi),
+            "{text}"
+        );
+    }
 }
 
 #[test]
