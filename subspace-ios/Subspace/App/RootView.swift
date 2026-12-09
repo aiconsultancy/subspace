@@ -5,6 +5,18 @@ struct RootView: View {
     @State private var selection: AppSection? = AppSection.defaultSelection
 
     var body: some View {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-channels-ui-testing") {
+            ChannelsView(service: FakeChannelsService())
+        } else {
+            navigation
+        }
+        #else
+        navigation
+        #endif
+    }
+
+    @ViewBuilder private var navigation: some View {
         if sizeClass == .regular {
             NavigationSplitView {
                 List(AppSection.allCases, selection: $selection) { section in
