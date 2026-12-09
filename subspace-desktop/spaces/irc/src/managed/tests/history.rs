@@ -11,11 +11,11 @@ use subspace_framework::dashboard::full_text::{Filters, Query, Ranking, RecordQu
 use super::support::{Api, TestEnv, connect, fleets, member_of, person, settle};
 use crate::fixtures::{channel, message};
 use crate::hub::{self, Hub};
-use crate::initiatives::Endpoint;
 use crate::managed::ids::network_id;
 use crate::store::tests::{recent, service};
 use crate::store::{self, Link, Op};
 use crate::tests::{mount_hub, settings};
+use subspace_irc_core::endpoint::Endpoint;
 
 fn nav(network: &NetworkId) -> BufferKey {
     BufferKey {

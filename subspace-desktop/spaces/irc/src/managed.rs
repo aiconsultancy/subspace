@@ -32,9 +32,9 @@ pub(crate) use ids::reserved;
 pub(crate) use plan::{Server, same_server};
 
 use crate::hub::Hub;
-use crate::initiatives::Endpoint;
 use env::Env;
 use source::Binding;
+use subspace_irc_core::endpoint::Endpoint;
 
 /// The account's side of the hub: who is signed in, this install's
 /// device, the account's servers and the networks last derived.

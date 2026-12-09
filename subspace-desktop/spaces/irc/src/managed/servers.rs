@@ -11,7 +11,7 @@ use subspace_api_client::Error;
 
 use super::login::{ServerLogin, Unavailable};
 use super::plan::{Server, same_endpoint};
-use crate::initiatives::Endpoint;
+use subspace_irc_core::endpoint::Endpoint;
 
 const RETRY_FIRST: Duration = Duration::from_secs(5);
 const RETRY_MAX: Duration = Duration::from_secs(300);
@@ -170,8 +170,8 @@ mod tests {
     use subspace_api_client::Error;
 
     use super::{Servers, Unavailable};
-    use crate::initiatives::Endpoint;
     use crate::managed::plan::Server;
+    use subspace_irc_core::endpoint::Endpoint;
 
     fn server(host: &str) -> Server {
         Server {

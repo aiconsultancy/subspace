@@ -8,7 +8,8 @@ use subspace_api_client::{
 };
 use subspace_framework::contracts::issues::recognition::ReferenceRecognizer;
 
-use crate::initiatives::{Endpoint, channel_names};
+use crate::initiatives::channel_names;
+use subspace_irc_core::endpoint::Endpoint;
 
 pub(super) struct Routes<'a> {
     client: &'a Client,

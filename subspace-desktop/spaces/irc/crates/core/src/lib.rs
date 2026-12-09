@@ -4,6 +4,7 @@
 
 #![warn(unreachable_pub, unnameable_types)]
 
+pub mod endpoint;
 pub mod lines;
 pub mod nick;
 pub mod state;

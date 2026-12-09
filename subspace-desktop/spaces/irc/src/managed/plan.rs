@@ -7,7 +7,7 @@ use subspace_client_irc::{CredentialSource, NetworkConfig, NetworkId, Sasl};
 
 use super::device::sasl_username;
 use super::ids::network_id;
-use crate::initiatives::{Endpoint, comparable_host};
+use subspace_irc_core::endpoint::{Endpoint, comparable_host};
 
 /// One IRC server the account's fleets use.
 #[derive(Clone, Debug, PartialEq, Eq)]

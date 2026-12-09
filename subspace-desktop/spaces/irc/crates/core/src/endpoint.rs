@@ -16,15 +16,15 @@ const NAME_MAX: usize = 253;
 const TLS_PORT: u16 = 6697;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Endpoint {
-    pub(crate) host: String,
-    pub(crate) port: u16,
-    pub(crate) tls: bool,
+pub struct Endpoint {
+    pub host: String,
+    pub port: u16,
+    pub tls: bool,
 }
 
 impl Endpoint {
     /// `irc://host[:port]` or `ircs://host[:port]`.
-    pub(crate) fn parse(value: &str) -> Option<Self> {
+    pub fn parse(value: &str) -> Option<Self> {
         let (tls, rest) = match value.trim().split_once("://")? {
             ("irc", rest) => (false, rest),
             ("ircs", rest) => (true, rest),
@@ -49,21 +49,18 @@ impl Endpoint {
     /// fleet, or `None` while its assigned fleet's server is unknown (for
     /// example after a failed fleet lookup), so nothing joins its channels on
     /// another fleet's network.
-    pub(crate) fn for_initiative(
-        initiative: Option<&MemberInitiative>,
-        default: &Self,
-    ) -> Option<Self> {
+    pub fn for_initiative(initiative: Option<&MemberInitiative>, default: &Self) -> Option<Self> {
         initiative
             .filter(assigned)
             .map_or_else(|| Some(default.clone()), Self::for_primary_fleet)
     }
 
-    pub(crate) fn for_primary_fleet(initiative: &MemberInitiative) -> Option<Self> {
+    pub fn for_primary_fleet(initiative: &MemberInitiative) -> Option<Self> {
         Self::from_fleet(initiative.fleet.as_ref()?)
     }
 
     /// The fleet's IRC server, with its host in the form used for comparison.
-    pub(crate) fn from_fleet(fleet: &Fleet) -> Option<Self> {
+    pub fn from_fleet(fleet: &Fleet) -> Option<Self> {
         Some(Self {
             host: comparable_host(fleet.irc_host.as_deref().filter(|host| !host.is_empty())?),
             port: fleet.irc_port?,
@@ -72,13 +69,13 @@ impl Endpoint {
     }
 
     /// The app's default, from `SUBSPACE_IRC_ENDPOINT` or the local server.
-    pub(crate) fn configured() -> Self {
+    pub fn configured() -> Self {
         resolve(std::env::var(ENDPOINT_ENV).ok().as_deref())
     }
 
     /// A configured network on this server. Certificate checks may only be
     /// relaxed for a loopback server, such as a local self-signed one.
-    pub(crate) fn matches(&self, network: &NetworkConfig) -> bool {
+    pub fn matches(&self, network: &NetworkConfig) -> bool {
         comparable_host(&network.host) == self.host
             && network.port == self.port
             && network.tls == self.tls
@@ -88,16 +85,16 @@ impl Endpoint {
     /// Whether a login may be sent to it: a host that is a DNS name or an
     /// IP literal (no whitespace, control characters, `/`, `@` or port) and
     /// a port from 1 to 65535. Only where a login is about to go.
-    pub(crate) fn sendable(&self) -> bool {
+    pub fn sendable(&self) -> bool {
         self.port != 0 && (self.host.parse::<std::net::IpAddr>().is_ok() || dns_name(&self.host))
     }
 
     /// Whether the server is on this computer.
-    pub(crate) fn is_loopback(&self) -> bool {
+    pub fn is_loopback(&self) -> bool {
         loopback(&self.host)
     }
 
-    pub(crate) fn label(&self) -> String {
+    pub fn label(&self) -> String {
         let scheme = if self.tls { "ircs" } else { "irc" };
         format!("{scheme}://{}:{}", self.host, self.port)
     }
@@ -123,7 +120,7 @@ fn resolve(value: Option<&str>) -> Endpoint {
 /// lower case, without a final dot or IPv6 brackets, and an IP literal as
 /// Rust writes it. Total: any host has one, so everything that matched
 /// ignoring ASCII case still matches.
-pub(crate) fn comparable_host(host: &str) -> String {
+pub fn comparable_host(host: &str) -> String {
     let host = host.trim_start_matches('[').trim_end_matches(']');
     let host = host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase();
     host.parse::<std::net::IpAddr>()
@@ -160,7 +157,7 @@ fn loopback(host: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{Endpoint, resolve};
-    use crate::fixtures::config;
+    use crate::test_support::fixtures::config;
     use subspace_api_client::model::MemberInitiative;
 
     fn initiative(fleet: &str) -> MemberInitiative {

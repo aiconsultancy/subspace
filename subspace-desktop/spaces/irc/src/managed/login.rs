@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use subspace_api_client::{Client, Error, IrcCredential};
 use subspace_framework::core::Secret;
 
-use crate::initiatives::Endpoint;
+use subspace_irc_core::endpoint::Endpoint;
 
 /// A kept login is asked for again this long before it expires.
 const RENEW_BEFORE: Duration = Duration::from_secs(60);
@@ -303,7 +303,7 @@ mod tests {
     #[test]
     fn only_a_request_made_says_whether_the_api_was_reached() {
         use super::ServerLogin;
-        use crate::initiatives::Endpoint;
+        use subspace_irc_core::endpoint::Endpoint;
         // Nothing listens on the discard port on loopback.
         let client = subspace_api_client::Client::loopback("http://127.0.0.1:9/api", None).unwrap();
         let login = ServerLogin::new(&Endpoint::parse("ircs://irc.example.test:6697").unwrap());

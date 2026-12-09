@@ -205,7 +205,7 @@ fn delivery_requires_the_exact_joined_channel_and_sends_each_event_once(cx: &mut
 
             let target = BufferKey { network: network.clone(), target: Target::Channel(CHANNEL.into()) };
             hub.ingest(vec![Event::Joined { buffer: target.clone() }], time, cx);
-            let endpoint = Some(crate::initiatives::Endpoint::parse("ircs://other.example.test:6697").unwrap());
+            let endpoint = Some(subspace_irc_core::endpoint::Endpoint::parse("ircs://other.example.test:6697").unwrap());
             let remote_route = Route { endpoint, ..route() };
             deliver(hub, &wanted, vec![Notice::merged(REPO, 7, remote_route, time)], cx);
             assert!(!hub.sent().iter().any(|command| matches!(command, Command::SendAll { .. })));

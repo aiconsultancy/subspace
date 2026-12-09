@@ -10,7 +10,7 @@ use sha2::{Digest as _, Sha256};
 use subspace_client_irc::NetworkId;
 use subspace_framework::dashboard::full_text::Document;
 
-use crate::initiatives::Endpoint;
+use subspace_irc_core::endpoint::Endpoint;
 
 /// The start of every account network's id, kept from saved networks.
 const ACCOUNT_PREFIX: &str = "@account.";
@@ -79,7 +79,7 @@ mod tests {
     use subspace_framework::dashboard::full_text::Document;
 
     use super::{digest, hidden, network_id, reserved};
-    use crate::initiatives::Endpoint;
+    use subspace_irc_core::endpoint::Endpoint;
 
     fn endpoint(host: &str, tls: bool) -> Endpoint {
         Endpoint {
