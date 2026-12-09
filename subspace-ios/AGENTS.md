@@ -39,6 +39,8 @@ folder. `make check` enforces this and requires subsystem guidance files.
 app through the UI test runner. Area ownership is recorded in
 `TestPlans/tiers.json`. Add or update a test with every behaviour change; run
 `make check`, `make test` and, for launch or presentation changes, `make smoke`.
+These targets build the shared core first; use `make lint-checks` for checks
+that do not require Cargo or Xcode.
 
 ## Docs
 

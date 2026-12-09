@@ -8,9 +8,11 @@ presentation separate. The state architecture remains a deliberate design
 decision; this shell uses plain SwiftUI and Observation where state is needed.
 
 `core/` is the independent Rust workspace for shared domain logic, exposed to
-Swift through UniFFI and an XCFramework. Regenerate the bindings with
-`make core`. Pairing secrets stay in a single shared `Secret` allocation inside
-`PairingSecrets` and are exposed only via `exposeInvite` and `exposeKey`, which
+Swift through UniFFI and an XCFramework. `make core` lets Cargo rebuild shared
+inputs and regenerates bindings and the XCFramework when needed. Project,
+build, test and check targets run it first. Pairing secrets stay in a single
+shared `Secret` allocation inside `PairingSecrets` and are exposed only via
+`exposeInvite` and `exposeKey`, which
 return a fresh `String` on each call. Callers must move those strings straight
 into the Keychain and never log or retain them elsewhere.
 

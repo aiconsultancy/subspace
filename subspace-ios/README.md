@@ -13,8 +13,8 @@ supports iOS 18 and presents Channels, Issues and Settings entry points.
 
 Run `mise install` once, then use `make help` to list tasks. `make core` builds
 the ignored Rust XCFramework and UniFFI Swift bindings for device and simulator.
-`make project` generates the ignored Xcode project; `make build` builds for a generic
-simulator destination; `make test` runs the Unit plan; `make smoke` runs the
+`make project` builds the core and generates the ignored Xcode project;
+`make build` builds for a generic simulator destination; `make test` runs the Unit plan; `make smoke` runs the
 Smoke UI launch plan; `make lint-checks` validates layout, documentation
 links and checker tests without Xcode; `make check` runs those checks and
 builds; `make clean` removes generated output. Simulator tests select the
@@ -42,8 +42,10 @@ The generated bindings use UniFFI's static-library metadata mode, so the core
 does not build an extra `cdylib`.
 
 UniFFI is pinned at 0.29.4 in the crate manifest. Generated Swift, headers and
-the XCFramework are build output and are git-ignored; CI regenerates them with
-`make core` before `make check`. If a local Xcode build says the framework is
-missing or stale, run `make core` from this directory. Pairing invite and coordinator
-key values are returned together in `PairingSecrets`; the app should transfer
+the XCFramework are build output and are git-ignored. `make project`, `make build`,
+`make test` and `make check` build the core first; Cargo tracks shared inputs and
+the bindings and XCFramework are regenerated when needed. If a direct Xcode
+build says the framework is missing or stale, run `make core` from this directory.
+Pairing invite and coordinator key values are returned together in
+`PairingSecrets`; the app should transfer
 them directly to Keychain and must not log them.

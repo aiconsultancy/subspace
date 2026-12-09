@@ -3,8 +3,6 @@ from pathlib import Path
 from importlib.util import module_from_spec, spec_from_file_location
 import tempfile
 import unittest
-import shutil
-import subprocess
 
 SCRIPTS = Path(__file__).parent
 
@@ -47,66 +45,6 @@ def make_tree(root: Path) -> None:
 
 
 class ProjectChecks(unittest.TestCase):
-    def test_core_stamp_rejects_missing_and_changed_inputs(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            repo_root = Path(temporary)
-            root = repo_root / "subspace-ios"
-            shared = repo_root / "shared"
-            vectors = repo_root / "subspace-desktop/clients/subspace-api/tests/pairing_link_vectors.json"
-            for folder in (
-                "scripts",
-                "core/src",
-                "Generated/Swift",
-                "Generated/SubspaceCore.xcframework",
-            ):
-                (root / folder).mkdir(parents=True, exist_ok=True)
-            (shared / "src").mkdir(parents=True, exist_ok=True)
-            vectors.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy(SCRIPTS / "core-stamp.py", root / "scripts/core-stamp.py")
-            (shared / "Cargo.toml").write_text(
-                '[package]\nname = "shared"\nversion = "0.1.0"\nedition = "2024"\n'
-            )
-            (shared / "src/lib.rs").write_text("pub fn helper() {}\n")
-            (root / "core/Cargo.toml").write_text(
-                '[package]\nname = "sample"\nversion = "0.1.0"\nedition = "2024"\n\n'
-                '[dependencies]\nshared = { path = "../../shared" }\n\n[workspace]\n'
-            )
-            (root / "core/Cargo.lock").write_text(
-                'version = 4\n\n[[package]]\nname = "sample"\nversion = "0.1.0"\n'
-                'dependencies = [\n "shared",\n]\n\n[[package]]\nname = "shared"\n'
-                'version = "0.1.0"\n'
-            )
-            (root / "core/src/lib.rs").write_text("pub fn entry() { shared::helper(); }\n")
-            for name in (
-                "core/uniffi-bindgen.rs",
-                "Project.swift",
-                "scripts/build-core.sh",
-                "Generated/Swift/subspace_mobile_core.swift",
-            ):
-                (root / name).write_text("original")
-            vectors.write_text("{}\n")
-
-            command = ["python3", str(root / "scripts/core-stamp.py")]
-            missing = subprocess.run(command + ["check"], capture_output=True, text=True)
-            self.assertNotEqual(missing.returncode, 0)
-            self.assertIn("Run `make core`", missing.stderr)
-
-            subprocess.run(command + ["write"], check=True)
-            self.assertEqual(subprocess.run(command + ["check"]).returncode, 0)
-
-            for target in (
-                root / "core/src/lib.rs",
-                shared / "src/lib.rs",
-                vectors,
-            ):
-                previous = target.read_text()
-                target.write_text(previous + "// changed\n")
-                stale = subprocess.run(command + ["check"], capture_output=True, text=True)
-                self.assertNotEqual(stale.returncode, 0)
-                self.assertIn("Run `make core`", stale.stderr)
-                target.write_text(previous)
-                self.assertEqual(subprocess.run(command + ["check"]).returncode, 0)
-
     def test_valid_tree_passes(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
