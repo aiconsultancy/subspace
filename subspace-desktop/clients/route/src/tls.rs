@@ -17,11 +17,12 @@
 use std::sync::Arc;
 
 use rustls::{
-    ClientConfig,
-    client::danger::ServerCertVerifier,
-    crypto::CryptoProvider,
-    pki_types::{CertificateDer, ServerName},
+    ClientConfig, DigitallySignedStruct, SignatureScheme,
+    client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
+    crypto::{CryptoProvider, verify_tls12_signature, verify_tls13_signature},
+    pki_types::{CertificateDer, ServerName, UnixTime},
 };
+use sha2::{Digest, Sha256};
 
 use crate::PrivateCa;
 
@@ -38,8 +39,14 @@ pub fn server_verifier(
     provider: Arc<CryptoProvider>,
 ) -> Result<Arc<dyn ServerCertVerifier>, rustls::Error> {
     if let Some(ca) = ca {
+        let Some(certificate) = &ca.certificate else {
+            return Ok(Arc::new(PresentedRootVerifier {
+                fingerprint: ca.fingerprint,
+                provider,
+            }));
+        };
         let mut roots = rustls::RootCertStore::empty();
-        roots.add(ca.certificate().clone())?;
+        roots.add(certificate.clone())?;
         let verifier =
             rustls::client::WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider)
                 .build()
@@ -47,6 +54,119 @@ pub fn server_verifier(
         return Ok(verifier);
     }
     system_verifier(extra_roots, provider)
+}
+
+/// Why a fingerprint-pinned server's presented chain has no matching root.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum RootError {
+    #[error("The server did not send a self-signed root certificate")]
+    Missing,
+    #[error("The server sent a different root certificate")]
+    Mismatch,
+}
+
+/// Recover the typed root error through I/O and transport wrappers.
+// qual:allow(coupling, deh) reason: "Rustls wraps its typed verifier error in OtherError."
+pub fn root_error(mut error: &(dyn std::error::Error + 'static)) -> Option<RootError> {
+    loop {
+        if let Some(rustls::Error::Other(inner)) = error.downcast_ref::<rustls::Error>() {
+            return inner.0.downcast_ref::<RootError>().copied();
+        }
+        error = error.source()?;
+    }
+}
+
+#[derive(Debug)]
+struct PresentedRootVerifier {
+    fingerprint: [u8; crate::ca::FINGERPRINT_BYTES],
+    provider: Arc<CryptoProvider>,
+}
+
+impl ServerCertVerifier for PresentedRootVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        ocsp: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        let roots = std::iter::once(end_entity)
+            .chain(intermediates)
+            .filter(|cert| {
+                let Ok((remaining, certificate)) =
+                    x509_parser::parse_x509_certificate(cert.as_ref())
+                else {
+                    return false;
+                };
+                remaining.is_empty()
+                    && certificate.is_ca()
+                    && certificate.subject() == certificate.issuer()
+                    && certificate.verify_signature(None).is_ok()
+            });
+        let mut found_root = false;
+        for root in roots {
+            found_root = true;
+            let hash: [u8; crate::ca::FINGERPRINT_BYTES] = Sha256::digest(root.as_ref()).into();
+            if hash != self.fingerprint {
+                continue;
+            }
+            let mut store = rustls::RootCertStore::empty();
+            store.add(root.clone().into_owned())?;
+            let verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(
+                Arc::new(store),
+                Arc::clone(&self.provider),
+            )
+            .build()
+            .map_err(|error| rustls::Error::General(error.to_string()))?;
+            let chain: Vec<_> = intermediates
+                .iter()
+                .filter(|cert| cert.as_ref() != root.as_ref())
+                .cloned()
+                .collect();
+            return verifier.verify_server_cert(end_entity, &chain, server_name, ocsp, now);
+        }
+        let error = if found_root {
+            RootError::Mismatch
+        } else {
+            RootError::Missing
+        };
+        Err(rustls::Error::Other(rustls::OtherError(Arc::new(error))))
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        signature: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        verify_tls12_signature(
+            message,
+            cert,
+            signature,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        signature: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        verify_tls13_signature(
+            message,
+            cert,
+            signature,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.provider
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
 }
 
 #[cfg(target_vendor = "apple")]

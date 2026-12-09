@@ -2584,6 +2584,7 @@ dependencies = [
  "sha2",
  "thiserror",
  "tokio",
+ "x509-parser",
 ]
 
 [[package]]

@@ -1,5 +1,61 @@
 use super::server_name;
 use rustls::pki_types::ServerName;
+use std::sync::Arc;
+use subspace_proxy_fixture::{tls_destination, tls_destination_with_root};
+
+#[tokio::test]
+async fn presented_root_is_pinned_and_the_host_is_checked() {
+    let destination = tls_destination_with_root("127.0.0.1", None).await;
+    let missing = tls_destination("127.0.0.1", None).await;
+    let pin = crate::PrivateCa::from_fingerprint(&destination.ca_fingerprint).unwrap();
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let verifier = super::server_verifier(Some(&pin), Vec::new(), provider).unwrap();
+    let name = super::server_name("127.0.0.1").unwrap();
+    let wrong = super::server_name("localhost").unwrap();
+    let now = rustls::pki_types::UnixTime::now();
+    assert!(
+        verifier
+            .verify_server_cert(
+                &destination.leaf_der,
+                std::slice::from_ref(&destination.ca_der),
+                &name,
+                &[],
+                now
+            )
+            .is_ok()
+    );
+    let missing_error = verifier
+        .verify_server_cert(&missing.leaf_der, &[], &name, &[], now)
+        .unwrap_err();
+    assert_eq!(
+        super::root_error(&missing_error),
+        Some(super::RootError::Missing)
+    );
+    let mismatch = verifier
+        .verify_server_cert(
+            &missing.leaf_der,
+            std::slice::from_ref(&missing.ca_der),
+            &name,
+            &[],
+            now,
+        )
+        .unwrap_err();
+    assert_eq!(
+        super::root_error(&mismatch),
+        Some(super::RootError::Mismatch)
+    );
+    assert!(
+        verifier
+            .verify_server_cert(
+                &destination.leaf_der,
+                std::slice::from_ref(&destination.ca_der),
+                &wrong,
+                &[],
+                now
+            )
+            .is_err()
+    );
+}
 
 #[test]
 fn one_name_for_the_proxy_request_and_the_certificate_check() {

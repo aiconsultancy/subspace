@@ -10352,6 +10352,7 @@ dependencies = [
  "subspace-proxy-fixture",
  "thiserror 2.0.21",
  "tokio",
+ "x509-parser",
 ]
 
 [[package]]

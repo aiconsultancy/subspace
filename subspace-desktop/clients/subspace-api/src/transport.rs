@@ -38,6 +38,10 @@ pub enum Error {
     InvalidRequest,
     #[error("The device key could not sign the request.")]
     SigningFailed,
+    #[error("The server did not send its private root certificate.")]
+    MissingRoot,
+    #[error("The server sent a different private root certificate.")]
+    RootMismatch,
     #[error("Choose an organisation from the Organisation menu in Issues.")]
     OrganisationNeeded,
 }
