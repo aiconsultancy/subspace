@@ -4,6 +4,7 @@ use crate::{
     fetch::Fetch,
     load::mapping,
     model::{RunTarget, Snapshot},
+    test_support::search_visibility,
     writes::Operation,
 };
 use gpui_kit::{Context, Task, TestAppContext, Window};
@@ -46,6 +47,7 @@ fn board(window: &mut Window, cx: &mut Context<Actions>) -> Actions {
 
 #[gpui_kit::test]
 fn visible_actions_off_skips_poll_requests_but_manual_reload_works(cx: &mut TestAppContext) {
+    let _visibility = search_visibility();
     cx.update(|cx| {
         gpui_kit::init(cx);
         prefs::init_file(None, cx);
@@ -68,6 +70,7 @@ fn visible_actions_off_skips_poll_requests_but_manual_reload_works(cx: &mut Test
 
 #[gpui_kit::test]
 fn saved_actions_toggle_takes_effect_on_the_existing_board(cx: &mut TestAppContext) {
+    let _visibility = search_visibility();
     cx.update(|cx| {
         gpui_kit::init(cx);
         prefs::init_file(None, cx);
@@ -93,6 +96,7 @@ fn saved_actions_toggle_takes_effect_on_the_existing_board(cx: &mut TestAppConte
 fn a_write_during_a_full_load_keeps_the_load_and_refreshes_the_run_after_it(
     cx: &mut TestAppContext,
 ) {
+    let _visibility = search_visibility();
     cx.update(|cx| {
         gpui_kit::init(cx);
         prefs::init_file(None, cx);
@@ -119,6 +123,7 @@ fn a_write_during_a_full_load_keeps_the_load_and_refreshes_the_run_after_it(
 
 #[gpui_kit::test]
 fn a_requested_repository_refresh_waits_for_polling_and_coalesces(cx: &mut TestAppContext) {
+    let _visibility = search_visibility();
     cx.update(|cx| {
         gpui_kit::init(cx);
         prefs::init_file(None, cx);
@@ -147,6 +152,7 @@ fn a_requested_repository_refresh_waits_for_polling_and_coalesces(cx: &mut TestA
 
 #[gpui_kit::test]
 fn results_without_an_account_end_the_fetch(cx: &mut TestAppContext) {
+    let _visibility = search_visibility();
     cx.update(|cx| {
         gpui_kit::init(cx);
         prefs::init_file(None, cx);
