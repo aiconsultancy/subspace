@@ -68,6 +68,13 @@ class CaptureChecks(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "portrait"):
                 capture.verify_orientation(Path("iphone.png"), "iphone")
 
+    def test_rotation_strips_exif_again_before_later_resizing(self):
+        with patch.object(capture, "strip_png_exif") as strip, \
+                patch.object(capture, "image_dimensions", side_effect=[(1000, 2000), (2000, 1000)]), \
+                patch.object(capture.subprocess, "run"):
+            capture.normalise_orientation(Path("ipad.png"), "ipad")
+            self.assertEqual(strip.call_count, 2)
+
 
 AREAS = ["App", "Core", "Pairing", "Network", "Issues", "Channels", "Settings"]
 

@@ -104,6 +104,8 @@ def normalise_orientation(path: Path, device_label: str) -> None:
     width, height = image_dimensions(path)
     if device_label == "ipad" and width < height:
         subprocess.run(["sips", "--rotate", "270", str(path)], check=True, capture_output=True, text=True)
+        # sips writes EXIF orientation again; resizing must not apply it twice.
+        strip_png_exif(path)
     verify_orientation(path, device_label)
 
 
@@ -116,6 +118,7 @@ def downscale_if_needed(path: Path) -> None:
             capture_output=True,
             text=True,
         )
+        strip_png_exif(path)
         if image_dimensions(path)[0] > MAX_WIDTH_PX:
             raise RuntimeError(f"PNG exceeds the width limit or has unreadable width: {path}")
 
