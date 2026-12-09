@@ -66,9 +66,15 @@ retry or manage the lifecycle budget; `PairingModel` does.
   first request, so a second link, launch restoration or **Check again** cannot
   start beside it; Unpair and cancelling stop it. The retry loop redeems and
   confirms only with the link in its own pending record.
+- The device-clock expiry check runs again when an approved link reaches its
+  first request. While the profile is fetched, the screen shows the time left
+  on the link, ending at whichever of the monotonic and wall-clock deadlines
+  comes first, and offers **Cancel**.
 - Pending identities are saved in device-only Keychain storage before
   redemption and survive restarts. Redemption retries and confirmation share a
-  15-minute monotonic budget (reset on launch or **Check again**).
+  15-minute monotonic budget (reset on launch or **Check again**), checked before
+  every request. An unknown redemption answer shares the loop's tail: confirm
+  with `GET /api/v1/me`, then back off and retry the same invite and key.
 - After `GET /api/v1/me` succeeds, the confirmed identity is saved before the
   pending record or any earlier key is deleted. If that save fails, the app
   keeps the pending identity, says so and offers **Check again**.

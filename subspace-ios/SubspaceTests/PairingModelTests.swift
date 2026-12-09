@@ -74,6 +74,39 @@ final class PairingModelTests: XCTestCase {
         XCTAssertTrue(notice?.message.contains("expired") == true)
     }
 
+    func testRechecksExpiryWhenTheApprovedLinkReachesItsFirstRequest() async throws {
+        let (model, service, store, wallClock, _, _) = makeHarness()
+
+        await model.openLink(makeLink(), source: .external)
+        let link = try XCTUnwrap(model.linkAwaitingApproval)
+        wallClock.advance(by: 15 * 60)
+        await model.approveLink(link)?.value
+
+        XCTAssertEqual(service.profileCallCount, 0)
+        XCTAssertNil(try store.loadPendingRecord())
+        guard case .unpaired(let notice) = model.state else {
+            return XCTFail("Expected unpaired state, got \(model.state)")
+        }
+        XCTAssertTrue(notice?.message.contains("expired") == true)
+    }
+
+    func testShowsTheExpiryDeadlineWhileFetchingTheProfile() async throws {
+        let gate = TestGate()
+        let service = FakePairingService()
+        service.onFetchProfile = { await gate.wait() }
+        let (model, _, _, _, monotonicClock, _) = makeHarness(service: service)
+
+        let opening = Task { await model.openLink(makeLink(exp: 1_800_000_300)) }
+        await gate.waitForArrival()
+        XCTAssertEqual(model.linkExpiryRemaining(), 300)
+        monotonicClock.advance(by: .seconds(100))
+        XCTAssertEqual(model.linkExpiryRemaining(), 200)
+
+        await gate.open()
+        await opening.value
+        XCTAssertNil(model.linkExpiryRemaining())
+    }
+
     func testRefusesInvalidLinksAndStoresNothing() async throws {
         let (model, service, store, _, _, _) = makeHarness()
 
@@ -319,6 +352,32 @@ final class PairingModelTests: XCTestCase {
 
         await model.openLink(makeLink())
         XCTAssertTrue(model.isPaired)
+    }
+
+    func testChecksTheBudgetBeforeEachRequest() async throws {
+        let monotonicClock = TestMonotonicClock()
+        let service = FakePairingService(defaultRedeemOutcome: .unknown(apiDate: nil))
+        // The redemption request itself outlasts the shared budget.
+        service.onRedeemInvite = { monotonicClock.advance(by: .seconds(16 * 60)) }
+        let store = InMemoryPairingIdentityStore()
+        let model = PairingModel(
+            service: service,
+            store: store,
+            wallClock: TestWallClock(now: baseNow),
+            monotonicClock: monotonicClock,
+            sleeper: TestSleeper(monotonicClock: monotonicClock),
+            pasteboard: TestPasteboard(value: nil),
+            deviceLabelProvider: TestDeviceLabelProvider(label: "iPhone (Test Phone)")
+        )
+
+        await model.openLink(makeLink())
+
+        XCTAssertEqual(service.redeemCalls.count, 1)
+        XCTAssertTrue(service.confirmCalls.isEmpty)
+        guard case .unresolved = model.state else {
+            return XCTFail("Expected unresolved state, got \(model.state)")
+        }
+        XCTAssertNotNil(try store.loadPendingRecord())
     }
 
     func testOtherDefiniteRefusalContinuesConfirmingWithMe() async throws {

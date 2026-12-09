@@ -69,10 +69,7 @@ struct PairingView: View {
             unpairedView(notice: PairingNotice(kind: .error, message: message))
 
         case .fetchingProfile(let api, _):
-            progressCard(
-                title: "Connecting to deployment",
-                message: "Reading pairing profile from \(api)…"
-            )
+            fetchingProfileCard(api: api)
 
         case .confirming(let pending, let statusMessage):
             confirmingCard(pending: pending, statusMessage: statusMessage)
@@ -185,21 +182,42 @@ struct PairingView: View {
         .background(.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 16))
     }
 
-    private func progressCard(title: String, message: String) -> some View {
+    private func fetchingProfileCard(api: String) -> some View {
         VStack(spacing: 16) {
             ProgressView()
                 .controlSize(.large)
-            Text(title)
+            Text("Connecting to deployment")
                 .font(.headline)
-            Text(message)
+            Text("Reading pairing profile from \(api)…")
                 .font(.body)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .accessibilityIdentifier("pairing.statusText")
+
+            TimelineView(.periodic(from: .now, by: 1)) { _ in
+                if let remaining = model.linkExpiryRemaining() {
+                    Text(expiryText(remaining: remaining))
+                        .font(.footnote.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("pairing.expiryText")
+                }
+            }
+
+            Button("Cancel", role: .cancel) {
+                model.cancel()
+            }
+            .accessibilityIdentifier("pairing.cancelButton")
         }
         .padding(24)
         .frame(maxWidth: .infinity)
         .background(.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private func expiryText(remaining: TimeInterval) -> String {
+        guard remaining > 0 else { return "This link has expired." }
+        let formatted = Duration.seconds(Int(remaining.rounded(.up)))
+            .formatted(.time(pattern: .minuteSecond))
+        return "Link expires in \(formatted)"
     }
 
     private func confirmingCard(pending: PendingPairingIdentity, statusMessage: String) -> some View {

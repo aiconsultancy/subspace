@@ -79,6 +79,10 @@ final class PairingModel {
     static let expirySkewAllowanceSeconds: TimeInterval = 5 * 60
     static let sharedBudgetDuration: Duration = .seconds(15 * 60)
     static let systemTrustAdvice = "If the deployment uses a private root certificate, install it from your deployment's administrator, never from this failed connection. If you install it by hand, enable it under Settings › General › About › Certificate Trust Settings. A root installed by device management needs no separate trust step."
+    static let expiredNotice = PairingNotice(
+        kind: .error,
+        message: "This pairing link has expired. Request a new link from Desktop and try again."
+    )
     static let administratorRecoveryText = "If pairing still cannot be confirmed, ask an administrator to confirm that the original invite can no longer be redeemed and that this pending device is not active before trying a new link."
 
     private let service: any PairingService
@@ -95,7 +99,6 @@ final class PairingModel {
     /// link that would replace the paired identity.
     private(set) var linkAwaitingApproval: ParsedPairingLink?
     private(set) var isUnpairing = false
-    private(set) var lastUnpairOutcome: UnpairOutcome?
 
     private struct PendingCleanup {
         let references: Set<String>
@@ -110,6 +113,13 @@ final class PairingModel {
     private var activeTask: Task<Void, Never>?
 
     var isAvailable: Bool { service.isAvailable }
+
+    /// Seconds left on the link while its profile is fetched, ending on whichever of the
+    /// monotonic and wall-clock deadlines comes first (task 09).
+    func linkExpiryRemaining() -> TimeInterval? {
+        guard case .fetchingProfile(_, let deadline) = state else { return nil }
+        return deadline.remainingSeconds(wallNow: wallClock.now(), monotonicNow: monotonicClock.now())
+    }
 
     var isPaired: Bool {
         if case .paired = state { return true }
@@ -240,12 +250,7 @@ final class PairingModel {
         // REQ-04: refuse an expired link before any request (device clock > 5 minutes past exp).
         let now = wallClock.now()
         if isExpiredPastAllowance(expiresAt: parsed.expiresAt, referenceTime: now) {
-            setUnpairedOrBannerNotice(
-                PairingNotice(
-                    kind: .error,
-                    message: "This pairing link has expired. Request a new link from Desktop and try again."
-                )
-            )
+            setUnpairedOrBannerNotice(Self.expiredNotice)
             return
         }
 
@@ -351,8 +356,6 @@ final class PairingModel {
             )
         }
 
-        lastUnpairOutcome = outcome
-
         let message: String
         let advice: String
         switch outcome {
@@ -431,10 +434,6 @@ final class PairingModel {
         }
     }
 
-    func dismissTransientBanner() {
-        transientBanner = nil
-    }
-
     // MARK: - Attempts
 
     /// Reserves the attempt synchronously and runs it in a task that `cancel()` and Unpair stop.
@@ -484,6 +483,12 @@ final class PairingModel {
     }
 
     private func startPairing(with link: ParsedPairingLink, token: UUID) async {
+        // REQ-04: the link may have waited for approval, so check the device clock again at the
+        // first request boundary.
+        guard !isExpiredPastAllowance(expiresAt: link.expiresAt, referenceTime: wallClock.now()) else {
+            restoreOrFailUnpaired(Self.expiredNotice)
+            return
+        }
         let initialDeadline = PairingExpiryDeadline(
             expiresAt: link.expiresAt,
             referenceNow: wallClock.now(),
@@ -509,12 +514,7 @@ final class PairingModel {
 
             // REQ-04: before redeeming, check again against API Date (or device clock if missing).
             if isExpiredPastAllowance(expiresAt: link.expiresAt, referenceTime: referenceNow) {
-                restoreOrFailUnpaired(
-                    PairingNotice(
-                        kind: .error,
-                        message: "This pairing link has expired. Request a new link from Desktop and try again."
-                    )
-                )
+                restoreOrFailUnpaired(Self.expiredNotice)
                 return
             }
 
@@ -612,8 +612,9 @@ final class PairingModel {
             enterUnresolved(pending: pending)
             return
         }
-        let budgetStart = monotonicClock.now()
-        let budgetDeadline = budgetStart + Self.sharedBudgetDuration
+        // REQ-04: redemption retries and confirmation share one budget on a clock that ignores
+        // wall-clock changes, checked before every request.
+        let budgetDeadline = monotonicClock.now() + Self.sharedBudgetDuration
         var retryAttempt = 0
 
         state = .confirming(
@@ -622,8 +623,11 @@ final class PairingModel {
         )
 
         while isCurrent(token) {
-            // Check whether the invite still needs redemption.
             if !pending.redemptionSettled {
+                guard monotonicClock.now() < budgetDeadline else {
+                    enterUnresolved(pending: pending)
+                    return
+                }
                 let redeemOutcome = await service.redeemInvite(
                     link: link,
                     deviceKey: pending.deviceKey,
@@ -632,32 +636,20 @@ final class PairingModel {
                 guard isCurrent(token) else { return }
 
                 switch redeemOutcome {
-                case .success:
+                case .success, .definiteRefusal, .unauthorisedWithCheckedToken, .inviteUnusable:
+                    // REQ-04: a definite answer settles the invite but not the device. Only
+                    // pairing-invite-unusable can later unlock a new link; any other definite
+                    // answer (such as 400 or 409) continues by confirming within the budget.
                     pending.redemptionSettled = true
+                    if case .inviteUnusable = redeemOutcome {
+                        pending.inviteRefusedAsUnusable = true
+                    }
                     try? store.savePendingRecord(PendingPairingRecord(identity: pending, rawLink: record.rawLink))
                     state = .confirming(
                         pending: pending,
-                        statusMessage: "Confirming device identity with \(pending.api)…"
-                    )
-
-                case .inviteUnusable:
-                    // REQ-04: pairing-invite-unusable settles the invite, not the device.
-                    pending.inviteRefusedAsUnusable = true
-                    pending.redemptionSettled = true
-                    try? store.savePendingRecord(PendingPairingRecord(identity: pending, rawLink: record.rawLink))
-                    state = .confirming(
-                        pending: pending,
-                        statusMessage: "Checking whether this device was already paired…"
-                    )
-
-                case .definiteRefusal, .unauthorisedWithCheckedToken:
-                    // REQ-04: any other definite answer (e.g. 400 or 409) does not discard the
-                    // pending key; continue by confirming with GET /api/v1/me within the budget.
-                    pending.redemptionSettled = true
-                    try? store.savePendingRecord(PendingPairingRecord(identity: pending, rawLink: record.rawLink))
-                    state = .confirming(
-                        pending: pending,
-                        statusMessage: "Confirming device identity with \(pending.api)…"
+                        statusMessage: pending.inviteRefusedAsUnusable
+                            ? "Checking whether this device was already paired…"
+                            : "Confirming device identity with \(pending.api)…"
                     )
 
                 case .deviceRevoked:
@@ -674,37 +666,24 @@ final class PairingModel {
                     return
 
                 case .unknown:
-                    // Response may have been lost after commit: check with a freshly signed /me.
-                    let checkResult = await performConfirmStep(pending: pending, link: link, token: token)
-                    switch checkResult {
-                    case .done:
-                        return
-                    case .continueRetrying:
-                        break
-                    }
-
-                    if !(await sleepWithinBudget(attempt: retryAttempt, deadline: budgetDeadline)) {
-                        guard isCurrent(token) else { return }
-                        enterUnresolved(pending: pending)
-                        return
-                    }
-                    retryAttempt += 1
-                    continue
+                    // The response may have been lost after the API committed: check with a
+                    // freshly signed GET /api/v1/me, then retry the same invite and key.
+                    break
                 }
             }
 
-            // Confirm with a freshly signed GET /api/v1/me.
-            let confirmResult = await performConfirmStep(pending: pending, link: link, token: token)
-            switch confirmResult {
-            case .done:
+            guard monotonicClock.now() < budgetDeadline else {
+                enterUnresolved(pending: pending)
                 return
-            case .continueRetrying:
-                break
+            }
+            if case .done = await performConfirmStep(pending: pending, link: link, token: token) {
+                return
             }
 
-            if !(await sleepWithinBudget(attempt: retryAttempt, deadline: budgetDeadline)) {
-                guard isCurrent(token) else { return }
-                enterUnresolved(pending: pending)
+            guard await sleepWithinBudget(attempt: retryAttempt, deadline: budgetDeadline) else {
+                if isCurrent(token) {
+                    enterUnresolved(pending: pending)
+                }
                 return
             }
             retryAttempt += 1
