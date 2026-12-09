@@ -12,6 +12,8 @@ use gpui_kit::{
     ParentElement as _, SharedString, Styled as _, div,
 };
 
+use subspace_core::text::safe_url;
+
 use crate::anchored::AnchoredContextMenuExt as _;
 
 /// A themed external resource link with native keyboard activation and a
@@ -123,9 +125,6 @@ fn link(
                 )
         })
 }
-
-// Kept until the apps that name it here move to `subspace_core::text`.
-pub use subspace_core::text::safe_url;
 
 type ExternalOpener = dyn Fn(&str) -> bool + Send + Sync;
 static EXTERNAL_OPENER: OnceLock<Box<ExternalOpener>> = OnceLock::new();

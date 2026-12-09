@@ -654,10 +654,11 @@ and the Find bar closes when the user returns from a detail page to the list.
 
 ## Links and navigation
 
-- **What**: `links::open` and `links::safe_url` let only `http`, `https` and
-  `mailto` leave the app; `links::copy` copies; `ServiceLink` puts a service
-  link on the detail panel; `reveal` shows a local file. Search citations go
-  through `SearchNavigation`, never the OS.
+- **What**: `links::open` lets only `http`, `https` and `mailto` leave the
+  app, as `core::text::safe_url` decides, which UI-free clients share;
+  `links::copy` copies; `ServiceLink` puts a service link on the detail
+  panel; `reveal` shows a local file. Search citations go through
+  `SearchNavigation`, never the OS.
 - **Cross-board references**: today the only shared reference model is the
   search index's `ReferenceIdentity` with `related_items`. There is no
   Framework call to open a GitHub item in the PRs board from another board.

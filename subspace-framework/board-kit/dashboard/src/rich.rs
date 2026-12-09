@@ -108,9 +108,6 @@ fn selected_or_fallback(selected: &str, fallback: &str) -> String {
     }
 }
 
-// Kept until the apps that name it here move to `subspace_core::text`.
-pub use subspace_core::text::escape_markdown;
-
 /// The rich text element for `source`. `id` must be unique in the view.
 pub fn rich_text(id: impl Into<ElementId>, format: Format, source: &str) -> RichText {
     rich_text_with_links(id, format, source, |_, _, _| false)
