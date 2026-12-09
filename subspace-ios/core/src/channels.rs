@@ -282,16 +282,16 @@ struct ClientInner {
     pump: Mutex<Option<JoinHandle<()>>>,
 }
 
-impl Drop for ClientInner {
-    fn drop(&mut self) {
-        shutdown_inner(self);
-    }
-}
-
 /// Owns the tokio-backed IRC runtime and Channels state for the iOS app.
 #[derive(uniffi::Object)]
 pub struct ChannelsClient {
     inner: Arc<ClientInner>,
+}
+
+impl Drop for ChannelsClient {
+    fn drop(&mut self) {
+        shutdown_inner(&self.inner);
+    }
 }
 
 #[uniffi::export]
@@ -551,13 +551,18 @@ impl ChannelsClient {
 fn shutdown_inner(inner: &ClientInner) {
     inner.stop.store(true, Ordering::SeqCst);
     wake_pump(inner);
+    let current_thread = std::thread::current().id();
     if let Ok(mut pump) = inner.pump.lock()
         && let Some(handle) = pump.take()
+        && handle.thread().id() != current_thread
     {
         let _ = handle.join();
     }
     if let Ok(mut runtime) = inner.runtime.lock() {
         *runtime = None;
+    }
+    if let Ok(mut observer) = inner.observer.lock() {
+        *observer = None;
     }
 }
 
@@ -573,13 +578,19 @@ fn run_pump(inner: &ClientInner) {
     let (lock, condvar) = &inner.wake;
     while !inner.stop.load(Ordering::SeqCst) {
         drain_once(inner);
-        let Ok(guard) = lock.lock() else {
+        if inner.stop.load(Ordering::SeqCst) {
+            break;
+        }
+        let Ok(mut guard) = lock.lock() else {
             break;
         };
-        let (mut guard, _) = match condvar.wait_timeout(guard, PUMP_POLL_INTERVAL) {
-            Ok(result) => result,
-            Err(poisoned) => poisoned.into_inner(),
-        };
+        if !*guard && !inner.stop.load(Ordering::SeqCst) {
+            let (next, _) = match condvar.wait_timeout(guard, PUMP_POLL_INTERVAL) {
+                Ok(result) => result,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            guard = next;
+        }
         *guard = false;
     }
     drain_once(inner);
@@ -1025,7 +1036,7 @@ fn convert_line_kind(kind: LineKind) -> IrcLineKind {
 mod tests {
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
-    use std::sync::{Arc, Condvar, Mutex, mpsc};
+    use std::sync::{Arc, Condvar, Mutex, Weak, mpsc};
     use std::time::{Duration, Instant};
 
     use super::{
@@ -1299,6 +1310,159 @@ mod tests {
         assert!(saw_privmsg);
 
         client.shutdown();
+        server_thread.join().unwrap();
+    }
+
+    fn spawn_handshake_server() -> (u16, mpsc::Receiver<()>, std::thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (eof_tx, eof_rx) = mpsc::channel::<()>();
+
+        let handle = std::thread::spawn(move || {
+            let (mut write_half, _) = listener.accept().unwrap();
+            let read_half = write_half.try_clone().unwrap();
+            let mut reader = BufReader::new(read_half);
+            let mut line = String::new();
+            let mut welcomed = false;
+            loop {
+                line.clear();
+                match reader.read_line(&mut line) {
+                    Ok(0) | Err(_) => {
+                        let _ = eof_tx.send(());
+                        break;
+                    }
+                    Ok(_) => {}
+                }
+                let trimmed = line.trim_end_matches(['\r', '\n']);
+                if trimmed == "CAP LS 302" {
+                    let _ = write_half.write_all(b":irc.test CAP * LS :message-tags\r\n");
+                } else if trimmed.starts_with("CAP REQ ") {
+                    let req = trimmed.strip_prefix("CAP REQ :").unwrap_or("");
+                    let _ =
+                        write_half.write_all(format!(":irc.test CAP * ACK :{req}\r\n").as_bytes());
+                } else if trimmed == "CAP END" && !welcomed {
+                    welcomed = true;
+                    let _ = write_half.write_all(
+                        b":irc.test 001 ada :Welcome to irc.test\r\n:irc.test 376 ada :End of MOTD\r\n",
+                    );
+                }
+            }
+        });
+
+        (port, eof_rx, handle)
+    }
+
+    fn local_network_config(port: u16) -> IrcNetworkConfig {
+        IrcNetworkConfig {
+            id: "local".to_owned(),
+            name: "Local".to_owned(),
+            host: "127.0.0.1".to_owned(),
+            port,
+            tls: false,
+            accept_invalid_certs: false,
+            nickname: "ada".to_owned(),
+            alt_nicks: vec![],
+            username: "ada".to_owned(),
+            realname: "Ada".to_owned(),
+            sasl: None,
+            channels: vec![],
+            auto_connect: true,
+            highlights: vec![],
+            path: NetworkPath::ExistingNetwork,
+        }
+    }
+
+    #[test]
+    fn dropping_client_without_shutdown_closes_irc_socket() {
+        let (port, eof_rx, server_thread) = spawn_handshake_server();
+        let observer = Arc::new(TestObserver::new());
+        let client = ChannelsClient::new();
+        client.set_observer(Some(Box::new(SharedObserver(Arc::clone(&observer)))));
+        client
+            .configure_networks(vec![local_network_config(port)], vec![])
+            .unwrap();
+
+        observer.wait_until(|snap| {
+            snap.networks.iter().any(|net| {
+                net.id == "local"
+                    && matches!(net.status, IrcConnectionStatus::Connected { ref nick } if nick == "ada")
+            })
+        });
+
+        drop(client);
+
+        eof_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("server should observe socket EOF when ChannelsClient is dropped");
+        server_thread.join().unwrap();
+    }
+
+    #[test]
+    fn shutdown_from_on_snapshot_on_pump_thread_stops_without_deadlock() {
+        struct ShutdownOnConnectObserver {
+            client: Weak<ChannelsClient>,
+            done_tx: mpsc::Sender<Option<String>>,
+            triggered: Mutex<bool>,
+        }
+
+        impl ChannelsObserver for ShutdownOnConnectObserver {
+            fn on_snapshot(&self, snapshot: ChannelsSnapshot) {
+                let connected = snapshot.networks.iter().any(|net| {
+                    net.id == "local" && matches!(net.status, IrcConnectionStatus::Connected { .. })
+                });
+                if !connected {
+                    return;
+                }
+                let Ok(mut triggered) = self.triggered.lock() else {
+                    return;
+                };
+                if *triggered {
+                    return;
+                }
+                *triggered = true;
+                drop(triggered);
+
+                let thread_name = std::thread::current().name().map(str::to_owned);
+                if let Some(client) = self.client.upgrade() {
+                    client.shutdown();
+                }
+                let _ = self.done_tx.send(thread_name);
+            }
+        }
+
+        let (port, eof_rx, server_thread) = spawn_handshake_server();
+        let client = ChannelsClient::new();
+        let (done_tx, done_rx) = mpsc::channel();
+        client.set_observer(Some(Box::new(ShutdownOnConnectObserver {
+            client: Arc::downgrade(&client),
+            done_tx,
+            triggered: Mutex::new(false),
+        })));
+        client
+            .configure_networks(vec![local_network_config(port)], vec![])
+            .unwrap();
+
+        let thread_name = done_rx
+            .recv_timeout(WAIT)
+            .expect("observer should invoke shutdown on connect");
+        assert_eq!(thread_name.as_deref(), Some("subspace-mobile-channels"));
+
+        eof_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("server should observe socket EOF after shutdown from on_snapshot");
+
+        let err = client
+            .send_message(
+                IrcBufferKey {
+                    network_id: "local".to_owned(),
+                    target: IrcTarget::Server,
+                },
+                "ping".to_owned(),
+                None,
+            )
+            .unwrap_err();
+        assert!(matches!(err, ChannelsError::RuntimeStopped));
+
         server_thread.join().unwrap();
     }
 }

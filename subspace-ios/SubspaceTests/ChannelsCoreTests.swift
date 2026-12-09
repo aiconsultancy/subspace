@@ -102,6 +102,101 @@ final class ChannelsCoreTests: XCTestCase {
         )
         XCTAssertTrue(server.waitForLine("PRIVMSG #general :hi from ios", timeout: 5.0))
     }
+
+    func testDroppingClientWithoutShutdownClosesConnection() throws {
+        let server = try FakeIrcServer()
+        defer { server.stop() }
+
+        let connected = expectation(description: "Client connects before being released")
+        var client: ChannelsClient? = ChannelsClient()
+        let observer = RecordingObserver { snapshot in
+            snapshot.networks.contains { net in
+                guard net.id == "local", case .connected = net.status else { return false }
+                return true
+            }
+        } onMatch: {
+            connected.fulfill()
+        }
+        client?.setObserver(observer: observer)
+
+        let config = IrcNetworkConfig(
+            id: "local",
+            name: "Local",
+            host: "127.0.0.1",
+            port: server.port,
+            tls: false,
+            acceptInvalidCerts: false,
+            nickname: "ada",
+            altNicks: [],
+            username: "ada",
+            realname: "Ada",
+            sasl: nil,
+            channels: [],
+            autoConnect: true,
+            highlights: [],
+            path: .existingNetwork
+        )
+        try client?.configureNetworks(configs: [config], highlights: [])
+        wait(for: [connected], timeout: 5.0)
+
+        // Release the last reference without calling `shutdown()`.
+        client = nil
+
+        XCTAssertTrue(server.waitForDisconnect(timeout: 5.0))
+    }
+
+    func testShutdownFromOnSnapshotOnPumpThreadStopsWithoutCrash() throws {
+        let server = try FakeIrcServer()
+        defer { server.stop() }
+
+        let client = ChannelsClient()
+        let shutDownOnConnect = expectation(description: "Observer calls shutdown from onSnapshot")
+        let observer = RecordingObserver { snapshot in
+            snapshot.networks.contains { net in
+                guard net.id == "local", case .connected = net.status else { return false }
+                return true
+            }
+        } onMatch: { [weak client] in
+            client?.shutdown()
+            shutDownOnConnect.fulfill()
+        }
+        client.setObserver(observer: observer)
+
+        let config = IrcNetworkConfig(
+            id: "local",
+            name: "Local",
+            host: "127.0.0.1",
+            port: server.port,
+            tls: false,
+            acceptInvalidCerts: false,
+            nickname: "ada",
+            altNicks: [],
+            username: "ada",
+            realname: "Ada",
+            sasl: nil,
+            channels: [],
+            autoConnect: true,
+            highlights: [],
+            path: .existingNetwork
+        )
+        try client.configureNetworks(configs: [config], highlights: [])
+        wait(for: [shutDownOnConnect], timeout: 5.0)
+
+        XCTAssertTrue(server.waitForDisconnect(timeout: 5.0))
+        XCTAssertThrowsError(
+            try client.sendMessage(
+                buffer: IrcBufferKey(networkId: "local", target: .server),
+                text: "ping",
+                replyTo: nil
+            )
+        ) { error in
+            guard let channelsError = error as? ChannelsError,
+                  case .RuntimeStopped = channelsError
+            else {
+                return XCTFail("Expected RuntimeStopped, got \(error)")
+            }
+        }
+    }
 }
 
 private final class RecordingObserver: ChannelsObserver, @unchecked Sendable {
@@ -136,6 +231,8 @@ private final class FakeIrcServer: @unchecked Sendable {
     private var buffer = Data()
     private var receivedLines: [String] = []
     private var lineWaiter: DispatchSemaphore?
+    private var disconnected = false
+    private var disconnectWaiter: DispatchSemaphore?
     private var welcomed = false
     private var joined = false
 
@@ -188,6 +285,24 @@ private final class FakeIrcServer: @unchecked Sendable {
         return false
     }
 
+    func waitForDisconnect(timeout: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            lock.lock()
+            let isDisconnected = disconnected
+            if !isDisconnected {
+                disconnectWaiter = DispatchSemaphore(value: 0)
+            }
+            let waiter = disconnectWaiter
+            lock.unlock()
+            if isDisconnected {
+                return true
+            }
+            _ = waiter?.wait(timeout: .now() + 0.1)
+        }
+        return false
+    }
+
     private func accept(_ conn: NWConnection) {
         lock.lock()
         connection = conn
@@ -197,12 +312,18 @@ private final class FakeIrcServer: @unchecked Sendable {
     }
 
     private func receiveLoop(_ conn: NWConnection) {
-        conn.receive(minimumIncompleteLength: 1, maximumLength: 4096) { [weak self] data, _, isComplete, _ in
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 4096) { [weak self] data, _, isComplete, error in
             guard let self else { return }
             if let data, !data.isEmpty {
                 self.handleData(data, on: conn)
             }
-            if !isComplete {
+            if isComplete || error != nil {
+                self.lock.lock()
+                self.disconnected = true
+                let waiter = self.disconnectWaiter
+                self.lock.unlock()
+                waiter?.signal()
+            } else {
                 self.receiveLoop(conn)
             }
         }
