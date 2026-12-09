@@ -11,8 +11,9 @@ supports iOS 18 and presents Channels, Issues and Settings entry points.
 
 ## Commands
 
-Run `mise install` once, then use `make help` to list tasks. `make project`
-generates the ignored Xcode project; `make build` builds for a generic
+Run `mise install` once, then use `make help` to list tasks. `make core` builds
+the ignored Rust XCFramework and UniFFI Swift bindings for device and simulator.
+`make project` generates the ignored Xcode project; `make build` builds for a generic
 simulator destination; `make test` runs the Unit plan; `make smoke` runs the
 Smoke UI launch plan; `make lint-checks` validates layout, documentation
 links and checker tests without Xcode; `make check` runs those checks and
@@ -26,3 +27,19 @@ for local signing; never commit an organisation identifier or signing data.
 CI explicitly selects `/Applications/Xcode_26.6.app` on `macos-26` before
 building so simulator destinations do not depend on the runner's default
 Xcode selection.
+
+## Shared Rust core
+
+`core/` is an independent Cargo workspace so it can own an iOS-targeted lockfile
+and compile independently of Desktop's GPUI workspace. It consumes the shared
+API client, route and issue crates by path, with default features (no `gpui`).
+`make core` builds the `aarch64-apple-ios` and
+`aarch64-apple-ios-sim` static libraries and creates
+`Generated/SubspaceCore.xcframework`.
+
+UniFFI is pinned at 0.29.4 in the crate manifest. Generated Swift, headers and
+the XCFramework are build output and are git-ignored; CI regenerates them with
+`make core` before `make check`. If a local Xcode build says the framework is
+missing, run `make core` from this directory. Pairing invite and coordinator
+key values are returned together in `PairingSecrets`; the app should transfer
+them directly to Keychain and must not log them.
