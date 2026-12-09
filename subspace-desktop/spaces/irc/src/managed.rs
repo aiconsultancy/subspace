@@ -347,13 +347,13 @@ fn probe(hub: &mut Hub, now: Instant, cx: &mut Context<Hub>) {
     let Some(binding) = hub.managed.binding.clone() else {
         return;
     };
-    let epoch = hub.managed.epoch;
+    let (epoch, generation) = (hub.managed.epoch, binding.generation);
     for (endpoint, login) in hub.managed.servers.due(now) {
         let client = Arc::clone(&binding.client);
         cx.spawn(async move |hub, cx| {
             let (answer, reached) = cx
                 .background_spawn(async move {
-                    let (answer, reached) = login.ask(&client);
+                    let (answer, reached) = login.ask(&client, generation);
                     (answer.map(|login| login.account), reached)
                 })
                 .await;
