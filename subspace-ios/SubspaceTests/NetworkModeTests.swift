@@ -152,6 +152,73 @@ final class NetworkModeTests: XCTestCase {
         XCTAssertEqual(afterPathChange[ircDropped], .embedded(endpoint))
     }
 
+    func testAutomaticProbeIgnoringCancellationReturnsWithinLimit() async throws {
+        let irc = RouteTarget.irc(id: "fleet", host: "irc.example.com", port: 6697, tls: true)
+        let api = RouteTarget.api(URL(string: "https://api.example.com")!)
+        let node = FakeEmbeddedNode(initialJoined: true)
+        let rawEndpoint = await node.socksEndpoint
+        let endpoint = try XCTUnwrap(rawEndpoint)
+
+        let prober = NeverReturningForTargetProber(hangingTarget: irc, fallbackOutcome: .reachable)
+        let selector = RouteSelector(
+            embeddedNode: node,
+            prober: prober,
+            probeTimeout: .milliseconds(50)
+        )
+
+        let clock = ContinuousClock()
+        let start = clock.now
+        let routes = await selector.selectRoutes(mode: .automatic, targets: [irc, api])
+        let elapsed = start.duration(to: clock.now)
+
+        await prober.release()
+        XCTAssertLessThan(elapsed, .seconds(1))
+        XCTAssertEqual(routes[irc], .embedded(endpoint))
+        XCTAssertEqual(routes[api], .existingNetwork)
+    }
+
+
+    func testAutomaticProbesTargetsConcurrently() async {
+        let selector = RouteSelector(
+            embeddedNode: FakeEmbeddedNode(),
+            prober: DelayedProber(),
+            probeTimeout: .seconds(2)
+        )
+        let targets: [RouteTarget] = [
+            .api(URL(string: "https://api.example.com")!),
+            .irc(id: "fleet", host: "irc.example.com", port: 6697, tls: true),
+        ]
+        let start = ContinuousClock.now
+        _ = await selector.selectRoutes(mode: .automatic, targets: targets)
+        XCTAssertLessThan(start.duration(to: .now), .milliseconds(350))
+    }
+
+    func testSystemNetworkProberIrcProbeEnforcesDeadlineAndCancellation() async {
+        let prober = SystemNetworkProber(probeTimeout: .milliseconds(100))
+        let irc = RouteTarget.irc(id: "fleet", host: "192.0.2.1", port: 6697, tls: true)
+
+        let clock = ContinuousClock()
+        let start = clock.now
+        let outcome = await prober.probe(irc)
+        let elapsed = start.duration(to: clock.now)
+
+        XCTAssertLessThan(elapsed, .seconds(1))
+        XCTAssertEqual(outcome, .unreachable(.timeout))
+
+        let cancelStart = clock.now
+        let task = Task {
+            await SystemNetworkProber(probeTimeout: .seconds(10)).probe(irc)
+        }
+        try? await Task.sleep(for: .milliseconds(20))
+        task.cancel()
+        let cancelledOutcome = await task.value
+        let cancelElapsed = cancelStart.duration(to: clock.now)
+
+        XCTAssertLessThan(cancelElapsed, .seconds(1))
+        XCTAssertTrue(cancelledOutcome == .unreachable(.timeout) || cancelledOutcome == .unreachable(.connect))
+    }
+
+
     @MainActor
     func testControllerDisablesEmbeddedUntilJoinedAndResetsOnLeave() async throws {
         let store = UserDefaultsNetworkModeStore(defaults: defaults, key: "mode")
@@ -244,5 +311,42 @@ private final class FakeNetworkPathMonitor: NetworkPathMonitoring, @unchecked Se
 
     func stop() {
         onChange = nil
+    }
+}
+
+private actor NeverReturningForTargetProber: NetworkProbing {
+    let hangingTarget: RouteTarget
+    let fallbackOutcome: ProbeOutcome
+    private var continuation: CheckedContinuation<ProbeOutcome, Never>?
+    private var released = false
+
+    init(hangingTarget: RouteTarget, fallbackOutcome: ProbeOutcome) {
+        self.hangingTarget = hangingTarget
+        self.fallbackOutcome = fallbackOutcome
+    }
+
+    func release() {
+        released = true
+        let pending = continuation
+        continuation = nil
+        pending?.resume(returning: fallbackOutcome)
+    }
+
+    func probe(_ target: RouteTarget) async -> ProbeOutcome {
+        if target == hangingTarget {
+            if released { return fallbackOutcome }
+            return await withCheckedContinuation { continuation in
+                self.continuation = continuation
+            }
+        }
+        return fallbackOutcome
+    }
+}
+
+
+private struct DelayedProber: NetworkProbing {
+    func probe(_ target: RouteTarget) async -> ProbeOutcome {
+        try? await Task.sleep(for: .milliseconds(200))
+        return .reachable
     }
 }

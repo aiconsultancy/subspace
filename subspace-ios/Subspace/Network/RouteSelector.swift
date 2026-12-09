@@ -33,6 +33,51 @@ protocol NetworkProbing: Sendable {
     func probe(_ target: RouteTarget) async -> ProbeOutcome
 }
 
+private final class ProbeRace: @unchecked Sendable {
+    private let lock = NSLock()
+    private var outcome: ProbeOutcome?
+    private var continuation: CheckedContinuation<ProbeOutcome, Never>?
+    private var tasks: [Task<Void, Never>] = []
+
+    func install(_ continuation: CheckedContinuation<ProbeOutcome, Never>) {
+        lock.lock()
+        if let outcome {
+            lock.unlock()
+            continuation.resume(returning: outcome)
+        } else {
+            self.continuation = continuation
+            lock.unlock()
+        }
+    }
+
+    func add(_ task: Task<Void, Never>) {
+        lock.lock()
+        if outcome != nil {
+            lock.unlock()
+            task.cancel()
+        } else {
+            tasks.append(task)
+            lock.unlock()
+        }
+    }
+
+    func finish(_ result: ProbeOutcome) {
+        lock.lock()
+        guard outcome == nil else {
+            lock.unlock()
+            return
+        }
+        outcome = result
+        let continuation = self.continuation
+        self.continuation = nil
+        let tasks = self.tasks
+        self.tasks = []
+        lock.unlock()
+        tasks.forEach { $0.cancel() }
+        continuation?.resume(returning: result)
+    }
+}
+
 protocol NetworkPathMonitoring: Sendable {
     func start(onChange: @escaping @Sendable () -> Void)
     func stop()
@@ -82,6 +127,8 @@ final class SystemNetworkPathMonitor: NetworkPathMonitoring, @unchecked Sendable
 }
 
 struct SystemNetworkProber: NetworkProbing {
+    var probeTimeout: Duration = .seconds(3)
+
     func probe(_ target: RouteTarget) async -> ProbeOutcome {
         switch target {
         case .api(let url):
@@ -96,7 +143,7 @@ struct SystemNetworkProber: NetworkProbing {
                 }
                 return .reachable
             } catch let error as URLError {
-                return classifyURLError(error)
+                return Self.classifyURLError(error)
             } catch {
                 return .otherFailure(error.localizedDescription)
             }
@@ -108,13 +155,13 @@ struct SystemNetworkProber: NetworkProbing {
         }
     }
 
-    private func classifyURLError(_ error: URLError) -> ProbeOutcome {
+    static func classifyURLError(_ error: URLError) -> ProbeOutcome {
         switch error.code {
         case .timedOut:
             .unreachable(.timeout)
         case .cannotFindHost, .dnsLookupFailed:
             .unreachable(.dns)
-        case .cannotConnectToHost, .networkConnectionLost, .notConnectedToInternet:
+        case .cannotConnectToHost, .notConnectedToInternet:
             .unreachable(.connect)
         case .serverCertificateHasBadDate,
              .serverCertificateUntrusted,
@@ -132,54 +179,50 @@ struct SystemNetworkProber: NetworkProbing {
     }
 
     private func probeTCP(host: String, port: NWEndpoint.Port) async -> ProbeOutcome {
-        await withCheckedContinuation { continuation in
-            final class ResumeGuard: @unchecked Sendable {
-                private let lock = NSLock()
-                private var resumed = false
-                func resumeOnce(_ block: () -> Void) {
-                    lock.lock()
-                    defer { lock.unlock() }
-                    guard !resumed else { return }
-                    resumed = true
-                    block()
-                }
-            }
-
-            let guarder = ResumeGuard()
-            let connection = NWConnection(
-                host: NWEndpoint.Host(host),
-                port: port,
-                using: .tcp
-            )
-            connection.stateUpdateHandler = { state in
-                switch state {
-                case .ready:
-                    guarder.resumeOnce {
+        let options = NWProtocolTCP.Options()
+        options.connectionTimeout = 3
+        let connection = NWConnection(
+            host: NWEndpoint.Host(host),
+            port: port,
+            using: NWParameters(tls: nil, tcp: options)
+        )
+        let race = ProbeRace()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                race.install(continuation)
+                connection.stateUpdateHandler = { state in
+                    switch state {
+                    case .ready:
+                        race.finish(.reachable)
                         connection.cancel()
-                        continuation.resume(returning: .reachable)
-                    }
-                case .waiting(let error), .failed(let error):
-                    guarder.resumeOnce {
+                    case .waiting(let error), .failed(let error):
+                        race.finish(Self.classifyNWError(error))
                         connection.cancel()
-                        switch error {
-                        case .dns:
-                            continuation.resume(returning: .unreachable(.dns))
-                        case .tls:
-                            continuation.resume(returning: .certificateError)
-                        default:
-                            continuation.resume(returning: .unreachable(.connect))
-                        }
+                    case .cancelled:
+                        race.finish(.unreachable(.connect))
+                    default:
+                        break
                     }
-                case .cancelled:
-                    guarder.resumeOnce {
-                        continuation.resume(returning: .unreachable(.connect))
-                    }
-                default:
-                    break
                 }
+                connection.start(queue: DispatchQueue(label: "com.example.subspace.irc-probe"))
+                race.add(Task {
+                    do {
+                        try await Task.sleep(for: probeTimeout)
+                        race.finish(.unreachable(.timeout))
+                        connection.cancel()
+                    } catch {}
+                })
             }
-            connection.start(queue: DispatchQueue(label: "com.example.subspace.irc-probe"))
+        } onCancel: {
+            race.finish(.unreachable(.timeout))
+            connection.cancel()
         }
+    }
+
+    static func classifyNWError(_ error: NWError) -> ProbeOutcome {
+        if case .dns = error { return .unreachable(.dns) }
+        // This is a TCP-only probe. Certificate failures come from typed core failures.
+        return .unreachable(.connect)
     }
 }
 
@@ -244,18 +287,24 @@ actor RouteSelector {
         case .automatic:
             let endpoint = await embeddedNode.socksEndpoint
             var next: [RouteTarget: SelectedRoute] = [:]
-            for target in targets {
-                if case .irc(let id, _, _, _) = target,
-                   workingIrcIds.contains(id),
-                   let existing = routes[target] {
-                    next[target] = existing
-                    continue
+            await withTaskGroup(of: (RouteTarget, SelectedRoute).self) { group in
+                for target in targets {
+                    if case .irc(let id, _, _, _) = target,
+                       workingIrcIds.contains(id),
+                       let existing = routes[target] {
+                        next[target] = existing
+                        continue
+                    }
+                    group.addTask {
+                        let outcome = await self.probeWithTimeout(target)
+                        if outcome.allowsEmbeddedFallback, let endpoint {
+                            return (target, .embedded(endpoint))
+                        }
+                        return (target, .existingNetwork)
+                    }
                 }
-                let outcome = await probeWithTimeout(target)
-                if outcome.allowsEmbeddedFallback, let endpoint {
-                    next[target] = .embedded(endpoint)
-                } else {
-                    next[target] = .existingNetwork
+                for await (target, route) in group {
+                    next[target] = route
                 }
             }
             routes = next
@@ -302,21 +351,22 @@ actor RouteSelector {
         let prober = self.prober
         let timeout = self.probeTimeout
         let sleep = self.sleepForTimeout
-        return await withTaskGroup(of: ProbeOutcome.self) { group in
-            group.addTask {
-                await prober.probe(target)
+        let race = ProbeRace()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                race.install(continuation)
+                race.add(Task {
+                    race.finish(await prober.probe(target))
+                })
+                race.add(Task {
+                    do {
+                        try await sleep(timeout)
+                        race.finish(.unreachable(.timeout))
+                    } catch {}
+                })
             }
-            group.addTask {
-                do {
-                    try await sleep(timeout)
-                    return .unreachable(.timeout)
-                } catch {
-                    return .unreachable(.timeout)
-                }
-            }
-            let first = await group.next() ?? .unreachable(.timeout)
-            group.cancelAll()
-            return first
+        } onCancel: {
+            race.finish(.unreachable(.timeout))
         }
     }
 }
