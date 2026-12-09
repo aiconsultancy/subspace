@@ -49,3 +49,8 @@ starts with a known IRC command. `/me` sends an action; other commands, such
 as `/join`, are refused with `UnsupportedCommand`. Long or multi-line text is
 split as Desktop's composer splits it, or sent as one `draft/multiline` batch
 where the server offers it.
+
+The shared `IssuesClient` can request a managed IRC login for a server. Its
+`ManagedIrcCredential` keeps the password opaque until `password()` is called
+for SASL and reports its remaining lifetime. Use the Swift cancellation
+wrapper and never log either the password or the returned credential.

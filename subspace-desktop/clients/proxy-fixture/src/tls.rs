@@ -3,7 +3,7 @@ use std::{
     io,
     net::SocketAddr,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
     time::Duration,
@@ -34,6 +34,8 @@ pub struct TlsDestination {
     pub leaf_der: CertificateDer<'static>,
     /// Completed handshakes.
     pub handshakes: Arc<AtomicUsize>,
+    /// Request heads received after successful TLS handshakes.
+    pub requests: Arc<Mutex<Vec<Vec<u8>>>>,
 }
 
 impl TlsDestination {
@@ -97,10 +99,15 @@ async fn start(
     let address = listener.local_addr().unwrap();
     let handshakes = Arc::new(AtomicUsize::new(0));
     let counted = handshakes.clone();
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let captured = Arc::clone(&requests);
     tokio::spawn(async move {
         while let Ok((socket, _)) = listener.accept().await {
-            let (acceptor, counted) = (acceptor.clone(), counted.clone());
-            tokio::spawn(async move { serve(acceptor, socket, (reply, hold), counted).await });
+            let (acceptor, counted, captured) =
+                (acceptor.clone(), counted.clone(), captured.clone());
+            tokio::spawn(
+                async move { serve(acceptor, socket, (reply, hold), counted, captured).await },
+            );
         }
     });
     let ca_fingerprint = Sha256::digest(&ca_der)
@@ -114,6 +121,7 @@ async fn start(
         leaf_der,
         ca_fingerprint,
         handshakes,
+        requests,
     }
 }
 
@@ -163,6 +171,7 @@ async fn serve(
     socket: TcpStream,
     (reply, hold): (Option<&[u8]>, bool),
     handshakes: Arc<AtomicUsize>,
+    requests: Arc<Mutex<Vec<Vec<u8>>>>,
 ) {
     let Ok(mut tls) = acceptor.accept(socket).await else {
         return;
@@ -170,7 +179,11 @@ async fn serve(
     handshakes.fetch_add(1, Ordering::SeqCst);
     match reply {
         Some(reply) => {
-            let _ = read_head(&mut tls).await;
+            if let Ok(head) = read_head(&mut tls).await
+                && let Ok(mut captured) = requests.lock()
+            {
+                captured.push(head);
+            }
             let _ = tls.write_all(reply).await;
             if hold {
                 drain(&mut tls).await;
@@ -187,7 +200,7 @@ async fn drain<S: AsyncRead + Unpin>(stream: &mut S) {
     while matches!(stream.read(&mut sink).await, Ok(read) if read > 0) {}
 }
 
-async fn read_head<S: AsyncRead + Unpin>(stream: &mut S) -> io::Result<()> {
+async fn read_head<S: AsyncRead + Unpin>(stream: &mut S) -> io::Result<Vec<u8>> {
     let mut head = Vec::new();
     while !head.ends_with(b"\r\n\r\n") {
         let mut byte = [0; 1];
@@ -196,5 +209,5 @@ async fn read_head<S: AsyncRead + Unpin>(stream: &mut S) -> io::Result<()> {
         }
         head.push(byte[0]);
     }
-    Ok(())
+    Ok(head)
 }
