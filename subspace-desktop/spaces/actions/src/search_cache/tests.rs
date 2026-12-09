@@ -1,4 +1,5 @@
 use super::{access, document};
+use crate::test_support::search_visibility;
 use gpui_kit::TestAppContext;
 use subspace_framework::core::credentials::GITHUB_ACCOUNT_KEY;
 use subspace_framework::dashboard::full_text::{Policy, Query, Ranking, Scope, Service};
@@ -40,6 +41,7 @@ fn cached_run(root: &std::path::Path) -> (Service, Scope, crate::model::Record) 
 
 #[gpui_kit::test]
 fn search_shows_only_records_for_the_bound_account_and_repository(cx: &mut TestAppContext) {
+    let _visibility = search_visibility();
     let dir = tempfile::tempdir().unwrap();
     let (service, scope, run) = cached_run(dir.path());
     let query = Query {

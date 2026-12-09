@@ -8,7 +8,11 @@ use subspace_framework::dashboard::list::GroupNote;
 use subspace_framework::dashboard::{Dashboard as _, prefs, refresh::Preferences};
 
 use super::RepoResult;
-use crate::{Actions, fetch::Fetch, test_support::run};
+use crate::{
+    Actions,
+    fetch::Fetch,
+    test_support::{run, search_visibility},
+};
 
 fn board(window: &mut Window, cx: &mut Context<Actions>) -> Actions {
     let mut board = Actions::new(window, cx);
@@ -35,6 +39,7 @@ fn result(repo: &str, runs: Vec<crate::model::Record>) -> RepoResult {
 
 #[gpui_kit::test]
 fn hidden_actions_discovers_an_account_when_automatic_updates_are_enabled(cx: &mut TestAppContext) {
+    let _visibility = search_visibility();
     cx.update(|cx| {
         gpui_kit::init(cx);
         prefs::init_file(None, cx);
@@ -63,6 +68,7 @@ fn hidden_actions_discovers_an_account_when_automatic_updates_are_enabled(cx: &m
 
 #[gpui_kit::test]
 fn active_run_updates_do_not_delay_the_next_full_refresh(cx: &mut TestAppContext) {
+    let _visibility = search_visibility();
     cx.update(|cx| {
         gpui_kit::init(cx);
         prefs::init_file(None, cx);
@@ -87,6 +93,7 @@ fn active_run_updates_do_not_delay_the_next_full_refresh(cx: &mut TestAppContext
 
 #[gpui_kit::test]
 fn a_repository_refresh_keeps_the_board_wide_freshness(cx: &mut TestAppContext) {
+    let _visibility = search_visibility();
     cx.update(|cx| {
         gpui_kit::init(cx);
         prefs::init_file(None, cx);
@@ -107,6 +114,7 @@ fn a_repository_refresh_keeps_the_board_wide_freshness(cx: &mut TestAppContext) 
 
 #[gpui_kit::test]
 fn each_repository_stops_loading_when_its_records_arrive(cx: &mut TestAppContext) {
+    let _visibility = search_visibility();
     cx.update(|cx| {
         gpui_kit::init(cx);
         prefs::init_file(None, cx);
@@ -157,6 +165,7 @@ fn each_repository_stops_loading_when_its_records_arrive(cx: &mut TestAppContext
 
 #[gpui_kit::test]
 fn a_late_repository_from_another_account_is_ignored(cx: &mut TestAppContext) {
+    let _visibility = search_visibility();
     cx.update(|cx| {
         gpui_kit::init(cx);
         prefs::init_file(None, cx);
@@ -181,6 +190,7 @@ fn a_late_repository_from_another_account_is_ignored(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_failed_repository_shows_the_banner_while_others_still_load(cx: &mut TestAppContext) {
+    let _visibility = search_visibility();
     cx.update(|cx| {
         gpui_kit::init(cx);
         prefs::init_file(None, cx);
@@ -232,6 +242,7 @@ fn a_failed_repository_shows_the_banner_while_others_still_load(cx: &mut TestApp
 
 #[gpui_kit::test]
 fn the_end_of_a_load_for_another_account_is_ignored(cx: &mut TestAppContext) {
+    let _visibility = search_visibility();
     cx.update(|cx| {
         gpui_kit::init(cx);
         prefs::init_file(None, cx);
