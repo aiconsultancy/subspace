@@ -1,6 +1,6 @@
 [package]
 name = "subspace-irc-core"
-description = "UI-free Channels state: networks, buffers, transcript lines and request status"
+description = "UI-free Channels state: networks, buffers, transcript lines, request status, message markup, reactions, account networks and network settings"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

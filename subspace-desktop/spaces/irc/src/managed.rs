@@ -21,7 +21,7 @@ use subspace_api_client::model::MemberInitiative;
 use subspace_client_irc::{NetworkConfig, NetworkId};
 use subspace_framework::dashboard::full_text::Document;
 
-pub(crate) use account::Account;
+use account::Account;
 pub(crate) use plan::{Server, same_server};
 
 use crate::hub::Hub;
