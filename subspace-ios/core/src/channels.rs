@@ -31,6 +31,8 @@ pub enum ChannelsError {
     EmptyNickname,
     #[error("Channel name must not be empty")]
     EmptyChannel,
+    #[error("SASL credentials require TLS")]
+    SaslRequiresTls,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
@@ -64,7 +66,6 @@ pub struct IrcNetworkConfig {
     pub host: String,
     pub port: u16,
     pub tls: bool,
-    pub accept_invalid_certs: bool,
     pub nickname: String,
     pub alt_nicks: Vec<String>,
     pub username: String,
@@ -658,7 +659,6 @@ fn convert_network_config(config: IrcNetworkConfig) -> Result<NetworkConfig, Cha
         host,
         port,
         tls,
-        accept_invalid_certs,
         nickname,
         alt_nicks,
         username,
@@ -678,6 +678,9 @@ fn convert_network_config(config: IrcNetworkConfig) -> Result<NetworkConfig, Cha
     if nickname.trim().is_empty() {
         return Err(ChannelsError::EmptyNickname);
     }
+    if sasl.is_some() && !tls {
+        return Err(ChannelsError::SaslRequiresTls);
+    }
     match path {
         NetworkPath::ExistingNetwork => {}
         NetworkPath::Embedded { .. } => return Err(ChannelsError::UnsupportedNetworkPath),
@@ -688,7 +691,7 @@ fn convert_network_config(config: IrcNetworkConfig) -> Result<NetworkConfig, Cha
         host,
         port,
         tls,
-        accept_invalid_certs,
+        accept_invalid_certs: false,
         nickname,
         alt_nicks,
         username,
@@ -1116,7 +1119,6 @@ mod tests {
                     host: "irc.example.com".to_owned(),
                     port: 6697,
                     tls: true,
-                    accept_invalid_certs: false,
                     nickname: "ada".to_owned(),
                     alt_nicks: vec![],
                     username: "ada".to_owned(),
@@ -1207,7 +1209,6 @@ mod tests {
                     host: "127.0.0.1".to_owned(),
                     port,
                     tls: false,
-                    accept_invalid_certs: false,
                     nickname: "ada".to_owned(),
                     alt_nicks: vec![],
                     username: "ada".to_owned(),
@@ -1359,7 +1360,6 @@ mod tests {
             host: "127.0.0.1".to_owned(),
             port,
             tls: false,
-            accept_invalid_certs: false,
             nickname: "ada".to_owned(),
             alt_nicks: vec![],
             username: "ada".to_owned(),
@@ -1464,5 +1464,25 @@ mod tests {
         assert!(matches!(err, ChannelsError::RuntimeStopped));
 
         server_thread.join().unwrap();
+    }
+
+    #[test]
+    fn sasl_without_tls_is_rejected_without_connecting() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let client = ChannelsClient::new();
+        let mut config = local_network_config(port);
+        config.tls = false;
+        config.sasl = Some(IrcSaslCredentials {
+            username: "ada".to_owned(),
+            password: "secret".to_owned(),
+        });
+
+        let err = client.configure_networks(vec![config], vec![]).unwrap_err();
+        assert!(matches!(err, ChannelsError::SaslRequiresTls));
+        assert!(listener.accept().is_err());
+        client.shutdown();
     }
 }

@@ -14,7 +14,6 @@ final class ChannelsCoreTests: XCTestCase {
             host: "irc.example.com",
             port: 6697,
             tls: true,
-            acceptInvalidCerts: false,
             nickname: "ada",
             altNicks: [],
             username: "ada",
@@ -34,6 +33,38 @@ final class ChannelsCoreTests: XCTestCase {
                 return
             }
             XCTFail("Expected UnsupportedNetworkPath, got \(channelsError)")
+        }
+    }
+
+    func testSaslWithoutTlsIsRejected() throws {
+        let client = ChannelsClient()
+        defer { client.shutdown() }
+
+        let config = IrcNetworkConfig(
+            id: "local",
+            name: "Local",
+            host: "irc.example.com",
+            port: 6667,
+            tls: false,
+            nickname: "ada",
+            altNicks: [],
+            username: "ada",
+            realname: "Ada",
+            sasl: IrcSaslCredentials(username: "ada", password: "secret-fixture-value"),
+            channels: [],
+            autoConnect: false,
+            highlights: [],
+            path: .existingNetwork
+        )
+
+        XCTAssertThrowsError(try client.configureNetworks(configs: [config], highlights: [])) { error in
+            guard let channelsError = error as? ChannelsError else {
+                return XCTFail("Unexpected error type: \(error)")
+            }
+            if case .SaslRequiresTls = channelsError {
+                return
+            }
+            XCTFail("Expected SaslRequiresTls, got \(channelsError)")
         }
     }
 
@@ -66,12 +97,11 @@ final class ChannelsCoreTests: XCTestCase {
             host: "127.0.0.1",
             port: server.port,
             tls: false,
-            acceptInvalidCerts: false,
             nickname: "ada",
             altNicks: [],
             username: "ada",
             realname: "Ada",
-            sasl: IrcSaslCredentials(username: "ada@ios", password: "secret-fixture-value"),
+            sasl: nil,
             channels: ["#general"],
             autoConnect: true,
             highlights: [],
@@ -125,7 +155,6 @@ final class ChannelsCoreTests: XCTestCase {
             host: "127.0.0.1",
             port: server.port,
             tls: false,
-            acceptInvalidCerts: false,
             nickname: "ada",
             altNicks: [],
             username: "ada",
@@ -168,7 +197,6 @@ final class ChannelsCoreTests: XCTestCase {
             host: "127.0.0.1",
             port: server.port,
             tls: false,
-            acceptInvalidCerts: false,
             nickname: "ada",
             altNicks: [],
             username: "ada",
