@@ -1,17 +1,21 @@
 import Foundation
 
-struct Socks5Endpoint: Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
+struct Socks5Endpoint: Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
     let host: String
     let port: UInt16
     let username: String
     let password: String
 
     var description: String {
-        "Socks5Endpoint(host: \(host), port: \(port), username: \(username), password: ***)"
+        "Socks5Endpoint(host: \(host), port: \(port), username: ***, password: ***)"
     }
 
     var debugDescription: String {
         description
+    }
+
+    var customMirror: Mirror {
+        Mirror(self, children: ["host": host, "port": port, "username": "***", "password": "***"])
     }
 }
 

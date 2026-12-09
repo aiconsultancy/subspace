@@ -27,15 +27,23 @@ final class NetworkModeTests: XCTestCase {
         XCTAssertEqual(reloaded.loadMode(), .existingNetwork)
     }
 
-    func testSocksEndpointRedactsPasswordInDescriptions() {
+    func testSocksEndpointRedactsCredentialsInDescriptions() {
         let endpoint = Socks5Endpoint(
             host: "127.0.0.1",
             port: 1080,
-            username: "subspace",
+            username: "secret-socks-user",
             password: "super-secret-socks-password"
         )
-        XCTAssertFalse(String(describing: endpoint).contains("super-secret-socks-password"))
-        XCTAssertFalse(String(reflecting: endpoint).contains("super-secret-socks-password"))
+        let described = String(describing: endpoint)
+        let debugDescribed = String(reflecting: endpoint)
+        XCTAssertFalse(described.contains("secret-socks-user"))
+        XCTAssertFalse(described.contains("super-secret-socks-password"))
+        XCTAssertFalse(debugDescribed.contains("secret-socks-user"))
+        XCTAssertFalse(debugDescribed.contains("super-secret-socks-password"))
+        var dumped = ""
+        dump(endpoint, to: &dumped)
+        XCTAssertFalse(dumped.contains("secret-socks-user"))
+        XCTAssertFalse(dumped.contains("super-secret-socks-password"))
     }
 
     func testAutomaticSwitchesToEmbeddedOnlyOnDnsConnectOrTimeout() async throws {
