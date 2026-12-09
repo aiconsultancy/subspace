@@ -61,6 +61,9 @@ retry or manage the lifecycle budget; `PairingModel` does.
 - Pending identities are saved in device-only Keychain storage before
   redemption and survive restarts. Redemption retries and confirmation share a
   15-minute monotonic budget (reset on launch or **Check again**).
+- After `GET /api/v1/me` succeeds, the confirmed identity is saved before the
+  pending record or any earlier key is deleted. If that save fails, the app
+  keeps the pending identity, says so and offers **Check again**.
 - A replacement link is unlocked only after `pairing-invite-unusable` and a
   fresh `GET /api/v1/me` 401. Abandoned pending keys are deleted only after a
   later pairing is confirmed.

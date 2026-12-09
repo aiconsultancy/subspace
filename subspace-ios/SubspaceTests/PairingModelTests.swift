@@ -412,6 +412,42 @@ final class PairingModelTests: XCTestCase {
         XCTAssertFalse(model.isPaired)
     }
 
+    // MARK: - Promotion (REQ-04)
+
+    func testConfirmedIdentityWriteFailureKeepsRecoveryStateAndPreviousKey() async throws {
+        let previous = pairingTestConfirmed(keyReference: "previous-key")
+        let store = FailingPairingIdentityStore(inner: InMemoryPairingIdentityStore(confirmedIdentity: previous))
+        store.failConfirmedSave = true
+        let service = FakePairingService()
+        let wallClock = TestWallClock(now: baseNow)
+        let monotonicClock = TestMonotonicClock()
+        let model = PairingModel(
+            service: service,
+            store: store,
+            wallClock: wallClock,
+            monotonicClock: monotonicClock,
+            sleeper: TestSleeper(monotonicClock: monotonicClock),
+            pasteboard: TestPasteboard(value: nil),
+            deviceLabelProvider: TestDeviceLabelProvider(label: "iPhone (Test Phone)")
+        )
+
+        await model.openLink(makeLink())
+        await model.confirmReplaceExistingIdentity()
+
+        guard case .unresolved(let pending, let message, nil) = model.state else {
+            return XCTFail("Expected the recovery state, got \(model.state)")
+        }
+        XCTAssertTrue(message.contains("could not be saved"))
+        XCTAssertEqual(try store.loadPendingIdentity(), pending)
+        XCTAssertEqual(try store.loadConfirmedIdentity(), previous)
+        XCTAssertTrue(service.deletedKeyReferences.isEmpty)
+
+        store.failConfirmedSave = false
+        await model.checkAgain()
+        XCTAssertTrue(model.isPaired)
+        XCTAssertEqual(service.deletedKeyReferences, ["previous-key"])
+    }
+
     // MARK: - Device revocation & Unpair (A-11, A-16, A-19, REQ-09)
 
     func testDeviceRevokedWipesIdentityAndDeletesKey() async throws {

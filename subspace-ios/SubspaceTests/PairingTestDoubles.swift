@@ -183,3 +183,36 @@ final class FakeKeychainBacking: KeychainItemBacking, @unchecked Sendable {
         }
     }
 }
+
+/// In-memory store whose writes and deletions can be made to fail.
+final class FailingPairingIdentityStore: PairingIdentityStore, @unchecked Sendable {
+    let inner: InMemoryPairingIdentityStore
+    var failConfirmedSave = false
+    var failWipe = false
+
+    init(inner: InMemoryPairingIdentityStore = InMemoryPairingIdentityStore()) {
+        self.inner = inner
+    }
+
+    struct Failure: Error {}
+
+    func loadConfirmedIdentity() throws -> ConfirmedPairingIdentity? { try inner.loadConfirmedIdentity() }
+
+    func saveConfirmedIdentity(_ identity: ConfirmedPairingIdentity) throws {
+        if failConfirmedSave { throw Failure() }
+        try inner.saveConfirmedIdentity(identity)
+    }
+
+    func deleteConfirmedIdentity() throws { try inner.deleteConfirmedIdentity() }
+    func loadPendingRecord() throws -> PendingPairingRecord? { try inner.loadPendingRecord() }
+    func savePendingRecord(_ record: PendingPairingRecord) throws { try inner.savePendingRecord(record) }
+    func deletePendingRecord() throws { try inner.deletePendingRecord() }
+    func loadAbandonedKeyReferences() throws -> [String] { try inner.loadAbandonedKeyReferences() }
+    func addAbandonedKeyReference(_ reference: String) throws { try inner.addAbandonedKeyReference(reference) }
+    func clearAbandonedKeyReferences() throws { try inner.clearAbandonedKeyReferences() }
+
+    func wipeAll() throws {
+        if failWipe { throw Failure() }
+        try inner.wipeAll()
+    }
+}

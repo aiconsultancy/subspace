@@ -563,7 +563,7 @@ final class PairingModel {
                     // Response may have been lost after commit: check with a freshly signed /me.
                     let checkResult = await performConfirmStep(pending: pending, link: link, token: token)
                     switch checkResult {
-                    case .confirmed, .revoked, .unlockedNewLink, .certificateFailure, .stopped:
+                    case .done:
                         return
                     case .continueRetrying:
                         break
@@ -582,7 +582,7 @@ final class PairingModel {
             // Confirm with a freshly signed GET /api/v1/me.
             let confirmResult = await performConfirmStep(pending: pending, link: link, token: token)
             switch confirmResult {
-            case .confirmed, .revoked, .unlockedNewLink, .certificateFailure, .stopped:
+            case .done:
                 return
             case .continueRetrying:
                 break
@@ -598,12 +598,8 @@ final class PairingModel {
     }
 
     private enum ConfirmStepResult {
-        case confirmed
-        case revoked
-        case unlockedNewLink
-        case certificateFailure
+        case done
         case continueRetrying
-        case stopped
     }
 
     private func performConfirmStep(
@@ -616,7 +612,7 @@ final class PairingModel {
             deviceKey: pending.deviceKey,
             tokenProfile: pending.tokenProfile
         )
-        guard isCurrent(token) else { return .stopped }
+        guard isCurrent(token) else { return .done }
 
         switch confirmOutcome {
         case .success(let member, _):
@@ -629,28 +625,40 @@ final class PairingModel {
                 pairedAt: wallClock.now()
             )
             let previousConfirmed = try? store.loadConfirmedIdentity()
-            try? store.saveConfirmedIdentity(confirmed)
+            // The confirmed identity must be saved before the pending record or any older key goes.
+            do {
+                try store.saveConfirmedIdentity(confirmed)
+            } catch {
+                state = .unresolved(
+                    pending: pending,
+                    message: "Pairing was confirmed, but this device's identity could not be saved to secure storage. Check again to retry.",
+                    certificateErrorMessage: nil
+                )
+                return .done
+            }
             try? store.deletePendingRecord()
 
-            // REQ-04: delete any previously abandoned pending keys only once a later pairing is confirmed.
-            if let abandonedRefs = try? store.loadAbandonedKeyReferences() {
-                for reference in abandonedRefs where reference != confirmed.deviceKey.keyReference {
-                    try? await service.deleteDeviceKey(reference: reference)
-                }
-                try? store.clearAbandonedKeyReferences()
+            // REQ-04: delete abandoned pending keys and the replaced key only once a later
+            // pairing is confirmed. A key that cannot be deleted stays listed for the next try.
+            var obsolete = (try? store.loadAbandonedKeyReferences()) ?? []
+            if let previous = previousConfirmed {
+                obsolete.append(previous.deviceKey.keyReference)
             }
-            if let previous = previousConfirmed,
-               previous.deviceKey.keyReference != confirmed.deviceKey.keyReference
-            {
-                try? await service.deleteDeviceKey(reference: previous.deviceKey.keyReference)
+            try? store.clearAbandonedKeyReferences()
+            for reference in Set(obsolete) where reference != confirmed.deviceKey.keyReference {
+                do {
+                    try await service.deleteDeviceKey(reference: reference)
+                } catch {
+                    try? store.addAbandonedKeyReference(reference)
+                }
             }
 
             state = .paired(confirmed)
-            return .confirmed
+            return .done
 
         case .deviceRevoked:
             await handleDeviceRevoked()
-            return .revoked
+            return .done
 
         case .definiteRefusal(let statusCode, _):
             if statusCode == 401 && pending.inviteRefusedAsUnusable {
@@ -661,7 +669,7 @@ final class PairingModel {
                 state = .inviteUnusable(
                     message: "This invite can no longer be used. Request a new pairing link from Desktop and try again."
                 )
-                return .unlockedNewLink
+                return .done
             }
             // A /me 401 alone (without inviteUnusable) or other refusal never unlocks a replacement link.
             return .continueRetrying
@@ -673,7 +681,7 @@ final class PairingModel {
                 message: message,
                 certificateErrorMessage: message
             )
-            return .certificateFailure
+            return .done
 
         case .inviteUnusable, .unknown:
             return .continueRetrying
