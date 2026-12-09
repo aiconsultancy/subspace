@@ -942,6 +942,60 @@ class SetupInputsTests(unittest.TestCase):
             fleet_setup.local_demo_network_user()
         self.assertEqual(run.call_args.args[:2], ("useradd", "--system"))
         self.assertEqual(run.call_args.args[-1], fleet_setup.LOCAL_DEMO_NETWORK_USER)
+
+    def test_local_demo_api_and_irc_share_one_private_root_and_migrate(self):
+        secrets_dir = fleet_setup.INPUTS / "fleet.secrets"
+        sites = secrets_dir / runtime.web.SECRETS
+        irc = fleet_setup.INPUTS / "irc-tls"
+
+        # Pre-populate old separate self-signed certificates (pre-shared-root install).
+        sites.mkdir(parents=True, mode=0o700)
+        fleet_setup.run(
+            "openssl", "req", "-new", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+            "-days", "3650", "-subj", "/CN=Old demo api", "-addext", "subjectAltName=DNS:api.subspace.test",
+            "-addext", "basicConstraints=critical,CA:FALSE",
+            "-keyout", sites / "local-demo-api.key", "-out", sites / "local-demo-api.crt", capture=True)
+        fleet_setup.local_irc_tls(leaf=True)
+        old_api = (sites / "local-demo-api.crt").read_text()
+        old_irc = (irc / "cert.pem").read_text()
+
+        # Re-running migrates both leaves onto one private root CA with leaf + root chains.
+        fleet_setup.local_demo_api_tls(sites)
+        fleet_setup.local_irc_tls(leaf=True, ca_dir=secrets_dir)
+        ca_cert = secrets_dir / fleet_setup.LOCAL_DEMO_CA[0]
+        ca_key = secrets_dir / fleet_setup.LOCAL_DEMO_CA[1]
+        self.assertEqual(stat.S_IMODE(ca_cert.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(ca_key.stat().st_mode), 0o600)
+        ca_text = fleet_setup.run("openssl", "x509", "-in", ca_cert, "-noout", "-text", capture=True)
+        self.assertIn("CA:TRUE", ca_text)
+        self.assertIn("Certificate Sign", ca_text)
+        self.assertIn("prime256v1", ca_text)
+
+        ca_pem = ca_cert.read_text()
+        migrated_api = (sites / "local-demo-api.crt").read_text()
+        migrated_irc = (irc / "cert.pem").read_text()
+        self.assertNotEqual(migrated_api, old_api)
+        self.assertNotEqual(migrated_irc, old_irc)
+        self.assertIn(ca_pem, migrated_api)
+        self.assertIn(ca_pem, migrated_irc)
+        self.assertGreaterEqual(migrated_api.count("-----BEGIN CERTIFICATE-----"), 2)
+        self.assertGreaterEqual(migrated_irc.count("-----BEGIN CERTIFICATE-----"), 2)
+
+        for cert_path, flag, target in (
+            (sites / "local-demo-api.crt", "-verify_hostname", "api.subspace.test"),
+            (irc / "cert.pem", "-verify_ip", "127.0.0.1"),
+        ):
+            fleet_setup.run("openssl", "verify", "-CAfile", ca_cert, flag, target, cert_path, capture=True)
+            leaf_text = fleet_setup.run("openssl", "x509", "-in", cert_path, "-noout", "-text", capture=True)
+            self.assertIn("CA:FALSE", leaf_text)
+            self.assertIn("TLS Web Server Authentication", leaf_text)
+
+        # Re-running again is idempotent: root CA and both leaves are preserved.
+        fleet_setup.local_demo_api_tls(sites)
+        fleet_setup.local_irc_tls(leaf=True, ca_dir=secrets_dir)
+        self.assertEqual(ca_cert.read_text(), ca_pem)
+        self.assertEqual((sites / "local-demo-api.crt").read_text(), migrated_api)
+        self.assertEqual((irc / "cert.pem").read_text(), migrated_irc)
     def test_memory_options_reach_fleet_json_and_are_kept(self):
         base = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion,Vega", "--no-demo"]
         answers, members, config, secrets, _ = self.generate(
