@@ -1,0 +1,524 @@
+import XCTest
+@testable import Subspace
+
+@MainActor
+private final class RecordingIssueOpener: IssueURLOpening {
+    var opened: [URL] = []
+    func open(_ url: URL) { opened.append(url) }
+}
+
+private final class DelayedListService: IssuesService, @unchecked Sendable {
+    let base = FakeIssuesService.sample(pageSize: 10)
+    private let lock = NSLock()
+    private var pending: CheckedContinuation<Void, Never>?
+    var isWaiting: Bool { lock.withLock { pending != nil } }
+
+    func release() {
+        let continuation = lock.withLock {
+            let value = pending
+            pending = nil
+            return value
+        }
+        continuation?.resume()
+    }
+
+    func listIssues(tab: IssueListTab, filters: IssueFilters) async throws -> IssueListResponse {
+        if filters.searchQuery == "SUB-102" {
+            await withCheckedContinuation { continuation in
+                lock.withLock { pending = continuation }
+            }
+        }
+        return try await base.listIssues(tab: tab, filters: filters)
+    }
+    func loadMoreIssues(_ request: IssuePageRequest) async throws -> IssuePageResponse {
+        try await base.loadMoreIssues(request)
+    }
+    func readIssue(id: String) async throws -> IssueDetail { try await base.readIssue(id: id) }
+    func createIssue(_ request: IssueCreateRequest) async throws -> IssueDetail {
+        try await base.createIssue(request)
+    }
+    func updateIssue(_ request: IssueUpdateRequest) async throws -> IssueDetail {
+        try await base.updateIssue(request)
+    }
+    func addComment(_ request: IssueCommentCreateRequest) async throws -> IssueDetail {
+        try await base.addComment(request)
+    }
+    func updates(projectKeys: [String]) -> AsyncStream<IssueLiveEvent> {
+        base.updates(projectKeys: projectKeys)
+    }
+}
+
+@MainActor
+final class IssuesTests: XCTestCase {
+    func testLatestFilterWinsWhenEarlierRequestCompletesLast() async throws {
+        let service = DelayedListService()
+        let model = IssuesListViewModel(service: service, tab: .all)
+        let older = Task { await model.setSearchQuery("SUB-102") }
+        for _ in 0..<100 where !service.isWaiting {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        guard service.isWaiting else {
+            older.cancel()
+            return XCTFail("Timed out waiting for the older request")
+        }
+        await model.setSearchQuery("SUB-101")
+        service.release()
+        await older.value
+        XCTAssertEqual(model.filters.searchQuery, "SUB-101")
+        XCTAssertEqual(model.allLoadedItems.map(\.identifier), ["SUB-101"])
+    }
+
+    func testOverflowReloadsListAndOpenDetail() async throws {
+        let service = FakeIssuesService.sample(pageSize: 10)
+        let model = IssuesListViewModel(service: service, tab: .all)
+        await model.load()
+        let detail = model.detailViewModel(for: "issue-sub-101")
+        await detail.load()
+        let stream = service.updates(projectKeys: [])
+        for number in 0..<300 {
+            service.simulateServerEdit(issueId: "issue-sub-101", title: "Update \(number)")
+        }
+        var iterator = stream.makeAsyncIterator()
+        var didResync = false
+        for _ in 0..<256 {
+            guard let event = await iterator.next() else { break }
+            if event == .resyncRequired {
+                await model.handleLiveEvent(event)
+                didResync = true
+                break
+            }
+        }
+        XCTAssertTrue(didResync, "Overflow must request a snapshot reload")
+        XCTAssertEqual(detail.detail?.fields.title, "Update 299")
+        XCTAssertEqual(model.allLoadedItems.first(where: { $0.id == "issue-sub-101" })?.title, "Update 299")
+    }
+
+    func testMarkdownLinksOnlyOpenWebURLsThroughInjectedService() throws {
+        let opener = RecordingIssueOpener()
+        let web = try XCTUnwrap(URL(string: "https://example.com/issues"))
+        let http = try XCTUnwrap(URL(string: "http://example.com/"))
+        let file = try XCTUnwrap(URL(string: "file:///private/data"))
+        let custom = try XCTUnwrap(URL(string: "subspace://pair"))
+        XCTAssertTrue(IssueLinkPolicy.open(web, using: opener))
+        XCTAssertTrue(IssueLinkPolicy.open(http, using: opener))
+        XCTAssertFalse(IssueLinkPolicy.open(file, using: opener))
+        XCTAssertFalse(IssueLinkPolicy.open(custom, using: opener))
+        XCTAssertFalse(IssueLinkPolicy.open(web, using: nil))
+        XCTAssertEqual(opener.opened, [web, http])
+    }
+
+    func testTypedReadFailuresRemainDistinct() async {
+        let service = FakeIssuesService.sample()
+        let list = IssuesListViewModel(service: service)
+        for failure in [IssueFailure.unknown, .deviceRevoked, .forbidden, .missingRoot, .rootMismatch] {
+            service.setNextListFailure(failure)
+            await list.load()
+            XCTAssertEqual(list.fullScreenFailure, failure)
+        }
+        let detail = IssueDetailViewModel(issueId: "missing", service: service)
+        await detail.load()
+        XCTAssertEqual(detail.status, .failed(.notFound))
+    }
+
+    func testSampleDataUsesExampleDotComIdentitiesOnly() async throws {
+        let service = FakeIssuesService.sample()
+        let response = try await service.listIssues(tab: .all, filters: IssueFilters())
+        XCTAssertTrue(response.currentUser.displayName.hasSuffix("@example.com"))
+        for person in response.assignees {
+            XCTAssertTrue(
+                person.displayName.hasSuffix("@example.com"),
+                "Expected example.com identity, got \(person.displayName)"
+            )
+            if let actedFor = person.actedForDisplayName {
+                XCTAssertTrue(actedFor.hasSuffix("@example.com"))
+            }
+        }
+    }
+
+    func testListViewModelLoadsGroupsAndPagesThroughAvailableAndUnreadGroups() async {
+        let service = FakeIssuesService.sample(pageSize: 2)
+        let viewModel = IssuesListViewModel(service: service, tab: .all)
+
+        await viewModel.load()
+        XCTAssertEqual(viewModel.status, .idle)
+        XCTAssertTrue(viewModel.hasLoadedContent)
+
+        guard let startedGroup = viewModel.groups.first(where: { $0.kind == .started }) else {
+            return XCTFail("Expected In Progress group")
+        }
+        XCTAssertNil(startedGroup.stateId)
+        XCTAssertEqual(startedGroup.rows.map(\.identifier), ["SUB-101", "SUB-102"])
+        XCTAssertEqual(startedGroup.more, .available)
+        XCTAssertEqual(startedGroup.total, 3)
+
+        // Transient page load failure keeps loaded rows and marks group.more as .failed
+        service.setNextPageFailure(.network)
+        await viewModel.loadNextPage(forGroup: startedGroup.key)
+        let failedGroup = viewModel.groups.first(where: { $0.kind == .started })
+        XCTAssertEqual(failedGroup?.rows.map(\.identifier), ["SUB-101", "SUB-102"])
+        XCTAssertEqual(failedGroup?.more, .failed)
+
+        // Retry next page load succeeds and appends SUB-104
+        await viewModel.loadNextPage(forGroup: startedGroup.key)
+        let expandedStartedGroup = viewModel.groups.first(where: { $0.kind == .started })
+        XCTAssertEqual(
+            expandedStartedGroup?.rows.map(\.identifier),
+            ["SUB-101", "SUB-102", "SUB-104"]
+        )
+        XCTAssertEqual(expandedStartedGroup?.more, IssueMore.none)
+
+        // Terminal Done group starts folded (.unread), fails once, then loads on retry
+        guard let doneGroup = viewModel.groups.first(where: { $0.kind == .completed }) else {
+            return XCTFail("Expected folded Done group")
+        }
+        XCTAssertTrue(doneGroup.rows.isEmpty)
+        XCTAssertEqual(doneGroup.more, .unread)
+
+        service.setNextPageFailure(.network)
+        await viewModel.loadFirstPage(forGroup: doneGroup.key)
+        XCTAssertEqual(
+            viewModel.groups.first(where: { $0.kind == .completed })?.more,
+            .failed
+        )
+
+        await viewModel.loadNextPage(forGroup: doneGroup.key)
+        let loadedDoneGroup = viewModel.groups.first(where: { $0.kind == .completed })
+        XCTAssertEqual(loadedDoneGroup?.rows.map(\.identifier), ["SUB-98"])
+        XCTAssertEqual(loadedDoneGroup?.more, IssueMore.none)
+    }
+
+    func testProjectScopedGroupsPreserveWorkflowStateIdsForContinuationPaging() async {
+        let service = FakeIssuesService.sample(pageSize: 2)
+        let viewModel = IssuesListViewModel(service: service, tab: .all)
+        await viewModel.selectProjectScope(.project("SUB"))
+
+        guard let startedGroup = viewModel.groups.first(where: { $0.kind == .started }) else {
+            return XCTFail("Expected project workflow state group")
+        }
+        XCTAssertEqual(startedGroup.stateId, "sub-started")
+        XCTAssertEqual(startedGroup.key, "sub-started")
+        XCTAssertEqual(startedGroup.rows.map(\.identifier), ["SUB-101", "SUB-102"])
+        XCTAssertEqual(startedGroup.more, .available)
+
+        await viewModel.loadNextPage(forGroup: startedGroup.key)
+        let expanded = viewModel.groups.first(where: { $0.key == "sub-started" })
+        XCTAssertEqual(expanded?.rows.map(\.identifier), ["SUB-101", "SUB-102", "SUB-104"])
+        XCTAssertEqual(expanded?.more, IssueMore.none)
+    }
+
+    func testListViewModelFiltersByAssignedToMeProjectStateAndQuickJump() async {
+        let service = FakeIssuesService.sample(pageSize: 10)
+        let viewModel = IssuesListViewModel(service: service, tab: .all)
+        await viewModel.load()
+
+        // Assigned to me filter keeps only alex@example.com's issues
+        await viewModel.setAssignedToMe(true)
+        let assignedIDs = viewModel.allLoadedItems.map(\.identifier)
+        XCTAssertTrue(assignedIDs.contains("SUB-101"))
+        XCTAssertTrue(assignedIDs.contains("SUB-103"))
+        XCTAssertFalse(assignedIDs.contains("SUB-102"))
+        XCTAssertFalse(assignedIDs.contains("FLT-204"))
+
+        // Clear filters restores all issues
+        await viewModel.clearFilters()
+        XCTAssertFalse(viewModel.filters.isActive)
+        XCTAssertTrue(viewModel.allLoadedItems.map(\.identifier).contains("FLT-204"))
+
+        // Filter by project FLT
+        await viewModel.selectProjectScope(.project("FLT"))
+        XCTAssertEqual(viewModel.allLoadedItems.map(\.identifier), ["FLT-204"])
+
+        // Filter by project SUB and state Todo (.unstarted)
+        await viewModel.selectProjectScope(.project("SUB"))
+        await viewModel.selectStateKind(.unstarted)
+        XCTAssertEqual(viewModel.allLoadedItems.map(\.identifier), ["SUB-103"])
+
+        // Exact identifier search isolates that issue
+        await viewModel.clearFilters()
+        await viewModel.setSearchQuery("SUB-102")
+        XCTAssertEqual(viewModel.groups.count, 1)
+        XCTAssertEqual(viewModel.allLoadedItems.map(\.identifier), ["SUB-102"])
+
+        // Quick jump from Active tab finds folded Done and Backlog issues across scopes
+        await viewModel.clearFilters()
+        await viewModel.selectTab(.active)
+        viewModel.openQuickJump()
+        await viewModel.updateQuickJumpQuery("SUB-98")
+        XCTAssertEqual(viewModel.quickJumpMatches.first?.identifier, "SUB-98")
+        await viewModel.updateQuickJumpQuery("FLT-204")
+        XCTAssertEqual(viewModel.quickJumpMatches.first?.identifier, "FLT-204")
+    }
+
+    func testOfflineKeepsLoadedRowsAndCachedDetailWhileAccountErrorsClearThem() async {
+        let service = FakeIssuesService.sample(pageSize: 10)
+        let viewModel = IssuesListViewModel(service: service, tab: .active)
+
+        // Initial network failure without prior content shows full-screen Offline state
+        service.setNextListFailure(.network)
+        await viewModel.load()
+        XCTAssertTrue(viewModel.groups.isEmpty)
+        XCTAssertNil(viewModel.offlineFailure)
+        XCTAssertEqual(viewModel.fullScreenFailure, .network)
+
+        // Load succeeds and user opens SUB-101, caching its detail and unsaved comment draft
+        await viewModel.refresh()
+        let loadedCount = viewModel.allLoadedItems.count
+        XCTAssertGreaterThan(loadedCount, 0)
+        let detailVM = viewModel.detailViewModel(for: "issue-sub-101")
+        await detailVM.load()
+        detailVM.commentDraft = "Draft written before losing signal"
+        XCTAssertNotNil(viewModel.cachedDetail(for: "issue-sub-101"))
+
+        // Subsequent network failure keeps loaded rows AND retained detail view model draft
+        service.setNextListFailure(.network)
+        await viewModel.refresh()
+        XCTAssertEqual(viewModel.allLoadedItems.count, loadedCount)
+        XCTAssertEqual(viewModel.offlineFailure, .offline)
+        XCTAssertNil(viewModel.fullScreenFailure)
+
+        let retainedDetailVM = viewModel.detailViewModel(for: "issue-sub-101")
+        XCTAssertEqual(retainedDetailVM.commentDraft, "Draft written before losing signal")
+        service.setNextReadFailure(.network)
+        await retainedDetailVM.refresh()
+        XCTAssertEqual(retainedDetailVM.detail?.fields.identifier, "SUB-101")
+        XCTAssertEqual(retainedDetailVM.offlineFailure, .offline)
+
+        // Account-level failure (forbidden) clears rows and cached details
+        service.setNextListFailure(.forbidden)
+        await viewModel.refresh()
+        XCTAssertTrue(viewModel.groups.isEmpty)
+        XCTAssertNil(viewModel.cachedDetail(for: "issue-sub-101"))
+        XCTAssertNil(viewModel.offlineFailure)
+        XCTAssertEqual(viewModel.fullScreenFailure, .forbidden)
+    }
+
+    func testDetailViewModelReadsMarkdownDisplaysStagedDraftsAndHandlesComments() async throws {
+        let service = FakeIssuesService.sample()
+        let listResponse = try await service.listIssues(tab: .all, filters: IssueFilters())
+        var lastUpdated: IssueDetail?
+        let detailVM = IssueDetailViewModel(
+            issueId: "issue-sub-101",
+            service: service,
+            projects: listResponse.projects,
+            assignees: listResponse.assignees,
+            onIssueUpdated: { updated in
+                lastUpdated = updated
+            }
+        )
+
+        await detailVM.load()
+        guard let detail = detailVM.detail else {
+            return XCTFail("Expected issue detail to load")
+        }
+        XCTAssertEqual(detail.fields.identifier, "SUB-101")
+        XCTAssertEqual(detailVM.projectDisplayName, "SUB · Subspace Mobile")
+        XCTAssertEqual(detail.parent?.identifier, "SUB-75")
+        XCTAssertEqual(detail.comments.count, 2)
+        XCTAssertTrue(detailVM.canEdit)
+
+        let rendered = detailVM.renderedDescription
+        let renderedText = rendered.map { String($0.characters) } ?? ""
+        XCTAssertTrue(renderedText.contains("Embedded network routing"))
+        XCTAssertTrue(renderedText.contains("3-second"))
+
+        // While editing, displayedState and displayedAssignee reflect staged drafts without mutating detail
+        detailVM.beginEditing()
+        detailVM.draftStateId = "sub-todo"
+        detailVM.draftAssigneeId = "user-sam"
+        XCTAssertEqual(detailVM.displayedState?.name, "Todo")
+        XCTAssertEqual(detailVM.displayedAssignee?.displayName, "sam@example.com")
+        XCTAssertEqual(detailVM.detail?.fields.state.name, "In Progress")
+        detailVM.cancelEditing()
+        XCTAssertEqual(detailVM.displayedState?.name, "In Progress")
+
+        // Inline state change
+        let stateChanged = await detailVM.changeState(to: "sub-done")
+        XCTAssertTrue(stateChanged)
+        XCTAssertEqual(detailVM.detail?.fields.state.name, "Done")
+        XCTAssertEqual(lastUpdated?.fields.state.name, "Done")
+
+        // Add comment
+        detailVM.commentDraft = "Confirmed on iPad Split View."
+        let commented = await detailVM.submitComment()
+        XCTAssertTrue(commented)
+        XCTAssertEqual(detailVM.commentDraft, "")
+        XCTAssertEqual(detailVM.detail?.comments.count, 3)
+        XCTAssertEqual(detailVM.detail?.comments.last?.body, "Confirmed on iPad Split View.")
+    }
+
+    func testDetailViewModelPreservesUnsentDraftsOnStaleVersionConflictIncludingNilPayload() async {
+        let service = FakeIssuesService.sample()
+        let detailVM = IssueDetailViewModel(issueId: "issue-sub-102", service: service)
+        await detailVM.load()
+
+        detailVM.beginEditing()
+        detailVM.draftTitle = "Unsent local title edit"
+        detailVM.draftDescription = "Unsent local markdown body"
+
+        // Simulate Desktop updating the issue on the server first (A-07), and throw staleVersion(latest: nil)
+        // as a direct HTTP 409 adapter does when it has not yet re-fetched IssueDetail.
+        service.simulateServerEdit(
+            issueId: "issue-sub-102",
+            title: "Server updated title",
+            description: "Server updated description"
+        )
+        service.setNextWriteError(.staleVersion(latest: nil))
+
+        let savedFirstAttempt = await detailVM.saveEdits()
+        XCTAssertFalse(savedFirstAttempt)
+        XCTAssertTrue(detailVM.isEditing)
+        XCTAssertNotNil(detailVM.staleVersionNotice)
+        // Server detail was reloaded without replacing the local drafts.
+        XCTAssertEqual(detailVM.detail?.fields.title, "Server updated title")
+        // Unsent local drafts were preserved
+        XCTAssertEqual(detailVM.draftTitle, "Unsent local title edit")
+        XCTAssertEqual(detailVM.draftDescription, "Unsent local markdown body")
+
+        // Saving again succeeds against the reloaded version.
+        let savedSecondAttempt = await detailVM.saveEdits()
+        XCTAssertTrue(savedSecondAttempt)
+        XCTAssertFalse(detailVM.isEditing)
+        XCTAssertNil(detailVM.staleVersionNotice)
+        XCTAssertEqual(detailVM.detail?.fields.title, "Unsent local title edit")
+        XCTAssertEqual(detailVM.detail?.description, "Unsent local markdown body")
+    }
+
+    func testCommentSubmissionPreservesUnsentCommentOnStaleVersionConflict() async {
+        let service = FakeIssuesService.sample()
+        let detailVM = IssueDetailViewModel(issueId: "issue-sub-102", service: service)
+        await detailVM.load()
+
+        detailVM.commentDraft = "My unsent comment text"
+        service.simulateServerEdit(issueId: "issue-sub-102", title: "Concurrent server change")
+
+        let sent = await detailVM.submitComment()
+        XCTAssertFalse(sent)
+        XCTAssertEqual(detailVM.commentDraft, "My unsent comment text")
+        XCTAssertNotNil(detailVM.staleVersionNotice)
+        XCTAssertEqual(detailVM.detail?.fields.title, "Concurrent server change")
+
+        let sentOnRetry = await detailVM.submitComment()
+        XCTAssertTrue(sentOnRetry)
+        XCTAssertEqual(detailVM.commentDraft, "")
+        XCTAssertEqual(detailVM.detail?.comments.last?.body, "My unsent comment text")
+    }
+
+    func testForegroundLiveUpdatesStreamSyncsListAndOpenDetailAndDisconnectsOnCancel() async {
+        let service = FakeIssuesService.sample(pageSize: 10)
+        let listVM = IssuesListViewModel(service: service, tab: .active)
+        await listVM.load()
+
+        let detailVM = listVM.detailViewModel(for: "issue-sub-101")
+        await detailVM.load()
+        detailVM.beginEditing()
+        detailVM.draftTitle = "Local unsaved title draft"
+        detailVM.commentDraft = "Local unsaved comment draft"
+
+        let liveTask = Task {
+            await listVM.observeLiveUpdates()
+        }
+        // Yield once so observeLiveUpdates registers its stream observer
+        await Task.yield()
+        XCTAssertEqual(service.activeLiveObserverCount, 1)
+
+        // Simulate Desktop posting a comment and changing state to Done (terminal, leaving Active tab)
+        service.simulateServerComment(
+            issueId: "issue-sub-101",
+            body: "Live comment from Desktop"
+        )
+        service.simulateServerEdit(
+            issueId: "issue-sub-101",
+            state: IssueStateSummary(id: "sub-done", name: "Done", kind: .completed)
+        )
+
+        for _ in 0..<20 where detailVM.detail?.comments.count != 3 || detailVM.detail?.fields.state.kind != .completed {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+
+        // Open detail received live comment and Done state without overwriting active drafts
+        XCTAssertEqual(detailVM.detail?.comments.last?.body, "Live comment from Desktop")
+        XCTAssertEqual(detailVM.detail?.fields.state.name, "Done")
+        XCTAssertEqual(detailVM.draftTitle, "Local unsaved title draft")
+        XCTAssertEqual(detailVM.commentDraft, "Local unsaved comment draft")
+        // Active tab list removed SUB-101 once it moved to terminal Done state
+        XCTAssertFalse(listVM.allLoadedItems.map(\.identifier).contains("SUB-101"))
+
+        // Leaving foreground cancels the task and tears down the stream observer
+        liveTask.cancel()
+        _ = await liveTask.result
+        for _ in 0..<20 where service.activeLiveObserverCount != 0 {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(service.activeLiveObserverCount, 0)
+    }
+
+    func testReadOnlyProjectDisablesEditingAndMarkdownPreservesBlockquotesAndRawHTML() async throws {
+        let readOnlyProject = IssueProject(
+            id: "project-ro",
+            key: "RO",
+            name: "Read Only",
+            defaultStateId: "ro-todo",
+            canEditWork: false
+        )
+        let person = IssuePerson(userId: "user-alex", displayName: "alex@example.com")
+        let roIssue = IssueDetail(
+            fields: IssueListItem(
+                id: "issue-ro-1",
+                identifier: "RO-1",
+                projectId: "project-ro",
+                projectKey: "RO",
+                title: "Read-only issue",
+                state: IssueStateSummary(id: "ro-todo", name: "Todo", kind: .unstarted)
+            )
+        )
+        let roService = FakeIssuesService(
+            projects: [readOnlyProject],
+            people: [person],
+            currentUser: person,
+            issues: [roIssue]
+        )
+        let roDetailVM = IssueDetailViewModel(
+            issueId: "issue-ro-1",
+            service: roService,
+            projects: [readOnlyProject]
+        )
+        await roDetailVM.load()
+        XCTAssertFalse(roDetailVM.canEdit)
+        roDetailVM.beginEditing()
+        XCTAssertFalse(roDetailVM.isEditing)
+
+        let createVM = IssueCreateViewModel(
+            service: roService,
+            projects: [readOnlyProject]
+        )
+        XCTAssertFalse(createVM.canSubmit)
+
+        let service = FakeIssuesService.sample()
+        let listRes = try await service.listIssues(tab: .active, filters: IssueFilters())
+        let writableCreateVM = IssueCreateViewModel(
+            service: service,
+            projects: listRes.projects,
+            defaultProjectScope: .project("SUB")
+        )
+        writableCreateVM.title = "Validate SOCKS5 proxy handoff"
+        writableCreateVM.description = "Check `<script>` and <raw> tags."
+
+        let created = await writableCreateVM.submit()
+        XCTAssertNotNil(created)
+        XCTAssertEqual(created?.fields.projectKey, "SUB")
+        XCTAssertEqual(created?.fields.title, "Validate SOCKS5 proxy handoff")
+
+        let blocks = IssueMarkdownRenderer.parseBlocks(
+            "# Heading\n\n> Quoted <raw> note -> preserved\n\nParagraph with <raw> HTML and `<code>`.\n\n```swift\nlet a = 1 < 2\n```"
+        )
+        XCTAssertEqual(blocks.count, 4)
+        XCTAssertEqual(blocks[0].plainText, "Heading")
+        if case .blockquote = blocks[1] {
+            XCTAssertEqual(blocks[1].plainText, "Quoted <raw> note -> preserved")
+        } else {
+            XCTFail("Expected second block to be a blockquote, got \(blocks[1])")
+        }
+        XCTAssertTrue(blocks[2].plainText.contains("<raw>"))
+        XCTAssertEqual(blocks[3].plainText, "let a = 1 < 2")
+    }
+}

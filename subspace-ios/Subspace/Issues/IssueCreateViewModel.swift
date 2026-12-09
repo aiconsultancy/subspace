@@ -1,0 +1,88 @@
+import Foundation
+import Observation
+
+@MainActor
+@Observable
+public final class IssueCreateViewModel {
+    public let service: any IssuesService
+    public let projects: [IssueProject]
+    public var selectedProjectId: String
+    public var title: String = ""
+    public var description: String = ""
+    public private(set) var isSubmitting: Bool = false
+    public private(set) var errorMessage: String?
+
+    public init(
+        service: any IssuesService,
+        projects: [IssueProject],
+        defaultProjectScope: IssueProjectScope = .allProjects
+    ) {
+        let editable = projects.filter(\.isEditable)
+        self.service = service
+        self.projects = editable
+        if case .project(let key) = defaultProjectScope,
+            let matched = editable.first(where: { $0.key == key })
+        {
+            self.selectedProjectId = matched.id
+        } else {
+            self.selectedProjectId = editable.first?.id ?? ""
+        }
+    }
+
+    public var canSubmit: Bool {
+        !isSubmitting
+            && !selectedProjectId.isEmpty
+            && !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    public func submit() async -> IssueDetail? {
+        guard !selectedProjectId.isEmpty else {
+            errorMessage = "Choose an active project."
+            return nil
+        }
+
+        let validatedTitle: String
+        switch IssueWriteValidation.validateTitle(title) {
+        case .success(let trimmed):
+            validatedTitle = trimmed
+        case .failure(let message):
+            errorMessage = message
+            return nil
+        }
+
+        if let descriptionError = IssueWriteValidation.validateDescription(description) {
+            errorMessage = descriptionError
+            return nil
+        }
+
+        isSubmitting = true
+        errorMessage = nil
+        defer { isSubmitting = false }
+
+        let trimmedDescription = description.trimmingCharacters(in: .whitespacesAndNewlines)
+        let request = IssueCreateRequest(
+            projectId: selectedProjectId,
+            title: validatedTitle,
+            description: trimmedDescription.isEmpty ? nil : description
+        )
+
+        do {
+            return try await service.createIssue(request)
+        } catch is CancellationError {
+            return nil
+        } catch let error as IssueServiceError {
+            switch error {
+            case .failure(let failure):
+                errorMessage = failure.screenMessage
+            case .rejected(let message):
+                errorMessage = message
+            case .notFound, .staleVersion:
+                errorMessage = "Couldn't create issue. Try again."
+            }
+            return nil
+        } catch {
+            errorMessage = "Couldn't create issue. Try again."
+            return nil
+        }
+    }
+}
