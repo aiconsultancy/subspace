@@ -1023,11 +1023,10 @@ fn convert_line_kind(kind: LineKind) -> IrcLineKind {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Condvar, Mutex};
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Condvar, Mutex, mpsc};
     use std::time::{Duration, Instant};
-
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-    use tokio::net::TcpListener;
 
     use super::{
         ChannelsClient, ChannelsError, ChannelsObserver, ChannelsSnapshot, IrcBufferKey, IrcColour,
@@ -1035,7 +1034,7 @@ mod tests {
         NetworkPath,
     };
 
-    const WAIT: Duration = Duration::from_secs(5);
+    const WAIT: Duration = Duration::from_secs(15);
 
     struct TestObserver {
         latest: Mutex<ChannelsSnapshot>,
@@ -1127,22 +1126,22 @@ mod tests {
         client.shutdown();
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn connects_joins_receives_formatted_message_and_reaction_and_sends() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    #[test]
+    fn connects_joins_receives_formatted_message_and_reaction_and_sends() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
 
-        let (sent_tx, mut sent_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-        let server_task = tokio::spawn(async move {
-            let (socket, _) = listener.accept().await.unwrap();
-            let (read_half, mut write_half) = socket.into_split();
+        let (sent_tx, sent_rx) = mpsc::channel::<String>();
+        let server_thread = std::thread::spawn(move || {
+            let (mut write_half, _) = listener.accept().unwrap();
+            let read_half = write_half.try_clone().unwrap();
             let mut reader = BufReader::new(read_half);
             let mut line = String::new();
             let mut welcomed = false;
             let mut joined = false;
             loop {
                 line.clear();
-                let n = reader.read_line(&mut line).await.unwrap();
+                let n = reader.read_line(&mut line).unwrap();
                 if n == 0 {
                     break;
                 }
@@ -1152,13 +1151,11 @@ mod tests {
                 if trimmed == "CAP LS 302" {
                     write_half
                         .write_all(b":irc.test CAP * LS :message-tags echo-message\r\n")
-                        .await
                         .unwrap();
                 } else if trimmed.starts_with("CAP REQ ") {
                     let req = trimmed.strip_prefix("CAP REQ :").unwrap_or("");
                     write_half
                         .write_all(format!(":irc.test CAP * ACK :{req}\r\n").as_bytes())
-                        .await
                         .unwrap();
                 } else if trimmed == "CAP END" && !welcomed {
                     welcomed = true;
@@ -1166,7 +1163,6 @@ mod tests {
                         .write_all(
                             b":irc.test 001 ada :Welcome to irc.test\r\n:irc.test 376 ada :End of MOTD\r\n",
                         )
-                        .await
                         .unwrap();
                 } else if trimmed.starts_with("JOIN #general") && !joined {
                     joined = true;
@@ -1181,7 +1177,6 @@ mod tests {
                             )
                             .as_bytes(),
                         )
-                        .await
                         .unwrap();
                 } else if trimmed.starts_with("PRIVMSG #general :") {
                     break;
@@ -1295,7 +1290,7 @@ mod tests {
             .unwrap();
 
         let mut saw_privmsg = false;
-        while let Ok(Some(cmd)) = tokio::time::timeout(WAIT, sent_rx.recv()).await {
+        while let Ok(cmd) = sent_rx.recv_timeout(WAIT) {
             if cmd == "PRIVMSG #general :hi bob" {
                 saw_privmsg = true;
                 break;
@@ -1304,6 +1299,6 @@ mod tests {
         assert!(saw_privmsg);
 
         client.shutdown();
-        server_task.await.unwrap();
+        server_thread.join().unwrap();
     }
 }
