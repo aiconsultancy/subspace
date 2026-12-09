@@ -1,0 +1,322 @@
+import Foundation
+import Security
+
+/// Pending device identity persisted in device-only Keychain storage before redemption (REQ-04).
+struct PendingPairingIdentity: Codable, Equatable, Sendable {
+    let api: String
+    let caFingerprint: String?
+    let expiresAtUnixSeconds: UInt64
+    let deviceKey: DeviceKeyMaterial
+    let tokenProfile: DeviceTokenProfile
+    let deviceLabel: String
+    var inviteRefusedAsUnusable: Bool
+    var redemptionSettled: Bool
+
+    var trustMode: PairingTrustMode {
+        if let caFingerprint {
+            return .pinnedRoot(fingerprint: caFingerprint)
+        }
+        return .systemTrust
+    }
+
+    var expiresAt: Date {
+        Date(timeIntervalSince1970: TimeInterval(expiresAtUnixSeconds))
+    }
+}
+
+/// Confirmed device identity persisted in device-only Keychain storage after `GET /api/v1/me` succeeds.
+struct ConfirmedPairingIdentity: Codable, Equatable, Sendable {
+    let api: String
+    let caFingerprint: String?
+    let deviceKey: DeviceKeyMaterial
+    let tokenProfile: DeviceTokenProfile
+    let member: PairedMember
+    let pairedAt: Date
+
+    var trustMode: PairingTrustMode {
+        if let caFingerprint {
+            return .pinnedRoot(fingerprint: caFingerprint)
+        }
+        return .systemTrust
+    }
+}
+
+enum PairingIdentityStoreError: Error, Equatable, Sendable {
+    case keychainStatus(OSStatus)
+    case encodingFailed
+    case decodingFailed
+}
+
+/// Device-only storage abstraction for pending and confirmed pairing identities (REQ-04, REQ-12).
+///
+/// An in-memory implementation backs simulator unit tests and previews where the unsigned test
+/// host cannot persist Keychain items.
+protocol PairingIdentityStore: Sendable {
+    func loadConfirmedIdentity() throws -> ConfirmedPairingIdentity?
+    func saveConfirmedIdentity(_ identity: ConfirmedPairingIdentity) throws
+    func deleteConfirmedIdentity() throws
+
+    func loadPendingIdentity() throws -> PendingPairingIdentity?
+    func savePendingIdentity(
+        _ identity: PendingPairingIdentity,
+        inviteSecret: OpaquePairingSecrets?
+    ) throws
+    func loadPendingInviteSecret() throws -> OpaquePairingSecrets?
+    func deletePendingInviteSecret() throws
+    func deletePendingIdentity() throws
+
+    func loadAbandonedKeyReferences() throws -> [String]
+    func addAbandonedKeyReference(_ reference: String) throws
+    func clearAbandonedKeyReferences() throws
+
+    func wipeAll() throws
+}
+
+/// Keychain-backed store using device-only protection (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`).
+final class KeychainPairingIdentityStore: PairingIdentityStore, @unchecked Sendable {
+    private enum Account {
+        static let confirmedIdentity = "pairing.confirmed.identity"
+        static let pendingIdentity = "pairing.pending.identity"
+        static let pendingInvite = "pairing.pending.invite"
+        static let abandonedKeyRefs = "pairing.abandoned.keys"
+    }
+
+    private let service: String
+    private let encoder = JSONEncoder()
+    private let decoder = JSONDecoder()
+
+    init(service: String = Bundle.main.bundleIdentifier ?? "com.example.subspace") {
+        self.service = service
+    }
+
+    func loadConfirmedIdentity() throws -> ConfirmedPairingIdentity? {
+        try loadJSON(ConfirmedPairingIdentity.self, account: Account.confirmedIdentity)
+    }
+
+    func saveConfirmedIdentity(_ identity: ConfirmedPairingIdentity) throws {
+        try saveJSON(identity, account: Account.confirmedIdentity)
+    }
+
+    func deleteConfirmedIdentity() throws {
+        try deleteItem(account: Account.confirmedIdentity)
+    }
+
+    func loadPendingIdentity() throws -> PendingPairingIdentity? {
+        try loadJSON(PendingPairingIdentity.self, account: Account.pendingIdentity)
+    }
+
+    func savePendingIdentity(
+        _ identity: PendingPairingIdentity,
+        inviteSecret: OpaquePairingSecrets?
+    ) throws {
+        try saveJSON(identity, account: Account.pendingIdentity)
+        if let inviteSecret {
+            let data = Data(inviteSecret.exposeInvite().utf8)
+            try saveData(data, account: Account.pendingInvite)
+        }
+    }
+
+    func loadPendingInviteSecret() throws -> OpaquePairingSecrets? {
+        guard let data = try loadData(account: Account.pendingInvite),
+              let invite = String(data: data, encoding: .utf8),
+              !invite.isEmpty
+        else {
+            return nil
+        }
+        return OpaquePairingSecrets(invite: invite, headscaleKey: nil)
+    }
+
+    func deletePendingInviteSecret() throws {
+        try deleteItem(account: Account.pendingInvite)
+    }
+
+    func deletePendingIdentity() throws {
+        try deleteItem(account: Account.pendingIdentity)
+        try deleteItem(account: Account.pendingInvite)
+    }
+
+    func loadAbandonedKeyReferences() throws -> [String] {
+        try loadJSON([String].self, account: Account.abandonedKeyRefs) ?? []
+    }
+
+    func addAbandonedKeyReference(_ reference: String) throws {
+        var existing = try loadAbandonedKeyReferences()
+        if !existing.contains(reference) {
+            existing.append(reference)
+            try saveJSON(existing, account: Account.abandonedKeyRefs)
+        }
+    }
+
+    func clearAbandonedKeyReferences() throws {
+        try deleteItem(account: Account.abandonedKeyRefs)
+    }
+
+    func wipeAll() throws {
+        try deleteConfirmedIdentity()
+        try deletePendingIdentity()
+        try clearAbandonedKeyReferences()
+    }
+
+    private func loadJSON<T: Decodable>(_ type: T.Type, account: String) throws -> T? {
+        guard let data = try loadData(account: account) else { return nil }
+        do {
+            return try decoder.decode(type, from: data)
+        } catch {
+            throw PairingIdentityStoreError.decodingFailed
+        }
+    }
+
+    private func saveJSON<T: Encodable>(_ value: T, account: String) throws {
+        let data: Data
+        do {
+            data = try encoder.encode(value)
+        } catch {
+            throw PairingIdentityStoreError.encodingFailed
+        }
+        try saveData(data, account: account)
+    }
+
+    private func baseQuery(account: String) -> [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ]
+    }
+
+    private func loadData(account: String) throws -> Data? {
+        var query = baseQuery(account: account)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        if status == errSecItemNotFound {
+            return nil
+        }
+        guard status == errSecSuccess else {
+            throw PairingIdentityStoreError.keychainStatus(status)
+        }
+        return item as? Data
+    }
+
+    private func saveData(_ data: Data, account: String) throws {
+        let query = baseQuery(account: account)
+        let attributes: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+        ]
+
+        let updateStatus = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        if updateStatus == errSecSuccess {
+            return
+        }
+        if updateStatus != errSecItemNotFound {
+            throw PairingIdentityStoreError.keychainStatus(updateStatus)
+        }
+
+        var addQuery = query
+        addQuery[kSecValueData as String] = data
+        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
+        guard addStatus == errSecSuccess else {
+            throw PairingIdentityStoreError.keychainStatus(addStatus)
+        }
+    }
+
+    private func deleteItem(account: String) throws {
+        let status = SecItemDelete(baseQuery(account: account) as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw PairingIdentityStoreError.keychainStatus(status)
+        }
+    }
+}
+
+/// Thread-safe in-memory identity store for unit tests, previews, and simulator smoke tests.
+final class InMemoryPairingIdentityStore: PairingIdentityStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var confirmedIdentity: ConfirmedPairingIdentity?
+    private var pendingIdentity: PendingPairingIdentity?
+    private var pendingInviteSecret: OpaquePairingSecrets?
+    private var abandonedKeyReferences: [String] = []
+
+    init(
+        confirmedIdentity: ConfirmedPairingIdentity? = nil,
+        pendingIdentity: PendingPairingIdentity? = nil,
+        pendingInviteSecret: OpaquePairingSecrets? = nil,
+        abandonedKeyReferences: [String] = []
+    ) {
+        self.confirmedIdentity = confirmedIdentity
+        self.pendingIdentity = pendingIdentity
+        self.pendingInviteSecret = pendingInviteSecret
+        self.abandonedKeyReferences = abandonedKeyReferences
+    }
+
+    func loadConfirmedIdentity() throws -> ConfirmedPairingIdentity? {
+        lock.withLock { confirmedIdentity }
+    }
+
+    func saveConfirmedIdentity(_ identity: ConfirmedPairingIdentity) throws {
+        lock.withLock { confirmedIdentity = identity }
+    }
+
+    func deleteConfirmedIdentity() throws {
+        lock.withLock { confirmedIdentity = nil }
+    }
+
+    func loadPendingIdentity() throws -> PendingPairingIdentity? {
+        lock.withLock { pendingIdentity }
+    }
+
+    func savePendingIdentity(
+        _ identity: PendingPairingIdentity,
+        inviteSecret: OpaquePairingSecrets?
+    ) throws {
+        lock.withLock {
+            pendingIdentity = identity
+            if let inviteSecret {
+                pendingInviteSecret = inviteSecret
+            }
+        }
+    }
+
+    func loadPendingInviteSecret() throws -> OpaquePairingSecrets? {
+        lock.withLock { pendingInviteSecret }
+    }
+
+    func deletePendingInviteSecret() throws {
+        lock.withLock { pendingInviteSecret = nil }
+    }
+
+    func deletePendingIdentity() throws {
+        lock.withLock {
+            pendingIdentity = nil
+            pendingInviteSecret = nil
+        }
+    }
+
+    func loadAbandonedKeyReferences() throws -> [String] {
+        lock.withLock { abandonedKeyReferences }
+    }
+
+    func addAbandonedKeyReference(_ reference: String) throws {
+        lock.withLock {
+            if !abandonedKeyReferences.contains(reference) {
+                abandonedKeyReferences.append(reference)
+            }
+        }
+    }
+
+    func clearAbandonedKeyReferences() throws {
+        lock.withLock { abandonedKeyReferences = [] }
+    }
+
+    func wipeAll() throws {
+        lock.withLock {
+            confirmedIdentity = nil
+            pendingIdentity = nil
+            pendingInviteSecret = nil
+            abandonedKeyReferences = []
+        }
+    }
+}
