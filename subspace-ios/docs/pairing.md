@@ -1,22 +1,60 @@
 # Pairing
 
-Requirement coverage: REQ-04, REQ-09 and REQ-12. The pairing lifecycle is
-**not implemented yet**. The device-key bridge creates a P-256 key in the Secure Enclave (in the
+Requirement coverage: REQ-02, REQ-04, REQ-09 and REQ-12.
+
+## Core bridge
+
+The device-key bridge creates a P-256 key in the Secure Enclave (in the
 Keychain on the simulator), and passes only the public key and signatures to
-Rust. Task 09 owns the unique Keychain tag, pending identity and its lifecycle.
-Signing is synchronous and runs on the core's blocking pool. Cancelling a call
-through the Swift cancellation adapter returns without waiting for a signature
-already in progress; generated UniFFI calls must not be used directly by app
-code because their async glue does not observe Swift cancellation.
+Rust. Signing is synchronous and runs on the core's blocking pool. Cancelling a
+call through the Swift cancellation adapter returns without waiting for a
+signature already in progress; generated UniFFI calls must not be used directly
+by app code because their async glue does not observe Swift cancellation.
 At most four blocking operations run at once; a cancelled operation that has
 not started is skipped. Security framework calls already in flight have no
 enforced deadline. Route values are not exposed through the FFI yet.
-Keep invite and key material out of logs, preferences and crash diagnostics.
 
-Task 09 uses `PairingApi` and the Swift `pairingProfile`, `pairingRedeem` and
-`pairingConfirm` wrappers for single-attempt requests. Each reply contains the
+`PairingApi` and the Swift `pairingProfile`, `pairingRedeem` and
+`pairingConfirm` wrappers make single-attempt requests. Each reply contains the
 API's `Date` header when present, plus a typed outcome. The client carries no
 invite: redemption receives the opaque `PairingSecrets` separately and checks
 that it names the same API and trust pin. A cancelled redemption may still have
-committed; task 09 must keep the pending identity and confirm it. The Rust core
-does not retry or manage the lifecycle budget.
+committed, so the pending identity is kept and confirmed. The Rust core does not
+retry or manage the lifecycle budget; `PairingModel` does.
+
+## Architecture
+
+- `PairingService` (`Subspace/Pairing/PairingService.swift`) defines the typed
+  boundary for link parsing, reading the device token profile, managing the
+  P-256 device key, redeeming invites, confirming with `GET /api/v1/me`, and
+  unpairing. `CorePairingLinkParser` delegates link parsing to the shared Rust
+  `parsePairingLink` UniFFI binding. `FakePairingService` drives unit tests,
+  previews and simulator smoke tests with scripted outcomes.
+- `PairingIdentityStore` (`Subspace/Pairing/PairingIdentityStore.swift`) wraps
+  device-only Keychain storage (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`)
+  for pending and confirmed identities, pending invite secrets and abandoned
+  key references, with `InMemoryPairingIdentityStore` for tests and previews.
+- `PairingModel` (`Subspace/Pairing/PairingModel.swift`) owns the `@Observable`
+  pairing state machine with injected wall and monotonic clocks.
+- `PairingView` and `PairingQRScannerView` present adaptive iPhone and iPad
+  flows for opening `subspace://pair#…` links via system URL handling, an
+  in-app VisionKit QR scanner, and Paste link.
+- `SettingsView` (`Subspace/Settings/SettingsView.swift`) displays the paired
+  member and deployment details and offers **Unpair**.
+
+## Security and lifecycle rules
+
+- Invite secrets are wrapped in `OpaquePairingSecrets`, which redacts values
+  from `description`, `debugDescription` and `dump`.
+- Links expired by more than 5 minutes on the device clock are refused before
+  any request and store nothing. Links with a Headscale key are refused until
+  embedded network support lands.
+- Pending identities are saved in device-only Keychain storage before
+  redemption and survive restarts. Redemption retries and confirmation share a
+  15-minute monotonic budget (reset on launch or **Check again**).
+- A replacement link is unlocked only after `pairing-invite-unusable` and a
+  fresh `GET /api/v1/me` 401. Abandoned pending keys are deleted only after a
+  later pairing is confirmed.
+- Only `device-revoked` wipes the identity automatically. **Unpair** in
+  Settings asks the API to revoke the device when reachable and removes local
+  data either way.

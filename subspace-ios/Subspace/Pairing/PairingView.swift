@@ -1,0 +1,355 @@
+import SwiftUI
+
+/// Adaptive pairing screen for iPhone (compact) and iPad (regular) implementing REQ-04 and REQ-02.
+struct PairingView: View {
+    @Bindable var model: PairingModel
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    @State private var isShowingScanner = false
+    @State private var isShowingPasteSheet = false
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 24) {
+                    if let banner = model.transientBanner {
+                        noticeCard(banner)
+                    }
+
+                    contentForState
+                }
+                .frame(maxWidth: sizeClass == .regular ? 540 : .infinity)
+                .padding(.horizontal, sizeClass == .regular ? 32 : 20)
+                .padding(.vertical, sizeClass == .regular ? 40 : 24)
+                .frame(maxWidth: .infinity)
+            }
+            .navigationTitle("Pair device")
+            .sheet(isPresented: $isShowingScanner) {
+                PairingQRScannerView { scannedPayload in
+                    Task {
+                        await model.openLink(scannedPayload)
+                    }
+                }
+            }
+            .sheet(isPresented: $isShowingPasteSheet) {
+                PastePairingLinkSheet(
+                    onPasteFromClipboard: {
+                        isShowingPasteSheet = false
+                        Task {
+                            await model.pasteLinkFromClipboard()
+                        }
+                    },
+                    onSubmitLink: { link in
+                        isShowingPasteSheet = false
+                        Task {
+                            await model.openLink(link)
+                        }
+                    }
+                )
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var contentForState: some View {
+        switch model.state {
+        case .unpaired(let notice):
+            unpairedView(notice: notice)
+
+        case .inviteUnusable(let message):
+            unpairedView(notice: PairingNotice(kind: .error, message: message))
+
+        case .fetchingProfile(let api, _):
+            progressCard(
+                title: "Connecting to deployment",
+                message: "Reading pairing profile from \(api)…"
+            )
+
+        case .confirming(let pending, let statusMessage):
+            confirmingCard(pending: pending, statusMessage: statusMessage)
+
+        case .unresolved(let pending, let message, let certificateErrorMessage):
+            unresolvedCard(
+                pending: pending,
+                message: message,
+                certificateErrorMessage: certificateErrorMessage
+            )
+
+        case .paired(let identity):
+            pairedSummaryCard(identity: identity)
+        }
+    }
+
+    @ViewBuilder
+    private func unpairedView(notice: PairingNotice?) -> some View {
+        VStack(spacing: 20) {
+            Image(systemName: "qrcode.viewfinder")
+                .font(.system(size: 52))
+                .foregroundStyle(.tint)
+                .accessibilityHidden(true)
+
+            VStack(spacing: 8) {
+                Text("Pair with Subspace")
+                    .font(.title2.bold())
+                    .multilineTextAlignment(.center)
+
+                Text("On your desktop, choose Pair a phone or tablet, then scan the QR code or paste the pairing link.")
+                    .font(.body)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+
+            if let notice {
+                noticeCard(notice)
+            }
+
+            actionButtons
+        }
+    }
+
+    @ViewBuilder
+    private var actionButtons: some View {
+        let layout = sizeClass == .regular
+            ? AnyLayout(HStackLayout(spacing: 12))
+            : AnyLayout(VStackLayout(spacing: 12))
+
+        layout {
+            Button {
+                isShowingScanner = true
+            } label: {
+                Label("Scan QR code", systemImage: "qrcode.viewfinder")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .accessibilityIdentifier("pairing.scanQRButton")
+
+            Button {
+                isShowingPasteSheet = true
+            } label: {
+                Label("Paste link", systemImage: "doc.on.clipboard")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.large)
+            .accessibilityIdentifier("pairing.pasteLinkButton")
+        }
+    }
+
+    private func progressCard(title: String, message: String) -> some View {
+        VStack(spacing: 16) {
+            ProgressView()
+                .controlSize(.large)
+            Text(title)
+                .font(.headline)
+            Text(message)
+                .font(.body)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .accessibilityIdentifier("pairing.statusText")
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity)
+        .background(.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private func confirmingCard(pending: PendingPairingIdentity, statusMessage: String) -> some View {
+        VStack(spacing: 16) {
+            ProgressView()
+                .controlSize(.large)
+
+            Text("Still confirming pairing")
+                .font(.title3.bold())
+
+            Text(statusMessage)
+                .font(.body)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .accessibilityIdentifier("pairing.statusText")
+
+            Text("Your pending device identity for \(pending.api) is stored securely and will survive app restarts.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity)
+        .background(.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private func unresolvedCard(
+        pending: PendingPairingIdentity,
+        message: String,
+        certificateErrorMessage: String?
+    ) -> some View {
+        VStack(spacing: 16) {
+            Image(systemName: certificateErrorMessage != nil ? "lock.trianglebadge.exclamationmark" : "exclamationmark.triangle")
+                .font(.system(size: 40))
+                .foregroundStyle(.orange)
+                .accessibilityHidden(true)
+
+            Text("Could not confirm pairing")
+                .font(.title3.bold())
+
+            Text(message)
+                .font(.body)
+                .multilineTextAlignment(.center)
+                .accessibilityIdentifier("pairing.statusText")
+
+            Text(PairingModel.administratorRecoveryText)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .accessibilityIdentifier("pairing.adminRecoveryText")
+
+            Text("Deployment: \(pending.api)")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            Button {
+                Task {
+                    await model.checkAgain()
+                }
+            } label: {
+                Label("Check again", systemImage: "arrow.clockwise")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .accessibilityIdentifier("pairing.checkAgainButton")
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity)
+        .background(.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private func pairedSummaryCard(identity: ConfirmedPairingIdentity) -> some View {
+        VStack(spacing: 12) {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 48))
+                .foregroundStyle(.green)
+                .accessibilityHidden(true)
+
+            Text("Paired as \(identity.member.displayName)")
+                .font(.title3.bold())
+                .accessibilityIdentifier("pairing.memberName")
+
+            Text(identity.api)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity)
+        .background(.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private func noticeCard(_ notice: PairingNotice) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: notice.kind == .error ? "exclamationmark.circle.fill" : "info.circle.fill")
+                .foregroundStyle(notice.kind == .error ? .red : .blue)
+                .accessibilityHidden(true)
+
+            Text(notice.message)
+                .font(.subheadline)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(14)
+        .background(
+            (notice.kind == .error ? Color.red : Color.blue).opacity(0.1),
+            in: RoundedRectangle(cornerRadius: 12)
+        )
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("pairing.noticeBanner")
+    }
+}
+
+private struct PastePairingLinkSheet: View {
+    let onPasteFromClipboard: () -> Void
+    let onSubmitLink: (String) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var linkText = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("subspace://pair#…", text: $linkText, axis: .vertical)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                        .lineLimit(2...5)
+                        .accessibilityIdentifier("pairing.pasteField")
+
+                    Button {
+                        linkText = ""
+                        onPasteFromClipboard()
+                    } label: {
+                        Label("Paste from clipboard", systemImage: "doc.on.clipboard")
+                    }
+                    .accessibilityIdentifier("pairing.pasteFromClipboardButton")
+                } header: {
+                    Text("Pairing link")
+                } footer: {
+                    Text("The link is never logged or stored outside device-only Keychain storage.")
+                }
+
+                Section {
+                    Button {
+                        let submitted = linkText
+                        linkText = ""
+                        onSubmitLink(submitted)
+                    } label: {
+                        Text("Pair")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .disabled(linkText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityIdentifier("pairing.submitLinkButton")
+                }
+            }
+            .navigationTitle("Paste link")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") {
+                        linkText = ""
+                        dismiss()
+                    }
+                }
+            }
+            .onDisappear {
+                linkText = ""
+            }
+        }
+    }
+}
+
+#Preview("Unpaired") {
+    PairingView(
+        model: PairingModel(
+            service: FakePairingService(),
+            store: InMemoryPairingIdentityStore()
+        )
+    )
+}
+
+#Preview("Unresolved") {
+    let pending = PendingPairingIdentity(
+        api: "https://api.example.com",
+        caFingerprint: nil,
+        expiresAtUnixSeconds: 1_800_000_600,
+        deviceKey: DeviceKeyMaterial(
+            keyReference: "preview-key",
+            certificateDER: Data(),
+            fingerprint: String(repeating: "a", count: 64),
+            storedInSecureEnclave: false
+        ),
+        tokenProfile: DeviceTokenProfile(audience: "https://api.example.com"),
+        deviceLabel: "iPhone (Preview)",
+        inviteRefusedAsUnusable: false,
+        redemptionSettled: false
+    )
+    let store = InMemoryPairingIdentityStore(pendingIdentity: pending)
+    let model = PairingModel(service: FakePairingService(), store: store)
+    return PairingView(model: model)
+}
