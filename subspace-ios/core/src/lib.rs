@@ -5,6 +5,50 @@ use subspace_api_client::pairing_link::{
 
 uniffi::setup_scaffolding!();
 
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+pub enum DeviceKeyError {
+    #[error("Device key unavailable")]
+    Unavailable,
+}
+
+/// Swift owns the key and returns an uncompressed SEC1 P-256 public key and
+/// a 64-byte JWS signature. Implementations must not expose the private key.
+#[uniffi::export(callback_interface)]
+pub trait DeviceKeySigner: Send + Sync {
+    fn public_key(&self) -> Result<Vec<u8>, DeviceKeyError>;
+    fn sign(&self, message: Vec<u8>) -> Result<Vec<u8>, DeviceKeyError>;
+}
+
+struct SignerAdapter(Box<dyn DeviceKeySigner>);
+
+impl subspace_api_client::device_token::DeviceSigner for SignerAdapter {
+    fn algorithm(&self) -> subspace_api_client::device_token::Algorithm {
+        subspace_api_client::device_token::Algorithm::P256
+    }
+
+    fn public_key(&self) -> Result<Vec<u8>, subspace_api_client::Error> {
+        self.0
+            .public_key()
+            .map_err(|_| subspace_api_client::Error::InvalidRequest)
+    }
+
+    fn sign(&self, message: &[u8]) -> Result<Vec<u8>, subspace_api_client::Error> {
+        self.0
+            .sign(message.to_vec())
+            .map_err(|_| subspace_api_client::Error::InvalidRequest)
+    }
+}
+
+/// Create the public certificate to persist with the pending device identity.
+/// Call away from the UI thread: hardware signing is synchronous.
+#[uniffi::export]
+pub fn create_device_certificate(
+    signer: Box<dyn DeviceKeySigner>,
+) -> Result<String, DeviceKeyError> {
+    subspace_api_client::device_token::certificate(&SignerAdapter(signer))
+        .map_err(|_| DeviceKeyError::Unavailable)
+}
+
 #[derive(uniffi::Object)]
 pub struct PairingLink {
     shared: Arc<SharedPairingLink>,
@@ -153,6 +197,22 @@ pub fn parse_pairing_link(link: String) -> Result<Arc<PairingLink>, PairingLinkE
 mod tests {
     use super::{PairingLinkError, parse_pairing_link};
     use serde_json::Value;
+
+    #[test]
+    fn signer_failure_is_redacted() {
+        struct FailingSigner;
+        impl super::DeviceKeySigner for FailingSigner {
+            fn public_key(&self) -> Result<Vec<u8>, super::DeviceKeyError> {
+                Err(super::DeviceKeyError::Unavailable)
+            }
+            fn sign(&self, _: Vec<u8>) -> Result<Vec<u8>, super::DeviceKeyError> {
+                Err(super::DeviceKeyError::Unavailable)
+            }
+        }
+        let result = super::create_device_certificate(Box::new(FailingSigner));
+        assert!(matches!(result, Err(super::DeviceKeyError::Unavailable)));
+        assert_eq!(result.unwrap_err().to_string(), "Device key unavailable");
+    }
 
     #[test]
     fn parses_shared_valid_and_invalid_vectors() {
