@@ -143,17 +143,23 @@ fn plausibility_allows_a_day_ahead_and_no_more() {
 
 #[test]
 fn link_parts_debug_redacts_invite_and_key() {
+    let fingerprint = "ab".repeat(32);
     let parts = LinkParts {
         key: Some("hskey-secret"),
         control: Some(&CONTROL),
+        ca_fingerprint: Some(&fingerprint),
         ..valid_parts()
     };
     let debug = format!("{parts:?}");
+    let without_ca = format!("{:?}", valid_parts());
 
     assert!(!debug.contains(INVITE));
     assert!(!debug.contains("hskey-secret"));
+    assert!(!debug.contains(&fingerprint));
     assert!(debug.contains("invite: ***"));
     assert!(debug.contains("key: Some(***)"));
+    assert!(debug.contains("ca_fingerprint: true"));
+    assert!(without_ca.contains("ca_fingerprint: false"));
     assert!(debug.contains("headscale.example.com"));
 }
 

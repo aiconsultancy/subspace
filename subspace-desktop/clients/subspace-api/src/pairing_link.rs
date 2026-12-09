@@ -272,7 +272,7 @@ impl fmt::Debug for LinkParts<'_> {
             .field("expires_at", &self.expires_at)
             .field("control", &self.control.map(origin_text))
             .field("key", &self.key.map(|_| Redacted))
-            .field("ca_fingerprint", &self.ca_fingerprint)
+            .field("ca_fingerprint", &self.ca_fingerprint.is_some())
             .finish()
     }
 }
