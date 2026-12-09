@@ -420,7 +420,7 @@
       "field": "api"
     },
     {
-      "name": "IPv6 with leading zeros",
+      "name": "uncompressed IPv6",
       "link": "subspace://pair#v=1&api=https%3A%2F%2F%5B0%3A0%3A%3A1%5D&invite=spair1.0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_&exp=1800000600",
       "error": "InvalidApi"
     },
@@ -442,6 +442,21 @@
     {
       "name": "percent escape in the host",
       "link": "subspace://pair#v=1&api=https%3A%2F%2Fex%2561mple.com&invite=spair1.0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_&exp=1800000600",
+      "error": "InvalidApi"
+    },
+    {
+      "name": "hex or partial IPv4",
+      "link": "subspace://pair#v=1&api=https%3A%2F%2F0x7f.1&invite=spair1.0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_&exp=1800000600",
+      "error": "InvalidApi"
+    },
+    {
+      "name": "IPv4-in-IPv6",
+      "link": "subspace://pair#v=1&api=https%3A%2F%2F%5B%3A%3Affff%3A1.2.3.4%5D&invite=spair1.0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_&exp=1800000600",
+      "error": "InvalidApi"
+    },
+    {
+      "name": "invalid IDNA host",
+      "link": "subspace://pair#v=1&api=https%3A%2F%2Fxn--a.example&invite=spair1.0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_&exp=1800000600",
       "error": "InvalidApi"
     },
     {

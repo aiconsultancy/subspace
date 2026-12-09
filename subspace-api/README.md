@@ -1538,8 +1538,22 @@ Origins. In the link text `api` and `control` must be in WHATWG canonical form:
 `https://host[:port]`, with the default port `:443` omitted and at most one
 trailing `/`. They have no credentials, query, fragment or other path, whitespace
 or backslash, uppercase host, IPv4 shorthand, leading zeros, percent escape in the
-host or port 0. A non-ASCII host is rejected; write its punycode form. The
-outcomes for edge cases are:
+host or port 0. A non-ASCII host is rejected; write its punycode form.
+
+Concretely, `host` and `port` follow this grammar:
+
+- **Domain name**: dot-separated labels of lowercase ASCII letters (`a-z`),
+  digits (`0-9`) and hyphens (`-`), not starting or ending with `-`, with any
+  `xn--` label valid punycode and an optional single trailing `.`.
+- **IPv4**: four decimal octets (`0`–`255`) separated by `.`, with no leading
+  zeros (except `0` itself); shorthand such as `127.1` or `0x7f.1` is rejected.
+- **IPv6**: `[addr]` in RFC 5952 canonical compressed lowercase hexadecimal
+  form (with IPv4-mapped addresses such as `[::ffff:1.2.3.4]` written in pure
+  hex, `[::ffff:102:304]`).
+- **Port**: optional `:port` where `port` is `1`–`65535` with no leading zero
+  and never `443`.
+
+The outcomes for edge cases are:
 
 | `api` in the link           | Outcome                                                                       |
 | --------------------------- | ----------------------------------------------------------------------------- |
