@@ -11,7 +11,11 @@
     {
       "skippedTests" : [
         "LaunchCaptureTests",
-        "ChannelsCaptureTests"
+        "ChannelsCaptureTests",
+        "NetworkAcceptanceTests",
+        "PairingAcceptanceTests",
+        "ShellAcceptanceTests",
+        "WorkspaceAcceptanceTests"
       ],
       "target" : {
         "containerPath" : "container:Subspace.xcodeproj",

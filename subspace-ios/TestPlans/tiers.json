@@ -6,5 +6,9 @@
   "Smoke": {
     "areas": ["App"],
     "plan": "Smoke.xctestplan"
+  },
+  "Acceptance": {
+    "areas": ["App", "Pairing", "Network", "Issues", "Channels", "Settings"],
+    "plan": "Acceptance.xctestplan"
   }
 }
