@@ -3,6 +3,7 @@
 //! The signer owns the private key. P-256 signatures use the 64-byte JWS
 //! representation; certificate signatures are converted to ASN.1 DER here.
 
+use std::cell::Cell;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -15,6 +16,10 @@ use crate::Error;
 
 const SIGNATURE_BYTES: usize = 64;
 const ED25519_PUBLIC_KEY_BYTES: usize = 32;
+const P256_PUBLIC_KEY_BYTES: usize = 65;
+const UNCOMPRESSED_POINT: u8 = 4;
+const SERIAL_BYTES: usize = 20;
+const POSITIVE_SERIAL_MASK: u8 = 0x7f;
 const TOKEN_LIFETIME_SECONDS: u64 = 120;
 
 /// A key held by the caller. Neither method returns private key material.
@@ -22,6 +27,7 @@ const TOKEN_LIFETIME_SECONDS: u64 = 120;
 /// Public keys are the raw 32-byte Ed25519 key or an SEC1 P-256 point.
 /// Signatures are 64-byte Ed25519 or P-256 JWS (`r || s`) signatures.
 pub trait DeviceSigner {
+    fn algorithm(&self) -> Algorithm;
     fn public_key(&self) -> Result<Vec<u8>, Error>;
     fn sign(&self, message: &[u8]) -> Result<Vec<u8>, Error>;
 }
@@ -52,6 +58,7 @@ struct CertificateSigner<'a> {
     signer: &'a dyn DeviceSigner,
     public_key: Vec<u8>,
     algorithm: Algorithm,
+    error: Cell<Option<Error>>,
 }
 
 impl PublicKeyData for CertificateSigner<'_> {
@@ -66,10 +73,10 @@ impl PublicKeyData for CertificateSigner<'_> {
 
 impl SigningKey for CertificateSigner<'_> {
     fn sign(&self, message: &[u8]) -> Result<Vec<u8>, rcgen::Error> {
-        let signature = self
-            .signer
-            .sign(message)
-            .map_err(|_| rcgen::Error::RemoteKeyError)?;
+        let signature = self.signer.sign(message).map_err(|error| {
+            self.error.set(Some(error));
+            rcgen::Error::RemoteKeyError
+        })?;
         match self.algorithm {
             Algorithm::Ed25519 if signature.len() == SIGNATURE_BYTES => Ok(signature),
             Algorithm::Ed25519 => Err(rcgen::Error::RemoteKeyError),
@@ -81,24 +88,35 @@ impl SigningKey for CertificateSigner<'_> {
 }
 
 /// Generate a self-signed certificate for the caller's key.
-pub fn certificate(signer: &dyn DeviceSigner, algorithm: Algorithm) -> Result<String, Error> {
+pub fn certificate(signer: &dyn DeviceSigner) -> Result<String, Error> {
     let public_key = signer.public_key()?;
+    let algorithm = signer.algorithm();
     let valid = match algorithm {
         Algorithm::Ed25519 => public_key.len() == ED25519_PUBLIC_KEY_BYTES,
-        Algorithm::P256 => p256::PublicKey::from_sec1_bytes(&public_key).is_ok(),
+        Algorithm::P256 => {
+            public_key.len() == P256_PUBLIC_KEY_BYTES
+                && public_key.first() == Some(&UNCOMPRESSED_POINT)
+                && p256::PublicKey::from_sec1_bytes(&public_key).is_ok()
+        }
     };
     if !valid {
         return Err(Error::InvalidRequest);
     }
+    let hash = Sha256::digest(&public_key);
+    let mut serial = hash[..SERIAL_BYTES].to_vec();
+    serial[0] &= POSITIVE_SERIAL_MASK;
     let signer = CertificateSigner {
         signer,
         public_key,
         algorithm,
+        error: Cell::new(None),
     };
-    CertificateParams::default()
+    let mut params = CertificateParams::default();
+    params.serial_number = Some(serial.into());
+    params
         .self_signed(&signer)
         .map(|certificate| certificate.pem())
-        .map_err(|_| Error::InvalidRequest)
+        .map_err(|_| signer.error.get().unwrap_or(Error::InvalidRequest))
 }
 
 /// Fingerprint the DER certificate as required by the device-token profile.
@@ -129,7 +147,6 @@ struct Claims<'a> {
 /// Produce a fresh token for a single request.
 pub fn token(
     signer: &dyn DeviceSigner,
-    algorithm: Algorithm,
     fingerprint: &str,
     audience: &str,
 ) -> Result<Secret, Error> {
@@ -137,19 +154,12 @@ pub fn token(
         .duration_since(UNIX_EPOCH)
         .map_err(|_| Error::InvalidRequest)?
         .as_secs();
-    token_at(
-        signer,
-        algorithm,
-        fingerprint,
-        audience,
-        (now, uuid::Uuid::new_v4()),
-    )
+    token_at(signer, fingerprint, audience, (now, uuid::Uuid::new_v4()))
 }
 
 /// Assemble a token from a caller-supplied timestamp and unique nonce.
-pub fn token_at(
+fn token_at(
     signer: &dyn DeviceSigner,
-    algorithm: Algorithm,
     fingerprint: &str,
     audience: &str,
     (iat, jti): (u64, uuid::Uuid),
@@ -158,7 +168,7 @@ pub fn token_at(
         .checked_add(TOKEN_LIFETIME_SECONDS)
         .ok_or(Error::InvalidRequest)?;
     let header = Header {
-        alg: algorithm.jws(),
+        alg: signer.algorithm().jws(),
         typ: "subspace-device+jwt",
         kid: fingerprint,
     };
@@ -184,6 +194,18 @@ pub fn token_at(
     )))
 }
 
+/// Deterministic token generation for downstream test fixtures only.
+// qual:test_helper
+#[cfg(feature = "test-support")]
+pub fn test_token_at(
+    signer: &dyn DeviceSigner,
+    fingerprint: &str,
+    audience: &str,
+    timestamp_nonce: (u64, uuid::Uuid),
+) -> Result<Secret, Error> {
+    token_at(signer, fingerprint, audience, timestamp_nonce)
+}
+
 fn checked_signature(signature: Vec<u8>) -> Result<Vec<u8>, Error> {
     if signature.len() != SIGNATURE_BYTES {
         return Err(Error::InvalidRequest);
@@ -195,6 +217,7 @@ fn checked_signature(signature: Vec<u8>) -> Result<Vec<u8>, Error> {
 mod tests {
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
     use p256::ecdsa::{Signature, SigningKey, signature::Signer};
+    use ring::signature::{Ed25519KeyPair, KeyPair as _};
     use rustls::pki_types::{CertificateDer, pem::PemObject as _};
     use x509_parser::prelude::parse_x509_certificate;
 
@@ -202,8 +225,77 @@ mod tests {
     use crate::Error;
 
     struct P256Key(SigningKey);
+    struct Ed25519Key(Ed25519KeyPair);
+
+    impl DeviceSigner for Ed25519Key {
+        fn algorithm(&self) -> Algorithm {
+            Algorithm::Ed25519
+        }
+        fn public_key(&self) -> Result<Vec<u8>, Error> {
+            Ok(self.0.public_key().as_ref().to_vec())
+        }
+        fn sign(&self, message: &[u8]) -> Result<Vec<u8>, Error> {
+            Ok(self.0.sign(message).as_ref().to_vec())
+        }
+    }
+
+    #[test]
+    fn ed25519_certificate_is_self_signed_with_the_signers_public_key() {
+        let signer = Ed25519Key(Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap());
+        let pem = certificate(&signer).unwrap();
+        let der = CertificateDer::from_pem_slice(pem.as_bytes()).unwrap();
+        let (_, certificate) = parse_x509_certificate(der.as_ref()).unwrap();
+        certificate.verify_signature(None).unwrap();
+        assert_eq!(
+            certificate.public_key().subject_public_key.data.as_ref(),
+            signer.public_key().unwrap()
+        );
+    }
+
+    #[test]
+    fn certificate_preserves_signer_errors() {
+        struct FailedKey;
+        impl DeviceSigner for FailedKey {
+            fn algorithm(&self) -> Algorithm {
+                Algorithm::Ed25519
+            }
+            fn public_key(&self) -> Result<Vec<u8>, Error> {
+                Ok(vec![7; 32])
+            }
+            fn sign(&self, _: &[u8]) -> Result<Vec<u8>, Error> {
+                Err(Error::Network)
+            }
+        }
+        assert_eq!(certificate(&FailedKey).err(), Some(Error::Network));
+    }
+
+    #[test]
+    fn certificate_rejects_compressed_p256_keys() {
+        struct CompressedKey(SigningKey);
+        impl DeviceSigner for CompressedKey {
+            fn algorithm(&self) -> Algorithm {
+                Algorithm::P256
+            }
+            fn public_key(&self) -> Result<Vec<u8>, Error> {
+                Ok(self
+                    .0
+                    .verifying_key()
+                    .to_sec1_point(true)
+                    .as_bytes()
+                    .to_vec())
+            }
+            fn sign(&self, _: &[u8]) -> Result<Vec<u8>, Error> {
+                unreachable!()
+            }
+        }
+        let key = CompressedKey(SigningKey::from_slice(&[7; 32]).unwrap());
+        assert_eq!(certificate(&key).err(), Some(Error::InvalidRequest));
+    }
 
     impl DeviceSigner for P256Key {
+        fn algorithm(&self) -> Algorithm {
+            Algorithm::P256
+        }
         fn public_key(&self) -> Result<Vec<u8>, Error> {
             Ok(self
                 .0
@@ -222,7 +314,7 @@ mod tests {
     #[test]
     fn p256_certificate_and_token_use_the_same_external_key() {
         let signer = P256Key(SigningKey::from_slice(&[7; 32]).unwrap());
-        let pem = certificate(&signer, Algorithm::P256).unwrap();
+        let pem = certificate(&signer).unwrap();
         let der = CertificateDer::from_pem_slice(pem.as_bytes()).unwrap();
         let (_, certificate) = parse_x509_certificate(der.as_ref()).unwrap();
         certificate.verify_signature(None).unwrap();
@@ -232,7 +324,6 @@ mod tests {
         );
         let token = token_at(
             &signer,
-            Algorithm::P256,
             &super::fingerprint(der.as_ref()),
             "https://api.example.test",
             (1_700_000_000, uuid::Uuid::nil()),

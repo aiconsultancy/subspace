@@ -75,6 +75,8 @@ unreleased-spaces = ["space-lab", "component-gallery", "tsx-spaces"]
 capture = ["subspace-framework/capture"]
 
 [dev-dependencies]
+base64.workspace = true
+subspace-api-client = { workspace = true, features = ["test-support"] }
 subspace-framework = { workspace = true, features = ["test-support"] }
 # The NETT zero-traffic test drives the shared initiative catalogue.
 gpui-kit = { workspace = true, features = ["test-support"] }

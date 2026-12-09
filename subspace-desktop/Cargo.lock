@@ -10105,6 +10105,7 @@ dependencies = [
 name = "subspace"
 version = "0.15.0"
 dependencies = [
+ "base64 0.23.1",
  "embed-resource",
  "gpui-kit",
  "qrcode",
@@ -10218,6 +10219,7 @@ dependencies = [
  "rcgen",
  "regex",
  "reqwest",
+ "ring",
  "rustls",
  "rustls-platform-verifier",
  "serde",
