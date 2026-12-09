@@ -30,6 +30,11 @@ for target in aarch64-apple-ios aarch64-apple-ios-sim; do
 done
 (
   # Cargo fingerprints rustflags, unlike the deployment-target environment alone.
+  # Setting RUSTFLAGS overrides the rustflags that Cargo configuration (such as
+  # .cargo/config.toml) would supply, so any configured rustflags are lost for
+  # these builds. The flag is appended to CARGO_ENCODED_RUSTFLAGS or RUSTFLAGS,
+  # whichever the caller set. Nothing reads the cfg: it only changes the
+  # fingerprint, so a new deployment target rebuilds.
   deployment_flag="--cfg=ios_deployment_target_${DEPLOYMENT_TARGET//./_}"
   if [[ "${CARGO_ENCODED_RUSTFLAGS+x}" ]]; then
     export CARGO_ENCODED_RUSTFLAGS="${CARGO_ENCODED_RUSTFLAGS:+${CARGO_ENCODED_RUSTFLAGS}$'\x1f'}$deployment_flag"
