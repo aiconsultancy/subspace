@@ -12,3 +12,12 @@ language = "system"
 stages = ["pre-commit"]
 files = "\\.(swift|md|json|py|sh)$|^prek\\.toml$"
 pass_filenames = false
+
+[[repos.hooks]]
+id = "ios-core-checks"
+name = "Mobile Rust core tests, clippy and formatting"
+entry = "make core-test"
+language = "system"
+stages = ["pre-commit"]
+files = "^subspace-ios/core/.*\\.(rs|toml|lock)$"
+pass_filenames = false
