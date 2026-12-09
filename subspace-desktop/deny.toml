@@ -1,6 +1,7 @@
-# cargo-deny advisory policy for the Subspace workspace and its two excluded
-# Terminal workspaces. `mise run audit` passes this file to all three, so an
-# entry that one workspace does not contain is reported as not detected.
+# cargo-deny advisory policy for the Subspace workspace, its two excluded
+# Terminal workspaces, and the iOS mobile core workspace. `mise run audit`
+# passes this file to all four, so an entry that one workspace does not
+# contain is reported as not detected.
 #
 # Each ignore names an advisory that has no fixed release reachable from our
 # dependency tree. Review every entry by its date: upgrade the blocking parent

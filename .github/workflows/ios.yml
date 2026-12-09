@@ -53,9 +53,7 @@ jobs:
           working_directory: subspace-ios
       - name: Build mobile core XCFramework
         run: make core
-      - name: Test and lint mobile Rust core
-        run: make core-test
-      - name: Check layout, documentation and build
+      - name: Check layout, documentation, mobile core and build
         run: make check
       - name: Run Unit test plan
         run: make test
