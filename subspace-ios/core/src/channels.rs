@@ -17,6 +17,7 @@ use subspace_irc_core::markup::{Mentions, Ref};
 use subspace_irc_core::reactions::{Reactions, react};
 use subspace_irc_core::state::{Buffer, Entry, HistoryState, IrcState, Network};
 use subspace_irc_core::styled::{self, Colour, RunStyle, Styled};
+use x509_parser::prelude::FromDer;
 
 const PUMP_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
@@ -38,6 +39,8 @@ pub enum ChannelsError {
     SaslRequiresTls,
     #[error("Invalid CA fingerprint")]
     InvalidCaFingerprint,
+    #[error("A CA fingerprint requires TLS")]
+    CaFingerprintRequiresTls,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
@@ -688,6 +691,9 @@ fn convert_network_config(config: IrcNetworkConfig) -> Result<NetworkConfig, Cha
     if sasl.is_some() && !tls {
         return Err(ChannelsError::SaslRequiresTls);
     }
+    if ca_fingerprint.is_some() && !tls {
+        return Err(ChannelsError::CaFingerprintRequiresTls);
+    }
     let tls_verifier = match ca_fingerprint {
         Some(pin) => {
             let fingerprint = parse_ca_fingerprint(&pin)?;
@@ -777,14 +783,19 @@ impl ServerCertVerifier for PinnedRootVerifier {
         ocsp_response: &[u8],
         now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
-        let Some(pinned) = std::iter::once(end_entity)
-            .chain(intermediates.iter())
-            .find(|cert| Sha256::digest(cert.as_ref()).as_slice() == self.fingerprint)
-        else {
+        let pinned = intermediates.last().unwrap_or(end_entity);
+        let parsed = x509_parser::certificate::X509Certificate::from_der(pinned.as_ref());
+        let valid_root = parsed.is_ok_and(|(remaining, cert)| {
+            remaining.is_empty()
+                && cert.is_ca()
+                && cert.subject() == cert.issuer()
+                && cert.verify_signature(None).is_ok()
+        });
+        if !valid_root || Sha256::digest(pinned.as_ref()).as_slice() != self.fingerprint {
             return Err(rustls::Error::InvalidCertificate(
                 rustls::CertificateError::UnknownIssuer,
             ));
-        };
+        }
         let mut roots = rustls::RootCertStore::empty();
         roots.add(pinned.clone())?;
         let verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(
@@ -1228,6 +1239,46 @@ mod tests {
     }
 
     #[test]
+    fn fingerprint_without_tls_is_rejected() {
+        let client = ChannelsClient::new();
+        let mut config = local_network_config(1);
+        config.tls = false;
+        config.ca_fingerprint = Some("00".repeat(32));
+        assert!(matches!(
+            client.configure_networks(vec![config], vec![]),
+            Err(ChannelsError::CaFingerprintRequiresTls)
+        ));
+    }
+
+    #[test]
+    fn a_pinned_non_self_signed_certificate_is_not_a_root() {
+        use rustls::client::danger::ServerCertVerifier;
+
+        let ca_key = rcgen::KeyPair::generate().unwrap();
+        let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+        ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let issuer = rcgen::Issuer::from_params(&ca_params, &ca_key);
+        let leaf_key = rcgen::KeyPair::generate().unwrap();
+        let mut params = rcgen::CertificateParams::new(vec!["example.com".to_owned()]).unwrap();
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let leaf = params.signed_by(&leaf_key, &issuer).unwrap();
+        let fingerprint: [u8; 32] = sha2::Sha256::digest(leaf.der().as_ref()).into();
+        let verifier = super::PinnedRootVerifier::new(fingerprint);
+        let name = rustls::pki_types::ServerName::try_from("example.com").unwrap();
+        assert!(
+            verifier
+                .verify_server_cert(
+                    leaf.der(),
+                    &[],
+                    &name,
+                    &[],
+                    rustls::pki_types::UnixTime::now()
+                )
+                .is_err()
+        );
+    }
+
+    #[test]
     fn embedded_network_path_is_rejected() {
         let client = ChannelsClient::new();
         let err = client
@@ -1613,11 +1664,18 @@ mod tests {
     ) -> (u16, String, std::thread::JoinHandle<()>) {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader as TokioBufReader};
 
-        let certified = rcgen::generate_simple_self_signed(subject_alt_names).unwrap();
-        let cert_der = certified.cert.der().clone();
-        let key_der =
-            rustls::pki_types::PrivateKeyDer::Pkcs8(certified.signing_key.serialize_der().into());
-        let fingerprint: String = sha2::Sha256::digest(cert_der.as_ref())
+        let ca_key = rcgen::KeyPair::generate().unwrap();
+        let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+        ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let ca = ca_params.self_signed(&ca_key).unwrap();
+        let issuer = rcgen::Issuer::from_params(&ca_params, &ca_key);
+        let leaf_key = rcgen::KeyPair::generate().unwrap();
+        let leaf = rcgen::CertificateParams::new(subject_alt_names)
+            .unwrap()
+            .signed_by(&leaf_key, &issuer)
+            .unwrap();
+        let key_der = rustls::pki_types::PrivateKeyDer::Pkcs8(leaf_key.serialize_der().into());
+        let fingerprint: String = sha2::Sha256::digest(ca.der().as_ref())
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect();
@@ -1628,7 +1686,7 @@ mod tests {
         .with_safe_default_protocol_versions()
         .unwrap()
         .with_no_client_auth()
-        .with_single_cert(vec![cert_der], key_der)
+        .with_single_cert(vec![leaf.der().clone(), ca.der().clone()], key_der)
         .unwrap();
         let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_config));
 
@@ -1665,7 +1723,10 @@ mod tests {
                             .write_all(b":irc.test CAP * LS :message-tags\r\n")
                             .await;
                     } else if trimmed.starts_with("CAP REQ ") {
-                        let req = trimmed.strip_prefix("CAP REQ :").unwrap_or("");
+                        let req = trimmed
+                            .strip_prefix("CAP REQ ")
+                            .unwrap_or("")
+                            .trim_start_matches(':');
                         let _ = write_half
                             .write_all(format!(":irc.test CAP * ACK :{req}\r\n").as_bytes())
                             .await;

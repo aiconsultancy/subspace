@@ -72,6 +72,9 @@ async fn server_verifier(
         )
         .map_err(configuration);
     }
+    if let Some(verifier) = &config.tls_verifier {
+        return Ok(Arc::clone(&verifier.0));
+    }
     if let Some(ca) = super::proxy::local_ca(config) {
         let mut roots = rustls::RootCertStore::empty();
         roots.add(ca).map_err(configuration)?;
@@ -82,9 +85,6 @@ async fn server_verifier(
         .build()
         .map_err(configuration)?;
         return Ok(verifier);
-    }
-    if let Some(verifier) = &config.tls_verifier {
-        return Ok(Arc::clone(&verifier.0));
     }
     if config.accept_invalid_certs {
         return Ok(Arc::new(UncheckedCertificate(Arc::clone(provider))));

@@ -28,11 +28,12 @@ tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros"] }
 # Trace logging is compiled out of every crate in the app: ureq-proto dumps
 # raw requests, bearer tokens included, at trace level (REQ-12).
 log = { version = "0.4.35", features = ["max_level_debug"] }
+x509-parser = { version = "0.18", features = ["verify"] }
 
 [dev-dependencies]
 rcgen = "0.14"
 serde_json = "1"
-tokio = { version = "1", features = ["macros", "net", "rt"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "time"] }
 tokio-rustls = { version = "0.26", default-features = false }
 
 [workspace]
