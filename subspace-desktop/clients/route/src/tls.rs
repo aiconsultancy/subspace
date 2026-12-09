@@ -76,6 +76,16 @@ pub fn root_error(mut error: &(dyn std::error::Error + 'static)) -> Option<RootE
     }
 }
 
+fn is_self_signed_root(cert: &CertificateDer<'_>) -> bool {
+    let Ok((remaining, certificate)) = x509_parser::parse_x509_certificate(cert.as_ref()) else {
+        return false;
+    };
+    remaining.is_empty()
+        && certificate.is_ca()
+        && certificate.subject() == certificate.issuer()
+        && certificate.verify_signature(None).is_ok()
+}
+
 #[derive(Debug)]
 struct PresentedRootVerifier {
     fingerprint: [u8; crate::ca::FINGERPRINT_BYTES],
@@ -91,47 +101,39 @@ impl ServerCertVerifier for PresentedRootVerifier {
         ocsp: &[u8],
         now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
-        let roots = std::iter::once(end_entity)
-            .chain(intermediates)
-            .filter(|cert| {
-                let Ok((remaining, certificate)) =
-                    x509_parser::parse_x509_certificate(cert.as_ref())
-                else {
-                    return false;
-                };
-                remaining.is_empty()
-                    && certificate.is_ca()
-                    && certificate.subject() == certificate.issuer()
-                    && certificate.verify_signature(None).is_ok()
-            });
-        let mut found_root = false;
-        for root in roots {
-            found_root = true;
-            let hash: [u8; crate::ca::FINGERPRINT_BYTES] = Sha256::digest(root.as_ref()).into();
-            if hash != self.fingerprint {
-                continue;
-            }
-            let mut store = rustls::RootCertStore::empty();
-            store.add(root.clone().into_owned())?;
-            let verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(
-                Arc::new(store),
-                Arc::clone(&self.provider),
-            )
-            .build()
-            .map_err(|error| rustls::Error::General(error.to_string()))?;
-            let chain: Vec<_> = intermediates
-                .iter()
-                .filter(|cert| cert.as_ref() != root.as_ref())
-                .cloned()
-                .collect();
-            return verifier.verify_server_cert(end_entity, &chain, server_name, ocsp, now);
-        }
-        let error = if found_root {
-            RootError::Mismatch
-        } else {
-            RootError::Missing
+        let presented: Vec<&CertificateDer<'_>> =
+            std::iter::once(end_entity).chain(intermediates).collect();
+        let digests: Vec<[u8; crate::ca::FINGERPRINT_BYTES]> = presented
+            .iter()
+            .map(|cert| Sha256::digest(cert.as_ref()).into())
+            .collect();
+        let pinned = presented
+            .iter()
+            .zip(&digests)
+            .find(|(_, digest)| **digest == self.fingerprint)
+            .map(|(cert, _)| *cert);
+        let Some(root) = pinned.filter(|cert| is_self_signed_root(cert)) else {
+            let error = if presented.iter().any(|cert| is_self_signed_root(cert)) {
+                RootError::Mismatch
+            } else {
+                RootError::Missing
+            };
+            return Err(rustls::Error::Other(rustls::OtherError(Arc::new(error))));
         };
-        Err(rustls::Error::Other(rustls::OtherError(Arc::new(error))))
+        let mut store = rustls::RootCertStore::empty();
+        store.add(root.clone().into_owned())?;
+        let verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(
+            Arc::new(store),
+            Arc::clone(&self.provider),
+        )
+        .build()
+        .map_err(|error| rustls::Error::General(error.to_string()))?;
+        let chain: Vec<_> = intermediates
+            .iter()
+            .filter(|cert| cert.as_ref() != root.as_ref())
+            .cloned()
+            .collect();
+        verifier.verify_server_cert(end_entity, &chain, server_name, ocsp, now)
     }
 
     fn verify_tls12_signature(
