@@ -89,16 +89,13 @@ side of REQ-05.
       route, a stream the proxy will not carry, a stream that goes silent,
       a slow proxy within the request budget, a route change that keeps an
       IRC link, and one that wakes a failed network.
-- ~~[ ] Deferred to task 10: a routed pairing agent, and a typed failure
-      kind for Automatic. See
-      [task 10](task-10-ios-network.md#rust-follow-ups-from-task-08).~~
-      Moved to [task 10](task-10-ios-network.md#rust-follow-ups-from-task-08).
+- Moved to [task 10](task-10-ios-network.md#rust-follow-ups-from-task-08).
 
 ## Acceptance and verification
 
 - [x] Both clients' tests pass (the PR's local run: route crate 19, IRC
-      library 343, API library 530). ~~Desktop's embedded network still
-      works~~, moved to [task 10](task-10-ios-network.md#acceptance-and-verification).
+      library 343, API library 530). Desktop's embedded network check is
+      moved to [task 10](task-10-ios-network.md#acceptance-and-verification).
 
 ## Evidence
 
