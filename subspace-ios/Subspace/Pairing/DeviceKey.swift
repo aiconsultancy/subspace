@@ -19,7 +19,7 @@ final class DeviceKey: DeviceKeySigner, @unchecked Sendable {
         return try createKey(tag: tag, permanent: true)
     }
 
-    #if targetEnvironment(simulator)
+    #if DEBUG && targetEnvironment(simulator)
     /// Exercises the production signing path without a signed test host.
     static func ephemeralForTest() throws -> DeviceKey {
         try createKey(tag: nil, permanent: false)

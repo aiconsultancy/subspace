@@ -85,17 +85,41 @@ pub async fn create_device_certificate(
     .await
 }
 
-fn blocking_runtime() -> Result<&'static tokio::runtime::Runtime, DeviceKeyError> {
-    static RUNTIME: OnceLock<Result<tokio::runtime::Runtime, ()>> = OnceLock::new();
-    RUNTIME
-        .get_or_init(|| {
-            tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(1)
-                .max_blocking_threads(4)
-                .build()
-                .map_err(|_| ())
-        })
+const BLOCKING_LIMIT: usize = 4;
+
+struct BlockingExecutor {
+    runtime: Option<tokio::runtime::Runtime>,
+    admission: Arc<tokio::sync::Semaphore>,
+}
+
+impl BlockingExecutor {
+    fn new() -> Result<Arc<Self>, DeviceKeyError> {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .max_blocking_threads(BLOCKING_LIMIT)
+            .build()
+            .map_err(|_| DeviceKeyError::Unavailable)?;
+        Ok(Arc::new(Self {
+            runtime: Some(runtime),
+            admission: Arc::new(tokio::sync::Semaphore::new(BLOCKING_LIMIT)),
+        }))
+    }
+}
+
+impl Drop for BlockingExecutor {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
+
+fn blocking_executor() -> Result<Arc<BlockingExecutor>, DeviceKeyError> {
+    static EXECUTOR: OnceLock<Result<Arc<BlockingExecutor>, ()>> = OnceLock::new();
+    EXECUTOR
+        .get_or_init(|| BlockingExecutor::new().map_err(|_| ()))
         .as_ref()
+        .map(Arc::clone)
         .map_err(|_| DeviceKeyError::Unavailable)
 }
 
@@ -103,8 +127,15 @@ async fn run_blocking<T: Send + 'static>(
     cancellation: Arc<Cancellation>,
     work: impl FnOnce() -> Result<T, DeviceKeyError> + Send + 'static,
 ) -> Result<T, DeviceKeyError> {
-    static ADMISSION: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
-    let admission = Arc::clone(ADMISSION.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(4))));
+    run_blocking_on(blocking_executor()?, cancellation, work).await
+}
+
+async fn run_blocking_on<T: Send + 'static>(
+    executor: Arc<BlockingExecutor>,
+    cancellation: Arc<Cancellation>,
+    work: impl FnOnce() -> Result<T, DeviceKeyError> + Send + 'static,
+) -> Result<T, DeviceKeyError> {
+    let admission = Arc::clone(&executor.admission);
     if cancellation.cancelled.load(Ordering::SeqCst) {
         return Err(DeviceKeyError::Unavailable);
     }
@@ -112,7 +143,10 @@ async fn run_blocking<T: Send + 'static>(
         permit = admission.acquire_owned() => permit.map_err(|_| DeviceKeyError::Unavailable)?,
         _ = cancellation.notify.notified() => return Err(DeviceKeyError::Unavailable),
     };
-    blocking_runtime()?
+    executor
+        .runtime
+        .as_ref()
+        .ok_or(DeviceKeyError::Unavailable)?
         .spawn_blocking(move || {
             let _permit = permit;
             if cancellation.cancelled.load(Ordering::SeqCst) {
@@ -318,11 +352,16 @@ mod tests {
         let result = Arc::clone(&dropped);
         let (started, wait) = tokio::sync::oneshot::channel();
         let (release, blocked) = std::sync::mpsc::channel();
-        let task = tokio::spawn(super::run_blocking(super::Cancellation::new(), move || {
-            started.send(()).unwrap();
-            blocked.recv().unwrap();
-            Ok(ResultGuard(result))
-        }));
+        let executor = super::BlockingExecutor::new().unwrap();
+        let task = tokio::spawn(super::run_blocking_on(
+            executor,
+            super::Cancellation::new(),
+            move || {
+                started.send(()).unwrap();
+                blocked.recv().unwrap();
+                Ok(ResultGuard(result))
+            },
+        ));
         wait.await.unwrap();
         task.abort();
         assert!(
@@ -344,16 +383,31 @@ mod tests {
 
     #[tokio::test]
     async fn cancelled_waiter_never_starts_after_blocking_pool_is_full() {
+        use std::future::Future;
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::{Arc, Condvar, Mutex};
+        use std::task::Poll;
         use std::time::Duration;
 
+        struct Release(Arc<(Mutex<bool>, Condvar)>);
+        impl Drop for Release {
+            fn drop(&mut self) {
+                let (lock, wake) = &*self.0;
+                *lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+                wake.notify_all();
+            }
+        }
         let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let release = Release(Arc::clone(&gate));
+        let executor = super::BlockingExecutor::new().unwrap();
         let mut workers = Vec::new();
-        for _ in 0..4 {
+        for _ in 0..super::BLOCKING_LIMIT {
             let gate = Arc::clone(&gate);
             let (started, wait) = tokio::sync::oneshot::channel();
-            workers.push(tokio::spawn(super::run_blocking(
+            workers.push(tokio::spawn(super::run_blocking_on(
+                Arc::clone(&executor),
                 super::Cancellation::new(),
                 move || {
                     started.send(()).unwrap();
@@ -373,22 +427,25 @@ mod tests {
         let ran = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&ran);
         let cancellation = super::Cancellation::new();
-        let waiter = tokio::spawn(super::run_blocking(Arc::clone(&cancellation), move || {
-            flag.store(true, Ordering::SeqCst);
-            Ok(())
-        }));
-        tokio::task::yield_now().await;
+        let mut waiter = Box::pin(super::run_blocking_on(
+            executor,
+            Arc::clone(&cancellation),
+            move || {
+                flag.store(true, Ordering::SeqCst);
+                Ok(())
+            },
+        ));
+        let pending =
+            std::future::poll_fn(|cx| Poll::Ready(waiter.as_mut().poll(cx).is_pending())).await;
+        assert!(pending);
         cancellation.cancel();
         assert!(
             tokio::time::timeout(Duration::from_secs(2), waiter)
                 .await
                 .unwrap()
-                .unwrap()
                 .is_err()
         );
-        let (lock, wake) = &*gate;
-        *lock.lock().unwrap() = true;
-        wake.notify_all();
+        drop(release);
         for worker in workers {
             worker.await.unwrap().unwrap();
         }

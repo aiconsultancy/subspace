@@ -22,6 +22,7 @@ final class DeviceKeyTests: XCTestCase {
         XCTAssertTrue(certificate.contains("-----END CERTIFICATE-----"))
     }
 
+    #if DEBUG && targetEnvironment(simulator)
     func testSecurityKeySignsCertificateThroughRust() async throws {
         let signer = try DeviceKey.ephemeralForTest()
         let pem = try await deviceCertificate(signer: signer)
@@ -42,6 +43,7 @@ final class DeviceKeyTests: XCTestCase {
             nil
         ))
     }
+    #endif
 
     func testCancellationDoesNotWaitForSigning() async throws {
         let started = expectation(description: "signing started")
@@ -60,6 +62,37 @@ final class DeviceKeyTests: XCTestCase {
         await fulfillment(of: [started], timeout: 5)
         task.cancel()
         await fulfillment(of: [finished], timeout: 2)
+    }
+
+    func testCancellationWhilePoolIsFullReturnsCancellationError() async {
+        let started = expectation(description: "all signing slots busy")
+        started.expectedFulfillmentCount = 4
+        let signers = (0..<4).map { _ in BlockingSigner(started: started) }
+        defer { signers.forEach { $0.release.signal() } }
+        let workers = signers.map { signer in
+            Task { try? await deviceCertificate(signer: signer) }
+        }
+        await fulfillment(of: [started], timeout: 5)
+        let waiting = expectation(description: "waiter launched")
+        let finished = expectation(description: "cancelled waiter returned")
+        let waiter = Task {
+            waiting.fulfill()
+            do {
+                _ = try await deviceCertificate(signer: SoftwareSigner())
+                XCTFail("A cancelled operation must not return a certificate")
+            } catch {
+                XCTAssertTrue(error is CancellationError)
+            }
+            finished.fulfill()
+        }
+        await fulfillment(of: [waiting], timeout: 2)
+        await Task.yield()
+        waiter.cancel()
+        await fulfillment(of: [finished], timeout: 2)
+        signers.forEach { $0.release.signal() }
+        for worker in workers {
+            _ = await worker.value
+        }
     }
 
     func testUnexpectedCallbackErrorIsRedacted() async {

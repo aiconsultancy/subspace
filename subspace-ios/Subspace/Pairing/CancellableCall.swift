@@ -50,8 +50,8 @@ func cancellableCall<Value: Sendable>(
             }
         }
     } onCancel: {
-        onCancel()
         state.finish(.failure(CancellationError()))
+        onCancel()
     }
 }
 
