@@ -70,6 +70,14 @@ pub(crate) fn http_client(client: &Client) -> Result<Http, LiveError> {
     if let Route::Socks5 { proxy, ca } = &client.route {
         return crate::route::stream::Stream::new(proxy.clone(), ca.as_ref()).map(Http::Socks5);
     }
+    if let Route::DirectVerified { ca } = &client.route {
+        let tls = subspace_client_route::tls::client_config(ca.as_ref())
+            .map_err(|_| LiveError::Network)?;
+        return http_builder(tls)
+            .build()
+            .map(Http::Direct)
+            .map_err(|_| LiveError::Network);
+    }
     let proxy = (client.native_lease.is_some() && client.backend == crate::Backend::Subspace)
         .then(crate::embedded_proxy::streaming)
         .flatten();
@@ -80,17 +88,21 @@ pub(crate) fn http_client_with_proxy(
     proxy: Option<reqwest::Proxy>,
 ) -> Result<reqwest::Client, LiveError> {
     let ca = proxy.as_ref().and_then(|_| crate::embedded_proxy::ca());
-    let mut builder = reqwest::Client::builder()
+    let mut builder = http_builder(tls(ca)?);
+    if let Some(proxy) = proxy {
+        builder = builder.proxy(proxy);
+    }
+    builder.build().map_err(|_| LiveError::Network)
+}
+
+fn http_builder(tls: rustls::ClientConfig) -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
         .user_agent(transport::USER_AGENT)
         .redirect(Policy::none())
         .no_proxy()
         .connect_timeout(CONNECT_TIMEOUT)
         .read_timeout(IDLE_TIMEOUT)
-        .tls_backend_preconfigured(tls(ca)?);
-    if let Some(proxy) = proxy {
-        builder = builder.proxy(proxy);
-    }
-    builder.build().map_err(|_| LiveError::Network)
+        .tls_backend_preconfigured(tls)
 }
 
 /// Desktop's trust: its private CA alone, or system trust.

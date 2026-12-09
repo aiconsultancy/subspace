@@ -1,9 +1,162 @@
 use std::sync::Arc;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use subspace_api_client::pairing_link::{
     PairingLink as SharedPairingLink, PairingLinkError as SharedError,
 };
 
 uniffi::setup_scaffolding!();
+
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+pub enum DeviceKeyError {
+    #[error("Device key unavailable")]
+    Unavailable,
+}
+
+impl From<uniffi::UnexpectedUniFFICallbackError> for DeviceKeyError {
+    fn from(_: uniffi::UnexpectedUniFFICallbackError) -> Self {
+        Self::Unavailable
+    }
+}
+
+/// Swift owns the key and returns an uncompressed SEC1 P-256 public key and
+/// a 64-byte JWS signature. Implementations must not expose the private key.
+#[uniffi::export(callback_interface)]
+pub trait DeviceKeySigner: Send + Sync {
+    fn public_key(&self) -> Result<Vec<u8>, DeviceKeyError>;
+    fn sign(&self, message: Vec<u8>) -> Result<Vec<u8>, DeviceKeyError>;
+}
+
+#[derive(uniffi::Object)]
+pub struct Cancellation {
+    cancelled: AtomicBool,
+    notify: tokio::sync::Notify,
+}
+
+#[uniffi::export]
+impl Cancellation {
+    #[uniffi::constructor]
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            cancelled: AtomicBool::new(false),
+            notify: tokio::sync::Notify::new(),
+        })
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        self.notify.notify_one();
+    }
+}
+
+struct SignerAdapter(Box<dyn DeviceKeySigner>);
+
+impl subspace_api_client::device_token::DeviceSigner for SignerAdapter {
+    fn algorithm(&self) -> subspace_api_client::device_token::Algorithm {
+        subspace_api_client::device_token::Algorithm::P256
+    }
+
+    fn public_key(&self) -> Result<Vec<u8>, subspace_api_client::Error> {
+        self.0
+            .public_key()
+            .map_err(|_| subspace_api_client::Error::SigningFailed)
+    }
+
+    fn sign(&self, message: &[u8]) -> Result<Vec<u8>, subspace_api_client::Error> {
+        self.0
+            .sign(message.to_vec())
+            .map_err(|_| subspace_api_client::Error::SigningFailed)
+    }
+}
+
+/// Create the public certificate for task 09's pending identity. Synchronous
+/// hardware signing runs on the core's blocking pool. Swift callers must use
+/// the cancellation adapter; it discards the result without interrupting
+/// signing already under way.
+#[uniffi::export]
+pub async fn create_device_certificate(
+    signer: Box<dyn DeviceKeySigner>,
+    cancellation: Arc<Cancellation>,
+) -> Result<String, DeviceKeyError> {
+    run_blocking(cancellation, move || {
+        subspace_api_client::device_token::certificate(&SignerAdapter(signer))
+            .map_err(|_| DeviceKeyError::Unavailable)
+    })
+    .await
+}
+
+const BLOCKING_LIMIT: usize = 4;
+
+struct BlockingExecutor {
+    runtime: Option<tokio::runtime::Runtime>,
+    admission: Arc<tokio::sync::Semaphore>,
+}
+
+impl BlockingExecutor {
+    fn new() -> Result<Arc<Self>, DeviceKeyError> {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .max_blocking_threads(BLOCKING_LIMIT)
+            .build()
+            .map_err(|_| DeviceKeyError::Unavailable)?;
+        Ok(Arc::new(Self {
+            runtime: Some(runtime),
+            admission: Arc::new(tokio::sync::Semaphore::new(BLOCKING_LIMIT)),
+        }))
+    }
+}
+
+impl Drop for BlockingExecutor {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
+
+fn blocking_executor() -> Result<Arc<BlockingExecutor>, DeviceKeyError> {
+    static EXECUTOR: OnceLock<Result<Arc<BlockingExecutor>, ()>> = OnceLock::new();
+    EXECUTOR
+        .get_or_init(|| BlockingExecutor::new().map_err(|_| ()))
+        .as_ref()
+        .map(Arc::clone)
+        .map_err(|_| DeviceKeyError::Unavailable)
+}
+
+async fn run_blocking<T: Send + 'static>(
+    cancellation: Arc<Cancellation>,
+    work: impl FnOnce() -> Result<T, DeviceKeyError> + Send + 'static,
+) -> Result<T, DeviceKeyError> {
+    run_blocking_on(blocking_executor()?, cancellation, work).await
+}
+
+async fn run_blocking_on<T: Send + 'static>(
+    executor: Arc<BlockingExecutor>,
+    cancellation: Arc<Cancellation>,
+    work: impl FnOnce() -> Result<T, DeviceKeyError> + Send + 'static,
+) -> Result<T, DeviceKeyError> {
+    let admission = Arc::clone(&executor.admission);
+    if cancellation.cancelled.load(Ordering::SeqCst) {
+        return Err(DeviceKeyError::Unavailable);
+    }
+    let permit = tokio::select! {
+        permit = admission.acquire_owned() => permit.map_err(|_| DeviceKeyError::Unavailable)?,
+        _ = cancellation.notify.notified() => return Err(DeviceKeyError::Unavailable),
+    };
+    executor
+        .runtime
+        .as_ref()
+        .ok_or(DeviceKeyError::Unavailable)?
+        .spawn_blocking(move || {
+            let _permit = permit;
+            if cancellation.cancelled.load(Ordering::SeqCst) {
+                return Err(DeviceKeyError::Unavailable);
+            }
+            work()
+        })
+        .await
+        .map_err(|_| DeviceKeyError::Unavailable)?
+}
 
 #[derive(uniffi::Object)]
 pub struct PairingLink {
@@ -153,6 +306,151 @@ pub fn parse_pairing_link(link: String) -> Result<Arc<PairingLink>, PairingLinkE
 mod tests {
     use super::{PairingLinkError, parse_pairing_link};
     use serde_json::Value;
+
+    #[tokio::test]
+    async fn signer_failure_is_redacted() {
+        use subspace_api_client::device_token::DeviceSigner;
+        struct FailingSigner;
+        impl super::DeviceKeySigner for FailingSigner {
+            fn public_key(&self) -> Result<Vec<u8>, super::DeviceKeyError> {
+                Err(super::DeviceKeyError::Unavailable)
+            }
+            fn sign(&self, _: Vec<u8>) -> Result<Vec<u8>, super::DeviceKeyError> {
+                Err(super::DeviceKeyError::Unavailable)
+            }
+        }
+        let adapter = super::SignerAdapter(Box::new(FailingSigner));
+        assert_eq!(
+            adapter.public_key().unwrap_err(),
+            subspace_api_client::Error::SigningFailed
+        );
+        assert_eq!(
+            adapter.sign(b"message").unwrap_err(),
+            subspace_api_client::Error::SigningFailed
+        );
+        let result =
+            super::create_device_certificate(Box::new(FailingSigner), super::Cancellation::new())
+                .await;
+        assert!(matches!(result, Err(super::DeviceKeyError::Unavailable)));
+        assert_eq!(result.unwrap_err().to_string(), "Device key unavailable");
+    }
+
+    #[tokio::test]
+    async fn dropping_a_rust_task_discards_the_blocking_result() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Duration;
+
+        #[derive(Debug)]
+        struct ResultGuard(Arc<AtomicBool>);
+        impl Drop for ResultGuard {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        let dropped = Arc::new(AtomicBool::new(false));
+        let result = Arc::clone(&dropped);
+        let (started, wait) = tokio::sync::oneshot::channel();
+        let (release, blocked) = std::sync::mpsc::channel();
+        let executor = super::BlockingExecutor::new().unwrap();
+        let task = tokio::spawn(super::run_blocking_on(
+            executor,
+            super::Cancellation::new(),
+            move || {
+                started.send(()).unwrap();
+                blocked.recv().unwrap();
+                Ok(ResultGuard(result))
+            },
+        ));
+        wait.await.unwrap();
+        task.abort();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), task)
+                .await
+                .unwrap()
+                .unwrap_err()
+                .is_cancelled()
+        );
+        release.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !dropped.load(Ordering::SeqCst) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancelled_waiter_never_starts_after_blocking_pool_is_full() {
+        use std::future::Future;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Condvar, Mutex};
+        use std::task::Poll;
+        use std::time::Duration;
+
+        struct Release(Arc<(Mutex<bool>, Condvar)>);
+        impl Drop for Release {
+            fn drop(&mut self) {
+                let (lock, wake) = &*self.0;
+                *lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+                wake.notify_all();
+            }
+        }
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let release = Release(Arc::clone(&gate));
+        let executor = super::BlockingExecutor::new().unwrap();
+        let mut workers = Vec::new();
+        for _ in 0..super::BLOCKING_LIMIT {
+            let gate = Arc::clone(&gate);
+            let (started, wait) = tokio::sync::oneshot::channel();
+            workers.push(tokio::spawn(super::run_blocking_on(
+                Arc::clone(&executor),
+                super::Cancellation::new(),
+                move || {
+                    started.send(()).unwrap();
+                    let (lock, wake) = &*gate;
+                    drop(
+                        wake.wait_while(lock.lock().unwrap(), |open| !*open)
+                            .unwrap(),
+                    );
+                    Ok(())
+                },
+            )));
+            tokio::time::timeout(Duration::from_secs(2), wait)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        let ran = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&ran);
+        let cancellation = super::Cancellation::new();
+        let mut waiter = Box::pin(super::run_blocking_on(
+            executor,
+            Arc::clone(&cancellation),
+            move || {
+                flag.store(true, Ordering::SeqCst);
+                Ok(())
+            },
+        ));
+        let pending =
+            std::future::poll_fn(|cx| Poll::Ready(waiter.as_mut().poll(cx).is_pending())).await;
+        assert!(pending);
+        cancellation.cancel();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), waiter)
+                .await
+                .unwrap()
+                .is_err()
+        );
+        drop(release);
+        for worker in workers {
+            worker.await.unwrap().unwrap();
+        }
+        assert!(!ran.load(Ordering::SeqCst));
+    }
 
     #[test]
     fn parses_shared_valid_and_invalid_vectors() {

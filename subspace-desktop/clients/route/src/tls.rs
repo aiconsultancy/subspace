@@ -1,6 +1,5 @@
-//! TLS trust for a SOCKS5 route. Everything the route carries must go
-//! through the proxy, certificate checks included, so the system's trust
-//! evaluation must not fetch anything over the network.
+//! TLS trust for verified direct and SOCKS5 routes. Certificate checks do
+//! not fetch anything over the network, including on the direct route.
 //!
 //! - With a pinned CA, only that root is trusted (webpki), as on Desktop's
 //!   private route.
@@ -31,7 +30,7 @@ mod apple;
 #[cfg(test)]
 mod tests;
 
-/// The server verifier for a SOCKS5 route: `ca` alone when there is one,
+/// The server verifier for a verified route: `ca` alone when there is one,
 /// otherwise system trust without network fetches, plus `extra_roots`.
 pub fn server_verifier(
     ca: Option<&PrivateCa>,

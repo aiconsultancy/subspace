@@ -213,7 +213,7 @@ pub(crate) fn generation() -> Option<u64> {
     })
 }
 
-/// A SOCKS5 route carries only the Subspace API on an HTTPS origin.
+/// A verified route carries only the Subspace API on an HTTPS origin.
 pub(crate) fn check_route(
     route: &Route,
     backend: crate::Backend,
@@ -221,7 +221,7 @@ pub(crate) fn check_route(
 ) -> Result<(), Error> {
     let private =
         backend == crate::Backend::Subspace && origin.is_some_and(|url| url.scheme() == "https");
-    if matches!(route, Route::Socks5 { .. }) && !private {
+    if matches!(route, Route::Socks5 { .. } | Route::DirectVerified { .. }) && !private {
         return Err(Error::InvalidRequest);
     }
     Ok(())
@@ -250,9 +250,8 @@ fn agent_with(lease: Option<u64>, nett: bool, route: &Route) -> Result<ureq::Age
     routed(builder, route, nett)
 }
 
-/// `builder`'s agent on `route`: through the proxy and its own TLS on a
-/// SOCKS5 route, where `builder` is already [`gated`](crate::route::gated),
-/// otherwise Desktop's transport as it has always been.
+/// Build the agent on its route. SOCKS uses its gate; verified direct uses
+/// the shared TLS verifier; Desktop direct keeps its existing transport.
 pub(crate) fn routed(
     builder: ureq::config::ConfigBuilder<ureq::typestate::AgentScope>,
     route: &Route,
@@ -260,6 +259,9 @@ pub(crate) fn routed(
 ) -> Result<ureq::Agent, Error> {
     if let Route::Socks5 { proxy, ca } = route {
         return crate::route::agent(builder, proxy, ca.as_ref());
+    }
+    if let Route::DirectVerified { ca } = route {
+        return crate::route::direct_agent(builder, ca.as_ref());
     }
     let proxy = (!nett).then(crate::embedded_proxy::blocking).flatten();
     let tls = if proxy.is_some() {

@@ -24,7 +24,8 @@ const TOKEN_LIFETIME_SECONDS: u64 = 120;
 
 /// A key held by the caller. Neither method returns private key material.
 ///
-/// Public keys are the raw 32-byte Ed25519 key or an SEC1 P-256 point.
+/// Public keys are the raw 32-byte Ed25519 key or the 65-byte uncompressed
+/// SEC1 P-256 point, beginning with `0x04`.
 /// Signatures are 64-byte Ed25519 or P-256 JWS (`r || s`) signatures.
 pub trait DeviceSigner {
     fn algorithm(&self) -> Algorithm;
@@ -113,10 +114,15 @@ pub fn certificate(signer: &dyn DeviceSigner) -> Result<String, Error> {
     };
     let mut params = CertificateParams::default();
     params.serial_number = Some(serial.into());
-    params
+    let certificate = params
         .self_signed(&signer)
-        .map(|certificate| certificate.pem())
-        .map_err(|_| signer.error.get().unwrap_or(Error::InvalidRequest))
+        .map_err(|_| signer.error.get().unwrap_or(Error::InvalidRequest))?;
+    let (_, parsed) = x509_parser::parse_x509_certificate(certificate.der().as_ref())
+        .map_err(|_| Error::SigningFailed)?;
+    parsed
+        .verify_signature(None)
+        .map_err(|_| Error::SigningFailed)?;
+    Ok(certificate.pem())
 }
 
 /// Fingerprint the DER certificate as required by the device-token profile.
@@ -226,6 +232,24 @@ mod tests {
 
     struct P256Key(SigningKey);
     struct Ed25519Key(Ed25519KeyPair);
+
+    #[test]
+    fn certificate_rejects_a_signer_that_returns_the_wrong_signature() {
+        struct BrokenSigner(Ed25519KeyPair);
+        impl DeviceSigner for BrokenSigner {
+            fn algorithm(&self) -> Algorithm {
+                Algorithm::Ed25519
+            }
+            fn public_key(&self) -> Result<Vec<u8>, Error> {
+                Ok(self.0.public_key().as_ref().to_vec())
+            }
+            fn sign(&self, _: &[u8]) -> Result<Vec<u8>, Error> {
+                Ok(self.0.sign(b"wrong message").as_ref().to_vec())
+            }
+        }
+        let signer = BrokenSigner(Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap());
+        assert!(certificate(&signer).is_err());
+    }
 
     impl DeviceSigner for Ed25519Key {
         fn algorithm(&self) -> Algorithm {

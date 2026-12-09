@@ -1,0 +1,72 @@
+import Foundation
+
+/// Bridges Swift cancellation to a blocking operation which cannot be stopped.
+/// The operation's eventual result is discarded after cancellation.
+private final class CallState<Value: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Value, any Error>?
+    private var finished = false
+
+    func install(_ continuation: CheckedContinuation<Value, any Error>) -> Bool {
+        lock.lock()
+        if finished {
+            lock.unlock()
+            continuation.resume(throwing: CancellationError())
+            return false
+        }
+        self.continuation = continuation
+        lock.unlock()
+        return true
+    }
+
+    func finish(_ result: Result<Value, any Error>) {
+        claim()?.resume(with: result)
+    }
+
+    /// Marks the call finished and hands back the waiting continuation, if
+    /// this is the first result and one is installed. The caller resumes it.
+    /// A call finished before `install` throws `CancellationError` there.
+    func claim() -> CheckedContinuation<Value, any Error>? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !finished else { return nil }
+        finished = true
+        let continuation = self.continuation
+        self.continuation = nil
+        return continuation
+    }
+}
+
+func cancellableCall<Value: Sendable>(
+    onCancel: @escaping @Sendable () -> Void,
+    _ operation: @escaping @Sendable () async throws -> Value
+) async throws -> Value {
+    let state = CallState<Value>()
+    return try await withTaskCancellationHandler {
+        try await withCheckedThrowingContinuation { continuation in
+            guard state.install(continuation) else { return }
+            Task {
+                do {
+                    state.finish(.success(try await operation()))
+                } catch {
+                    state.finish(.failure(error))
+                }
+            }
+        }
+    } onCancel: {
+        // Claim the result first, then stop Rust from starting queued work,
+        // and only then resume the caller: a slot that opens in between
+        // must not start an operation nobody is waiting for.
+        let continuation = state.claim()
+        onCancel()
+        continuation?.resume(throwing: CancellationError())
+    }
+}
+
+/// Task 09 uses this wrapper instead of calling the generated binding directly.
+func deviceCertificate(signer: any DeviceKeySigner) async throws -> String {
+    let cancellation = Cancellation()
+    return try await cancellableCall(onCancel: { cancellation.cancel() }) {
+        try await createDeviceCertificate(signer: signer, cancellation: cancellation)
+    }
+}

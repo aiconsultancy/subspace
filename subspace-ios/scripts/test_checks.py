@@ -73,6 +73,13 @@ class ProjectChecks(unittest.TestCase):
             (root / "Subspace" / "Loose.swift").write_text("struct Loose {}\n")
             self.assertTrue(any("outside a subsystem folder" in error for error in check_layout(root)))
 
+    def test_generated_signing_call_must_use_cancellable_wrapper(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            make_tree(root)
+            (root / "Subspace" / "App" / "Example.swift").write_text("createDeviceCertificate(signer: key)\n")
+            self.assertTrue(any("cancellable certificate wrapper" in error for error in check_layout(root)))
+
     def test_broken_documentation_link_fails(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

@@ -1,6 +1,7 @@
 //! How the IRC and API clients reach their servers. The host chooses a
-//! [`Route`] for each new connection or client: directly, or through its own
-//! loopback SOCKS5 proxy, such as the one an embedded Tailscale node offers.
+//! [`Route`] for each new connection or client: directly with Desktop's
+//! existing transport, directly with verified trust, or through a loopback
+//! SOCKS5 proxy such as the one an embedded Tailscale node offers.
 //! Nothing here is global, so the host can change the route at any time and
 //! the next connection uses the new one.
 mod ca;
@@ -17,6 +18,9 @@ pub enum Route {
     /// product's own CONNECT helper where it configured one.
     #[default]
     Direct,
+    /// Direct connection using the shared offline verifier and an optional
+    /// pinned root. Unlike Desktop's Direct, no CONNECT helper is used.
+    DirectVerified { ca: Option<PrivateCa> },
     /// Through an authenticated SOCKS5 proxy on this computer, which resolves
     /// the server's name. TLS is required, and verifies the original host name
     /// against system trust, or against `ca` alone when there is one.

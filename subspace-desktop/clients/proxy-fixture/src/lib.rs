@@ -5,4 +5,4 @@ mod socks;
 mod tls;
 
 pub use socks::{ATYP_DOMAIN, ATYP_IPV4, ATYP_IPV6, Answer, Requests, socks5_proxy};
-pub use tls::{TlsDestination, tls_destination, tls_destination_stalling};
+pub use tls::{TlsDestination, tls_destination, tls_destination_ipv6, tls_destination_stalling};
