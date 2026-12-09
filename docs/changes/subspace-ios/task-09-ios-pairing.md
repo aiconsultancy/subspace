@@ -28,27 +28,39 @@ Pair the app with a sign-in invite. Covers REQ-04 steps 2 to 5, REQ-09 except le
 
 ## Invite and redemption rules
 
-These rules come from Desktop's pairing screen (task 06), which met them on
-the same API.
+Adapted from Desktop's pairing screen (task 06), which met the same API.
 
-- Expiry is judged by the API's clock. Time left is read from the `Date`
-  header of an API response, not from the device clock. The device clock
-  only refuses a link more than 5 minutes past `exp` before any request
-  (REQ-04).
-- An expired link is never redeemed. Once the app has judged a link expired,
-  it sends no further request for it and says that the link has expired.
-- Any timer for an invite's expiry or a retry bound runs on the monotonic
-  clock, with a wall-clock cutoff so that sleep cannot keep an expired link
-  alive. A change to the wall clock cannot extend or shorten a retry bound.
-- Pairing requests for one attempt (redeem, confirm, retry) run one at a
-  time. A new request waits for the one in flight.
-- A redemption whose response is lost is confirmed with a signed
-  `GET /api/v1/me`, as in the list of work above.
-- A network failure leaves the outcome unknown, not refused. Until the API
-  gives a definite answer, the app says it could not confirm and offers
-  **Check again**. Only a definite answer, such as a 200 or the
-  `pairing-invite-unusable` refusal, moves the attempt on.
-- Retries stop at a bound set from the invite's expiry by the API's clock.
+- Redemption stops at expiry. The app never redeems a link it has judged
+  expired: its `exp` is more than 5 minutes past the device clock, checked
+  before any request (REQ-04), or the time left read from the API's `Date`
+  header has run out.
+- Confirmation does not stop at expiry. A pending identity is confirmed with a
+  signed `GET /api/v1/me` after `exp`, and across restarts.
+- A redemption whose response is lost near expiry ends in REQ-04's outcome:
+  confirmed by a 200 from `GET /api/v1/me`, or the new-link rule of REQ-04.
+  It never shows an expiry message.
+- Asking for a new link follows REQ-04 alone: a `pairing-invite-unusable`
+  refusal, then a fresh `GET /api/v1/me` with the profile's audience and the
+  checked device clock that returns 401. Only then is a replacement link
+  offered.
+- `pairing-invite-unusable` settles the invite, not the device. Only a
+  `device-revoked` refusal wipes the identity automatically. A generic 401, an
+  expired token, or a transport failure never wipes. Unpair is the member's
+  separate action (REQ-09).
+- The expiry display ends at whichever comes first of a deadline that keeps
+  running through sleep and a wall-clock deadline, both set from the time left.
+  Neither sleep nor a clock change keeps an expired link usable.
+- If the `Date` header is missing or cannot be parsed, the display uses the
+  device clock for the time left. That fallback never shortens a confirmation
+  or redemption budget.
+- Redemption retries and confirmation checks each have a budget that ignores
+  wall-clock changes: 15 minutes from the first redemption request of an
+  attempt, and 15 minutes from the start of confirmation, matching Desktop's
+  15-minute ceiling. When a budget runs out, the app says it could not confirm
+  and offers **Check again**.
+- A definite answer is a 2xx, or a 4xx other than 408 and 429. A network
+  failure, a 5xx, a 408 or a 429 is unknown: the app retries it within the
+  budget, and says it could not confirm if the budget runs out.
 
 ## Acceptance and verification
 
