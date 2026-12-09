@@ -19,5 +19,5 @@ name = "Mobile Rust core tests, clippy and formatting"
 entry = "make core-test"
 language = "system"
 stages = ["pre-commit"]
-files = "^subspace-ios/core/.*\\.(rs|toml|lock)$"
+files = "^core/.*\\.(rs|toml|lock)$"
 pass_filenames = false
