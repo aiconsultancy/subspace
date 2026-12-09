@@ -115,6 +115,23 @@ fn the_list_is_read_again_after_a_minute() {
 }
 
 #[test]
+fn a_next_page_is_not_read_while_the_list_is_loading() {
+    let mut listing = Listing::default();
+    let mut todo = group("s2", "Todo", StateKind::Unstarted, 3);
+    todo.more = More::Available;
+    listing.loaded(vec![todo], Instant::now());
+    listing.start_read();
+    assert_eq!(listing.read_more("s2"), None, "declined while loading");
+    assert_eq!(listing.groups().unwrap()[0].more, More::Available);
+    listing.idle();
+    assert!(
+        listing.read_more("s2").is_some(),
+        "read once the list settles"
+    );
+    assert_eq!(listing.groups().unwrap()[0].more, More::Loading);
+}
+
+#[test]
 fn freshness_reads_in_minutes() {
     let read = Instant::now();
     assert_eq!(

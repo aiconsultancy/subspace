@@ -455,6 +455,9 @@ fn cancel(api: Arc<dyn PairingApi>, unused: Unused, cx: &mut App) {
                 return;
             }
             executor.timer(delay).await;
+            if unused.until <= executor.now() {
+                return;
+            }
         }
     })
     .detach();

@@ -1,3 +1,4 @@
+use std::mem::ManuallyDrop;
 use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -98,7 +99,7 @@ pub async fn create_device_certificate(
 const BLOCKING_LIMIT: usize = 4;
 
 struct BlockingExecutor {
-    runtime: Option<tokio::runtime::Runtime>,
+    runtime: ManuallyDrop<tokio::runtime::Runtime>,
     admission: Arc<tokio::sync::Semaphore>,
 }
 
@@ -110,7 +111,7 @@ impl BlockingExecutor {
             .build()
             .map_err(|_| DeviceKeyError::Unavailable)?;
         Ok(Arc::new(Self {
-            runtime: Some(runtime),
+            runtime: ManuallyDrop::new(runtime),
             admission: Arc::new(tokio::sync::Semaphore::new(BLOCKING_LIMIT)),
         }))
     }
@@ -118,9 +119,8 @@ impl BlockingExecutor {
 
 impl Drop for BlockingExecutor {
     fn drop(&mut self) {
-        if let Some(runtime) = self.runtime.take() {
-            runtime.shutdown_background();
-        }
+        // SAFETY: `runtime` is never used again once `drop` runs, and it is taken exactly once here.
+        unsafe { ManuallyDrop::take(&mut self.runtime) }.shutdown_background();
     }
 }
 
@@ -155,8 +155,6 @@ async fn run_blocking_on<T: Send + 'static>(
     };
     executor
         .runtime
-        .as_ref()
-        .ok_or(DeviceKeyError::Unavailable)?
         .spawn_blocking(move || {
             let _permit = permit;
             if cancellation.cancelled.load(Ordering::SeqCst) {

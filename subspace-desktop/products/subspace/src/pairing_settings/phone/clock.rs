@@ -6,8 +6,10 @@ use std::time::{Duration, Instant, SystemTime};
 
 use super::LIFETIME;
 
-/// How long after the API's expiry an invite is still worth cancelling, in
-/// case the clocks disagree.
+/// How long past the time left the API reported an invite is still worth
+/// cancelling. It is measured on the monotonic clock alone, like the rest of
+/// the cancel budget, so it allows for API clock skew without reading the wall
+/// clock.
 const CANCEL_MARGIN: Duration = Duration::from_secs(600);
 /// The longest an invite is worth cancelling after it was issued, however
 /// much time the API's response claimed, such as without a `Date` header.

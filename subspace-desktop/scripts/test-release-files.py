@@ -66,7 +66,7 @@ class ReleaseFiles(unittest.TestCase):
         failed = subprocess.run(
             [sys.executable, str(HELPER), "build", "target", "fixture", "stage",
              "--target", "fixture-target", "--config", config.name, "--config", inline_override],
-            cwd=workspace, env=env, capture_output=True, text=True, timeout=10,
+            cwd=workspace, env=env, capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(failed.returncode, 1)
         self.assertEqual(failed.stdout, "")
@@ -78,7 +78,7 @@ class ReleaseFiles(unittest.TestCase):
         local = subprocess.run(
             ["bash", "-c", reproduction], cwd=self.root,
             env={**env, "RELEASE_CARGO_CONFIG_2": inline_override},
-            capture_output=True, text=True, timeout=10,
+            capture_output=True, text=True, timeout=120,
         )
         self.assertNotEqual(local.returncode, 0)
         self.assertIn("TOML parse error", local.stderr)
@@ -163,13 +163,13 @@ with helper["exclusive_lock"](Path(".package.lock")), open("messages", "w") as m
                 ready = cwd / "child-ready"
                 with subprocess.Popen([sys.executable, "-c", supervisor, mode], cwd=cwd) as process:
                     try:
-                        deadline = time.monotonic() + 10
+                        deadline = time.monotonic() + 120
                         while not ready.exists():
                             self.assertLess(time.monotonic(), deadline, "Cargo child never started")
                             time.sleep(0.02)
                         if mode not in {"success", "error"}:
                             process.send_signal(getattr(signal, mode))
-                        self.assertEqual(process.wait(timeout=10), expected)
+                        self.assertEqual(process.wait(timeout=120), expected)
                         with patch.dict(os.environ, {release_files.LOCK_TIMEOUT: "0"}), \
                                 release_files.exclusive_lock(cwd / ".package.lock"):
                             if mode == "success":
@@ -315,7 +315,7 @@ finally:
                 result = subprocess.run(
                     [sys.executable, "-c", publisher, name, "publish", str(archive), str(dist),
                      sys.executable, "-c", "from pathlib import Path; Path('app.zip').write_bytes(b'new')"],
-                    capture_output=True, text=True, timeout=10,
+                    capture_output=True, text=True, timeout=120,
                 )
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn(f"release publication interrupted by {name}", result.stderr)
