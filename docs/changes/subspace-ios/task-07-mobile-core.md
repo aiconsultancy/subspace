@@ -35,3 +35,12 @@ A new crate `subspace-ios/core` (`subspace-mobile-core`) and a build script.
 ## Evidence
 
 None yet.
+
+## Deferred checks
+
+- The desktop release licence-notice audit does not yet include the iOS core
+  workspace. That audit generates the Desktop's published notice inventory and
+  checks Desktop-only copied notices; extending it to a separately packaged
+  iOS app needs an iOS-specific distribution/notice policy. The mobile core is
+  included in the RustSec advisory audit and its lockfile is checked by the
+  repository lockfile sync gate.

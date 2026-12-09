@@ -24,6 +24,7 @@ WORKSPACES = (
     "subspace-desktop",
     "subspace-desktop/terminal/panel",
     "subspace-desktop/terminal/runtime",
+    "subspace-ios/core",
 )
 # Cargo writes name, version, then source for a registry or git package.
 LOCAL_ENTRY = re.compile(

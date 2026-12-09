@@ -17,7 +17,7 @@ repo="${GITHUB_REPOSITORY:?}"
 summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
 sync="${RELEASE_SYNC:-python3 scripts/sync-lockfiles.py}"
 verify="${RELEASE_VERIFY:-verify_locked}"
-workspaces=(subspace-framework subspace-desktop subspace-desktop/terminal/panel subspace-desktop/terminal/runtime)
+workspaces=(subspace-framework subspace-desktop subspace-desktop/terminal/panel subspace-desktop/terminal/runtime subspace-ios/core)
 
 verify_locked() {
 	local workspace
