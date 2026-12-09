@@ -24,7 +24,8 @@ const TOKEN_LIFETIME_SECONDS: u64 = 120;
 
 /// A key held by the caller. Neither method returns private key material.
 ///
-/// Public keys are the raw 32-byte Ed25519 key or an SEC1 P-256 point.
+/// Public keys are the raw 32-byte Ed25519 key or the 65-byte uncompressed
+/// SEC1 P-256 point, beginning with `0x04`.
 /// Signatures are 64-byte Ed25519 or P-256 JWS (`r || s`) signatures.
 pub trait DeviceSigner {
     fn algorithm(&self) -> Algorithm;

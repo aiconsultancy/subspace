@@ -30,13 +30,13 @@ impl subspace_api_client::device_token::DeviceSigner for SignerAdapter {
     fn public_key(&self) -> Result<Vec<u8>, subspace_api_client::Error> {
         self.0
             .public_key()
-            .map_err(|_| subspace_api_client::Error::InvalidRequest)
+            .map_err(|_| subspace_api_client::Error::SigningFailed)
     }
 
     fn sign(&self, message: &[u8]) -> Result<Vec<u8>, subspace_api_client::Error> {
         self.0
             .sign(message.to_vec())
-            .map_err(|_| subspace_api_client::Error::InvalidRequest)
+            .map_err(|_| subspace_api_client::Error::SigningFailed)
     }
 }
 
@@ -228,6 +228,7 @@ mod tests {
 
     #[tokio::test]
     async fn signer_failure_is_redacted() {
+        use subspace_api_client::device_token::DeviceSigner;
         struct FailingSigner;
         impl super::DeviceKeySigner for FailingSigner {
             fn public_key(&self) -> Result<Vec<u8>, super::DeviceKeyError> {
@@ -237,6 +238,15 @@ mod tests {
                 Err(super::DeviceKeyError::Unavailable)
             }
         }
+        let adapter = super::SignerAdapter(Box::new(FailingSigner));
+        assert_eq!(
+            adapter.public_key().unwrap_err(),
+            subspace_api_client::Error::SigningFailed
+        );
+        assert_eq!(
+            adapter.sign(b"message").unwrap_err(),
+            subspace_api_client::Error::SigningFailed
+        );
         let result = super::create_device_certificate(Box::new(FailingSigner)).await;
         assert!(matches!(result, Err(super::DeviceKeyError::Unavailable)));
         assert_eq!(result.unwrap_err().to_string(), "Device key unavailable");

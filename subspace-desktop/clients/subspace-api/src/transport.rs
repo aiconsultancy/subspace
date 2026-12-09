@@ -36,6 +36,8 @@ pub enum Error {
     InvalidResponse,
     #[error("The requested selector, origin or page is invalid.")]
     InvalidRequest,
+    #[error("The device key could not sign the request.")]
+    SigningFailed,
     #[error("Choose an organisation from the Organisation menu in Issues.")]
     OrganisationNeeded,
 }

@@ -229,7 +229,8 @@ pub(crate) fn failure(error: Error) -> Failure {
         Error::NotFound
         | Error::UnexpectedStatus(_)
         | Error::InvalidResponse
-        | Error::InvalidRequest => Failure::Unexpected,
+        | Error::InvalidRequest
+        | Error::SigningFailed => Failure::Unexpected,
     }
 }
 
