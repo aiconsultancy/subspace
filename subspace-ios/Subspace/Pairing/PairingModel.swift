@@ -162,7 +162,7 @@ final class PairingModel {
         }
     }
 
-    /// True while an attempt, an unpair or a stored pending identity owns the pairing state.
+    /// True while an attempt, an unpair, a pairing in flight or an unfinished cleanup owns the state.
     var isBusy: Bool {
         if activeAttempt != nil || isUnpairing {
             return true
