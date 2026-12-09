@@ -44,6 +44,8 @@ esac
     { echo "The local demo requires an installed fleet with its own API and TLS IRC." >&2; exit 1; }
 # The fleet's web server serves the demo API's name on 127.0.0.1:18444 (subspace-setup's local-demo-api site).
 api_cert=/root/fleet/fleet.secrets/sites/local-demo-api.crt
+# The local demo CA issues the API's certificate, so the health check trusts the CA itself.
+local_demo_ca=/root/fleet/fleet.secrets/local-demo-ca.crt
 # subspace-setup creates the overlay node's account, which that site names.
 if [[ ! -f $api_cert ]] || ! systemctl is-enabled --quiet subspace-fleet-web.service ||
     ! getent passwd subspace-local-network >/dev/null; then
@@ -224,7 +226,7 @@ for (( attempt=1; attempt<=30; attempt++ )); do
     sleep 1
 done
 curl --noproxy '*' --fail --silent --show-error --cacert "$dir/control.crt" "$control_url/health" >/dev/null
-curl --noproxy '*' --fail --silent --show-error --cacert "$api_cert" \
+curl --noproxy '*' --fail --silent --show-error --cacert "$local_demo_ca" \
     --resolve api.subspace.test:18444:127.0.0.1 https://api.subspace.test:18444/health >/dev/null
 
 headscale users list --output json | jq -e 'any((. // [])[]; .name == "workstation")' >/dev/null ||

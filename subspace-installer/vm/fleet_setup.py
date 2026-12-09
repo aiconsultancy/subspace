@@ -2099,6 +2099,9 @@ def local_demo_ca(folder):
     certificate, key = (folder / name for name in LOCAL_DEMO_CA)
     if certificate.is_file() and key.is_file() and key_matches_cert(certificate, key):
         return certificate, key
+    if certificate.exists() or key.exists():
+        say("local demo CA: the saved certificate and key do not match, so a new CA replaces them and "
+            "certificates from the old CA no longer verify")
     folder.mkdir(mode=0o700, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="local-demo-ca-", dir=folder) as scratch:
         tmp_cert, tmp_key = Path(scratch) / LOCAL_DEMO_CA[0], Path(scratch) / LOCAL_DEMO_CA[1]

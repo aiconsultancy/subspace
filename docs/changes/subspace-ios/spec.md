@@ -88,9 +88,12 @@ before any credential is sent, and the message depends on the failure:
   such as an expired certificate or a wrong host name, gets that same plain
   message.
 - Without `ca`, the app cannot tell a missing private root from an incomplete
-  chain, since trust evaluation fetches nothing. Any untrusted or incomplete
-  chain gets the install-and-trust advice: the root comes from the deployment's
-  administrator, never from the failed connection. By hand, the user also
+  chain, since trust evaluation fetches nothing on any route, the direct one
+  included. Any untrusted or incomplete chain gets the install-and-trust advice:
+  the root comes from the deployment's administrator, never from the failed
+  connection. Since the app cannot tell the two apart, the advice for an
+  unpinned incomplete chain first tells the administrator to check the server
+  chain before installing a root. By hand, the user also
   enables the root under Settings › General › About › Certificate Trust
   Settings; a root that device management installs needs no separate trust
   step. Any other failure, such as an expired certificate or a wrong host name,

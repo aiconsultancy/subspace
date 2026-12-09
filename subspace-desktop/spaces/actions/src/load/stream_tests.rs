@@ -1,6 +1,6 @@
 //! A full load shows each repository as it arrives.
 
-use std::sync::Arc;
+use std::sync::{Arc, MutexGuard};
 use std::time::{Duration, Instant};
 
 use gpui_kit::{Context, SharedString, TestAppContext, Window};
@@ -14,7 +14,11 @@ use crate::{
     test_support::{run, search_visibility},
 };
 
-fn board(window: &mut Window, cx: &mut Context<Actions>) -> Actions {
+fn board(
+    _visibility: &MutexGuard<'static, ()>,
+    window: &mut Window,
+    cx: &mut Context<Actions>,
+) -> Actions {
     let mut board = Actions::new(window, cx);
     let environment =
         subspace_framework::agent_tools::test_support::environment(Default::default());
@@ -44,7 +48,7 @@ fn hidden_actions_discovers_an_account_when_automatic_updates_are_enabled(cx: &m
         gpui_kit::init(cx);
         prefs::init_file(None, cx);
     });
-    let window = cx.add_window(board);
+    let window = cx.add_window(|window, cx| board(&_visibility, window, cx));
     window
         .update(cx, |board, _, cx| {
             board.visible = false;
@@ -64,6 +68,7 @@ fn hidden_actions_discovers_an_account_when_automatic_updates_are_enabled(cx: &m
             assert!(!board.visible && board.poll.is_none());
         })
         .unwrap();
+    cx.run_until_parked();
 }
 
 #[gpui_kit::test]
@@ -73,7 +78,7 @@ fn active_run_updates_do_not_delay_the_next_full_refresh(cx: &mut TestAppContext
         gpui_kit::init(cx);
         prefs::init_file(None, cx);
     });
-    let window = cx.add_window(board);
+    let window = cx.add_window(|window, cx| board(&_visibility, window, cx));
     window
         .update(cx, |board, _, cx| {
             board.visible = false;
@@ -89,6 +94,7 @@ fn active_run_updates_do_not_delay_the_next_full_refresh(cx: &mut TestAppContext
             assert!(!board.full_load_due(cx));
         })
         .unwrap();
+    cx.run_until_parked();
 }
 
 #[gpui_kit::test]
@@ -98,7 +104,7 @@ fn a_repository_refresh_keeps_the_board_wide_freshness(cx: &mut TestAppContext) 
         gpui_kit::init(cx);
         prefs::init_file(None, cx);
     });
-    let window = cx.add_window(board);
+    let window = cx.add_window(|window, cx| board(&_visibility, window, cx));
     window
         .update(cx, |board, _, cx| {
             let last_full_load = Instant::now() - Duration::from_secs(60);
@@ -110,6 +116,7 @@ fn a_repository_refresh_keeps_the_board_wide_freshness(cx: &mut TestAppContext) 
             assert_eq!(board.loaded_at, Some(last_full_load));
         })
         .unwrap();
+    cx.run_until_parked();
 }
 
 #[gpui_kit::test]
@@ -119,7 +126,7 @@ fn each_repository_stops_loading_when_its_records_arrive(cx: &mut TestAppContext
         gpui_kit::init(cx);
         prefs::init_file(None, cx);
     });
-    let window = cx.add_window(board);
+    let window = cx.add_window(|window, cx| board(&_visibility, window, cx));
     window
         .update(cx, |board, _, cx| {
             board.load_all(cx);
@@ -161,6 +168,7 @@ fn each_repository_stops_loading_when_its_records_arrive(cx: &mut TestAppContext
             assert!(board.status_text().ends_with("s ago"));
         })
         .unwrap();
+    cx.run_until_parked();
 }
 
 #[gpui_kit::test]
@@ -170,7 +178,7 @@ fn a_late_repository_from_another_account_is_ignored(cx: &mut TestAppContext) {
         gpui_kit::init(cx);
         prefs::init_file(None, cx);
     });
-    let window = cx.add_window(board);
+    let window = cx.add_window(|window, cx| board(&_visibility, window, cx));
     window
         .update(cx, |board, _, cx| {
             board.load_all(cx);
@@ -186,6 +194,7 @@ fn a_late_repository_from_another_account_is_ignored(cx: &mut TestAppContext) {
             );
         })
         .unwrap();
+    cx.run_until_parked();
 }
 
 #[gpui_kit::test]
@@ -195,7 +204,7 @@ fn a_failed_repository_shows_the_banner_while_others_still_load(cx: &mut TestApp
         gpui_kit::init(cx);
         prefs::init_file(None, cx);
     });
-    let window = cx.add_window(board);
+    let window = cx.add_window(|window, cx| board(&_visibility, window, cx));
     window
         .update(cx, |board, _, cx| {
             board.filters.status = crate::model::StatusFilter::Failed;
@@ -238,6 +247,7 @@ fn a_failed_repository_shows_the_banner_while_others_still_load(cx: &mut TestApp
             );
         })
         .unwrap();
+    cx.run_until_parked();
 }
 
 #[gpui_kit::test]
@@ -247,7 +257,7 @@ fn the_end_of_a_load_for_another_account_is_ignored(cx: &mut TestAppContext) {
         gpui_kit::init(cx);
         prefs::init_file(None, cx);
     });
-    let window = cx.add_window(board);
+    let window = cx.add_window(|window, cx| board(&_visibility, window, cx));
     window
         .update(cx, |board, _, cx| {
             board.load_all(cx);
@@ -267,4 +277,5 @@ fn the_end_of_a_load_for_another_account_is_ignored(cx: &mut TestAppContext) {
             assert!(board.loaded_at.is_none());
         })
         .unwrap();
+    cx.run_until_parked();
 }

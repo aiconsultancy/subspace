@@ -479,6 +479,11 @@
       "error": "InvalidApi"
     },
     {
+      "name": "host with a hexadecimal final label",
+      "link": "subspace://pair#v=1&api=https%3A%2F%2Fexample.0x1f&invite=spair1.0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_&exp=1800000600",
+      "error": "InvalidApi"
+    },
+    {
       "name": "IPv4 host with a trailing dot",
       "link": "subspace://pair#v=1&api=https%3A%2F%2F1.2.3.4.&invite=spair1.0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_&exp=1800000600",
       "error": "InvalidApi"

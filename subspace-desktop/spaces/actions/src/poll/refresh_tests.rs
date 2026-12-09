@@ -8,10 +8,14 @@ use crate::{
     writes::Operation,
 };
 use gpui_kit::{Context, Task, TestAppContext, Window};
-use std::sync::Arc;
+use std::sync::{Arc, MutexGuard};
 use subspace_framework::dashboard::{Dashboard as _, prefs, refresh::Preferences};
 
-fn board(window: &mut Window, cx: &mut Context<Actions>) -> Actions {
+fn board(
+    _visibility: &MutexGuard<'static, ()>,
+    window: &mut Window,
+    cx: &mut Context<Actions>,
+) -> Actions {
     let mut board = Actions::new(window, cx);
     let environment =
         subspace_framework::agent_tools::test_support::environment(Default::default());
@@ -57,7 +61,7 @@ fn visible_actions_off_skips_poll_requests_but_manual_reload_works(cx: &mut Test
         }
         .save("actions", cx);
     });
-    let window = cx.add_window(board);
+    let window = cx.add_window(|window, cx| board(&_visibility, window, cx));
     window
         .update(cx, |board, window, cx| {
             super::poll_active(board, cx);
@@ -66,6 +70,7 @@ fn visible_actions_off_skips_poll_requests_but_manual_reload_works(cx: &mut Test
             assert!(matches!(board.fetch, Fetch::Loading { .. }));
         })
         .unwrap();
+    cx.run_until_parked();
 }
 
 #[gpui_kit::test]
@@ -75,7 +80,7 @@ fn saved_actions_toggle_takes_effect_on_the_existing_board(cx: &mut TestAppConte
         gpui_kit::init(cx);
         prefs::init_file(None, cx);
     });
-    let window = cx.add_window(board);
+    let window = cx.add_window(|window, cx| board(&_visibility, window, cx));
     window
         .update(cx, |board, _, cx| {
             Preferences {
@@ -90,6 +95,7 @@ fn saved_actions_toggle_takes_effect_on_the_existing_board(cx: &mut TestAppConte
             assert!(matches!(board.fetch, Fetch::Refreshing { .. }));
         })
         .unwrap();
+    cx.run_until_parked();
 }
 
 #[gpui_kit::test]
@@ -101,7 +107,7 @@ fn a_write_during_a_full_load_keeps_the_load_and_refreshes_the_run_after_it(
         gpui_kit::init(cx);
         prefs::init_file(None, cx);
     });
-    let window = cx.add_window(board);
+    let window = cx.add_window(|window, cx| board(&_visibility, window, cx));
     window
         .update(cx, |board, window, cx| {
             board.load_all(cx);
@@ -119,6 +125,7 @@ fn a_write_during_a_full_load_keeps_the_load_and_refreshes_the_run_after_it(
             assert!(matches!(board.fetch, Fetch::Refreshing { .. }));
         })
         .unwrap();
+    cx.run_until_parked();
 }
 
 #[gpui_kit::test]
@@ -128,7 +135,7 @@ fn a_requested_repository_refresh_waits_for_polling_and_coalesces(cx: &mut TestA
         gpui_kit::init(cx);
         prefs::init_file(None, cx);
     });
-    let window = cx.add_window(board);
+    let window = cx.add_window(|window, cx| board(&_visibility, window, cx));
     window
         .update(cx, |board, _, cx| {
             board.repos.push("ann/lib".into());
@@ -148,6 +155,7 @@ fn a_requested_repository_refresh_waits_for_polling_and_coalesces(cx: &mut TestA
             assert!(board.queued_repos.is_empty(), "already loading");
         })
         .unwrap();
+    cx.run_until_parked();
 }
 
 #[gpui_kit::test]
@@ -157,7 +165,7 @@ fn results_without_an_account_end_the_fetch(cx: &mut TestAppContext) {
         gpui_kit::init(cx);
         prefs::init_file(None, cx);
     });
-    let window = cx.add_window(board);
+    let window = cx.add_window(|window, cx| board(&_visibility, window, cx));
     window
         .update(cx, |board, _, cx| {
             board.load_all(cx);
@@ -175,4 +183,5 @@ fn results_without_an_account_end_the_fetch(cx: &mut TestAppContext) {
             assert!(!board.busy(cx));
         })
         .unwrap();
+    cx.run_until_parked();
 }
