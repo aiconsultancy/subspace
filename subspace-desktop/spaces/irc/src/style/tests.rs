@@ -29,11 +29,24 @@ fn nick_tones_are_stable_case_insensitive_and_varied() {
 
 #[test]
 fn mirc_colours_map_to_theme_tones_only() {
-    let mirc_tone = |code| mirc_colour(code).map(tone);
-    assert_eq!(mirc_tone(4), Some(Tone::Red));
-    assert_eq!(mirc_tone(12), Some(Tone::Blue));
-    assert_eq!(mirc_tone(1), None, "black follows the text colour");
-    assert_eq!(mirc_tone(99), None);
+    // The mapping from before the core gave colours, code by code.
+    let before = |code: u8| match code {
+        0 => Some(Tone::Strong),
+        2 | 12 => Some(Tone::Blue),
+        3 | 9 => Some(Tone::Green),
+        4 => Some(Tone::Red),
+        5 | 7 => Some(Tone::Orange),
+        6 | 13 => Some(Tone::Magenta),
+        8 => Some(Tone::Yellow),
+        10 | 11 => Some(Tone::Cyan),
+        14 | 15 => Some(Tone::Muted),
+        _ => None,
+    };
+    for code in 0..=99 {
+        assert_eq!(mirc_colour(code).map(tone), before(code), "mIRC {code}");
+    }
+    assert_eq!(mirc_colour(1), None, "black follows the text colour");
+    assert!((16..=99).all(|code| mirc_colour(code).is_none()));
 }
 
 #[test]
