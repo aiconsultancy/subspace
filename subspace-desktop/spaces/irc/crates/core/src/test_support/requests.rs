@@ -108,3 +108,14 @@ pub fn live(state: &mut IrcState, lines: impl IntoIterator<Item = Line>) {
         state.apply(Event::Line(line), at(LIVE_MINUTE));
     }
 }
+
+/// `#ops` with the ship, holding our request `r1` to it and an ordinary
+/// message `m1`.
+// qual:test_helper
+pub fn request_and_message() -> IrcState {
+    let mut state = joined(vec![ship()]);
+    let mut ordinary = message(&room(), "carol", "lunch?", 1);
+    ordinary.id = Some("m1".into());
+    live(&mut state, [request(&room(), "r1", 2), ordinary]);
+    state
+}

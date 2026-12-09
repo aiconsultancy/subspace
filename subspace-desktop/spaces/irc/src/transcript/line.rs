@@ -78,7 +78,7 @@ pub(crate) struct RowContext {
     /// counts and request status lines open their thread there.
     pub threads: bool,
     /// Reactions on each message from the same sync, shared the same way.
-    pub reactions: Rc<crate::reactions::Shown>,
+    pub reactions: Rc<subspace_irc_core::reactions::Shown>,
     /// The agent messages a stop reaction concerns, from the same sync.
     pub stops: Rc<crate::reactions::stop::Stops>,
     /// The network can react now, so pills toggle and Add reaction shows.
