@@ -29,6 +29,8 @@ image.workspace = true
 markdown = "=1.0.0"
 rand.workspace = true
 regex.workspace = true
+rcgen = "=0.14.7"
+p256 = { version = "0.14", default-features = false, features = ["ecdsa"] }
 reqwest.workspace = true
 rustls.workspace = true
 rustls-platform-verifier.workspace = true
@@ -45,6 +47,7 @@ ureq.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+x509-parser = { version = "0.18", features = ["verify"] }
 subspace-proxy-fixture = { path = "../proxy-fixture" }
 # The tests cover the desktop half, so the test build turns `gpui` on.
 subspace-api-client = { path = ".", features = ["gpui"] }
