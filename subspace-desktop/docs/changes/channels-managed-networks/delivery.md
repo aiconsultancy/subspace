@@ -29,6 +29,9 @@ search rule for hidden records, passed its own `make check` and
 
 New tests (with the three review rounds'):
 
+The UI-free `managed/` files and their tests have since moved to
+subspace-irc-core (`spaces/irc/crates/core/src/managed/`).
+
 - API client (`clients/subspace-api/src/tests/irc_credential.rs`): one POST
   with the bearer naming the server, nothing sent without a host or port,
   the password never formatted, 404, 401, 500 and 503, an unreachable API,

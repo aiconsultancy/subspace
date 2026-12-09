@@ -67,6 +67,9 @@ described for maintainers in
 
 ## Channels (`spaces/irc`)
 
+The UI-free parts of `managed/` below have since moved to subspace-irc-core
+(`spaces/irc/crates/core/src/managed/`).
+
 - **Environment** (`managed/env.rs`): the client and the account
   generation come from `Env`, the app's (`Client::new`,
   `signed_in_generation`) or a test's.
