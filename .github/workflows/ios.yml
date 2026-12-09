@@ -4,11 +4,25 @@ on:
   pull_request:
     paths:
       - "subspace-ios/**"
+      - "subspace-desktop/clients/subspace-api/**"
+      - "subspace-desktop/clients/route/**"
+      - "subspace-desktop/spaces/issues/crates/core/**"
+      - "subspace-desktop/Cargo.toml"
+      - "subspace-desktop/Cargo.lock"
+      - "subspace-desktop/vendor/**"
+      - "subspace-framework/**"
       - ".github/workflows/ios.yml"
   push:
     branches: [main]
     paths:
       - "subspace-ios/**"
+      - "subspace-desktop/clients/subspace-api/**"
+      - "subspace-desktop/clients/route/**"
+      - "subspace-desktop/spaces/issues/crates/core/**"
+      - "subspace-desktop/Cargo.toml"
+      - "subspace-desktop/Cargo.lock"
+      - "subspace-desktop/vendor/**"
+      - "subspace-framework/**"
       - ".github/workflows/ios.yml"
 
 permissions:
