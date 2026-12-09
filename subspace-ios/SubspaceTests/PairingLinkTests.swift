@@ -2,6 +2,29 @@ import XCTest
 @testable import Subspace
 
 final class PairingLinkTests: XCTestCase {
+    func testPairingSecretsAreOpaqueInSwiftRepresentations() throws {
+        let invite = "spair1.0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_"
+        let key = "hskey-abc+/="
+        let parsed = try parsePairingLink(
+            link: "subspace://pair#v=1&api=https%3A%2F%2Fexample.com&invite=\(invite)&exp=1800000600&control=https%3A%2F%2Fheadscale.example.com&key=hskey-abc%2B%2F%3D"
+        )
+
+        XCTAssertEqual(parsed.secrets.exposeInvite(), invite)
+        XCTAssertEqual(parsed.secrets.exposeKey(), key)
+        let descriptions = [
+            String(describing: parsed),
+            String(reflecting: parsed),
+        ]
+        var dumped = ""
+        dump(parsed, to: &dumped)
+        descriptions.forEach { description in
+            XCTAssertFalse(description.contains(invite))
+            XCTAssertFalse(description.contains(key))
+        }
+        XCTAssertFalse(dumped.contains(invite))
+        XCTAssertFalse(dumped.contains(key))
+    }
+
     func testSharedPairingLinkVectors() throws {
         let fixture = try XCTUnwrap(
             Bundle(for: PairingLinkTests.self).url(forResource: "pairing_link_vectors", withExtension: "json")

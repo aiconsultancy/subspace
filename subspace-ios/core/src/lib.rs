@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use subspace_api_client::pairing_link::{
     PairingLink as SharedPairingLink, PairingLinkError as SharedError,
 };
@@ -13,13 +14,24 @@ pub struct PairingLink {
     pub control: Option<String>,
     pub ca_fingerprint: Option<String>,
     /// Move directly into the iOS Keychain; do not log or persist elsewhere.
-    pub secrets: PairingSecrets,
+    pub secrets: Arc<PairingSecrets>,
 }
 
-#[derive(uniffi::Record)]
+#[derive(uniffi::Object)]
 pub struct PairingSecrets {
-    pub invite: String,
-    pub key: Option<String>,
+    invite: String,
+    key: Option<String>,
+}
+
+#[uniffi::export]
+impl PairingSecrets {
+    pub fn expose_invite(&self) -> String {
+        self.invite.clone()
+    }
+
+    pub fn expose_key(&self) -> Option<String> {
+        self.key.clone()
+    }
 }
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
@@ -97,10 +109,10 @@ pub fn parse_pairing_link(link: String) -> Result<PairingLink, PairingLinkError>
             .control()
             .map(|url| url.origin().ascii_serialization()),
         ca_fingerprint: parsed.ca_fingerprint().map(str::to_owned),
-        secrets: PairingSecrets {
+        secrets: Arc::new(PairingSecrets {
             invite: parsed.invite().expose().to_owned(),
             key: parsed.key().map(|secret| secret.expose().to_owned()),
-        },
+        }),
     })
 }
 
