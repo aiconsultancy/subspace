@@ -42,13 +42,13 @@ impl DeviceSigner for Key {
     }
 }
 
+fn https(address: impl std::fmt::Display) -> String {
+    format!("https://{address}")
+}
+
 async fn client(reply: &'static [u8]) -> PairingClient {
     let server = tls_destination_with_root("127.0.0.1", Some(reply)).await;
-    PairingClient::direct(
-        &format!("https://{}", server.address),
-        Some(&server.ca_fingerprint),
-    )
-    .unwrap()
+    PairingClient::direct(&https(server.address), Some(&server.ca_fingerprint)).unwrap()
 }
 
 async fn confirmation(reply: &'static [u8]) -> super::Answer<crate::model::Me> {
@@ -143,8 +143,7 @@ async fn absent_or_wrong_pinned_root_is_reported() {
         ),
         (other.address, missing.ca_fingerprint, Error::RootMismatch),
     ] {
-        let client =
-            PairingClient::direct(&format!("https://{address}"), Some(&fingerprint)).unwrap();
+        let client = PairingClient::direct(&https(address), Some(&fingerprint)).unwrap();
         let answer = tokio::task::spawn_blocking(move || client.profile())
             .await
             .unwrap();
@@ -156,7 +155,7 @@ async fn absent_or_wrong_pinned_root_is_reported() {
 #[tokio::test]
 async fn system_trust_does_not_accept_the_private_fixture_root() {
     let server = tls_destination_with_root("127.0.0.1", Some(PROBE)).await;
-    let client = PairingClient::direct(&format!("https://{}", server.address), None).unwrap();
+    let client = PairingClient::direct(&https(server.address), None).unwrap();
     let answer = tokio::task::spawn_blocking(move || client.profile())
         .await
         .unwrap();
@@ -169,7 +168,7 @@ async fn unreachable_server_is_unknown_without_a_date() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     drop(listener);
-    let client = PairingClient::direct(&format!("https://{address}"), None).unwrap();
+    let client = PairingClient::direct(&https(address), None).unwrap();
     let answer = tokio::task::spawn_blocking(move || client.profile())
         .await
         .unwrap();
@@ -181,7 +180,7 @@ async fn unreachable_server_is_unknown_without_a_date() {
 async fn a_stalled_server_ends_within_the_timeout_as_unknown() {
     let server = tls_destination_stalling_with_root("127.0.0.1", b"HTTP/1.1 200 OK\r\n").await;
     let client = PairingClient::with_timeout(
-        &format!("https://{}", server.address),
+        &https(server.address),
         Some(&server.ca_fingerprint),
         std::time::Duration::from_secs(1),
     )
