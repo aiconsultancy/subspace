@@ -2,11 +2,8 @@
 //! notifications in the board's own Save/Cancel draft.
 
 mod account_view;
-mod draft;
 mod form;
-mod ids;
 mod network_view;
-pub(crate) mod validate;
 mod view;
 
 #[cfg(test)]
@@ -18,6 +15,7 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{App, AppContext as _, Context, ElementId, Entity, Subscription, Window};
 use serde_json::{Map, Value, json};
 use subspace_framework::dashboard::settings::{BoardSettingsEditor, SettingsEditor};
+use subspace_irc_core::editor::{draft, ids, validate};
 
 use form::{NetworkForm, Source};
 use validate::Problem;

@@ -8,10 +8,10 @@ use subspace_client_irc::NetworkConfig;
 use super::validate::parse_port;
 
 /// The default port of a new network.
-pub(crate) const DEFAULT_PORT: u16 = 6697;
+pub const DEFAULT_PORT: u16 = 6697;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum SaslMode {
+pub enum SaslMode {
     #[default]
     None,
     Plain,
@@ -48,7 +48,7 @@ impl SaslMode {
 
 /// The form's values, as typed.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct NetworkText {
+pub struct NetworkText {
     pub name: String,
     pub host: String,
     pub port: String,
@@ -95,7 +95,7 @@ impl Default for NetworkText {
 }
 
 /// The form's values for a saved network object. Passwords are not read.
-pub(crate) fn from_saved(raw: &Map<String, Value>) -> NetworkText {
+pub fn from_saved(raw: &Map<String, Value>) -> NetworkText {
     let text = |key: &str| {
         raw.get(key)
             .and_then(Value::as_str)
@@ -148,7 +148,7 @@ fn sasl_mode(sasl: Option<&Map<String, Value>>) -> SaslMode {
 }
 
 /// Whether the saved object holds a server password, and a SASL password.
-pub(crate) fn saved_passwords(raw: &Map<String, Value>) -> (bool, bool) {
+pub fn saved_passwords(raw: &Map<String, Value>) -> (bool, bool) {
     let present = |value: Option<&Value>| {
         value
             .and_then(Value::as_str)
@@ -169,7 +169,7 @@ fn list_text(value: Option<&Value>) -> String {
 }
 
 /// Items separated by commas, spaces or new lines.
-pub(crate) fn split_list(text: &str) -> Vec<String> {
+pub fn split_list(text: &str) -> Vec<String> {
     text.split(|character: char| character == ',' || character.is_whitespace())
         .filter(|item| !item.is_empty())
         .map(str::to_owned)
@@ -178,7 +178,7 @@ pub(crate) fn split_list(text: &str) -> Vec<String> {
 
 /// A secret's edit on Save.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum SecretEdit {
+pub enum SecretEdit {
     Keep,
     Remove,
     Replace(String),
@@ -203,13 +203,13 @@ impl SecretEdit {
 
 /// The two secrets of a network.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Secrets {
+pub struct Secrets {
     pub server: SecretEdit,
     pub sasl: SecretEdit,
 }
 
 /// The saved object for `text`, written over `raw` so unknown keys stay.
-pub(crate) fn to_json(
+pub fn to_json(
     raw: &Map<String, Value>,
     id: &str,
     text: &NetworkText,
@@ -311,7 +311,7 @@ fn set_secret(object: &mut Map<String, Value>, key: &str, edit: &SecretEdit) {
 }
 
 /// The written object must read back as the runtime's config.
-pub(crate) fn readable(object: &Map<String, Value>) -> Result<NetworkConfig, String> {
+pub fn readable(object: &Map<String, Value>) -> Result<NetworkConfig, String> {
     serde_json::from_value(Value::Object(object.clone())).map_err(|error| error.to_string())
 }
 

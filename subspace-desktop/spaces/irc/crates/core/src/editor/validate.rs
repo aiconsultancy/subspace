@@ -5,7 +5,7 @@ use super::draft::{NetworkText, SaslMode, Secrets, split_list};
 
 /// The form field a problem belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Field {
+pub enum Field {
     /// The saved id, which the form does not show.
     Id,
     Host,
@@ -23,7 +23,7 @@ pub(crate) enum Field {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Problem {
+pub struct Problem {
     pub field: Field,
     pub message: String,
     /// A missing value, which the form shows only after Done or Save.
@@ -53,7 +53,7 @@ fn missing(field: Field, message: &str) -> Problem {
 }
 
 /// Every problem in `text`, in form order.
-pub(crate) fn problems(text: &NetworkText, secrets: &Secrets) -> Vec<Problem> {
+pub fn problems(text: &NetworkText, secrets: &Secrets) -> Vec<Problem> {
     let mut found = Vec::new();
     found.extend(server_problems(text));
     found.extend(identity_problems(text));
@@ -176,17 +176,17 @@ fn channel_problems(channels: &str) -> Vec<Problem> {
 
 /// A saved id in the account networks' namespace, which no saved network
 /// may keep.
-pub(crate) fn reserved_id(saved_id: Option<&str>) -> Option<Problem> {
+pub fn reserved_id(saved_id: Option<&str>) -> Option<Problem> {
     saved_id
-        .filter(|id| subspace_irc_core::managed::ids::reserved(id))
+        .filter(|id| crate::managed::ids::reserved(id))
         .map(|_| Problem {
             field: Field::Id,
-            message: subspace_irc_core::managed::ids::RESERVED.to_owned(),
+            message: crate::managed::ids::RESERVED.to_owned(),
             required: false,
         })
 }
 
-pub(crate) fn parse_port(text: &str) -> Option<u16> {
+pub fn parse_port(text: &str) -> Option<u16> {
     text.trim().parse::<u16>().ok().filter(|port| *port > 0)
 }
 
@@ -197,7 +197,7 @@ fn is_absolute_or_empty(path: &str) -> bool {
 
 /// RFC 2812 nick characters: a letter or special first, then letters,
 /// digits, specials and `-`.
-pub(crate) fn is_nick(nick: &str) -> bool {
+pub fn is_nick(nick: &str) -> bool {
     const SPECIAL: &str = "[]\\`_^{|}";
     let mut characters = nick.chars();
     let Some(first) = characters.next() else {
@@ -211,7 +211,7 @@ pub(crate) fn is_nick(nick: &str) -> bool {
 
 /// A channel name with a standard CHANTYPES prefix and no forbidden
 /// characters.
-pub(crate) fn is_channel(name: &str) -> bool {
+pub fn is_channel(name: &str) -> bool {
     let mut characters = name.chars();
     let prefixed = characters.next().is_some_and(|first| "#&".contains(first));
     prefixed && name.len() > 1 && !name.contains([' ', ',', '\x07'])
