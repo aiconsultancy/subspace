@@ -1,6 +1,6 @@
 ---
 from: delivery.md
-status: draft
+status: completed
 created: "2026-12-08"
 approval:
   by: null
@@ -99,4 +99,10 @@ side of REQ-05.
 
 ## Evidence
 
-None yet.
+Merged in #225. The route crate (19 tests), the IRC library (343), the API
+library (530), and the decisions and IRC boards pass. Across the three clients,
+925 tests pass against an in-process SOCKS5 fixture. Clippy with `-D warnings`,
+`mise run ios-check`, Desktop's `make check` and `mise run quality` (0 findings)
+passed. Not verified: a live libtailscale endpoint, user-installed roots on a
+device, and the unpinned path off Apple. The deferred items are in task 10,
+which also owns the embedded-network part of the acceptance criteria above.

@@ -1,6 +1,6 @@
 ---
 from: delivery.md
-status: draft
+status: completed
 created: "2026-12-08"
 approval:
   by: null
@@ -75,7 +75,8 @@ Desktop Pair a phone or tablet. Covers REQ-01.
 
 ## Evidence
 
-Fixture captures in Twilight Two, with their Capn cards and specs, are in
+Merged in #226. Clippy with `-D warnings`, `mise run quality` (0 findings) and
+Desktop's `make check` passed. Fixture captures in Twilight Two, with their Capn cards and specs, are in
 [`subspace-desktop/docs/changes/subspace-ios/evidence/`](../../../subspace-desktop/docs/changes/subspace-ios/evidence/):
 
 - `phone-pair-entry-review.png`: Headscale settings before and after.
