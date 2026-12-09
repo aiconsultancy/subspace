@@ -20,7 +20,8 @@ pub use connection::proxy::{configure_embedded_proxy, configure_embedded_proxy_w
 pub use model::{
     Anchor, BufferKey, Casemapping, Command, ConnectionStatus, CredentialSource, Event,
     IssuedLogin, IssuedPassword, Line, LineKind, ListedChannel, Member, NetworkConfig, NetworkId,
-    Reaction, ReactionChange, ReactionError, Sasl, SendResult, Target, ThreadRoots, Typing, Update,
+    Reaction, ReactionChange, ReactionError, Sasl, SendResult, Target, ThreadRoots, TlsVerifier,
+    Typing, Update,
 };
 pub use runtime::Runtime;
 pub use session::{

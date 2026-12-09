@@ -140,6 +140,7 @@ fn network(vouched: &Vouched<'_>, id: NetworkId, device: &str) -> NetworkConfig 
         client_cert: None,
         client_key: None,
         route: Default::default(),
+        tls_verifier: None,
     }
 }
 

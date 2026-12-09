@@ -83,6 +83,9 @@ async fn server_verifier(
         .map_err(configuration)?;
         return Ok(verifier);
     }
+    if let Some(verifier) = &config.tls_verifier {
+        return Ok(Arc::clone(&verifier.0));
+    }
     if config.accept_invalid_certs {
         return Ok(Arc::new(UncheckedCertificate(Arc::clone(provider))));
     }

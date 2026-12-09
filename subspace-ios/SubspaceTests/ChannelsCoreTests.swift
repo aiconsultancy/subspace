@@ -22,6 +22,7 @@ final class ChannelsCoreTests: XCTestCase {
             channels: ["#general"],
             autoConnect: false,
             highlights: [],
+            caFingerprint: nil,
             path: .embedded(socksHost: "127.0.0.1", socksPort: 1080)
         )
 
@@ -54,6 +55,7 @@ final class ChannelsCoreTests: XCTestCase {
             channels: [],
             autoConnect: false,
             highlights: [],
+            caFingerprint: nil,
             path: .existingNetwork
         )
 
@@ -105,6 +107,7 @@ final class ChannelsCoreTests: XCTestCase {
             channels: ["#general"],
             autoConnect: true,
             highlights: [],
+            caFingerprint: nil,
             path: .existingNetwork
         )
         try client.configureNetworks(configs: [config], highlights: [])
@@ -163,6 +166,7 @@ final class ChannelsCoreTests: XCTestCase {
             channels: [],
             autoConnect: true,
             highlights: [],
+            caFingerprint: nil,
             path: .existingNetwork
         )
         try client?.configureNetworks(configs: [config], highlights: [])
@@ -205,6 +209,7 @@ final class ChannelsCoreTests: XCTestCase {
             channels: [],
             autoConnect: true,
             highlights: [],
+            caFingerprint: nil,
             path: .existingNetwork
         )
         try client.configureNetworks(configs: [config], highlights: [])

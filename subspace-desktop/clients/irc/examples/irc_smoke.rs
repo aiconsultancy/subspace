@@ -68,6 +68,7 @@ fn from_args(args: &[String]) -> NetworkConfig {
         client_cert: None,
         client_key: None,
         route: Default::default(),
+        tls_verifier: None,
     }
 }
 

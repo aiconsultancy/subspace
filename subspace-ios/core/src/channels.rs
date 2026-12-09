@@ -5,10 +5,13 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use sha2::{Digest as _, Sha256};
 use subspace_client_irc::reactions::ReactionSummary;
 use subspace_client_irc::{
     BufferKey, Command, ConnectionStatus, LineKind, Member, NetworkConfig, NetworkId, Runtime,
-    Sasl, Target, Update,
+    Sasl, Target, TlsVerifier, Update,
 };
 use subspace_irc_core::markup::{Mentions, Ref};
 use subspace_irc_core::reactions::{Reactions, react};
@@ -33,6 +36,8 @@ pub enum ChannelsError {
     EmptyChannel,
     #[error("SASL credentials require TLS")]
     SaslRequiresTls,
+    #[error("Invalid CA fingerprint")]
+    InvalidCaFingerprint,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
@@ -74,6 +79,7 @@ pub struct IrcNetworkConfig {
     pub channels: Vec<String>,
     pub auto_connect: bool,
     pub highlights: Vec<String>,
+    pub ca_fingerprint: Option<String>,
     pub path: NetworkPath,
 }
 
@@ -667,6 +673,7 @@ fn convert_network_config(config: IrcNetworkConfig) -> Result<NetworkConfig, Cha
         channels,
         auto_connect,
         highlights,
+        ca_fingerprint,
         path,
     } = config;
     if id.trim().is_empty() {
@@ -681,6 +688,13 @@ fn convert_network_config(config: IrcNetworkConfig) -> Result<NetworkConfig, Cha
     if sasl.is_some() && !tls {
         return Err(ChannelsError::SaslRequiresTls);
     }
+    let tls_verifier = match ca_fingerprint {
+        Some(pin) => {
+            let fingerprint = parse_ca_fingerprint(&pin)?;
+            Some(TlsVerifier(Arc::new(PinnedRootVerifier::new(fingerprint))))
+        }
+        None => None,
+    };
     match path {
         NetworkPath::ExistingNetwork => {}
         NetworkPath::Embedded { .. } => return Err(ChannelsError::UnsupportedNetworkPath),
@@ -711,7 +725,110 @@ fn convert_network_config(config: IrcNetworkConfig) -> Result<NetworkConfig, Cha
         client_cert: None,
         client_key: None,
         route: Default::default(),
+        tls_verifier,
     })
+}
+
+fn parse_ca_fingerprint(pin: &str) -> Result<[u8; 32], ChannelsError> {
+    let bytes = pin.as_bytes();
+    if bytes.len() != 64 {
+        return Err(ChannelsError::InvalidCaFingerprint);
+    }
+    let mut out = [0u8; 32];
+    let (pairs, _) = bytes.as_chunks::<2>();
+    for (slot, pair) in out.iter_mut().zip(pairs) {
+        let hi = hex_nibble(pair[0]).ok_or(ChannelsError::InvalidCaFingerprint)?;
+        let lo = hex_nibble(pair[1]).ok_or(ChannelsError::InvalidCaFingerprint)?;
+        *slot = (hi << 4) | lo;
+    }
+    Ok(out)
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+#[derive(Debug)]
+struct PinnedRootVerifier {
+    fingerprint: [u8; 32],
+    provider: Arc<rustls::crypto::CryptoProvider>,
+}
+
+impl PinnedRootVerifier {
+    fn new(fingerprint: [u8; 32]) -> Self {
+        Self {
+            fingerprint,
+            provider: Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+        }
+    }
+}
+
+impl ServerCertVerifier for PinnedRootVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        ocsp_response: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        let Some(pinned) = std::iter::once(end_entity)
+            .chain(intermediates.iter())
+            .find(|cert| Sha256::digest(cert.as_ref()).as_slice() == self.fingerprint)
+        else {
+            return Err(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::UnknownIssuer,
+            ));
+        };
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(pinned.clone())?;
+        let verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(
+            Arc::new(roots),
+            Arc::clone(&self.provider),
+        )
+        .build()
+        .map_err(|err| rustls::Error::General(err.to_string()))?;
+        verifier.verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        signature: &rustls::DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            signature,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        signature: &rustls::DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            signature,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.provider
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
 }
 
 fn convert_buffer_key(buffer: IrcBufferKey) -> Result<BufferKey, ChannelsError> {
@@ -1042,6 +1159,8 @@ mod tests {
     use std::sync::{Arc, Condvar, Mutex, Weak, mpsc};
     use std::time::{Duration, Instant};
 
+    use sha2::Digest as _;
+
     use super::{
         ChannelsClient, ChannelsError, ChannelsObserver, ChannelsSnapshot, IrcBufferKey, IrcColour,
         IrcConnectionStatus, IrcNetworkConfig, IrcReference, IrcSaslCredentials, IrcTarget,
@@ -1127,6 +1246,7 @@ mod tests {
                     channels: vec!["#general".to_owned()],
                     auto_connect: false,
                     highlights: vec![],
+                    ca_fingerprint: None,
                     path: NetworkPath::Embedded {
                         socks_host: "127.0.0.1".to_owned(),
                         socks_port: 1080,
@@ -1217,6 +1337,7 @@ mod tests {
                     channels: vec![],
                     auto_connect: true,
                     highlights: vec![],
+                    ca_fingerprint: None,
                     path: NetworkPath::ExistingNetwork,
                 }],
                 vec![],
@@ -1368,6 +1489,7 @@ mod tests {
             channels: vec![],
             auto_connect: true,
             highlights: vec![],
+            ca_fingerprint: None,
             path: NetworkPath::ExistingNetwork,
         }
     }
@@ -1484,5 +1606,173 @@ mod tests {
         assert!(matches!(err, ChannelsError::SaslRequiresTls));
         assert!(listener.accept().is_err());
         client.shutdown();
+    }
+
+    fn spawn_tls_handshake_server(
+        subject_alt_names: Vec<String>,
+    ) -> (u16, String, std::thread::JoinHandle<()>) {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader as TokioBufReader};
+
+        let certified = rcgen::generate_simple_self_signed(subject_alt_names).unwrap();
+        let cert_der = certified.cert.der().clone();
+        let key_der =
+            rustls::pki_types::PrivateKeyDer::Pkcs8(certified.signing_key.serialize_der().into());
+        let fingerprint: String = sha2::Sha256::digest(cert_der.as_ref())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+
+        let server_config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![cert_der], key_der)
+        .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_config));
+
+        let std_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = std_listener.local_addr().unwrap().port();
+        std_listener.set_nonblocking(true).unwrap();
+
+        let handle = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async move {
+                let listener = tokio::net::TcpListener::from_std(std_listener).unwrap();
+                let Ok((stream, _)) = listener.accept().await else {
+                    return;
+                };
+                let Ok(tls_stream) = acceptor.accept(stream).await else {
+                    return;
+                };
+                let (read_half, mut write_half) = tokio::io::split(tls_stream);
+                let mut reader = TokioBufReader::new(read_half);
+                let mut line = String::new();
+                let mut welcomed = false;
+                loop {
+                    line.clear();
+                    match reader.read_line(&mut line).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
+                    }
+                    let trimmed = line.trim_end_matches(['\r', '\n']);
+                    if trimmed == "CAP LS 302" {
+                        let _ = write_half
+                            .write_all(b":irc.test CAP * LS :message-tags\r\n")
+                            .await;
+                    } else if trimmed.starts_with("CAP REQ ") {
+                        let req = trimmed.strip_prefix("CAP REQ :").unwrap_or("");
+                        let _ = write_half
+                            .write_all(format!(":irc.test CAP * ACK :{req}\r\n").as_bytes())
+                            .await;
+                    } else if trimmed == "CAP END" && !welcomed {
+                        welcomed = true;
+                        let _ = write_half
+                            .write_all(
+                                b":irc.test 001 ada :Welcome to irc.test\r\n:irc.test 376 ada :End of MOTD\r\n",
+                            )
+                            .await;
+                    }
+                }
+            });
+        });
+
+        (port, fingerprint, handle)
+    }
+
+    #[test]
+    fn invalid_ca_fingerprint_is_rejected() {
+        let client = ChannelsClient::new();
+        let mut config = local_network_config(6697);
+        config.tls = true;
+        config.ca_fingerprint = Some("not-a-sha256-hex".to_owned());
+
+        let err = client.configure_networks(vec![config], vec![]).unwrap_err();
+        assert!(matches!(err, ChannelsError::InvalidCaFingerprint));
+        client.shutdown();
+    }
+
+    #[test]
+    fn pinned_ca_root_accepts_matching_tls_server() {
+        let (port, fingerprint, server_thread) =
+            spawn_tls_handshake_server(vec!["127.0.0.1".to_owned()]);
+        let observer = Arc::new(TestObserver::new());
+        let client = ChannelsClient::new();
+        client.set_observer(Some(Box::new(SharedObserver(Arc::clone(&observer)))));
+
+        let mut config = local_network_config(port);
+        config.tls = true;
+        config.ca_fingerprint = Some(fingerprint);
+        client.configure_networks(vec![config], vec![]).unwrap();
+
+        observer.wait_until(|snap| {
+            snap.networks.iter().any(|net| {
+                net.id == "local"
+                    && matches!(net.status, IrcConnectionStatus::Connected { ref nick } if nick == "ada")
+            })
+        });
+
+        client.shutdown();
+        server_thread.join().unwrap();
+    }
+
+    #[test]
+    fn pinned_ca_root_rejects_different_root() {
+        let (port, _actual_fingerprint, server_thread) =
+            spawn_tls_handshake_server(vec!["127.0.0.1".to_owned()]);
+        let observer = Arc::new(TestObserver::new());
+        let client = ChannelsClient::new();
+        client.set_observer(Some(Box::new(SharedObserver(Arc::clone(&observer)))));
+
+        let mut config = local_network_config(port);
+        config.tls = true;
+        config.ca_fingerprint = Some("0".repeat(64));
+        client.configure_networks(vec![config], vec![]).unwrap();
+
+        observer.wait_until(|snap| {
+            snap.networks.iter().any(|net| {
+                net.id == "local"
+                    && matches!(
+                        net.status,
+                        IrcConnectionStatus::Reconnecting { .. }
+                            | IrcConnectionStatus::Failed { .. }
+                    )
+            })
+        });
+
+        client.shutdown();
+        server_thread.join().unwrap();
+    }
+
+    #[test]
+    fn pinned_ca_root_rejects_wrong_host() {
+        let (port, fingerprint, server_thread) =
+            spawn_tls_handshake_server(vec!["wrong.example.com".to_owned()]);
+        let observer = Arc::new(TestObserver::new());
+        let client = ChannelsClient::new();
+        client.set_observer(Some(Box::new(SharedObserver(Arc::clone(&observer)))));
+
+        let mut config = local_network_config(port);
+        config.tls = true;
+        config.ca_fingerprint = Some(fingerprint);
+        client.configure_networks(vec![config], vec![]).unwrap();
+
+        observer.wait_until(|snap| {
+            snap.networks.iter().any(|net| {
+                net.id == "local"
+                    && matches!(
+                        net.status,
+                        IrcConnectionStatus::Reconnecting { .. }
+                            | IrcConnectionStatus::Failed { .. }
+                    )
+            })
+        });
+
+        client.shutdown();
+        server_thread.join().unwrap();
     }
 }

@@ -25,6 +25,25 @@ pub struct Sasl {
     pub credential: Option<super::CredentialSource>,
 }
 
+/// Custom TLS certificate verifier for a direct route, such as a mobile
+/// fingerprint-pinned verifier.
+#[derive(Clone)]
+pub struct TlsVerifier(pub std::sync::Arc<dyn rustls::client::danger::ServerCertVerifier>);
+
+impl std::fmt::Debug for TlsVerifier {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TlsVerifier(..)")
+    }
+}
+
+impl PartialEq for TlsVerifier {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for TlsVerifier {}
+
 /// One network from `networks` in the Channels Space's settings file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -77,6 +96,10 @@ pub struct NetworkConfig {
     /// the owner configures the network again.
     #[serde(skip)]
     pub route: subspace_client_route::Route,
+    /// Custom TLS certificate verifier for the direct route. Set by the owner,
+    /// never read from or written to the settings file.
+    #[serde(skip)]
+    pub tls_verifier: Option<TlsVerifier>,
 }
 
 pub(super) fn default_port() -> u16 {
