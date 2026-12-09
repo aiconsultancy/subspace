@@ -40,7 +40,7 @@ final class NetworkController: NetworkServiceProtocol {
 
     init(
         store: NetworkModeStoring = UserDefaultsNetworkModeStore(),
-        embeddedNode: EmbeddedNode = FakeEmbeddedNode(),
+        embeddedNode: EmbeddedNode = UnavailableEmbeddedNode(),
         prober: NetworkProbing = SystemNetworkProber(),
         pathMonitor: NetworkPathMonitoring = SystemNetworkPathMonitor(),
         probeTimeout: Duration = RouteSelector.defaultProbeTimeout,

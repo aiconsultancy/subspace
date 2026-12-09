@@ -80,6 +80,7 @@ struct UnavailableEmbeddedNode: EmbeddedNode {
     func leave() async {}
 }
 
+#if DEBUG
 enum FakeEmbeddedNodeError: Error, LocalizedError, Equatable {
     case emptyPreAuthKey
     case simulatedFailure(String)
@@ -176,3 +177,4 @@ actor FakeEmbeddedNode: EmbeddedNode {
         publish()
     }
 }
+#endif
