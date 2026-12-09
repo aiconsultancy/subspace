@@ -291,6 +291,32 @@ final class NetworkModeTests: XCTestCase {
         controller.stopMonitoring()
     }
 
+    func testEmbeddedModeWithoutEndpointReturnsUnavailableNeverDirect() async {
+        let api = RouteTarget.api(URL(string: "https://api.example.com")!)
+        let irc = RouteTarget.irc(id: "fleet", host: "irc.example.com", port: 6697, tls: true)
+        let node = FakeEmbeddedNode(initialJoined: false)
+        let prober = StubProber(outcomes: [api: .reachable, irc: .reachable])
+        let selector = RouteSelector(embeddedNode: node, prober: prober)
+
+        let routes = await selector.selectRoutes(mode: .embedded, targets: [api, irc])
+        XCTAssertEqual(routes[api], .unavailable)
+        XCTAssertEqual(routes[irc], .unavailable)
+
+    }
+
+    @MainActor
+    func testTransientUnjoinedKeepsEmbeddedPreference() async {
+        let store = UserDefaultsNetworkModeStore(defaults: defaults, key: "mode")
+        store.saveMode(.embedded)
+        let target = RouteTarget.api(URL(string: "https://api.example.com")!)
+        let controller = NetworkController(store: store, embeddedNode: FakeEmbeddedNode(), prober: StubProber(outcomes: [:]), pathMonitor: FakeNetworkPathMonitor(), targetsProvider: { [target] })
+        await controller.refresh()
+        XCTAssertEqual(controller.requestedMode, .embedded)
+        XCTAssertEqual(controller.route(for: target), .unavailable)
+        XCTAssertEqual(controller.route(for: .api(URL(string: "https://other.example.com")!)), .unavailable)
+        controller.stopMonitoring()
+    }
+
     @MainActor
     func testControllerDisablesEmbeddedUntilJoinedAndResetsOnLeave() async throws {
         let store = UserDefaultsNetworkModeStore(defaults: defaults, key: "mode")

@@ -33,10 +33,11 @@ enum NetworkMode: String, CaseIterable, Identifiable, Codable, Sendable {
 enum SelectedRoute: Equatable, Sendable {
     case existingNetwork
     case embedded(Socks5Endpoint)
+    case unavailable
 
     var isEmbedded: Bool {
         switch self {
-        case .existingNetwork:
+        case .existingNetwork, .unavailable:
             false
         case .embedded:
             true
@@ -47,6 +48,7 @@ enum SelectedRoute: Equatable, Sendable {
 enum EffectiveNetworkMode: Equatable, Sendable {
     case existingNetwork
     case embedded
+    case embeddedUnavailable
     case automaticExisting
     case automaticEmbedded
     case automaticMixed
@@ -57,6 +59,8 @@ enum EffectiveNetworkMode: Equatable, Sendable {
             "Existing network"
         case .embedded:
             "Embedded"
+        case .embeddedUnavailable:
+            "Embedded (unavailable)"
         case .automaticExisting:
             "Automatic (using existing network)"
         case .automaticEmbedded:

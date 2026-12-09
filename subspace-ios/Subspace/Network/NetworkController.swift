@@ -123,7 +123,7 @@ final class NetworkController: NetworkServiceProtocol {
     }
 
     func route(for target: RouteTarget) -> SelectedRoute {
-        routes[target] ?? .existingNetwork
+        routes[target] ?? (requestedMode == .embedded ? .unavailable : .existingNetwork)
     }
 
     private func handleNetworkPathChanged() async {
@@ -133,9 +133,5 @@ final class NetworkController: NetworkServiceProtocol {
     private func syncNodeState() async {
         nodeState = await embeddedNode.state
         isNodeJoined = await embeddedNode.isJoined
-        if requestedMode == .embedded && !isNodeJoined {
-            requestedMode = .automatic
-            store.saveMode(.automatic)
-        }
     }
 }

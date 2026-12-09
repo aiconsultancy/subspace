@@ -235,6 +235,7 @@ actor RouteSelector {
     private let sleepForTimeout: @Sendable (Duration) async throws -> Void
     private var routes: [RouteTarget: SelectedRoute] = [:]
     private var generation: UInt64 = 0
+    private var selectedMode: NetworkMode = .automatic
 
     init(
         embeddedNode: EmbeddedNode,
@@ -255,7 +256,7 @@ actor RouteSelector {
     }
 
     func route(for target: RouteTarget) -> SelectedRoute {
-        routes[target] ?? .existingNetwork
+        routes[target] ?? (selectedMode == .embedded ? .unavailable : .existingNetwork)
     }
 
     func selectRoutes(
@@ -265,6 +266,7 @@ actor RouteSelector {
     ) async -> [RouteTarget: SelectedRoute] {
         generation &+= 1
         let current = generation
+        selectedMode = mode
         switch mode {
         case .existingNetwork:
             var next: [RouteTarget: SelectedRoute] = [:]
@@ -281,7 +283,7 @@ actor RouteSelector {
                 if let endpoint {
                     next[target] = .embedded(endpoint)
                 } else {
-                    next[target] = .existingNetwork
+                    next[target] = .unavailable
                 }
             }
             if generation == current { routes = next }
@@ -336,7 +338,7 @@ actor RouteSelector {
         case .existingNetwork:
             return .existingNetwork
         case .embedded:
-            return isNodeJoined ? .embedded : .existingNetwork
+            return routes.values.contains(where: { $0.isEmbedded }) ? .embedded : .embeddedUnavailable
         case .automatic:
             if routes.isEmpty {
                 return .automaticExisting
