@@ -234,6 +234,7 @@ actor RouteSelector {
     private let probeTimeout: Duration
     private let sleepForTimeout: @Sendable (Duration) async throws -> Void
     private var routes: [RouteTarget: SelectedRoute] = [:]
+    private var generation: UInt64 = 0
 
     init(
         embeddedNode: EmbeddedNode,
@@ -262,13 +263,15 @@ actor RouteSelector {
         targets: [RouteTarget],
         workingIrcIds: Set<String> = []
     ) async -> [RouteTarget: SelectedRoute] {
+        generation &+= 1
+        let current = generation
         switch mode {
         case .existingNetwork:
             var next: [RouteTarget: SelectedRoute] = [:]
             for target in targets {
                 next[target] = .existingNetwork
             }
-            routes = next
+            if generation == current { routes = next }
             return next
 
         case .embedded:
@@ -281,7 +284,7 @@ actor RouteSelector {
                     next[target] = .existingNetwork
                 }
             }
-            routes = next
+            if generation == current { routes = next }
             return next
 
         case .automatic:
@@ -307,7 +310,7 @@ actor RouteSelector {
                     next[target] = route
                 }
             }
-            routes = next
+            if generation == current { routes = next }
             return next
         }
     }

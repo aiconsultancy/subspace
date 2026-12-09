@@ -20,6 +20,7 @@ protocol NetworkServiceProtocol: AnyObject {
 @Observable
 @MainActor
 final class NetworkController: NetworkServiceProtocol {
+    private var generation: UInt64 = 0
     private let store: NetworkModeStoring
     private let embeddedNode: EmbeddedNode
     private let selector: RouteSelector
@@ -71,19 +72,27 @@ final class NetworkController: NetworkServiceProtocol {
     }
 
     func refresh() async {
+        generation &+= 1
+        let current = generation
         await syncNodeState()
-        let targets = targetsProvider()
-        let workingIrcIds = workingIrcIdsProvider()
-        routes = await selector.selectRoutes(
-            mode: requestedMode,
-            targets: targets,
-            workingIrcIds: workingIrcIds
+        guard generation == current else { return }
+        let mode = requestedMode
+        let selected = await selector.selectRoutes(
+            mode: mode,
+            targets: targetsProvider(),
+            workingIrcIds: workingIrcIdsProvider()
         )
-        effectiveMode = await selector.effectiveMode(for: requestedMode, isNodeJoined: isNodeJoined)
+        let effective = await selector.effectiveMode(for: mode, isNodeJoined: isNodeJoined)
+        guard generation == current else { return }
+        routes = selected
+        effectiveMode = effective
     }
 
     func selectMode(_ mode: NetworkMode) async {
+        generation &+= 1
+        let current = generation
         await syncNodeState()
+        guard generation == current else { return }
         if mode == .embedded && !isNodeJoined {
             lastError = "Embedded mode is available only after joining the tailnet."
             return
@@ -95,7 +104,10 @@ final class NetworkController: NetworkServiceProtocol {
     }
 
     func leaveTailnet() async {
+        generation &+= 1
+        let current = generation
         await embeddedNode.leave()
+        guard generation == current else { return }
         lastError = nil
         await syncNodeState()
         if requestedMode == .embedded {
@@ -107,15 +119,7 @@ final class NetworkController: NetworkServiceProtocol {
 
     func handleScenePhase(_ phase: ScenePhase) async {
         guard phase == .active else { return }
-        await syncNodeState()
-        let targets = targetsProvider()
-        let workingIrcIds = workingIrcIdsProvider()
-        routes = await selector.handleForeground(
-            mode: requestedMode,
-            targets: targets,
-            workingIrcIds: workingIrcIds
-        )
-        effectiveMode = await selector.effectiveMode(for: requestedMode, isNodeJoined: isNodeJoined)
+        await refresh()
     }
 
     func route(for target: RouteTarget) -> SelectedRoute {
@@ -123,15 +127,7 @@ final class NetworkController: NetworkServiceProtocol {
     }
 
     private func handleNetworkPathChanged() async {
-        await syncNodeState()
-        let targets = targetsProvider()
-        let workingIrcIds = workingIrcIdsProvider()
-        routes = await selector.handleNetworkPathChanged(
-            mode: requestedMode,
-            targets: targets,
-            workingIrcIds: workingIrcIds
-        )
-        effectiveMode = await selector.effectiveMode(for: requestedMode, isNodeJoined: isNodeJoined)
+        await refresh()
     }
 
     private func syncNodeState() async {

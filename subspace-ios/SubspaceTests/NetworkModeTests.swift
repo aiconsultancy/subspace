@@ -220,6 +220,78 @@ final class NetworkModeTests: XCTestCase {
 
 
     @MainActor
+    func testStaleRecheckDoesNotOverrideSwitchToExistingNetwork() async throws {
+        let store = UserDefaultsNetworkModeStore(defaults: defaults, key: "mode")
+        let node = FakeEmbeddedNode(initialJoined: true)
+        let pathMonitor = FakeNetworkPathMonitor()
+        let api = RouteTarget.api(URL(string: "https://api.example.com")!)
+        let prober = SuspendingProber()
+
+        let controller = NetworkController(
+            store: store,
+            embeddedNode: node,
+            prober: prober,
+            pathMonitor: pathMonitor,
+            targetsProvider: { [api] }
+        )
+
+        let recheckTask = Task {
+            await controller.refresh()
+        }
+        await prober.waitUntilSuspended()
+
+        await controller.selectMode(.existingNetwork)
+        XCTAssertEqual(controller.requestedMode, .existingNetwork)
+        XCTAssertEqual(controller.effectiveMode, .existingNetwork)
+        XCTAssertEqual(controller.route(for: api), .existingNetwork)
+
+        await prober.resume(with: .unreachable(.connect))
+        await recheckTask.value
+
+        XCTAssertEqual(controller.requestedMode, .existingNetwork)
+        XCTAssertEqual(controller.effectiveMode, .existingNetwork)
+        XCTAssertEqual(controller.route(for: api), .existingNetwork)
+
+        controller.stopMonitoring()
+    }
+
+    @MainActor
+    func testStaleRecheckDoesNotOverrideLeaveTailnet() async throws {
+        let store = UserDefaultsNetworkModeStore(defaults: defaults, key: "mode")
+        let node = FakeEmbeddedNode(initialJoined: true)
+        let pathMonitor = FakeNetworkPathMonitor()
+        let api = RouteTarget.api(URL(string: "https://api.example.com")!)
+        let prober = SuspendingProber()
+
+        let controller = NetworkController(
+            store: store,
+            embeddedNode: node,
+            prober: prober,
+            pathMonitor: pathMonitor,
+            targetsProvider: { [api] }
+        )
+
+        let recheckTask = Task {
+            await controller.refresh()
+        }
+        await prober.waitUntilSuspended()
+
+        await controller.leaveTailnet()
+        XCTAssertFalse(controller.isNodeJoined)
+        XCTAssertEqual(controller.effectiveMode, .automaticExisting)
+        XCTAssertEqual(controller.route(for: api), .existingNetwork)
+
+        await prober.resume(with: .unreachable(.connect))
+        await recheckTask.value
+
+        XCTAssertFalse(controller.isNodeJoined)
+        XCTAssertEqual(controller.effectiveMode, .automaticExisting)
+        XCTAssertEqual(controller.route(for: api), .existingNetwork)
+
+        controller.stopMonitoring()
+    }
+
+    @MainActor
     func testControllerDisablesEmbeddedUntilJoinedAndResetsOnLeave() async throws {
         let store = UserDefaultsNetworkModeStore(defaults: defaults, key: "mode")
         let node = FakeEmbeddedNode(initialJoined: false)
@@ -348,5 +420,37 @@ private struct DelayedProber: NetworkProbing {
     func probe(_ target: RouteTarget) async -> ProbeOutcome {
         try? await Task.sleep(for: .milliseconds(200))
         return .reachable
+    }
+}
+
+private actor SuspendingProber: NetworkProbing {
+    private var continuation: CheckedContinuation<ProbeOutcome, Never>?
+    private var waitContinuation: CheckedContinuation<Void, Never>?
+    private var hasSuspended = false
+
+    func waitUntilSuspended() async {
+        if continuation != nil {
+            return
+        }
+        await withCheckedContinuation { cont in
+            waitContinuation = cont
+        }
+    }
+
+    func resume(with outcome: ProbeOutcome) {
+        let cont = continuation
+        continuation = nil
+        cont?.resume(returning: outcome)
+    }
+
+    func probe(_ target: RouteTarget) async -> ProbeOutcome {
+        if hasSuspended { return .reachable }
+        hasSuspended = true
+        return await withCheckedContinuation { cont in
+            continuation = cont
+            let waiter = waitContinuation
+            waitContinuation = nil
+            waiter?.resume()
+        }
     }
 }
