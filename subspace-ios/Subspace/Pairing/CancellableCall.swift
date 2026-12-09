@@ -34,6 +34,7 @@ private final class CallState<Value: Sendable>: @unchecked Sendable {
 }
 
 func cancellableCall<Value: Sendable>(
+    onCancel: @escaping @Sendable () -> Void,
     _ operation: @escaping @Sendable () async throws -> Value
 ) async throws -> Value {
     let state = CallState<Value>()
@@ -49,13 +50,15 @@ func cancellableCall<Value: Sendable>(
             }
         }
     } onCancel: {
+        onCancel()
         state.finish(.failure(CancellationError()))
     }
 }
 
 /// Task 09 uses this wrapper instead of calling the generated binding directly.
 func deviceCertificate(signer: any DeviceKeySigner) async throws -> String {
-    try await cancellableCall {
-        try await createDeviceCertificate(signer: signer)
+    let cancellation = Cancellation()
+    return try await cancellableCall(onCancel: { cancellation.cancel() }) {
+        try await createDeviceCertificate(signer: signer, cancellation: cancellation)
     }
 }

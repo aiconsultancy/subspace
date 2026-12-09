@@ -37,7 +37,10 @@ def check_layout(root: Path) -> list[str]:
             relative = path.relative_to(source_root)
             if len(relative.parts) < 2 or relative.parts[0] not in actual_areas:
                 errors.append(f"Swift file is outside a subsystem folder: {path.relative_to(root)}")
-            lines = sum(bool(line.strip()) for line in path.read_text().splitlines())
+            text = path.read_text()
+            if relative.as_posix() != "Pairing/CancellableCall.swift" and "createDeviceCertificate(" in text:
+                errors.append(f"Use the cancellable certificate wrapper: {path.relative_to(root)}")
+            lines = sum(bool(line.strip()) for line in text.splitlines())
             if lines >= 1200:
                 errors.append(
                     f"Swift file has {lines} non-blank lines (limit 1,200): {path.relative_to(root)}"

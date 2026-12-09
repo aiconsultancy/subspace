@@ -1,4 +1,5 @@
 import CryptoKit
+import Security
 import XCTest
 @testable import Subspace
 
@@ -21,6 +22,27 @@ final class DeviceKeyTests: XCTestCase {
         XCTAssertTrue(certificate.contains("-----END CERTIFICATE-----"))
     }
 
+    func testSecurityKeySignsCertificateThroughRust() async throws {
+        let signer = try DeviceKey.ephemeralForTest()
+        let pem = try await deviceCertificate(signer: signer)
+        let base64 = pem.split(separator: "\n").filter { !$0.hasPrefix("-----") }.joined()
+        let der = try XCTUnwrap(Data(base64Encoded: base64))
+        let certificate = try XCTUnwrap(SecCertificateCreateWithData(nil, der as CFData))
+        let key = try XCTUnwrap(SecCertificateCopyKey(certificate))
+        let outer = try derField(der, at: 0)
+        let body = try derField(der, at: outer.content)
+        let algorithm = try derField(der, at: body.end)
+        let signature = try derField(der, at: algorithm.end)
+        XCTAssertEqual(der[signature.content], 0)
+        XCTAssertEqual(try signer.publicKey(), SecKeyCopyExternalRepresentation(key, nil) as Data?)
+        XCTAssertTrue(SecKeyVerifySignature(
+            key, .ecdsaSignatureMessageX962SHA256,
+            der.subdata(in: outer.content..<body.end) as CFData,
+            der.subdata(in: (signature.content + 1)..<signature.end) as CFData,
+            nil
+        ))
+    }
+
     func testCancellationDoesNotWaitForSigning() async throws {
         let started = expectation(description: "signing started")
         let finished = expectation(description: "cancelled call returned")
@@ -39,6 +61,41 @@ final class DeviceKeyTests: XCTestCase {
         task.cancel()
         await fulfillment(of: [finished], timeout: 2)
     }
+
+    func testUnexpectedCallbackErrorIsRedacted() async {
+        do {
+            _ = try await deviceCertificate(signer: UnexpectedErrorSigner())
+            XCTFail("Expected a redacted error")
+        } catch {
+            XCTAssertTrue(error is DeviceKeyError)
+            XCTAssertFalse(String(reflecting: error).contains("private-callback-detail"))
+        }
+    }
+}
+
+private final class UnexpectedErrorSigner: DeviceKeySigner, @unchecked Sendable {
+    struct Failure: Error, CustomStringConvertible {
+        let description = "private-callback-detail"
+    }
+
+    func publicKey() throws -> Data { throw Failure() }
+    func sign(message: Data) throws -> Data { throw Failure() }
+}
+
+private func derField(_ data: Data, at start: Int) throws -> (content: Int, end: Int) {
+    let first = data[start + 1]
+    var content = start + 2
+    var length = Int(first)
+    if first & 0x80 != 0 {
+        let count = Int(first & 0x7f)
+        length = 0
+        for byte in data[content..<(content + count)] {
+            length = (length << 8) | Int(byte)
+        }
+        content += count
+    }
+    guard content + length <= data.count else { throw DeviceKeyError.Unavailable }
+    return (content, content + length)
 }
 
 private final class BlockingSigner: DeviceKeySigner, @unchecked Sendable {

@@ -1,5 +1,6 @@
 use std::sync::Arc;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use subspace_api_client::pairing_link::{
     PairingLink as SharedPairingLink, PairingLinkError as SharedError,
 };
@@ -12,12 +13,40 @@ pub enum DeviceKeyError {
     Unavailable,
 }
 
+impl From<uniffi::UnexpectedUniFFICallbackError> for DeviceKeyError {
+    fn from(_: uniffi::UnexpectedUniFFICallbackError) -> Self {
+        Self::Unavailable
+    }
+}
+
 /// Swift owns the key and returns an uncompressed SEC1 P-256 public key and
 /// a 64-byte JWS signature. Implementations must not expose the private key.
 #[uniffi::export(callback_interface)]
 pub trait DeviceKeySigner: Send + Sync {
     fn public_key(&self) -> Result<Vec<u8>, DeviceKeyError>;
     fn sign(&self, message: Vec<u8>) -> Result<Vec<u8>, DeviceKeyError>;
+}
+
+#[derive(uniffi::Object)]
+pub struct Cancellation {
+    cancelled: AtomicBool,
+    notify: tokio::sync::Notify,
+}
+
+#[uniffi::export]
+impl Cancellation {
+    #[uniffi::constructor]
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            cancelled: AtomicBool::new(false),
+            notify: tokio::sync::Notify::new(),
+        })
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        self.notify.notify_one();
+    }
 }
 
 struct SignerAdapter(Box<dyn DeviceKeySigner>);
@@ -47,8 +76,9 @@ impl subspace_api_client::device_token::DeviceSigner for SignerAdapter {
 #[uniffi::export]
 pub async fn create_device_certificate(
     signer: Box<dyn DeviceKeySigner>,
+    cancellation: Arc<Cancellation>,
 ) -> Result<String, DeviceKeyError> {
-    run_blocking(move || {
+    run_blocking(cancellation, move || {
         subspace_api_client::device_token::certificate(&SignerAdapter(signer))
             .map_err(|_| DeviceKeyError::Unavailable)
     })
@@ -60,7 +90,8 @@ fn blocking_runtime() -> Result<&'static tokio::runtime::Runtime, DeviceKeyError
     RUNTIME
         .get_or_init(|| {
             tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
+                .worker_threads(1)
+                .max_blocking_threads(4)
                 .build()
                 .map_err(|_| ())
         })
@@ -69,10 +100,26 @@ fn blocking_runtime() -> Result<&'static tokio::runtime::Runtime, DeviceKeyError
 }
 
 async fn run_blocking<T: Send + 'static>(
+    cancellation: Arc<Cancellation>,
     work: impl FnOnce() -> Result<T, DeviceKeyError> + Send + 'static,
 ) -> Result<T, DeviceKeyError> {
+    static ADMISSION: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
+    let admission = Arc::clone(ADMISSION.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(4))));
+    if cancellation.cancelled.load(Ordering::SeqCst) {
+        return Err(DeviceKeyError::Unavailable);
+    }
+    let permit = tokio::select! {
+        permit = admission.acquire_owned() => permit.map_err(|_| DeviceKeyError::Unavailable)?,
+        _ = cancellation.notify.notified() => return Err(DeviceKeyError::Unavailable),
+    };
     blocking_runtime()?
-        .spawn_blocking(work)
+        .spawn_blocking(move || {
+            let _permit = permit;
+            if cancellation.cancelled.load(Ordering::SeqCst) {
+                return Err(DeviceKeyError::Unavailable);
+            }
+            work()
+        })
         .await
         .map_err(|_| DeviceKeyError::Unavailable)?
 }
@@ -247,13 +294,15 @@ mod tests {
             adapter.sign(b"message").unwrap_err(),
             subspace_api_client::Error::SigningFailed
         );
-        let result = super::create_device_certificate(Box::new(FailingSigner)).await;
+        let result =
+            super::create_device_certificate(Box::new(FailingSigner), super::Cancellation::new())
+                .await;
         assert!(matches!(result, Err(super::DeviceKeyError::Unavailable)));
         assert_eq!(result.unwrap_err().to_string(), "Device key unavailable");
     }
 
     #[tokio::test]
-    async fn cancellation_returns_promptly_and_discards_the_blocking_result() {
+    async fn dropping_a_rust_task_discards_the_blocking_result() {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::time::Duration;
@@ -269,7 +318,7 @@ mod tests {
         let result = Arc::clone(&dropped);
         let (started, wait) = tokio::sync::oneshot::channel();
         let (release, blocked) = std::sync::mpsc::channel();
-        let task = tokio::spawn(super::run_blocking(move || {
+        let task = tokio::spawn(super::run_blocking(super::Cancellation::new(), move || {
             started.send(()).unwrap();
             blocked.recv().unwrap();
             Ok(ResultGuard(result))
@@ -291,6 +340,59 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancelled_waiter_never_starts_after_blocking_pool_is_full() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Condvar, Mutex};
+        use std::time::Duration;
+
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let mut workers = Vec::new();
+        for _ in 0..4 {
+            let gate = Arc::clone(&gate);
+            let (started, wait) = tokio::sync::oneshot::channel();
+            workers.push(tokio::spawn(super::run_blocking(
+                super::Cancellation::new(),
+                move || {
+                    started.send(()).unwrap();
+                    let (lock, wake) = &*gate;
+                    drop(
+                        wake.wait_while(lock.lock().unwrap(), |open| !*open)
+                            .unwrap(),
+                    );
+                    Ok(())
+                },
+            )));
+            tokio::time::timeout(Duration::from_secs(2), wait)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        let ran = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&ran);
+        let cancellation = super::Cancellation::new();
+        let waiter = tokio::spawn(super::run_blocking(Arc::clone(&cancellation), move || {
+            flag.store(true, Ordering::SeqCst);
+            Ok(())
+        }));
+        tokio::task::yield_now().await;
+        cancellation.cancel();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), waiter)
+                .await
+                .unwrap()
+                .unwrap()
+                .is_err()
+        );
+        let (lock, wake) = &*gate;
+        *lock.lock().unwrap() = true;
+        wake.notify_all();
+        for worker in workers {
+            worker.await.unwrap().unwrap();
+        }
+        assert!(!ran.load(Ordering::SeqCst));
     }
 
     #[test]

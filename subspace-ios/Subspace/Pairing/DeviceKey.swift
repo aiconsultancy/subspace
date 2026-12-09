@@ -13,20 +13,42 @@ final class DeviceKey: DeviceKeySigner, @unchecked Sendable {
     /// Creates a new identity under a caller-chosen unique Keychain tag.
     /// Never replace a pending identity whose redemption outcome is unknown.
     static func create(tag: Data) throws -> DeviceKey {
-        guard !tag.isEmpty,
-              let access = SecAccessControlCreateWithFlags(
-                  nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, .privateKeyUsage, nil
-              ) else {
+        guard !tag.isEmpty else {
             throw DeviceKeyError.Unavailable
         }
+        return try createKey(tag: tag, permanent: true)
+    }
+
+    #if targetEnvironment(simulator)
+    /// Exercises the production signing path without a signed test host.
+    static func ephemeralForTest() throws -> DeviceKey {
+        try createKey(tag: nil, permanent: false)
+    }
+    #endif
+
+    private static func createKey(tag: Data?, permanent: Bool) throws -> DeviceKey {
+        var privateAttributes: [String: Any] = [
+            kSecAttrIsPermanent as String: permanent,
+        ]
+        if let tag {
+            privateAttributes[kSecAttrApplicationTag as String] = tag
+        }
+        #if !targetEnvironment(simulator)
+        guard let access = SecAccessControlCreateWithFlags(
+            nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, .privateKeyUsage, nil
+        ) else {
+            throw DeviceKeyError.Unavailable
+        }
+        privateAttributes[kSecAttrAccessControl as String] = access
+        #else
+        if permanent {
+            privateAttributes[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        }
+        #endif
         var attributes: [String: Any] = [
             kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
             kSecAttrKeySizeInBits as String: 256,
-            kSecPrivateKeyAttrs as String: [
-                kSecAttrIsPermanent as String: true,
-                kSecAttrApplicationTag as String: tag,
-                kSecAttrAccessControl as String: access,
-            ],
+            kSecPrivateKeyAttrs as String: privateAttributes,
         ]
         #if !targetEnvironment(simulator)
         attributes[kSecAttrTokenID as String] = kSecAttrTokenIDSecureEnclave

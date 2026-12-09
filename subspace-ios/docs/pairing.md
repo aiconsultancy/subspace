@@ -8,4 +8,7 @@ Signing is synchronous and runs on the core's blocking pool. Cancelling a call
 through the Swift cancellation adapter returns without waiting for a signature
 already in progress; generated UniFFI calls must not be used directly by app
 code because their async glue does not observe Swift cancellation.
+At most four blocking operations run at once; a cancelled operation that has
+not started is skipped. Security framework calls already in flight have no
+enforced deadline. Route values are not exposed through the FFI yet.
 Keep invite and key material out of logs, preferences and crash diagnostics.
