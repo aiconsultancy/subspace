@@ -58,7 +58,7 @@ pub struct Reactions {
 }
 
 impl Reactions {
-    /// Follows an event the hub is about to apply: nick changes, and the
+    /// Follows an event the app is about to apply: nick changes, and the
     /// messages lines bring, which the book then counts as loaded.
     pub fn observe(&mut self, event: &Event) {
         self.book.observe(event);

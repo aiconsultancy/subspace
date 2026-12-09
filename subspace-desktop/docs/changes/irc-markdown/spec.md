@@ -15,7 +15,8 @@ defaults):
   `snake_case_names`, `2*3*4` and file globs stay literal. Inline code and
   code blocks are never formatted inside.
 - **Safety:** no HTML; no remote content, so images stay links; links open in
-  the system browser only for safe schemes, through `links::safe_url`.
+  the system browser only for safe schemes, through `core::text::safe_url`
+  (formerly `links::safe_url`).
 - **Keep working:** mIRC formatting, clickable `#channel` and `@member`
   references, and mention highlighting.
 - **Multi-line formats** (code blocks, lists, quotes) are built and tested
@@ -51,8 +52,8 @@ defaults):
    code can close its block early and let the lines after it be read as
    Markdown.
 3. **Links and URLs** (`spans::link`, `spans::url`): `[text](url)` is a link
-   only when `links::safe_url` opens its URL; its text shows as typed, and
-   the typed URL ends at the `)` that balances its parentheses, at most 32
+   only when `core::text::safe_url` opens its URL; its text shows as typed,
+   and the typed URL ends at the `)` that balances its parentheses, at most 32
    deep, as the parser allows, so each `[` scans a bounded stretch. A bare
    `http(s)` URL is a link that shows the URL as typed, without trailing
    punctuation or markers, unless it holds `<` or `>`. Nothing inside is
