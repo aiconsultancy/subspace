@@ -9,8 +9,8 @@ final class PairingLinkTests: XCTestCase {
             link: "subspace://pair#v=1&api=https%3A%2F%2Fexample.com&invite=\(invite)&exp=1800000600&control=https%3A%2F%2Fheadscale.example.com&key=hskey-abc%2B%2F%3D"
         )
 
-        XCTAssertEqual(parsed.secrets.exposeInvite(), invite)
-        XCTAssertEqual(parsed.secrets.exposeKey(), key)
+        XCTAssertEqual(parsed.secrets().exposeInvite(), invite)
+        XCTAssertEqual(parsed.secrets().exposeKey(), key)
         let descriptions = [
             String(describing: parsed),
             String(reflecting: parsed),
@@ -37,8 +37,8 @@ final class PairingLinkTests: XCTestCase {
         let firstValid = try XCTUnwrap(valid.first)
         let validLink = try XCTUnwrap(firstValid["link"] as? String)
         let parsed = try parsePairingLink(link: validLink)
-        XCTAssertEqual(parsed.api, firstValid["api"] as? String)
-        XCTAssertEqual(parsed.expiresAt, firstValid["expiresAt"] as? UInt64)
+        XCTAssertEqual(parsed.api(), firstValid["api"] as? String)
+        XCTAssertEqual(parsed.expiresAt(), firstValid["expiresAt"] as? UInt64)
 
         let invalid = try XCTUnwrap(vectors["invalid"] as? [[String: Any]])
         let firstInvalid = try XCTUnwrap(invalid.first)

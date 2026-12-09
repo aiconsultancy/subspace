@@ -7,14 +7,44 @@ use subspace_issues_core as _;
 
 uniffi::setup_scaffolding!();
 
-#[derive(uniffi::Record)]
+#[derive(uniffi::Object)]
 pub struct PairingLink {
-    pub api: String,
-    pub expires_at: u64,
-    pub control: Option<String>,
-    pub ca_fingerprint: Option<String>,
+    shared: SharedPairingLink,
+    secrets: Arc<PairingSecrets>,
+}
+
+#[uniffi::export]
+impl PairingLink {
+    pub fn api(&self) -> String {
+        self.shared.api().origin().ascii_serialization()
+    }
+
+    pub fn expires_at(&self) -> u64 {
+        self.shared.expires_at()
+    }
+
+    pub fn control(&self) -> Option<String> {
+        self.shared
+            .control()
+            .map(|url| url.origin().ascii_serialization())
+    }
+
+    pub fn ca_fingerprint(&self) -> Option<String> {
+        self.shared.ca_fingerprint().map(str::to_owned)
+    }
+
     /// Move directly into the iOS Keychain; do not log or persist elsewhere.
-    pub secrets: Arc<PairingSecrets>,
+    pub fn secrets(&self) -> Arc<PairingSecrets> {
+        Arc::clone(&self.secrets)
+    }
+
+    pub fn is_expired(&self, now: u64) -> bool {
+        self.shared.is_expired(now)
+    }
+
+    pub fn is_plausible(&self, now: u64) -> bool {
+        self.shared.is_plausible(now)
+    }
 }
 
 #[derive(uniffi::Object)]
@@ -100,30 +130,16 @@ impl From<SharedError> for PairingLinkError {
 }
 
 #[uniffi::export]
-pub fn parse_pairing_link(link: String) -> Result<PairingLink, PairingLinkError> {
+pub fn parse_pairing_link(link: String) -> Result<Arc<PairingLink>, PairingLinkError> {
     let parsed = SharedPairingLink::parse(&link).map_err(PairingLinkError::from)?;
-    Ok(PairingLink {
-        api: parsed.api().origin().ascii_serialization(),
-        expires_at: parsed.expires_at(),
-        control: parsed
-            .control()
-            .map(|url| url.origin().ascii_serialization()),
-        ca_fingerprint: parsed.ca_fingerprint().map(str::to_owned),
-        secrets: Arc::new(PairingSecrets {
-            invite: parsed.invite().expose().to_owned(),
-            key: parsed.key().map(|secret| secret.expose().to_owned()),
-        }),
-    })
-}
-
-#[uniffi::export]
-pub fn pairing_link_is_expired(link: &PairingLink, now: u64) -> bool {
-    now > link.expires_at.saturating_add(300)
-}
-
-#[uniffi::export]
-pub fn pairing_link_is_plausible(link: &PairingLink, now: u64) -> bool {
-    link.expires_at <= now.saturating_add(86_400)
+    let secrets = Arc::new(PairingSecrets {
+        invite: parsed.invite().expose().to_owned(),
+        key: parsed.key().map(|secret| secret.expose().to_owned()),
+    });
+    Ok(Arc::new(PairingLink {
+        shared: parsed,
+        secrets,
+    }))
 }
 
 #[uniffi::export]
@@ -144,7 +160,7 @@ mod tests {
         .unwrap();
         let valid = vectors["valid"][0]["link"].as_str().unwrap().to_owned();
         let parsed = parse_pairing_link(valid).unwrap();
-        assert_eq!(parsed.api, "https://example.com");
+        assert_eq!(parsed.api(), "https://example.com");
 
         let invalid = vectors["invalid"][0]["link"].as_str().unwrap().to_owned();
         assert!(matches!(
