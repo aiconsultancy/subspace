@@ -1,0 +1,255 @@
+import Foundation
+import Network
+import XCTest
+@testable import Subspace
+
+final class ChannelsCoreTests: XCTestCase {
+    func testEmbeddedNetworkPathIsRejected() throws {
+        let client = ChannelsClient()
+        defer { client.shutdown() }
+
+        let config = IrcNetworkConfig(
+            id: "fleet",
+            name: "Fleet",
+            host: "irc.example.com",
+            port: 6697,
+            tls: true,
+            acceptInvalidCerts: false,
+            nickname: "ada",
+            altNicks: [],
+            username: "ada",
+            realname: "Ada",
+            sasl: nil,
+            channels: ["#general"],
+            autoConnect: false,
+            highlights: [],
+            path: .embedded(socksHost: "127.0.0.1", socksPort: 1080)
+        )
+
+        XCTAssertThrowsError(try client.configureNetworks(configs: [config], highlights: [])) { error in
+            guard let channelsError = error as? ChannelsError else {
+                return XCTFail("Unexpected error type: \(error)")
+            }
+            if case .UnsupportedNetworkPath = channelsError {
+                return
+            }
+            XCTFail("Expected UnsupportedNetworkPath, got \(channelsError)")
+        }
+    }
+
+    func testConnectsJoinsAndObservesFormattedMessageAndReaction() throws {
+        let server = try FakeIrcServer()
+        defer { server.stop() }
+
+        let client = ChannelsClient()
+        defer { client.shutdown() }
+
+        let receivedLine = expectation(description: "Observer receives formatted line and reaction")
+        let observer = RecordingObserver { snapshot in
+            guard let channel = snapshot.buffers.first(where: {
+                $0.key.networkId == "local" && $0.key.target == .channel(name: "#general")
+            }) else {
+                return false
+            }
+            guard let line = channel.lines.first(where: { $0.msgid == "msg-1" }) else {
+                return false
+            }
+            return !line.reactions.isEmpty
+        } onMatch: {
+            receivedLine.fulfill()
+        }
+        client.setObserver(observer: observer)
+
+        let config = IrcNetworkConfig(
+            id: "local",
+            name: "Local",
+            host: "127.0.0.1",
+            port: server.port,
+            tls: false,
+            acceptInvalidCerts: false,
+            nickname: "ada",
+            altNicks: [],
+            username: "ada",
+            realname: "Ada",
+            sasl: IrcSaslCredentials(username: "ada@ios", password: "secret-fixture-value"),
+            channels: ["#general"],
+            autoConnect: true,
+            highlights: [],
+            path: .existingNetwork
+        )
+        try client.configureNetworks(configs: [config], highlights: [])
+
+        wait(for: [receivedLine], timeout: 5.0)
+
+        let snapshot = client.snapshot()
+        let channel = try XCTUnwrap(snapshot.buffers.first(where: {
+            $0.key.networkId == "local" && $0.key.target == .channel(name: "#general")
+        }))
+        XCTAssertTrue(channel.joined)
+        XCTAssertEqual(channel.unreadCount, 1)
+        XCTAssertEqual(channel.mentionCount, 1)
+
+        let line = try XCTUnwrap(channel.lines.first(where: { $0.msgid == "msg-1" }))
+        XCTAssertEqual(line.plainText, "Hello @ada bold")
+        XCTAssertTrue(line.runs.contains(where: { $0.text == "bold" && $0.bold }))
+        XCTAssertEqual(line.reactions.first?.reaction, "👍")
+        XCTAssertEqual(line.reactions.first?.count, 1)
+
+        try client.sendMessage(
+            buffer: IrcBufferKey(networkId: "local", target: .channel(name: "#general")),
+            text: "hi from ios",
+            replyTo: nil
+        )
+        XCTAssertTrue(server.waitForLine("PRIVMSG #general :hi from ios", timeout: 5.0))
+    }
+}
+
+private final class RecordingObserver: ChannelsObserver, @unchecked Sendable {
+    private let lock = NSLock()
+    private let predicate: (ChannelsSnapshot) -> Bool
+    private let onMatch: () -> Void
+    private var matched = false
+
+    init(predicate: @escaping (ChannelsSnapshot) -> Bool, onMatch: @escaping () -> Void) {
+        self.predicate = predicate
+        self.onMatch = onMatch
+    }
+
+    func onSnapshot(snapshot: ChannelsSnapshot) {
+        lock.lock()
+        let shouldFulfill = !matched && predicate(snapshot)
+        if shouldFulfill {
+            matched = true
+        }
+        lock.unlock()
+        if shouldFulfill {
+            onMatch()
+        }
+    }
+}
+
+private final class FakeIrcServer: @unchecked Sendable {
+    private let listener: NWListener
+    private let queue = DispatchQueue(label: "fake-irc-server")
+    private let lock = NSLock()
+    private var connection: NWConnection?
+    private var buffer = Data()
+    private var receivedLines: [String] = []
+    private var lineWaiter: DispatchSemaphore?
+    private var welcomed = false
+    private var joined = false
+
+    private(set) var port: UInt16 = 0
+
+    init() throws {
+        let params = NWParameters.tcp
+        listener = try NWListener(using: params, on: .any)
+        let ready = DispatchSemaphore(value: 0)
+        listener.stateUpdateHandler = { state in
+            if case .ready = state {
+                ready.signal()
+            }
+        }
+        listener.newConnectionHandler = { [weak self] conn in
+            self?.accept(conn)
+        }
+        listener.start(queue: queue)
+        ready.wait()
+        guard let boundPort = listener.port?.rawValue else {
+            throw NSError(domain: "FakeIrcServer", code: 1)
+        }
+        port = boundPort
+    }
+
+    func stop() {
+        lock.lock()
+        let conn = connection
+        connection = nil
+        lock.unlock()
+        conn?.cancel()
+        listener.cancel()
+    }
+
+    func waitForLine(_ expected: String, timeout: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            lock.lock()
+            let found = receivedLines.contains(expected)
+            if !found {
+                lineWaiter = DispatchSemaphore(value: 0)
+            }
+            let waiter = lineWaiter
+            lock.unlock()
+            if found {
+                return true
+            }
+            _ = waiter?.wait(timeout: .now() + 0.1)
+        }
+        return false
+    }
+
+    private func accept(_ conn: NWConnection) {
+        lock.lock()
+        connection = conn
+        lock.unlock()
+        conn.start(queue: queue)
+        receiveLoop(conn)
+    }
+
+    private func receiveLoop(_ conn: NWConnection) {
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 4096) { [weak self] data, _, isComplete, _ in
+            guard let self else { return }
+            if let data, !data.isEmpty {
+                self.handleData(data, on: conn)
+            }
+            if !isComplete {
+                self.receiveLoop(conn)
+            }
+        }
+    }
+
+    private func handleData(_ data: Data, on conn: NWConnection) {
+        buffer.append(data)
+        while let range = buffer.range(of: Data("\r\n".utf8)) {
+            let lineData = buffer.subdata(in: 0..<range.lowerBound)
+            buffer.removeSubrange(0..<range.upperBound)
+            guard let line = String(data: lineData, encoding: .utf8) else { continue }
+            handleLine(line, on: conn)
+        }
+    }
+
+    private func handleLine(_ line: String, on conn: NWConnection) {
+        lock.lock()
+        receivedLines.append(line)
+        let waiter = lineWaiter
+        lock.unlock()
+        waiter?.signal()
+
+        if line == "CAP LS 302" {
+            send(":irc.test CAP * LS :message-tags echo-message\r\n", on: conn)
+        } else if line.hasPrefix("CAP REQ ") {
+            let caps = line.dropFirst("CAP REQ :".count)
+            send(":irc.test CAP * ACK :\(caps)\r\n", on: conn)
+        } else if line == "CAP END" && !welcomed {
+            welcomed = true
+            send(
+                ":irc.test 001 ada :Welcome to irc.test\r\n:irc.test 376 ada :End of MOTD\r\n",
+                on: conn
+            )
+        } else if line.hasPrefix("JOIN #general") && !joined {
+            joined = true
+            send(
+                ":ada!ada@host JOIN #general\r\n"
+                    + ":irc.test 353 ada = #general :ada @bob\r\n"
+                    + ":irc.test 366 ada #general :End of /NAMES list.\r\n"
+                    + "@msgid=msg-1;time=2026-12-09T12:00:00.000Z :bob!bob@host PRIVMSG #general :Hello @ada \u{02}bold\u{02}\r\n"
+                    + "@msgid=react-1;+draft/react=👍;+draft/reply=msg-1;time=2026-12-09T12:00:01.000Z :bob!bob@host TAGMSG #general\r\n",
+                on: conn
+            )
+        }
+    }
+
+    private func send(_ text: String, on conn: NWConnection) {
+        conn.send(content: Data(text.utf8), completion: .contentProcessed { _ in })
+    }
+}

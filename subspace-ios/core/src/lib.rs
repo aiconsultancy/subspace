@@ -1,3 +1,5 @@
+pub mod channels;
+
 use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};

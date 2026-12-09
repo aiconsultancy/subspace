@@ -1,0 +1,1309 @@
+use std::ops::Range;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use subspace_client_irc::reactions::ReactionSummary;
+use subspace_client_irc::{
+    BufferKey, Command, ConnectionStatus, LineKind, Member, NetworkConfig, NetworkId, Runtime,
+    Sasl, Target, Update,
+};
+use subspace_irc_core::markup::{Mentions, Ref};
+use subspace_irc_core::reactions::{Reactions, react};
+use subspace_irc_core::state::{Buffer, Entry, HistoryState, IrcState, Network};
+use subspace_irc_core::styled::{self, Colour, RunStyle, Styled};
+
+const PUMP_POLL_INTERVAL: Duration = Duration::from_millis(25);
+
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+pub enum ChannelsError {
+    #[error("Embedded network path is not supported yet")]
+    UnsupportedNetworkPath,
+    #[error("Channels runtime is shut down")]
+    RuntimeStopped,
+    #[error("Network ID must not be empty")]
+    EmptyNetworkId,
+    #[error("Host must not be empty")]
+    EmptyHost,
+    #[error("Nickname must not be empty")]
+    EmptyNickname,
+    #[error("Channel name must not be empty")]
+    EmptyChannel,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum NetworkPath {
+    ExistingNetwork,
+    Embedded { socks_host: String, socks_port: u16 },
+}
+
+/// Secret-bearing SASL PLAIN credentials for one IRC network.
+///
+/// Never log or persist this record outside Keychain-backed storage.
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct IrcSaslCredentials {
+    pub username: String,
+    pub password: String,
+}
+
+impl std::fmt::Debug for IrcSaslCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IrcSaslCredentials")
+            .field("username", &self.username)
+            .field("password", &"***")
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct IrcNetworkConfig {
+    pub id: String,
+    pub name: String,
+    pub host: String,
+    pub port: u16,
+    pub tls: bool,
+    pub accept_invalid_certs: bool,
+    pub nickname: String,
+    pub alt_nicks: Vec<String>,
+    pub username: String,
+    pub realname: String,
+    pub sasl: Option<IrcSaslCredentials>,
+    pub channels: Vec<String>,
+    pub auto_connect: bool,
+    pub highlights: Vec<String>,
+    pub path: NetworkPath,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum IrcTarget {
+    Server,
+    Channel { name: String },
+    Query { nick: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
+pub struct IrcBufferKey {
+    pub network_id: String,
+    pub target: IrcTarget,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum IrcConnectionStatus {
+    Disconnected,
+    Connecting,
+    Registering,
+    Connected {
+        nick: String,
+    },
+    Reconnecting {
+        attempt: u32,
+        delay_secs: u64,
+        error: String,
+    },
+    Failed {
+        error: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum IrcHistoryState {
+    Idle,
+    Loading,
+    Complete,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum IrcLineKind {
+    Privmsg,
+    Notice,
+    Action,
+    Join,
+    Part,
+    Quit,
+    Kick,
+    Nick,
+    Topic,
+    Mode,
+    Invite,
+    Info,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum IrcColour {
+    Strong,
+    Blue,
+    Green,
+    Red,
+    Orange,
+    Magenta,
+    Yellow,
+    Cyan,
+    Muted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum IrcReference {
+    Channel {
+        name: String,
+    },
+    Nick {
+        nick: String,
+    },
+    Thread {
+        channel: String,
+        msgid: String,
+    },
+    Issue {
+        id: String,
+    },
+    Decision {
+        id: String,
+    },
+    Document {
+        identifier: String,
+        revision: Option<u32>,
+        url: String,
+    },
+    PullRequest {
+        key: String,
+        url: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct IrcStyledRun {
+    pub text: String,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub strikethrough: bool,
+    pub monospace: bool,
+    pub colour: Option<IrcColour>,
+    pub link_url: Option<String>,
+    pub reference: Option<IrcReference>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct IrcReactor {
+    pub nick: String,
+    pub account: Option<String>,
+    pub own: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct IrcReactionSummary {
+    pub reaction: String,
+    pub count: u64,
+    pub mine: bool,
+    pub stops_agent: bool,
+    pub reactors: Vec<IrcReactor>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct IrcTranscriptLine {
+    pub seq: i64,
+    pub msgid: Option<String>,
+    pub reply_to: Option<String>,
+    pub timestamp_epoch_secs: i64,
+    pub kind: IrcLineKind,
+    pub from: Option<String>,
+    pub account: Option<String>,
+    pub highlight: bool,
+    pub own: bool,
+    pub unread: bool,
+    pub plain_text: String,
+    pub runs: Vec<IrcStyledRun>,
+    pub reactions: Vec<IrcReactionSummary>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct IrcMember {
+    pub nick: String,
+    pub prefixes: String,
+    pub away: bool,
+    pub account: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct IrcBufferState {
+    pub key: IrcBufferKey,
+    pub topic: Option<String>,
+    pub topic_set_by: Option<String>,
+    pub joined: bool,
+    pub unread_count: u64,
+    pub mention_count: u64,
+    pub members: Vec<IrcMember>,
+    pub lines: Vec<IrcTranscriptLine>,
+    pub history_state: IrcHistoryState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct IrcNetworkState {
+    pub id: String,
+    pub name: String,
+    pub nick: String,
+    pub status: IrcConnectionStatus,
+    pub reactions_supported: bool,
+    pub caps: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
+pub struct ChannelsSnapshot {
+    pub networks: Vec<IrcNetworkState>,
+    pub buffers: Vec<IrcBufferState>,
+}
+
+/// Receives updated snapshots of IRC networks, buffers, transcript lines and
+/// reactions.
+///
+/// Callbacks are invoked off the main thread. Swift implementations must hop
+/// to `@MainActor` before mutating UI state.
+#[uniffi::export(callback_interface)]
+pub trait ChannelsObserver: Send + Sync {
+    fn on_snapshot(&self, snapshot: ChannelsSnapshot);
+}
+
+#[derive(Default)]
+struct ChannelsModel {
+    irc_state: IrcState,
+    reactions: Reactions,
+    configured: bool,
+}
+
+struct ClientInner {
+    runtime: Mutex<Option<Runtime>>,
+    model: Mutex<ChannelsModel>,
+    observer: Mutex<Option<Arc<dyn ChannelsObserver>>>,
+    stop: AtomicBool,
+    wake: (Mutex<bool>, Condvar),
+    pump: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl Drop for ClientInner {
+    fn drop(&mut self) {
+        shutdown_inner(self);
+    }
+}
+
+/// Owns the tokio-backed IRC runtime and Channels state for the iOS app.
+#[derive(uniffi::Object)]
+pub struct ChannelsClient {
+    inner: Arc<ClientInner>,
+}
+
+#[uniffi::export]
+impl ChannelsClient {
+    #[uniffi::constructor]
+    pub fn new() -> Arc<Self> {
+        let runtime = Runtime::start();
+        let inner = Arc::new(ClientInner {
+            runtime: Mutex::new(Some(runtime)),
+            model: Mutex::new(ChannelsModel::default()),
+            observer: Mutex::new(None),
+            stop: AtomicBool::new(false),
+            wake: (Mutex::new(false), Condvar::new()),
+            pump: Mutex::new(None),
+        });
+        let pump_inner = Arc::clone(&inner);
+        let handle = std::thread::Builder::new()
+            .name("subspace-mobile-channels".to_owned())
+            .spawn(move || run_pump(&pump_inner))
+            .ok();
+        if let Ok(mut pump) = inner.pump.lock() {
+            *pump = handle;
+        }
+        Arc::new(Self { inner })
+    }
+
+    /// Registers or clears the observer. If an observer is provided, it is
+    /// immediately notified off the main thread with the current snapshot.
+    pub fn set_observer(&self, observer: Option<Box<dyn ChannelsObserver>>) {
+        let observer: Option<Arc<dyn ChannelsObserver>> = observer.map(Arc::from);
+        if let Ok(mut slot) = self.inner.observer.lock() {
+            *slot = observer.clone();
+        }
+        if let Some(observer) = observer {
+            let snapshot = self.snapshot();
+            observer.on_snapshot(snapshot);
+        }
+    }
+
+    pub fn configure_networks(
+        &self,
+        configs: Vec<IrcNetworkConfig>,
+        highlights: Vec<String>,
+    ) -> Result<(), ChannelsError> {
+        let converted: Vec<NetworkConfig> = configs
+            .into_iter()
+            .map(convert_network_config)
+            .collect::<Result<Vec<_>, _>>()?;
+        let snapshot = {
+            let Ok(mut model) = self.inner.model.lock() else {
+                return Err(ChannelsError::RuntimeStopped);
+            };
+            if model.configured {
+                model.irc_state.reconfigure(&converted, highlights);
+            } else {
+                model.irc_state = IrcState::new(&converted, highlights);
+                model.configured = true;
+            }
+            build_snapshot(&model.irc_state, &model.reactions)
+        };
+        self.send_command(Command::Configure(converted))?;
+        notify_observer(&self.inner, snapshot);
+        Ok(())
+    }
+
+    pub fn connect_network(&self, network_id: String) -> Result<(), ChannelsError> {
+        if network_id.trim().is_empty() {
+            return Err(ChannelsError::EmptyNetworkId);
+        }
+        self.send_command(Command::Connect(NetworkId(network_id)))
+    }
+
+    pub fn disconnect_network(
+        &self,
+        network_id: String,
+        reason: String,
+    ) -> Result<(), ChannelsError> {
+        if network_id.trim().is_empty() {
+            return Err(ChannelsError::EmptyNetworkId);
+        }
+        self.send_command(Command::Disconnect {
+            network: NetworkId(network_id),
+            reason,
+        })
+    }
+
+    pub fn join_channel(
+        &self,
+        network_id: String,
+        channel: String,
+        key: Option<String>,
+    ) -> Result<(), ChannelsError> {
+        if network_id.trim().is_empty() {
+            return Err(ChannelsError::EmptyNetworkId);
+        }
+        if channel.trim().is_empty() {
+            return Err(ChannelsError::EmptyChannel);
+        }
+        self.send_command(Command::Join {
+            network: NetworkId(network_id),
+            channel,
+            key,
+        })
+    }
+
+    pub fn part_channel(
+        &self,
+        network_id: String,
+        channel: String,
+        reason: String,
+    ) -> Result<(), ChannelsError> {
+        if network_id.trim().is_empty() {
+            return Err(ChannelsError::EmptyNetworkId);
+        }
+        if channel.trim().is_empty() {
+            return Err(ChannelsError::EmptyChannel);
+        }
+        self.send_command(Command::Part {
+            buffer: BufferKey {
+                network: NetworkId(network_id),
+                target: Target::Channel(channel),
+            },
+            reason,
+        })
+    }
+
+    pub fn open_query(&self, network_id: String, nick: String) -> Result<(), ChannelsError> {
+        if network_id.trim().is_empty() {
+            return Err(ChannelsError::EmptyNetworkId);
+        }
+        if nick.trim().is_empty() {
+            return Err(ChannelsError::EmptyNickname);
+        }
+        self.send_command(Command::Query {
+            network: NetworkId(network_id),
+            nick,
+        })
+    }
+
+    pub fn send_message(
+        &self,
+        buffer: IrcBufferKey,
+        text: String,
+        reply_to: Option<String>,
+    ) -> Result<(), ChannelsError> {
+        let key = convert_buffer_key(buffer)?;
+        let command = match reply_to {
+            Some(msgid) => Command::Reply {
+                buffer: key,
+                msgid,
+                text,
+            },
+            None => Command::Input { buffer: key, text },
+        };
+        self.send_command(command)
+    }
+
+    pub fn react(
+        &self,
+        buffer: IrcBufferKey,
+        msgid: String,
+        reaction: String,
+    ) -> Result<(), ChannelsError> {
+        let buffer = convert_buffer_key(buffer)?;
+        self.send_command(Command::React {
+            buffer,
+            msgid,
+            reaction,
+        })
+    }
+
+    pub fn unreact(
+        &self,
+        buffer: IrcBufferKey,
+        msgid: String,
+        reaction: String,
+    ) -> Result<(), ChannelsError> {
+        let buffer = convert_buffer_key(buffer)?;
+        self.send_command(Command::Unreact {
+            buffer,
+            msgid,
+            reaction,
+        })
+    }
+
+    pub fn mark_read(&self, buffer: IrcBufferKey) -> Result<(), ChannelsError> {
+        let key = convert_buffer_key(buffer)?;
+        let (marker, snapshot) = {
+            let Ok(mut model) = self.inner.model.lock() else {
+                return Err(ChannelsError::RuntimeStopped);
+            };
+            let marker = model.irc_state.mark_read(&key);
+            let snapshot = marker.map(|_| build_snapshot(&model.irc_state, &model.reactions));
+            (marker, snapshot)
+        };
+        if let Some(time) = marker {
+            self.send_command(Command::MarkRead { buffer: key, time })?;
+        }
+        if let Some(snapshot) = snapshot {
+            notify_observer(&self.inner, snapshot);
+        }
+        Ok(())
+    }
+
+    pub fn load_history(&self, buffer: IrcBufferKey, limit: u16) -> Result<(), ChannelsError> {
+        let key = convert_buffer_key(buffer)?;
+        let (command, snapshot) = {
+            let Ok(mut model) = self.inner.model.lock() else {
+                return Err(ChannelsError::RuntimeStopped);
+            };
+            let command = model.irc_state.older_history(&key, limit);
+            let snapshot = command
+                .as_ref()
+                .map(|_| build_snapshot(&model.irc_state, &model.reactions));
+            (command, snapshot)
+        };
+        if let Some(command) = command {
+            self.send_command(command)?;
+        }
+        if let Some(snapshot) = snapshot {
+            notify_observer(&self.inner, snapshot);
+        }
+        Ok(())
+    }
+
+    pub fn snapshot(&self) -> ChannelsSnapshot {
+        let Ok(model) = self.inner.model.lock() else {
+            return ChannelsSnapshot::default();
+        };
+        build_snapshot(&model.irc_state, &model.reactions)
+    }
+
+    pub fn shutdown(&self) {
+        shutdown_inner(&self.inner);
+    }
+}
+
+impl ChannelsClient {
+    fn send_command(&self, command: Command) -> Result<(), ChannelsError> {
+        let sent = {
+            let Ok(guard) = self.inner.runtime.lock() else {
+                return Err(ChannelsError::RuntimeStopped);
+            };
+            let Some(runtime) = guard.as_ref() else {
+                return Err(ChannelsError::RuntimeStopped);
+            };
+            runtime.try_send(command)
+        };
+        if !sent {
+            return Err(ChannelsError::RuntimeStopped);
+        }
+        wake_pump(&self.inner);
+        Ok(())
+    }
+}
+
+fn shutdown_inner(inner: &ClientInner) {
+    inner.stop.store(true, Ordering::SeqCst);
+    wake_pump(inner);
+    if let Ok(mut pump) = inner.pump.lock()
+        && let Some(handle) = pump.take()
+    {
+        let _ = handle.join();
+    }
+    if let Ok(mut runtime) = inner.runtime.lock() {
+        *runtime = None;
+    }
+}
+
+fn wake_pump(inner: &ClientInner) {
+    let (lock, condvar) = &inner.wake;
+    if let Ok(mut pending) = lock.lock() {
+        *pending = true;
+        condvar.notify_all();
+    }
+}
+
+fn run_pump(inner: &ClientInner) {
+    let (lock, condvar) = &inner.wake;
+    while !inner.stop.load(Ordering::SeqCst) {
+        drain_once(inner);
+        let Ok(guard) = lock.lock() else {
+            break;
+        };
+        let (mut guard, _) = match condvar.wait_timeout(guard, PUMP_POLL_INTERVAL) {
+            Ok(result) => result,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        *guard = false;
+    }
+    drain_once(inner);
+}
+
+fn drain_once(inner: &ClientInner) {
+    let updates = {
+        let Ok(guard) = inner.runtime.lock() else {
+            return;
+        };
+        let Some(runtime) = guard.as_ref() else {
+            return;
+        };
+        runtime.drain_updates()
+    };
+    if updates.is_empty() {
+        return;
+    }
+    let snapshot = {
+        let Ok(mut model) = inner.model.lock() else {
+            return;
+        };
+        let changed = apply_updates(&mut model, updates, Utc::now());
+        changed.then(|| build_snapshot(&model.irc_state, &model.reactions))
+    };
+    if let Some(snapshot) = snapshot {
+        notify_observer(inner, snapshot);
+    }
+}
+
+fn notify_observer(inner: &ClientInner, snapshot: ChannelsSnapshot) {
+    let observer = inner
+        .observer
+        .lock()
+        .ok()
+        .and_then(|slot| slot.as_ref().cloned());
+    if let Some(observer) = observer {
+        observer.on_snapshot(snapshot);
+    }
+}
+
+fn apply_updates(model: &mut ChannelsModel, updates: Vec<Update>, now: DateTime<Utc>) -> bool {
+    let mut changed = false;
+    for update in updates {
+        match update {
+            Update::Event(event) => {
+                model.reactions.observe(&event);
+                model.irc_state.apply(event, now);
+                changed = true;
+            }
+            other => {
+                if react(&mut model.reactions, &model.irc_state, other) {
+                    changed = true;
+                }
+            }
+        }
+    }
+    changed
+}
+
+fn convert_network_config(config: IrcNetworkConfig) -> Result<NetworkConfig, ChannelsError> {
+    let IrcNetworkConfig {
+        id,
+        name,
+        host,
+        port,
+        tls,
+        accept_invalid_certs,
+        nickname,
+        alt_nicks,
+        username,
+        realname,
+        sasl,
+        channels,
+        auto_connect,
+        highlights,
+        path,
+    } = config;
+    if id.trim().is_empty() {
+        return Err(ChannelsError::EmptyNetworkId);
+    }
+    if host.trim().is_empty() {
+        return Err(ChannelsError::EmptyHost);
+    }
+    if nickname.trim().is_empty() {
+        return Err(ChannelsError::EmptyNickname);
+    }
+    match path {
+        NetworkPath::ExistingNetwork => {}
+        NetworkPath::Embedded { .. } => return Err(ChannelsError::UnsupportedNetworkPath),
+    }
+    Ok(NetworkConfig {
+        id: NetworkId(id),
+        name,
+        host,
+        port,
+        tls,
+        accept_invalid_certs,
+        nickname,
+        alt_nicks,
+        username,
+        realname,
+        password: String::new(),
+        sasl: sasl.map(|creds| Sasl {
+            username: creds.username,
+            password: creds.password,
+            password_file: None,
+            external: false,
+            credential: None,
+        }),
+        channels,
+        auto_connect,
+        highlights,
+        ca_cert: None,
+        client_cert: None,
+        client_key: None,
+        route: Default::default(),
+    })
+}
+
+fn convert_buffer_key(buffer: IrcBufferKey) -> Result<BufferKey, ChannelsError> {
+    if buffer.network_id.trim().is_empty() {
+        return Err(ChannelsError::EmptyNetworkId);
+    }
+    let target = match buffer.target {
+        IrcTarget::Server => Target::Server,
+        IrcTarget::Channel { name } => {
+            if name.trim().is_empty() {
+                return Err(ChannelsError::EmptyChannel);
+            }
+            Target::Channel(name)
+        }
+        IrcTarget::Query { nick } => {
+            if nick.trim().is_empty() {
+                return Err(ChannelsError::EmptyNickname);
+            }
+            Target::Query(nick)
+        }
+    };
+    Ok(BufferKey {
+        network: NetworkId(buffer.network_id),
+        target,
+    })
+}
+
+fn build_snapshot(state: &IrcState, reactions: &Reactions) -> ChannelsSnapshot {
+    let networks = state
+        .networks()
+        .iter()
+        .map(|network| convert_network(network, reactions))
+        .collect();
+    let buffers = state
+        .buffers()
+        .map(|(key, buffer)| convert_buffer(state, reactions, key, buffer))
+        .collect();
+    ChannelsSnapshot { networks, buffers }
+}
+
+fn convert_network(network: &Network, reactions: &Reactions) -> IrcNetworkState {
+    IrcNetworkState {
+        id: network.id.0.clone(),
+        name: network.name.clone(),
+        nick: network.nick.clone(),
+        status: convert_status(&network.status),
+        reactions_supported: reactions.supported(&network.id),
+        caps: network.caps.clone(),
+    }
+}
+
+fn convert_buffer(
+    state: &IrcState,
+    reactions: &Reactions,
+    key: &BufferKey,
+    buffer: &Buffer,
+) -> IrcBufferState {
+    let shown = reactions.shown(key, buffer);
+    let unread = buffer.shown_unread();
+    let mentions = buffer_mentions(state, key, buffer);
+    let lines = buffer
+        .entries
+        .iter()
+        .filter(|entry| !buffer.folded.contains(&entry.seq))
+        .map(|entry| convert_entry(entry, unread.contains(&entry.seq), &mentions, &shown))
+        .collect();
+    IrcBufferState {
+        key: IrcBufferKey {
+            network_id: key.network.0.clone(),
+            target: convert_target(&key.target),
+        },
+        topic: buffer.topic.as_ref().map(|topic| topic.text.clone()),
+        topic_set_by: None,
+        joined: buffer.joined,
+        unread_count: buffer.unread as u64,
+        mention_count: buffer.highlights as u64,
+        members: buffer.members.iter().map(convert_member).collect(),
+        lines,
+        history_state: convert_history_state(buffer.history.state),
+    }
+}
+
+fn buffer_mentions(state: &IrcState, key: &BufferKey, buffer: &Buffer) -> Mentions {
+    let mut nicks: Vec<&str> = buffer.members.iter().map(|m| m.nick.as_str()).collect();
+    if let Target::Query(nick) = &key.target {
+        nicks.push(nick.as_str());
+    }
+    if let Some(own) = state.nick(&key.network) {
+        nicks.push(own);
+    }
+    Mentions::new(nicks)
+}
+
+fn convert_entry(
+    entry: &Entry,
+    unread: bool,
+    mentions: &Mentions,
+    shown: &subspace_irc_core::reactions::Shown,
+) -> IrcTranscriptLine {
+    let styled = styled::with_refs(&entry.line.text, mentions);
+    let runs = build_styled_runs(&styled);
+    let reactions = shown
+        .get(&entry.seq)
+        .map(|list| list.iter().map(convert_reaction_summary).collect())
+        .unwrap_or_default();
+    IrcTranscriptLine {
+        seq: entry.seq,
+        msgid: entry.line.id.clone(),
+        reply_to: entry.line.reply_to.clone(),
+        timestamp_epoch_secs: entry.line.time.timestamp(),
+        kind: convert_line_kind(entry.line.kind),
+        from: entry.line.from.clone(),
+        account: entry.line.account.clone(),
+        highlight: entry.highlight,
+        own: entry.line.own,
+        unread,
+        plain_text: styled.text,
+        runs,
+        reactions,
+    }
+}
+
+fn build_styled_runs(styled: &Styled) -> Vec<IrcStyledRun> {
+    if styled.text.is_empty() {
+        return Vec::new();
+    }
+    let mut runs = Vec::new();
+    let mut cursor = 0;
+    for (range, style) in &styled.runs {
+        let start = range.start.min(styled.text.len());
+        let end = range.end.min(styled.text.len());
+        if start > cursor {
+            runs.push(plain_run(&styled.text[cursor..start]));
+        }
+        let clamped_start = start.max(cursor);
+        if clamped_start < end {
+            runs.push(styled_run(
+                &styled.text[clamped_start..end],
+                *style,
+                clamped_start..end,
+                &styled.links,
+                &styled.refs,
+            ));
+            cursor = end;
+        }
+    }
+    if cursor < styled.text.len() {
+        runs.push(plain_run(&styled.text[cursor..]));
+    }
+    runs
+}
+
+fn plain_run(text: &str) -> IrcStyledRun {
+    IrcStyledRun {
+        text: text.to_owned(),
+        bold: false,
+        italic: false,
+        underline: false,
+        strikethrough: false,
+        monospace: false,
+        colour: None,
+        link_url: None,
+        reference: None,
+    }
+}
+
+fn styled_run(
+    text: &str,
+    style: RunStyle,
+    range: Range<usize>,
+    links: &[(Range<usize>, String)],
+    refs: &[(Range<usize>, Ref)],
+) -> IrcStyledRun {
+    let link_url = style
+        .link
+        .then(|| {
+            links
+                .iter()
+                .find(|(r, _)| r.start <= range.start && range.end <= r.end)
+                .map(|(_, url)| url.clone())
+        })
+        .flatten();
+    let reference = style
+        .reference
+        .then(|| {
+            refs.iter()
+                .find(|(r, _)| r.start <= range.start && range.end <= r.end)
+                .map(|(_, found)| convert_reference(found))
+        })
+        .flatten();
+    IrcStyledRun {
+        text: text.to_owned(),
+        bold: style.bold,
+        italic: style.italic,
+        underline: style.underline,
+        strikethrough: style.strikethrough,
+        monospace: style.monospace,
+        colour: style.colour.map(convert_colour),
+        link_url,
+        reference,
+    }
+}
+
+fn convert_colour(colour: Colour) -> IrcColour {
+    match colour {
+        Colour::Strong => IrcColour::Strong,
+        Colour::Blue => IrcColour::Blue,
+        Colour::Green => IrcColour::Green,
+        Colour::Red => IrcColour::Red,
+        Colour::Orange => IrcColour::Orange,
+        Colour::Magenta => IrcColour::Magenta,
+        Colour::Yellow => IrcColour::Yellow,
+        Colour::Cyan => IrcColour::Cyan,
+        Colour::Muted => IrcColour::Muted,
+    }
+}
+
+fn convert_reference(found: &Ref) -> IrcReference {
+    match found {
+        Ref::Channel(name) => IrcReference::Channel { name: name.clone() },
+        Ref::Nick(nick) => IrcReference::Nick { nick: nick.clone() },
+        Ref::Thread(channel, msgid) => IrcReference::Thread {
+            channel: channel.clone(),
+            msgid: msgid.clone(),
+        },
+        Ref::Issue(id) => IrcReference::Issue { id: id.clone() },
+        Ref::Decision(id) => IrcReference::Decision { id: id.clone() },
+        Ref::Document(doc) => IrcReference::Document {
+            identifier: doc.identifier.clone(),
+            revision: doc.revision,
+            url: doc.url(),
+        },
+        Ref::PullRequest(pr) => IrcReference::PullRequest {
+            key: pr.key.clone(),
+            url: pr.url.clone(),
+        },
+    }
+}
+
+fn convert_reaction_summary(summary: &ReactionSummary) -> IrcReactionSummary {
+    IrcReactionSummary {
+        reaction: summary.reaction.clone(),
+        count: summary.count() as u64,
+        mine: summary.mine(),
+        stops_agent: summary.stops_agent,
+        reactors: summary
+            .reactors
+            .iter()
+            .map(|reactor| IrcReactor {
+                nick: reactor.nick.clone(),
+                account: reactor.account.clone(),
+                own: reactor.own,
+            })
+            .collect(),
+    }
+}
+
+fn convert_member(member: &Member) -> IrcMember {
+    IrcMember {
+        nick: member.nick.clone(),
+        prefixes: member.prefixes.clone(),
+        away: member.away,
+        account: member.account.clone(),
+    }
+}
+
+fn convert_target(target: &Target) -> IrcTarget {
+    match target {
+        Target::Server => IrcTarget::Server,
+        Target::Channel(name) => IrcTarget::Channel { name: name.clone() },
+        Target::Query(nick) => IrcTarget::Query { nick: nick.clone() },
+    }
+}
+
+fn convert_status(status: &ConnectionStatus) -> IrcConnectionStatus {
+    match status {
+        ConnectionStatus::Disconnected => IrcConnectionStatus::Disconnected,
+        ConnectionStatus::Connecting => IrcConnectionStatus::Connecting,
+        ConnectionStatus::Registering => IrcConnectionStatus::Registering,
+        ConnectionStatus::Connected { nick } => {
+            IrcConnectionStatus::Connected { nick: nick.clone() }
+        }
+        ConnectionStatus::Reconnecting {
+            attempt,
+            delay_secs,
+            error,
+        } => IrcConnectionStatus::Reconnecting {
+            attempt: *attempt,
+            delay_secs: *delay_secs,
+            error: error.clone(),
+        },
+        ConnectionStatus::Failed { error } => IrcConnectionStatus::Failed {
+            error: error.clone(),
+        },
+    }
+}
+
+fn convert_history_state(state: HistoryState) -> IrcHistoryState {
+    match state {
+        HistoryState::Idle => IrcHistoryState::Idle,
+        HistoryState::Loading => IrcHistoryState::Loading,
+        HistoryState::Complete => IrcHistoryState::Complete,
+    }
+}
+
+fn convert_line_kind(kind: LineKind) -> IrcLineKind {
+    match kind {
+        LineKind::Privmsg => IrcLineKind::Privmsg,
+        LineKind::Notice => IrcLineKind::Notice,
+        LineKind::Action => IrcLineKind::Action,
+        LineKind::Join => IrcLineKind::Join,
+        LineKind::Part => IrcLineKind::Part,
+        LineKind::Quit => IrcLineKind::Quit,
+        LineKind::Kick => IrcLineKind::Kick,
+        LineKind::Nick => IrcLineKind::Nick,
+        LineKind::Topic => IrcLineKind::Topic,
+        LineKind::Mode => IrcLineKind::Mode,
+        LineKind::Invite => IrcLineKind::Invite,
+        LineKind::Info => IrcLineKind::Info,
+        LineKind::Error => IrcLineKind::Error,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::{Duration, Instant};
+
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpListener;
+
+    use super::{
+        ChannelsClient, ChannelsError, ChannelsObserver, ChannelsSnapshot, IrcBufferKey, IrcColour,
+        IrcConnectionStatus, IrcNetworkConfig, IrcReference, IrcSaslCredentials, IrcTarget,
+        NetworkPath,
+    };
+
+    const WAIT: Duration = Duration::from_secs(5);
+
+    struct TestObserver {
+        latest: Mutex<ChannelsSnapshot>,
+        changed: Condvar,
+    }
+
+    impl TestObserver {
+        fn new() -> Self {
+            Self {
+                latest: Mutex::new(ChannelsSnapshot::default()),
+                changed: Condvar::new(),
+            }
+        }
+
+        fn wait_until(&self, predicate: impl Fn(&ChannelsSnapshot) -> bool) -> ChannelsSnapshot {
+            let deadline = Instant::now() + WAIT;
+            let mut guard = self.latest.lock().unwrap();
+            while !predicate(&guard) {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                assert!(
+                    !remaining.is_zero(),
+                    "timed out waiting for snapshot: {guard:?}"
+                );
+                let (next, _) = self.changed.wait_timeout(guard, remaining).unwrap();
+                guard = next;
+            }
+            guard.clone()
+        }
+    }
+
+    impl ChannelsObserver for TestObserver {
+        fn on_snapshot(&self, snapshot: ChannelsSnapshot) {
+            if let Ok(mut guard) = self.latest.lock() {
+                *guard = snapshot;
+                self.changed.notify_all();
+            }
+        }
+    }
+
+    struct SharedObserver(Arc<TestObserver>);
+
+    impl ChannelsObserver for SharedObserver {
+        fn on_snapshot(&self, snapshot: ChannelsSnapshot) {
+            self.0.on_snapshot(snapshot);
+        }
+    }
+
+    #[test]
+    fn sasl_credentials_redact_password_in_debug() {
+        let creds = IrcSaslCredentials {
+            username: "ada@mobile".to_owned(),
+            password: "super-secret-password".to_owned(),
+        };
+        let debug = format!("{creds:?}");
+        assert!(debug.contains("ada@mobile"), "{debug}");
+        assert!(!debug.contains("super-secret-password"), "{debug}");
+        assert!(debug.contains("***"), "{debug}");
+    }
+
+    #[test]
+    fn embedded_network_path_is_rejected() {
+        let client = ChannelsClient::new();
+        let err = client
+            .configure_networks(
+                vec![IrcNetworkConfig {
+                    id: "fleet".to_owned(),
+                    name: "Fleet".to_owned(),
+                    host: "irc.example.com".to_owned(),
+                    port: 6697,
+                    tls: true,
+                    accept_invalid_certs: false,
+                    nickname: "ada".to_owned(),
+                    alt_nicks: vec![],
+                    username: "ada".to_owned(),
+                    realname: "Ada".to_owned(),
+                    sasl: None,
+                    channels: vec!["#general".to_owned()],
+                    auto_connect: false,
+                    highlights: vec![],
+                    path: NetworkPath::Embedded {
+                        socks_host: "127.0.0.1".to_owned(),
+                        socks_port: 1080,
+                    },
+                }],
+                vec![],
+            )
+            .unwrap_err();
+        assert!(matches!(err, ChannelsError::UnsupportedNetworkPath));
+        client.shutdown();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn connects_joins_receives_formatted_message_and_reaction_and_sends() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let (sent_tx, mut sent_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let server_task = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let (read_half, mut write_half) = socket.into_split();
+            let mut reader = BufReader::new(read_half);
+            let mut line = String::new();
+            let mut welcomed = false;
+            let mut joined = false;
+            loop {
+                line.clear();
+                let n = reader.read_line(&mut line).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                let trimmed = line.trim_end_matches(['\r', '\n']).to_owned();
+                let _ = sent_tx.send(trimmed.clone());
+
+                if trimmed == "CAP LS 302" {
+                    write_half
+                        .write_all(b":irc.test CAP * LS :message-tags echo-message\r\n")
+                        .await
+                        .unwrap();
+                } else if trimmed.starts_with("CAP REQ ") {
+                    let req = trimmed.strip_prefix("CAP REQ :").unwrap_or("");
+                    write_half
+                        .write_all(format!(":irc.test CAP * ACK :{req}\r\n").as_bytes())
+                        .await
+                        .unwrap();
+                } else if trimmed == "CAP END" && !welcomed {
+                    welcomed = true;
+                    write_half
+                        .write_all(
+                            b":irc.test 001 ada :Welcome to irc.test\r\n:irc.test 376 ada :End of MOTD\r\n",
+                        )
+                        .await
+                        .unwrap();
+                } else if trimmed.starts_with("JOIN #general") && !joined {
+                    joined = true;
+                    write_half
+                        .write_all(
+                            concat!(
+                                ":ada!ada@host JOIN #general\r\n",
+                                ":irc.test 353 ada = #general :ada @bob\r\n",
+                                ":irc.test 366 ada #general :End of /NAMES list.\r\n",
+                                "@msgid=msg-1;time=2026-12-09T12:00:00.000Z :bob!bob@host PRIVMSG #general :Hello @ada \x02bold\x02 \x0304red\x03 https://example.com\r\n",
+                                "@msgid=react-1;+draft/react=👍;+draft/reply=msg-1;time=2026-12-09T12:00:01.000Z :bob!bob@host TAGMSG #general\r\n",
+                            )
+                            .as_bytes(),
+                        )
+                        .await
+                        .unwrap();
+                } else if trimmed.starts_with("PRIVMSG #general :") {
+                    break;
+                }
+            }
+        });
+
+        let observer = Arc::new(TestObserver::new());
+        let client = ChannelsClient::new();
+        client.set_observer(Some(Box::new(SharedObserver(Arc::clone(&observer)))));
+
+        client
+            .configure_networks(
+                vec![IrcNetworkConfig {
+                    id: "local".to_owned(),
+                    name: "Local".to_owned(),
+                    host: "127.0.0.1".to_owned(),
+                    port,
+                    tls: false,
+                    accept_invalid_certs: false,
+                    nickname: "ada".to_owned(),
+                    alt_nicks: vec![],
+                    username: "ada".to_owned(),
+                    realname: "Ada".to_owned(),
+                    sasl: None,
+                    channels: vec![],
+                    auto_connect: true,
+                    highlights: vec![],
+                    path: NetworkPath::ExistingNetwork,
+                }],
+                vec![],
+            )
+            .unwrap();
+
+        observer.wait_until(|snap| {
+            snap.networks.iter().any(|net| {
+                net.id == "local"
+                    && matches!(net.status, IrcConnectionStatus::Connected { ref nick } if nick == "ada")
+            })
+        });
+
+        client
+            .join_channel("local".to_owned(), "#general".to_owned(), None)
+            .unwrap();
+
+        let snap = observer.wait_until(|snap| {
+            snap.buffers.iter().any(|buf| {
+                buf.key.network_id == "local"
+                    && buf.key.target
+                        == (IrcTarget::Channel {
+                            name: "#general".to_owned(),
+                        })
+                    && buf.lines.iter().any(|line| {
+                        line.msgid.as_deref() == Some("msg-1") && !line.reactions.is_empty()
+                    })
+            })
+        });
+
+        let channel = snap
+            .buffers
+            .iter()
+            .find(|buf| {
+                buf.key.network_id == "local"
+                    && buf.key.target
+                        == (IrcTarget::Channel {
+                            name: "#general".to_owned(),
+                        })
+            })
+            .unwrap();
+        assert!(channel.joined);
+        assert_eq!(channel.unread_count, 1);
+        assert_eq!(channel.mention_count, 1);
+
+        let line = channel
+            .lines
+            .iter()
+            .find(|l| l.msgid.as_deref() == Some("msg-1"))
+            .unwrap();
+        assert_eq!(line.from.as_deref(), Some("bob"));
+        assert!(line.highlight);
+        assert!(line.unread);
+        assert_eq!(line.plain_text, "Hello @ada bold red https://example.com");
+        assert!(line.runs.iter().any(|r| {
+            r.text == "@ada"
+                && matches!(r.reference, Some(IrcReference::Nick { ref nick }) if nick == "ada")
+        }));
+        assert!(line.runs.iter().any(|r| r.text == "bold" && r.bold));
+        assert!(
+            line.runs
+                .iter()
+                .any(|r| r.text == "red" && r.colour == Some(IrcColour::Red))
+        );
+        assert!(line.runs.iter().any(|r| {
+            r.text == "https://example.com" && r.link_url.as_deref() == Some("https://example.com")
+        }));
+        assert_eq!(line.reactions.len(), 1);
+        assert_eq!(line.reactions[0].reaction, "👍");
+        assert_eq!(line.reactions[0].count, 1);
+
+        client
+            .send_message(
+                IrcBufferKey {
+                    network_id: "local".to_owned(),
+                    target: IrcTarget::Channel {
+                        name: "#general".to_owned(),
+                    },
+                },
+                "hi bob".to_owned(),
+                None,
+            )
+            .unwrap();
+
+        let mut saw_privmsg = false;
+        while let Ok(Some(cmd)) = tokio::time::timeout(WAIT, sent_rx.recv()).await {
+            if cmd == "PRIVMSG #general :hi bob" {
+                saw_privmsg = true;
+                break;
+            }
+        }
+        assert!(saw_privmsg);
+
+        client.shutdown();
+        server_task.await.unwrap();
+    }
+}

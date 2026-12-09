@@ -16,7 +16,10 @@ path = "uniffi-bindgen.rs"
 required-features = ["cli"]
 
 [dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 subspace-api-client = { path = "../../subspace-desktop/clients/subspace-api" }
+subspace-client-irc = { path = "../../subspace-desktop/clients/irc" }
+subspace-irc-core = { path = "../../subspace-desktop/spaces/irc/crates/core" }
 uniffi = "=0.29.4"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros"] }
@@ -26,7 +29,7 @@ log = { version = "0.4.35", features = ["max_level_debug"] }
 
 [dev-dependencies]
 serde_json = "1"
-tokio = { version = "1", features = ["macros", "time"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "time"] }
 
 [workspace]
 

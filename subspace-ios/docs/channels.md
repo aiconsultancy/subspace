@@ -1,8 +1,16 @@
 # Channels
 
-Requirement coverage: REQ-07 and REQ-08. IRC channels, direct messages,
-sending and foreground catch-up are **not implemented yet**. The intended
-shared protocol implementation is the Rust core exposed through UniFFI.
+Requirement coverage: REQ-07 and REQ-08.
+
+The shared Rust core (`subspace-mobile-core::channels`) exposes `ChannelsClient`
+and `ChannelsObserver` through UniFFI over `subspace-client-irc` and
+`subspace-irc-core`. `ChannelsClient` owns a dedicated tokio-backed IRC
+runtime and delivers `ChannelsSnapshot` updates (networks, buffers with unread
+and mention counts, markup-rendered `IrcStyledRun` transcript lines and
+reactions) to `ChannelsObserver` off the main thread; Swift callers must hop to
+`@MainActor` before updating UI state. `NetworkPath.ExistingNetwork` maps to
+direct networking; `NetworkPath.Embedded` is rejected until embedded proxy
+routing is wired.
 
 The preview and UI tests use a fake service. They include channel and direct
 message navigation, joining and leaving, and replies to messages with server

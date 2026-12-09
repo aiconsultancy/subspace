@@ -2573,6 +2573,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "subspace-client-irc"
+version = "0.15.0"
+dependencies = [
+ "base64 0.23.1",
+ "chrono",
+ "rustls",
+ "rustls-platform-verifier",
+ "serde",
+ "subspace-client-route",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+]
+
+[[package]]
 name = "subspace-client-route"
 version = "0.15.0"
 dependencies = [
@@ -2636,12 +2651,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "subspace-irc-core"
+version = "0.15.0"
+dependencies = [
+ "chrono",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subspace-api-client",
+ "subspace-client-irc",
+ "subspace-framework",
+ "uuid",
+]
+
+[[package]]
 name = "subspace-mobile-core"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "log",
  "serde_json",
  "subspace-api-client",
+ "subspace-client-irc",
+ "subspace-irc-core",
  "thiserror",
  "tokio",
  "uniffi",
