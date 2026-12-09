@@ -461,6 +461,87 @@ final class PairingModelTests: XCTestCase {
             XCTAssertFalse(text.contains("hskey-secret"))
         }
     }
+
+    // MARK: - Atomic pending Keychain write & wipe errors (REQ-04, REQ-09)
+
+    func testSavePendingIdentityIsAtomicSingleKeychainWriteAndSurvivesSecondWriteFailure() throws {
+        let backing = FakeKeychainBacking()
+        backing.failOnWriteNumber = 2
+        let store = KeychainPairingIdentityStore(service: "com.example.subspace.tests", backing: backing)
+
+        let pending = PendingPairingIdentity(
+            api: "https://api.example.com",
+            caFingerprint: nil,
+            expiresAtUnixSeconds: 1_800_000_300,
+            deviceKey: DeviceKeyMaterial(
+                keyReference: "key-atomic-1",
+                certificateDER: Data([0x30, 0x03, 0x01]),
+                fingerprint: String(repeating: "a", count: 64),
+                storedInSecureEnclave: false
+            ),
+            tokenProfile: DeviceTokenProfile(audience: "https://api.example.com"),
+            deviceLabel: "iPhone (Test Phone)",
+            inviteRefusedAsUnusable: false,
+            redemptionSettled: false
+        )
+
+        // With a single atomic Keychain item, a failure injected on the 2nd write is never hit.
+        try store.savePendingIdentity(pending, inviteSecret: OpaquePairingSecrets(invite: validInvite))
+        XCTAssertEqual(backing.writeCount, 1)
+        XCTAssertEqual(try store.loadPendingIdentity(), pending)
+        XCTAssertEqual(try store.loadPendingInviteSecret()?.exposeInvite(), validInvite)
+
+        // If the single write fails, neither the pending identity nor the invite is left behind.
+        let failingBacking = FakeKeychainBacking()
+        failingBacking.failOnWriteNumber = 1
+        let failingStore = KeychainPairingIdentityStore(service: "com.example.subspace.tests", backing: failingBacking)
+        XCTAssertThrowsError(
+            try failingStore.savePendingIdentity(pending, inviteSecret: OpaquePairingSecrets(invite: validInvite))
+        )
+        XCTAssertNil(try failingStore.loadPendingIdentity())
+        XCTAssertNil(try failingStore.loadPendingInviteSecret())
+    }
+
+    func testKeychainWipeAllAttemptsAllDeletionsAndSurfacesDeleteFailure() throws {
+        let backing = FakeKeychainBacking()
+        let store = KeychainPairingIdentityStore(service: "com.example.subspace.tests", backing: backing)
+
+        let key = DeviceKeyMaterial(
+            keyReference: "key-wipe-1",
+            certificateDER: Data([0x30, 0x03]),
+            fingerprint: String(repeating: "b", count: 64),
+            storedInSecureEnclave: false
+        )
+        let confirmed = ConfirmedPairingIdentity(
+            api: "https://api.example.com",
+            caFingerprint: nil,
+            deviceKey: key,
+            tokenProfile: DeviceTokenProfile(audience: "https://api.example.com"),
+            member: PairedMember(userID: "u1", displayName: "Corin Tarrowmere"),
+            pairedAt: baseNow
+        )
+        let pending = PendingPairingIdentity(
+            api: "https://api.example.com",
+            caFingerprint: nil,
+            expiresAtUnixSeconds: 1_800_000_300,
+            deviceKey: key,
+            tokenProfile: DeviceTokenProfile(audience: "https://api.example.com"),
+            deviceLabel: "iPhone (Test Phone)",
+            inviteRefusedAsUnusable: false,
+            redemptionSettled: false
+        )
+        try store.saveConfirmedIdentity(confirmed)
+        try store.savePendingIdentity(pending, inviteSecret: OpaquePairingSecrets(invite: validInvite))
+        try store.addAbandonedKeyReference("abandoned-1")
+
+        backing.failingDeleteAccounts.insert("pairing.confirmed.identity")
+
+        XCTAssertThrowsError(try store.wipeAll())
+        // Even though confirmed identity deletion failed, pending and abandoned items were still cleared.
+        XCTAssertNil(try store.loadPendingIdentity())
+        XCTAssertNil(try store.loadPendingInviteSecret())
+        XCTAssertTrue(try store.loadAbandonedKeyReferences().isEmpty)
+    }
 }
 
 // MARK: - Test doubles
@@ -528,4 +609,35 @@ private struct TestPasteboard: PasteboardReading {
 private struct TestDeviceLabelProvider: DeviceLabelProviding {
     let label: String
     @MainActor func deviceLabel() -> String { label }
+}
+
+private final class FakeKeychainBacking: KeychainItemBacking, @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [String: Data] = [:]
+    var failOnWriteNumber: Int?
+    var failingDeleteAccounts: Set<String> = []
+    private(set) var writeCount = 0
+
+    func loadData(service: String, account: String) throws -> Data? {
+        lock.withLock { storage[account] }
+    }
+
+    func saveData(_ data: Data, service: String, account: String) throws {
+        try lock.withLock {
+            writeCount += 1
+            if let failOnWriteNumber, writeCount == failOnWriteNumber {
+                throw PairingIdentityStoreError.keychainStatus(errSecIO)
+            }
+            storage[account] = data
+        }
+    }
+
+    func deleteItem(service: String, account: String) throws {
+        try lock.withLock {
+            if failingDeleteAccounts.contains(account) {
+                throw PairingIdentityStoreError.keychainStatus(errSecIO)
+            }
+            storage.removeValue(forKey: account)
+        }
+    }
 }
