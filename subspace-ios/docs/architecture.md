@@ -9,8 +9,10 @@ decision; this shell uses plain SwiftUI and Observation where state is needed.
 
 `core/` is the independent Rust workspace for shared domain logic, exposed to
 Swift through UniFFI and an XCFramework. Regenerate the bindings with
-`make core`. Pairing secrets are exposed only through the opaque
-`PairingSecrets` accessors. Send them straight to Keychain and never log them.
+`make core`. Pairing secrets stay in a single shared `Secret` allocation inside
+`PairingSecrets` and are exposed only via `exposeInvite` and `exposeKey`, which
+return a fresh `String` on each call. Callers must move those strings straight
+into the Keychain and never log or retain them elsewhere.
 
 The initial iPad layout uses a `NavigationSplitView`; iPhone uses a `TabView`.
 Both begin in an unpaired placeholder state. Detailed list/detail flows and

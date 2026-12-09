@@ -7,7 +7,7 @@ uniffi::setup_scaffolding!();
 
 #[derive(uniffi::Object)]
 pub struct PairingLink {
-    shared: SharedPairingLink,
+    shared: Arc<SharedPairingLink>,
     secrets: Arc<PairingSecrets>,
 }
 
@@ -45,20 +45,29 @@ impl PairingLink {
     }
 }
 
+/// Opaque holder for the pairing invite and optional Headscale key.
+///
+/// Shares the single parsed link allocation without copying its `Secret`
+/// values in Rust. Callers must move the strings returned by
+/// `expose_invite` and `expose_key` straight into the iOS Keychain and never
+/// log or retain them elsewhere.
 #[derive(uniffi::Object)]
 pub struct PairingSecrets {
-    invite: String,
-    key: Option<String>,
+    shared: Arc<SharedPairingLink>,
 }
 
 #[uniffi::export]
 impl PairingSecrets {
+    /// Returns a fresh copy of the pairing invite. Move it straight into the
+    /// iOS Keychain; do not log or retain it.
     pub fn expose_invite(&self) -> String {
-        self.invite.clone()
+        self.shared.invite().expose().to_owned()
     }
 
+    /// Returns a fresh copy of the optional Headscale key. Move it straight
+    /// into the iOS Keychain; do not log or retain it.
     pub fn expose_key(&self) -> Option<String> {
-        self.key.clone()
+        self.shared.key().map(|secret| secret.expose().to_owned())
     }
 }
 
@@ -133,15 +142,11 @@ impl From<SharedError> for PairingLinkError {
 
 #[uniffi::export]
 pub fn parse_pairing_link(link: String) -> Result<Arc<PairingLink>, PairingLinkError> {
-    let parsed = SharedPairingLink::parse(&link).map_err(PairingLinkError::from)?;
+    let shared = Arc::new(SharedPairingLink::parse(&link).map_err(PairingLinkError::from)?);
     let secrets = Arc::new(PairingSecrets {
-        invite: parsed.invite().expose().to_owned(),
-        key: parsed.key().map(|secret| secret.expose().to_owned()),
+        shared: Arc::clone(&shared),
     });
-    Ok(Arc::new(PairingLink {
-        shared: parsed,
-        secrets,
-    }))
+    Ok(Arc::new(PairingLink { shared, secrets }))
 }
 
 #[cfg(test)]
@@ -158,7 +163,8 @@ mod tests {
         let now = vectors["now"].as_u64().unwrap();
         for case in vectors["valid"].as_array().unwrap() {
             let name = case["name"].as_str().unwrap();
-            let parsed = parse_pairing_link(case["link"].as_str().unwrap().to_owned())
+            let link = case["link"].as_str().unwrap();
+            let parsed = parse_pairing_link(link.to_owned())
                 .unwrap_or_else(|error| panic!("{name}: {error:?}"));
             assert_eq!(parsed.api(), case["api"].as_str().unwrap(), "{name}");
             assert_eq!(
@@ -176,10 +182,8 @@ mod tests {
                 case["expiresAt"].as_u64().unwrap(),
                 "{name}"
             );
-            assert!(!parsed.secrets().expose_invite().is_empty(), "{name}");
-            if let Some(invite) = case["invite"].as_str() {
-                assert_eq!(parsed.secrets().expose_invite(), invite, "{name}");
-            }
+            let expected_invite = fragment_field(link, "invite").unwrap();
+            assert_eq!(parsed.secrets().expose_invite(), expected_invite, "{name}");
             assert_eq!(
                 parsed.secrets().expose_key().as_deref(),
                 case["key"].as_str(),
@@ -207,6 +211,14 @@ mod tests {
             assert_eq!(actual, variant, "{name}");
             assert_eq!(field, case["field"].as_str(), "{name}");
         }
+    }
+
+    fn fragment_field<'a>(link: &'a str, name: &str) -> Option<&'a str> {
+        let (_, fragment) = link.split_once('#')?;
+        fragment.split('&').find_map(|pair| {
+            let (key, value) = pair.split_once('=')?;
+            (key == name).then_some(value)
+        })
     }
 
     fn error_details(error: &PairingLinkError) -> (&'static str, Option<&str>) {
