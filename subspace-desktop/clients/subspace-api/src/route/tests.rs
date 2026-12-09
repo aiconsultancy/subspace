@@ -154,6 +154,7 @@ fn client(origin: &str, route: Route) -> crate::Client {
         agent: crate::native::agent(None, &route).unwrap(),
         base,
         access_jwt: None,
+        device_account: None,
         live: true,
         native_lease: None,
         backend: crate::Backend::Subspace,

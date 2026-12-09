@@ -1,0 +1,321 @@
+//! Device authentication for the blocking API client.
+use std::sync::Arc;
+
+use subspace_client_route::Route;
+use ureq::{
+    SendBody,
+    http::{HeaderValue, Request},
+    middleware::MiddlewareNext,
+};
+
+use crate::{
+    Backend, Client, Error,
+    device_token::{self, DeviceSigner},
+    native,
+};
+
+const ACCOUNT_HEX_DIGITS: usize = 16;
+const HEX_RADIX: u32 = 16;
+
+struct DeviceAuth {
+    signer: Arc<dyn DeviceSigner + Send + Sync>,
+    fingerprint: String,
+    audience: String,
+    origin: url::Origin,
+}
+
+impl Client {
+    /// A device client signs each blocking request separately. The caller
+    /// must run calls, including key callbacks, away from its UI thread.
+    /// The separate update-stream transport is disabled for this client.
+    // qual:api — the mobile core owns the device signer.
+    pub fn with_device(
+        origin: &str,
+        signer: Arc<dyn DeviceSigner + Send + Sync>,
+        certificate: &str,
+        audience: &str,
+        route: Route,
+    ) -> Result<Self, Error> {
+        let base = native::api_base(origin)?;
+        if base.scheme() != "https" || audience.is_empty() {
+            return Err(Error::InvalidRequest);
+        }
+        if !matches!(route, Route::DirectVerified { .. } | Route::Socks5 { .. }) {
+            return Err(Error::InvalidRequest);
+        }
+        let fingerprint = device_token::fingerprint_pem(certificate)?;
+        let account = u64::from_str_radix(&fingerprint[..ACCOUNT_HEX_DIGITS], HEX_RADIX)
+            .map_err(|_| Error::InvalidRequest)?;
+        let auth = Arc::new(DeviceAuth {
+            signer,
+            fingerprint,
+            audience: audience.to_owned(),
+            origin: base.origin(),
+        });
+        let builder = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .max_redirects(0)
+            .max_redirects_will_error(false)
+            .middleware(move |request: Request<SendBody>, next: MiddlewareNext| {
+                auth.send(request, next)
+            });
+        let agent = native::routed(builder, &route, false)?;
+        Ok(Self {
+            base,
+            agent,
+            access_jwt: None,
+            device_account: Some(account),
+            live: false,
+            native_lease: None,
+            backend: Backend::Subspace,
+            org: None,
+            route,
+        })
+    }
+}
+
+impl DeviceAuth {
+    fn send(
+        &self,
+        mut request: Request<SendBody>,
+        next: MiddlewareNext,
+    ) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+        let valid_origin = url::Url::parse(&request.uri().to_string())
+            .is_ok_and(|url| url.origin() == self.origin);
+        if !valid_origin {
+            return Err(ureq::Error::Other(Box::new(Error::InvalidRequest)));
+        }
+        let token = device_token::token(self.signer.as_ref(), &self.fingerprint, &self.audience)
+            .map_err(|_| ureq::Error::Other(Box::new(Error::SigningFailed)))?;
+        let mut value: HeaderValue = format!("Bearer {}", token.expose())
+            .parse()
+            .map_err(|_| ureq::Error::Other(Box::new(Error::SigningFailed)))?;
+        value.set_sensitive(true);
+        request
+            .headers_mut()
+            .insert(ureq::http::header::AUTHORIZATION, value);
+        next.handle(request)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Client, DeviceAuth, DeviceSigner, Error, device_token};
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    use p256::ecdsa::{Signature, SigningKey, signature::Signer as _};
+    use std::{
+        io::{Read as _, Write as _},
+        net::TcpListener,
+        sync::Arc,
+        thread,
+    };
+    use subspace_client_route::Route;
+    use ureq::{SendBody, http::Request, middleware::MiddlewareNext};
+
+    struct Key(SigningKey);
+    impl DeviceSigner for Key {
+        fn algorithm(&self) -> device_token::Algorithm {
+            device_token::Algorithm::P256
+        }
+        fn public_key(&self) -> Result<Vec<u8>, Error> {
+            Ok(self
+                .0
+                .verifying_key()
+                .to_sec1_point(false)
+                .as_bytes()
+                .to_vec())
+        }
+        fn sign(&self, message: &[u8]) -> Result<Vec<u8>, Error> {
+            let signature: Signature = self.0.sign(message);
+            Ok(signature.to_bytes().to_vec())
+        }
+    }
+
+    struct UnavailableKey;
+    impl DeviceSigner for UnavailableKey {
+        fn algorithm(&self) -> device_token::Algorithm {
+            device_token::Algorithm::P256
+        }
+        fn public_key(&self) -> Result<Vec<u8>, Error> {
+            Err(Error::SigningFailed)
+        }
+        fn sign(&self, _: &[u8]) -> Result<Vec<u8>, Error> {
+            Err(Error::SigningFailed)
+        }
+    }
+
+    fn listener_origin(listener: &TcpListener) -> String {
+        format!("http://{}", listener.local_addr().unwrap())
+    }
+
+    #[test]
+    fn signing_failure_does_not_open_a_connection() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let origin = listener_origin(&listener);
+        let auth = Arc::new(DeviceAuth {
+            signer: Arc::new(UnavailableKey),
+            fingerprint: "a".repeat(64),
+            audience: "https://api.example.test".into(),
+            origin: url::Url::parse(&origin).unwrap().origin(),
+        });
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .proxy(None)
+            .middleware(move |request: Request<SendBody>, next: MiddlewareNext| {
+                auth.send(request, next)
+            })
+            .build()
+            .into();
+        let error = agent.get(&origin).call().unwrap_err();
+        assert_eq!(crate::route::blocking_failure(&error), Error::SigningFailed);
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[test]
+    fn refuses_requests_to_another_origin_before_connecting() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let origin = listener_origin(&listener);
+        let auth = Arc::new(DeviceAuth {
+            signer: Arc::new(UnavailableKey),
+            fingerprint: "a".repeat(64),
+            audience: "https://api.example.test".into(),
+            origin: url::Url::parse("https://api.example.test")
+                .unwrap()
+                .origin(),
+        });
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .proxy(None)
+            .middleware(move |request: Request<SendBody>, next: MiddlewareNext| {
+                auth.send(request, next)
+            })
+            .build()
+            .into();
+        let error = agent.get(&origin).call().unwrap_err();
+        assert_eq!(
+            crate::route::blocking_failure(&error),
+            Error::InvalidRequest
+        );
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[test]
+    fn signs_each_request_with_a_distinct_nonce() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = listener_origin(&listener);
+        let server = thread::spawn(move || {
+            let mut requests = Vec::new();
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut bytes = Vec::new();
+                while !bytes.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0; 1];
+                    socket.read_exact(&mut byte).unwrap();
+                    bytes.push(byte[0]);
+                }
+                requests.push(String::from_utf8(bytes).unwrap());
+                socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .unwrap();
+            }
+            requests
+        });
+        let key = Arc::new(Key(SigningKey::from_slice(&[7; 32]).unwrap()));
+        let auth = Arc::new(DeviceAuth {
+            signer: key,
+            fingerprint: "a".repeat(64),
+            audience: "https://api.example.test".into(),
+            origin: url::Url::parse(&origin).unwrap().origin(),
+        });
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .proxy(None)
+            .middleware(move |request: Request<SendBody>, next: MiddlewareNext| {
+                auth.send(request, next)
+            })
+            .build()
+            .into();
+        for _ in 0..2 {
+            agent.get(&origin).call().unwrap();
+        }
+        let requests = server.join().unwrap();
+        let jtis: Vec<_> = requests
+            .iter()
+            .map(|request| {
+                let token = request
+                    .lines()
+                    .find_map(|line| line.strip_prefix("authorization: Bearer "))
+                    .unwrap();
+                let claims = token.split('.').nth(1).unwrap();
+                let claims: serde_json::Value =
+                    serde_json::from_slice(&URL_SAFE_NO_PAD.decode(claims).unwrap()).unwrap();
+                claims["jti"].as_str().unwrap().to_owned()
+            })
+            .collect();
+        assert_ne!(jtis[0], jtis[1]);
+    }
+
+    #[test]
+    fn device_account_is_stable_for_certificate_and_changes_on_repair() {
+        let key = Arc::new(Key(SigningKey::from_slice(&[7; 32]).unwrap()));
+        let certificate = device_token::certificate(key.as_ref()).unwrap();
+        let other = Arc::new(Key(SigningKey::from_slice(&[8; 32]).unwrap()));
+        let other_certificate = device_token::certificate(other.as_ref()).unwrap();
+        let route = Route::DirectVerified { ca: None };
+        let first = Client::with_device(
+            "https://api.example.test",
+            key.clone(),
+            &certificate,
+            "aud",
+            route.clone(),
+        )
+        .unwrap();
+        let second = Client::with_device(
+            "https://api.example.test",
+            key,
+            &certificate,
+            "aud",
+            route.clone(),
+        )
+        .unwrap();
+        let replaced = Client::with_device(
+            "https://api.example.test",
+            other,
+            &other_certificate,
+            "aud",
+            route,
+        )
+        .unwrap();
+        assert_eq!(first.account_key(), second.account_key());
+        assert_ne!(first.account_key(), replaced.account_key());
+    }
+
+    #[tokio::test]
+    async fn device_client_reads_on_a_pinned_route() {
+        let reply = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"userId\":\"person-1\",\"kind\":\"member\",\"displayName\":\"Ada\"}";
+        let server =
+            subspace_proxy_fixture::tls_destination_with_root("127.0.0.1", Some(reply)).await;
+        let ca =
+            subspace_client_route::PrivateCa::from_fingerprint(&server.ca_fingerprint).unwrap();
+        let key = Arc::new(Key(SigningKey::from_slice(&[7; 32]).unwrap()));
+        let certificate = device_token::certificate(key.as_ref()).unwrap();
+        let client = Client::with_device(
+            &format!("https://{}", server.address),
+            key,
+            &certificate,
+            "https://api.example.test",
+            Route::DirectVerified { ca: Some(ca) },
+        )
+        .unwrap();
+        let me = tokio::task::spawn_blocking(move || client.me())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(me.display_name, "Ada");
+    }
+}

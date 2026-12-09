@@ -95,7 +95,13 @@ pub(crate) fn gated(
 
 /// What a failed blocking request means: a proxy that refuses the route,
 /// which no retry mends, or a network that may come back.
+// qual:allow(coupling, deh) reason: "The transport unwraps typed route and signing errors from ureq."
 pub(crate) fn blocking_failure(error: &ureq::Error) -> Error {
+    if let ureq::Error::Other(inner) = error
+        && let Some(error) = inner.downcast_ref::<Error>()
+    {
+        return *error;
+    }
     let root = match error {
         ureq::Error::Io(error) => error
             .get_ref()
@@ -116,7 +122,6 @@ pub(crate) fn blocking_failure(error: &ureq::Error) -> Error {
 }
 
 /// Whether the proxy refused the route, before anything was sent.
-// qual:allow(coupling, deh) reason: "ureq carries a connector's error only as a boxed error; this is where the route's own type comes back."
 pub(crate) fn proxy_refused(error: &ureq::Error) -> bool {
     matches!(error, ureq::Error::Other(error)
         if error.downcast_ref::<Socks5Error>().is_some_and(Socks5Error::refuses_route))
