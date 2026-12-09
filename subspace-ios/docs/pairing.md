@@ -24,16 +24,19 @@ retry or manage the lifecycle budget; `PairingModel` does.
 
 ## Architecture
 
-- `PairingService` (`Subspace/Pairing/PairingService.swift`) defines the typed
-  boundary for link parsing, reading the device token profile, managing the
-  P-256 device key, redeeming invites, confirming with `GET /api/v1/me`, and
-  unpairing. `CorePairingLinkParser` delegates link parsing to the shared Rust
-  `parsePairingLink` UniFFI binding. `FakePairingService` drives unit tests,
+- `PairingService` (`Subspace/Pairing/PairingService.swift`) is a thin
+  adapter over the core's single-attempt calls: reading the device token
+  profile, managing the P-256 device key, redeeming (no result beyond the
+  outcome), confirming with `GET /api/v1/me` (user ID and display name only),
+  and unpairing. `ParsedPairingLink` wraps the core `PairingLink` returned by
+  `parsePairingLink`; certificate failures are the core's missing root and
+  root mismatch, and anything else that stops a connection is a network
+  failure. `FakePairingService` drives unit tests,
   previews and simulator smoke tests with scripted outcomes.
 - `PairingIdentityStore` (`Subspace/Pairing/PairingIdentityStore.swift`) wraps
   device-only Keychain storage (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`)
-  for pending and confirmed identities, pending invite secrets and abandoned
-  key references, with `InMemoryPairingIdentityStore` for tests and previews.
+  for the confirmed identity, the pending record (the pending identity and its
+  raw pairing link in one item) and abandoned key references, with `InMemoryPairingIdentityStore` for tests and previews.
 - `PairingModel` (`Subspace/Pairing/PairingModel.swift`) owns the `@Observable`
   pairing state machine with injected wall and monotonic clocks.
 - `PairingView` and `PairingQRScannerView` present adaptive iPhone and iPad
@@ -44,8 +47,10 @@ retry or manage the lifecycle budget; `PairingModel` does.
 
 ## Security and lifecycle rules
 
-- Invite secrets are wrapped in `OpaquePairingSecrets`, which redacts values
-  from `description`, `debugDescription` and `dump`.
+- `ParsedPairingLink` and `PendingPairingRecord` redact the link and its
+  secrets from `description`, `debugDescription` and `dump`.
+- Without a pinned root the core cannot tell an untrusted chain from a network
+  failure, so a failed first request carries the install-and-trust advice.
 - Links expired by more than 5 minutes on the device clock are refused before
   any request and store nothing. Links with a Headscale key are refused until
   embedded network support lands.

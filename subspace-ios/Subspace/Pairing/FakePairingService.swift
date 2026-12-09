@@ -1,26 +1,23 @@
 import Foundation
 
-/// Scripted `PairingService` for unit tests, SwiftUI previews, and simulator smoke tests.
+/// Scripted `PairingService` for unit tests, SwiftUI previews and simulator smoke tests.
 final class FakePairingService: PairingService, @unchecked Sendable {
     struct RecordedRedeemCall: Equatable, Sendable {
         let api: String
-        let trustMode: PairingTrustMode
+        let rawLink: String
         let keyReference: String
-        let fingerprint: String
         let deviceLabel: String
     }
 
     struct RecordedConfirmCall: Equatable, Sendable {
         let api: String
-        let trustMode: PairingTrustMode
         let keyReference: String
         let audience: String
-        let serverDate: Date?
     }
 
     private let lock = NSLock()
     private var profileOutcomes: [PairingCallOutcome<DeviceTokenProfile>]
-    private var redeemOutcomes: [PairingCallOutcome<RedemptionResult>]
+    private var redeemOutcomes: [PairingCallOutcome<Void>]
     private var confirmOutcomes: [PairingCallOutcome<PairedMember>]
     private var unpairOutcomes: [UnpairOutcome]
     private var keyCounter = 0
@@ -32,36 +29,25 @@ final class FakePairingService: PairingService, @unchecked Sendable {
     private(set) var unpairCallCount = 0
 
     var defaultProfileOutcome: PairingCallOutcome<DeviceTokenProfile>
-    var defaultRedeemOutcome: PairingCallOutcome<RedemptionResult>
+    var defaultRedeemOutcome: PairingCallOutcome<Void>
     var defaultConfirmOutcome: PairingCallOutcome<PairedMember>
     var defaultUnpairOutcome: UnpairOutcome
+    /// Awaited at the start of the call, so a test can hold the call open.
+    var onFetchProfile: (@Sendable () async -> Void)?
+    var onRedeemInvite: (@Sendable () async -> Void)?
 
     init(
         profileOutcomes: [PairingCallOutcome<DeviceTokenProfile>] = [],
-        redeemOutcomes: [PairingCallOutcome<RedemptionResult>] = [],
+        redeemOutcomes: [PairingCallOutcome<Void>] = [],
         confirmOutcomes: [PairingCallOutcome<PairedMember>] = [],
         unpairOutcomes: [UnpairOutcome] = [],
         defaultProfileOutcome: PairingCallOutcome<DeviceTokenProfile> = .success(
             DeviceTokenProfile(audience: "https://api.example.com"),
             apiDate: nil
         ),
-        defaultRedeemOutcome: PairingCallOutcome<RedemptionResult> = .success(
-            RedemptionResult(
-                memberID: "member-1",
-                organisationID: "org-1",
-                credentialID: "cred-1",
-                fingerprint: String(repeating: "a", count: 64),
-                scopes: ["api", "irc"]
-            ),
-            apiDate: nil
-        ),
+        defaultRedeemOutcome: PairingCallOutcome<Void> = .success((), apiDate: nil),
         defaultConfirmOutcome: PairingCallOutcome<PairedMember> = .success(
-            PairedMember(
-                userID: "member-1",
-                displayName: "Corin Tarrowmere",
-                email: "corin@example.com",
-                organisationName: "Example Fleet"
-            ),
+            PairedMember(userID: "member-1", displayName: "Corin Tarrowmere"),
             apiDate: nil
         ),
         defaultUnpairOutcome: UnpairOutcome = .revokedOnServer
@@ -80,91 +66,68 @@ final class FakePairingService: PairingService, @unchecked Sendable {
         try CorePairingLinkParser.parse(rawLink)
     }
 
-    func fetchTokenProfile(
-        api: String,
-        trustMode: PairingTrustMode
-    ) async -> PairingCallOutcome<DeviceTokenProfile> {
-        lock.withLock {
+    func fetchTokenProfile(link: ParsedPairingLink) async -> PairingCallOutcome<DeviceTokenProfile> {
+        if let hook = lock.withLock({ onFetchProfile }) {
+            await hook()
+        }
+        return lock.withLock {
             profileCallCount += 1
-            if !profileOutcomes.isEmpty {
-                return profileOutcomes.removeFirst()
-            }
-            return defaultProfileOutcome
+            return profileOutcomes.isEmpty ? defaultProfileOutcome : profileOutcomes.removeFirst()
         }
     }
 
-    func createOrLoadDeviceKey(existingReference: String?) async throws -> DeviceKeyMaterial {
+    func createDeviceKey() async throws -> DeviceKeyMaterial {
         lock.withLock {
-            if let existingReference {
-                return DeviceKeyMaterial(
-                    keyReference: existingReference,
-                    certificateDER: Data([0x30, 0x03]),
-                    fingerprint: fingerprintFor(reference: existingReference),
-                    storedInSecureEnclave: false
-                )
-            }
             keyCounter += 1
-            let reference = "fake-key-\(keyCounter)"
             return DeviceKeyMaterial(
-                keyReference: reference,
-                certificateDER: Data([0x30, 0x03, UInt8(keyCounter & 0xFF)]),
-                fingerprint: fingerprintFor(reference: reference),
+                keyReference: "fake-key-\(keyCounter)",
+                certificate: "fake-certificate-\(keyCounter)",
                 storedInSecureEnclave: false
             )
         }
     }
 
-    func deleteDeviceKey(reference: String) async {
+    func deleteDeviceKey(reference: String) async throws {
         lock.withLock {
             deletedKeyReferences.append(reference)
         }
     }
 
     func redeemInvite(
-        api: String,
-        trustMode: PairingTrustMode,
-        secrets: OpaquePairingSecrets,
+        link: ParsedPairingLink,
         deviceKey: DeviceKeyMaterial,
         deviceLabel: String
-    ) async -> PairingCallOutcome<RedemptionResult> {
-        lock.withLock {
+    ) async -> PairingCallOutcome<Void> {
+        if let hook = lock.withLock({ onRedeemInvite }) {
+            await hook()
+        }
+        return lock.withLock {
             redeemCalls.append(
                 RecordedRedeemCall(
-                    api: api,
-                    trustMode: trustMode,
+                    api: link.api,
+                    rawLink: link.rawLink,
                     keyReference: deviceKey.keyReference,
-                    fingerprint: deviceKey.fingerprint,
                     deviceLabel: deviceLabel
                 )
             )
-            if !redeemOutcomes.isEmpty {
-                return redeemOutcomes.removeFirst()
-            }
-            return defaultRedeemOutcome
+            return redeemOutcomes.isEmpty ? defaultRedeemOutcome : redeemOutcomes.removeFirst()
         }
     }
 
     func confirmIdentity(
-        api: String,
-        trustMode: PairingTrustMode,
+        link: ParsedPairingLink,
         deviceKey: DeviceKeyMaterial,
-        tokenProfile: DeviceTokenProfile,
-        serverDate: Date?
+        tokenProfile: DeviceTokenProfile
     ) async -> PairingCallOutcome<PairedMember> {
         lock.withLock {
             confirmCalls.append(
                 RecordedConfirmCall(
-                    api: api,
-                    trustMode: trustMode,
+                    api: link.api,
                     keyReference: deviceKey.keyReference,
-                    audience: tokenProfile.audience,
-                    serverDate: serverDate
+                    audience: tokenProfile.audience
                 )
             )
-            if !confirmOutcomes.isEmpty {
-                return confirmOutcomes.removeFirst()
-            }
-            return defaultConfirmOutcome
+            return confirmOutcomes.isEmpty ? defaultConfirmOutcome : confirmOutcomes.removeFirst()
         }
     }
 
@@ -176,30 +139,7 @@ final class FakePairingService: PairingService, @unchecked Sendable {
     ) async -> UnpairOutcome {
         lock.withLock {
             unpairCallCount += 1
-            if !unpairOutcomes.isEmpty {
-                return unpairOutcomes.removeFirst()
-            }
-            return defaultUnpairOutcome
+            return unpairOutcomes.isEmpty ? defaultUnpairOutcome : unpairOutcomes.removeFirst()
         }
-    }
-
-    func enqueueConfirmOutcomes(_ outcomes: [PairingCallOutcome<PairedMember>]) {
-        lock.withLock {
-            confirmOutcomes.append(contentsOf: outcomes)
-        }
-    }
-
-    func enqueueRedeemOutcomes(_ outcomes: [PairingCallOutcome<RedemptionResult>]) {
-        lock.withLock {
-            redeemOutcomes.append(contentsOf: outcomes)
-        }
-    }
-
-    private func fingerprintFor(reference: String) -> String {
-        let hex = reference.utf8.map { String(format: "%02x", $0) }.joined()
-        if hex.count >= 64 {
-            return String(hex.prefix(64))
-        }
-        return hex + String(repeating: "0", count: 64 - hex.count)
     }
 }

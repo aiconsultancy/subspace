@@ -12,14 +12,6 @@ struct SettingsView: View {
                     LabeledContent("Member", value: identity.member.displayName)
                         .accessibilityIdentifier("settings.memberName")
 
-                    if let email = identity.member.email, !email.isEmpty {
-                        LabeledContent("Email", value: email)
-                    }
-
-                    if let organisation = identity.member.organisationName, !organisation.isEmpty {
-                        LabeledContent("Organisation", value: organisation)
-                    }
-
                     LabeledContent("Deployment", value: identity.api)
                         .accessibilityIdentifier("settings.deploymentAPI")
                 }
@@ -92,17 +84,11 @@ struct SettingsView: View {
         caFingerprint: nil,
         deviceKey: DeviceKeyMaterial(
             keyReference: "preview-key",
-            certificateDER: Data(),
-            fingerprint: String(repeating: "a", count: 64),
+            certificate: "preview-certificate",
             storedInSecureEnclave: true
         ),
         tokenProfile: DeviceTokenProfile(audience: "https://api.example.com"),
-        member: PairedMember(
-            userID: "member-1",
-            displayName: "Corin Tarrowmere",
-            email: "corin@example.com",
-            organisationName: "Example Fleet"
-        ),
+        member: PairedMember(userID: "member-1", displayName: "Corin Tarrowmere"),
         pairedAt: Date()
     )
     let store = InMemoryPairingIdentityStore(confirmedIdentity: identity)

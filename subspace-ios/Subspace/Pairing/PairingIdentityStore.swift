@@ -13,14 +13,30 @@ struct PendingPairingIdentity: Codable, Equatable, Sendable {
     var redemptionSettled: Bool
 
     var trustMode: PairingTrustMode {
-        if let caFingerprint {
-            return .pinnedRoot(fingerprint: caFingerprint)
-        }
-        return .systemTrust
+        PairingTrustMode(caFingerprint: caFingerprint)
     }
 
     var expiresAt: Date {
         Date(timeIntervalSince1970: TimeInterval(expiresAtUnixSeconds))
+    }
+}
+
+/// The single pending Keychain item: the pending identity and the raw pairing link it redeems.
+///
+/// Storing both in one item means the identity can never be paired with another link's invite
+/// (REQ-04, REQ-12). The raw link never appears in `description` or `dump`.
+struct PendingPairingRecord: Codable, Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    var identity: PendingPairingIdentity
+    let rawLink: String
+
+    var description: String {
+        "PendingPairingRecord(api: \(identity.api))"
+    }
+
+    var debugDescription: String { description }
+
+    var customMirror: Mirror {
+        Mirror(self, children: ["identity": identity])
     }
 }
 
@@ -34,10 +50,7 @@ struct ConfirmedPairingIdentity: Codable, Equatable, Sendable {
     let pairedAt: Date
 
     var trustMode: PairingTrustMode {
-        if let caFingerprint {
-            return .pinnedRoot(fingerprint: caFingerprint)
-        }
-        return .systemTrust
+        PairingTrustMode(caFingerprint: caFingerprint)
     }
 }
 
@@ -56,20 +69,21 @@ protocol PairingIdentityStore: Sendable {
     func saveConfirmedIdentity(_ identity: ConfirmedPairingIdentity) throws
     func deleteConfirmedIdentity() throws
 
-    func loadPendingIdentity() throws -> PendingPairingIdentity?
-    func savePendingIdentity(
-        _ identity: PendingPairingIdentity,
-        inviteSecret: OpaquePairingSecrets?
-    ) throws
-    func loadPendingInviteSecret() throws -> OpaquePairingSecrets?
-    func deletePendingInviteSecret() throws
-    func deletePendingIdentity() throws
+    func loadPendingRecord() throws -> PendingPairingRecord?
+    func savePendingRecord(_ record: PendingPairingRecord) throws
+    func deletePendingRecord() throws
 
     func loadAbandonedKeyReferences() throws -> [String]
     func addAbandonedKeyReference(_ reference: String) throws
     func clearAbandonedKeyReferences() throws
 
     func wipeAll() throws
+}
+
+extension PairingIdentityStore {
+    func loadPendingIdentity() throws -> PendingPairingIdentity? {
+        try loadPendingRecord()?.identity
+    }
 }
 
 /// Low-level Keychain item operations abstracted so `KeychainPairingIdentityStore` can be
@@ -146,23 +160,6 @@ final class KeychainPairingIdentityStore: PairingIdentityStore, @unchecked Senda
         static let abandonedKeyRefs = "pairing.abandoned.keys"
     }
 
-    /// Atomic pending record binding the pending identity (including key reference and certificate)
-    /// and its invite secret in a single Keychain item (REQ-04, REQ-12).
-    private struct StoredPendingRecord: Codable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
-        let identity: PendingPairingIdentity
-        let invite: String?
-
-        var description: String {
-            "StoredPendingRecord(api: \(identity.api), hasInvite: \(invite != nil))"
-        }
-
-        var debugDescription: String { description }
-
-        var customMirror: Mirror {
-            Mirror(self, children: ["identity": identity, "hasInvite": invite != nil])
-        }
-    }
-
     private let service: String
     private let backing: any KeychainItemBacking
     private let encoder = JSONEncoder()
@@ -188,41 +185,15 @@ final class KeychainPairingIdentityStore: PairingIdentityStore, @unchecked Senda
         try deleteItem(account: Account.confirmedIdentity)
     }
 
-    func loadPendingIdentity() throws -> PendingPairingIdentity? {
-        try loadJSON(StoredPendingRecord.self, account: Account.pendingRecord)?.identity
+    func loadPendingRecord() throws -> PendingPairingRecord? {
+        try loadJSON(PendingPairingRecord.self, account: Account.pendingRecord)
     }
 
-    func savePendingIdentity(
-        _ identity: PendingPairingIdentity,
-        inviteSecret: OpaquePairingSecrets?
-    ) throws {
-        let record = StoredPendingRecord(
-            identity: identity,
-            invite: inviteSecret?.exposeInvite()
-        )
+    func savePendingRecord(_ record: PendingPairingRecord) throws {
         try saveJSON(record, account: Account.pendingRecord)
     }
 
-    func loadPendingInviteSecret() throws -> OpaquePairingSecrets? {
-        guard let record = try loadJSON(StoredPendingRecord.self, account: Account.pendingRecord),
-              let invite = record.invite,
-              !invite.isEmpty
-        else {
-            return nil
-        }
-        return OpaquePairingSecrets(invite: invite, headscaleKey: nil)
-    }
-
-    func deletePendingInviteSecret() throws {
-        guard let record = try loadJSON(StoredPendingRecord.self, account: Account.pendingRecord),
-              record.invite != nil
-        else {
-            return
-        }
-        try saveJSON(StoredPendingRecord(identity: record.identity, invite: nil), account: Account.pendingRecord)
-    }
-
-    func deletePendingIdentity() throws {
+    func deletePendingRecord() throws {
         try deleteItem(account: Account.pendingRecord)
     }
 
@@ -250,7 +221,7 @@ final class KeychainPairingIdentityStore: PairingIdentityStore, @unchecked Senda
             firstError = firstError ?? error
         }
         do {
-            try deletePendingIdentity()
+            try deletePendingRecord()
         } catch {
             firstError = firstError ?? error
         }
@@ -296,21 +267,20 @@ final class KeychainPairingIdentityStore: PairingIdentityStore, @unchecked Senda
     }
 }
 
-/// Thread-safe in-memory identity store for unit tests, previews, and simulator smoke tests.
+/// Thread-safe in-memory identity store for unit tests, previews and simulator smoke tests.
 final class InMemoryPairingIdentityStore: PairingIdentityStore, @unchecked Sendable {
     private let lock = NSLock()
     private var confirmedIdentity: ConfirmedPairingIdentity?
-    private var pendingRecord: (identity: PendingPairingIdentity, invite: OpaquePairingSecrets?)?
+    private var pendingRecord: PendingPairingRecord?
     private var abandonedKeyReferences: [String] = []
 
     init(
         confirmedIdentity: ConfirmedPairingIdentity? = nil,
-        pendingIdentity: PendingPairingIdentity? = nil,
-        pendingInviteSecret: OpaquePairingSecrets? = nil,
+        pendingRecord: PendingPairingRecord? = nil,
         abandonedKeyReferences: [String] = []
     ) {
         self.confirmedIdentity = confirmedIdentity
-        self.pendingRecord = pendingIdentity.map { ($0, pendingInviteSecret) }
+        self.pendingRecord = pendingRecord
         self.abandonedKeyReferences = abandonedKeyReferences
     }
 
@@ -326,35 +296,16 @@ final class InMemoryPairingIdentityStore: PairingIdentityStore, @unchecked Senda
         lock.withLock { confirmedIdentity = nil }
     }
 
-    func loadPendingIdentity() throws -> PendingPairingIdentity? {
-        lock.withLock { pendingRecord?.identity }
+    func loadPendingRecord() throws -> PendingPairingRecord? {
+        lock.withLock { pendingRecord }
     }
 
-    func savePendingIdentity(
-        _ identity: PendingPairingIdentity,
-        inviteSecret: OpaquePairingSecrets?
-    ) throws {
-        lock.withLock {
-            pendingRecord = (identity, inviteSecret)
-        }
+    func savePendingRecord(_ record: PendingPairingRecord) throws {
+        lock.withLock { pendingRecord = record }
     }
 
-    func loadPendingInviteSecret() throws -> OpaquePairingSecrets? {
-        lock.withLock { pendingRecord?.invite }
-    }
-
-    func deletePendingInviteSecret() throws {
-        lock.withLock {
-            if let current = pendingRecord {
-                pendingRecord = (current.identity, nil)
-            }
-        }
-    }
-
-    func deletePendingIdentity() throws {
-        lock.withLock {
-            pendingRecord = nil
-        }
+    func deletePendingRecord() throws {
+        lock.withLock { pendingRecord = nil }
     }
 
     func loadAbandonedKeyReferences() throws -> [String] {

@@ -4,112 +4,72 @@ import Foundation
 enum PairingTrustMode: Equatable, Sendable {
     case systemTrust
     case pinnedRoot(fingerprint: String)
-}
 
-/// Typed certificate validation failures (REQ-02).
-enum PairingCertificateError: Equatable, Sendable {
-    /// With a pinned root, the server chain ended without a self-signed root.
-    case missingRootInChain
-    /// With a pinned root, the server chain ended in a root other than the pinned fingerprint.
-    case rootMismatch
-    /// Without a pinned root, the chain is untrusted or incomplete.
-    case untrustedOrIncompleteChain
-    /// Another TLS failure such as an expired certificate or a wrong host name.
-    case invalidCertificate
-
-    /// User-facing explanation tailored to the active trust mode (REQ-02).
-    func userMessage(for trustMode: PairingTrustMode) -> String {
-        switch trustMode {
-        case .pinnedRoot:
-            switch self {
-            case .missingRootInChain:
-                return "The deployment's servers did not send the private root certificate. Ask your deployment's administrator to configure the servers to send it. A new pairing link will not help."
-            case .rootMismatch, .untrustedOrIncompleteChain, .invalidCertificate:
-                return "The server's certificate is not valid. Ask your deployment's administrator to check the server certificate chain or the pinned root."
-            }
-        case .systemTrust:
-            switch self {
-            case .untrustedOrIncompleteChain, .missingRootInChain, .rootMismatch:
-                return "The server's certificate is not trusted. Install the private root certificate from your deployment's administrator, never from this failed connection. If you install it by hand, enable it under Settings › General › About › Certificate Trust Settings. A root installed by device management needs no separate trust step."
-            case .invalidCertificate:
-                return "The server's certificate is not valid. Ask your deployment's administrator to check the server certificate."
-            }
+    init(caFingerprint: String?) {
+        if let caFingerprint {
+            self = .pinnedRoot(fingerprint: caFingerprint)
+        } else {
+            self = .systemTrust
         }
     }
 }
 
-/// Opaque container for pairing link secrets (invite and optional Headscale pre-auth key).
+/// Certificate failures the core reports separately from network failures (REQ-02).
 ///
-/// Redacts all secret material from `String(describing:)`, `String(reflecting:)`, and `dump(_:)`.
-final class OpaquePairingSecrets: Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
-    private let inviteProvider: @Sendable () -> String
-    private let keyProvider: @Sendable () -> String?
+/// Without a pinned root the core cannot tell an untrusted chain from a network failure, so that
+/// case arrives as `PairingCallOutcome.unknown` and gets the install advice there.
+enum PairingCertificateError: Equatable, Sendable {
+    /// With a pinned root, the server chain ended without a self-signed root.
+    case missingRoot
+    /// With a pinned root, the server chain ended in a root other than the pinned fingerprint.
+    case rootMismatch
 
-    init(invite: String, headscaleKey: String? = nil) {
-        self.inviteProvider = { invite }
-        self.keyProvider = { headscaleKey }
+    /// User-facing explanation tailored to the active trust mode (REQ-02).
+    func userMessage(for trustMode: PairingTrustMode) -> String {
+        switch (trustMode, self) {
+        case (.pinnedRoot, .missingRoot):
+            return "The deployment's servers did not send the private root certificate. Ask your deployment's administrator to configure the servers to send it. A new pairing link will not help."
+        case (.pinnedRoot, .rootMismatch):
+            return "The server's certificate is not valid. Ask your deployment's administrator to check the server certificate chain or the pinned root."
+        case (.systemTrust, _):
+            return "The server's certificate is not valid. Ask your deployment's administrator to check the server certificate."
+        }
     }
-
-    init(
-        inviteProvider: @escaping @Sendable () -> String,
-        keyProvider: @escaping @Sendable () -> String?
-    ) {
-        self.inviteProvider = inviteProvider
-        self.keyProvider = keyProvider
-    }
-
-    /// Exposes the invite only at the Keychain or API redemption boundary.
-    func exposeInvite() -> String {
-        inviteProvider()
-    }
-
-    /// Exposes the optional Headscale pre-auth key only at the Keychain or network join boundary.
-    func exposeHeadscaleKey() -> String? {
-        keyProvider()
-    }
-
-    var description: String { "OpaquePairingSecrets(<redacted>)" }
-    var debugDescription: String { "OpaquePairingSecrets(<redacted>)" }
-    var customMirror: Mirror { Mirror(self, children: EmptyCollection()) }
 }
 
-/// Parsed, validated fields of a `subspace://pair#…` link (REQ-02).
+/// A validated `subspace://pair#…` link: a thin wrapper over the core `PairingLink` (REQ-02).
+///
+/// Keeps the raw link so the pending record can persist it and the core can rebuild the link for
+/// each request. Neither the raw link nor the secrets appear in `description` or `dump`.
 struct ParsedPairingLink: Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
-    let api: String
-    let expiresAtUnixSeconds: UInt64
-    let control: String?
-    let caFingerprint: String?
-    let hasHeadscaleKey: Bool
-    let secrets: OpaquePairingSecrets
+    let core: PairingLink
+    let rawLink: String
+
+    var api: String { core.api() }
+    var expiresAtUnixSeconds: UInt64 { core.expiresAt() }
+    var caFingerprint: String? { core.caFingerprint() }
+    var hasHeadscaleKey: Bool { core.secrets().exposeKey() != nil }
+
+    var host: String {
+        URLComponents(string: api)?.host ?? api
+    }
 
     var expiresAt: Date {
         Date(timeIntervalSince1970: TimeInterval(expiresAtUnixSeconds))
     }
 
     var trustMode: PairingTrustMode {
-        if let caFingerprint {
-            return .pinnedRoot(fingerprint: caFingerprint)
-        }
-        return .systemTrust
+        PairingTrustMode(caFingerprint: caFingerprint)
     }
 
     var description: String {
-        "ParsedPairingLink(api: \(api), expiresAt: \(expiresAtUnixSeconds), hasControl: \(control != nil), hasCA: \(caFingerprint != nil), hasHeadscaleKey: \(hasHeadscaleKey))"
+        "ParsedPairingLink(api: \(api), expiresAt: \(expiresAtUnixSeconds), hasCA: \(caFingerprint != nil))"
     }
 
     var debugDescription: String { description }
 
     var customMirror: Mirror {
-        Mirror(
-            self,
-            children: [
-                "api": api,
-                "expiresAtUnixSeconds": expiresAtUnixSeconds,
-                "control": control as Any,
-                "caFingerprint": caFingerprint as Any,
-                "hasHeadscaleKey": hasHeadscaleKey,
-            ]
-        )
+        Mirror(self, children: ["api": api, "expiresAtUnixSeconds": expiresAtUnixSeconds])
     }
 }
 
@@ -146,18 +106,6 @@ enum PairingLinkParseError: Error, Equatable, Sendable {
 /// Token profile read from `GET /api/v1/pairing` (REQ-04).
 struct DeviceTokenProfile: Codable, Equatable, Sendable {
     let audience: String
-    let tokenType: String
-    let maxLifetimeSeconds: Int
-
-    init(
-        audience: String,
-        tokenType: String = "subspace-device+jwt",
-        maxLifetimeSeconds: Int = 300
-    ) {
-        self.audience = audience
-        self.tokenType = tokenType
-        self.maxLifetimeSeconds = maxLifetimeSeconds
-    }
 }
 
 /// Reference to the device's P-256 key and self-signed certificate.
@@ -165,53 +113,31 @@ struct DeviceTokenProfile: Codable, Equatable, Sendable {
 /// The private key itself never leaves the Secure Enclave or Keychain (REQ-12).
 struct DeviceKeyMaterial: Codable, Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
     let keyReference: String
-    let certificateDER: Data
-    let fingerprint: String
+    let certificate: String
     let storedInSecureEnclave: Bool
 
     var description: String {
-        "DeviceKeyMaterial(fingerprint: \(fingerprint), secureEnclave: \(storedInSecureEnclave))"
+        "DeviceKeyMaterial(secureEnclave: \(storedInSecureEnclave))"
     }
 
     var debugDescription: String { description }
-}
-
-/// Result returned by a successful invite redemption (`POST /api/v1/pairing/redeem`).
-struct RedemptionResult: Codable, Equatable, Sendable {
-    let memberID: String
-    let organisationID: String
-    let credentialID: String
-    let fingerprint: String
-    let scopes: [String]
 }
 
 /// Authenticated member returned by `GET /api/v1/me`.
 struct PairedMember: Codable, Equatable, Sendable {
     let userID: String
     let displayName: String
-    let email: String?
-    let organisationName: String?
-
-    init(
-        userID: String,
-        displayName: String,
-        email: String? = nil,
-        organisationName: String? = nil
-    ) {
-        self.userID = userID
-        self.displayName = displayName
-        self.email = email
-        self.organisationName = organisationName
-    }
 }
 
-/// Typed outcome of a pairing API call, carrying the API's `Date` header when readable.
+/// Typed outcome of one pairing API call, carrying the API's `Date` header when readable.
 enum PairingCallOutcome<Value: Sendable>: Sendable {
     case success(Value, apiDate: Date?)
-    case definiteRefusal(statusCode: Int, problemType: String?, apiDate: Date?)
+    /// A definite 4xx other than 408 and 429 that is not one of the cases below.
+    case definiteRefusal(statusCode: Int, apiDate: Date?)
     case inviteUnusable(apiDate: Date?)
     case deviceRevoked(apiDate: Date?)
     case certificateError(PairingCertificateError)
+    /// A network failure, a 5xx, a 408 or a 429: the request may or may not have taken effect.
     case unknown(apiDate: Date?)
 }
 

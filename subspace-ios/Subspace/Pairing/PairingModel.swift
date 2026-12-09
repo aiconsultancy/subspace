@@ -72,6 +72,7 @@ enum PairingState: Equatable, Sendable {
 final class PairingModel {
     static let expirySkewAllowanceSeconds: TimeInterval = 5 * 60
     static let sharedBudgetDuration: Duration = .seconds(15 * 60)
+    static let systemTrustAdvice = "If the deployment uses a private root certificate, install it from your deployment's administrator, never from this failed connection. If you install it by hand, enable it under Settings › General › About › Certificate Trust Settings. A root installed by device management needs no separate trust step."
     static let administratorRecoveryText = "If pairing still cannot be confirmed, ask an administrator to confirm that the original invite can no longer be redeemed and that this pending device is not active before trying a new link."
 
     private let service: any PairingService
@@ -133,8 +134,8 @@ final class PairingModel {
     /// Loads stored state and resumes any pending redemption with a fresh 15-minute budget on launch.
     func restoreOnLaunch() async {
         loadInitialStateSync()
-        if case .confirming(let pending, _) = state {
-            await reconcilePendingIdentity(pending)
+        if case .confirming = state, let record = try? store.loadPendingRecord() {
+            await reconcilePendingRecord(record)
         }
     }
 
@@ -218,10 +219,10 @@ final class PairingModel {
     /// Starts a fresh 15-minute monotonic budget and resumes reconciling the pending identity (REQ-04).
     func checkAgain() async {
         transientBanner = nil
-        guard let pending = (try? store.loadPendingIdentity()) ?? pendingIdentity else {
+        guard let record = try? store.loadPendingRecord() else {
             return
         }
-        await reconcilePendingIdentity(pending)
+        await reconcilePendingRecord(record)
     }
 
     /// Wipes identity and local pairing state on a definitive `device-revoked` refusal (REQ-09).
@@ -308,7 +309,7 @@ final class PairingModel {
         )
         state = .fetchingProfile(api: link.api, expiryDeadline: initialDeadline)
 
-        let profileOutcome = await service.fetchTokenProfile(api: link.api, trustMode: link.trustMode)
+        let profileOutcome = await service.fetchTokenProfile(link: link)
 
         switch profileOutcome {
         case .success(let tokenProfile, let apiDate):
@@ -335,7 +336,7 @@ final class PairingModel {
 
             let deviceKey: DeviceKeyMaterial
             do {
-                deviceKey = try await service.createOrLoadDeviceKey(existingReference: nil)
+                deviceKey = try await service.createDeviceKey()
             } catch {
                 restoreOrFailUnpaired(
                     PairingNotice(
@@ -357,11 +358,12 @@ final class PairingModel {
                 redemptionSettled: false
             )
 
-            // REQ-04: store the pending identity BEFORE redeeming.
+            // REQ-04: store the pending identity and its link in one item BEFORE redeeming.
+            let record = PendingPairingRecord(identity: pending, rawLink: link.rawLink)
             do {
-                try store.savePendingIdentity(pending, inviteSecret: link.secrets)
+                try store.savePendingRecord(record)
             } catch {
-                await service.deleteDeviceKey(reference: deviceKey.keyReference)
+                try? await service.deleteDeviceKey(reference: deviceKey.keyReference)
                 restoreOrFailUnpaired(
                     PairingNotice(
                         kind: .error,
@@ -371,7 +373,7 @@ final class PairingModel {
                 return
             }
 
-            await reconcilePendingIdentity(pending, initialServerDate: apiDate)
+            await reconcilePendingRecord(record)
 
         case .certificateError(let certError):
             // REQ-02: stop before any credential is sent.
@@ -393,32 +395,34 @@ final class PairingModel {
                 )
             )
 
-        case .definiteRefusal(let statusCode, _, _):
+        case .definiteRefusal(let statusCode, _):
             let message = statusCode == 404
                 ? "This deployment does not support device pairing."
                 : "Could not start pairing with the deployment (HTTP \(statusCode))."
             restoreOrFailUnpaired(PairingNotice(kind: .error, message: message))
 
         case .unknown:
-            restoreOrFailUnpaired(
-                PairingNotice(
-                    kind: .error,
-                    message: "Could not reach \(link.api). Check your network connection and try again."
-                )
-            )
+            // REQ-02: without a pin the core cannot tell an untrusted chain from a network
+            // failure, so the first request's failure carries the install-and-trust advice.
+            var message = "Could not reach \(link.host). Check your network connection and try again."
+            if case .systemTrust = link.trustMode {
+                message += " " + Self.systemTrustAdvice
+            }
+            restoreOrFailUnpaired(PairingNotice(kind: .error, message: message))
         }
     }
 
-    private func reconcilePendingIdentity(
-        _ initialPending: PendingPairingIdentity,
-        initialServerDate: Date? = nil
-    ) async {
+    private func reconcilePendingRecord(_ record: PendingPairingRecord) async {
         guard !isReconciling else { return }
         isReconciling = true
         defer { isReconciling = false }
 
-        var pending = initialPending
-        var latestServerDate = initialServerDate
+        var pending = record.identity
+        // The loop redeems and confirms only with the link stored in its own pending record.
+        guard let link = try? service.parseLink(record.rawLink) else {
+            enterUnresolved(pending: pending)
+            return
+        }
         let budgetStart = monotonicClock.now()
         let budgetDeadline = budgetStart + Self.sharedBudgetDuration
         var retryAttempt = 0
@@ -430,44 +434,37 @@ final class PairingModel {
 
         while !Task.isCancelled {
             // Check whether the invite still needs redemption.
-            if !pending.redemptionSettled, let inviteSecret = try? store.loadPendingInviteSecret() {
+            if !pending.redemptionSettled {
                 let redeemOutcome = await service.redeemInvite(
-                    api: pending.api,
-                    trustMode: pending.trustMode,
-                    secrets: inviteSecret,
+                    link: link,
                     deviceKey: pending.deviceKey,
                     deviceLabel: pending.deviceLabel
                 )
 
                 switch redeemOutcome {
-                case .success(_, let apiDate):
-                    latestServerDate = apiDate ?? latestServerDate
+                case .success:
                     pending.redemptionSettled = true
-                    try? store.deletePendingInviteSecret()
-                    try? store.savePendingIdentity(pending, inviteSecret: nil)
+                    try? store.savePendingRecord(PendingPairingRecord(identity: pending, rawLink: record.rawLink))
                     state = .confirming(
                         pending: pending,
                         statusMessage: "Confirming device identity with \(pending.api)…"
                     )
 
-                case .inviteUnusable(let apiDate):
+                case .inviteUnusable:
                     // REQ-04: pairing-invite-unusable settles the invite, not the device.
-                    latestServerDate = apiDate ?? latestServerDate
                     pending.inviteRefusedAsUnusable = true
                     pending.redemptionSettled = true
-                    try? store.deletePendingInviteSecret()
-                    try? store.savePendingIdentity(pending, inviteSecret: nil)
+                    try? store.savePendingRecord(PendingPairingRecord(identity: pending, rawLink: record.rawLink))
                     state = .confirming(
                         pending: pending,
                         statusMessage: "Checking whether this device was already paired…"
                     )
 
-                case .definiteRefusal(_, _, let apiDate):
+                case .definiteRefusal:
                     // REQ-04: any other definite answer (e.g. 400 or 409) does not discard the
                     // pending key; continue by confirming with GET /api/v1/me within the budget.
-                    latestServerDate = apiDate ?? latestServerDate
                     pending.redemptionSettled = true
-                    try? store.savePendingIdentity(pending, inviteSecret: nil)
+                    try? store.savePendingRecord(PendingPairingRecord(identity: pending, rawLink: record.rawLink))
                     state = .confirming(
                         pending: pending,
                         statusMessage: "Confirming device identity with \(pending.api)…"
@@ -486,18 +483,14 @@ final class PairingModel {
                     )
                     return
 
-                case .unknown(let apiDate):
-                    latestServerDate = apiDate ?? latestServerDate
+                case .unknown:
                     // Response may have been lost after commit: check with a freshly signed /me.
-                    let checkResult = await performConfirmStep(
-                        pending: pending,
-                        serverDate: latestServerDate
-                    )
+                    let checkResult = await performConfirmStep(pending: pending, link: link)
                     switch checkResult {
                     case .confirmed, .revoked, .unlockedNewLink, .certificateFailure:
                         return
-                    case .continueRetrying(let updatedDate):
-                        latestServerDate = updatedDate ?? latestServerDate
+                    case .continueRetrying:
+                        break
                     }
 
                     if !(await sleepWithinBudget(attempt: retryAttempt, deadline: budgetDeadline)) {
@@ -510,15 +503,12 @@ final class PairingModel {
             }
 
             // Confirm with a freshly signed GET /api/v1/me.
-            let confirmResult = await performConfirmStep(
-                pending: pending,
-                serverDate: latestServerDate
-            )
+            let confirmResult = await performConfirmStep(pending: pending, link: link)
             switch confirmResult {
             case .confirmed, .revoked, .unlockedNewLink, .certificateFailure:
                 return
-            case .continueRetrying(let updatedDate):
-                latestServerDate = updatedDate ?? latestServerDate
+            case .continueRetrying:
+                break
             }
 
             if !(await sleepWithinBudget(attempt: retryAttempt, deadline: budgetDeadline)) {
@@ -534,19 +524,17 @@ final class PairingModel {
         case revoked
         case unlockedNewLink
         case certificateFailure
-        case continueRetrying(apiDate: Date?)
+        case continueRetrying
     }
 
     private func performConfirmStep(
         pending: PendingPairingIdentity,
-        serverDate: Date?
+        link: ParsedPairingLink
     ) async -> ConfirmStepResult {
         let confirmOutcome = await service.confirmIdentity(
-            api: pending.api,
-            trustMode: pending.trustMode,
+            link: link,
             deviceKey: pending.deviceKey,
-            tokenProfile: pending.tokenProfile,
-            serverDate: serverDate
+            tokenProfile: pending.tokenProfile
         )
 
         switch confirmOutcome {
@@ -561,19 +549,19 @@ final class PairingModel {
             )
             let previousConfirmed = try? store.loadConfirmedIdentity()
             try? store.saveConfirmedIdentity(confirmed)
-            try? store.deletePendingIdentity()
+            try? store.deletePendingRecord()
 
             // REQ-04: delete any previously abandoned pending keys only once a later pairing is confirmed.
             if let abandonedRefs = try? store.loadAbandonedKeyReferences() {
                 for reference in abandonedRefs where reference != confirmed.deviceKey.keyReference {
-                    await service.deleteDeviceKey(reference: reference)
+                    try? await service.deleteDeviceKey(reference: reference)
                 }
                 try? store.clearAbandonedKeyReferences()
             }
             if let previous = previousConfirmed,
                previous.deviceKey.keyReference != confirmed.deviceKey.keyReference
             {
-                await service.deleteDeviceKey(reference: previous.deviceKey.keyReference)
+                try? await service.deleteDeviceKey(reference: previous.deviceKey.keyReference)
             }
 
             state = .paired(confirmed)
@@ -583,19 +571,19 @@ final class PairingModel {
             await handleDeviceRevoked()
             return .revoked
 
-        case .definiteRefusal(let statusCode, _, let apiDate):
+        case .definiteRefusal(let statusCode, _):
             if statusCode == 401 && pending.inviteRefusedAsUnusable {
                 // REQ-04: invite refused as unusable AND fresh /me returned 401 -> unlock new link.
                 // Keep the abandoned pending key until a later pairing is confirmed.
                 try? store.addAbandonedKeyReference(pending.deviceKey.keyReference)
-                try? store.deletePendingIdentity()
+                try? store.deletePendingRecord()
                 state = .inviteUnusable(
                     message: "This invite can no longer be used. Request a new pairing link from Desktop and try again."
                 )
                 return .unlockedNewLink
             }
             // A /me 401 alone (without inviteUnusable) or other refusal never unlocks a replacement link.
-            return .continueRetrying(apiDate: apiDate)
+            return .continueRetrying
 
         case .certificateError(let certError):
             let message = certError.userMessage(for: pending.trustMode)
@@ -606,11 +594,8 @@ final class PairingModel {
             )
             return .certificateFailure
 
-        case .inviteUnusable(let apiDate):
-            return .continueRetrying(apiDate: apiDate)
-
-        case .unknown(let apiDate):
-            return .continueRetrying(apiDate: apiDate)
+        case .inviteUnusable, .unknown:
+            return .continueRetrying
         }
     }
 
@@ -672,7 +657,7 @@ final class PairingModel {
             references.formUnion(abandoned)
         }
         for reference in references {
-            await service.deleteDeviceKey(reference: reference)
+            try? await service.deleteDeviceKey(reference: reference)
         }
     }
 }

@@ -3,8 +3,7 @@ import XCTest
 
 @MainActor
 final class PairingModelTests: XCTestCase {
-    private let baseNow = Date(timeIntervalSince1970: 1_800_000_000)
-    private let validInvite = "spair1.0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_"
+    private let baseNow = pairingTestNow
 
     private func makeLink(
         api: String = "https%3A%2F%2Fapi.example.com",
@@ -12,7 +11,7 @@ final class PairingModelTests: XCTestCase {
         version: String = "1",
         extra: String = ""
     ) -> String {
-        "subspace://pair#v=\(version)&api=\(api)&invite=\(validInvite)&exp=\(exp)\(extra)"
+        pairingTestLink(api: api, exp: exp, version: version, extra: extra)
     }
 
     private func makeHarness(
@@ -117,7 +116,7 @@ final class PairingModelTests: XCTestCase {
         XCTAssertEqual(service.confirmCalls.count, 1)
 
         XCTAssertNil(try store.loadPendingIdentity())
-        XCTAssertNil(try store.loadPendingInviteSecret())
+        XCTAssertNil(try store.loadPendingRecord())
 
         let confirmed = try XCTUnwrap(try store.loadConfirmedIdentity())
         XCTAssertEqual(confirmed.member.displayName, "Corin Tarrowmere")
@@ -138,26 +137,17 @@ final class PairingModelTests: XCTestCase {
         XCTAssertTrue(model.isPaired)
         XCTAssertEqual(model.confirmedIdentity?.member.displayName, "Corin Tarrowmere")
         XCTAssertNil(try store.loadPendingIdentity())
-        XCTAssertNil(try store.loadPendingInviteSecret())
+        XCTAssertNil(try store.loadPendingRecord())
     }
 
     func testInviteUnusableWithMe401UnlocksNewLinkAndDeletesAbandonedKeyAfterNextSuccess() async throws {
         let service = FakePairingService(
             redeemOutcomes: [
                 .inviteUnusable(apiDate: baseNow),
-                .success(
-                    RedemptionResult(
-                        memberID: "m1",
-                        organisationID: "o1",
-                        credentialID: "c2",
-                        fingerprint: String(repeating: "b", count: 64),
-                        scopes: ["api", "irc"]
-                    ),
-                    apiDate: baseNow
-                ),
+                .success((), apiDate: baseNow),
             ],
             confirmOutcomes: [
-                .definiteRefusal(statusCode: 401, problemType: "about:blank", apiDate: baseNow),
+                .definiteRefusal(statusCode: 401, apiDate: baseNow),
                 .success(PairedMember(userID: "m1", displayName: "Corin Tarrowmere"), apiDate: baseNow),
             ]
         )
@@ -170,7 +160,7 @@ final class PairingModelTests: XCTestCase {
         }
         XCTAssertTrue(message.contains("can no longer be used"))
         XCTAssertNil(try store.loadPendingIdentity())
-        XCTAssertNil(try store.loadPendingInviteSecret())
+        XCTAssertNil(try store.loadPendingRecord())
         // Abandoned pending key is NOT deleted until a later pairing is confirmed (REQ-04).
         XCTAssertEqual(try store.loadAbandonedKeyReferences(), ["fake-key-1"])
         XCTAssertTrue(service.deletedKeyReferences.isEmpty)
@@ -204,19 +194,10 @@ final class PairingModelTests: XCTestCase {
         let service = FakePairingService(
             redeemOutcomes: [
                 .unknown(apiDate: nil),
-                .success(
-                    RedemptionResult(
-                        memberID: "m1",
-                        organisationID: "o1",
-                        credentialID: "c1",
-                        fingerprint: String(repeating: "a", count: 64),
-                        scopes: ["api", "irc"]
-                    ),
-                    apiDate: baseNow
-                ),
+                .success((), apiDate: baseNow),
             ],
             confirmOutcomes: [
-                .definiteRefusal(statusCode: 401, problemType: "about:blank", apiDate: baseNow),
+                .definiteRefusal(statusCode: 401, apiDate: baseNow),
                 .success(PairedMember(userID: "m1", displayName: "Corin Tarrowmere"), apiDate: baseNow),
             ]
         )
@@ -246,7 +227,7 @@ final class PairingModelTests: XCTestCase {
             return XCTFail("Expected unresolved state, got \(model.state)")
         }
         XCTAssertEqual(try store.loadPendingIdentity(), pending)
-        XCTAssertNotNil(try store.loadPendingInviteSecret())
+        XCTAssertEqual(try store.loadPendingRecord()?.rawLink, makeLink())
 
         // Now API recovers; tapping Check again starts a fresh 15-minute budget and confirms!
         service.defaultConfirmOutcome = .success(
@@ -263,16 +244,7 @@ final class PairingModelTests: XCTestCase {
         let service = FakePairingService(
             redeemOutcomes: [
                 .unknown(apiDate: nil),
-                .success(
-                    RedemptionResult(
-                        memberID: "m1",
-                        organisationID: "o1",
-                        credentialID: "c1",
-                        fingerprint: String(repeating: "a", count: 64),
-                        scopes: ["api", "irc"]
-                    ),
-                    apiDate: baseNow.addingTimeInterval(3600)
-                ),
+                .success((), apiDate: baseNow.addingTimeInterval(3600)),
             ],
             confirmOutcomes: [
                 .unknown(apiDate: nil),
@@ -303,7 +275,7 @@ final class PairingModelTests: XCTestCase {
 
     func testOtherDefiniteRefusalContinuesConfirmingWithMe() async throws {
         let service = FakePairingService(
-            redeemOutcomes: [.definiteRefusal(statusCode: 409, problemType: "urn:subspace:problem:credential-conflict", apiDate: baseNow)],
+            redeemOutcomes: [.definiteRefusal(statusCode: 409, apiDate: baseNow)],
             confirmOutcomes: [.success(PairedMember(userID: "m1", displayName: "Corin Tarrowmere"), apiDate: baseNow)]
         )
         let (model, _, _, _, _, _) = makeHarness(service: service)
@@ -402,7 +374,7 @@ final class PairingModelTests: XCTestCase {
     func testPinnedRootMissingRootMessageNeverOffersInstall() async throws {
         let fingerprint = String(repeating: "a", count: 64)
         let service = FakePairingService(
-            profileOutcomes: [.certificateError(.missingRootInChain)]
+            profileOutcomes: [.certificateError(.missingRoot)]
         )
         let (model, _, store, _, _, _) = makeHarness(service: service)
 
@@ -419,10 +391,8 @@ final class PairingModelTests: XCTestCase {
         XCTAssertFalse(message.localizedCaseInsensitiveContains("install"))
     }
 
-    func testSystemTrustUntrustedChainOffersInstallAdvice() async throws {
-        let service = FakePairingService(
-            profileOutcomes: [.certificateError(.untrustedOrIncompleteChain)]
-        )
+    func testSystemTrustConnectionFailureOffersInstallAdvice() async throws {
+        let service = FakePairingService(profileOutcomes: [.unknown(apiDate: nil)])
         let (model, _, _, _, _, _) = makeHarness(service: service)
 
         await model.openLink(makeLink())
@@ -451,193 +421,50 @@ final class PairingModelTests: XCTestCase {
         XCTAssertTrue(deadline.isExpired(wallNow: baseNow.addingTimeInterval(121), monotonicNow: .seconds(10)))
     }
 
-    func testOpaquePairingSecretsRedactsInDescriptionsAndDump() {
-        let secret = OpaquePairingSecrets(invite: validInvite, headscaleKey: "hskey-secret")
-        let descriptions = [String(describing: secret), String(reflecting: secret)]
+    func testLinkAndPendingRecordRedactSecretsInDescriptionsAndDump() throws {
+        let link = try CorePairingLinkParser.parse(makeLink())
+        let record = pairingTestPendingRecord(rawLink: makeLink())
+        var texts = [String(describing: link), String(reflecting: link), String(describing: record), String(reflecting: record)]
         var dumped = ""
-        dump(secret, to: &dumped)
-        for text in descriptions + [dumped] {
-            XCTAssertFalse(text.contains(validInvite))
-            XCTAssertFalse(text.contains("hskey-secret"))
+        dump(link, to: &dumped)
+        dump(record, to: &dumped)
+        texts.append(dumped)
+        for text in texts {
+            XCTAssertFalse(text.contains(pairingTestInvite))
         }
     }
 
     // MARK: - Atomic pending Keychain write & wipe errors (REQ-04, REQ-09)
 
-    func testSavePendingIdentityIsAtomicSingleKeychainWriteAndSurvivesSecondWriteFailure() throws {
+    func testPendingRecordIsOneKeychainWriteAndAFailedWriteLeavesNothing() throws {
         let backing = FakeKeychainBacking()
         backing.failOnWriteNumber = 2
         let store = KeychainPairingIdentityStore(service: "com.example.subspace.tests", backing: backing)
+        let record = pairingTestPendingRecord(keyReference: "key-atomic-1")
 
-        let pending = PendingPairingIdentity(
-            api: "https://api.example.com",
-            caFingerprint: nil,
-            expiresAtUnixSeconds: 1_800_000_300,
-            deviceKey: DeviceKeyMaterial(
-                keyReference: "key-atomic-1",
-                certificateDER: Data([0x30, 0x03, 0x01]),
-                fingerprint: String(repeating: "a", count: 64),
-                storedInSecureEnclave: false
-            ),
-            tokenProfile: DeviceTokenProfile(audience: "https://api.example.com"),
-            deviceLabel: "iPhone (Test Phone)",
-            inviteRefusedAsUnusable: false,
-            redemptionSettled: false
-        )
-
-        // With a single atomic Keychain item, a failure injected on the 2nd write is never hit.
-        try store.savePendingIdentity(pending, inviteSecret: OpaquePairingSecrets(invite: validInvite))
+        try store.savePendingRecord(record)
         XCTAssertEqual(backing.writeCount, 1)
-        XCTAssertEqual(try store.loadPendingIdentity(), pending)
-        XCTAssertEqual(try store.loadPendingInviteSecret()?.exposeInvite(), validInvite)
+        XCTAssertEqual(try store.loadPendingRecord(), record)
 
-        // If the single write fails, neither the pending identity nor the invite is left behind.
         let failingBacking = FakeKeychainBacking()
         failingBacking.failOnWriteNumber = 1
         let failingStore = KeychainPairingIdentityStore(service: "com.example.subspace.tests", backing: failingBacking)
-        XCTAssertThrowsError(
-            try failingStore.savePendingIdentity(pending, inviteSecret: OpaquePairingSecrets(invite: validInvite))
-        )
-        XCTAssertNil(try failingStore.loadPendingIdentity())
-        XCTAssertNil(try failingStore.loadPendingInviteSecret())
+        XCTAssertThrowsError(try failingStore.savePendingRecord(record))
+        XCTAssertNil(try failingStore.loadPendingRecord())
     }
 
     func testKeychainWipeAllAttemptsAllDeletionsAndSurfacesDeleteFailure() throws {
         let backing = FakeKeychainBacking()
         let store = KeychainPairingIdentityStore(service: "com.example.subspace.tests", backing: backing)
-
-        let key = DeviceKeyMaterial(
-            keyReference: "key-wipe-1",
-            certificateDER: Data([0x30, 0x03]),
-            fingerprint: String(repeating: "b", count: 64),
-            storedInSecureEnclave: false
-        )
-        let confirmed = ConfirmedPairingIdentity(
-            api: "https://api.example.com",
-            caFingerprint: nil,
-            deviceKey: key,
-            tokenProfile: DeviceTokenProfile(audience: "https://api.example.com"),
-            member: PairedMember(userID: "u1", displayName: "Corin Tarrowmere"),
-            pairedAt: baseNow
-        )
-        let pending = PendingPairingIdentity(
-            api: "https://api.example.com",
-            caFingerprint: nil,
-            expiresAtUnixSeconds: 1_800_000_300,
-            deviceKey: key,
-            tokenProfile: DeviceTokenProfile(audience: "https://api.example.com"),
-            deviceLabel: "iPhone (Test Phone)",
-            inviteRefusedAsUnusable: false,
-            redemptionSettled: false
-        )
-        try store.saveConfirmedIdentity(confirmed)
-        try store.savePendingIdentity(pending, inviteSecret: OpaquePairingSecrets(invite: validInvite))
+        try store.saveConfirmedIdentity(pairingTestConfirmed(keyReference: "key-wipe-1"))
+        try store.savePendingRecord(pairingTestPendingRecord(keyReference: "key-wipe-1"))
         try store.addAbandonedKeyReference("abandoned-1")
 
         backing.failingDeleteAccounts.insert("pairing.confirmed.identity")
 
         XCTAssertThrowsError(try store.wipeAll())
         // Even though confirmed identity deletion failed, pending and abandoned items were still cleared.
-        XCTAssertNil(try store.loadPendingIdentity())
-        XCTAssertNil(try store.loadPendingInviteSecret())
+        XCTAssertNil(try store.loadPendingRecord())
         XCTAssertTrue(try store.loadAbandonedKeyReferences().isEmpty)
-    }
-}
-
-// MARK: - Test doubles
-
-private final class TestWallClock: WallClock, @unchecked Sendable {
-    private let lock = NSLock()
-    private var current: Date
-
-    init(now: Date) {
-        self.current = now
-    }
-
-    func now() -> Date {
-        lock.withLock { current }
-    }
-
-    func advance(by seconds: TimeInterval) {
-        lock.withLock { current = current.addingTimeInterval(seconds) }
-    }
-}
-
-private final class TestMonotonicClock: MonotonicClock, @unchecked Sendable {
-    private let lock = NSLock()
-    private var current: Duration
-
-    init(initial: Duration = .zero) {
-        self.current = initial
-    }
-
-    func now() -> Duration {
-        lock.withLock { current }
-    }
-
-    func advance(by duration: Duration) {
-        lock.withLock { current += duration }
-    }
-}
-
-private final class TestSleeper: RetrySleeper, @unchecked Sendable {
-    private let monotonicClock: TestMonotonicClock
-    private let stepOverride: Duration?
-    private let onSleep: (@Sendable () -> Void)?
-
-    init(
-        monotonicClock: TestMonotonicClock,
-        stepOverride: Duration? = nil,
-        onSleep: (@Sendable () -> Void)? = nil
-    ) {
-        self.monotonicClock = monotonicClock
-        self.stepOverride = stepOverride
-        self.onSleep = onSleep
-    }
-
-    func sleep(for duration: Duration) async throws {
-        monotonicClock.advance(by: stepOverride ?? duration)
-        onSleep?()
-    }
-}
-
-private struct TestPasteboard: PasteboardReading {
-    let value: String?
-    @MainActor func readString() -> String? { value }
-}
-
-private struct TestDeviceLabelProvider: DeviceLabelProviding {
-    let label: String
-    @MainActor func deviceLabel() -> String { label }
-}
-
-private final class FakeKeychainBacking: KeychainItemBacking, @unchecked Sendable {
-    private let lock = NSLock()
-    private var storage: [String: Data] = [:]
-    var failOnWriteNumber: Int?
-    var failingDeleteAccounts: Set<String> = []
-    private(set) var writeCount = 0
-
-    func loadData(service: String, account: String) throws -> Data? {
-        lock.withLock { storage[account] }
-    }
-
-    func saveData(_ data: Data, service: String, account: String) throws {
-        try lock.withLock {
-            writeCount += 1
-            if let failOnWriteNumber, writeCount == failOnWriteNumber {
-                throw PairingIdentityStoreError.keychainStatus(errSecIO)
-            }
-            storage[account] = data
-        }
-    }
-
-    func deleteItem(service: String, account: String) throws {
-        try lock.withLock {
-            if failingDeleteAccounts.contains(account) {
-                throw PairingIdentityStoreError.keychainStatus(errSecIO)
-            }
-            storage.removeValue(forKey: account)
-        }
     }
 }

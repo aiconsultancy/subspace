@@ -340,8 +340,7 @@ private struct PastePairingLinkSheet: View {
         expiresAtUnixSeconds: 1_800_000_600,
         deviceKey: DeviceKeyMaterial(
             keyReference: "preview-key",
-            certificateDER: Data(),
-            fingerprint: String(repeating: "a", count: 64),
+            certificate: "preview-certificate",
             storedInSecureEnclave: false
         ),
         tokenProfile: DeviceTokenProfile(audience: "https://api.example.com"),
@@ -349,7 +348,8 @@ private struct PastePairingLinkSheet: View {
         inviteRefusedAsUnusable: false,
         redemptionSettled: false
     )
-    let store = InMemoryPairingIdentityStore(pendingIdentity: pending)
+    let record = PendingPairingRecord(identity: pending, rawLink: "subspace://pair#preview")
+    let store = InMemoryPairingIdentityStore(pendingRecord: record)
     let model = PairingModel(service: FakePairingService(), store: store)
     return PairingView(model: model)
 }

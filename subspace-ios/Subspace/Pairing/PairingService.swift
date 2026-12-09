@@ -3,33 +3,28 @@ import Foundation
 import UIKit
 #endif
 
-/// Service boundary for pairing link parsing, key management, and API calls (REQ-04, REQ-09).
+/// Service boundary for pairing link parsing, key management and the core's single-attempt
+/// pairing calls (REQ-04, REQ-09). The model owns retries, the budget and the lifecycle.
 protocol PairingService: Sendable {
     func parseLink(_ rawLink: String) throws(PairingLinkParseError) -> ParsedPairingLink
 
-    func fetchTokenProfile(
-        api: String,
-        trustMode: PairingTrustMode
-    ) async -> PairingCallOutcome<DeviceTokenProfile>
+    func fetchTokenProfile(link: ParsedPairingLink) async -> PairingCallOutcome<DeviceTokenProfile>
 
-    func createOrLoadDeviceKey(existingReference: String?) async throws -> DeviceKeyMaterial
+    func createDeviceKey() async throws -> DeviceKeyMaterial
 
-    func deleteDeviceKey(reference: String) async
+    /// Throws when the Keychain did not confirm the deletion.
+    func deleteDeviceKey(reference: String) async throws
 
     func redeemInvite(
-        api: String,
-        trustMode: PairingTrustMode,
-        secrets: OpaquePairingSecrets,
+        link: ParsedPairingLink,
         deviceKey: DeviceKeyMaterial,
         deviceLabel: String
-    ) async -> PairingCallOutcome<RedemptionResult>
+    ) async -> PairingCallOutcome<Void>
 
     func confirmIdentity(
-        api: String,
-        trustMode: PairingTrustMode,
+        link: ParsedPairingLink,
         deviceKey: DeviceKeyMaterial,
-        tokenProfile: DeviceTokenProfile,
-        serverDate: Date?
+        tokenProfile: DeviceTokenProfile
     ) async -> PairingCallOutcome<PairedMember>
 
     func unpairDevice(
@@ -44,30 +39,13 @@ protocol PairingService: Sendable {
 enum CorePairingLinkParser {
     static func parse(_ rawLink: String) throws(PairingLinkParseError) -> ParsedPairingLink {
         let trimmed = rawLink.trimmingCharacters(in: .whitespacesAndNewlines)
-        let parsed: PairingLink
         do {
-            parsed = try parsePairingLink(link: trimmed)
+            return ParsedPairingLink(core: try parsePairingLink(link: trimmed), rawLink: trimmed)
         } catch let error as PairingLinkError {
             throw mapError(error)
         } catch {
             throw .invalidFormat
         }
-
-        let coreSecrets = parsed.secrets()
-        let hasKey = coreSecrets.exposeKey() != nil
-        let opaqueSecrets = OpaquePairingSecrets(
-            inviteProvider: { coreSecrets.exposeInvite() },
-            keyProvider: { coreSecrets.exposeKey() }
-        )
-
-        return ParsedPairingLink(
-            api: parsed.api(),
-            expiresAtUnixSeconds: parsed.expiresAt(),
-            control: parsed.control(),
-            caFingerprint: parsed.caFingerprint(),
-            hasHeadscaleKey: hasKey,
-            secrets: opaqueSecrets
-        )
     }
 
     private static func mapError(_ error: PairingLinkError) -> PairingLinkParseError {
@@ -92,50 +70,39 @@ enum CorePairingLinkParser {
     }
 }
 
-/// Placeholder production service until the Rust API client and Secure Enclave wiring lands.
+/// Placeholder production service until the core pairing client and device key are wired.
 ///
-/// Uses the real Rust `parsePairingLink` for link validation; network calls return `.unknown`
-/// so no fake success is ever presented as live pairing.
+/// Uses the real Rust `parsePairingLink`; nothing else works, so the app gates pairing off
+/// while this service is in use.
 struct UnwiredPairingService: PairingService {
+    struct Unavailable: Error {}
+
     func parseLink(_ rawLink: String) throws(PairingLinkParseError) -> ParsedPairingLink {
         try CorePairingLinkParser.parse(rawLink)
     }
 
-    func fetchTokenProfile(
-        api: String,
-        trustMode: PairingTrustMode
-    ) async -> PairingCallOutcome<DeviceTokenProfile> {
+    func fetchTokenProfile(link: ParsedPairingLink) async -> PairingCallOutcome<DeviceTokenProfile> {
         .unknown(apiDate: nil)
     }
 
-    func createOrLoadDeviceKey(existingReference: String?) async throws -> DeviceKeyMaterial {
-        let reference = existingReference ?? UUID().uuidString
-        return DeviceKeyMaterial(
-            keyReference: reference,
-            certificateDER: Data(),
-            fingerprint: String(repeating: "0", count: 64),
-            storedInSecureEnclave: false
-        )
+    func createDeviceKey() async throws -> DeviceKeyMaterial {
+        throw Unavailable()
     }
 
-    func deleteDeviceKey(reference: String) async {}
+    func deleteDeviceKey(reference: String) async throws {}
 
     func redeemInvite(
-        api: String,
-        trustMode: PairingTrustMode,
-        secrets: OpaquePairingSecrets,
+        link: ParsedPairingLink,
         deviceKey: DeviceKeyMaterial,
         deviceLabel: String
-    ) async -> PairingCallOutcome<RedemptionResult> {
+    ) async -> PairingCallOutcome<Void> {
         .unknown(apiDate: nil)
     }
 
     func confirmIdentity(
-        api: String,
-        trustMode: PairingTrustMode,
+        link: ParsedPairingLink,
         deviceKey: DeviceKeyMaterial,
-        tokenProfile: DeviceTokenProfile,
-        serverDate: Date?
+        tokenProfile: DeviceTokenProfile
     ) async -> PairingCallOutcome<PairedMember> {
         .unknown(apiDate: nil)
     }
