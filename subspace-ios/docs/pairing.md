@@ -51,6 +51,9 @@ retry or manage the lifecycle budget; `PairingModel` does.
   secrets from `description`, `debugDescription` and `dump`.
 - Without a pinned root the core cannot tell an untrusted chain from a network
   failure, so a failed first request carries the install-and-trust advice.
+- A link opened from outside the app shows its destination host and waits for
+  an in-app **Pair** tap. Any link while paired asks to **Replace** the
+  identity; the prompt passes the link it showed straight to the model.
 - Links expired by more than 5 minutes on the device clock are refused before
   any request and store nothing. Links with a Headscale key are refused until
   embedded network support lands.

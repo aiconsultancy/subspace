@@ -52,6 +52,15 @@ struct PairingView: View {
 
     @ViewBuilder
     private var contentForState: some View {
+        if let link = model.linkAwaitingApproval, !model.isPaired {
+            approvalCard(link: link)
+        } else {
+            stateContent
+        }
+    }
+
+    @ViewBuilder
+    private var stateContent: some View {
         switch model.state {
         case .unpaired(let notice):
             unpairedView(notice: notice)
@@ -137,6 +146,43 @@ struct PairingView: View {
             .controlSize(.large)
             .accessibilityIdentifier("pairing.pasteLinkButton")
         }
+    }
+
+    private func approvalCard(link: ParsedPairingLink) -> some View {
+        VStack(spacing: 16) {
+            Image(systemName: "link")
+                .font(.system(size: 40))
+                .foregroundStyle(.tint)
+                .accessibilityHidden(true)
+
+            Text("Pair with \(link.host)?")
+                .font(.title3.bold())
+                .multilineTextAlignment(.center)
+                .accessibilityIdentifier("pairing.approvalHost")
+
+            Text("Only pair with a deployment you recognise. This link was opened from outside the app.")
+                .font(.body)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+
+            Button {
+                model.approveLink(link)
+            } label: {
+                Text("Pair")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .accessibilityIdentifier("pairing.approveLinkButton")
+
+            Button("Cancel", role: .cancel) {
+                model.dismissLinkApproval()
+            }
+            .accessibilityIdentifier("pairing.dismissLinkButton")
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity)
+        .background(.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 16))
     }
 
     private func progressCard(title: String, message: String) -> some View {

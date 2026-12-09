@@ -34,26 +34,20 @@ struct RootView: View {
         .alert(
             "Replace paired device?",
             isPresented: Binding(
-                get: { pairingModel.pendingReplacementLink != nil },
-                set: { isPresented in
-                    if !isPresented {
-                        pairingModel.cancelReplaceExistingIdentity()
-                    }
-                }
-            )
-        ) {
+                get: { pairingModel.isPaired && pairingModel.linkAwaitingApproval != nil },
+                // The buttons own the outcome; dismissal must not clear the link before they run.
+                set: { _ in }
+            ),
+            presenting: pairingModel.linkAwaitingApproval
+        ) { link in
             Button("Replace", role: .destructive) {
-                Task {
-                    await pairingModel.confirmReplaceExistingIdentity()
-                }
+                pairingModel.approveLink(link)
             }
             Button("Cancel", role: .cancel) {
-                pairingModel.cancelReplaceExistingIdentity()
+                pairingModel.dismissLinkApproval()
             }
-        } message: {
-            if let link = pairingModel.pendingReplacementLink {
-                Text("Pairing with \(link.api) will replace your current device identity once the new pairing is confirmed.")
-            }
+        } message: { link in
+            Text("Pairing with \(link.host) will replace your current device identity once the new pairing is confirmed.")
         }
     }
 

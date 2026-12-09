@@ -67,6 +67,11 @@ enum PairingState: Equatable, Sendable {
     case cleanupFailed(message: String)
 }
 
+enum PairingLinkSource: Equatable, Sendable {
+    case inApp
+    case external
+}
+
 /// Testable state machine coordinating pairing, pending-redemption recovery, revocation, and unpair.
 @MainActor
 @Observable
@@ -86,7 +91,9 @@ final class PairingModel {
 
     private(set) var state: PairingState = .unpaired(notice: nil)
     private(set) var transientBanner: PairingNotice?
-    private(set) var pendingReplacementLink: ParsedPairingLink?
+    /// A link waiting for an in-app **Pair** tap: any link delivered from outside the app, and any
+    /// link that would replace the paired identity.
+    private(set) var linkAwaitingApproval: ParsedPairingLink?
     private(set) var isUnpairing = false
     private(set) var lastUnpairOutcome: UnpairOutcome?
 
@@ -159,9 +166,9 @@ final class PairingModel {
         guard activeAttempt == nil, !isUnpairing, pendingCleanup == nil else { return }
         loadInitialStateSync()
         if case .confirming = state, let record = try? store.loadPendingRecord() {
-            await runAttempt { model, token in
+            await startAttempt { model, token in
                 await model.reconcilePendingRecord(record, token: token)
-            }
+            }.value
         }
     }
 
@@ -178,8 +185,9 @@ final class PairingModel {
         await openLink(raw)
     }
 
-    /// Opens a `subspace://pair#…` link from the camera, in-app scanner, or Paste link.
-    func openLink(_ rawLink: String) async {
+    /// Opens a `subspace://pair#…` link from the camera (`.external`), the in-app scanner or
+    /// Paste link (`.inApp`).
+    func openLink(_ rawLink: String, source: PairingLinkSource = .inApp) async {
         transientBanner = nil
 
         if pendingCleanup != nil {
@@ -236,28 +244,38 @@ final class PairingModel {
             return
         }
 
-        // Confirm before replacing an existing paired identity.
-        if case .paired = state {
-            pendingReplacementLink = parsed
+        // A link from outside the app, or one that would replace the paired identity, shows its
+        // destination and waits for the member to tap Pair or Replace.
+        if isPaired || source == .external {
+            linkAwaitingApproval = parsed
             return
         }
 
-        await runAttempt { model, token in
+        await startAttempt { model, token in
             await model.startPairing(with: parsed, token: token)
-        }
+        }.value
     }
 
-    /// Confirms replacing the currently paired identity with the pending replacement link.
-    func confirmReplaceExistingIdentity() async {
-        guard let link = pendingReplacementLink, !isBusy else { return }
-        pendingReplacementLink = nil
-        await runAttempt { model, token in
+    /// Starts pairing with a link the member approved. The view passes the link it showed, so the
+    /// approval never depends on state that dismissing the prompt may already have cleared.
+    @discardableResult
+    func approveLink(_ link: ParsedPairingLink) -> Task<Void, Never>? {
+        linkAwaitingApproval = nil
+        transientBanner = nil
+        guard !isBusy, (try? store.loadPendingIdentity()) == nil else {
+            transientBanner = PairingNotice(
+                kind: .info,
+                message: "Pairing is already in progress. Wait for it to finish before opening another link."
+            )
+            return nil
+        }
+        return startAttempt { model, token in
             await model.startPairing(with: link, token: token)
         }
     }
 
-    func cancelReplaceExistingIdentity() {
-        pendingReplacementLink = nil
+    func dismissLinkApproval() {
+        linkAwaitingApproval = nil
     }
 
     /// Starts a fresh 15-minute monotonic budget and resumes reconciling the pending identity (REQ-04).
@@ -266,14 +284,14 @@ final class PairingModel {
         guard activeAttempt == nil, !isUnpairing, let record = try? store.loadPendingRecord() else {
             return
         }
-        await runAttempt { model, token in
+        await startAttempt { model, token in
             await model.reconcilePendingRecord(record, token: token)
-        }
+        }.value
     }
 
     /// Wipes identity and local pairing state on a definitive `device-revoked` refusal (REQ-09).
     private func handleDeviceRevoked() async {
-        pendingReplacementLink = nil
+        linkAwaitingApproval = nil
         transientBanner = nil
 
         await wipeLocalData(
@@ -315,7 +333,7 @@ final class PairingModel {
         defer { isUnpairing = false }
 
         stopActiveAttempt()
-        pendingReplacementLink = nil
+        linkAwaitingApproval = nil
         transientBanner = nil
 
         var outcome: UnpairOutcome = .unreachable
@@ -414,22 +432,23 @@ final class PairingModel {
 
     // MARK: - Attempts
 
-    /// Reserves the attempt synchronously, then runs it in a task that `cancel()` and Unpair stop.
-    private func runAttempt(
+    /// Reserves the attempt synchronously and runs it in a task that `cancel()` and Unpair stop.
+    @discardableResult
+    private func startAttempt(
         _ body: @escaping @MainActor (PairingModel, UUID) async -> Void
-    ) async {
+    ) -> Task<Void, Never> {
         let token = UUID()
         activeAttempt = token
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
             await body(self, token)
+            if self.activeAttempt == token {
+                self.activeAttempt = nil
+                self.activeTask = nil
+            }
         }
         activeTask = task
-        await task.value
-        if activeAttempt == token {
-            activeAttempt = nil
-            activeTask = nil
-        }
+        return task
     }
 
     private func isCurrent(_ token: UUID) -> Bool {

@@ -19,7 +19,7 @@ struct SubspaceApp: App {
                 }
                 .onOpenURL { url in
                     Task {
-                        await environment.pairingModel.openLink(url.absoluteString)
+                        await environment.pairingModel.openLink(url.absoluteString, source: .external)
                     }
                 }
                 #if DEBUG

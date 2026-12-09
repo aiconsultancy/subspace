@@ -192,6 +192,36 @@ final class PairingModelTests: XCTestCase {
         XCTAssertTrue(try store.loadAbandonedKeyReferences().isEmpty)
     }
 
+    func testExternalLinkShowsItsHostAndWaitsForAnInAppTap() async throws {
+        let (model, service, store, _, _, _) = makeHarness()
+
+        await model.openLink(makeLink(), source: .external)
+
+        XCTAssertEqual(model.linkAwaitingApproval?.host, "api.example.com")
+        XCTAssertEqual(service.profileCallCount, 0)
+        XCTAssertNil(try store.loadPendingRecord())
+
+        await model.approveLink(try XCTUnwrap(model.linkAwaitingApproval))?.value
+        XCTAssertNil(model.linkAwaitingApproval)
+        XCTAssertTrue(model.isPaired)
+    }
+
+    func testReplacingWhilePairedUsesTheApprovedLink() async throws {
+        let previous = pairingTestConfirmed(keyReference: "previous-key")
+        let store = InMemoryPairingIdentityStore(confirmedIdentity: previous)
+        let (model, service, _, _, _, _) = makeHarness(store: store)
+        let replacement = pairingTestLink(api: "https%3A%2F%2Freplacement.example.com")
+
+        await model.openLink(replacement)
+        XCTAssertEqual(service.profileCallCount, 0)
+        let link = try XCTUnwrap(model.linkAwaitingApproval)
+        // The alert's dismissal leaves the link to the button, which passes it on directly.
+        await model.approveLink(link)?.value
+
+        XCTAssertEqual(model.confirmedIdentity?.api, "https://replacement.example.com")
+        XCTAssertEqual(service.deletedKeyReferences, ["previous-key"])
+    }
+
     // MARK: - Unknown response, retry, and 15-minute budget (A-15, REQ-04)
 
     func testUnknownRedemptionFollowedByConfirmingMeSucceeds() async throws {
@@ -450,7 +480,7 @@ final class PairingModelTests: XCTestCase {
         )
 
         await model.openLink(makeLink())
-        await model.confirmReplaceExistingIdentity()
+        await model.approveLink(try XCTUnwrap(model.linkAwaitingApproval))?.value
 
         guard case .unresolved(let pending, let message, nil) = model.state else {
             return XCTFail("Expected the recovery state, got \(model.state)")
@@ -494,7 +524,7 @@ final class PairingModelTests: XCTestCase {
         let (model, _, _, _, _, _) = makeHarness(service: service, store: store)
 
         await model.openLink(makeLink())
-        await model.confirmReplaceExistingIdentity()
+        await model.approveLink(try XCTUnwrap(model.linkAwaitingApproval))?.value
 
         XCTAssertEqual(model.state, .paired(previous))
         XCTAssertEqual(try store.loadConfirmedIdentity(), previous)
@@ -510,7 +540,7 @@ final class PairingModelTests: XCTestCase {
         let (model, _, _, _, _, _) = makeHarness(service: service, store: store)
 
         await model.openLink(makeLink())
-        await model.confirmReplaceExistingIdentity()
+        await model.approveLink(try XCTUnwrap(model.linkAwaitingApproval))?.value
 
         XCTAssertEqual(model.state, .paired(previous))
         XCTAssertEqual(try store.loadConfirmedIdentity(), previous)
