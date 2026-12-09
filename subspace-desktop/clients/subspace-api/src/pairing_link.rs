@@ -104,12 +104,20 @@ impl PairingLink {
     /// non-ASCII host is already punycode in a `Url`.
     /// Rejects a link whose encoding is longer than [`MAX_LINK_BYTES`].
     pub fn new(parts: LinkParts<'_>) -> Result<Self, PairingLinkError> {
-        let link = Self::build(parts)?;
-        ensure_size(link.encode().expose().len())?;
-        Ok(link)
+        Self::validate_parts(parts, true)
     }
 
     pub(super) fn build(parts: LinkParts<'_>) -> Result<Self, PairingLinkError> {
+        Self::validate_parts(parts, false)
+    }
+
+    fn validate_parts(
+        parts: LinkParts<'_>,
+        check_encoded_size: bool,
+    ) -> Result<Self, PairingLinkError> {
+        if parts.key.is_some_and(|key| key.len() > MAX_LINK_BYTES) {
+            return Err(PairingLinkError::TooLarge);
+        }
         let api = values::api_origin(parts.api)?;
         let invite = values::parse_invite(parts.invite)?;
         let control = parts.control.map(values::control_origin).transpose()?;
@@ -119,6 +127,17 @@ impl PairingLink {
             .map(values::parse_fingerprint)
             .transpose()?;
         values::require_control_for_key(key.is_some(), control.is_some())?;
+        if check_encoded_size {
+            let encoded = encode_parts(LinkParts {
+                api: &api,
+                invite,
+                expires_at: parts.expires_at,
+                control: control.as_ref(),
+                key,
+                ca_fingerprint: ca_fingerprint.as_deref(),
+            });
+            ensure_size(encoded.expose().len())?;
+        }
         Ok(Self {
             api,
             invite: Secret::new(invite),
@@ -140,20 +159,14 @@ impl PairingLink {
     /// in `Debug` and must be exposed explicitly for a QR code or the clipboard.
     /// Reserved characters are percent-encoded, so `?` becomes `%3F`.
     pub fn encode(&self) -> Secret {
-        let mut fields = form_urlencoded::Serializer::new(String::new());
-        fields
-            .append_pair("v", VERSION)
-            .append_pair("api", &origin_text(&self.api))
-            .append_pair("invite", self.invite.expose())
-            .append_pair("exp", &self.expires_at.to_string());
-        append_optional(
-            &mut fields,
-            "control",
-            self.control.as_ref().map(origin_text).as_deref(),
-        );
-        append_optional(&mut fields, "key", self.key.as_ref().map(Secret::expose));
-        append_optional(&mut fields, "ca", self.ca_fingerprint.as_deref());
-        Secret::new(format!("{PREFIX}{}", fields.finish()))
+        encode_parts(LinkParts {
+            api: &self.api,
+            invite: self.invite.expose(),
+            expires_at: self.expires_at,
+            control: self.control.as_ref(),
+            key: self.key.as_ref().map(Secret::expose),
+            ca_fingerprint: self.ca_fingerprint.as_deref(),
+        })
     }
 
     // qual:allow(dry, boilerplate) reason: "Getters keep the fields private, so only new and parse build a link and every value is checked."
@@ -205,6 +218,23 @@ fn ensure_size(encoded_len: usize) -> Result<(), PairingLinkError> {
         return Err(PairingLinkError::TooLarge);
     }
     Ok(())
+}
+
+fn encode_parts(parts: LinkParts<'_>) -> Secret {
+    let mut fields = form_urlencoded::Serializer::new(String::new());
+    fields
+        .append_pair("v", VERSION)
+        .append_pair("api", &origin_text(parts.api))
+        .append_pair("invite", parts.invite)
+        .append_pair("exp", &parts.expires_at.to_string());
+    append_optional(
+        &mut fields,
+        "control",
+        parts.control.map(origin_text).as_deref(),
+    );
+    append_optional(&mut fields, "key", parts.key);
+    append_optional(&mut fields, "ca", parts.ca_fingerprint);
+    Secret::new(format!("{PREFIX}{}", fields.finish()))
 }
 
 fn origin_text(url: &Url) -> String {

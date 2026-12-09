@@ -267,3 +267,18 @@ fn new_checks_the_encoded_size_at_the_boundary() {
         Err(PairingLinkError::TooLarge)
     );
 }
+
+#[test]
+fn new_rejects_an_oversized_key_before_scanning_or_copying() {
+    let oversized_spaces = " ".repeat(MAX_LINK_BYTES + 1);
+
+    assert_eq!(
+        PairingLink::new(LinkParts {
+            control: Some(&CONTROL),
+            key: Some(&oversized_spaces),
+            ..valid_parts()
+        })
+        .map(|_| ()),
+        Err(PairingLinkError::TooLarge)
+    );
+}
