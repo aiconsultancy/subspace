@@ -329,6 +329,89 @@ final class PairingModelTests: XCTestCase {
         XCTAssertEqual(restartedModel.confirmedIdentity?.deviceKey, storedPending.deviceKey)
     }
 
+    // MARK: - One attempt at a time (REQ-04)
+
+    func testOverlappingOpensReserveOneAttemptAndRedeemOnlyItsOwnLink() async throws {
+        let gate = TestGate()
+        let service = FakePairingService()
+        service.onFetchProfile = { await gate.wait() }
+        let (model, _, store, _, _, _) = makeHarness(service: service)
+        let linkA = pairingTestLink(api: "https%3A%2F%2Fa.example.com")
+        let linkB = pairingTestLink(api: "https%3A%2F%2Fb.example.com", invite: pairingTestOtherInvite)
+
+        let first = Task { await model.openLink(linkA) }
+        await gate.waitForArrival()
+        let second = Task { await model.openLink(linkB) }
+        for _ in 0..<20 {
+            await Task.yield()
+        }
+        XCTAssertNotNil(model.transientBanner)
+
+        await gate.open()
+        await first.value
+        await second.value
+
+        XCTAssertEqual(service.profileCallCount, 1)
+        XCTAssertEqual(service.redeemCalls.map(\.rawLink), [linkA])
+        XCTAssertEqual(service.confirmCalls.map(\.api), ["https://a.example.com"])
+        XCTAssertEqual(try store.loadConfirmedIdentity()?.api, "https://a.example.com")
+    }
+
+    func testRestoreOnLaunchDoesNotOverwriteAnInFlightPairing() async throws {
+        let gate = TestGate()
+        let service = FakePairingService()
+        service.onFetchProfile = { await gate.wait() }
+        let (model, _, _, _, _, _) = makeHarness(service: service)
+
+        let opening = Task { await model.openLink(makeLink()) }
+        await gate.waitForArrival()
+        await model.restoreOnLaunch()
+        guard case .fetchingProfile = model.state else {
+            return XCTFail("Expected the pairing in flight to be kept, got \(model.state)")
+        }
+
+        await gate.open()
+        await opening.value
+        XCTAssertTrue(model.isPaired)
+    }
+
+    func testCancelStopsTheAttemptBeforeAnyKeyOrRedemption() async throws {
+        let gate = TestGate()
+        let service = FakePairingService()
+        service.onFetchProfile = { await gate.wait() }
+        let (model, _, store, _, _, _) = makeHarness(service: service)
+
+        let opening = Task { await model.openLink(makeLink()) }
+        await gate.waitForArrival()
+        model.cancel()
+        await gate.open()
+        await opening.value
+
+        XCTAssertTrue(service.redeemCalls.isEmpty)
+        XCTAssertNil(try store.loadPendingRecord())
+        guard case .unpaired = model.state else {
+            return XCTFail("Expected unpaired state, got \(model.state)")
+        }
+    }
+
+    func testUnpairStopsAnInFlightRedemptionLoop() async throws {
+        let gate = TestGate()
+        let service = FakePairingService()
+        service.onRedeemInvite = { await gate.wait() }
+        let (model, _, store, _, _, _) = makeHarness(service: service)
+
+        let opening = Task { await model.openLink(makeLink()) }
+        await gate.waitForArrival()
+        await model.unpair()
+        await gate.open()
+        await opening.value
+
+        XCTAssertTrue(service.confirmCalls.isEmpty)
+        XCTAssertNil(try store.loadPendingRecord())
+        XCTAssertNil(try store.loadConfirmedIdentity())
+        XCTAssertFalse(model.isPaired)
+    }
+
     // MARK: - Device revocation & Unpair (A-11, A-16, A-19, REQ-09)
 
     func testDeviceRevokedWipesIdentityAndDeletesKey() async throws {

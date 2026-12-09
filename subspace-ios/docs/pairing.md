@@ -54,6 +54,10 @@ retry or manage the lifecycle budget; `PairingModel` does.
 - Links expired by more than 5 minutes on the device clock are refused before
   any request and store nothing. Links with a Headscale key are refused until
   embedded network support lands.
+- One attempt runs at a time. Opening a link reserves the attempt before its
+  first request, so a second link, launch restoration or **Check again** cannot
+  start beside it; Unpair and cancelling stop it. The retry loop redeems and
+  confirms only with the link in its own pending record.
 - Pending identities are saved in device-only Keychain storage before
   redemption and survive restarts. Redemption retries and confirmation share a
   15-minute monotonic budget (reset on launch or **Check again**).

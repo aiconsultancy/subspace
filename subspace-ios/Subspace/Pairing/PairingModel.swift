@@ -89,8 +89,9 @@ final class PairingModel {
     private(set) var isUnpairing = false
     private(set) var lastUnpairOutcome: UnpairOutcome?
 
+    /// The one attempt allowed to change pairing state; reserved before its first `await`.
+    private var activeAttempt: UUID?
     private var activeTask: Task<Void, Never>?
-    private var isReconciling = false
 
     var isPaired: Bool {
         if case .paired = state { return true }
@@ -131,11 +132,27 @@ final class PairingModel {
         loadInitialStateSync()
     }
 
+    /// True while an attempt, an unpair or a stored pending identity owns the pairing state.
+    var isBusy: Bool {
+        if activeAttempt != nil || isUnpairing {
+            return true
+        }
+        switch state {
+        case .fetchingProfile, .confirming:
+            return true
+        default:
+            return false
+        }
+    }
+
     /// Loads stored state and resumes any pending redemption with a fresh 15-minute budget on launch.
     func restoreOnLaunch() async {
+        guard activeAttempt == nil, !isUnpairing else { return }
         loadInitialStateSync()
         if case .confirming = state, let record = try? store.loadPendingRecord() {
-            await reconcilePendingRecord(record)
+            await runAttempt { model, token in
+                await model.reconcilePendingRecord(record, token: token)
+            }
         }
     }
 
@@ -161,6 +178,13 @@ final class PairingModel {
             transientBanner = PairingNotice(
                 kind: .info,
                 message: "Pairing is still confirming for \(existingPending.api). A new link cannot replace it until this attempt is resolved."
+            )
+            return
+        }
+        if isBusy {
+            transientBanner = PairingNotice(
+                kind: .info,
+                message: "Pairing is already in progress. Wait for it to finish before opening another link."
             )
             return
         }
@@ -202,14 +226,18 @@ final class PairingModel {
             return
         }
 
-        await startPairing(with: parsed)
+        await runAttempt { model, token in
+            await model.startPairing(with: parsed, token: token)
+        }
     }
 
     /// Confirms replacing the currently paired identity with the pending replacement link.
     func confirmReplaceExistingIdentity() async {
-        guard let link = pendingReplacementLink else { return }
+        guard let link = pendingReplacementLink, !isBusy else { return }
         pendingReplacementLink = nil
-        await startPairing(with: link)
+        await runAttempt { model, token in
+            await model.startPairing(with: link, token: token)
+        }
     }
 
     func cancelReplaceExistingIdentity() {
@@ -219,16 +247,16 @@ final class PairingModel {
     /// Starts a fresh 15-minute monotonic budget and resumes reconciling the pending identity (REQ-04).
     func checkAgain() async {
         transientBanner = nil
-        guard let record = try? store.loadPendingRecord() else {
+        guard activeAttempt == nil, !isUnpairing, let record = try? store.loadPendingRecord() else {
             return
         }
-        await reconcilePendingRecord(record)
+        await runAttempt { model, token in
+            await model.reconcilePendingRecord(record, token: token)
+        }
     }
 
     /// Wipes identity and local pairing state on a definitive `device-revoked` refusal (REQ-09).
-    func handleDeviceRevoked() async {
-        activeTask?.cancel()
-        activeTask = nil
+    private func handleDeviceRevoked() async {
         pendingReplacementLink = nil
         transientBanner = nil
 
@@ -249,8 +277,7 @@ final class PairingModel {
         isUnpairing = true
         defer { isUnpairing = false }
 
-        activeTask?.cancel()
-        activeTask = nil
+        stopActiveAttempt()
         pendingReplacementLink = nil
         transientBanner = nil
 
@@ -279,8 +306,53 @@ final class PairingModel {
         return outcome
     }
 
+    /// Stops the attempt in flight. A stored pending identity is kept for **Check again**.
+    func cancel() {
+        guard activeAttempt != nil else { return }
+        stopActiveAttempt()
+        if let pending = try? store.loadPendingIdentity() {
+            state = .unresolved(
+                pending: pending,
+                message: "Stopped confirming pairing. Your pending device identity has been kept safely.",
+                certificateErrorMessage: nil
+            )
+        } else {
+            restoreOrFailUnpaired(nil)
+        }
+    }
+
     func dismissTransientBanner() {
         transientBanner = nil
+    }
+
+    // MARK: - Attempts
+
+    /// Reserves the attempt synchronously, then runs it in a task that `cancel()` and Unpair stop.
+    private func runAttempt(
+        _ body: @escaping @MainActor (PairingModel, UUID) async -> Void
+    ) async {
+        let token = UUID()
+        activeAttempt = token
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await body(self, token)
+        }
+        activeTask = task
+        await task.value
+        if activeAttempt == token {
+            activeAttempt = nil
+            activeTask = nil
+        }
+    }
+
+    private func isCurrent(_ token: UUID) -> Bool {
+        activeAttempt == token && !Task.isCancelled
+    }
+
+    private func stopActiveAttempt() {
+        activeTask?.cancel()
+        activeTask = nil
+        activeAttempt = nil
     }
 
     // MARK: - Private pairing flow
@@ -300,7 +372,7 @@ final class PairingModel {
         state = .unpaired(notice: nil)
     }
 
-    private func startPairing(with link: ParsedPairingLink) async {
+    private func startPairing(with link: ParsedPairingLink, token: UUID) async {
         let initialDeadline = PairingExpiryDeadline(
             expiresAt: link.expiresAt,
             referenceNow: wallClock.now(),
@@ -310,6 +382,7 @@ final class PairingModel {
         state = .fetchingProfile(api: link.api, expiryDeadline: initialDeadline)
 
         let profileOutcome = await service.fetchTokenProfile(link: link)
+        guard isCurrent(token) else { return }
 
         switch profileOutcome {
         case .success(let tokenProfile, let apiDate):
@@ -338,12 +411,17 @@ final class PairingModel {
             do {
                 deviceKey = try await service.createDeviceKey()
             } catch {
+                guard isCurrent(token) else { return }
                 restoreOrFailUnpaired(
                     PairingNotice(
                         kind: .error,
                         message: "Could not create a device key in secure storage."
                     )
                 )
+                return
+            }
+            guard isCurrent(token) else {
+                try? await service.deleteDeviceKey(reference: deviceKey.keyReference)
                 return
             }
 
@@ -364,6 +442,7 @@ final class PairingModel {
                 try store.savePendingRecord(record)
             } catch {
                 try? await service.deleteDeviceKey(reference: deviceKey.keyReference)
+                guard isCurrent(token) else { return }
                 restoreOrFailUnpaired(
                     PairingNotice(
                         kind: .error,
@@ -373,7 +452,7 @@ final class PairingModel {
                 return
             }
 
-            await reconcilePendingRecord(record)
+            await reconcilePendingRecord(record, token: token)
 
         case .certificateError(let certError):
             // REQ-02: stop before any credential is sent.
@@ -412,11 +491,7 @@ final class PairingModel {
         }
     }
 
-    private func reconcilePendingRecord(_ record: PendingPairingRecord) async {
-        guard !isReconciling else { return }
-        isReconciling = true
-        defer { isReconciling = false }
-
+    private func reconcilePendingRecord(_ record: PendingPairingRecord, token: UUID) async {
         var pending = record.identity
         // The loop redeems and confirms only with the link stored in its own pending record.
         guard let link = try? service.parseLink(record.rawLink) else {
@@ -432,7 +507,7 @@ final class PairingModel {
             statusMessage: "Confirming pairing with \(pending.api)…"
         )
 
-        while !Task.isCancelled {
+        while isCurrent(token) {
             // Check whether the invite still needs redemption.
             if !pending.redemptionSettled {
                 let redeemOutcome = await service.redeemInvite(
@@ -440,6 +515,7 @@ final class PairingModel {
                     deviceKey: pending.deviceKey,
                     deviceLabel: pending.deviceLabel
                 )
+                guard isCurrent(token) else { return }
 
                 switch redeemOutcome {
                 case .success:
@@ -485,15 +561,16 @@ final class PairingModel {
 
                 case .unknown:
                     // Response may have been lost after commit: check with a freshly signed /me.
-                    let checkResult = await performConfirmStep(pending: pending, link: link)
+                    let checkResult = await performConfirmStep(pending: pending, link: link, token: token)
                     switch checkResult {
-                    case .confirmed, .revoked, .unlockedNewLink, .certificateFailure:
+                    case .confirmed, .revoked, .unlockedNewLink, .certificateFailure, .stopped:
                         return
                     case .continueRetrying:
                         break
                     }
 
                     if !(await sleepWithinBudget(attempt: retryAttempt, deadline: budgetDeadline)) {
+                        guard isCurrent(token) else { return }
                         enterUnresolved(pending: pending)
                         return
                     }
@@ -503,15 +580,16 @@ final class PairingModel {
             }
 
             // Confirm with a freshly signed GET /api/v1/me.
-            let confirmResult = await performConfirmStep(pending: pending, link: link)
+            let confirmResult = await performConfirmStep(pending: pending, link: link, token: token)
             switch confirmResult {
-            case .confirmed, .revoked, .unlockedNewLink, .certificateFailure:
+            case .confirmed, .revoked, .unlockedNewLink, .certificateFailure, .stopped:
                 return
             case .continueRetrying:
                 break
             }
 
             if !(await sleepWithinBudget(attempt: retryAttempt, deadline: budgetDeadline)) {
+                guard isCurrent(token) else { return }
                 enterUnresolved(pending: pending)
                 return
             }
@@ -525,17 +603,20 @@ final class PairingModel {
         case unlockedNewLink
         case certificateFailure
         case continueRetrying
+        case stopped
     }
 
     private func performConfirmStep(
         pending: PendingPairingIdentity,
-        link: ParsedPairingLink
+        link: ParsedPairingLink,
+        token: UUID
     ) async -> ConfirmStepResult {
         let confirmOutcome = await service.confirmIdentity(
             link: link,
             deviceKey: pending.deviceKey,
             tokenProfile: pending.tokenProfile
         )
+        guard isCurrent(token) else { return .stopped }
 
         switch confirmOutcome {
         case .success(let member, _):
@@ -628,7 +709,7 @@ final class PairingModel {
         referenceTime.timeIntervalSince(expiresAt) > Self.expirySkewAllowanceSeconds
     }
 
-    private func restoreOrFailUnpaired(_ notice: PairingNotice) {
+    private func restoreOrFailUnpaired(_ notice: PairingNotice?) {
         if let confirmed = try? store.loadConfirmedIdentity() {
             state = .paired(confirmed)
             transientBanner = notice
