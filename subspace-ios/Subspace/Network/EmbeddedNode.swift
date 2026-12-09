@@ -83,14 +83,11 @@ struct UnavailableEmbeddedNode: EmbeddedNode {
 #if DEBUG
 enum FakeEmbeddedNodeError: Error, LocalizedError, Equatable {
     case emptyPreAuthKey
-    case simulatedFailure(String)
 
     var errorDescription: String? {
         switch self {
         case .emptyPreAuthKey:
             "Missing pre-auth key."
-        case .simulatedFailure(let message):
-            message
         }
     }
 }
@@ -101,7 +98,6 @@ actor FakeEmbeddedNode: EmbeddedNode {
     private let membershipDefaults: UserDefaults?
     private let membershipKey = "subspace.embedded.membership"
     private let defaultEndpoint: Socks5Endpoint
-    private var nextJoinError: FakeEmbeddedNodeError?
     private var observers: [UUID: AsyncStream<EmbeddedNodeSnapshot>.Continuation] = [:]
 
     init(
@@ -112,17 +108,15 @@ actor FakeEmbeddedNode: EmbeddedNode {
             port: 1080,
             username: "subspace",
             password: "fake-socks-password"
-        ),
-        joinError: FakeEmbeddedNodeError? = nil
+        )
     ) {
         self.defaultEndpoint = endpoint
         let membershipDefaults = membershipSuiteName.flatMap { UserDefaults(suiteName: $0) }
         let joined = initialJoined || (membershipDefaults?.bool(forKey: "subspace.embedded.membership") ?? false)
         self.membershipDefaults = membershipDefaults
-        self.currentState = joined ? .joined : .notJoined
+        self.currentState = initialJoined ? .joined : .notJoined
         self.membership = joined ? .joined : .notJoined
-        self.endpoint = joined ? endpoint : nil
-        self.nextJoinError = joinError
+        self.endpoint = initialJoined ? endpoint : nil
     }
 
     func snapshot() -> EmbeddedNodeSnapshot {
@@ -148,20 +142,22 @@ actor FakeEmbeddedNode: EmbeddedNode {
         for observer in observers.values { observer.yield(current) }
     }
 
-    func start() async throws {}
+    func start() async throws {
+        guard membership == .joined, currentState != .joined else { return }
+        currentState = .joined
+        endpoint = defaultEndpoint
+        publish()
+    }
 
     func join(controlURL: URL, preAuthKey: String) async throws {
         guard !preAuthKey.isEmpty else {
             currentState = .failed("Missing pre-auth key.")
             endpoint = nil
+            publish()
             throw FakeEmbeddedNodeError.emptyPreAuthKey
         }
         currentState = .joining
-        if let error = nextJoinError {
-            currentState = .failed(error.localizedDescription)
-            endpoint = nil
-            throw error
-        }
+        publish()
         currentState = .joined
         membership = .joined
         membershipDefaults?.set(true, forKey: membershipKey)

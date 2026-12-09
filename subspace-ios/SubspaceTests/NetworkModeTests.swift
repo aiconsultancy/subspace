@@ -130,7 +130,7 @@ final class NetworkModeTests: XCTestCase {
         await prober.setOutcome(.unreachable(.connect), for: ircWorking)
         await prober.setOutcome(.unreachable(.connect), for: ircDropped)
 
-        let afterForeground = await selector.handleForeground(
+        let afterForeground = await selector.selectRoutes(
             mode: .automatic,
             targets: [api, ircWorking, ircDropped],
             workingIrcIds: ["working"]
@@ -143,7 +143,7 @@ final class NetworkModeTests: XCTestCase {
         await prober.setOutcome(.reachable, for: api)
         await prober.setOutcome(.reachable, for: ircWorking)
         await prober.setOutcome(.reachable, for: ircDropped)
-        let afterPathChange = await selector.handleNetworkPathChanged(
+        let afterPathChange = await selector.selectRoutes(
             mode: .automatic,
             targets: [api, ircWorking, ircDropped],
             workingIrcIds: ["dropped"]
@@ -447,6 +447,8 @@ final class NetworkModeTests: XCTestCase {
         XCTAssertEqual(initial.membership, .notJoined)
         XCTAssertNil(initial.endpoint)
         try await node.join(controlURL: URL(string: "https://headscale.example.com")!, preAuthKey: "k")
+        let joining = await changes.next()
+        XCTAssertEqual(joining?.state, .joining)
         let joined = await changes.next()
         XCTAssertEqual(joined?.state, .joined)
         XCTAssertEqual(joined?.membership, .joined)
@@ -462,6 +464,9 @@ final class NetworkModeTests: XCTestCase {
         let first = FakeEmbeddedNode(membershipSuiteName: suiteName)
         try await first.join(controlURL: URL(string: "https://headscale.example.com")!, preAuthKey: "k")
         let restarted = FakeEmbeddedNode(membershipSuiteName: suiteName)
+        let beforeStart = await restarted.snapshot()
+        XCTAssertEqual(beforeStart.membership, .joined)
+        XCTAssertNil(beforeStart.endpoint)
         let controller = NetworkController(
             store: UserDefaultsNetworkModeStore(defaults: defaults, key: "mode"),
             embeddedNode: restarted,

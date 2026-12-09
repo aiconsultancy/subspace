@@ -62,8 +62,11 @@ struct SettingsView: View {
             } header: {
                 Text("Network mode")
             } footer: {
-                if !networkService.isNodeJoined {
-                    Text("Embedded mode becomes available once the device has joined the tailnet.")
+                VStack(alignment: .leading) {
+                    Text("This setting takes effect once the app connects.")
+                    if !networkService.isNodeJoined {
+                        Text("Embedded mode becomes available once the device has joined the tailnet.")
+                    }
                 }
             }
 

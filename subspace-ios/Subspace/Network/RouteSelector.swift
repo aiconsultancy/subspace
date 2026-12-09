@@ -316,22 +316,6 @@ actor RouteSelector {
         }
     }
 
-    func handleForeground(
-        mode: NetworkMode,
-        targets: [RouteTarget],
-        workingIrcIds: Set<String>
-    ) async -> [RouteTarget: SelectedRoute] {
-        await selectRoutes(mode: mode, targets: targets, workingIrcIds: workingIrcIds)
-    }
-
-    func handleNetworkPathChanged(
-        mode: NetworkMode,
-        targets: [RouteTarget],
-        workingIrcIds: Set<String>
-    ) async -> [RouteTarget: SelectedRoute] {
-        await selectRoutes(mode: mode, targets: targets, workingIrcIds: workingIrcIds)
-    }
-
     private func save(_ selected: [RouteTarget: SelectedRoute]) {
         var next: [String: (target: RouteTarget, route: SelectedRoute)] = [:]
         for (target, route) in selected {
