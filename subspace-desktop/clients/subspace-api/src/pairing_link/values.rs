@@ -2,13 +2,15 @@
 //! wire text strictly and are used by the parser; the other functions check a
 //! value that a caller has already parsed into a URL or string.
 
-use url::Url;
+use url::{Host, Url};
 
 use super::PairingLinkError;
 
 const INVITE_PREFIX: &str = "spair1.";
 const INVITE_SECRET_LENGTH: usize = 64;
 const FINGERPRINT_LENGTH: usize = 64;
+const MAX_HOST_BYTES: usize = 253;
+const MAX_LABEL_BYTES: usize = 63;
 
 /// Reads the `api` text. It must be an HTTPS origin written exactly as its
 /// canonical serialisation, with at most one trailing `/`.
@@ -37,19 +39,38 @@ fn origin_text(
     insecure: PairingLinkError,
     invalid: PairingLinkError,
 ) -> Result<Url, PairingLinkError> {
+    let url = parse_https_url(value, insecure, invalid)?;
+    check_host(&url, invalid)?;
+    check_canonical_origin(value, &url, invalid)?;
+    Ok(url)
+}
+
+fn parse_https_url(
+    value: &str,
+    insecure: PairingLinkError,
+    invalid: PairingLinkError,
+) -> Result<Url, PairingLinkError> {
     let url = Url::parse(value).map_err(|_| invalid)?;
     if url.scheme() != "https" {
         return Err(insecure);
     }
+    Ok(url)
+}
+
+fn check_canonical_origin(
+    value: &str,
+    url: &Url,
+    invalid: PairingLinkError,
+) -> Result<(), PairingLinkError> {
     let canonical = url.origin().ascii_serialization();
     if value.strip_suffix('/').unwrap_or(value) != canonical {
         return Err(invalid);
     }
-    Ok(url)
+    Ok(())
 }
 
-/// The origin of an API URL. A path is dropped; userinfo, query, fragment and
-/// port 0 are rejected.
+/// The origin of an API URL. Its path must be empty, `/` or `/api` (`/api` is
+/// dropped); userinfo, query, fragment and port 0 are rejected.
 pub(super) fn api_origin(url: &Url) -> Result<Url, PairingLinkError> {
     origin(
         url,
@@ -72,20 +93,67 @@ pub(super) fn control_origin(url: &Url) -> Result<Url, PairingLinkError> {
 
 fn origin(
     url: &Url,
-    path_allowed: bool,
+    allow_api_path: bool,
     insecure: PairingLinkError,
     invalid: PairingLinkError,
 ) -> Result<Url, PairingLinkError> {
+    check_origin_parts(url, allow_api_path, insecure, invalid)?;
+    check_host(url, invalid)?;
+    Url::parse(&url.origin().ascii_serialization()).map_err(|_| invalid)
+}
+
+fn check_origin_parts(
+    url: &Url,
+    allow_api_path: bool,
+    insecure: PairingLinkError,
+    invalid: PairingLinkError,
+) -> Result<(), PairingLinkError> {
     if url.scheme() != "https" {
         return Err(insecure);
     }
     let credential_free = url.username().is_empty() && url.password().is_none();
     let no_suffix = url.query().is_none() && url.fragment().is_none();
-    let root_path = path_allowed || url.path() == "/";
-    if !(credential_free && no_suffix && root_path) || url.port() == Some(0) {
+    let valid_path = matches!(url.path(), "" | "/") || (allow_api_path && url.path() == "/api");
+    if !(credential_free && no_suffix && valid_path) || url.port() == Some(0) {
         return Err(invalid);
     }
-    Url::parse(&url.origin().ascii_serialization()).map_err(|_| invalid)
+    Ok(())
+}
+
+fn check_host(url: &Url, invalid: PairingLinkError) -> Result<(), PairingLinkError> {
+    match url.host() {
+        Some(Host::Domain(domain)) if is_valid_domain(domain) => Ok(()),
+        Some(Host::Ipv4(_) | Host::Ipv6(_)) => Ok(()),
+        _ => Err(invalid),
+    }
+}
+
+fn is_valid_domain(domain: &str) -> bool {
+    if domain.is_empty() || domain.len() > MAX_HOST_BYTES {
+        return false;
+    }
+    let trimmed = domain.strip_suffix('.').unwrap_or(domain);
+    if trimmed.is_empty() {
+        return false;
+    }
+    let mut last_label = "";
+    for label in trimmed.split('.') {
+        if !is_valid_label(label) {
+            return false;
+        }
+        last_label = label;
+    }
+    !last_label.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn is_valid_label(label: &str) -> bool {
+    !label.is_empty()
+        && label.len() <= MAX_LABEL_BYTES
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+        && label
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
 pub(super) fn require_control_for_key(

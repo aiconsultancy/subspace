@@ -32,8 +32,9 @@ pub const EXPIRY_SKEW_SECONDS: u64 = 300;
 /// How far ahead of the device clock `exp` may lie before a link is implausible.
 pub const MAX_EXPIRY_AHEAD_SECONDS: u64 = 86_400;
 
-/// A valid pairing link. Every field is checked by [`PairingLink::new`], so a
-/// value of this type cannot hold an unchecked address, invite or key.
+/// A valid pairing link. Every field is checked by [`PairingLink::new`], and
+/// every link encodes within [`MAX_LINK_BYTES`], so a value of this type
+/// cannot hold an unchecked address, invite, key or oversized encoding.
 #[derive(Clone, PartialEq, Eq)]
 pub struct PairingLink {
     api: Url,
@@ -98,11 +99,19 @@ pub enum PairingLinkError {
 
 impl PairingLink {
     /// Checks each value and builds the link. The API and coordinator URLs
-    /// contribute their origin: a path on `api` is dropped, and a coordinator
-    /// path must be empty or `/`. Userinfo, query, fragment and port 0 are
-    /// rejected for both, and a non-ASCII host is already punycode in a `Url`.
-    /// Rejects a link whose encoding would be longer than [`MAX_LINK_BYTES`].
+    /// contribute their origin: an `api` path must be empty, `/` or `/api`
+    /// (`/api` is dropped), and a coordinator path must be empty or `/`.
+    /// Userinfo, query, fragment and port 0 are rejected for both, and a
+    /// non-ASCII host is already punycode in a `Url`.
+    /// Rejects a link whose encoding is longer than [`MAX_LINK_BYTES`].
     pub fn new(parts: LinkParts<'_>) -> Result<Self, PairingLinkError> {
+        let link = Self::build(parts)?;
+        ensure_size(link.encode().expose().len())?;
+        Ok(link)
+    }
+
+    fn build(parts: LinkParts<'_>) -> Result<Self, PairingLinkError> {
+        ensure_key_fits(parts.key)?;
         let api = values::api_origin(parts.api)?;
         let invite = values::parse_invite(parts.invite)?;
         let control = parts.control.map(values::control_origin).transpose()?;
@@ -112,20 +121,19 @@ impl PairingLink {
             .map(values::parse_fingerprint)
             .transpose()?;
         values::require_control_for_key(key.is_some(), control.is_some())?;
-        let link = Self {
+        Ok(Self {
             api,
             invite: Secret::new(invite),
             expires_at: parts.expires_at,
             control,
             key: key.map(Secret::new),
             ca_fingerprint,
-        };
-        ensure_size(link.encoded_size())?;
-        Ok(link)
+        })
     }
 
-    /// Parses a link. Checks the text strictly, so `api` and `control` must be
-    /// written in canonical form, and leaves the expiry to the caller; see
+    /// Parses a link. Checks the raw length first, checks the text strictly so
+    /// `api` and `control` must be written in canonical form, and checks the
+    /// encoded length after building. Leaves expiry to the caller; see
     /// [`Self::is_expired`].
     pub fn parse(link: &str) -> Result<Self, PairingLinkError> {
         fields::Fields::read(link)?.validate()
@@ -193,55 +201,13 @@ impl PairingLink {
     pub fn is_plausible(&self, now: u64) -> bool {
         self.expires_at <= now.saturating_add(MAX_EXPIRY_AHEAD_SECONDS)
     }
+}
 
-    /// The length of [`Self::encode`]'s output, computed without building it.
-    fn encoded_size(&self) -> usize {
-        let api = origin_text(&self.api);
-        let expires_at = self.expires_at.to_string();
-        let control = self
-            .control
-            .as_ref()
-            .map_or(0, |control| field_size("control", &origin_text(control)));
-        let key = self
-            .key
-            .as_ref()
-            .map_or(0, |key| field_size("key", key.expose()));
-        let ca = self
-            .ca_fingerprint
-            .as_deref()
-            .map_or(0, |ca| field_size("ca", ca));
-        PREFIX.len()
-            + field_size("v", VERSION)
-            + field_size("api", &api)
-            + field_size("invite", self.invite.expose())
-            + field_size("exp", &expires_at)
-            + control
-            + key
-            + ca
-            - 1
+fn ensure_key_fits(key: Option<&str>) -> Result<(), PairingLinkError> {
+    if key.is_some_and(|key| key.len() > MAX_LINK_BYTES) {
+        return Err(PairingLinkError::TooLarge);
     }
-}
-
-/// The bytes one field adds to the fragment: its name, `=`, its encoded value
-/// and the `&` that follows it (the last `&` is removed by the caller).
-fn field_size(name: &str, value: &str) -> usize {
-    name.len() + 1 + encoded_len(value) + 1
-}
-
-/// The length of `value` once encoded as a form value. Letters, digits and
-/// `*-._` stay, a space becomes `+`, and every other byte becomes `%XX`.
-fn encoded_len(value: &str) -> usize {
-    value.bytes().map(encoded_byte_len).sum()
-}
-
-const PERCENT_ENCODED_LEN: usize = 3;
-
-fn encoded_byte_len(byte: u8) -> usize {
-    if byte.is_ascii_alphanumeric() || matches!(byte, b'*' | b'-' | b'.' | b'_' | b' ') {
-        1
-    } else {
-        PERCENT_ENCODED_LEN
-    }
+    Ok(())
 }
 
 fn ensure_size(encoded_len: usize) -> Result<(), PairingLinkError> {
@@ -273,6 +239,7 @@ impl fmt::Debug for PairingLink {
             .field("invite", &Redacted)
             .field("key", &self.key.as_ref().map(|_| Redacted))
             .field("expires_at", &self.expires_at)
+            // Validated 64-hex-digit fingerprint, not secret.
             .field("ca_fingerprint", &self.ca_fingerprint)
             .finish()
     }
@@ -286,7 +253,8 @@ impl fmt::Debug for LinkParts<'_> {
             .field("expires_at", &self.expires_at)
             .field("control", &self.control.map(origin_text))
             .field("key", &self.key.map(|_| Redacted))
-            .field("ca_fingerprint", &self.ca_fingerprint)
+            // Unchecked caller input could carry anything; hide its value.
+            .field("ca_fingerprint", &self.ca_fingerprint.is_some())
             .finish()
     }
 }

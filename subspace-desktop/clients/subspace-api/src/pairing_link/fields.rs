@@ -30,7 +30,7 @@ impl Fields {
     }
 
     /// Checks the values in link order, then lets [`PairingLink::new`] check
-    /// the cross-field rule.
+    /// the cross-field rule and encoded length.
     pub(super) fn validate(self) -> Result<PairingLink, PairingLinkError> {
         check_version(required(&self.version, "v")?)?;
         let api = values::parse_api_text(required(&self.api, "api")?)?;
