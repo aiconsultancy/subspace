@@ -233,9 +233,8 @@ actor RouteSelector {
     private let prober: NetworkProbing
     private let probeTimeout: Duration
     private let sleepForTimeout: @Sendable (Duration) async throws -> Void
-    private var routes: [RouteTarget: SelectedRoute] = [:]
+    private var ircRoutes: [String: (target: RouteTarget, route: SelectedRoute)] = [:]
     private var generation: UInt64 = 0
-    private var selectedMode: NetworkMode = .automatic
 
     init(
         embeddedNode: EmbeddedNode,
@@ -251,33 +250,26 @@ actor RouteSelector {
         self.sleepForTimeout = sleepForTimeout
     }
 
-    func currentRoutes() -> [RouteTarget: SelectedRoute] {
-        routes
-    }
-
-    func route(for target: RouteTarget) -> SelectedRoute {
-        routes[target] ?? (selectedMode == .embedded ? .unavailable : .existingNetwork)
-    }
-
     func selectRoutes(
         mode: NetworkMode,
         targets: [RouteTarget],
-        workingIrcIds: Set<String> = []
+        workingIrcIds: Set<String> = [],
+        snapshot: EmbeddedNodeSnapshot? = nil
     ) async -> [RouteTarget: SelectedRoute] {
         generation &+= 1
-        let current = generation
-        selectedMode = mode
+        let currentGeneration = generation
+        let node = if let snapshot { snapshot } else { await embeddedNode.snapshot() }
         switch mode {
         case .existingNetwork:
             var next: [RouteTarget: SelectedRoute] = [:]
             for target in targets {
                 next[target] = .existingNetwork
             }
-            if generation == current { routes = next }
+            if generation == currentGeneration { save(next) }
             return next
 
         case .embedded:
-            let endpoint = await embeddedNode.socksEndpoint
+            let endpoint = node.endpoint
             var next: [RouteTarget: SelectedRoute] = [:]
             for target in targets {
                 if let endpoint {
@@ -286,19 +278,26 @@ actor RouteSelector {
                     next[target] = .unavailable
                 }
             }
-            if generation == current { routes = next }
+            if generation == currentGeneration { save(next) }
             return next
 
         case .automatic:
-            let endpoint = await embeddedNode.socksEndpoint
+            let endpoint = node.endpoint
             var next: [RouteTarget: SelectedRoute] = [:]
             await withTaskGroup(of: (RouteTarget, SelectedRoute).self) { group in
                 for target in targets {
                     if case .irc(let id, _, _, _) = target,
                        workingIrcIds.contains(id),
-                       let existing = routes[target] {
-                        next[target] = existing
-                        continue
+                       let existing = ircRoutes[id], existing.target == target {
+                        switch existing.route {
+                        case .embedded(let previous) where previous != endpoint:
+                            break
+                        case .unavailable:
+                            break
+                        default:
+                            next[target] = existing.route
+                            continue
+                        }
                     }
                     group.addTask {
                         let outcome = await self.probeWithTimeout(target)
@@ -312,7 +311,7 @@ actor RouteSelector {
                     next[target] = route
                 }
             }
-            if generation == current { routes = next }
+            if generation == currentGeneration { save(next) }
             return next
         }
     }
@@ -333,23 +332,14 @@ actor RouteSelector {
         await selectRoutes(mode: mode, targets: targets, workingIrcIds: workingIrcIds)
     }
 
-    func effectiveMode(for mode: NetworkMode, isNodeJoined: Bool) -> EffectiveNetworkMode {
-        switch mode {
-        case .existingNetwork:
-            return .existingNetwork
-        case .embedded:
-            return routes.values.contains(where: { $0.isEmbedded }) ? .embedded : .embeddedUnavailable
-        case .automatic:
-            if routes.isEmpty {
-                return .automaticExisting
+    private func save(_ selected: [RouteTarget: SelectedRoute]) {
+        var next: [String: (target: RouteTarget, route: SelectedRoute)] = [:]
+        for (target, route) in selected {
+            if case .irc(let id, _, _, _) = target {
+                next[id] = (target, route)
             }
-            let hasEmbedded = routes.values.contains { $0.isEmbedded }
-            let hasExisting = routes.values.contains { !$0.isEmbedded }
-            if hasEmbedded && hasExisting {
-                return .automaticMixed
-            }
-            return hasEmbedded ? .automaticEmbedded : .automaticExisting
         }
+        ircRoutes = next
     }
 
     private func probeWithTimeout(_ target: RouteTarget) async -> ProbeOutcome {

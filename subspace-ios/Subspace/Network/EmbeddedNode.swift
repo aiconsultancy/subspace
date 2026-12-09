@@ -39,12 +39,45 @@ enum EmbeddedNodeState: Equatable, Sendable {
     }
 }
 
-protocol EmbeddedNode: AnyObject, Sendable {
-    var isJoined: Bool { get async }
-    var state: EmbeddedNodeState { get async }
-    var socksEndpoint: Socks5Endpoint? { get async }
+enum EmbeddedMembership: Equatable, Sendable {
+    case notJoined
+    case joined
+}
+
+struct EmbeddedNodeSnapshot: Equatable, Sendable {
+    let state: EmbeddedNodeState
+    let membership: EmbeddedMembership
+    let endpoint: Socks5Endpoint?
+}
+
+protocol EmbeddedNode: Sendable {
+    func snapshot() async -> EmbeddedNodeSnapshot
+    func changes() async -> AsyncStream<EmbeddedNodeSnapshot>
+    func start() async throws
     func join(controlURL: URL, preAuthKey: String) async throws
-    func leave() async
+    func leave() async throws
+}
+
+enum UnavailableEmbeddedNodeError: Error, Equatable {
+    case unavailable
+}
+
+struct UnavailableEmbeddedNode: EmbeddedNode {
+    func snapshot() -> EmbeddedNodeSnapshot {
+        EmbeddedNodeSnapshot(state: .notJoined, membership: .notJoined, endpoint: nil)
+    }
+
+    func changes() -> AsyncStream<EmbeddedNodeSnapshot> {
+        AsyncStream { $0.finish() }
+    }
+
+    func start() async throws {}
+
+    func join(controlURL: URL, preAuthKey: String) async throws {
+        throw UnavailableEmbeddedNodeError.unavailable
+    }
+
+    func leave() async {}
 }
 
 enum FakeEmbeddedNodeError: Error, LocalizedError, Equatable {
@@ -60,17 +93,19 @@ enum FakeEmbeddedNodeError: Error, LocalizedError, Equatable {
         }
     }
 }
-
 actor FakeEmbeddedNode: EmbeddedNode {
     private var currentState: EmbeddedNodeState
     private var endpoint: Socks5Endpoint?
+    private var membership: EmbeddedMembership
+    private let membershipDefaults: UserDefaults?
+    private let membershipKey = "subspace.embedded.membership"
     private let defaultEndpoint: Socks5Endpoint
     private var nextJoinError: FakeEmbeddedNodeError?
-    private(set) var joinedControlURLs: [URL] = []
-    private(set) var leaveCount = 0
+    private var observers: [UUID: AsyncStream<EmbeddedNodeSnapshot>.Continuation] = [:]
 
     init(
         initialJoined: Bool = false,
+        membershipSuiteName: String? = nil,
         endpoint: Socks5Endpoint = Socks5Endpoint(
             host: "127.0.0.1",
             port: 1080,
@@ -80,27 +115,39 @@ actor FakeEmbeddedNode: EmbeddedNode {
         joinError: FakeEmbeddedNodeError? = nil
     ) {
         self.defaultEndpoint = endpoint
-        self.currentState = initialJoined ? .joined : .notJoined
-        self.endpoint = initialJoined ? endpoint : nil
+        let membershipDefaults = membershipSuiteName.flatMap { UserDefaults(suiteName: $0) }
+        let joined = initialJoined || (membershipDefaults?.bool(forKey: "subspace.embedded.membership") ?? false)
+        self.membershipDefaults = membershipDefaults
+        self.currentState = joined ? .joined : .notJoined
+        self.membership = joined ? .joined : .notJoined
+        self.endpoint = joined ? endpoint : nil
         self.nextJoinError = joinError
     }
 
-    var isJoined: Bool {
-        currentState == .joined && endpoint != nil
+    func snapshot() -> EmbeddedNodeSnapshot {
+        EmbeddedNodeSnapshot(state: currentState, membership: membership, endpoint: endpoint)
     }
 
-    var state: EmbeddedNodeState {
-        currentState
+    func changes() -> AsyncStream<EmbeddedNodeSnapshot> {
+        let id = UUID()
+        let (stream, continuation) = AsyncStream<EmbeddedNodeSnapshot>.makeStream()
+        observers[id] = continuation
+        continuation.onTermination = { [weak self] _ in
+            Task { await self?.removeObserver(id) }
+        }
+        return stream
     }
 
-    var socksEndpoint: Socks5Endpoint? {
-        guard currentState == .joined else { return nil }
-        return endpoint
+    private func removeObserver(_ id: UUID) {
+        observers.removeValue(forKey: id)
     }
 
-    func setJoinError(_ error: FakeEmbeddedNodeError?) {
-        nextJoinError = error
+    private func publish() {
+        let current = snapshot()
+        for observer in observers.values { observer.yield(current) }
     }
+
+    func start() async throws {}
 
     func join(controlURL: URL, preAuthKey: String) async throws {
         guard !preAuthKey.isEmpty else {
@@ -109,19 +156,23 @@ actor FakeEmbeddedNode: EmbeddedNode {
             throw FakeEmbeddedNodeError.emptyPreAuthKey
         }
         currentState = .joining
-        joinedControlURLs.append(controlURL)
         if let error = nextJoinError {
             currentState = .failed(error.localizedDescription)
             endpoint = nil
             throw error
         }
         currentState = .joined
+        membership = .joined
+        membershipDefaults?.set(true, forKey: membershipKey)
         endpoint = defaultEndpoint
+        publish()
     }
 
     func leave() async {
-        leaveCount += 1
         currentState = .notJoined
+        membership = .notJoined
+        membershipDefaults?.set(false, forKey: membershipKey)
         endpoint = nil
+        publish()
     }
 }

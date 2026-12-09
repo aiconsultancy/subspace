@@ -66,9 +66,14 @@ struct RootView: View {
                 AccessibilityNotification.Announcement(message).post()
             }
         }
+        .task {
+            await networkService.start()
+        }
         .onChange(of: scenePhase) { _, phase in
-            Task {
-                await networkService.handleScenePhase(phase)
+            if phase == .active {
+                Task {
+                    await networkService.handleForeground()
+                }
             }
         }
     }

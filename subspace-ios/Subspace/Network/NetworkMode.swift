@@ -45,6 +45,15 @@ enum SelectedRoute: Equatable, Sendable {
     }
 }
 
+struct SelectedRoutes: Sendable {
+    let mode: NetworkMode
+    let values: [RouteTarget: SelectedRoute]
+
+    subscript(target: RouteTarget) -> SelectedRoute {
+        values[target] ?? (mode == .embedded ? .unavailable : .existingNetwork)
+    }
+}
+
 enum EffectiveNetworkMode: Equatable, Sendable {
     case existingNetwork
     case embedded
