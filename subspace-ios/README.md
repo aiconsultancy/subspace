@@ -32,7 +32,7 @@ Xcode selection.
 
 `core/` is an independent Cargo workspace so it can own an iOS-targeted lockfile
 and compile independently of Desktop's GPUI workspace. It consumes the shared
-API client, route and issue crates by path, with default features (no `gpui`).
+API client by path, with default features (no `gpui`).
 `make core` builds the `aarch64-apple-ios` and
 `aarch64-apple-ios-sim` static libraries and creates
 `Generated/SubspaceCore.xcframework`.
@@ -44,6 +44,6 @@ does not build an extra `cdylib`.
 UniFFI is pinned at 0.29.4 in the crate manifest. Generated Swift, headers and
 the XCFramework are build output and are git-ignored; CI regenerates them with
 `make core` before `make check`. If a local Xcode build says the framework is
-missing, run `make core` from this directory. Pairing invite and coordinator
+missing or stale, run `make core` from this directory. Pairing invite and coordinator
 key values are returned together in `PairingSecrets`; the app should transfer
 them directly to Keychain and must not log them.

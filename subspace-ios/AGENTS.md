@@ -7,6 +7,7 @@ identifiers and signing credentials out of this public project.
 | --- | --- | --- | --- | --- |
 | App shell | `Subspace/App` | [AGENTS.md](Subspace/App/AGENTS.md) | [Architecture](docs/architecture.md) | Unit, Smoke |
 | Shared primitives | `Subspace/Core` | [AGENTS.md](Subspace/Core/AGENTS.md) | [Architecture](docs/architecture.md) | Unit |
+| Shared Rust core | `core` | This file | [Architecture](docs/architecture.md) | Rust, Unit |
 | Pairing | `Subspace/Pairing` | [AGENTS.md](Subspace/Pairing/AGENTS.md) | [Pairing](docs/pairing.md) | Unit |
 | Network lifecycle | `Subspace/Network` | [AGENTS.md](Subspace/Network/AGENTS.md) | [Network](docs/network.md) | Unit |
 | Issues | `Subspace/Issues` | [AGENTS.md](Subspace/Issues/AGENTS.md) | [Issues](docs/issues.md) | Unit |

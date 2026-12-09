@@ -17,8 +17,6 @@ required-features = ["cli"]
 
 [dependencies]
 subspace-api-client = { path = "../../subspace-desktop/clients/subspace-api" }
-subspace-client-route = { path = "../../subspace-desktop/clients/route" }
-subspace-issues-core = { path = "../../subspace-desktop/spaces/issues/crates/core" }
 uniffi = "=0.29.4"
 thiserror = "2"
 

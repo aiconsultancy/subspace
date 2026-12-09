@@ -3,6 +3,8 @@ from pathlib import Path
 from importlib.util import module_from_spec, spec_from_file_location
 import tempfile
 import unittest
+import shutil
+import subprocess
 
 SCRIPTS = Path(__file__).parent
 
@@ -45,6 +47,27 @@ def make_tree(root: Path) -> None:
 
 
 class ProjectChecks(unittest.TestCase):
+    def test_core_stamp_rejects_missing_and_changed_inputs(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for folder in ("scripts", "core/src", "Generated/Swift", "Generated/SubspaceCore.xcframework"):
+                (root / folder).mkdir(parents=True, exist_ok=True)
+            shutil.copy(SCRIPTS / "core-stamp.py", root / "scripts/core-stamp.py")
+            for name in ("core/Cargo.lock", "core/Cargo.toml", "core/uniffi-bindgen.rs",
+                         "core/src/lib.rs", "Project.swift", "scripts/build-core.sh",
+                         "Generated/Swift/subspace_mobile_core.swift"):
+                (root / name).write_text("original")
+            command = ["python3", str(root / "scripts/core-stamp.py")]
+            missing = subprocess.run(command + ["check"], capture_output=True, text=True)
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn("Run `make core`", missing.stderr)
+            subprocess.run(command + ["write"], check=True)
+            self.assertEqual(subprocess.run(command + ["check"]).returncode, 0)
+            (root / "core/src/lib.rs").write_text("changed")
+            stale = subprocess.run(command + ["check"], capture_output=True, text=True)
+            self.assertNotEqual(stale.returncode, 0)
+            self.assertIn("Run `make core`", stale.stderr)
+
     def test_valid_tree_passes(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

@@ -2,8 +2,6 @@ use std::sync::Arc;
 use subspace_api_client::pairing_link::{
     PairingLink as SharedPairingLink, PairingLinkError as SharedError,
 };
-use subspace_client_route as _;
-use subspace_issues_core as _;
 
 uniffi::setup_scaffolding!();
 
@@ -79,9 +77,9 @@ pub enum PairingLinkError {
     #[error("Unknown version")]
     UnknownVersion,
     #[error("Missing required field")]
-    MissingField,
+    MissingField { field: String },
     #[error("Duplicate field")]
-    DuplicateField,
+    DuplicateField { field: String },
     #[error("Unknown field")]
     UnknownField,
     #[error("Invalid API address")]
@@ -113,8 +111,12 @@ impl From<SharedError> for PairingLinkError {
             SharedError::EmptyField => Self::EmptyField,
             SharedError::InvalidEncoding => Self::InvalidEncoding,
             SharedError::UnknownVersion => Self::UnknownVersion,
-            SharedError::MissingField(_) => Self::MissingField,
-            SharedError::DuplicateField(_) => Self::DuplicateField,
+            SharedError::MissingField(field) => Self::MissingField {
+                field: field.to_owned(),
+            },
+            SharedError::DuplicateField(field) => Self::DuplicateField {
+                field: field.to_owned(),
+            },
             SharedError::UnknownField => Self::UnknownField,
             SharedError::InvalidApi => Self::InvalidApi,
             SharedError::InsecureApi => Self::InsecureApi,
@@ -142,11 +144,6 @@ pub fn parse_pairing_link(link: String) -> Result<Arc<PairingLink>, PairingLinkE
     }))
 }
 
-#[uniffi::export]
-pub fn version() -> String {
-    env!("CARGO_PKG_VERSION").to_owned()
-}
-
 #[cfg(test)]
 mod tests {
     use super::{PairingLinkError, parse_pairing_link};
@@ -158,14 +155,80 @@ mod tests {
             "../../../subspace-desktop/clients/subspace-api/tests/pairing_link_vectors.json"
         ))
         .unwrap();
-        let valid = vectors["valid"][0]["link"].as_str().unwrap().to_owned();
-        let parsed = parse_pairing_link(valid).unwrap();
-        assert_eq!(parsed.api(), "https://example.com");
+        let now = vectors["now"].as_u64().unwrap();
+        for case in vectors["valid"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let parsed = parse_pairing_link(case["link"].as_str().unwrap().to_owned())
+                .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+            assert_eq!(parsed.api(), case["api"].as_str().unwrap(), "{name}");
+            assert_eq!(
+                parsed.control().as_deref(),
+                case["control"].as_str(),
+                "{name}"
+            );
+            assert_eq!(
+                parsed.ca_fingerprint().as_deref(),
+                case["ca"].as_str(),
+                "{name}"
+            );
+            assert_eq!(
+                parsed.expires_at(),
+                case["expiresAt"].as_u64().unwrap(),
+                "{name}"
+            );
+            assert!(!parsed.secrets().expose_invite().is_empty(), "{name}");
+            if let Some(invite) = case["invite"].as_str() {
+                assert_eq!(parsed.secrets().expose_invite(), invite, "{name}");
+            }
+            assert_eq!(
+                parsed.secrets().expose_key().as_deref(),
+                case["key"].as_str(),
+                "{name}"
+            );
+            assert_eq!(
+                parsed.is_expired(now),
+                case["expired"].as_bool().unwrap(),
+                "{name}"
+            );
+            assert_eq!(
+                parsed.is_plausible(now),
+                case["plausible"].as_bool().unwrap(),
+                "{name}"
+            );
+        }
+        for case in vectors["invalid"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let variant = case["error"].as_str().unwrap();
+            let result = parse_pairing_link(case["link"].as_str().unwrap().to_owned());
+            let Err(error) = result else {
+                panic!("{name}: unexpectedly accepted")
+            };
+            let (actual, field) = error_details(&error);
+            assert_eq!(actual, variant, "{name}");
+            assert_eq!(field, case["field"].as_str(), "{name}");
+        }
+    }
 
-        let invalid = vectors["invalid"][0]["link"].as_str().unwrap().to_owned();
-        assert!(matches!(
-            parse_pairing_link(invalid),
-            Err(PairingLinkError::NotPairingLink)
-        ));
+    fn error_details(error: &PairingLinkError) -> (&'static str, Option<&str>) {
+        match error {
+            PairingLinkError::NotPairingLink => ("NotPairingLink", None),
+            PairingLinkError::TooLarge => ("TooLarge", None),
+            PairingLinkError::MalformedField => ("MalformedField", None),
+            PairingLinkError::EmptyField => ("EmptyField", None),
+            PairingLinkError::InvalidEncoding => ("InvalidEncoding", None),
+            PairingLinkError::UnknownVersion => ("UnknownVersion", None),
+            PairingLinkError::MissingField { field } => ("MissingField", Some(field)),
+            PairingLinkError::DuplicateField { field } => ("DuplicateField", Some(field)),
+            PairingLinkError::UnknownField => ("UnknownField", None),
+            PairingLinkError::InvalidApi => ("InvalidApi", None),
+            PairingLinkError::InsecureApi => ("InsecureApi", None),
+            PairingLinkError::InvalidInvite => ("InvalidInvite", None),
+            PairingLinkError::InvalidExpiry => ("InvalidExpiry", None),
+            PairingLinkError::InvalidControl => ("InvalidControl", None),
+            PairingLinkError::InsecureControl => ("InsecureControl", None),
+            PairingLinkError::KeyWithoutControl => ("KeyWithoutControl", None),
+            PairingLinkError::InvalidKey => ("InvalidKey", None),
+            PairingLinkError::InvalidFingerprint => ("InvalidFingerprint", None),
+        }
     }
 }

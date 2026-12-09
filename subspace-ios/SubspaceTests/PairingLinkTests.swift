@@ -34,16 +34,60 @@ final class PairingLinkTests: XCTestCase {
             JSONSerialization.jsonObject(with: data) as? [String: Any]
         )
         let valid = try XCTUnwrap(vectors["valid"] as? [[String: Any]])
-        let firstValid = try XCTUnwrap(valid.first)
-        let validLink = try XCTUnwrap(firstValid["link"] as? String)
-        let parsed = try parsePairingLink(link: validLink)
-        XCTAssertEqual(parsed.api(), firstValid["api"] as? String)
-        XCTAssertEqual(parsed.expiresAt(), firstValid["expiresAt"] as? UInt64)
+        let now = try XCTUnwrap(vectors["now"] as? UInt64)
+        for vector in valid {
+            let name = try XCTUnwrap(vector["name"] as? String)
+            let parsed = try parsePairingLink(link: try XCTUnwrap(vector["link"] as? String))
+            XCTAssertEqual(parsed.api(), try XCTUnwrap(vector["api"] as? String), name)
+            XCTAssertEqual(parsed.control(), vector["control"] as? String, name)
+            XCTAssertEqual(parsed.caFingerprint(), vector["ca"] as? String, name)
+            XCTAssertEqual(parsed.expiresAt(), try XCTUnwrap(vector["expiresAt"] as? UInt64), name)
+            let secrets = parsed.secrets()
+            XCTAssertFalse(secrets.exposeInvite().isEmpty, name)
+            if let invite = vector["invite"] as? String {
+                XCTAssertEqual(secrets.exposeInvite(), invite, name)
+            }
+            XCTAssertEqual(secrets.exposeKey(), vector["key"] as? String, name)
+            XCTAssertEqual(parsed.isExpired(now: now), try XCTUnwrap(vector["expired"] as? Bool), name)
+            XCTAssertEqual(parsed.isPlausible(now: now), try XCTUnwrap(vector["plausible"] as? Bool), name)
+        }
 
         let invalid = try XCTUnwrap(vectors["invalid"] as? [[String: Any]])
-        let firstInvalid = try XCTUnwrap(invalid.first)
-        XCTAssertThrowsError(
-            try parsePairingLink(link: try XCTUnwrap(firstInvalid["link"] as? String))
-        )
+        for vector in invalid {
+            let name = try XCTUnwrap(vector["name"] as? String)
+            let expected = try XCTUnwrap(vector["error"] as? String)
+            let link = try XCTUnwrap(vector["link"] as? String)
+            XCTAssertThrowsError(try parsePairingLink(link: link), name) { error in
+                guard let error = error as? PairingLinkError else {
+                    return XCTFail("Unexpected error type: \(name)")
+                }
+                let (variant, field) = errorDetails(error)
+                XCTAssertEqual(variant, expected, name)
+                XCTAssertEqual(field, vector["field"] as? String, name)
+            }
+        }
+    }
+}
+
+private func errorDetails(_ error: PairingLinkError) -> (String, String?) {
+    switch error {
+    case .NotPairingLink: return ("NotPairingLink", nil)
+    case .TooLarge: return ("TooLarge", nil)
+    case .MalformedField: return ("MalformedField", nil)
+    case .EmptyField: return ("EmptyField", nil)
+    case .InvalidEncoding: return ("InvalidEncoding", nil)
+    case .UnknownVersion: return ("UnknownVersion", nil)
+    case .MissingField(let field): return ("MissingField", field)
+    case .DuplicateField(let field): return ("DuplicateField", field)
+    case .UnknownField: return ("UnknownField", nil)
+    case .InvalidApi: return ("InvalidApi", nil)
+    case .InsecureApi: return ("InsecureApi", nil)
+    case .InvalidInvite: return ("InvalidInvite", nil)
+    case .InvalidExpiry: return ("InvalidExpiry", nil)
+    case .InvalidControl: return ("InvalidControl", nil)
+    case .InsecureControl: return ("InsecureControl", nil)
+    case .KeyWithoutControl: return ("KeyWithoutControl", nil)
+    case .InvalidKey: return ("InvalidKey", nil)
+    case .InvalidFingerprint: return ("InvalidFingerprint", nil)
     }
 }

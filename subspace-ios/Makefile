@@ -5,13 +5,15 @@ help:
 XCODEBUILD = xcodebuild -project Subspace.xcodeproj -scheme Subspace -derivedDataPath DerivedData CODE_SIGNING_ALLOWED=NO ARCHS=arm64
 
 core:
+	rm -f Generated/.core-stamp
 	mise exec -- bash "$(CURDIR)/scripts/build-core.sh"
+	@python3 scripts/core-stamp.py write
 core-test:
 	mise exec -- cargo test --locked --manifest-path core/Cargo.toml
 	mise exec -- cargo clippy --locked --manifest-path core/Cargo.toml -- -D warnings
 	mise exec -- cargo fmt --manifest-path core/Cargo.toml -- --check
 project:
-	@test -d Generated/SubspaceCore.xcframework || { echo 'Missing SubspaceCore.xcframework. Run `make core` in subspace-ios.' >&2; exit 1; }
+	@python3 scripts/core-stamp.py check
 	mise exec -- tuist generate --no-open
 build: project
 	$(XCODEBUILD) -destination 'generic/platform=iOS Simulator' build
@@ -25,7 +27,7 @@ lint-checks:
 	@python3 scripts/check-doc-links.py
 	@python3 scripts/test_checks.py
 check: lint-checks core-test
-	@test -d Generated/SubspaceCore.xcframework || { echo 'Missing SubspaceCore.xcframework. Run `make core` in subspace-ios.' >&2; exit 1; }
+	@python3 scripts/core-stamp.py check
 	@$(MAKE) build
 clean:
-	rm -rf Subspace.xcodeproj DerivedData build .tuist-cache
+	rm -rf Subspace.xcodeproj DerivedData build .tuist-cache Generated core/target

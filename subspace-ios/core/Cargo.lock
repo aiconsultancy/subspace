@@ -2342,22 +2342,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "subspace-issues-core"
-version = "0.15.0"
-dependencies = [
- "markdown",
- "subspace-api-client",
- "url",
-]
-
-[[package]]
 name = "subspace-mobile-core"
 version = "0.1.0"
 dependencies = [
  "serde_json",
  "subspace-api-client",
- "subspace-client-route",
- "subspace-issues-core",
  "thiserror",
  "uniffi",
 ]
