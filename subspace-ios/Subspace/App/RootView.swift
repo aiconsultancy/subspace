@@ -35,6 +35,8 @@ struct RootView: View {
                 ProcessInfo.processInfo.arguments.contains("-channels-accessibility-testing")
                     ? .accessibility3 : dynamicTypeSize
             )
+        } else if ProcessInfo.processInfo.arguments.contains("-issues-ui-testing") {
+            IssuesWorkspaceView(service: FakeIssuesService.sample())
         } else {
             pairingGate
         }
@@ -92,6 +94,21 @@ struct RootView: View {
 
     @ViewBuilder
     private var pairedShell: some View {
+        navigation
+            .background {
+                ZStack {
+                    Button("Channels") { selection = .channels }
+                        .keyboardShortcut("1", modifiers: .command)
+                    Button("Issues") { selection = .issues }
+                        .keyboardShortcut("2", modifiers: .command)
+                }
+                .frame(width: 0, height: 0)
+                .opacity(0)
+                .accessibilityHidden(true)
+            }
+    }
+
+    @ViewBuilder private var navigation: some View {
         if sizeClass == .regular {
             NavigationSplitView {
                 List(AppSection.allCases, id: \.self, selection: $selection) { section in
