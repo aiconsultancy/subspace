@@ -4,6 +4,33 @@ Release Please adds an entry for each release of the Subspace Framework, from
 the conventional commits that touch `subspace-framework/`. See
 [Publishing the Framework](docs/publishing.md).
 
+## [0.17.0](https://github.com/aiconsultancy/subspace/compare/subspace-framework-v0.16.0...subspace-framework-v0.17.0) (2026-12-09)
+
+
+### ⚠ BREAKING CHANGES
+
+* **framework:** dashboard::links::safe_url and dashboard::rich::escape_markdown are gone; use core::text::safe_url and core::text::escape_markdown, which the client feature provides.
+
+### Features
+
+* **api-client:** build the API client without GPUI ([29ca547](https://github.com/aiconsultancy/subspace/commit/29ca547622d2ea0e981e3c6046df3a7b5edf0e5c))
+* **framework:** add a UI-free client feature ([42e74b9](https://github.com/aiconsultancy/subspace/commit/42e74b9d962f95ed89ffda8c90cb0e745864eb01))
+* **framework:** default the repository picker to organisation search ([7b4a339](https://github.com/aiconsultancy/subspace/commit/7b4a3397c25172b856aa68d7cff8990eed7fe60f))
+* **framework:** move GitHub sign-in to Account settings ([1d82c69](https://github.com/aiconsultancy/subspace/commit/1d82c695747afe1b884022083d1b3e12eaa02044))
+
+
+### Bug Fixes
+
+* **desktop:** keep one Framework pin with explicit features ([1d845ae](https://github.com/aiconsultancy/subspace/commit/1d845ae3e7792b18fbff3f5d2cc6aa5a16c326bb))
+* **framework:** avoid panicking on iOS keychain setup ([a7f27cd](https://github.com/aiconsultancy/subspace/commit/a7f27cd1882e79889e9d0dcd7441eccbf005c2d0))
+* **framework:** preserve repository picker shortcuts and account identity ([3f2802a](https://github.com/aiconsultancy/subspace/commit/3f2802a25ae2591acc1912059c3c22f9ea59009b))
+* **framework:** use the protected keychain store on iOS ([64a227f](https://github.com/aiconsultancy/subspace/commit/64a227fc23e1bfce5037461077e16268594765c1))
+
+
+### Code Refactoring
+
+* **framework:** drop safe_url and escape_markdown from the dashboard ([c69a1cc](https://github.com/aiconsultancy/subspace/commit/c69a1cc00e4e1cf73478b6f9e36cde0af109b30f))
+
 ## [0.16.0](https://github.com/aiconsultancy/subspace/compare/subspace-framework-v0.15.1...subspace-framework-v0.16.0) (2026-12-08)
 
 
