@@ -292,15 +292,25 @@ private final class FakeIrcServer: @unchecked Sendable {
         listener = try NWListener(using: params, on: .any)
         let ready = DispatchSemaphore(value: 0)
         listener.stateUpdateHandler = { state in
-            if case .ready = state {
+            switch state {
+            case .ready, .failed, .cancelled:
                 ready.signal()
+            default:
+                break
             }
         }
         listener.newConnectionHandler = { [weak self] conn in
             self?.accept(conn)
         }
         listener.start(queue: queue)
-        ready.wait()
+        guard ready.wait(timeout: .now() + 10) == .success else {
+            listener.cancel()
+            throw NSError(domain: "FakeIrcServer", code: 2)
+        }
+        guard case .ready = listener.state else {
+            listener.cancel()
+            throw NSError(domain: "FakeIrcServer", code: 3)
+        }
         guard let boundPort = listener.port?.rawValue else {
             throw NSError(domain: "FakeIrcServer", code: 1)
         }
