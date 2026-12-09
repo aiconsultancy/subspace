@@ -241,9 +241,13 @@ impl Listing {
         })
     }
 
-    /// Begin reading a group's next page, when one waits or failed. Returns
-    /// the read to ask for, if one began.
+    /// Begin reading a group's next page, when one waits or failed. While the
+    /// list itself is read, none begins, as for a first page. Returns the read
+    /// to ask for, if one began.
     pub fn read_more(&mut self, key: &str) -> Option<PageRead> {
+        if self.status == Status::Loading {
+            return None;
+        }
         let group = self.group_mut(key)?;
         if !matches!(group.more, More::Available | More::Failed) {
             return None;
