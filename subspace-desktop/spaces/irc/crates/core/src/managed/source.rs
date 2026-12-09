@@ -54,9 +54,7 @@ fn issue(binding: &Arc<Binding>, login: &ServerLogin, device: &str) -> Result<Is
     if !binding.current() {
         return Err(reason(Unavailable::Api(Error::SignInNeeded)));
     }
-    let login = login
-        .login(&binding.client, binding.generation)
-        .map_err(reason)?;
+    let login = login.login(&binding.client).map_err(reason)?;
     // Asked again the moment it would be sent.
     let (still, valid_until) = (Arc::clone(binding), login.valid_until);
     let password = IssuedPassword::new(login.password.expose())

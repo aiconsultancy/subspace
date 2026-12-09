@@ -5,8 +5,9 @@
 //! lifetime, by the API's clock and never more than ten minutes, runs from
 //! when it was asked for on the monotonic clock, so neither a fast or slow
 //! local clock nor a slow answer lets it be used past its expiry. A kept
-//! login belongs to the account generation it was asked for, and is never
-//! offered to a caller acting for another.
+//! login belongs to the account the asking client acted for, and is never
+//! offered through a client of another account, or one whose account was
+//! superseded, nor is an answer that arrives after the switch.
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -25,9 +26,8 @@ const RETRY_FIRST: Duration = Duration::from_secs(5);
 const RETRY_MAX: Duration = Duration::from_secs(300);
 const RETRY_MAX_DOUBLINGS: u32 = 6;
 
-/// The account generation a caller acts for, as
-/// [`Env::generation`](super::env::Env::generation) gives it.
-pub type Generation = Option<u64>;
+/// The account a client acts for, as [`Client::account_key`] gives it.
+type Account = u64;
 
 /// A login for one connect to the server.
 #[derive(Clone)]
@@ -60,8 +60,8 @@ pub struct ServerLogin {
 
 #[derive(Default)]
 struct Held {
-    /// The kept login, with the account generation it was asked for.
-    kept: Option<(Generation, Login)>,
+    /// The kept login, with the account it was asked for.
+    kept: Option<(Account, Login)>,
     asked_at: Option<Instant>,
     /// A request is under way; its answer is taken when it comes.
     asking: bool,
@@ -98,41 +98,59 @@ impl ServerLogin {
         }
     }
 
-    /// The login for a connect now, for a caller acting for the account
-    /// `generation` with `client`: the kept one while it is fresh and was
-    /// asked for in that generation, else a new one when the API may be
-    /// asked. Blocking, without holding the lock while the API answers, so
-    /// [`Self::forget`] never waits on it.
-    pub fn login(&self, client: &Client, generation: Generation) -> Result<Login, Unavailable> {
-        self.ask(client, generation).0
+    /// The login for a connect now, for the account `client` acts for:
+    /// the kept one while it is fresh and was asked for that account, else
+    /// a new one when the API may be asked. Nothing is offered through a
+    /// client whose account was superseded. Blocking, without holding the
+    /// lock while the API answers, so [`Self::forget`] never waits on it.
+    pub fn login(&self, client: &Client) -> Result<Login, Unavailable> {
+        self.ask(client).0
     }
 
     /// [`Self::login`], with whether a request to the API reached it:
     /// `None` when none was made, as when the kept login is offered.
-    pub fn ask(
+    pub fn ask(&self, client: &Client) -> (Result<Login, Unavailable>, Option<bool>) {
+        self.ask_with(
+            client.account_key(),
+            || !client.account_changed(),
+            |host, port| client.irc_credential(host, port),
+        )
+    }
+
+    /// [`Self::ask`] for `account`, while `current` says it is still the
+    /// one signed in, with `fetch` asking the API.
+    fn ask_with(
         &self,
-        client: &Client,
-        generation: Generation,
+        account: Account,
+        current: impl Fn() -> bool,
+        fetch: impl FnOnce(&str, u16) -> Result<IrcCredential, Error>,
     ) -> (Result<Login, Unavailable>, Option<bool>) {
+        let superseded = (Err(Unavailable::Api(Error::SignInNeeded)), None);
+        if !current() {
+            return superseded;
+        }
         let now = Instant::now();
         {
             let mut held = self.held();
-            match held.step(now, generation) {
+            match held.step(now, account) {
                 Step::Keep => {
-                    let kept = held.login(now, generation);
+                    let kept = held.login(now, account);
                     return (kept.ok_or(Unavailable::Waiting), None);
                 }
                 Step::Wait => return (Err(Unavailable::Waiting), None),
                 Step::Ask => held.begin(now),
             }
         }
-        let answer = client.irc_credential(&self.host, self.port);
-        let reached = !answer.as_ref().is_err_and(Error::is_unreachable);
-        let asked = (generation, now);
-        (
-            self.held().take(answer, asked, Instant::now()),
-            Some(reached),
-        )
+        let answer = fetch(&self.host, self.port);
+        let reached = Some(!answer.as_ref().is_err_and(Error::is_unreachable));
+        if !current() {
+            // The account changed while the API answered: the login was
+            // issued for the previous one, so it is neither kept nor given.
+            self.held().asking = false;
+            return (superseded.0, reached);
+        }
+        let taken = self.held().take(answer, (account, now), Instant::now());
+        (taken, reached)
     }
 
     /// Lets the next request go now, as Reload asks, rather than after the
@@ -157,11 +175,11 @@ impl ServerLogin {
 }
 
 impl Held {
-    /// What to do for a caller acting for `generation` at `now`. A login
-    /// kept for another generation counts as none.
-    fn step(&self, now: Instant, generation: Generation) -> Step {
+    /// What to do for a caller acting for `account` at `now`. A login kept
+    /// for another account counts as none.
+    fn step(&self, now: Instant, account: Account) -> Step {
         let fresh = |kept: &Login| now + RENEW_BEFORE < kept.valid_until;
-        if self.kept(generation).is_some_and(fresh) {
+        if self.kept(account).is_some_and(fresh) {
             return Step::Keep;
         }
         let too_soon = self.asking
@@ -169,7 +187,7 @@ impl Held {
             || self
                 .asked_at
                 .is_some_and(|at| now.saturating_duration_since(at) < MIN_INTERVAL);
-        match (too_soon, self.login(now, generation)) {
+        match (too_soon, self.login(now, account)) {
             (false, _) => Step::Ask,
             // Too soon to renew, but the kept login has not expired yet.
             (true, Some(_)) => Step::Keep,
@@ -177,17 +195,17 @@ impl Held {
         }
     }
 
-    /// The kept login, when it was asked for in `generation`.
-    fn kept(&self, generation: Generation) -> Option<&Login> {
+    /// The kept login, when it was asked for `account`.
+    fn kept(&self, account: Account) -> Option<&Login> {
         self.kept
             .as_ref()
-            .filter(|(kept, _)| *kept == generation)
+            .filter(|(kept, _)| *kept == account)
             .map(|(_, login)| login)
     }
 
-    /// The kept login for `generation`, while it has not expired at `now`.
-    fn login(&self, now: Instant, generation: Generation) -> Option<Login> {
-        self.kept(generation)
+    /// The kept login for `account`, while it has not expired at `now`.
+    fn login(&self, now: Instant, account: Account) -> Option<Login> {
+        self.kept(account)
             .filter(|kept| now < kept.valid_until)
             .cloned()
     }
@@ -197,31 +215,30 @@ impl Held {
         self.asked_at = Some(now);
     }
 
-    /// Takes the API's `answer` to a request made for an account
-    /// generation at a time (`asked`) and received at `received`. A failed
-    /// renewal keeps offering that generation's kept login while it has not
-    /// expired.
+    /// Takes the API's `answer` to a request made for an account at a time
+    /// (`asked`) and received at `received`. A failed renewal keeps
+    /// offering that account's kept login while it has not expired.
     fn take(
         &mut self,
         answer: Result<IrcCredential, Error>,
-        (generation, asked): (Generation, Instant),
+        (account, asked): (Account, Instant),
         received: Instant,
     ) -> Result<Login, Unavailable> {
         self.asking = false;
         let unavailable = match answer {
             Ok(credential) if !credential.valid_for.is_zero() => {
-                return Ok(self.keep(credential, generation, asked));
+                return Ok(self.keep(credential, account, asked));
             }
             Ok(_) => Unavailable::Expired,
             Err(error) => Unavailable::Api(error),
         };
         self.fail(asked);
-        self.login(received, generation).ok_or(unavailable)
+        self.login(received, account).ok_or(unavailable)
     }
 
-    /// Keeps `credential` for `generation`, lasting from `asked`, when its
+    /// Keeps `credential` for `account`, lasting from `asked`, when its
     /// request was sent.
-    fn keep(&mut self, credential: IrcCredential, generation: Generation, asked: Instant) -> Login {
+    fn keep(&mut self, credential: IrcCredential, account: Account, asked: Instant) -> Login {
         self.failures = 0;
         self.retry_at = None;
         let login = Login {
@@ -229,7 +246,7 @@ impl Held {
             password: credential.password,
             valid_until: asked + credential.valid_for,
         };
-        self.kept = Some((generation, login.clone()));
+        self.kept = Some((account, login.clone()));
         login
     }
 
@@ -247,10 +264,16 @@ mod tests {
     use subspace_api_client::{Error, IrcCredential};
     use subspace_framework::core::Secret;
 
-    use super::{Generation, Held, Step, Unavailable};
+    use super::{Account, Held, ServerLogin, Step, Unavailable};
+    use crate::endpoint::Endpoint;
 
-    /// The account generation the tests act for.
-    const ADA: Generation = Some(1);
+    /// The accounts the tests act for.
+    const ADA: Account = 1;
+    const BOB: Account = 2;
+
+    fn server() -> ServerLogin {
+        ServerLogin::new(&Endpoint::parse("ircs://irc.example.test:6697").unwrap())
+    }
 
     fn credential(valid_for: Duration) -> Result<IrcCredential, Error> {
         Ok(IrcCredential {
@@ -340,27 +363,30 @@ mod tests {
 
     #[test]
     fn only_a_request_made_says_whether_the_api_was_reached() {
-        use super::ServerLogin;
-        use crate::endpoint::Endpoint;
         // Nothing listens on the discard port on loopback.
         let client = subspace_api_client::Client::loopback("http://127.0.0.1:9/api", None).unwrap();
-        let login = ServerLogin::new(&Endpoint::parse("ircs://irc.example.test:6697").unwrap());
-        let (answer, reached) = login.ask(&client, ADA);
+        let login = server();
+        let (answer, reached) = login.ask(&client);
         assert_eq!(answer.err(), Some(Unavailable::Api(Error::Network)));
         assert_eq!(reached, Some(false), "asked, and the API was not reached");
-        let (answer, reached) = login.ask(&client, ADA);
+        let (answer, reached) = login.ask(&client);
         assert_eq!(answer.err(), Some(Unavailable::Waiting));
         assert_eq!(reached, None, "too soon: nothing was asked");
         // A fresh kept login is offered without asking.
         let now = Instant::now();
         login
             .held()
-            .take(credential(Duration::from_secs(600)), (ADA, now), now)
+            .take(
+                credential(Duration::from_secs(600)),
+                (client.account_key(), now),
+                now,
+            )
             .unwrap();
-        let (answer, reached) = login.ask(&client, ADA);
+        let (answer, reached) = login.ask(&client);
         assert!(answer.is_ok());
         assert_eq!(reached, None);
-        let (answer, reached) = login.ask(&client, Some(2));
+        let other = client.account_key().wrapping_add(1);
+        let (answer, reached) = login.ask_with(other, || true, |_, _| unreachable!("too soon"));
         assert_eq!(
             answer.err(),
             Some(Unavailable::Waiting),
@@ -397,7 +423,7 @@ mod tests {
     }
 
     #[test]
-    fn a_kept_login_is_never_offered_for_another_account_generation() {
+    fn a_kept_login_is_never_offered_for_another_account() {
         let now = Instant::now();
         let mut held = Held::default();
         asked(&mut held, now);
@@ -407,15 +433,50 @@ mod tests {
         );
         let later = now + Duration::from_secs(1);
         assert_eq!(held.step(later, ADA), Step::Keep);
-        let other: Generation = Some(2);
-        assert!(held.login(later, other).is_none(), "not the next account's");
+        assert!(held.login(later, BOB).is_none(), "not the next account's");
         assert_eq!(
-            held.step(later, other),
+            held.step(later, BOB),
             Step::Wait,
             "too soon to ask, and nothing kept for it"
         );
         let past_gap = now + Duration::from_secs(11);
-        assert_eq!(held.step(past_gap, other), Step::Ask);
-        assert_eq!(held.step(past_gap, None), Step::Ask, "nor signed out");
+        assert_eq!(held.step(past_gap, BOB), Step::Ask);
+    }
+
+    #[test]
+    fn an_answer_after_an_account_switch_is_neither_given_nor_kept() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let login = server();
+        let ada_signed_in = AtomicBool::new(true);
+        let (answer, reached) = login.ask_with(
+            ADA,
+            || ada_signed_in.load(Ordering::SeqCst),
+            |_, _| {
+                // Bob signs in while the API answers Ada's request.
+                ada_signed_in.store(false, Ordering::SeqCst);
+                let (pending, asked) =
+                    login.ask_with(BOB, || true, |_, _| unreachable!("one at a time"));
+                assert_eq!(pending.err(), Some(Unavailable::Waiting));
+                assert_eq!(asked, None);
+                credential(Duration::from_secs(600))
+            },
+        );
+        assert_eq!(
+            answer.err(),
+            Some(Unavailable::Api(Error::SignInNeeded)),
+            "not given to Ada's superseded client"
+        );
+        assert_eq!(reached, Some(true));
+        assert!(login.held().kept.is_none(), "nor kept for anyone");
+        let (bob, _) = login.ask_with(BOB, || true, |_, _| unreachable!("too soon"));
+        assert_eq!(bob.err(), Some(Unavailable::Waiting), "Bob never gets it");
+        // A login kept for Ada is not given through her superseded client.
+        let now = Instant::now();
+        login
+            .held()
+            .take(credential(Duration::from_secs(600)), (ADA, now), now)
+            .unwrap();
+        let (stale, _) = login.ask_with(ADA, || false, |_, _| unreachable!("not asked"));
+        assert_eq!(stale.err(), Some(Unavailable::Api(Error::SignInNeeded)));
     }
 }
