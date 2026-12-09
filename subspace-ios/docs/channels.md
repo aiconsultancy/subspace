@@ -24,3 +24,7 @@ marked read whenever its bottom marker is visible. Scrolling up stops
 following: new lines leave the reader's position unchanged and stay unread
 until the reader scrolls back to the bottom or uses "Jump to latest message".
 Loading earlier messages keeps the visible lines in place.
+
+Sending checks that the network is configured and connected and that the
+conversation is joined. A successful return only means the request was
+accepted for processing; delivery remains uncertain if the connection fails.

@@ -41,6 +41,12 @@ pub enum ChannelsError {
     InvalidCaFingerprint,
     #[error("A CA fingerprint requires TLS")]
     CaFingerprintRequiresTls,
+    #[error("Network is not configured")]
+    NetworkNotConfigured,
+    #[error("Network is not connected")]
+    NetworkNotConnected,
+    #[error("Conversation is not joined")]
+    BufferNotJoined,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
@@ -360,9 +366,9 @@ impl ChannelsClient {
                 model.irc_state = IrcState::new(&converted, highlights);
                 model.configured = true;
             }
+            self.send_command(Command::Configure(converted))?;
             build_snapshot(&model.irc_state, &model.reactions)
         };
-        self.send_command(Command::Configure(converted))?;
         notify_observer(&self.inner, snapshot);
         Ok(())
     }
@@ -447,7 +453,26 @@ impl ChannelsClient {
         text: String,
         reply_to: Option<String>,
     ) -> Result<(), ChannelsError> {
+        if self.inner.stop.load(Ordering::SeqCst) {
+            return Err(ChannelsError::RuntimeStopped);
+        }
         let key = convert_buffer_key(buffer)?;
+        let Ok(model) = self.inner.model.lock() else {
+            return Err(ChannelsError::RuntimeStopped);
+        };
+        let Some(network) = model.irc_state.network(&key.network) else {
+            return Err(ChannelsError::NetworkNotConfigured);
+        };
+        if !matches!(network.status, ConnectionStatus::Connected { .. }) {
+            return Err(ChannelsError::NetworkNotConnected);
+        }
+        if !model
+            .irc_state
+            .buffer(&key)
+            .is_some_and(|buffer| buffer.joined)
+        {
+            return Err(ChannelsError::BufferNotJoined);
+        }
         let command = match reply_to {
             Some(msgid) => Command::Reply {
                 buffer: key,
@@ -1237,6 +1262,25 @@ mod tests {
         assert!(debug.contains("ada@mobile"), "{debug}");
         assert!(!debug.contains("super-secret-password"), "{debug}");
         assert!(debug.contains("***"), "{debug}");
+    }
+
+    #[test]
+    fn removed_network_rejects_sends() {
+        let client = ChannelsClient::new();
+        let mut config = local_network_config(1);
+        config.auto_connect = false;
+        client.configure_networks(vec![config], vec![]).unwrap();
+        client.configure_networks(vec![], vec![]).unwrap();
+        let buffer = IrcBufferKey {
+            network_id: "local".to_owned(),
+            target: IrcTarget::Channel {
+                name: "#general".to_owned(),
+            },
+        };
+        assert!(matches!(
+            client.send_message(buffer, "hello".to_owned(), None),
+            Err(ChannelsError::NetworkNotConfigured)
+        ));
     }
 
     #[test]
