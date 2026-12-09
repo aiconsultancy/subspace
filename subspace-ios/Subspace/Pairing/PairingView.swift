@@ -77,6 +77,9 @@ struct PairingView: View {
 
         case .paired(let identity):
             pairedSummaryCard(identity: identity)
+
+        case .cleanupFailed(let message):
+            cleanupCard(message: message)
         }
     }
 
@@ -217,6 +220,39 @@ struct PairingView: View {
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
             .accessibilityIdentifier("pairing.checkAgainButton")
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity)
+        .background(.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private func cleanupCard(message: String) -> some View {
+        VStack(spacing: 16) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(.system(size: 40))
+                .foregroundStyle(.orange)
+                .accessibilityHidden(true)
+
+            Text("Could not finish removing pairing data")
+                .font(.title3.bold())
+                .multilineTextAlignment(.center)
+
+            Text(message)
+                .font(.body)
+                .multilineTextAlignment(.center)
+                .accessibilityIdentifier("pairing.statusText")
+
+            Button {
+                Task {
+                    await model.retryCleanup()
+                }
+            } label: {
+                Label("Try again", systemImage: "arrow.clockwise")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .accessibilityIdentifier("pairing.retryCleanupButton")
         }
         .padding(24)
         .frame(maxWidth: .infinity)

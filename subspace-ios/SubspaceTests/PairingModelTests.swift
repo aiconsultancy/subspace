@@ -536,6 +536,64 @@ final class PairingModelTests: XCTestCase {
         XCTAssertTrue(notice?.message.contains("Desktop") == true)
     }
 
+    func testUnpairKeepsARetryableCleanupStateWhenKeyDeletionFails() async throws {
+        let confirmed = pairingTestConfirmed(keyReference: "confirmed-key")
+        let service = FakePairingService()
+        service.failingKeyDeletions = ["confirmed-key"]
+        let store = InMemoryPairingIdentityStore(confirmedIdentity: confirmed)
+        let (model, _, _, _, _, _) = makeHarness(service: service, store: store)
+
+        await model.unpair()
+
+        guard case .cleanupFailed(let message) = model.state else {
+            return XCTFail("Expected cleanup state, got \(model.state)")
+        }
+        XCTAssertTrue(message.contains("could not be removed"))
+        XCTAssertFalse(model.isPaired)
+
+        service.failingKeyDeletions = []
+        await model.retryCleanup()
+
+        guard case .unpaired = model.state else {
+            return XCTFail("Expected unpaired state, got \(model.state)")
+        }
+        XCTAssertEqual(service.deletedKeyReferences, ["confirmed-key"])
+        XCTAssertEqual(service.unpairCallCount, 1)
+    }
+
+    func testRevocationKeepsARetryableCleanupStateWhenTheStoreWipeFails() async throws {
+        let store = FailingPairingIdentityStore()
+        store.failWipe = true
+        let service = FakePairingService(confirmOutcomes: [.deviceRevoked(apiDate: baseNow)])
+        let wallClock = TestWallClock(now: baseNow)
+        let monotonicClock = TestMonotonicClock()
+        let model = PairingModel(
+            service: service,
+            store: store,
+            wallClock: wallClock,
+            monotonicClock: monotonicClock,
+            sleeper: TestSleeper(monotonicClock: monotonicClock),
+            pasteboard: TestPasteboard(value: nil),
+            deviceLabelProvider: TestDeviceLabelProvider(label: "iPhone (Test Phone)")
+        )
+
+        await model.openLink(makeLink())
+
+        guard case .cleanupFailed = model.state else {
+            return XCTFail("Expected cleanup state, got \(model.state)")
+        }
+        XCTAssertNotNil(try store.loadPendingRecord())
+
+        store.failWipe = false
+        await model.retryCleanup()
+
+        guard case .unpaired(let notice) = model.state else {
+            return XCTFail("Expected unpaired state, got \(model.state)")
+        }
+        XCTAssertTrue(notice?.message.contains("revoked") == true)
+        XCTAssertNil(try store.loadPendingRecord())
+    }
+
     // MARK: - Certificate messages by trust mode (A-17, REQ-02)
 
     func testPinnedRootMissingRootMessageNeverOffersInstall() async throws {

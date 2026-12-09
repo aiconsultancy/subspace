@@ -76,3 +76,6 @@ retry or manage the lifecycle budget; `PairingModel` does.
   confirmed one. The unsigned profile call never wipes anything. **Unpair** in
   Settings asks the API to revoke the device when reachable and removes local
   data either way.
+- Revocation and **Unpair** check that every key and record deletion
+  succeeded. If any failed, the app says so and keeps a **Try again** state
+  that retries the cleanup and refuses new links until it succeeds.

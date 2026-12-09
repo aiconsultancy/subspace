@@ -35,6 +35,8 @@ final class FakePairingService: PairingService, @unchecked Sendable {
     /// Awaited at the start of the call, so a test can hold the call open.
     var onFetchProfile: (@Sendable () async -> Void)?
     var onRedeemInvite: (@Sendable () async -> Void)?
+    /// Key references whose deletion the Keychain does not confirm.
+    var failingKeyDeletions: Set<String> = []
 
     init(
         profileOutcomes: [PairingCallOutcome<DeviceTokenProfile>] = [],
@@ -87,8 +89,13 @@ final class FakePairingService: PairingService, @unchecked Sendable {
         }
     }
 
+    struct DeletionFailure: Error {}
+
     func deleteDeviceKey(reference: String) async throws {
-        lock.withLock {
+        try lock.withLock {
+            if failingKeyDeletions.contains(reference) {
+                throw DeletionFailure()
+            }
             deletedKeyReferences.append(reference)
         }
     }

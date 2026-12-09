@@ -64,6 +64,7 @@ enum PairingState: Equatable, Sendable {
     )
     case inviteUnusable(message: String)
     case paired(ConfirmedPairingIdentity)
+    case cleanupFailed(message: String)
 }
 
 /// Testable state machine coordinating pairing, pending-redemption recovery, revocation, and unpair.
@@ -88,6 +89,14 @@ final class PairingModel {
     private(set) var pendingReplacementLink: ParsedPairingLink?
     private(set) var isUnpairing = false
     private(set) var lastUnpairOutcome: UnpairOutcome?
+
+    private struct PendingCleanup {
+        let references: Set<String>
+        let completion: PairingNotice
+        let advice: String
+    }
+
+    private var pendingCleanup: PendingCleanup?
 
     /// The one attempt allowed to change pairing state; reserved before its first `await`.
     private var activeAttempt: UUID?
@@ -138,7 +147,7 @@ final class PairingModel {
             return true
         }
         switch state {
-        case .fetchingProfile, .confirming:
+        case .fetchingProfile, .confirming, .cleanupFailed:
             return true
         default:
             return false
@@ -147,7 +156,7 @@ final class PairingModel {
 
     /// Loads stored state and resumes any pending redemption with a fresh 15-minute budget on launch.
     func restoreOnLaunch() async {
-        guard activeAttempt == nil, !isUnpairing else { return }
+        guard activeAttempt == nil, !isUnpairing, pendingCleanup == nil else { return }
         loadInitialStateSync()
         if case .confirming = state, let record = try? store.loadPendingRecord() {
             await runAttempt { model, token in
@@ -173,6 +182,13 @@ final class PairingModel {
     func openLink(_ rawLink: String) async {
         transientBanner = nil
 
+        if pendingCleanup != nil {
+            transientBanner = PairingNotice(
+                kind: .info,
+                message: "Finish removing this device's old pairing data before opening a new link."
+            )
+            return
+        }
         // While a pending identity is unresolved, a new link never overwrites it (REQ-04).
         if let existingPending = (try? store.loadPendingIdentity()) ?? pendingIdentity {
             transientBanner = PairingNotice(
@@ -260,14 +276,12 @@ final class PairingModel {
         pendingReplacementLink = nil
         transientBanner = nil
 
-        await deleteAllStoredKeys()
-        try? store.wipeAll()
-
-        state = .unpaired(
-            notice: PairingNotice(
+        await wipeLocalData(
+            completion: PairingNotice(
                 kind: .error,
                 message: "This device has been revoked. Pair again with a new invite link to continue."
-            )
+            ),
+            cleanupAdvice: "This device has been revoked."
         )
     }
 
@@ -314,19 +328,69 @@ final class PairingModel {
             )
         }
 
-        await deleteAllStoredKeys()
-        try? store.wipeAll()
         lastUnpairOutcome = outcome
 
         let message: String
+        let advice: String
         switch outcome {
         case .revokedOnServer:
             message = "This device has been unpaired."
+            advice = "The deployment revoked this device."
         case .unreachable:
             message = "This device's data was removed, but the deployment could not be reached. Revoke this device from Desktop when you can."
+            advice = "The deployment could not be reached. Revoke this device from Desktop when you can."
         }
-        state = .unpaired(notice: PairingNotice(kind: .info, message: message))
+        await wipeLocalData(
+            completion: PairingNotice(kind: .info, message: message),
+            cleanupAdvice: advice
+        )
         return outcome
+    }
+
+    /// Retries removing the keys and records that a revocation or Unpair could not remove.
+    func retryCleanup() async {
+        guard let cleanup = pendingCleanup, !isUnpairing else { return }
+        isUnpairing = true
+        defer { isUnpairing = false }
+        await wipeLocalData(completion: cleanup.completion, cleanupAdvice: cleanup.advice)
+    }
+
+    /// Deletes every stored key and record, and checks that each deletion succeeded (REQ-09).
+    /// Anything left behind keeps a retryable cleanup state instead of claiming success.
+    private func wipeLocalData(completion: PairingNotice, cleanupAdvice: String) async {
+        var references = pendingCleanup?.references ?? []
+        if let confirmed = try? store.loadConfirmedIdentity() {
+            references.insert(confirmed.deviceKey.keyReference)
+        }
+        if let pending = try? store.loadPendingIdentity() {
+            references.insert(pending.deviceKey.keyReference)
+        }
+        references.formUnion((try? store.loadAbandonedKeyReferences()) ?? [])
+
+        var remaining = Set<String>()
+        for reference in references {
+            do {
+                try await service.deleteDeviceKey(reference: reference)
+            } catch {
+                remaining.insert(reference)
+            }
+        }
+        var recordsRemoved = true
+        do {
+            try store.wipeAll()
+        } catch {
+            recordsRemoved = false
+        }
+
+        if remaining.isEmpty && recordsRemoved {
+            pendingCleanup = nil
+            state = .unpaired(notice: completion)
+        } else {
+            pendingCleanup = PendingCleanup(references: remaining, completion: completion, advice: cleanupAdvice)
+            state = .cleanupFailed(
+                message: "\(cleanupAdvice) Some of this device's pairing data could not be removed. Try again."
+            )
+        }
     }
 
     /// Stops the attempt in flight. A stored pending identity is kept for **Check again**.
@@ -764,22 +828,6 @@ final class PairingModel {
             transientBanner = notice
         } else {
             state = .unpaired(notice: notice)
-        }
-    }
-
-    private func deleteAllStoredKeys() async {
-        var references = Set<String>()
-        if let confirmed = try? store.loadConfirmedIdentity() {
-            references.insert(confirmed.deviceKey.keyReference)
-        }
-        if let pending = try? store.loadPendingIdentity() {
-            references.insert(pending.deviceKey.keyReference)
-        }
-        if let abandoned = try? store.loadAbandonedKeyReferences() {
-            references.formUnion(abandoned)
-        }
-        for reference in references {
-            try? await service.deleteDeviceKey(reference: reference)
         }
     }
 }
