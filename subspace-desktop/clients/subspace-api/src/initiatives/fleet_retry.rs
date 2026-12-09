@@ -1,7 +1,10 @@
 //! Reading the memberships again, with backoff, while an assigned fleet
 //! could not be read.
 
+use std::collections::HashMap;
 use std::time::Duration;
+
+use crate::model::MemberInitiative;
 
 use gpui_kit::Task;
 
@@ -34,5 +37,26 @@ impl FleetRetry {
                 .saturating_mul(1 << doublings)
                 .min(FLEET_RETRY_MAX),
         )
+    }
+}
+
+/// A successful membership read confirms that the assignment still exists.
+/// Keep its last fleet record for a transient lookup failure in this scope.
+/// The retry markers remain until the API returns fresh fleet details.
+pub(super) fn retain_transient(items: &mut [MemberInitiative], previous: &[MemberInitiative]) {
+    let known: HashMap<_, _> = previous
+        .iter()
+        .flat_map(MemberInitiative::assigned_fleets)
+        .map(|fleet| (&fleet.id, fleet))
+        .collect();
+    for item in items {
+        for id in &item.retry_fleet_ids {
+            let Some(fleet) = known.get(id) else { continue };
+            if item.fleet_id.as_ref() == Some(id) {
+                item.fleet = Some((*fleet).clone());
+            } else {
+                item.additional_fleets.push((*fleet).clone());
+            }
+        }
     }
 }

@@ -128,12 +128,6 @@ impl Catalog {
         Some((self.scope, self.actor.as_deref()?))
     }
 
-    /// Opaque account and organisation key for settings owned by a Space.
-    pub fn preference_scope(&self) -> Option<&str> {
-        self.verified_for()?;
-        self.place.as_deref()
-    }
-
     /// The caller's initiatives, in the API's order.
     // qual:api
     pub fn memberships(&self) -> &[MemberInitiative] {
@@ -265,11 +259,15 @@ impl Catalog {
         }
         self.fetch = None;
         self.outcome.record(self.scope, &result);
+        let same_identity = place.is_some() && self.place == place;
         if result.is_ok() {
             self.place = place;
         }
         if !self.outcome.failed {
-            let items = result.unwrap_or_default();
+            let mut items = result.unwrap_or_default();
+            if same_identity {
+                fleet_retry::retain_transient(&mut items, &self.items);
+            }
             if self.items != items {
                 self.revision = self.revision.wrapping_add(1);
                 self.items = items;
@@ -350,7 +348,8 @@ fn settled_choice(
 
 /// An initiative assigned to a fleet whose details could not be read.
 fn fleet_unresolved(item: &MemberInitiative) -> bool {
-    item.fleet_id.is_some() && item.fleet.is_none()
+    !item.retry_fleet_ids.is_empty()
+        || item.fleet_id.is_some() && item.fleet.is_none()
         || item
             .assigned_fleet_ids()
             .iter()

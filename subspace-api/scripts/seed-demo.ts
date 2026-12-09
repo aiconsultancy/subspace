@@ -69,9 +69,10 @@ const fleets = [
 
 type Actor = { userId: string; api: Client };
 type Fleet = Identified & SeededFleet;
-type Initiative = Identified & {
+type Initiative = Versioned & {
   name: string;
   fleetId: string | null;
+  fleetIds: string[];
   stakeholders: { name: string }[];
 };
 type Project = Versioned & { initiativeId: string | null; estimateScale: string };
@@ -175,9 +176,14 @@ async function seedInitiatives(
         },
       });
     }
-    const fleetId = fleetIds.get(spec.fleet)!;
-    if (row.fleetId !== fleetId) {
-      await api.write("PUT", `/initiatives/${row.id}/fleet`, { fleetId });
+    const primary = fleetIds.get(spec.fleet)!;
+    const additional = (spec.additionalFleets ?? []).map((slug) => fleetIds.get(slug)!);
+    const assigned = new Set(row.fleetIds);
+    if (row.fleetId !== primary || additional.some((fleet) => !assigned.has(fleet))) {
+      await api.write("PUT", `/initiatives/${row.id}/fleets`, {
+        fleetIds: [...new Set([primary, ...assigned, ...additional])],
+        version: row.version,
+      });
     }
     for (const person of people.filter(({ handle }) => spec.stakeholders.includes(handle))) {
       if (!row.stakeholders.some(({ name }) => name === person.name)) {

@@ -56,6 +56,7 @@
 #                              WARP and RELAY issues for web Space evidence
 #   CAPTURE_FLEET_SITES=<file> copy a fictional fleet-sites.json beside the fixture connection file
 #   CAPTURE_SHARED_FLEETS=1   give the fleet fixture initiative a second assigned fleet
+#   CAPTURE_SECONDARY_FLEET_IRC_PORT=<port>  put the fixture's second fleet on another loopback server
 #   CAPTURE_MEMBER_MANAGEMENT=1  show Projects membership controls with fictional people
 #   CAPTURE_FLEET_API=1        a fictional Stargate Fleet API (the aurora fleet) on loopback; saves the
 #                              Settings > Fleets token and configures the built-in Fleet Console on
@@ -196,6 +197,9 @@ if [ -n "${CAPTURE_INITIATIVES_DELAY:-}" ]; then
 fi
 if [ -n "${CAPTURE_FLEET:-}" ]; then api_args+=(--fleet); fi
 if [ -n "${CAPTURE_SHARED_FLEETS:-}" ]; then api_args+=(--shared-fleets); fi
+if [ -n "${CAPTURE_SECONDARY_FLEET_IRC_PORT:-}" ]; then
+    api_args+=(--secondary-fleet-irc-port "$CAPTURE_SECONDARY_FLEET_IRC_PORT")
+fi
 if [ -n "${CAPTURE_MANAGED_IRC:-}" ]; then
     CAPTURE_FLEET_IRC_PORT="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
     api_args+=(--managed-irc "$CAPTURE_MANAGED_IRC" --fleet --irc-credential)

@@ -1785,10 +1785,15 @@ class Handler(AttachmentHandler, BaseHTTPRequestHandler):
         if method == 'GET' and path == '/api/v1/me/initiatives':
             if self.server.managed_irc:
                 return 200, dict(items=[self.server.fleet_initiative])
-            return 200, dict(items=[
+            items = [
                 dict(id='ca2aabe7-68bd-4e82-9b76-d577ddf987ac', name='Design Studio', channels='#design, #releases'),
                 dict(id='47d093d1-2498-4943-b0fd-b816d3b83425', name='Observatory', channels='#data, #forecast'),
-            ] + ([self.server.fleet_initiative] if fixture.fleet else []))
+            ]
+            if self.server.secondary_fleet:
+                items.insert(0, self.server.fleet_initiative)
+            elif fixture.fleet:
+                items.append(self.server.fleet_initiative)
+            return 200, dict(items=items)
         if method == 'GET' and path == '/api/v1/fleets/borealis' and self.server.secondary_fleet:
             return 200, self.server.secondary_fleet
         if method == 'GET' and path == '/api/v1/projects':
@@ -2149,6 +2154,8 @@ def main():
                         help="With --fleet, the aurora fleet's Fleet API address (default http://127.0.0.1:18484).")
     parser.add_argument('--fleet-irc-port', type=int, metavar='PORT',
                         help="With --fleet, advertise the local Ergo fixture on 127.0.0.1:PORT without TLS.")
+    parser.add_argument('--secondary-fleet-irc-port', type=int, metavar='PORT',
+                        help='Put the second fleet on this loopback IRC fixture port.')
     parser.add_argument('--managed-irc', choices=('1', 'credential-error'))
     parser.add_argument('--irc-credential', action='store_true',
                         help='Issue fictional IRC sign-ins at POST /api/v1/me/irc-credential (404 without it).')
@@ -2187,13 +2194,23 @@ def main():
         server.managed_irc = args.managed_irc
         if args.shared_fleets:
             ids = ['aurora', 'borealis']
-            server.fleet_initiative.update(fleetIds=ids, effectiveFleetIds=ids)
+            server.fleet_initiative.update(name='Navigation console', fleetIds=ids, effectiveFleetIds=ids)
             primary = server.fleet_initiative['fleet']
-            server.secondary_fleet = dict(id='borealis', name='Borealis',
+            server.secondary_fleet = dict(id='borealis', slug='borealis', name='Borealis',
                                           fleetApiUrl='https://borealis.example.test',
                                           ircHost=primary['ircHost'], ircPort=primary['ircPort'],
                                           ircTls=primary['ircTls'],
-                                          starbaseChannel='#borealis-starbase')
+                                          starbaseChannel='#borealis-starbase',
+                                          commandChannel='#borealis-command',
+                                          ships=[dict(id='fixture-ship-rigel', name='Rigel', channel='#borealis-rigel')],
+                                          agents=[dict(userId='fixture-agent-rigel', name='borealis-rigel',
+                                                       ircNick='borealis-rigel', ship='Rigel', rank='captain',
+                                                       shipId='fixture-ship-rigel', shipChannel='#borealis-rigel',
+                                                       available=True)])
+            if args.secondary_fleet_irc_port:
+                server.secondary_fleet.update(ircHost='127.0.0.1',
+                                              ircPort=args.secondary_fleet_irc_port,
+                                              ircTls=False)
         print(f'Subspace API fixture on {server.origin}', flush=True)
         print(f'SUBSPACE_API_URL={server.origin}/api', flush=True)
         server.serve_forever()

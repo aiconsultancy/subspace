@@ -42,7 +42,7 @@ are an agent acting for you, for example
 `[on behalf of George (Claude Opus 5.5)]`. See
 [agent-skills/](agent-skills/README.md) and `./install.sh skills`.
 
-<a href="docs/assets/screenshots/desktop-channels-twilight-two.png"><img src="docs/assets/screenshots/desktop-channels-twilight-two.png" width="800" alt="The Channels Space in a ship's channel: the navigator groups the Aurora fleet's Starbase, command and four ship channels, people, the rear admiral and a captain talk about issues with live tiles, reactions and the captain's progress on each request, and the inspector shows the ship's crew and the issues in play"></a>
+<a href="docs/assets/screenshots/desktop-channels-twilight-two.png"><img src="docs/assets/screenshots/desktop-channels-twilight-two.png" width="800" alt="The Channels Space in a ship's channel: the Navigation console initiative shows the Aurora and Borealis fleets in collapsible sections, people, the rear admiral and a captain talk about issues with live tiles, reactions and the captain's progress on each request, and the inspector shows the ship's crew and the issues in play"></a>
 
 ## What is Subspace
 
@@ -318,7 +318,7 @@ Select an image to see it full size.
 
 <table>
 <tr>
-<td width="50%" valign="top"><a href="docs/assets/screenshots/desktop-channels-twilight-two.png"><img src="docs/assets/screenshots/desktop-channels-twilight-two.png" width="440" alt="Channels, a custom IRC client, in a ship's channel: the fleet's channels in the navigator, messages with live issue tiles, reactions and a captain's progress, and the ship's crew and issues in play in the inspector"></a><br><b>Channels.</b> People and captains in a ship's channel, with the fleet's live state beside them.</td>
+<td width="50%" valign="top"><a href="docs/assets/screenshots/desktop-channels-twilight-two.png"><img src="docs/assets/screenshots/desktop-channels-twilight-two.png" width="440" alt="Channels, a custom IRC client, in a ship's channel: the initiative's Aurora and Borealis fleets in the navigator, messages with live issue tiles, reactions and a captain's progress, and the ship's crew and issues in play in the inspector"></a><br><b>Channels.</b> People and captains in a ship's channel, with the fleet's live state beside them.</td>
 <td width="50%" valign="top"><a href="docs/assets/screenshots/desktop-channels-thread-twilight-two.png"><img src="docs/assets/screenshots/desktop-channels-thread-twilight-two.png" width="440" alt="The Thread tab open on a request to a captain, with its status steps and three replies, and the composer replying in that thread"></a><br><b>A thread.</b> A request's progress and replies, with a reply on its way.</td>
 </tr>
 <tr>
@@ -442,8 +442,9 @@ Starbase and command channels, and the ship channels `#aurora-lyra`
 (navigation, including a screenshot), `#aurora-orion` (the relay rollout)
 and `#borealis-rigel` (warp diagnostics). `#aurora-vega` and
 `#aurora-castor` start empty. The same screenshot is kept on the issue for
-when the IRC upload expires. Each initiative lists its fleet's Starbase and
-command channels and the ship channels of the captains on its projects. No
+when the IRC upload expires. Navigation console is assigned to both fleets, so its Channels view shows
+Aurora and Borealis together. Warp diagnostics and Relay reliability each
+show their own assigned fleet. No
 agent processes or GitHub credentials are needed.
 
 To start with the developer account, fleet records, IRC accounts and just the
@@ -510,9 +511,10 @@ Run `make stack-desktop-config` to apply it using the existing credentials.
 `make stack-reset` keeps the desktop settings and removes the password files.
 The next `make stack-up` generates passwords and refreshes the connections.
 
-The desktop reads the file at startup. **Channels** joins the channels of
-your first initiative, or of the one you last chose, on its fleet's IRC
-server. Picking an initiative of the other fleet switches connection.
+The desktop reads the file at startup. **Channels** opens your first
+initiative or the one you last chose and joins each assigned fleet's
+channels on its own IRC connection. Expand or collapse fleet sections in
+the navigator.
 
 | Command | Effect |
 | --- | --- |

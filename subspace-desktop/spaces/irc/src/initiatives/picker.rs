@@ -1,19 +1,14 @@
-//! Independent, searchable fleet and initiative choices for Channels.
-
-mod fleet;
-
-use fleet::{fleet_button, fleet_menu, fleet_name, fleet_unit, pick_fleet};
+//! The searchable initiative picker for Channels.
 
 use crate::Irc;
 use gpui_kit::{AnyElement, App, Context, Entity, ParentElement as _, Styled as _, Window, div};
 use subspace_api_client::initiatives::Catalog;
 use subspace_framework::dashboard::anchored::Anchor;
-use subspace_framework::dashboard::menu::{Menu, MenuAnchors, MenuContents, MenuEvent};
+use subspace_framework::dashboard::menu::{Menu, MenuAnchors, MenuEvent};
 use subspace_framework::dashboard::overflow_toolbar::{OverflowToolbar, OverflowUnit};
 use subspace_framework::dashboard::{PaletteCommand, Tokens, workspace};
 
 const ANCHOR: &str = "irc-initiative";
-const FLEET: &str = "irc-fleet";
 
 #[derive(Default)]
 pub(crate) struct Picker {
@@ -93,7 +88,7 @@ fn button(board: &Irc, navigator: bool, cx: &mut Context<Irc>) -> Option<AnyElem
         );
         button.label(label)
     };
-    let button = button.on_click(cx.listener(|this, _, window, cx| open(this, ANCHOR, window, cx)));
+    let button = button.on_click(cx.listener(|this, _, window, cx| open(this, window, cx)));
     Some(board.initiative_menu.anchors.trigger(ANCHOR, button, cx))
 }
 
@@ -112,7 +107,7 @@ fn initiative_unit(board: &Irc, cx: &App) -> Option<OverflowUnit> {
                 .flatten()
         },
         move |window, cx| {
-            _ = opener.update(cx, |board, cx| open(board, ANCHOR, window, cx));
+            _ = opener.update(cx, |board, cx| open(board, window, cx));
         },
     ))
 }
@@ -122,25 +117,25 @@ pub(crate) fn set_toolbar(board: &Irc, toolbar: &Entity<OverflowToolbar>) {
     board.initiative_menu.anchors.set_toolbar(toolbar);
 }
 
-fn command(board: &Irc, key: &'static str, label: &'static str) -> PaletteCommand {
-    let board = board.me.clone();
-    PaletteCommand::callback(label, move |window, cx| {
-        _ = board.update(cx, |board, cx| open(board, key, window, cx));
-    })
-    .keywords("channels irc team")
-}
-
 pub(crate) fn commands(board: &Irc, cx: &App) -> Vec<PaletteCommand> {
-    let fleet = fleet_name(board, cx).map(|_| command(board, FLEET, "Switch fleet…"));
-    let initiative = catalog(board, cx).map(|_| command(board, ANCHOR, "Switch initiative…"));
-    fleet.into_iter().chain(initiative).collect()
+    if catalog(board, cx).is_none() {
+        return Vec::new();
+    }
+    let board = board.me.clone();
+    vec![
+        PaletteCommand::callback("Switch initiative…", move |window, cx| {
+            _ = board.update(cx, |board, cx| open(board, window, cx));
+        })
+        .keywords("channels irc team"),
+    ]
 }
 
-fn open(board: &mut Irc, key: &'static str, window: &mut Window, cx: &mut Context<Irc>) {
-    let Some((revision, menu)) = choices(board, key, cx) else {
+fn open(board: &mut Irc, window: &mut Window, cx: &mut Context<Irc>) {
+    let Some(catalog) = catalog(board, cx) else {
         return;
     };
-    let anchor = board.initiative_menu.anchors.anchor(key, cx);
+    let (revision, menu) = (catalog.revision(), catalog.menu());
+    let anchor = board.initiative_menu.anchors.anchor(ANCHOR, cx);
     let Some(menu) = board.initiative_menu.anchors.open(anchor, menu, window, cx) else {
         return;
     };
@@ -154,11 +149,7 @@ fn open(board: &mut Irc, key: &'static str, window: &mut Window, cx: &mut Contex
         {
             let catalog = hub.read(cx).initiatives.catalog.clone();
             if catalog.read(cx).revision() == revision {
-                if key == FLEET {
-                    pick_fleet(board, value, cx);
-                } else {
-                    catalog.update(cx, |catalog, cx| catalog.pick(value, cx));
-                }
+                catalog.update(cx, |catalog, cx| catalog.pick(value, cx));
             }
         }
         cx.notify();
@@ -169,20 +160,8 @@ fn open(board: &mut Irc, key: &'static str, window: &mut Window, cx: &mut Contex
     cx.notify();
 }
 
-fn choices(board: &Irc, key: &str, cx: &App) -> Option<(u64, MenuContents)> {
-    let catalog = catalog(board, cx)?;
-    let menu = if key == FLEET {
-        fleet_menu(board, catalog, cx)?
-    } else {
-        catalog.menu()
-    };
-    Some((catalog.revision(), menu))
-}
-
 pub(crate) fn units(board: &Irc, cx: &App) -> impl Iterator<Item = OverflowUnit> {
-    fleet_unit(board, cx)
-        .into_iter()
-        .chain(initiative_unit(board, cx))
+    initiative_unit(board, cx).into_iter()
 }
 
 pub(crate) fn navigator_controls(
@@ -191,15 +170,10 @@ pub(crate) fn navigator_controls(
     cx: &mut Context<Irc>,
 ) -> workspace::Navigator {
     let edge = workspace::text_edge(&Tokens::current(cx));
-    if let Some(fleet) = fleet_button(board, true, cx) {
-        navigator = navigator
-            .section("Fleet")
-            .child(div().px(edge).child(fleet));
-    }
     if let Some(initiative) = button(board, true, cx) {
         navigator = navigator
             .section("Initiative")
-            .child(div().px(edge).child(initiative));
+            .child(div().px(edge).pb_2().child(initiative));
     }
     navigator
 }

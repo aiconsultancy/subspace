@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui_kit::SharedString;
+use subspace_api_client::model::MemberInitiative;
 use subspace_client_irc::{BufferKey, ConnectionStatus, ListedChannel, NetworkId, Target};
 use subspace_framework::dashboard::{Glyph, Group, ItemSearch, Row, SearchDoc, Tone};
 
@@ -50,6 +51,68 @@ pub(crate) struct Layout {
     pub captions: HashMap<SharedString, Vec<(SharedString, &'static str)>>,
     /// Each network's name, for search.
     pub network_names: HashMap<NetworkId, SharedString>,
+}
+
+impl Layout {
+    /// Scope the navigator's fleet sections while retaining buffer lookups for
+    /// open conversations and the inbox.
+    pub(crate) fn scope_fleets(&mut self, initiative: &MemberInitiative, state: &IrcState) {
+        let (visible, hidden) = std::mem::take(&mut self.groups)
+            .into_iter()
+            .partition(|group| {
+                self.fleets
+                    .get(&group.key)
+                    .is_none_or(|id| initiative.includes_fleet(id))
+            });
+        self.groups = visible;
+        for group in hidden {
+            self.keep_channel_buffers(group, state);
+        }
+        self.fleets.retain(|_, id| initiative.includes_fleet(id));
+        for fleet in initiative.assigned_fleets() {
+            if self.fleets.values().any(|id| id == &fleet.id) {
+                continue;
+            }
+            let name = [&fleet.name, &fleet.slug, &fleet.id]
+                .into_iter()
+                .find(|name| !name.is_empty())
+                .unwrap_or(&fleet.id);
+            self.groups.push(Group {
+                key: format!("irc{SEPARATOR}unavailable{SEPARATOR}{}", fleet.id).into(),
+                icon: Glyph::new("●", Tone::Muted),
+                count: Some("Unavailable".into()),
+                name: name.to_owned().into(),
+                rows: Vec::new(),
+            });
+        }
+    }
+
+    /// Keep existing channel buffers accessible through reconnects. Listed
+    /// channels belong to the fleet, and retired auto-joins stay hidden.
+    fn keep_channel_buffers(&mut self, group: Group, state: &IrcState) {
+        let Some(network) = self.networks.get(&group.key) else {
+            return;
+        };
+        let other = other_group_key(network);
+        let server = group_key(network);
+        let Some(destination) = self
+            .groups
+            .iter_mut()
+            .find(|group| group.key == other || group.key == server)
+        else {
+            return;
+        };
+        destination
+            .rows
+            .extend(group.rows.into_iter().filter_map(|mut row| {
+                let buffer = self.buffers.get(&row.key)?;
+                if state.is_retired(buffer) {
+                    return None;
+                }
+                row.title = title(buffer).to_owned().into();
+                Some(row)
+            }));
+    }
 }
 
 /// The navigator: on each network, one group per fleet holding its
