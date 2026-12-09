@@ -19,9 +19,11 @@ required-features = ["cli"]
 subspace-api-client = { path = "../../subspace-desktop/clients/subspace-api" }
 uniffi = "=0.29.4"
 thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
 
 [dev-dependencies]
 serde_json = "1"
+tokio = { version = "1", features = ["macros", "time"] }
 
 [workspace]
 

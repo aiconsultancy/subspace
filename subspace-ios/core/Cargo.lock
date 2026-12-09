@@ -2557,6 +2557,7 @@ dependencies = [
  "serde_json",
  "subspace-api-client",
  "thiserror",
+ "tokio",
  "uniffi",
 ]
 

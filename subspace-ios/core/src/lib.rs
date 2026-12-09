@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::OnceLock;
 use subspace_api_client::pairing_link::{
     PairingLink as SharedPairingLink, PairingLinkError as SharedError,
 };
@@ -39,14 +40,41 @@ impl subspace_api_client::device_token::DeviceSigner for SignerAdapter {
     }
 }
 
-/// Create the public certificate to persist with the pending device identity.
-/// Call away from the UI thread: hardware signing is synchronous.
+/// Create the public certificate for task 09's pending identity. Synchronous
+/// hardware signing runs on the core's blocking pool. Swift callers must use
+/// the cancellation adapter; it discards the result without interrupting
+/// signing already under way.
 #[uniffi::export]
-pub fn create_device_certificate(
+pub async fn create_device_certificate(
     signer: Box<dyn DeviceKeySigner>,
 ) -> Result<String, DeviceKeyError> {
-    subspace_api_client::device_token::certificate(&SignerAdapter(signer))
+    run_blocking(move || {
+        subspace_api_client::device_token::certificate(&SignerAdapter(signer))
+            .map_err(|_| DeviceKeyError::Unavailable)
+    })
+    .await
+}
+
+fn blocking_runtime() -> Result<&'static tokio::runtime::Runtime, DeviceKeyError> {
+    static RUNTIME: OnceLock<Result<tokio::runtime::Runtime, ()>> = OnceLock::new();
+    RUNTIME
+        .get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .map_err(|_| ())
+        })
+        .as_ref()
         .map_err(|_| DeviceKeyError::Unavailable)
+}
+
+async fn run_blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, DeviceKeyError> + Send + 'static,
+) -> Result<T, DeviceKeyError> {
+    blocking_runtime()?
+        .spawn_blocking(work)
+        .await
+        .map_err(|_| DeviceKeyError::Unavailable)?
 }
 
 #[derive(uniffi::Object)]
@@ -198,8 +226,8 @@ mod tests {
     use super::{PairingLinkError, parse_pairing_link};
     use serde_json::Value;
 
-    #[test]
-    fn signer_failure_is_redacted() {
+    #[tokio::test]
+    async fn signer_failure_is_redacted() {
         struct FailingSigner;
         impl super::DeviceKeySigner for FailingSigner {
             fn public_key(&self) -> Result<Vec<u8>, super::DeviceKeyError> {
@@ -209,9 +237,50 @@ mod tests {
                 Err(super::DeviceKeyError::Unavailable)
             }
         }
-        let result = super::create_device_certificate(Box::new(FailingSigner));
+        let result = super::create_device_certificate(Box::new(FailingSigner)).await;
         assert!(matches!(result, Err(super::DeviceKeyError::Unavailable)));
         assert_eq!(result.unwrap_err().to_string(), "Device key unavailable");
+    }
+
+    #[tokio::test]
+    async fn cancellation_returns_promptly_and_discards_the_blocking_result() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Duration;
+
+        #[derive(Debug)]
+        struct ResultGuard(Arc<AtomicBool>);
+        impl Drop for ResultGuard {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        let dropped = Arc::new(AtomicBool::new(false));
+        let result = Arc::clone(&dropped);
+        let (started, wait) = tokio::sync::oneshot::channel();
+        let (release, blocked) = std::sync::mpsc::channel();
+        let task = tokio::spawn(super::run_blocking(move || {
+            started.send(()).unwrap();
+            blocked.recv().unwrap();
+            Ok(ResultGuard(result))
+        }));
+        wait.await.unwrap();
+        task.abort();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), task)
+                .await
+                .unwrap()
+                .unwrap_err()
+                .is_cancelled()
+        );
+        release.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !dropped.load(Ordering::SeqCst) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
     }
 
     #[test]
