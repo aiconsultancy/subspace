@@ -17,8 +17,11 @@ subspace-api-client.workspace = true
 subspace-client-irc.workspace = true
 subspace-framework = { workspace = true, features = ["client"] }
 chrono.workspace = true
+hex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
+uuid.workspace = true
 
 [lints]
 workspace = true

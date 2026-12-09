@@ -178,10 +178,10 @@ fn channel_problems(channels: &str) -> Vec<Problem> {
 /// may keep.
 pub(crate) fn reserved_id(saved_id: Option<&str>) -> Option<Problem> {
     saved_id
-        .filter(|id| crate::managed::reserved(id))
+        .filter(|id| subspace_irc_core::managed::ids::reserved(id))
         .map(|_| Problem {
             field: Field::Id,
-            message: crate::config::RESERVED.to_owned(),
+            message: subspace_irc_core::managed::ids::RESERVED.to_owned(),
             required: false,
         })
 }

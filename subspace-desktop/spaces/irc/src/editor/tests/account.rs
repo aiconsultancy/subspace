@@ -156,7 +156,10 @@ fn a_saved_network_cannot_keep_an_account_network_s_id(cx: &mut TestAppContext) 
     cx.update(|_, cx| {
         let editor = editor.read(cx);
         let problems = editor.problems(0, cx);
-        assert_eq!(problems[0].message, crate::config::RESERVED);
+        assert_eq!(
+            problems[0].message,
+            subspace_irc_core::managed::ids::RESERVED
+        );
         let refused = editor.values(cx).unwrap_err();
         assert!(
             refused.starts_with("Taken: this id starts with @account."),

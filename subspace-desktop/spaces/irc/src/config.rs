@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use serde_json::{Map, Value};
 use subspace_client_irc::NetworkConfig;
+use subspace_irc_core::managed::ids::{RESERVED, reserved};
 
 /// The board id, which also names the folder of its settings file.
 pub(crate) const BOARD_KEY: &str = "irc";
@@ -32,9 +33,6 @@ impl Default for Settings {
 }
 
 pub(crate) const CAPTAIN_NOTIFICATIONS: &str = "captainNotifications";
-/// Why a saved network with an id in the account networks' namespace is
-/// not used.
-pub(crate) const RESERVED: &str = "this id starts with @account., which is kept for networks from your account, so this network is not used until it has another id";
 
 pub(crate) fn captain_notifications(settings: &Map<String, Value>) -> bool {
     settings
@@ -65,7 +63,7 @@ pub(crate) fn parse(settings: Option<&Map<String, Value>>) -> Settings {
         .enumerate()
         .filter_map(
             |(index, value)| match serde_json::from_value::<NetworkConfig>(value.clone()) {
-                Ok(network) if crate::managed::reserved(&network.id.0) => {
+                Ok(network) if reserved(&network.id.0) => {
                     errors.push(format!("networks[{index}]: {RESERVED}"));
                     None
                 }

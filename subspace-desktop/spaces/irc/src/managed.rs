@@ -25,13 +25,13 @@ use subspace_client_irc::{NetworkConfig, NetworkId};
 use subspace_framework::dashboard::full_text::Document;
 
 pub(crate) use account::Account;
-pub(crate) use ids::reserved;
 pub(crate) use plan::{Server, same_server};
 
 use crate::hub::Hub;
 use source::Binding;
 use subspace_irc_core::endpoint::Endpoint;
 use subspace_irc_core::managed::env::Env;
+use subspace_irc_core::managed::ids::{digest, reserved};
 use subspace_irc_core::managed::{account, env, login};
 
 /// The account's side of the hub: who is signed in, this install's
@@ -77,7 +77,7 @@ impl Default for Managed {
     /// With a new device ID, kept for the run only, until the hub has the
     /// stored one.
     fn default() -> Self {
-        Self::new(device::generate())
+        Self::new(subspace_irc_core::managed::device::generate())
     }
 }
 
@@ -115,7 +115,7 @@ impl Managed {
         let person = self
             .binding
             .as_ref()
-            .map(|binding| ids::digest(&binding.person_id));
+            .map(|binding| digest(&binding.person_id));
         if let Ok(mut searchable) = self.searchable.write() {
             *searchable = person;
         }
@@ -179,7 +179,7 @@ impl Managed {
     /// saved network, and an account network only while it is derived for
     /// the account still signed in.
     pub(crate) fn admits(&self, network: &NetworkId) -> bool {
-        !ids::reserved(&network.0)
+        !reserved(&network.0)
             || (self
                 .binding
                 .as_ref()

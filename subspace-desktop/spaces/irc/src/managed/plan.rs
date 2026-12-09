@@ -5,9 +5,9 @@
 use subspace_api_client::model::MemberInitiative;
 use subspace_client_irc::{CredentialSource, NetworkConfig, NetworkId, Sasl};
 
-use super::device::sasl_username;
-use super::ids::network_id;
 use subspace_irc_core::endpoint::{Endpoint, comparable_host};
+use subspace_irc_core::managed::device::sasl_username;
+use subspace_irc_core::managed::ids::network_id;
 
 /// One IRC server the account's fleets use.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -154,7 +154,7 @@ mod tests {
 
     use super::{Server, Vouched, networks, saved_on, servers};
     use crate::fixtures::config;
-    use crate::managed::ids::network_id;
+    use subspace_irc_core::managed::ids::network_id;
 
     /// Each of `servers`, vouched for as `ada`.
     fn vouched(servers: &[Server]) -> Vec<Vouched<'_>> {

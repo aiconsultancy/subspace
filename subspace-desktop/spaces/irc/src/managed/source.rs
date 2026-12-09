@@ -9,7 +9,7 @@ use std::time::Instant;
 use subspace_api_client::{Client, Error};
 use subspace_client_irc::{CredentialSource, IssuedLogin, IssuedPassword};
 
-use super::device::sasl_username;
+use subspace_irc_core::managed::device::sasl_username;
 use subspace_irc_core::managed::env::Env;
 use subspace_irc_core::managed::login::{ServerLogin, Unavailable};
 

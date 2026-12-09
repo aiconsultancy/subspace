@@ -1,59 +1,10 @@
-//! Account network ids: `@account.<person>.<server>`, 16 lower-case
-//! hexadecimal digits each of SHA-256 of the API's user ID and of the
-//! canonical endpoint. Only this exact form is an account network's; a saved
-//! network may have any other id, including others that start with `@`, and
-//! one that starts with `@account.` is refused when the settings load. The
-//! store keeps every account network's lines; search shows them only while
-//! their person is signed in.
+//! Search's view of account networks: the store keeps every account
+//! network's lines; search shows them only while their person is signed
+//! in. The ids themselves are the core's.
 
-use sha2::{Digest as _, Sha256};
 use subspace_client_irc::NetworkId;
 use subspace_framework::dashboard::full_text::Document;
-
-use subspace_irc_core::endpoint::Endpoint;
-
-/// The start of every account network's id, kept from saved networks.
-const ACCOUNT_PREFIX: &str = "@account.";
-/// Hexadecimal digits kept of each digest in an id.
-const DIGEST_DIGITS: usize = 16;
-
-/// The account network's id for the person with the API's user ID
-/// `person` on the server at `endpoint`: the same on every run, different
-/// for every other person and server.
-pub(crate) fn network_id(person: &str, endpoint: &Endpoint) -> NetworkId {
-    let server = format!("{}|{}|{}", endpoint.host, endpoint.port, endpoint.tls);
-    NetworkId(format!(
-        "{ACCOUNT_PREFIX}{}.{}",
-        digest(person),
-        digest(&server)
-    ))
-}
-
-/// The person part of account network ids, from the API's user ID.
-pub(crate) fn digest(text: &str) -> String {
-    let mut digest = hex::encode(Sha256::digest(text.as_bytes()));
-    digest.truncate(DIGEST_DIGITS);
-    digest
-}
-
-/// Whether a saved network's `id` would be taken for an account network's.
-pub(crate) fn reserved(id: &str) -> bool {
-    id.starts_with(ACCOUNT_PREFIX)
-}
-
-/// The person part of `id` when it is exactly an account network id:
-/// `@account.`, then 16 lower-case hexadecimal digits, a dot and 16 more.
-fn owner(id: &str) -> Option<&str> {
-    let (person, server) = id.strip_prefix(ACCOUNT_PREFIX)?.split_once('.')?;
-    (is_digest(person) && is_digest(server)).then_some(person)
-}
-
-fn is_digest(part: &str) -> bool {
-    part.len() == DIGEST_DIGITS
-        && part
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
+use subspace_irc_core::managed::ids::owner;
 
 /// The network a stored record belongs to, from its structured fields: a
 /// line's navigation, or an ending's buffer. Never from its ids or text.
@@ -78,8 +29,9 @@ mod tests {
     use subspace_client_irc::{BufferKey, NetworkId, Target};
     use subspace_framework::dashboard::full_text::Document;
 
-    use super::{digest, hidden, network_id, reserved};
+    use super::hidden;
     use subspace_irc_core::endpoint::Endpoint;
+    use subspace_irc_core::managed::ids::{digest, network_id};
 
     fn endpoint(host: &str, tls: bool) -> Endpoint {
         Endpoint {
@@ -87,42 +39,6 @@ mod tests {
             port: 6697,
             tls,
         }
-    }
-
-    #[test]
-    fn an_account_network_s_id_is_its_person_s_and_server_s_alone() {
-        let ada = network_id("user-ada", &endpoint("irc.example.com", true));
-        assert_eq!(
-            ada,
-            network_id("user-ada", &endpoint("irc.example.com", true))
-        );
-        assert_ne!(
-            ada,
-            network_id("user-bob", &endpoint("irc.example.com", true))
-        );
-        assert_ne!(
-            ada,
-            network_id("user-ada", &endpoint("irc.example.org", true))
-        );
-        assert_ne!(
-            ada,
-            network_id("user-ada", &endpoint("irc.example.com", false))
-        );
-        assert!(reserved(&ada.0));
-    }
-
-    #[test]
-    fn only_the_account_prefix_is_kept_from_saved_networks() {
-        for saved in [
-            "@work",
-            "@acc",
-            "@accounts",
-            "local",
-            "ada-irc-example-com-6697",
-        ] {
-            assert!(!reserved(saved), "{saved}");
-        }
-        assert!(reserved("@account.x.y"));
     }
 
     /// A stored line of `network`'s `channel`, with its ids and parent as
