@@ -37,9 +37,9 @@ are stated once, in REQ-04 of the specification; these rules apply them.
   Neither sleep nor a clock change keeps an expired link usable.
 - If the `Date` header is missing or unreadable, the display uses the device
   clock for the time left. Redemption stops on the device-clock rule of REQ-04.
-  Neither fallback shortens the confirmation budget.
-- The confirmation budget ignores wall-clock changes: a clock change never
-  shortens or extends it.
+  Neither fallback shortens the shared redemption and confirmation budget.
+- The shared redemption and confirmation budget (REQ-04) ignores wall-clock
+  changes: a clock change never shortens or extends it.
 - `pairing-invite-unusable` settles the invite, not the device. Only a
   `device-revoked` refusal wipes the identity automatically. A generic 401, an
   expired token, or a transport failure never wipes. Unpair is the member's

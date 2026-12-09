@@ -79,18 +79,22 @@ and never falls back to system trust. Without `ca`, the phone uses the iOS
 system trust store only. Any failure of the check that applies stops pairing
 before any credential is sent, and the message depends on the failure:
 
-- If the chain ends without a self-signed root, the servers did not send the
-  root. The app names the missing root (REQ-02 and A-17). The member gets a new
-  link from Desktop; the administrator is needed only for the root.
-- If the chain ends in a self-signed root that the phone does not trust, the
-  app says that the root must be installed and trusted, and directs the user to
-  get the root from their deployment administrator, never from the failed
-  connection. By hand, the user also enables the root under Settings › General
-  › About › Certificate Trust Settings; a root that device management installs
-  needs no separate trust step.
-- For any other failure, such as an expired certificate, a wrong host name, or a
-  chain that ends in a root other than the pinned one, the app says that the
-  server's certificate is not valid, with no install advice.
+- With `ca`, if the chain ends without a self-signed root, the servers did not
+  send the root. The app says that the deployment's administrator must configure
+  the servers to send it, and that a new link will not help. A pinned link never
+  offers to install a root. If the chain ends in a root other than the pinned
+  one, the app says that the server's certificate is not valid, and that the
+  administrator should check the server chain or the pin. Any other failure,
+  such as an expired certificate or a wrong host name, gets that same plain
+  message.
+- Without `ca`, the app cannot tell a missing private root from an incomplete
+  chain, since trust evaluation fetches nothing. Any untrusted or incomplete
+  chain gets the install-and-trust advice: the root comes from the deployment's
+  administrator, never from the failed connection. By hand, the user also
+  enables the root under Settings › General › About › Certificate Trust
+  Settings; a root that device management installs needs no separate trust
+  step. Any other failure, such as an expired certificate or a wrong host name,
+  gets the plain message.
 
 Deployments with publicly trusted certificates leave `ca` out.
 
@@ -300,7 +304,7 @@ issues.
 | A-14 | 12 | Search logs and a crash report after pairing and sending messages. | No invite, pre-auth key, IRC password or device token appears. |
 | A-15 | 04 | Drop the redemption response after the API has committed it; separately, return 401 from `GET /api/v1/me` once before the redemption commits. | The app retries with the same invite and certificate and finishes pairing in both cases, keeping the pending identity across a restart in between. If the response is lost near `exp`, pairing still ends in REQ-04's outcome, never an expiry message. A redemption still uncommitted after `exp` keeps retrying until the API answers definitively; if the budget runs out with only unknown answers, the pending key is kept and the app offers Check again and the administrator recovery in REQ-04. |
 | A-16 | 09 | Let the IRC password and the device token expire while offline. | The app keeps its identity and data and reconnects with fresh credentials. |
-| A-17 | 02 | Pair with `ca` set against servers that do not send the private root. | Pairing stops before sending any credential, naming the missing root. |
+| A-17 | 02 | Pair with `ca` set against servers that do not send the private root. | Pairing stops before sending any credential, and the app says the administrator must configure the servers to send the root; a new link does not help. |
 | A-18 | 01, 03 | Close the Desktop pairing screen before the phone redeems. | The invite is cancelled and the phone's later redemption is refused. |
 | A-19 | 09 | Revoke a phone whose only route is the embedded network while it is offline, then bring it online. | The app shows it cannot reach the deployment and keeps its data; **Unpair** removes the data without the network. |
 
