@@ -71,7 +71,12 @@ impl PairingClient {
     }
 
     pub fn profile(&self) -> Answer<Profile> {
-        let response = self.agent.get(self.url("pairing").as_str()).call();
+        let response = self
+            .agent
+            .get(self.url("pairing").as_str())
+            .header("User-Agent", transport::USER_AGENT)
+            .header("Accept", "application/json")
+            .call();
         answer(response, false, parse_profile)
     }
 
@@ -86,6 +91,8 @@ impl PairingClient {
         let response = self
             .agent
             .post(self.url("pairing/redeem").as_str())
+            .header("User-Agent", transport::USER_AGENT)
+            .header("Accept", "application/json")
             .header("Content-Type", "application/json")
             .send(body.to_string());
         answer(response, false, |_| Ok(()))
@@ -120,6 +127,8 @@ impl PairingClient {
         let response = self
             .agent
             .get(self.url("me").as_str())
+            .header("User-Agent", transport::USER_AGENT)
+            .header("Accept", "application/json")
             .header("Authorization", authorization)
             .call();
         answer(response, true, transport::read_json)

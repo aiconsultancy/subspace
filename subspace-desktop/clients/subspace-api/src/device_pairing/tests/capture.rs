@@ -111,6 +111,11 @@ async fn captures_real_pairing_requests_and_verifies_the_device_jws() {
     assert!(request.head.starts_with("GET /api/v1/pairing HTTP/1.1\r\n"));
     assert!(header(&request.head, "authorization").is_none());
     assert!(request.body.is_empty());
+    assert_eq!(
+        header(&request.head, "user-agent"),
+        Some(crate::transport::USER_AGENT)
+    );
+    assert_eq!(header(&request.head, "accept"), Some("application/json"));
 
     let (client, capture) = fixture(CREATED).await;
     let submitted = certificate.clone();
