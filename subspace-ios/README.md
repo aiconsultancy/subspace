@@ -36,6 +36,10 @@ API client, route and issue crates by path, with default features (no `gpui`).
 `make core` builds the `aarch64-apple-ios` and
 `aarch64-apple-ios-sim` static libraries and creates
 `Generated/SubspaceCore.xcframework`.
+The deployment version is taken from `Project.swift` and passed to Cargo by
+the build script. The generated simulator slice is arm64-only.
+The generated bindings use UniFFI's static-library metadata mode, so the core
+does not build an extra `cdylib`.
 
 UniFFI is pinned at 0.29.4 in the crate manifest. Generated Swift, headers and
 the XCFramework are build output and are git-ignored; CI regenerates them with
