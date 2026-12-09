@@ -5,6 +5,8 @@ use subspace_api_client::pairing_link::{
     PairingLink as SharedPairingLink, PairingLinkError as SharedError,
 };
 
+mod pairing;
+
 uniffi::setup_scaffolding!();
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
