@@ -101,8 +101,14 @@ impl PairingLink {
     /// contribute their origin: a path on `api` is dropped, and a coordinator
     /// path must be empty or `/`. Userinfo, query, fragment and port 0 are
     /// rejected for both, and a non-ASCII host is already punycode in a `Url`.
-    /// Rejects a link whose encoding would be longer than [`MAX_LINK_BYTES`].
+    /// Rejects a link whose encoding is longer than [`MAX_LINK_BYTES`].
     pub fn new(parts: LinkParts<'_>) -> Result<Self, PairingLinkError> {
+        let link = Self::build(parts)?;
+        ensure_size(link.encode().expose().len())?;
+        Ok(link)
+    }
+
+    pub(super) fn build(parts: LinkParts<'_>) -> Result<Self, PairingLinkError> {
         let api = values::api_origin(parts.api)?;
         let invite = values::parse_invite(parts.invite)?;
         let control = parts.control.map(values::control_origin).transpose()?;
@@ -112,16 +118,14 @@ impl PairingLink {
             .map(values::parse_fingerprint)
             .transpose()?;
         values::require_control_for_key(key.is_some(), control.is_some())?;
-        let link = Self {
+        Ok(Self {
             api,
             invite: Secret::new(invite),
             expires_at: parts.expires_at,
             control,
             key: key.map(Secret::new),
             ca_fingerprint,
-        };
-        ensure_size(link.encoded_size())?;
-        Ok(link)
+        })
     }
 
     /// Parses a link. Checks the text strictly, so `api` and `control` must be
@@ -192,55 +196,6 @@ impl PairingLink {
     /// is malformed or its clock is wrong.
     pub fn is_plausible(&self, now: u64) -> bool {
         self.expires_at <= now.saturating_add(MAX_EXPIRY_AHEAD_SECONDS)
-    }
-
-    /// The length of [`Self::encode`]'s output, computed without building it.
-    fn encoded_size(&self) -> usize {
-        let api = origin_text(&self.api);
-        let expires_at = self.expires_at.to_string();
-        let control = self
-            .control
-            .as_ref()
-            .map_or(0, |control| field_size("control", &origin_text(control)));
-        let key = self
-            .key
-            .as_ref()
-            .map_or(0, |key| field_size("key", key.expose()));
-        let ca = self
-            .ca_fingerprint
-            .as_deref()
-            .map_or(0, |ca| field_size("ca", ca));
-        PREFIX.len()
-            + field_size("v", VERSION)
-            + field_size("api", &api)
-            + field_size("invite", self.invite.expose())
-            + field_size("exp", &expires_at)
-            + control
-            + key
-            + ca
-            - 1
-    }
-}
-
-/// The bytes one field adds to the fragment: its name, `=`, its encoded value
-/// and the `&` that follows it (the last `&` is removed by the caller).
-fn field_size(name: &str, value: &str) -> usize {
-    name.len() + 1 + encoded_len(value) + 1
-}
-
-/// The length of `value` once encoded as a form value. Letters, digits and
-/// `*-._` stay, a space becomes `+`, and every other byte becomes `%XX`.
-fn encoded_len(value: &str) -> usize {
-    value.bytes().map(encoded_byte_len).sum()
-}
-
-const PERCENT_ENCODED_LEN: usize = 3;
-
-fn encoded_byte_len(byte: u8) -> usize {
-    if byte.is_ascii_alphanumeric() || matches!(byte, b'*' | b'-' | b'.' | b'_' | b' ') {
-        1
-    } else {
-        PERCENT_ENCODED_LEN
     }
 }
 

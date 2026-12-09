@@ -77,23 +77,6 @@ fn encode_then_parse_round_trips() {
 }
 
 #[test]
-fn encoded_size_matches_the_encoder() {
-    for link in [
-        PairingLink::new(valid_parts()).unwrap(),
-        full_link(),
-        PairingLink::new(LinkParts {
-            control: Some(&CONTROL),
-            key: Some("a?c%d+e"),
-            ca_fingerprint: Some("ab".repeat(32).as_str()),
-            ..valid_parts()
-        })
-        .unwrap(),
-    ] {
-        assert_eq!(link.encoded_size(), link.encode().expose().len());
-    }
-}
-
-#[test]
 fn round_trip_normalises_an_uppercase_fingerprint() {
     let fields = with(&[("ca", &"0123456789ABCDEF".repeat(4))]);
 

@@ -29,8 +29,8 @@ impl Fields {
             .try_fold(Self::default(), Self::insert_segment)
     }
 
-    /// Checks the values in link order, then lets [`PairingLink::new`] check
-    /// the cross-field rule.
+    /// Checks the values in link order, then lets [`PairingLink::build`] check
+    /// the cross-field rule without re-checking the encoded size.
     pub(super) fn validate(self) -> Result<PairingLink, PairingLinkError> {
         check_version(required(&self.version, "v")?)?;
         let api = values::parse_api_text(required(&self.api, "api")?)?;
@@ -47,7 +47,7 @@ impl Fields {
             .as_deref()
             .map(values::parse_fingerprint)
             .transpose()?;
-        PairingLink::new(LinkParts {
+        PairingLink::build(LinkParts {
             api: &api,
             invite,
             expires_at,

@@ -230,11 +230,20 @@ fn check_valid_vector(case: &serde_json::Value, now: u64) {
         "{name}"
     );
     assert_eq!(link.ca_fingerprint(), case["ca"].as_str(), "{name}");
-    assert_eq!(
-        PairingLink::parse(link.encode().expose()).unwrap(),
-        link,
-        "{name}"
-    );
+    let encoded = link.encode();
+    if encoded.expose().len() <= MAX_LINK_BYTES {
+        assert_eq!(
+            PairingLink::parse(encoded.expose()).unwrap(),
+            link,
+            "{name}"
+        );
+    } else {
+        assert_eq!(
+            PairingLink::parse(encoded.expose()),
+            Err(PairingLinkError::TooLarge),
+            "{name}"
+        );
+    }
 }
 
 /// The full error, as `Debug` prints it: the variant and, where it has one,
