@@ -2215,7 +2215,7 @@ checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 
 [[package]]
 name = "subspace-account"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "base64",
  "rand",
@@ -2229,7 +2229,7 @@ dependencies = [
 
 [[package]]
 name = "subspace-agent-tools"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "async-trait",
  "base64",
@@ -2273,7 +2273,7 @@ dependencies = [
 
 [[package]]
 name = "subspace-auth-return"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "base64",
  "serde_json",
@@ -2295,14 +2295,14 @@ dependencies = [
 
 [[package]]
 name = "subspace-contracts"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "url",
 ]
 
 [[package]]
 name = "subspace-core"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "apple-native-keyring-store",
  "chrono",
@@ -2330,7 +2330,7 @@ dependencies = [
 
 [[package]]
 name = "subspace-framework"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "subspace-account",
  "subspace-agent-tools",
@@ -2353,7 +2353,7 @@ dependencies = [
 
 [[package]]
 name = "subspace-product"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "dirs",
  "semver",
@@ -2363,7 +2363,7 @@ dependencies = [
 
 [[package]]
 name = "subspace-search"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "libc",
  "rusqlite",
@@ -2373,7 +2373,7 @@ dependencies = [
 
 [[package]]
 name = "subspace-web"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "chrono",
  "serde",
