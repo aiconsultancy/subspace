@@ -145,9 +145,10 @@ API does not say why.
 Before starting a new redemption from a scanned or pasted link, the app stops if
 the link has expired. The API's `Date` header, when present and readable, gives
 the time: the link is expired once that time is more than 5 minutes past `exp`.
-If the header is missing or unreadable, the device clock decides, with the same
-5-minute allowance, since the API judges expiry by its own clock and a fresh
-install has not read the token profile yet. Expiry never stops a retry of a
+If the header is missing or unreadable, the device clock decides: the link is
+expired once the device clock is more than 5 minutes past `exp`. The same
+5-minute allowance applies, since the API judges expiry by its own clock and a
+fresh install has not read the token profile yet. Expiry never stops a retry of a
 pending redemption (same invite, same pending key), which follows the rules
 below. Pairing to a second deployment is out of scope; pairing again replaces
 the identity after confirmation.
