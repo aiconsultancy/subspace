@@ -175,6 +175,7 @@ fn failure(error: Error) -> PairingFailure {
         Error::UnexpectedStatus(status) => PairingFailure::Http { status },
         Error::Network | Error::ProxyRefused => PairingFailure::Network,
         Error::SignInNeeded
+        | Error::DeviceRevoked
         | Error::Forbidden
         | Error::NotFound
         | Error::InvalidResponse
