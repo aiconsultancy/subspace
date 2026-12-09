@@ -7,6 +7,7 @@ pub mod chat_uploads;
 mod connection_policy;
 pub mod decision_writes;
 mod dev_sign_in;
+pub mod device_token;
 pub mod documents;
 mod embedded_proxy;
 mod fixture;

@@ -1870,7 +1870,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d045de693cb712d0b22c6a64be5b953f67b3ce00ab5ad3dd5d8b441886ab8e1a"
 dependencies = [
  "quote",
- "syn 2.0.119",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -6797,7 +6797,7 @@ version = "0.7.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "680998035259dcfcafe653688bf2aa6d3e2dc05e98be6ab46afb089dc84f1df8"
 dependencies = [
- "proc-macro-crate 1.3.1",
+ "proc-macro-crate 3.5.0",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -10214,9 +10214,12 @@ dependencies = [
  "image",
  "log",
  "markdown",
+ "p256",
  "rand 0.10.3",
+ "rcgen",
  "regex",
  "reqwest",
+ "ring",
  "rustls",
  "rustls-platform-verifier",
  "serde",
@@ -10233,6 +10236,7 @@ dependencies = [
  "ureq",
  "url",
  "uuid",
+ "x509-parser",
 ]
 
 [[package]]
