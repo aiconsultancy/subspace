@@ -1277,8 +1277,8 @@ PY
     say "Setting up loopback Headscale and seeding the paired demo workspace."
     vm sudo -n bash "$setup" install "$port"
     fetch_private "$state/control.crt" sudo -n cat /etc/subspace-local-network/control.crt
-    fetch_private "$state/api.crt" sudo -n cat /root/fleet/fleet.secrets/sites/local-demo-api.crt
-    fetch_private "$state/irc.crt" sudo -n cat /root/fleet/irc-tls/cert.pem
+    fetch_private "$state/ca.crt" sudo -n cat /root/fleet/fleet.secrets/local-demo-ca.crt
+    rm -f "$state/api.crt" "$state/irc.crt"
     address=$(vm sudo -n bash "$setup" address "$port")
     local_demo_forward
     if [ ! -f "$dir/embedded-network.json" ] || [ -f "$dir/embedded-network.key" ]; then
@@ -1305,11 +1305,12 @@ def write(name, payload):
         output.write("\n")
     Path(output.name).replace(profile / name)
 
+ca_pem = (state / "ca.crt").read_text(encoding="utf-8")
 write("embedded-network.json", {
     "control_url": f"https://127.0.0.1:{port}",
     "control_ca_pem": (state / "control.crt").read_text(encoding="utf-8"),
-    "api_ca_pem": (state / "api.crt").read_text(encoding="utf-8"),
-    "irc_ca_pem": (state / "irc.crt").read_text(encoding="utf-8"),
+    "api_ca_pem": ca_pem,
+    "irc_ca_pem": ca_pem,
     "api_address": address,
     "irc_host": "127.0.0.1",
     "irc_port": 6697,

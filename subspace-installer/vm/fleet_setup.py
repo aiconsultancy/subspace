@@ -111,6 +111,9 @@ GATEWAY_USER = "ss-fleet-gateway"  # The fleet installer's shared Stargate gatew
 # The local demo's overlay node (vm/local-demo-network.sh), which forwards the overlay's HTTPS port to the
 # fleet's web server, the only account besides root and the operators that may reach the demo API's site.
 LOCAL_DEMO_NETWORK_USER = "subspace-local-network"
+LOCAL_DEMO_CA = ("local-demo-ca.crt", "local-demo-ca.key")
+LOCAL_DEMO_LEAF_DAYS = 825
+LOCAL_DEMO_RENEW_SECONDS = 30 * 86400
 LOCAL_DEMO_API_TLS = ("local-demo-api.crt", "local-demo-api.key")
 LOCAL_DEMO_SITE = {
     "name": "local-demo-api", "hosts": ["api.subspace.test"], "address": "127.0.0.1", "port": 18444,
@@ -2081,9 +2084,100 @@ def irc_source():
             shutil.rmtree(work, ignore_errors=True)
 
 
-def local_irc_tls(leaf=False):
+def key_matches_cert(certificate, key):
+    """True when the unencrypted private key matches the first certificate's public key."""
+    cert_pub = subprocess.run(["openssl", "x509", "-in", str(certificate), "-noout", "-pubkey"],
+                              capture_output=True)
+    key_pub = subprocess.run(["openssl", "pkey", "-in", str(key), "-pubout"],
+                             capture_output=True)
+    return (cert_pub.returncode == 0 and key_pub.returncode == 0
+            and bool(cert_pub.stdout) and cert_pub.stdout == key_pub.stdout)
+
+
+def local_demo_ca(folder):
+    """One private P-256 root CA for the local demo's API and IRC certificates."""
+    certificate, key = (folder / name for name in LOCAL_DEMO_CA)
+    if certificate.is_file() and key.is_file() and key_matches_cert(certificate, key):
+        return certificate, key
+    folder.mkdir(mode=0o700, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="local-demo-ca-", dir=folder) as scratch:
+        tmp_cert, tmp_key = Path(scratch) / LOCAL_DEMO_CA[0], Path(scratch) / LOCAL_DEMO_CA[1]
+        run("openssl", "req", "-new", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+            "-sha256", "-days", "3650", "-subj", "/CN=Subspace local demo CA",
+            "-addext", "basicConstraints=critical,CA:TRUE",
+            "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+            "-addext", "subjectKeyIdentifier=hash",
+            "-keyout", tmp_key, "-out", tmp_cert, capture=True)
+        for path in (tmp_cert, tmp_key):
+            path.chmod(0o600)
+        tmp_cert.replace(certificate)
+        tmp_key.replace(key)
+    return certificate, key
+
+
+def cert_chains_to_ca(certificate, key, ca_cert):
+    """True when certificate and key match, certificate includes ca_cert, verifies against it, and has >30d left."""
+    if not (certificate.is_file() and key.is_file()):
+        return False
+    if ca_cert.read_text() not in certificate.read_text():
+        return False
+    if not key_matches_cert(certificate, key):
+        return False
+    if subprocess.run(["openssl", "verify", "-CAfile", str(ca_cert), str(certificate)],
+                      capture_output=True).returncode != 0:
+        return False
+    return subprocess.run(["openssl", "x509", "-in", str(certificate), "-noout",
+                           "-checkend", str(LOCAL_DEMO_RENEW_SECONDS)],
+                          capture_output=True).returncode == 0
+
+
+def issue_local_demo_leaf(ca_cert, ca_key, out_cert, out_key, subject, san, days=LOCAL_DEMO_LEAF_DAYS):
+    """Issue a P-256 server leaf certificate from ca_cert and write leaf + root to out_cert."""
+    with tempfile.TemporaryDirectory(prefix="local-demo-leaf-", dir=out_cert.parent) as scratch:
+        work = Path(scratch)
+        csr, ext = work / "leaf.csr", work / "leaf.ext"
+        leaf_cert, leaf_key = work / "leaf.crt", work / "leaf.key"
+        srl, bundle = work / "ca.srl", work / "bundle.crt"
+        ext.write_text(
+            "basicConstraints = critical, CA:FALSE\n"
+            "keyUsage = critical, digitalSignature\n"
+            "extendedKeyUsage = serverAuth\n"
+            f"subjectAltName = {san}\n"
+            "authorityKeyIdentifier = keyid, issuer\n"
+            "subjectKeyIdentifier = hash\n"
+        )
+        run("openssl", "req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+            "-subj", subject, "-keyout", leaf_key, "-out", csr, capture=True)
+        run("openssl", "x509", "-req", "-in", csr, "-CA", ca_cert, "-CAkey", ca_key,
+            "-CAcreateserial", "-CAserial", srl, "-sha256", "-days", str(days),
+            "-extfile", ext, "-out", leaf_cert, capture=True)
+        bundle.write_text(leaf_cert.read_text() + ca_cert.read_text())
+        for path in (bundle, leaf_key):
+            path.chmod(0o600)
+        bundle.replace(out_cert)
+        leaf_key.replace(out_key)
+
+
+def local_irc_tls(leaf=False, ca_dir=None):
     """Keep a server certificate for the TLS loopback listener and trust it in Stargate."""
     target = INPUTS / "irc-tls"
+    if ca_dir is not None:
+        ca_cert, ca_key = local_demo_ca(ca_dir)
+        if target.exists():
+            require((target / "cert.pem").is_file() and (target / "key.pem").is_file(),
+                    "Local IRC TLS needs both its saved certificate and key.")
+            if cert_chains_to_ca(target / "cert.pem", target / "key.pem", ca_cert):
+                return
+            issue_local_demo_leaf(ca_cert, ca_key, target / "cert.pem", target / "key.pem",
+                                  "/CN=127.0.0.1", "IP:127.0.0.1")
+            return
+        with tempfile.TemporaryDirectory(prefix="irc-tls-", dir=INPUTS) as scratch:
+            source = Path(scratch) / "tls"
+            source.mkdir(mode=0o700)
+            issue_local_demo_leaf(ca_cert, ca_key, source / "cert.pem", source / "key.pem",
+                                  "/CN=127.0.0.1", "IP:127.0.0.1")
+            source.rename(target)
+        return
     if target.exists():
         require((target / "cert.pem").is_file() and (target / "key.pem").is_file(),
                 "Local IRC TLS needs both its saved certificate and key.")
@@ -4182,7 +4276,8 @@ def configure(args, staging):
         local_demo_network_user()
         local_demo_api_tls(INPUTS / "fleet.secrets" / runtime.web.SECRETS)
     if local_irc and answers.get("ircAuth") == "certificate":
-        local_irc_tls(leaf=answers.get("localDemo", False))
+        ca_dir = None if args.dry_run else (INPUTS / "fleet.secrets" if answers.get("localDemo") else None)
+        local_irc_tls(leaf=answers.get("localDemo", False), ca_dir=ca_dir)
     elif answers.get("ircAuth") == "certificate":
         operator = irc_operator(args)
         certificates = officer_certificates(members, generate=not args.dry_run)
@@ -4462,15 +4557,13 @@ def local_demo_api_tls(folder):
     """The certificate for the demo API's name, in folder (a secrets directory's sites/), which the fleet's web
     server presents through the overlay."""
     certificate, key = (folder / name for name in LOCAL_DEMO_API_TLS)
-    if certificate.is_file() and key.is_file():
+    ca_cert, ca_key = local_demo_ca(folder.parent)
+    if cert_chains_to_ca(certificate, key, ca_cert):
         return
     for path in (folder.parent, folder):
         path.mkdir(mode=0o700, exist_ok=True)
-    run("openssl", "req", "-new", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
-        "-days", "3650", "-subj", "/CN=Subspace local demo api", "-addext", "subjectAltName=DNS:api.subspace.test",
-        "-addext", "basicConstraints=critical,CA:FALSE", "-keyout", key, "-out", certificate, capture=True)
-    for path in (certificate, key):
-        path.chmod(0o600)
+    issue_local_demo_leaf(ca_cert, ca_key, certificate, key,
+                          "/CN=Subspace local demo api", "DNS:api.subspace.test")
 
 
 def api_access(answers, signed):

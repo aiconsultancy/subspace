@@ -1,5 +1,6 @@
 """Offline checks for the coordinator and router installer entry points."""
 
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -94,6 +95,60 @@ class HeadscaleTest(unittest.TestCase):
                                         capture_output=True, text=True, check=False)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(result.stdout, "")
+
+    def test_finish_local_demo_writes_shared_api_irc_root_and_separate_control_ca_and_cleans_stale_certs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            state, profile = root / "state", root / "profile"
+            state.mkdir()
+            (state / "local-demo-port").write_text("23456\n")
+            (state / "api.crt").write_text("stale api cert\n")
+            (state / "irc.crt").write_text("stale irc cert\n")
+            control_pem = "-----BEGIN CERTIFICATE-----\nCONTROL\n-----END CERTIFICATE-----\n"
+            ca_pem = "-----BEGIN CERTIFICATE-----\nSHARED_ROOT\n-----END CERTIFICATE-----\n"
+            (root / "vm-control.crt").write_text(control_pem)
+            (root / "vm-ca.crt").write_text(ca_pem)
+            text = INSTALL.read_text()
+            start = text.index("finish_local_demo() {\n")
+            end = text.index("\n}\n", start) + 3
+            script = root / "run.sh"
+            script.write_text(f"""#!/usr/bin/env bash
+set -euo pipefail
+state={state}
+payload_dir={INSTALL.parent}
+desktop_dir() {{ printf '%s\\n' {profile}; }}
+write_fleet_universe() {{ :; }}
+vm() {{
+    case "$*" in
+        *" address "*) printf '100.64.0.1\\n' ;;
+    esac
+}}
+fetch_private() {{
+    local dest=$1
+    shift
+    case "$*" in
+        */etc/subspace-local-network/control.crt) cp {root / "vm-control.crt"} "$dest" ;;
+        */root/fleet/fleet.secrets/local-demo-ca.crt) cp {root / "vm-ca.crt"} "$dest" ;;
+        *desktop-key*) printf 'tskey-auth-fixture\\n' >"$dest" ;;
+        *owner-invite*) printf 'spair1.%064d\\n' 0 >"$dest" ;;
+        *) exit 1 ;;
+    esac
+}}
+local_demo_forward() {{ :; }}
+say() {{ :; }}
+note() {{ :; }}
+{text[start:end]}
+finish_local_demo
+""")
+            result = subprocess.run(["bash", str(script)], capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            network = json.loads((profile / "embedded-network.json").read_text())
+            self.assertEqual(network["api_ca_pem"], ca_pem)
+            self.assertEqual(network["irc_ca_pem"], ca_pem)
+            self.assertEqual(network["control_ca_pem"], control_pem)
+            self.assertNotEqual(network["control_ca_pem"], network["api_ca_pem"])
+            self.assertFalse((state / "api.crt").exists())
+            self.assertFalse((state / "irc.crt").exists())
 
 
 if __name__ == "__main__":

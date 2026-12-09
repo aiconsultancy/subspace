@@ -3131,8 +3131,16 @@ certificate covers it. A proxied service other than `api` sees its own
 loopback address as `Host`.
 
 On a [local demo VM](../INSTALL.md#install-on-a-local-vm), `subspace-setup` adds a `local-demo-api`
-site: `api.subspace.test` on `127.0.0.1:18444` for the demo's overlay node,
-with a certificate it generates in the secrets directory.
+site: `api.subspace.test` on `127.0.0.1:18444` for the demo's overlay node.
+Its certificate and the local demo's TLS IRC certificate (`irc-tls/cert.pem`)
+are issued as 825-day `CA:FALSE` `serverAuth` leaves from one private P-256
+root CA in the secrets directory (`local-demo-ca.crt` and `0600`
+`local-demo-ca.key`), and each server presents its leaf followed by the root
+(Headscale's `control.crt` stays separate). Re-running renews leaves within
+30 days of expiry and migrates older separate self-signed API and IRC
+certificates onto the shared root automatically, while `install.sh
+--local-demo` refreshes the workstation profile's `api_ca_pem` and `irc_ca_pem`
+to carry the root certificate.
 
 The dry run and the install refuse a site, naming it and the reason, before
 they change anything: an address that is not private or that the VM does not
