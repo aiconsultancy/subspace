@@ -77,17 +77,22 @@ cause.
 With `ca`, the phone trusts only that root for the API and IRC, on every route,
 and never falls back to system trust. Without `ca`, the phone uses the iOS
 system trust store only. Any failure of the check that applies stops pairing
-before any credential is sent, and the message depends on the failure. When
-the chain ends in a root the phone does not trust, the app says that the root
-must be installed and trusted, and directs the user to their deployment
-administrator for it, never to the failed connection. By hand, the user also
-enables the root under Settings › General › About › Certificate Trust
-Settings; a root that device management installs needs no separate trust
-step. For any other failure, such as an expired certificate or a wrong host
-name, the app says that the server's certificate is not valid, with no
-install advice. With `ca`, a chain that does not reach the pinned root gets the
-same plain message, and the user is directed to a new link from their
-administrator. Deployments with publicly trusted certificates leave `ca` out.
+before any credential is sent, and the message depends on the failure:
+
+- If the chain ends without a self-signed root, the servers did not send the
+  root. The app names the missing root (REQ-02 and A-17). The member gets a new
+  link from Desktop; the administrator is needed only for the root.
+- If the chain ends in a self-signed root that the phone does not trust, the
+  app says that the root must be installed and trusted, and directs the user to
+  get the root from their deployment administrator, never from the failed
+  connection. By hand, the user also enables the root under Settings › General
+  › About › Certificate Trust Settings; a root that device management installs
+  needs no separate trust step.
+- For any other failure, such as an expired certificate, a wrong host name, or a
+  chain that ends in a root other than the pinned one, the app says that the
+  server's certificate is not valid, with no install advice.
+
+Deployments with publicly trusted certificates leave `ca` out.
 
 A Desktop that trusts a private root only through the operating system's trust
 store has no certificate to pin, so it creates a link without `ca`
@@ -142,13 +147,14 @@ and pre-auth key once pairing is confirmed or abandoned. When the API then
 refuses an invite, the app says the invite can no longer be used, since the
 API does not say why.
 
-Before starting a new redemption from a scanned or pasted link, the app stops if
-the link has expired. The API's `Date` header, when present and readable, gives
-the time: the link is expired once that time is more than 5 minutes past `exp`.
-If the header is missing or unreadable, the device clock decides: the link is
-expired once the device clock is more than 5 minutes past `exp`. The same
-5-minute allowance applies, since the API judges expiry by its own clock and a
-fresh install has not read the token profile yet. Expiry never stops a retry of a
+Before any request, including the capability call and the Headscale join, the
+app refuses a link once the device clock is more than 5 minutes past `exp`. A
+refused link causes no API contact and stores nothing. The device clock is the
+only clock the app has before its first API response, and the 5-minute
+allowance covers drift between it and the API's clock. Before redeeming, the app
+checks the link again against the API's `Date` header when that header is
+readable: the link is expired once that time is more than 5 minutes past `exp`,
+and the app then stops without redeeming. Expiry never stops a retry of a
 pending redemption (same invite, same pending key), which follows the rules
 below. Pairing to a second deployment is out of scope; pairing again replaces
 the identity after confirmation.
@@ -156,17 +162,22 @@ the identity after confirmation.
 A pending redemption continues after `exp`. Its retries use the same invite and
 pending key and stop at the first definite answer. A definite answer is a 2xx,
 or a 4xx other than 408 and 429. A network failure, a 5xx, a 408 or a 429 is
-unknown and is retried. The API answers an expired or used invite with a
-definite `pairing-invite-unusable`, which settles the invite and not the
-device; only then does the new-link rule above apply. Retries and the
-confirmation that follows share one 15-minute budget, measured on a clock that
-ignores wall-clock changes and started at the first redemption request. A
-`GET /api/v1/me` 401 alone never unlocks a replacement link. If the budget runs
-out with only unknown answers, the app keeps the pending key, says that it could
-not confirm, and offers **Check again**, together with the administrator-confirmed
-recovery in `subspace-api/README.md` (Redeeming an invite, lines 1645 to 1650):
-an administrator confirms that the original invite cannot be redeemed and that
-the pending device is not active.
+unknown and is retried. A definite `pairing-invite-unusable` settles the invite
+and not the device; only then does the new-link rule above apply. Any other
+definite answer, such as a 400 or a 409, does not end the attempt or discard
+the pending key: the app continues by confirming with a signed
+`GET /api/v1/me` within the budget. A `GET /api/v1/me` 401 alone never unlocks a
+replacement link. Redemption retries and confirmation share one 15-minute
+budget, measured on a clock that ignores wall-clock changes and started at the
+first redemption request. When the budget runs out with the outcome unresolved,
+whatever the redemption response, the app keeps the pending identity and key,
+says that it could not confirm, and offers **Check again**, which starts a fresh
+budget. The budget is not saved: after an app restart or a device reboot the
+app starts with a fresh budget on launch and keeps the pending identity. When
+the outcome stays unknown, the administrator-confirmed path in
+`subspace-api/README.md`, section "Redeeming an invite", applies: an
+administrator confirms that the original invite cannot be redeemed and that the
+pending device is not active.
 
 ### REQ-05: Choose the network
 
@@ -275,7 +286,7 @@ issues.
 | --- | --- | --- | --- |
 | A-01 | 01, 02, 04, 05 | On cellular with Wi-Fi off, scan the Desktop QR code on a fresh install for a Headscale deployment. | Pairing completes with no VPN prompt and no Tailscale app; the app shows the member's name; Desktop shows **Paired** with the device label. |
 | A-02 | 01, 04, 05 | With the Tailscale app connected, scan a sign-in invite from a Desktop on the existing network. | The app pairs without starting an embedded node and Settings shows **Existing network** in use. |
-| A-03 | 02, 04 | Open a link whose `exp` has passed, then one that was already used. | The first reports the expiry without contacting the API and stores nothing. The second reports that the invite can no longer be used and leaves no active identity. |
+| A-03 | 02, 04 | Open a link whose `exp` is more than 5 minutes before the device clock, then one that was already used. | The first is refused before any request, with no API contact and nothing stored. The second reports that the invite can no longer be used and leaves no active identity. |
 | A-04 | 02 | Open a link with `v=2`, or with `api=http://…`. | The app refuses it and stores nothing. |
 | A-05 | 05 | In Automatic, reject the API with 401 over the existing network. | The app reports the sign-in failure and does not start the embedded node. |
 | A-06 | 06 | Comment on an issue, create one, then change its state while Desktop shows it. | Both clients show the changes; Desktop shows them live. |
