@@ -420,4 +420,17 @@ describe("the People export", () => {
       "subspace-people-2026-12-04.csv",
     );
   });
+
+  it("includes the membership grants of an Entra-only administrator", () => {
+    const admin = person({
+      id: "casey",
+      isAdmin: true,
+      isAdminForAllSignIns: false,
+      initiativeMemberships: [{ initiativeId: "plat", role: "viewer" }],
+    });
+
+    expect(peopleCsv([admin], all, new Set([admin.id]))).toContain(
+      "Administrator (every initiative with Entra sign-in); Platform launch: Viewer",
+    );
+  });
 });

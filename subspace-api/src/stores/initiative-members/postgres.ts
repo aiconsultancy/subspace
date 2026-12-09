@@ -77,14 +77,14 @@ export function rosterEditsPostgres(tx: EffectPgDatabase): RosterEdits {
         .where(query.initiativeScope(organisationId, id))
         .pipe(Effect.asVoid),
     audit: (actor, fields) => recordAuditPostgres(tx, actor, fields).pipe(Effect.asVoid),
-    people: (organisationId, withoutAccess, after, take) =>
+    people: (organisationId, scope, after, take) =>
       tx
-        .select({ ...query.peopleFields, key: peopleKey })
+        .select({ ...query.peopleFields(scope.useTokenRole), key: peopleKey })
         .from(users)
         .leftJoin(memberActivity, query.peopleActivityJoin)
         .where(
           and(
-            query.people(organisationId, withoutAccess),
+            query.people(organisationId, scope),
             after === undefined ? undefined : gt(peopleKey, after),
           ),
         )

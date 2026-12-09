@@ -33,6 +33,7 @@ export function PeoplePanel({ page }: { readonly page: PeoplePageState }) {
         people={page.shown}
         initiatives={page.initiatives}
         adminIds={page.adminIds}
+        readOnlyAdminIds={page.readOnlyAdminIds}
         label="People table"
         onChange={page.handleChangeAccess}
       />

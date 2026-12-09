@@ -34,14 +34,30 @@ export function usePeoplePage() {
   const change = useDrawer<PersonRow>();
   const noticeRef = useRef<HTMLOutputElement>(null);
 
-  // The API flags no administrators on these rows: only you are known.
+  const rows = people.data ?? [];
+  const self = identity.me;
+
   const adminIds: ReadonlySet<string> = new Set(
-    identity.me.isAdmin ? [identity.me.userId] : [],
+    rows
+      .filter(
+        (person) =>
+          person.isAdmin ?? (self.isAdmin && person.id === self.userId),
+      )
+      .map((person) => person.id),
   );
 
-  const rows = people.data ?? [];
+  const readOnlyAdminIds: ReadonlySet<string> = new Set(
+    rows
+      .filter(
+        (person) =>
+          person.isAdminForAllSignIns === true ||
+          (self.isAdmin && person.id === self.userId),
+      )
+      .map((person) => person.id),
+  );
+
   const initiativeList = initiatives.data ?? [];
-  const waiting = awaitingAccess(rows, adminIds, dismissed.dismissed);
+  const waiting = awaitingAccess(rows, readOnlyAdminIds, dismissed.dismissed);
 
   return {
     loaded: people.data !== undefined && initiatives.data !== undefined,
@@ -51,12 +67,14 @@ export function usePeoplePage() {
     refreshFailed: people.isRefetchError || initiatives.isRefetchError,
     rows,
     shown: rows.filter((person) => matches(person, filter)),
-    candidates: rows.filter((person) => !adminIds.has(person.id)),
+    candidates: rows.filter((person) => !readOnlyAdminIds.has(person.id)),
     initiatives: initiativeList,
     byName: sortByName(initiativeList),
     adminIds,
+    readOnlyAdminIds,
     waiting,
-    hidden: awaitingAccess(rows, adminIds, new Set()).length - waiting.length,
+    hidden:
+      awaitingAccess(rows, readOnlyAdminIds, new Set()).length - waiting.length,
     dismissed,
     filter,
     setFilter,

@@ -1,8 +1,8 @@
-import { and, asc, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNotNull, isNull, not, sql } from "drizzle-orm";
 import { column } from "../../db/column";
 import type * as sqlite from "../../db/sqlite-schema";
 import type * as postgres from "../../schema";
-import type { MembershipRole } from "./contract";
+import type { MembershipRole, PeopleScope } from "./contract";
 
 type RosterTables = Pick<
   typeof postgres | typeof sqlite,
@@ -46,6 +46,16 @@ export function rosterQueries<S extends RosterTables>(tables: S) {
     and(eq(users.organisationId, organisationId), eq(users.id, userId));
 
   const membershipScope = initiativeMembershipScope(tables);
+  // Show the recorded Entra role when the provider supplies roles for this deployment.
+  // Accounts without a recorded role can still administer through their provisioned role.
+  const peopleAdministrator = (useTokenRole: boolean) =>
+    eq(
+      useTokenRole ? sql`coalesce(${users.tokenRole}, ${users.role})` : sql`${users.role}`,
+      "admin",
+    );
+  // Token-only administrators can still need scoped memberships on a paired or linked sign-in.
+  const peopleAdministratorForAllSignIns = (useTokenRole: boolean) =>
+    sql`(${eq(users.role, "admin")} and ${peopleAdministrator(useTokenRole)})`;
 
   return {
     actorFields: {
@@ -94,22 +104,25 @@ export function rosterQueries<S extends RosterTables>(tables: S) {
     },
     activeUser: (organisationId: string, userId: string) =>
       and(actor(organisationId, userId), eq(users.active, true)),
-    peopleFields: {
+    peopleFields: (useTokenRole: boolean) => ({
       id: column(users, "id"),
       displayName: column(users, "displayName"),
       username: column(users, "username"),
       email: column(users, "email"),
+      isAdmin: peopleAdministrator(useTokenRole).mapWith(Boolean),
+      isAdminForAllSignIns: peopleAdministratorForAllSignIns(useTokenRole).mapWith(Boolean),
       lastActiveAt: column(activity, "lastActiveAt"),
-    },
+    }),
     peopleActivityJoin: and(
       eq(activity.organisationId, users.organisationId),
       eq(activity.userId, users.id),
     ),
-    people: (organisationId: string, withoutAccess: boolean) =>
+    people: (organisationId: string, { withoutAccess, useTokenRole }: PeopleScope) =>
       and(
         eq(users.organisationId, organisationId),
         eq(users.active, true),
         isNull(users.agentRank),
+        withoutAccess ? not(peopleAdministratorForAllSignIns(useTokenRole)) : undefined,
         withoutAccess
           ? sql`not exists (select 1 from ${projectMemberships}
               inner join ${projects} on ${and(eq(projectMemberships.organisationId, projects.organisationId), eq(projectMemberships.projectId, projects.id))}
