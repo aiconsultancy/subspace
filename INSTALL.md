@@ -754,15 +754,17 @@ single-use invite. The seeded workspace, Headscale coordinator, and IRC server
 run on the same VM. Lima forwards the coordinator and relay to this computer's
 loopback interface. Subspace verifies the demo certificates from the generated
 profile: the installer creates one private P-256 root CA on the VM and issues
-the API, IRC and Headscale control certificates from it (each server presents
-its leaf and the root). The workstation profile's `control_ca_pem`,
-`api_ca_pem` and `irc_ca_pem` all carry that root certificate, so Desktop
-computes one `ca` fingerprint when creating a phone pairing link. Re-running
-`./install.sh --local-demo` on a VM that still has older separate self-signed
-certificates migrates the VM's certificates to the shared root and refreshes
-the workstation's `embedded-network.json` without needing a re-pair; any other
-Desktop client holding a copy of the old `embedded-network.json` must refresh
-its profile before connecting again. Run `./install.sh start` if the VM was stopped.
+the API and IRC leaf certificates from it (valid for 825 days; each server
+presents its leaf and the root), while Headscale's control certificate stays
+separate. The workstation profile's `api_ca_pem` and `irc_ca_pem` carry that
+root certificate (and `control_ca_pem` carries the control certificate), so
+Desktop computes one `ca` fingerprint when creating a phone pairing link.
+Re-running `./install.sh --local-demo` renews any leaf expiring within 30
+days, migrates a VM that still has older separate self-signed API and IRC
+certificates onto the shared root, and refreshes the workstation's
+`embedded-network.json` without needing a re-pair; any other Desktop client
+holding a copy of the old `embedded-network.json` must refresh its profile
+before connecting again. Run `./install.sh start` if the VM was stopped.
 
 For a separate demo profile, set `SUBSPACE_DESKTOP_DIR` to a new directory for
 both the installer and the app. Choose a new directory when replacing a

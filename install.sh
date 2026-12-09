@@ -1238,19 +1238,17 @@ check_local_demo_profile() {
 }
 
 local_demo_forward() {
-    local port cacert
+    local port
     port=$(cat "$state/local-demo-port")
-    cacert=$state/ca.crt
-    [ -f "$cacert" ] || cacert=$state/control.crt
     # Reuse Lima's managed, host-key-verified SSH master. It forwards only
     # coordinator HTTPS and DERP. API and IRC TCP stay on the overlay.
     ssh_opts
-    if ! curl --noproxy '*' --silent --fail --max-time 3 --cacert "$cacert" \
+    if ! curl --noproxy '*' --silent --fail --max-time 3 --cacert "$state/control.crt" \
         "https://127.0.0.1:$port/health" >/dev/null; then
         ssh -O forward -o ExitOnForwardFailure=yes -L "127.0.0.1:$port:127.0.0.1:$port" "${ssh_args[@]}"
     fi
     curl --noproxy '*' --fail --silent --show-error --max-time 10 --retry 5 --retry-connrefused --retry-delay 1 \
-        --cacert "$cacert" \
+        --cacert "$state/control.crt" \
         "https://127.0.0.1:$port/health" >/dev/null
 }
 
@@ -1278,7 +1276,9 @@ PY
     setup=$payload_dir/subspace-installer/vm/local-demo-network.sh
     say "Setting up loopback Headscale and seeding the paired demo workspace."
     vm sudo -n bash "$setup" install "$port"
+    fetch_private "$state/control.crt" sudo -n cat /etc/subspace-local-network/control.crt
     fetch_private "$state/ca.crt" sudo -n cat /root/fleet/fleet.secrets/local-demo-ca.crt
+    rm -f "$state/api.crt" "$state/irc.crt"
     address=$(vm sudo -n bash "$setup" address "$port")
     local_demo_forward
     if [ ! -f "$dir/embedded-network.json" ] || [ -f "$dir/embedded-network.key" ]; then
@@ -1308,7 +1308,7 @@ def write(name, payload):
 ca_pem = (state / "ca.crt").read_text(encoding="utf-8")
 write("embedded-network.json", {
     "control_url": f"https://127.0.0.1:{port}",
-    "control_ca_pem": ca_pem,
+    "control_ca_pem": (state / "control.crt").read_text(encoding="utf-8"),
     "api_ca_pem": ca_pem,
     "irc_ca_pem": ca_pem,
     "api_address": address,

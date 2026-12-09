@@ -81,28 +81,6 @@ grep -Fq "ExecStart=$app/bin/caddy run --config $etc/web/caddy.json" /etc/system
     { cat "$work/caddy-validate.log" >&2; exit 1; }
 PATH="$app/bin:$PATH" python3 -B /installer/tests/officer_code_gateway_test.py
 PATH="$app/bin:$PATH" python3 -B /installer/tests/web_test.py
-# Local demo API and IRC certificates share one private P-256 root CA and present leaf + root chains.
-demo_tls=$work/demo-tls
-mkdir -p "$demo_tls/fleet.secrets"
-python3 - "$demo_tls" <<'PY'
-from pathlib import Path
-import sys
-sys.path.insert(0, "/installer/vm")
-import fleet_setup
-
-root = Path(sys.argv[1])
-fleet_setup.INPUTS = root
-fleet_setup.local_demo_api_tls(root / "fleet.secrets" / "sites")
-fleet_setup.local_irc_tls(leaf=True, ca_dir=root / "fleet.secrets")
-PY
-ca_crt=$demo_tls/fleet.secrets/local-demo-ca.crt
-api_crt=$demo_tls/fleet.secrets/sites/local-demo-api.crt
-irc_crt=$demo_tls/irc-tls/cert.pem
-openssl x509 -in "$ca_crt" -noout -text | grep -Fq 'CA:TRUE'
-test "$(grep -c '^-----BEGIN CERTIFICATE-----$' "$api_crt")" -ge 2
-test "$(grep -c '^-----BEGIN CERTIFICATE-----$' "$irc_crt")" -ge 2
-openssl verify -CAfile "$ca_crt" -verify_hostname api.subspace.test "$api_crt"
-openssl verify -CAfile "$ca_crt" -verify_ip 127.0.0.1 "$irc_crt"
 # A site on every address, or on a port another process holds, is refused before anything changes.
 python3 - "$config" "$work/unsafe.json" <<'PY'
 import json

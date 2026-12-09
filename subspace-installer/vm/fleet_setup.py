@@ -112,6 +112,8 @@ GATEWAY_USER = "ss-fleet-gateway"  # The fleet installer's shared Stargate gatew
 # fleet's web server, the only account besides root and the operators that may reach the demo API's site.
 LOCAL_DEMO_NETWORK_USER = "subspace-local-network"
 LOCAL_DEMO_CA = ("local-demo-ca.crt", "local-demo-ca.key")
+LOCAL_DEMO_LEAF_DAYS = 825
+LOCAL_DEMO_RENEW_SECONDS = 30 * 86400
 LOCAL_DEMO_API_TLS = ("local-demo-api.crt", "local-demo-api.key")
 LOCAL_DEMO_SITE = {
     "name": "local-demo-api", "hosts": ["api.subspace.test"], "address": "127.0.0.1", "port": 18444,
@@ -2082,10 +2084,20 @@ def irc_source():
             shutil.rmtree(work, ignore_errors=True)
 
 
+def key_matches_cert(certificate, key):
+    """True when the unencrypted private key matches the first certificate's public key."""
+    cert_pub = subprocess.run(["openssl", "x509", "-in", str(certificate), "-noout", "-pubkey"],
+                              capture_output=True)
+    key_pub = subprocess.run(["openssl", "pkey", "-in", str(key), "-pubout"],
+                             capture_output=True)
+    return (cert_pub.returncode == 0 and key_pub.returncode == 0
+            and bool(cert_pub.stdout) and cert_pub.stdout == key_pub.stdout)
+
+
 def local_demo_ca(folder):
-    """One private P-256 root CA for the local demo's API, IRC and Headscale certificates."""
+    """One private P-256 root CA for the local demo's API and IRC certificates."""
     certificate, key = (folder / name for name in LOCAL_DEMO_CA)
-    if certificate.is_file() and key.is_file():
+    if certificate.is_file() and key.is_file() and key_matches_cert(certificate, key):
         return certificate, key
     folder.mkdir(mode=0o700, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="local-demo-ca-", dir=folder) as scratch:
@@ -2098,22 +2110,28 @@ def local_demo_ca(folder):
             "-keyout", tmp_key, "-out", tmp_cert, capture=True)
         for path in (tmp_cert, tmp_key):
             path.chmod(0o600)
-        tmp_key.replace(key)
         tmp_cert.replace(certificate)
+        tmp_key.replace(key)
     return certificate, key
 
 
 def cert_chains_to_ca(certificate, key, ca_cert):
-    """True when certificate and key exist, certificate includes ca_cert in its chain, and openssl verify passes."""
+    """True when certificate and key match, certificate includes ca_cert, verifies against it, and has >30d left."""
     if not (certificate.is_file() and key.is_file()):
         return False
     if ca_cert.read_text() not in certificate.read_text():
         return False
-    return subprocess.run(["openssl", "verify", "-CAfile", str(ca_cert), str(certificate)],
+    if not key_matches_cert(certificate, key):
+        return False
+    if subprocess.run(["openssl", "verify", "-CAfile", str(ca_cert), str(certificate)],
+                      capture_output=True).returncode != 0:
+        return False
+    return subprocess.run(["openssl", "x509", "-in", str(certificate), "-noout",
+                           "-checkend", str(LOCAL_DEMO_RENEW_SECONDS)],
                           capture_output=True).returncode == 0
 
 
-def issue_local_demo_leaf(ca_cert, ca_key, out_cert, out_key, subject, san, days=365):
+def issue_local_demo_leaf(ca_cert, ca_key, out_cert, out_key, subject, san, days=LOCAL_DEMO_LEAF_DAYS):
     """Issue a P-256 server leaf certificate from ca_cert and write leaf + root to out_cert."""
     with tempfile.TemporaryDirectory(prefix="local-demo-leaf-", dir=out_cert.parent) as scratch:
         work = Path(scratch)
@@ -2136,8 +2154,8 @@ def issue_local_demo_leaf(ca_cert, ca_key, out_cert, out_key, subject, san, days
         bundle.write_text(leaf_cert.read_text() + ca_cert.read_text())
         for path in (bundle, leaf_key):
             path.chmod(0o600)
-        leaf_key.replace(out_key)
         bundle.replace(out_cert)
+        leaf_key.replace(out_key)
 
 
 def local_irc_tls(leaf=False, ca_dir=None):
@@ -4258,9 +4276,7 @@ def configure(args, staging):
         local_demo_network_user()
         local_demo_api_tls(INPUTS / "fleet.secrets" / runtime.web.SECRETS)
     if local_irc and answers.get("ircAuth") == "certificate":
-        ca_dir = (INPUTS / "fleet.secrets"
-                  if answers.get("localDemo") and (not args.dry_run or (INPUTS / "fleet.secrets" / LOCAL_DEMO_CA[0]).is_file())
-                  else None)
+        ca_dir = None if args.dry_run else (INPUTS / "fleet.secrets" if answers.get("localDemo") else None)
         local_irc_tls(leaf=answers.get("localDemo", False), ca_dir=ca_dir)
     elif answers.get("ircAuth") == "certificate":
         operator = irc_operator(args)

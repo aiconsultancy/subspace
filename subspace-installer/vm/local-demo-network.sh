@@ -44,10 +44,8 @@ esac
     { echo "The local demo requires an installed fleet with its own API and TLS IRC." >&2; exit 1; }
 # The fleet's web server serves the demo API's name on 127.0.0.1:18444 (subspace-setup's local-demo-api site).
 api_cert=/root/fleet/fleet.secrets/sites/local-demo-api.crt
-ca_cert=/root/fleet/fleet.secrets/local-demo-ca.crt
-ca_key=/root/fleet/fleet.secrets/local-demo-ca.key
 # subspace-setup creates the overlay node's account, which that site names.
-if [[ ! -f $api_cert || ! -f $ca_cert || ! -f $ca_key ]] || ! systemctl is-enabled --quiet subspace-fleet-web.service ||
+if [[ ! -f $api_cert ]] || ! systemctl is-enabled --quiet subspace-fleet-web.service ||
     ! getent passwd subspace-local-network >/dev/null; then
     echo "The local demo API site has not been configured by subspace-setup." >&2
     exit 1
@@ -91,26 +89,13 @@ fi
 
 certificate() {
     local name=$1 san=$2 group=$3
-    if [[ -f $dir/$name.crt && -f $dir/$name.key ]] &&
-        [[ $(grep -c '^-----BEGIN CERTIFICATE-----$' "$dir/$name.crt") -ge 2 ]] &&
-        openssl verify -CAfile "$ca_cert" "$dir/$name.crt" >/dev/null 2>&1; then
+    if [[ -f $dir/$name.crt && -f $dir/$name.key ]]; then
         return
     fi
-    cat >"$staging/$name.ext" <<EOF
-basicConstraints = critical, CA:FALSE
-keyUsage = critical, digitalSignature
-extendedKeyUsage = serverAuth
-subjectAltName = $san
-authorityKeyIdentifier = keyid, issuer
-subjectKeyIdentifier = hash
-EOF
-    openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc \
-        -subj "/CN=Subspace local demo $name" \
-        -keyout "$staging/$name.key" -out "$staging/$name.csr"
-    openssl x509 -req -in "$staging/$name.csr" -CA "$ca_cert" -CAkey "$ca_key" \
-        -CAcreateserial -CAserial "$staging/ca.srl" -sha256 -days 365 \
-        -extfile "$staging/$name.ext" -out "$staging/$name.leaf.crt"
-    cat "$staging/$name.leaf.crt" "$ca_cert" >"$staging/$name.crt"
+    openssl req -new -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc -days 3650 \
+        -subj "/CN=Subspace local demo $name" -addext "subjectAltName=$san" \
+        -addext "basicConstraints=critical,CA:FALSE" \
+        -keyout "$staging/$name.key" -out "$staging/$name.crt"
     install -m 0640 -g "$group" "$staging/$name.key" "$staging/$name.crt" "$dir/"
 }
 
@@ -235,11 +220,11 @@ services=(subspace-local-headscale.service subspace-local-overlay.service)
 systemctl enable "${services[@]}"
 systemctl restart "${services[@]}"
 for (( attempt=1; attempt<=30; attempt++ )); do
-    curl --noproxy '*' --silent --fail --cacert "$ca_cert" "$control_url/health" >/dev/null && break
+    curl --noproxy '*' --silent --fail --cacert "$dir/control.crt" "$control_url/health" >/dev/null && break
     sleep 1
 done
-curl --noproxy '*' --fail --silent --show-error --cacert "$ca_cert" "$control_url/health" >/dev/null
-curl --noproxy '*' --fail --silent --show-error --cacert "$ca_cert" \
+curl --noproxy '*' --fail --silent --show-error --cacert "$dir/control.crt" "$control_url/health" >/dev/null
+curl --noproxy '*' --fail --silent --show-error --cacert "$api_cert" \
     --resolve api.subspace.test:18444:127.0.0.1 https://api.subspace.test:18444/health >/dev/null
 
 headscale users list --output json | jq -e 'any((. // [])[]; .name == "workstation")' >/dev/null ||
