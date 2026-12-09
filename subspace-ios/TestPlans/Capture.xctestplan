@@ -1,0 +1,30 @@
+{
+  "configurations" : [
+    {
+      "id" : "C1D2E3F4-A5B6-4789-8012-3456789ABCDE",
+      "name" : "Default",
+      "options" : { }
+    }
+  ],
+  "defaultOptions" : {
+    "environmentVariableEntries" : [
+      {
+        "key" : "SUBSPACE_CAPTURE",
+        "value" : "1"
+      }
+    ]
+  },
+  "testTargets" : [
+    {
+      "skippedTests" : [
+        "LaunchTests"
+      ],
+      "target" : {
+        "containerPath" : "container:Subspace.xcodeproj",
+        "identifier" : "A34B6E5F23C41F6D7AC723C3",
+        "name" : "SubspaceUITests"
+      }
+    }
+  ],
+  "version" : 1
+}

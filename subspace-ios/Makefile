@@ -1,7 +1,7 @@
 .DEFAULT_GOAL := help
-.PHONY: help core core-test project build test smoke lint-checks check clean
+.PHONY: help core core-test project build test smoke capture lint-checks check clean
 help:
-	@printf '%s\n' 'core         Build the Rust XCFramework and Swift bindings' 'project      Build the core and generate Subspace.xcodeproj' 'build        Build for iOS Simulator' 'test         Run Unit test tier' 'smoke        Run Smoke UI test tier' 'lint-checks  Run layout, link and script checks' 'check        Run lint checks and build' 'clean        Remove generated outputs'
+	@printf '%s\n' 'core         Build the Rust XCFramework and Swift bindings' 'project      Build the core and generate Subspace.xcodeproj' 'build        Build for iOS Simulator' 'test         Run Unit test tier' 'smoke        Run Smoke UI test tier' 'capture      Capture iPhone and iPad screenshots (OUT=<dir>)' 'lint-checks  Run layout, link and script checks' 'check        Run lint checks and build' 'clean        Remove generated outputs'
 XCODEBUILD = xcodebuild -project Subspace.xcodeproj -scheme Subspace -derivedDataPath DerivedData CODE_SIGNING_ALLOWED=NO ARCHS=arm64
 
 core:
@@ -19,6 +19,8 @@ test: project
 	dest=$$(python3 scripts/simulator-destination.py) && $(XCODEBUILD) -destination "$$dest" -testPlan Unit test
 smoke: project
 	dest=$$(python3 scripts/simulator-destination.py) && $(XCODEBUILD) -destination "$$dest" -testPlan Smoke test
+capture: project
+	mise exec -- python3 "$(CURDIR)/scripts/capture.py" --out "$(OUT)" $(if $(ONLY),--only "$(ONLY)",) $(if $(APPEARANCE),--appearance "$(APPEARANCE)",) $(if $(IPHONE_DEVICE),--iphone "$(IPHONE_DEVICE)",) $(if $(IPAD_DEVICE),--ipad "$(IPAD_DEVICE)",)
 lint-checks:
 	@python3 scripts/check-layout.py
 	@python3 scripts/check-doc-links.py

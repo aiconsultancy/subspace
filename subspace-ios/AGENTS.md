@@ -45,3 +45,5 @@ that do not require Cargo or Xcode.
 ## Docs
 
 Update the relevant area document in the same commit when behaviour changes.
+For UI changes, follow [the screenshot capture guide](docs/capture.md) and
+include iPhone and iPad Capn evidence in the pull request.

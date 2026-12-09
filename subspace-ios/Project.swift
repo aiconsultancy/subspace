@@ -67,6 +67,7 @@ let project = Project(
             testAction: .testPlans([
                 "TestPlans/Unit.xctestplan",
                 "TestPlans/Smoke.xctestplan",
+                "TestPlans/Capture.xctestplan",
             ])
         ),
     ]
