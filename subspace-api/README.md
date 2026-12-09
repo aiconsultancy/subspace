@@ -1574,12 +1574,13 @@ that its name is known (`UnknownField`) and that it is not repeated
 then version (`UnknownVersion`); then `api`, `invite` and `exp`, each checked
 for presence (`MissingField`) and then validity, and then `control`, `key` and
 `ca`, each checked for validity when present, using the field's own error; then
-a `key` without a `control` (`KeyWithoutControl`).
+a `key` without a `control` (`KeyWithoutControl`); then the encoded length
+(`TooLarge`).
 
 Size. Both the incoming link and the encoder's output must fit in 2048 bytes
-(`MAX_LINK_BYTES`). Parsing measures only the incoming text as given, before
-decoding, so a link of 2049 bytes is too large, while a 2048-byte link whose
-key would expand further on re-encoding is still parsed. Building a link
+(`MAX_LINK_BYTES`). Parsing measures the incoming text as given, before
+decoding, so a link of 2049 bytes is too large, and after building the link it
+checks the encoder's actual output against the same limit. Building a link
 measures the encoder's actual output and refuses a link whose encoded form is
 longer.
 
