@@ -41,6 +41,16 @@ pub struct PairingClient {
 impl PairingClient {
     /// Build a direct client with system trust or the link's pinned root.
     pub fn direct(origin: &str, fingerprint: Option<&str>) -> Result<Self, Error> {
+        Self::with_timeout(origin, fingerprint, transport::READ_TIMEOUT)
+    }
+
+    /// Every pairing request ends within `timeout`, so a server that accepts
+    /// the connection and then stalls cannot hold a caller's slot for ever.
+    fn with_timeout(
+        origin: &str,
+        fingerprint: Option<&str>,
+        timeout: std::time::Duration,
+    ) -> Result<Self, Error> {
         let base = native::api_base(origin)?;
         if base.scheme() != "https" {
             return Err(Error::InvalidRequest);
@@ -51,6 +61,8 @@ impl PairingClient {
             .map_err(|_| Error::InvalidRequest)?;
         let route = Route::DirectVerified { ca };
         let builder = ureq::Agent::config_builder()
+            .timeout_global(Some(timeout))
+            .timeout_recv_body(Some(timeout))
             .http_status_as_error(false)
             .max_redirects(0)
             .max_redirects_will_error(false);

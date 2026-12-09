@@ -1,5 +1,7 @@
 use p256::ecdsa::{Signature, SigningKey, signature::Signer};
-use subspace_proxy_fixture::{tls_destination, tls_destination_with_root};
+use subspace_proxy_fixture::{
+    tls_destination, tls_destination_stalling_with_root, tls_destination_with_root,
+};
 
 use super::{Outcome, PairingClient};
 use crate::{
@@ -172,5 +174,23 @@ async fn unreachable_server_is_unknown_without_a_date() {
         .await
         .unwrap();
     assert!(matches!(answer.outcome, Outcome::Unknown(Error::Network)));
+    assert!(answer.date.is_none());
+}
+
+#[tokio::test]
+async fn a_stalled_server_ends_within_the_timeout_as_unknown() {
+    let server = tls_destination_stalling_with_root("127.0.0.1", b"HTTP/1.1 200 OK\r\n").await;
+    let client = PairingClient::with_timeout(
+        &format!("https://{}", server.address),
+        Some(&server.ca_fingerprint),
+        std::time::Duration::from_secs(1),
+    )
+    .unwrap();
+    let started = std::time::Instant::now();
+    let answer = tokio::task::spawn_blocking(move || client.profile())
+        .await
+        .unwrap();
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    assert!(matches!(answer.outcome, Outcome::Unknown(_)));
     assert!(answer.date.is_none());
 }

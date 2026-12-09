@@ -73,6 +73,16 @@ pub async fn tls_destination_stalling(host: &str, reply: &'static [u8]) -> TlsDe
     start(host, Some(reply), true, false, false).await
 }
 
+/// Like [`tls_destination_stalling`], but the chain includes the
+/// self-signed root, so a fingerprint-pinned client gets past TLS.
+// qual:test_helper
+pub async fn tls_destination_stalling_with_root(
+    host: &str,
+    reply: &'static [u8],
+) -> TlsDestination {
+    start(host, Some(reply), true, false, true).await
+}
+
 // qual:allow(complexity, error_handling) reason: "Fixture setup panics on a bad harness, and it runs only in tests."
 async fn start(
     host: &str,
