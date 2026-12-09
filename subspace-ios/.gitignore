@@ -5,3 +5,5 @@ build/
 .tuist-cache/
 
 Derived/
+core/target/
+Generated/

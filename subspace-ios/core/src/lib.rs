@@ -1,0 +1,246 @@
+use std::sync::Arc;
+use subspace_api_client::pairing_link::{
+    PairingLink as SharedPairingLink, PairingLinkError as SharedError,
+};
+
+uniffi::setup_scaffolding!();
+
+#[derive(uniffi::Object)]
+pub struct PairingLink {
+    shared: Arc<SharedPairingLink>,
+    secrets: Arc<PairingSecrets>,
+}
+
+#[uniffi::export]
+impl PairingLink {
+    pub fn api(&self) -> String {
+        self.shared.api().origin().ascii_serialization()
+    }
+
+    pub fn expires_at(&self) -> u64 {
+        self.shared.expires_at()
+    }
+
+    pub fn control(&self) -> Option<String> {
+        self.shared
+            .control()
+            .map(|url| url.origin().ascii_serialization())
+    }
+
+    pub fn ca_fingerprint(&self) -> Option<String> {
+        self.shared.ca_fingerprint().map(str::to_owned)
+    }
+
+    /// Move directly into the iOS Keychain; do not log or persist elsewhere.
+    pub fn secrets(&self) -> Arc<PairingSecrets> {
+        Arc::clone(&self.secrets)
+    }
+
+    pub fn is_expired(&self, now: u64) -> bool {
+        self.shared.is_expired(now)
+    }
+
+    pub fn is_plausible(&self, now: u64) -> bool {
+        self.shared.is_plausible(now)
+    }
+}
+
+/// Opaque holder for the pairing invite and optional Headscale key.
+///
+/// Shares the single parsed link allocation without copying its `Secret`
+/// values in Rust. Callers must move the strings returned by
+/// `expose_invite` and `expose_key` straight into the iOS Keychain and never
+/// log or retain them elsewhere.
+#[derive(uniffi::Object)]
+pub struct PairingSecrets {
+    shared: Arc<SharedPairingLink>,
+}
+
+#[uniffi::export]
+impl PairingSecrets {
+    /// Returns a fresh copy of the pairing invite. Move it straight into the
+    /// iOS Keychain; do not log or retain it.
+    pub fn expose_invite(&self) -> String {
+        self.shared.invite().expose().to_owned()
+    }
+
+    /// Returns a fresh copy of the optional Headscale key. Move it straight
+    /// into the iOS Keychain; do not log or retain it.
+    pub fn expose_key(&self) -> Option<String> {
+        self.shared.key().map(|secret| secret.expose().to_owned())
+    }
+}
+
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+pub enum PairingLinkError {
+    #[error("Not a pairing link")]
+    NotPairingLink,
+    #[error("Pairing link too large")]
+    TooLarge,
+    #[error("Malformed field")]
+    MalformedField,
+    #[error("Empty field")]
+    EmptyField,
+    #[error("Invalid encoding")]
+    InvalidEncoding,
+    #[error("Unknown version")]
+    UnknownVersion,
+    #[error("Missing required field")]
+    MissingField { field: String },
+    #[error("Duplicate field")]
+    DuplicateField { field: String },
+    #[error("Unknown field")]
+    UnknownField,
+    #[error("Invalid API address")]
+    InvalidApi,
+    #[error("Insecure API address")]
+    InsecureApi,
+    #[error("Invalid invite")]
+    InvalidInvite,
+    #[error("Invalid expiry")]
+    InvalidExpiry,
+    #[error("Invalid coordinator address")]
+    InvalidControl,
+    #[error("Insecure coordinator address")]
+    InsecureControl,
+    #[error("Key requires coordinator")]
+    KeyWithoutControl,
+    #[error("Invalid key")]
+    InvalidKey,
+    #[error("Invalid fingerprint")]
+    InvalidFingerprint,
+}
+
+impl From<SharedError> for PairingLinkError {
+    fn from(error: SharedError) -> Self {
+        match error {
+            SharedError::NotPairingLink => Self::NotPairingLink,
+            SharedError::TooLarge => Self::TooLarge,
+            SharedError::MalformedField => Self::MalformedField,
+            SharedError::EmptyField => Self::EmptyField,
+            SharedError::InvalidEncoding => Self::InvalidEncoding,
+            SharedError::UnknownVersion => Self::UnknownVersion,
+            SharedError::MissingField(field) => Self::MissingField {
+                field: field.to_owned(),
+            },
+            SharedError::DuplicateField(field) => Self::DuplicateField {
+                field: field.to_owned(),
+            },
+            SharedError::UnknownField => Self::UnknownField,
+            SharedError::InvalidApi => Self::InvalidApi,
+            SharedError::InsecureApi => Self::InsecureApi,
+            SharedError::InvalidInvite => Self::InvalidInvite,
+            SharedError::InvalidExpiry => Self::InvalidExpiry,
+            SharedError::InvalidControl => Self::InvalidControl,
+            SharedError::InsecureControl => Self::InsecureControl,
+            SharedError::KeyWithoutControl => Self::KeyWithoutControl,
+            SharedError::InvalidKey => Self::InvalidKey,
+            SharedError::InvalidFingerprint => Self::InvalidFingerprint,
+        }
+    }
+}
+
+#[uniffi::export]
+pub fn parse_pairing_link(link: String) -> Result<Arc<PairingLink>, PairingLinkError> {
+    let shared = Arc::new(SharedPairingLink::parse(&link).map_err(PairingLinkError::from)?);
+    let secrets = Arc::new(PairingSecrets {
+        shared: Arc::clone(&shared),
+    });
+    Ok(Arc::new(PairingLink { shared, secrets }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PairingLinkError, parse_pairing_link};
+    use serde_json::Value;
+
+    #[test]
+    fn parses_shared_valid_and_invalid_vectors() {
+        let vectors: Value = serde_json::from_str(include_str!(
+            "../../../subspace-desktop/clients/subspace-api/tests/pairing_link_vectors.json"
+        ))
+        .unwrap();
+        let now = vectors["now"].as_u64().unwrap();
+        for case in vectors["valid"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let link = case["link"].as_str().unwrap();
+            let parsed = parse_pairing_link(link.to_owned())
+                .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+            assert_eq!(parsed.api(), case["api"].as_str().unwrap(), "{name}");
+            assert_eq!(
+                parsed.control().as_deref(),
+                case["control"].as_str(),
+                "{name}"
+            );
+            assert_eq!(
+                parsed.ca_fingerprint().as_deref(),
+                case["ca"].as_str(),
+                "{name}"
+            );
+            assert_eq!(
+                parsed.expires_at(),
+                case["expiresAt"].as_u64().unwrap(),
+                "{name}"
+            );
+            let expected_invite = fragment_field(link, "invite").unwrap();
+            assert_eq!(parsed.secrets().expose_invite(), expected_invite, "{name}");
+            assert_eq!(
+                parsed.secrets().expose_key().as_deref(),
+                case["key"].as_str(),
+                "{name}"
+            );
+            assert_eq!(
+                parsed.is_expired(now),
+                case["expired"].as_bool().unwrap(),
+                "{name}"
+            );
+            assert_eq!(
+                parsed.is_plausible(now),
+                case["plausible"].as_bool().unwrap(),
+                "{name}"
+            );
+        }
+        for case in vectors["invalid"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let variant = case["error"].as_str().unwrap();
+            let result = parse_pairing_link(case["link"].as_str().unwrap().to_owned());
+            let Err(error) = result else {
+                panic!("{name}: unexpectedly accepted")
+            };
+            let (actual, field) = error_details(&error);
+            assert_eq!(actual, variant, "{name}");
+            assert_eq!(field, case["field"].as_str(), "{name}");
+        }
+    }
+
+    fn fragment_field<'a>(link: &'a str, name: &str) -> Option<&'a str> {
+        let (_, fragment) = link.split_once('#')?;
+        fragment.split('&').find_map(|pair| {
+            let (key, value) = pair.split_once('=')?;
+            (key == name).then_some(value)
+        })
+    }
+
+    fn error_details(error: &PairingLinkError) -> (&'static str, Option<&str>) {
+        match error {
+            PairingLinkError::NotPairingLink => ("NotPairingLink", None),
+            PairingLinkError::TooLarge => ("TooLarge", None),
+            PairingLinkError::MalformedField => ("MalformedField", None),
+            PairingLinkError::EmptyField => ("EmptyField", None),
+            PairingLinkError::InvalidEncoding => ("InvalidEncoding", None),
+            PairingLinkError::UnknownVersion => ("UnknownVersion", None),
+            PairingLinkError::MissingField { field } => ("MissingField", Some(field)),
+            PairingLinkError::DuplicateField { field } => ("DuplicateField", Some(field)),
+            PairingLinkError::UnknownField => ("UnknownField", None),
+            PairingLinkError::InvalidApi => ("InvalidApi", None),
+            PairingLinkError::InsecureApi => ("InsecureApi", None),
+            PairingLinkError::InvalidInvite => ("InvalidInvite", None),
+            PairingLinkError::InvalidExpiry => ("InvalidExpiry", None),
+            PairingLinkError::InvalidControl => ("InvalidControl", None),
+            PairingLinkError::InsecureControl => ("InsecureControl", None),
+            PairingLinkError::KeyWithoutControl => ("KeyWithoutControl", None),
+            PairingLinkError::InvalidKey => ("InvalidKey", None),
+            PairingLinkError::InvalidFingerprint => ("InvalidFingerprint", None),
+        }
+    }
+}

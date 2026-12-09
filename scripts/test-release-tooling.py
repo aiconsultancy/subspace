@@ -87,7 +87,7 @@ class SyncTests(unittest.TestCase):
     def test_a_name_with_two_versions_is_refused(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            for workspace, version in zip(SYNC.WORKSPACES, ("0.1.0", "0.2.0", "0.2.0", "0.2.0")):
+            for workspace, version in zip(SYNC.WORKSPACES, ("0.1.0", "0.2.0", "0.2.0", "0.2.0", "0.3.0")):
                 (root / workspace / "src").mkdir(parents=True)
                 (root / workspace / "src/lib.rs").write_text("")
                 (root / workspace / "Cargo.toml").write_text(

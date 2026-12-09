@@ -1,0 +1,29 @@
+[package]
+name = "subspace-mobile-core"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[features]
+cli = ["uniffi/cli"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "uniffi-bindgen.rs"
+required-features = ["cli"]
+
+[dependencies]
+subspace-api-client = { path = "../../subspace-desktop/clients/subspace-api" }
+uniffi = "=0.29.4"
+thiserror = "2"
+
+[dev-dependencies]
+serde_json = "1"
+
+[workspace]
+
+[patch.crates-io]
+markdown = { path = "../../subspace-framework/vendor/markdown" }

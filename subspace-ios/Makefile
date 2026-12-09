@@ -1,10 +1,16 @@
 .DEFAULT_GOAL := help
-.PHONY: help project build test smoke lint-checks check clean
+.PHONY: help core core-test project build test smoke lint-checks check clean
 help:
-	@printf '%s\n' 'project      Generate Subspace.xcodeproj' 'build        Build for iOS Simulator' 'test         Run Unit test tier' 'smoke        Run Smoke UI test tier' 'lint-checks  Run layout, link and script checks' 'check        Run lint checks and build' 'clean        Remove generated outputs'
-XCODEBUILD = xcodebuild -project Subspace.xcodeproj -scheme Subspace -derivedDataPath DerivedData CODE_SIGNING_ALLOWED=NO
+	@printf '%s\n' 'core         Build the Rust XCFramework and Swift bindings' 'project      Build the core and generate Subspace.xcodeproj' 'build        Build for iOS Simulator' 'test         Run Unit test tier' 'smoke        Run Smoke UI test tier' 'lint-checks  Run layout, link and script checks' 'check        Run lint checks and build' 'clean        Remove generated outputs'
+XCODEBUILD = xcodebuild -project Subspace.xcodeproj -scheme Subspace -derivedDataPath DerivedData CODE_SIGNING_ALLOWED=NO ARCHS=arm64
 
-project:
+core:
+	mise exec -- bash "$(CURDIR)/scripts/build-core.sh"
+core-test:
+	mise exec -- cargo test --locked --manifest-path core/Cargo.toml
+	mise exec -- cargo clippy --locked --manifest-path core/Cargo.toml -- -D warnings
+	mise exec -- cargo fmt --manifest-path core/Cargo.toml -- --check
+project: core
 	mise exec -- tuist generate --no-open
 build: project
 	$(XCODEBUILD) -destination 'generic/platform=iOS Simulator' build
@@ -17,7 +23,6 @@ lint-checks:
 	@python3 scripts/check-layout.py
 	@python3 scripts/check-doc-links.py
 	@python3 scripts/test_checks.py
-check: lint-checks
-	@$(MAKE) build
+check: lint-checks core-test build
 clean:
-	rm -rf Subspace.xcodeproj DerivedData build .tuist-cache
+	rm -rf Subspace.xcodeproj DerivedData build .tuist-cache Generated core/target

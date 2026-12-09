@@ -141,7 +141,7 @@ run = [
 ]
 
 [tasks.audit]
-description = "Check all three Cargo lockfiles against the RustSec advisory database"
+description = "Check all Cargo lockfiles against the RustSec advisory database"
 # Not part of `check`: cargo-deny fetches the advisory database from the network.
 tools = { "github:EmbarkStudios/cargo-deny" = "0.19.8" }
 shell = "bash -c"
@@ -155,6 +155,7 @@ audit() {
 audit Cargo.toml deny.toml
 audit terminal/runtime/Cargo.toml deny.toml
 audit terminal/panel/Cargo.toml deny.toml
+audit ../subspace-ios/core/Cargo.toml deny.toml
 exit "$status"
 '''
 

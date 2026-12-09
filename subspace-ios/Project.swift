@@ -29,7 +29,10 @@ let project = Project(
                     "UILaunchScreen": [:],
                 ]
             ),
-            sources: ["Subspace/**"],
+            sources: ["Subspace/**", "Generated/Swift/**"],
+            dependencies: [
+                .xcframework(path: "Generated/SubspaceCore.xcframework"),
+            ],
             settings: .settings(
                 base: ["PRODUCT_BUNDLE_IDENTIFIER": .string(bundleIdentifierSetting)]
             )
@@ -41,6 +44,9 @@ let project = Project(
             bundleId: "\(bundleIdentifierSetting).tests",
             deploymentTargets: .iOS(minimumIOSVersion),
             sources: ["SubspaceTests/**"],
+            resources: [
+                "../subspace-desktop/clients/subspace-api/tests/pairing_link_vectors.json",
+            ],
             dependencies: [.target(name: "Subspace")]
         ),
         .target(

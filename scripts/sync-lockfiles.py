@@ -3,7 +3,7 @@
 Usage: python3 scripts/sync-lockfiles.py [--check]
 
 A release pull request from Release Please changes package versions in the
-Cargo manifests but cannot run Cargo, so the four lockfiles still name the old
+Cargo manifests but cannot run Cargo, so the five lockfiles still name the old
 versions. This rewrites only the `version` of lockfile entries without a
 `source` (packages built from a path) whose name a workspace here declares,
 reading the names and versions with `cargo metadata --no-deps --offline`, which
@@ -24,6 +24,7 @@ WORKSPACES = (
     "subspace-desktop",
     "subspace-desktop/terminal/panel",
     "subspace-desktop/terminal/runtime",
+    "subspace-ios/core",
 )
 # Cargo writes name, version, then source for a registry or git package.
 LOCAL_ENTRY = re.compile(
@@ -33,7 +34,7 @@ LOCAL_ENTRY = re.compile(
 
 
 def local_versions(root: Path) -> dict[str, str]:
-    """Every workspace member's name and version, across the four workspaces."""
+    """Every workspace member's name and version, across the five workspaces."""
     versions: dict[str, str] = {}
     for workspace in WORKSPACES:
         metadata = json.loads(subprocess.check_output(

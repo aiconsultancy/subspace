@@ -4,11 +4,25 @@ on:
   pull_request:
     paths:
       - "subspace-ios/**"
+      - "subspace-desktop/clients/subspace-api/**"
+      - "subspace-desktop/clients/route/**"
+      - "subspace-desktop/spaces/issues/crates/core/**"
+      - "subspace-desktop/Cargo.toml"
+      - "subspace-desktop/Cargo.lock"
+      - "subspace-desktop/vendor/**"
+      - "subspace-framework/**"
       - ".github/workflows/ios.yml"
   push:
     branches: [main]
     paths:
       - "subspace-ios/**"
+      - "subspace-desktop/clients/subspace-api/**"
+      - "subspace-desktop/clients/route/**"
+      - "subspace-desktop/spaces/issues/crates/core/**"
+      - "subspace-desktop/Cargo.toml"
+      - "subspace-desktop/Cargo.lock"
+      - "subspace-desktop/vendor/**"
+      - "subspace-framework/**"
       - ".github/workflows/ios.yml"
 
 permissions:
@@ -37,7 +51,7 @@ jobs:
       - uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
         with:
           working_directory: subspace-ios
-      - name: Check layout, documentation and build
+      - name: Check layout, documentation, mobile core and build
         run: make check
       - name: Run Unit test plan
         run: make test
