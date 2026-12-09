@@ -3,7 +3,7 @@
 
 use subspace_api_client::{Client, Error};
 
-pub(crate) trait Env: Send + Sync {
+pub trait Env: Send + Sync {
     /// A client for the account signed in now. Makes no request.
     fn client(&self) -> Result<Client, Error>;
     /// The signed-in account's generation, which changes with every
@@ -17,7 +17,7 @@ pub(crate) trait Env: Send + Sync {
 }
 
 /// The app's own account and API.
-pub(crate) struct Native;
+pub struct Native;
 
 impl Env for Native {
     fn client(&self) -> Result<Client, Error> {

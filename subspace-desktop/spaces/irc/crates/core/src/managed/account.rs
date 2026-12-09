@@ -23,7 +23,7 @@ const RETRY_MAX_DOUBLINGS: u32 = 9;
 
 /// What the API says of the signed-in person.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Account {
+pub enum Account {
     /// Not checked yet, or the account just changed.
     #[default]
     Unknown,
@@ -36,7 +36,7 @@ pub(crate) enum Account {
 
 /// The signed-in person, as the API verified them.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Person {
+pub struct Person {
     /// The API's stable user ID.
     pub id: String,
     /// The username `GET /me` reports, shown before a server confirms it.
@@ -45,7 +45,7 @@ pub(crate) struct Person {
 
 /// What one check found, with the client it used, which stays bound to
 /// the account it was made for, and the account generation it began in.
-pub(crate) struct Checked {
+pub struct Checked {
     pub client: Option<Arc<Client>>,
     pub generation: Option<u64>,
     pub result: Result<Option<Person>, Error>,
@@ -53,7 +53,7 @@ pub(crate) struct Checked {
 
 /// What to do with a check's answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Outcome {
+pub enum Outcome {
     Settled(Account),
     /// Check again after a growing wait, up to `cap`.
     Retry {
@@ -62,7 +62,7 @@ pub(crate) enum Outcome {
 }
 
 /// Asks the API who is signed in. Blocking.
-pub(crate) fn check(env: &dyn Env) -> Checked {
+pub fn check(env: &dyn Env) -> Checked {
     let generation = env.generation();
     let client = env.client().map(Arc::new);
     let result = match &client {
@@ -88,7 +88,7 @@ fn person(client: &Client) -> Result<Option<Person>, Error> {
 }
 
 /// What a check's `result` means.
-pub(crate) fn outcome(result: Result<Option<Person>, Error>) -> Outcome {
+pub fn outcome(result: Result<Option<Person>, Error>) -> Outcome {
     match result {
         Ok(Some(person)) => Outcome::Settled(Account::SignedIn(person)),
         Ok(None) | Err(Error::NotFound) => Outcome::Settled(Account::Without),
@@ -100,14 +100,14 @@ pub(crate) fn outcome(result: Result<Option<Person>, Error>) -> Outcome {
 /// When to read the memberships again while they are not known for the
 /// signed-in account.
 #[derive(Default)]
-pub(crate) struct Retry {
+pub struct Retry {
     at: Option<Instant>,
     failures: u32,
 }
 
 impl Retry {
     /// Reads asked for since the memberships were last known, for tests.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn reads(&self) -> u32 {
         self.failures
     }
@@ -132,7 +132,7 @@ impl Retry {
 
 /// When to check the account.
 #[derive(Default)]
-pub(crate) struct Schedule {
+pub struct Schedule {
     /// A check is running.
     pub running: bool,
     /// Whether a check has settled for the current account.

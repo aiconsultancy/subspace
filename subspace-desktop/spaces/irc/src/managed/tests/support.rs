@@ -11,7 +11,7 @@ use subspace_client_irc::{Command, NetworkConfig};
 use subspace_framework::client_test_support::{Mock, Request};
 
 use crate::hub::Hub;
-use crate::managed::env::Env;
+use subspace_irc_core::managed::env::Env;
 
 pub(crate) const INITIATIVE: &str = "5d1f0c2e-5b7a-4f0e-9a51-2a8f3c6d7e10";
 

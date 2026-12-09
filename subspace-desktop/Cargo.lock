@@ -10583,6 +10583,7 @@ dependencies = [
  "serde_json",
  "subspace-api-client",
  "subspace-client-irc",
+ "subspace-framework",
 ]
 
 [[package]]

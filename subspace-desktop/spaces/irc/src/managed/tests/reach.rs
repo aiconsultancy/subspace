@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use subspace_api_client::Error;
 
 use crate::managed::Managed;
-use crate::managed::account::{Checked, Person};
+use subspace_irc_core::managed::account::{Checked, Person};
 
 fn checked(result: Result<Option<Person>, Error>) -> Checked {
     Checked {

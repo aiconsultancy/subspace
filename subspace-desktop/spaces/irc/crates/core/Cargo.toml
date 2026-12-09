@@ -15,6 +15,7 @@ test-support = []
 [dependencies]
 subspace-api-client.workspace = true
 subspace-client-irc.workspace = true
+subspace-framework = { workspace = true, features = ["client"] }
 chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true

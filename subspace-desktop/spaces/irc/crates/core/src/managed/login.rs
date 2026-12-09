@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use subspace_api_client::{Client, Error, IrcCredential};
 use subspace_framework::core::Secret;
 
-use subspace_irc_core::endpoint::Endpoint;
+use crate::endpoint::Endpoint;
 
 /// A kept login is asked for again this long before it expires.
 const RENEW_BEFORE: Duration = Duration::from_secs(60);
@@ -25,7 +25,7 @@ const RETRY_MAX_DOUBLINGS: u32 = 6;
 
 /// A login for one connect to the server.
 #[derive(Clone)]
-pub(crate) struct Login {
+pub struct Login {
     pub account: String,
     pub password: Secret,
     /// When it stops being accepted, on this computer's monotonic clock.
@@ -34,7 +34,7 @@ pub(crate) struct Login {
 
 /// Why no login is offered now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Unavailable {
+pub enum Unavailable {
     /// The API refused or failed; [`Error::NotFound`] means it does not
     /// vouch for this server.
     Api(Error),
@@ -46,7 +46,7 @@ pub(crate) enum Unavailable {
 
 /// The login of the server at `host` and `port`, shared by its probe and
 /// its connection's credential source.
-pub(crate) struct ServerLogin {
+pub struct ServerLogin {
     host: String,
     port: u16,
     held: Mutex<Held>,
@@ -74,7 +74,7 @@ enum Step {
 }
 
 impl ServerLogin {
-    pub(crate) fn new(endpoint: &Endpoint) -> Self {
+    pub fn new(endpoint: &Endpoint) -> Self {
         Self {
             host: endpoint.host.clone(),
             port: endpoint.port,
@@ -83,7 +83,7 @@ impl ServerLogin {
     }
 
     /// The server, as `host:port`.
-    pub(crate) fn server(&self) -> String {
+    pub fn server(&self) -> String {
         if self.host.contains(':') {
             format!("[{}]:{}", self.host, self.port)
         } else {
@@ -94,13 +94,13 @@ impl ServerLogin {
     /// The login for a connect now: the kept one while it is fresh, else a
     /// new one when the API may be asked. Blocking, without holding the
     /// lock while the API answers, so [`Self::forget`] never waits on it.
-    pub(crate) fn login(&self, client: &Client) -> Result<Login, Unavailable> {
+    pub fn login(&self, client: &Client) -> Result<Login, Unavailable> {
         self.ask(client).0
     }
 
     /// [`Self::login`], with whether a request to the API reached it:
     /// `None` when none was made, as when the kept login is offered.
-    pub(crate) fn ask(&self, client: &Client) -> (Result<Login, Unavailable>, Option<bool>) {
+    pub fn ask(&self, client: &Client) -> (Result<Login, Unavailable>, Option<bool>) {
         let now = Instant::now();
         {
             let mut held = self.held();
@@ -117,13 +117,13 @@ impl ServerLogin {
 
     /// Lets the next request go now, as Reload asks, rather than after the
     /// wait a failure set. The shortest gap between requests still holds.
-    pub(crate) fn retry_now(&self) {
+    pub fn retry_now(&self) {
         self.held().retry_at = None;
     }
 
     /// The server refused the kept login: drop it, so the next connect
     /// asks again once that is allowed.
-    pub(crate) fn forget(&self) {
+    pub fn forget(&self) {
         let mut held = self.held();
         held.kept = None;
         held.fail(Instant::now());
@@ -303,7 +303,7 @@ mod tests {
     #[test]
     fn only_a_request_made_says_whether_the_api_was_reached() {
         use super::ServerLogin;
-        use subspace_irc_core::endpoint::Endpoint;
+        use crate::endpoint::Endpoint;
         // Nothing listens on the discard port on loopback.
         let client = subspace_api_client::Client::loopback("http://127.0.0.1:9/api", None).unwrap();
         let login = ServerLogin::new(&Endpoint::parse("ircs://irc.example.test:6697").unwrap());
