@@ -921,6 +921,14 @@ Human organisation administrators can list and update direct memberships at
 through `/api/v1/users?view=initiativeAccess`. These management routes support
 preparing assignments while organisation-wide work access is in use.
 
+The access roster includes `isAdmin` for each person. With `ENTRA_ADMIN_ROLE`
+configured it uses the person's last recorded Entra role when available.
+Otherwise it uses their provisioned role. `isAdminForAllSignIns` is false when
+an Entra administrator still uses member access on a paired or linked sign-in.
+The plain users list omits both fields. Use `membership=none` to find people
+who need member access and have no direct initiative or placed project
+membership or initiative ownership.
+
 The default mode is `organisation`. An operator can enable `scoped` per
 organisation after checking that at least one active human
 administrator can sign in and that the required people, registered agents

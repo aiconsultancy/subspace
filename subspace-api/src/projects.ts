@@ -210,6 +210,8 @@ export const UserChoice = Schema.Struct({
     Schema.Array(Schema.Struct({ projectId: Uuid, role: InitiativeMemberRole })),
   ),
   ownedInitiativeIds: Schema.optional(Schema.Array(Uuid)),
+  isAdmin: Schema.optional(Schema.Boolean),
+  isAdminForAllSignIns: Schema.optional(Schema.Boolean),
   lastActiveAt: Schema.optional(Schema.NullOr(Timestamp)),
 }).annotate({ identifier: "UserChoice" });
 export const Label = Schema.Struct({

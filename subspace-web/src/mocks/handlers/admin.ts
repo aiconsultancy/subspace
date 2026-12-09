@@ -213,6 +213,8 @@ function personRow(person: FixturePerson): PersonRow {
     username: person.username,
     kind: "human",
     email: person.email,
+    isAdmin: person.isAdmin,
+    isAdminForAllSignIns: person.isAdmin,
     initiativeMemberships: memberships,
     ownedInitiativeIds: owned,
     lastActiveAt: person.lastActiveAt,
@@ -347,6 +349,7 @@ export function accessView(url: URL) {
       const row = personRow(person);
 
       const waiting =
+        !row.isAdminForAllSignIns &&
         row.initiativeMemberships?.length === 0 &&
         row.ownedInitiativeIds?.length === 0;
 

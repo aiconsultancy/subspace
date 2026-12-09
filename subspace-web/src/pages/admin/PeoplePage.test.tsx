@@ -5,24 +5,28 @@ import { HttpResponse, http } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { failNext, setLatency } from "@/mocks/state.ts";
+import { initiativeIds } from "@/mocks/fixtures/people.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
+
+/** Overrides the page's roster read and leaves the rail's count alone. */
+function overridePeopleView(reply: () => Response | undefined) {
+  return http.get("*/api/v1/users", ({ request }) => {
+    const search = new URL(request.url).searchParams;
+
+    if (search.get("view") !== "initiativeAccess" || search.has("membership"))
+      return;
+
+    return reply();
+  });
+}
 
 /** Fails the page's own read of the people `times` times. */
 function failingPeopleView(times: number) {
   let failures = times;
 
-  return http.get("*/api/v1/users", ({ request }) => {
-    const search = new URL(request.url).searchParams;
-
-    // The page's read only: the rail's awaiting-access count asks for
-    // `membership=none`.
-    if (
-      search.get("view") !== "initiativeAccess" ||
-      search.has("membership") ||
-      failures === 0
-    )
-      return;
+  return overridePeopleView(() => {
+    if (failures === 0) return;
 
     failures -= 1;
 
@@ -103,6 +107,66 @@ describe("the People page", () => {
     expect(
       table.queryByRole("button", { name: "Change access for Ada Kim" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("shows another administrator and omits them from people awaiting access", async () => {
+    server.use(
+      overridePeopleView(() =>
+        HttpResponse.json({
+          items: [
+            {
+              id: "00000000-0000-4000-8000-000000000101",
+              kind: "human",
+              displayName: "Blair Admin",
+              initiativeMemberships: [],
+              ownedInitiativeIds: [],
+              isAdmin: true,
+              isAdminForAllSignIns: true,
+            },
+            {
+              id: "00000000-0000-4000-8000-000000000102",
+              kind: "human",
+              displayName: "Casey Admin",
+              initiativeMemberships: [],
+              ownedInitiativeIds: [],
+              isAdmin: true,
+              isAdminForAllSignIns: false,
+            },
+            {
+              id: "00000000-0000-4000-8000-000000000103",
+              kind: "human",
+              displayName: "Jamie Admin",
+              initiativeMemberships: [
+                { initiativeId: initiativeIds.platform, role: "viewer" },
+              ],
+              ownedInitiativeIds: [],
+              isAdmin: true,
+              isAdminForAllSignIns: false,
+            },
+          ],
+          nextCursor: null,
+        }),
+      ),
+    );
+
+    await renderApp("/admin/people");
+
+    const table = await peopleTable();
+    const row = table.getByRole("row", { name: /Blair Admin/u });
+    expect(row).toHaveTextContent("Administrator · every initiative");
+    expect(table.getByRole("row", { name: /Jamie Admin/u })).toHaveTextContent(
+      /Administrator.*Platform launch · Viewer/u,
+    );
+    const entraOnly = table.getByRole("row", { name: /Casey Admin/u });
+    expect(entraOnly).toHaveTextContent(
+      "Administrator · every initiative with Entra sign-in",
+    );
+    expect(
+      within(entraOnly).getByRole("button", {
+        name: "Change access for Casey Admin",
+      }),
+    ).toBeVisible();
+    expect(awaiting().getByText("Casey Admin")).toBeVisible();
   });
 
   it("shows a loading state, then the people", async () => {

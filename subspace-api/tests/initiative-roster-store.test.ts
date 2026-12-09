@@ -512,6 +512,51 @@ const peopleView = (member: Member, query: Parameters<typeof listPeople>[1]) =>
   listPeople(member, query) as Effect.Effect<PeopleView, unknown, SelectedDatabase>;
 
 describe("SQLite initiative people view", () => {
+  test("reports the other administrators using the deployment's role source", () =>
+    withSqlite((db) =>
+      Effect.gen(function* () {
+        yield* seed(db);
+        yield* db
+          .update(sqlite.users)
+          .set({ tokenRole: "admin" })
+          .where(eq(sqlite.users.id, ids.admin));
+        yield* db.update(sqlite.users).set({ role: "admin" }).where(eq(sqlite.users.id, ids.owner));
+        yield* db
+          .update(sqlite.users)
+          .set({ tokenRole: "admin" })
+          .where(eq(sqlite.users.id, ids.ben));
+        yield* db
+          .update(sqlite.users)
+          .set({ role: "admin", tokenRole: "member" })
+          .where(eq(sqlite.users.id, ids.wren));
+
+        const admin = yield* row(db, ids.admin);
+        const withEntra = { ...admin, roleSource: "lowerOfBoth", tokenGrant: null } as const;
+        const entraToken = { ...admin, roleSource: "token", tokenGrant: "admin" } as const;
+        const roster = (caller: Member, membership?: "none") =>
+          onSqlite(db, [], peopleView(caller, { view: "initiativeAccess", membership }));
+
+        expect((yield* roster(admin)).items).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ id: ids.ben, isAdmin: false, isAdminForAllSignIns: false }),
+            expect.objectContaining({ id: ids.wren, isAdmin: true, isAdminForAllSignIns: true }),
+          ]),
+        );
+        expect((yield* roster(withEntra)).items).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ id: ids.owner, isAdmin: true, isAdminForAllSignIns: true }),
+            expect.objectContaining({ id: ids.ben, isAdmin: true, isAdminForAllSignIns: false }),
+            expect.objectContaining({ id: ids.wren, isAdmin: false, isAdminForAllSignIns: false }),
+          ]),
+        );
+        expect((yield* roster(entraToken)).items).toEqual((yield* roster(withEntra)).items);
+        expect((yield* roster(withEntra, "none")).items.map(({ id }) => id)).toEqual([
+          ids.ben,
+          ids.wren,
+        ]);
+      }),
+    ));
+
   test("pages active humans by name with their memberships, ownership and membership filter", () =>
     withSqlite((db) =>
       Effect.gen(function* () {

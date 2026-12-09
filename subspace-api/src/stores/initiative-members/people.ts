@@ -12,9 +12,9 @@ export type PeopleQueryInput = {
 };
 
 /**
- * One page of the organisation's active humans, each with their direct memberships and owned
- * initiatives. `membership: "none"` keeps only people with neither. Paging follows the sort key,
- * and the cursor is bound to the filters it was issued for.
+ * One page of the organisation's active humans, with their administrator status, memberships
+ * and owned initiatives. `membership: "none"` keeps only people without access. Paging follows
+ * the sort key, and the cursor is bound to the filters it was issued for.
  */
 export function listPeopleWith(store: RosterStore, member: Member, query: PeopleQueryInput) {
   return store.transaction(
@@ -25,9 +25,11 @@ export function listPeopleWith(store: RosterStore, member: Member, query: People
         const filter = { organisationId, view: "initiativeAccess", membership: query.membership };
         const after = yield* cursorAnchor(filter, query.cursor);
         const limit = query.limit ?? 50;
+        // Both token-backed sign-in sources are selected only with ENTRA_ADMIN_ROLE configured.
+        const useTokenRole = member.roleSource === "token" || member.roleSource === "lowerOfBoth";
         const people = yield* edits.people(
           organisationId,
-          query.membership === "none",
+          { withoutAccess: query.membership === "none", useTokenRole },
           after,
           limit + 1,
         );
@@ -49,25 +51,37 @@ export function listPeopleWith(store: RosterStore, member: Member, query: People
           ({ userId }) => userId,
         );
         return {
-          items: items.map(({ id, displayName, username, email, lastActiveAt }) => ({
-            id,
-            displayName,
-            username,
-            email,
-            kind: "human" as const,
-            initiativeMemberships: (memberships.get(id) ?? []).map(({ initiativeId, role }) => ({
-              initiativeId,
-              role,
-            })),
-            projectMemberships: (projectMemberships.get(id) ?? []).map(({ projectId, role }) => ({
-              projectId,
-              role,
-            })),
-            ownedInitiativeIds: (ownerships.get(id) ?? []).map(
-              ({ id: initiativeId }) => initiativeId,
-            ),
-            lastActiveAt: dateTimeOrNull(lastActiveAt),
-          })),
+          items: items.map(
+            ({
+              id,
+              displayName,
+              username,
+              email,
+              isAdmin,
+              isAdminForAllSignIns,
+              lastActiveAt,
+            }) => ({
+              id,
+              displayName,
+              username,
+              email,
+              kind: "human" as const,
+              isAdmin,
+              isAdminForAllSignIns,
+              initiativeMemberships: (memberships.get(id) ?? []).map(({ initiativeId, role }) => ({
+                initiativeId,
+                role,
+              })),
+              projectMemberships: (projectMemberships.get(id) ?? []).map(({ projectId, role }) => ({
+                projectId,
+                role,
+              })),
+              ownedInitiativeIds: (ownerships.get(id) ?? []).map(
+                ({ id: initiativeId }) => initiativeId,
+              ),
+              lastActiveAt: dateTimeOrNull(lastActiveAt),
+            }),
+          ),
           nextCursor,
         };
       }),

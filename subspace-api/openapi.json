@@ -54865,6 +54865,26 @@
               }
             ]
           },
+          "isAdmin": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "isAdminForAllSignIns": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "lastActiveAt": {
             "anyOf": [
               {

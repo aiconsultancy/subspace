@@ -3881,6 +3881,8 @@ export interface components {
                 role: "viewer" | "contributor";
             }[] | null;
             ownedInitiativeIds?: string[] | null;
+            isAdmin?: boolean | null;
+            isAdminForAllSignIns?: boolean | null;
             lastActiveAt?: string | null;
         };
         Cycle: {

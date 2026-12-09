@@ -25,8 +25,14 @@ export type PersonRow = {
   readonly displayName: string;
   readonly username: string | null;
   readonly email: string | null;
+  readonly isAdmin: boolean;
+  readonly isAdminForAllSignIns: boolean;
   readonly lastActiveAt: Date | null;
   readonly key: string;
+};
+export type PeopleScope = {
+  readonly withoutAccess: boolean;
+  readonly useTokenRole: boolean;
 };
 export type PersonMembership = {
   readonly userId: string;
@@ -79,7 +85,7 @@ export interface RosterEdits {
   /** Active humans in bytewise key order, optionally limited to people with no access. */
   readonly people: (
     organisationId: string,
-    withoutAccess: boolean,
+    scope: PeopleScope,
     after: string | undefined,
     take: number,
   ) => Query<readonly PersonRow[]>;

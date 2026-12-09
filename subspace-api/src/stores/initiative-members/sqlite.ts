@@ -86,12 +86,12 @@ export function rosterEditsSqlite(
         .where(query.initiativeScope(organisationId, id))
         .pipe(Effect.asVoid),
     audit: (actor, fields) => recordAuditSqlite(tx, actor, fields).pipe(Effect.asVoid),
-    people: (organisationId, withoutAccess, after, take) =>
+    people: (organisationId, scope, after, take) =>
       tx
-        .select(query.peopleFields)
+        .select(query.peopleFields(scope.useTokenRole))
         .from(users)
         .leftJoin(memberActivity, query.peopleActivityJoin)
-        .where(query.people(organisationId, withoutAccess))
+        .where(query.people(organisationId, scope))
         .pipe(
           Effect.map((rows) => {
             // PostgreSQL's C collation compares UTF-8 bytes, not JavaScript's UTF-16 units.

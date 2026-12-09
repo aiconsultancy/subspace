@@ -12,9 +12,9 @@ import type { InitiativeName, PersonRow } from "@/integrations/admin/types.ts";
 export interface PeopleTableProps {
   readonly people: readonly PersonRow[];
   readonly initiatives: readonly InitiativeName[];
-  /** Administrators this page can recognise (only you: the API flags none). */
+  /** Administrators in the organisation's roster. */
   readonly adminIds: ReadonlySet<string>;
-  /** The heading that names the scrolling region. */
+  readonly readOnlyAdminIds: ReadonlySet<string>;
   /** The scroll region's name. */
   readonly label: string;
   readonly onChange: (person: PersonRow) => void;
@@ -25,6 +25,7 @@ export function PeopleTable({
   people,
   initiatives,
   adminIds,
+  readOnlyAdminIds,
   label,
   onChange,
 }: PeopleTableProps) {
@@ -76,7 +77,7 @@ export function PeopleTable({
                   )}
                 </td>
                 <td className={`${cellClass} text-right`}>
-                  {admin ? null : (
+                  {readOnlyAdminIds.has(person.id) ? null : (
                     <Button
                       type="button"
                       size="sm"

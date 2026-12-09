@@ -288,6 +288,32 @@ describe.skipIf(!testDatabase)("initiative membership roles", () => {
     );
   });
 
+  test("lists other administrators only in the administrator's access roster", async () => {
+    const entraAdmin = await signIn("Example Entra Admin", [appRole]);
+    const fullAdmin = await signIn("Example Provisioned Admin", [appRole]);
+    await database.client.query("UPDATE users SET role = 'admin' WHERE id = $1", [fullAdmin.id]);
+    const route = "/api/v1/users?view=initiativeAccess";
+    const response = await api.call(route, admin.token);
+    expect(response.status).toBe(200);
+    expect((await response.json()).items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: entraAdmin.id, isAdmin: true, isAdminForAllSignIns: false }),
+        expect.objectContaining({ id: fullAdmin.id, isAdmin: true, isAdminForAllSignIns: true }),
+        expect.objectContaining({ id: member.id, isAdmin: false }),
+      ]),
+    );
+    const waiting = await api.call(`${route}&membership=none`, admin.token);
+    expect(waiting.status).toBe(200);
+    const { items } = await waiting.json();
+    expect(items).toContainEqual(expect.objectContaining({ id: entraAdmin.id }));
+    expect(items).not.toContainEqual(expect.objectContaining({ id: fullAdmin.id }));
+    const directory = await api.call("/api/v1/users", admin.token);
+    expect(directory.status).toBe(200);
+    expect((await directory.json()).items).not.toContainEqual(
+      expect.objectContaining({ isAdmin: expect.anything() }),
+    );
+  });
+
   test("continues people pages in bytewise name order", async () => {
     const firstName = await signIn("Ａlex");
     const lastName = await signIn("𐐀na");

@@ -13,25 +13,29 @@ export interface AccessCellProps {
 
 /** What one person reaches: a pill per initiative and where its role is set. */
 export function AccessCell({ person, initiatives, admin }: AccessCellProps) {
-  if (admin)
-    return (
-      <span className={pillClass}>
-        <b>Administrator</b> · {administratorAccess}
-      </span>
-    );
+  const badge = admin ? (
+    <span className={pillClass}>
+      <b>Administrator</b> · {administratorAccess(person)}
+    </span>
+  ) : null;
+
+  if (admin && person.isAdminForAllSignIns !== false) return badge;
 
   const lines = accessLines(person, initiatives);
 
   const projectCount = person.projectMemberships?.length ?? 0;
 
   if (lines.length === 0 && projectCount === 0)
-    return <span className="text-muted-foreground">No access yet</span>;
+    return (
+      badge ?? <span className="text-muted-foreground">No access yet</span>
+    );
 
   return (
     <ul
       aria-label={`Access for ${person.displayName}`}
       className="flex flex-col gap-1"
     >
+      {badge ? <li>{badge}</li> : null}
       {projectCount > 0 ? (
         <li className={noteClass}>
           {projectCount} direct project {projectCount === 1 ? "role" : "roles"}

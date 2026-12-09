@@ -484,7 +484,11 @@ export function describeRosterReadProblem(error: ApiError) {
 }
 
 /** The text an administrator's access reads in the table and the export. */
-export const administratorAccess = "every initiative";
+export function administratorAccess(person: PersonRow) {
+  return person.isAdminForAllSignIns === false
+    ? "every initiative with Entra sign-in"
+    : "every initiative";
+}
 
 function csvCell(value: string) {
   // A leading formula character would run in a spreadsheet: neutralise it.
@@ -505,17 +509,26 @@ export function peopleCsv(
 ) {
   const header = ["Name", "Username", "Email", "Access", "Last active"];
 
-  const lines = rows.map((row) => [
-    row.displayName,
-    row.username ?? "",
-    row.email ?? "",
-    adminIds.has(row.id)
-      ? `Administrator (${administratorAccess})`
-      : accessLines(row, initiatives)
-          .map((line) => describeAccessLine(line))
-          .join("; "),
-    row.lastActiveAt ?? "",
-  ]);
+  const lines = rows.map((row) => {
+    const admin = adminIds.has(row.id);
+    const access = admin ? [`Administrator (${administratorAccess(row)})`] : [];
+
+    if (!admin || row.isAdminForAllSignIns === false) {
+      access.push(
+        ...accessLines(row, initiatives).map((line) =>
+          describeAccessLine(line),
+        ),
+      );
+    }
+
+    return [
+      row.displayName,
+      row.username ?? "",
+      row.email ?? "",
+      access.join("; "),
+      row.lastActiveAt ?? "",
+    ];
+  });
 
   return `${[header, ...lines].map((line) => line.map((cell) => csvCell(cell)).join(",")).join("\r\n")}\r\n`;
 }
