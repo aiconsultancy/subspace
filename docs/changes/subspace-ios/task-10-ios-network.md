@@ -48,6 +48,7 @@ clients, before the Swift work depends on them.
 ## Acceptance and verification
 
 - [ ] A-01, A-02 and A-05 on a device.
+- [ ] Desktop's embedded network still works against a live libtailscale endpoint (moved from task 08).
 
 ## Evidence
 

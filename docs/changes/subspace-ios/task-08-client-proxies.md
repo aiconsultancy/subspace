@@ -89,20 +89,25 @@ side of REQ-05.
       route, a stream the proxy will not carry, a stream that goes silent,
       a slow proxy within the request budget, a route change that keeps an
       IRC link, and one that wakes a failed network.
-- [ ] Deferred to task 10: a routed pairing agent, and a typed failure
+- ~~[ ] Deferred to task 10: a routed pairing agent, and a typed failure
       kind for Automatic. See
-      [task 10](task-10-ios-network.md#rust-follow-ups-from-task-08).
+      [task 10](task-10-ios-network.md#rust-follow-ups-from-task-08).~~
+      Moved to [task 10](task-10-ios-network.md#rust-follow-ups-from-task-08).
 
 ## Acceptance and verification
 
-- [ ] Both clients' tests pass; Desktop's embedded network still works.
+- [x] Both clients' tests pass (the PR's local run: route crate 19, IRC
+      library 343, API library 530). ~~Desktop's embedded network still
+      works~~, moved to [task 10](task-10-ios-network.md#acceptance-and-verification).
 
 ## Evidence
 
-Merged in #225. The route crate (19 tests), the IRC library (343), the API
-library (530), and the decisions and IRC boards pass. Across the three clients,
-925 tests pass against an in-process SOCKS5 fixture. Clippy with `-D warnings`,
+Merged in #225. The PR's local runs record 19 tests in the route crate, 343
+in the IRC library and 530 in the API library, 892 in all, passing. After
+merging main in #227 the PR records 925 passing across the three test suites.
+The SOCKS5 tests of the route crate and of the IRC and API clients run against
+the in-process fixture `subspace-proxy-fixture`. Clippy with `-D warnings`,
 `mise run ios-check`, Desktop's `make check` and `mise run quality` (0 findings)
-passed. Not verified: a live libtailscale endpoint, user-installed roots on a
-device, and the unpinned path off Apple. The deferred items are in task 10,
-which also owns the embedded-network part of the acceptance criteria above.
+passed (PR body). Not verified: a live libtailscale endpoint, user-installed
+roots on a device, and the unpinned path off Apple. The embedded-network check
+and the deferred items are in task 10.
