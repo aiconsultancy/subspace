@@ -10,8 +10,8 @@ use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use sha2::{Digest as _, Sha256};
 use subspace_client_irc::reactions::ReactionSummary;
 use subspace_client_irc::{
-    BufferKey, Command, ConnectionStatus, LineKind, Member, NetworkConfig, NetworkId, Runtime,
-    Sasl, Target, TlsVerifier, Update,
+    BufferKey, Command, ConnectionStatus, Event, LineKind, Member, NetworkConfig, NetworkId,
+    Runtime, Sasl, Target, TlsVerifier, Update,
 };
 use subspace_irc_core::markup::{Mentions, Ref};
 use subspace_irc_core::reactions::{Reactions, react};
@@ -670,6 +670,17 @@ fn notify_observer(inner: &ClientInner, snapshot: ChannelsSnapshot) {
 fn apply_updates(model: &mut ChannelsModel, updates: Vec<Update>, now: DateTime<Utc>) -> bool {
     let mut changed = false;
     for update in updates {
+        let network = match &update {
+            Update::Event(event) => event_network(event),
+            Update::Reaction(reaction) => &reaction.buffer.network,
+            Update::ReactionRefused { buffer, .. } => &buffer.network,
+            Update::ReactionSupport { network, .. } => network,
+            // Unknown updates must not resurrect state for a retired network.
+            _ => continue,
+        };
+        if model.irc_state.network(network).is_none() {
+            continue;
+        }
         match update {
             Update::Event(event) => {
                 model.reactions.observe(&event);
@@ -684,6 +695,31 @@ fn apply_updates(model: &mut ChannelsModel, updates: Vec<Update>, now: DateTime<
         }
     }
     changed
+}
+
+fn event_network(event: &Event) -> &NetworkId {
+    match event {
+        Event::Status { network, .. }
+        | Event::Capabilities { network, .. }
+        | Event::OwnNick { network, .. }
+        | Event::NickStatus { network, .. }
+        | Event::ChannelList { network, .. } => network,
+        Event::Line(line) | Event::Replayed(line) => &line.buffer.network,
+        Event::AutojoinRetired(buffer)
+        | Event::History { buffer, .. }
+        | Event::Backfill { buffer, .. }
+        | Event::Around { buffer, .. }
+        | Event::Joined { buffer }
+        | Event::Left { buffer }
+        | Event::Topic { buffer, .. }
+        | Event::Members { buffer, .. }
+        | Event::MemberJoined { buffer, .. }
+        | Event::MemberLeft { buffer, .. }
+        | Event::MemberChanged { buffer, .. }
+        | Event::Typing { buffer, .. }
+        | Event::ReadMarker { buffer, .. }
+        | Event::Sent { buffer, .. } => &buffer.network,
+    }
 }
 
 fn convert_network_config(config: IrcNetworkConfig) -> Result<NetworkConfig, ChannelsError> {
@@ -1281,6 +1317,31 @@ mod tests {
             client.send_message(buffer, "hello".to_owned(), None),
             Err(ChannelsError::NetworkNotConfigured)
         ));
+    }
+
+    #[test]
+    fn late_events_cannot_restore_removed_network_buffers() {
+        let client = ChannelsClient::new();
+        let mut config = local_network_config(1);
+        config.auto_connect = false;
+        client.configure_networks(vec![config], vec![]).unwrap();
+        client.configure_networks(vec![], vec![]).unwrap();
+        let buffer = IrcBufferKey {
+            network_id: "local".to_owned(),
+            target: IrcTarget::Channel {
+                name: "#general".to_owned(),
+            },
+        };
+        let mut model = client.inner.model.lock().unwrap();
+        let event = subspace_client_irc::Event::Joined {
+            buffer: super::convert_buffer_key(buffer).unwrap(),
+        };
+        assert!(!super::apply_updates(
+            &mut model,
+            vec![subspace_client_irc::Update::Event(event)],
+            chrono::Utc::now()
+        ));
+        assert!(model.irc_state.buffers().next().is_none());
     }
 
     #[test]
