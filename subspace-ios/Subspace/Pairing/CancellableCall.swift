@@ -20,16 +20,20 @@ private final class CallState<Value: Sendable>: @unchecked Sendable {
     }
 
     func finish(_ result: Result<Value, any Error>) {
+        claim()?.resume(with: result)
+    }
+
+    /// Marks the call finished and hands back the waiting continuation, if
+    /// this is the first result and one is installed. The caller resumes it.
+    /// A call finished before `install` throws `CancellationError` there.
+    func claim() -> CheckedContinuation<Value, any Error>? {
         lock.lock()
-        guard !finished else {
-            lock.unlock()
-            return
-        }
+        defer { lock.unlock() }
+        guard !finished else { return nil }
         finished = true
         let continuation = self.continuation
         self.continuation = nil
-        lock.unlock()
-        continuation?.resume(with: result)
+        return continuation
     }
 }
 
@@ -50,8 +54,12 @@ func cancellableCall<Value: Sendable>(
             }
         }
     } onCancel: {
-        state.finish(.failure(CancellationError()))
+        // Claim the result first, then stop Rust from starting queued work,
+        // and only then resume the caller: a slot that opens in between
+        // must not start an operation nobody is waiting for.
+        let continuation = state.claim()
         onCancel()
+        continuation?.resume(throwing: CancellationError())
     }
 }
 
