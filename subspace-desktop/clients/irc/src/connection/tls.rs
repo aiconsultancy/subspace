@@ -50,6 +50,7 @@ async fn server_verifier(
     config: &NetworkConfig,
     provider: &Arc<CryptoProvider>,
 ) -> Result<Arc<dyn ServerCertVerifier>, ConnectError> {
+    // REQ-05: verified direct trust never adds the network's CA file.
     if let Route::DirectVerified { ca } = &config.route {
         return subspace_client_route::tls::server_verifier(
             ca.as_ref(),

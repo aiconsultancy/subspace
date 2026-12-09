@@ -106,15 +106,7 @@ async fn open(config: &NetworkConfig) -> Result<(BoxStream, Option<IpAddr>), Con
         return Ok((Box::new(stream), None));
     }
     if let Route::DirectVerified { .. } = &config.route {
-        if !config.tls || config.accept_invalid_certs {
-            return Err(ConnectError::Configuration(
-                "A verified IRC route needs TLS with a verified certificate".into(),
-            ));
-        }
-        let tcp = TcpStream::connect((config.host.as_str(), config.port)).await?;
-        tcp.set_nodelay(true)?;
-        let peer = tcp.peer_addr()?.ip().to_canonical();
-        return Ok((Box::new(tcp), Some(peer)));
+        return open_verified(config).await;
     }
     let proxy = proxy::configured_for(config);
     let tcp = match &proxy {
@@ -138,4 +130,31 @@ async fn open(config: &NetworkConfig) -> Result<(BoxStream, Option<IpAddr>), Con
         None => Box::new(tcp),
     };
     Ok((stream, Some(peer)))
+}
+
+async fn open_verified(
+    config: &NetworkConfig,
+) -> Result<(BoxStream, Option<IpAddr>), ConnectError> {
+    if !config.tls || config.accept_invalid_certs {
+        return Err(ConnectError::Configuration(
+            "A verified IRC route needs TLS with a verified certificate".into(),
+        ));
+    }
+    let host = config
+        .host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+        .unwrap_or(&config.host);
+    let tcp = match host.parse::<IpAddr>() {
+        Ok(ip) => TcpStream::connect(std::net::SocketAddr::new(ip, config.port)).await?,
+        Err(_) if host == config.host => TcpStream::connect((host, config.port)).await?,
+        Err(_) => {
+            return Err(ConnectError::Configuration(
+                "Invalid bracketed IRC address".into(),
+            ));
+        }
+    };
+    tcp.set_nodelay(true)?;
+    let peer = tcp.peer_addr()?.ip().to_canonical();
+    Ok((Box::new(tcp), Some(peer)))
 }

@@ -121,7 +121,7 @@ impl Client {
     }
 
     /// A client for the signed-in account whose requests and update stream
-    /// all take `route`. A SOCKS5 route needs the Subspace API on an HTTPS
+    /// all take `route`. Verified routes need the Subspace API on an HTTPS
     /// origin. The host builds a new client when the route changes.
     // qual:api — the iOS host builds its clients on the route it chose.
     pub fn with_route(route: Route) -> Result<Self, Error> {

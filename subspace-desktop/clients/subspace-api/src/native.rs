@@ -213,7 +213,7 @@ pub(crate) fn generation() -> Option<u64> {
     })
 }
 
-/// A SOCKS5 route carries only the Subspace API on an HTTPS origin.
+/// A verified route carries only the Subspace API on an HTTPS origin.
 pub(crate) fn check_route(
     route: &Route,
     backend: crate::Backend,
@@ -250,9 +250,8 @@ fn agent_with(lease: Option<u64>, nett: bool, route: &Route) -> Result<ureq::Age
     routed(builder, route, nett)
 }
 
-/// `builder`'s agent on `route`: through the proxy and its own TLS on a
-/// SOCKS5 route, where `builder` is already [`gated`](crate::route::gated),
-/// otherwise Desktop's transport as it has always been.
+/// Build the agent on its route. SOCKS uses its gate; verified direct uses
+/// the shared TLS verifier; Desktop direct keeps its existing transport.
 pub(crate) fn routed(
     builder: ureq::config::ConfigBuilder<ureq::typestate::AgentScope>,
     route: &Route,

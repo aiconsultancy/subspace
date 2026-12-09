@@ -8,6 +8,7 @@ use std::{
 use subspace_client_route::{PrivateCa, Route, Socks5, Socks5Error};
 use subspace_proxy_fixture::{
     ATYP_DOMAIN, ATYP_IPV6, Answer, Requests, TlsDestination, socks5_proxy, tls_destination,
+    tls_destination_ipv6,
 };
 use tokio::time::timeout;
 
@@ -35,13 +36,31 @@ async fn verified_direct_irc_requires_tls_and_the_matching_pinned_root() {
     };
     assert!(connect(&config).await.is_err());
     config.route = Route::DirectVerified { ca: None };
-    config.ca_cert = Some(write_ca(&destination.ca_pem).path().to_path_buf());
-    assert!(connect(&config).await.is_err());
+    let ca_file = write_ca(&destination.ca_pem);
+    config.ca_cert = Some(ca_file.path().to_path_buf());
+    assert!(matches!(
+        connect(&config).await,
+        Err(ConnectError::Handshake(_))
+    ));
     config.tls = false;
     assert!(matches!(
         connect(&config).await,
         Err(ConnectError::Configuration(_))
     ));
+}
+
+#[tokio::test]
+async fn verified_direct_irc_connects_to_bracketed_ipv6() {
+    let destination = tls_destination_ipv6("::1").await;
+    let mut config = config(
+        true,
+        Route::DirectVerified {
+            ca: Some(pinned(&destination)),
+        },
+    );
+    config.host = "[::1]".into();
+    config.port = destination.address.port();
+    assert!(connect(&config).await.is_ok());
 }
 
 #[tokio::test]

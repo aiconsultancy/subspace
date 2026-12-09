@@ -42,9 +42,8 @@ pub(crate) fn direct_agent(
     builder: ConfigBuilder<AgentScope>,
     ca: Option<&PrivateCa>,
 ) -> Result<ureq::Agent, Error> {
-    let tls = subspace_client_route::tls::client_config(ca).map_err(|_| Error::InvalidRequest)?;
-    let config = builder.proxy(None).https_only(true).build();
-    let connector = TcpConnector::default().chain(Tls(Arc::new(tls)));
+    let (config, tls) = setup(builder, ca)?;
+    let connector = TcpConnector::default().chain(Tls(tls));
     Ok(ureq::Agent::with_parts(
         config,
         connector,
@@ -60,16 +59,23 @@ pub(crate) fn agent(
     proxy: &Socks5,
     ca: Option<&PrivateCa>,
 ) -> Result<ureq::Agent, Error> {
-    let tls = subspace_client_route::tls::client_config(ca).map_err(|_| Error::InvalidRequest)?;
-    let config = builder.proxy(None).https_only(true).build();
+    let (config, tls) = setup(builder, ca)?;
     let connector = TcpConnector::default()
         .chain(Handshake(proxy.clone()))
-        .chain(Tls(Arc::new(tls)));
+        .chain(Tls(tls));
     Ok(ureq::Agent::with_parts(
         config,
         connector,
         ProxyOnly(proxy.address()),
     ))
+}
+
+fn setup(
+    builder: ConfigBuilder<AgentScope>,
+    ca: Option<&PrivateCa>,
+) -> Result<(Config, Arc<rustls::ClientConfig>), Error> {
+    let tls = subspace_client_route::tls::client_config(ca).map_err(|_| Error::InvalidRequest)?;
+    Ok((builder.proxy(None).https_only(true).build(), Arc::new(tls)))
 }
 
 /// `builder` with a first middleware that fails every request at once once

@@ -51,20 +51,27 @@ impl TlsDestination {
 /// read. Without one, the connection is drained until the client closes it.
 // qual:api — the client tests use this fixture as their TLS destination.
 pub async fn tls_destination(host: &str, reply: Option<&'static [u8]>) -> TlsDestination {
-    start(host, reply, false).await
+    start(host, reply, false, false).await
+}
+
+/// A loopback IPv6 destination for direct connection tests.
+// qual:test_helper
+pub async fn tls_destination_ipv6(host: &str) -> TlsDestination {
+    start(host, None, false, true).await
 }
 
 /// Like [`tls_destination`], but after its `reply` the server keeps the
 /// connection open and sends nothing more, as a stalled stream would.
 // qual:api — the update stream test needs a server that goes silent.
 pub async fn tls_destination_stalling(host: &str, reply: &'static [u8]) -> TlsDestination {
-    start(host, Some(reply), true).await
+    start(host, Some(reply), true, false).await
 }
 
 // qual:allow(complexity, error_handling) reason: "Fixture setup panics on a bad harness, and it runs only in tests."
-async fn start(host: &str, reply: Option<&'static [u8]>, hold: bool) -> TlsDestination {
+async fn start(host: &str, reply: Option<&'static [u8]>, hold: bool, ipv6: bool) -> TlsDestination {
     let (ca_pem, ca_der, leaf_der, acceptor) = tls_acceptor(host);
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let bind = if ipv6 { "[::1]:0" } else { "127.0.0.1:0" };
+    let listener = TcpListener::bind(bind).await.unwrap();
     let address = listener.local_addr().unwrap();
     let handshakes = Arc::new(AtomicUsize::new(0));
     let counted = handshakes.clone();
