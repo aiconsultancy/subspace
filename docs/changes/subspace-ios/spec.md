@@ -76,11 +76,18 @@ cause.
 
 With `ca`, the phone trusts only that root for the API and IRC, on every route,
 and never falls back to system trust. Without `ca`, the phone uses the iOS
-system trust store only. If a server's certificate fails that check, pairing
-stops before any credential is sent and tells the user how to fix it: install
-the root and enable it under Settings › General › About › Certificate Trust
-Settings. A root that device management installs needs no separate trust step.
-Deployments with publicly trusted certificates leave `ca` out.
+system trust store only. Any failure of the check that applies stops pairing
+before any credential is sent, and the message depends on the failure. When
+the chain ends in a root the phone does not trust, the app says that the root
+must be installed and trusted, and directs the user to their deployment
+administrator for it, never to the failed connection. By hand, the user also
+enables the root under Settings › General › About › Certificate Trust
+Settings; a root that device management installs needs no separate trust
+step. For any other failure, such as an expired certificate or a wrong host
+name, the app says that the server's certificate is not valid, with no
+install advice. With `ca`, a chain that does not reach the pinned root gets the
+same plain message, and the user is directed to a new link from their
+administrator. Deployments with publicly trusted certificates leave `ca` out.
 
 A Desktop that trusts a private root only through the operating system's trust
 store has no certificate to pin, so it creates a link without `ca`
@@ -135,11 +142,30 @@ and pre-auth key once pairing is confirmed or abandoned. When the API then
 refuses an invite, the app says the invite can no longer be used, since the
 API does not say why.
 
-Before contacting the API, the app reports an expired link from `exp`,
-allowing 5 minutes of clock skew, since the API judges expiry by its own
-clock and a fresh install has not read the token profile yet. Pairing to a
-second deployment is out of scope; pairing again replaces the identity
-after confirmation.
+Before starting a new redemption from a scanned or pasted link, the app stops if
+the link has expired. The API's `Date` header, when present and readable, gives
+the time: the link is expired once that time is more than 5 minutes past `exp`.
+If the header is missing or unreadable, the device clock decides, with the same
+5-minute allowance, since the API judges expiry by its own clock and a fresh
+install has not read the token profile yet. Expiry never stops a retry of a
+pending redemption (same invite, same pending key), which follows the rules
+below. Pairing to a second deployment is out of scope; pairing again replaces
+the identity after confirmation.
+
+A pending redemption continues after `exp`. Its retries use the same invite and
+pending key and stop at the first definite answer. A definite answer is a 2xx,
+or a 4xx other than 408 and 429. A network failure, a 5xx, a 408 or a 429 is
+unknown and is retried. The API answers an expired or used invite with a
+definite `pairing-invite-unusable`, which settles the invite and not the
+device; only then does the new-link rule above apply. Retries and the
+confirmation that follows share one 15-minute budget, measured on a clock that
+ignores wall-clock changes and started at the first redemption request. A
+`GET /api/v1/me` 401 alone never unlocks a replacement link. If the budget runs
+out with only unknown answers, the app keeps the pending key, says that it could
+not confirm, and offers **Check again**, together with the administrator-confirmed
+recovery in `subspace-api/README.md` (Redeeming an invite, lines 1645 to 1650):
+an administrator confirms that the original invite cannot be redeemed and that
+the pending device is not active.
 
 ### REQ-05: Choose the network
 
@@ -260,7 +286,7 @@ issues.
 | A-12 | 10 | On iPad with a keyboard, use ⌘K to open an issue and ⌘↩ to send a message. | Both work in Split View and in Stage Manager. |
 | A-13 | 11 | Run Desktop's existing tests and checks after the refactor. | They pass, and Channels and Issues behave as before. |
 | A-14 | 12 | Search logs and a crash report after pairing and sending messages. | No invite, pre-auth key, IRC password or device token appears. |
-| A-15 | 04 | Drop the redemption response after the API has committed it; separately, return 401 from `GET /api/v1/me` once before the redemption commits. | The app retries with the same invite and certificate and finishes pairing in both cases, keeping the pending identity across a restart in between. If the response is lost near `exp` and the link expires before confirmation, pairing still ends in REQ-04's outcome, never an expiry message. |
+| A-15 | 04 | Drop the redemption response after the API has committed it; separately, return 401 from `GET /api/v1/me` once before the redemption commits. | The app retries with the same invite and certificate and finishes pairing in both cases, keeping the pending identity across a restart in between. If the response is lost near `exp`, pairing still ends in REQ-04's outcome, never an expiry message. A redemption still uncommitted after `exp` keeps retrying until the API answers definitively; if the budget runs out with only unknown answers, the pending key is kept and the app offers Check again and the administrator recovery in REQ-04. |
 | A-16 | 09 | Let the IRC password and the device token expire while offline. | The app keeps its identity and data and reconnects with fresh credentials. |
 | A-17 | 02 | Pair with `ca` set against servers that do not send the private root. | Pairing stops before sending any credential, naming the missing root. |
 | A-18 | 01, 03 | Close the Desktop pairing screen before the phone redeems. | The invite is cancelled and the phone's later redemption is refused. |
