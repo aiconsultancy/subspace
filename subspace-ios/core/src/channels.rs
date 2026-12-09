@@ -587,8 +587,8 @@ fn shutdown_inner(inner: &ClientInner) {
     inner.stop.store(true, Ordering::SeqCst);
     wake_pump(inner);
     let current_thread = std::thread::current().id();
-    if let Ok(mut pump) = inner.pump.lock()
-        && let Some(handle) = pump.take()
+    let handle = inner.pump.lock().ok().and_then(|mut pump| pump.take());
+    if let Some(handle) = handle
         && handle.thread().id() != current_thread
     {
         let _ = handle.join();
