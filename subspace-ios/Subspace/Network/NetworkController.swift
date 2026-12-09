@@ -29,6 +29,7 @@ final class NetworkController: NetworkServiceProtocol {
     private var generation: UInt64 = 0
     private var intentGeneration: UInt64 = 0
     private var changesTask: Task<Void, Never>?
+    private var isStarting = false
 
     private(set) var requestedMode: NetworkMode
     private(set) var effectiveMode: EffectiveNetworkMode
@@ -82,20 +83,22 @@ final class NetworkController: NetworkServiceProtocol {
     }
 
     func start() async {
-        guard changesTask == nil else { return }
+        guard changesTask == nil, !isStarting else { return }
+        isStarting = true
+        defer { isStarting = false }
         let changes = await embeddedNode.changes()
-        changesTask = Task { [weak self] in
-            for await _ in changes {
-                guard !Task.isCancelled else { return }
-                await self?.refresh()
-            }
-        }
         do {
             try await embeddedNode.start()
         } catch {
             lastError = "Could not start the embedded node."
         }
         await refresh()
+        changesTask = Task { [weak self] in
+            for await _ in changes {
+                guard !Task.isCancelled else { return }
+                await self?.refresh()
+            }
+        }
     }
 
     func refresh() async {
