@@ -7,6 +7,14 @@ use subspace_api_client::pairing_link::{
 
 mod pairing;
 
+// REQ-12: no request may reach a log. ureq-proto writes the raw request,
+// bearer token included, at trace level; the `max_level_debug` feature of
+// `log` compiles every trace call out of the app, and this keeps it that way.
+const _: () = assert!(
+    log::STATIC_MAX_LEVEL as usize <= log::LevelFilter::Debug as usize,
+    "trace logging must stay compiled out of the mobile core"
+);
+
 uniffi::setup_scaffolding!();
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
