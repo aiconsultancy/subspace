@@ -27,6 +27,7 @@ rcgen = "=0.14.7"
 ring = "0.17"
 uuid.workspace = true
 ureq.workspace = true
+log.workspace = true
 subspace-terminal-panel = { path = "../../terminal/panel", optional = true }
 url.workspace = true
 qrcode.workspace = true
@@ -94,8 +95,10 @@ uuid.workspace = true
 # The build script's config reader, `build/branding.rs`, and the shared
 # setting rules, `build/settings.rs`, are included with `#[path]` by
 # `build.rs` and by the app, which cargo-shear does not follow.
+# `log` is named only for the workspace's `release_max_level_info` feature, which
+# compiles trace and debug records out of release builds.
 [package.metadata.cargo-shear]
-ignored = ["serde", "serde_json", "url", "uuid"]
+ignored = ["log", "serde", "serde_json", "url", "uuid"]
 
 [lints]
 workspace = true
