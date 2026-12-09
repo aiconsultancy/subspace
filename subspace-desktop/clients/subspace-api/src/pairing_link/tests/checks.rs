@@ -282,3 +282,44 @@ fn new_rejects_an_oversized_key_before_scanning_or_copying() {
         Err(PairingLinkError::TooLarge)
     );
 }
+
+#[test]
+fn new_rejects_hosts_outside_the_domain_grammar() {
+    let label_64 = format!("https://{}.example", "a".repeat(64));
+    let host_254 = format!(
+        "https://{}.{}.{}.{}.example",
+        "a".repeat(60),
+        "a".repeat(60),
+        "a".repeat(60),
+        "a".repeat(63)
+    );
+    assert_eq!(url(&host_254).host_str().unwrap().len(), 254);
+
+    for text in [
+        "https://-a.example",
+        "https://a-.example",
+        "https://a_b.example",
+        &label_64,
+        &host_254,
+    ] {
+        let bad = url(text);
+        assert_eq!(
+            PairingLink::new(LinkParts {
+                api: &bad,
+                ..valid_parts()
+            })
+            .map(|_| ()),
+            Err(PairingLinkError::InvalidApi),
+            "api: {text}"
+        );
+        assert_eq!(
+            PairingLink::new(LinkParts {
+                control: Some(&bad),
+                ..valid_parts()
+            })
+            .map(|_| ()),
+            Err(PairingLinkError::InvalidControl),
+            "control: {text}"
+        );
+    }
+}

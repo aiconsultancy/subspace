@@ -1534,19 +1534,23 @@ The encoder percent-encodes reserved characters, so `?` becomes `%3F`. The parse
 also accepts `=` unescaped inside a value, since only the first `=` of a field
 separates its name.
 
-Origins. In the link text `api` and `control` must be in WHATWG canonical form:
-`https://host[:port]`, with the default port `:443` omitted and at most one
-trailing `/`. They have no credentials, query, fragment or other path, whitespace
-or backslash, uppercase host, IPv4 shorthand, leading zeros, percent escape in the
-host or port 0. A non-ASCII host is rejected; write its punycode form.
+Origins. In the link text `api` and `control` must follow `https://host[:port]`
+with at most one trailing `/`, no credentials, query, fragment or other path,
+and must also pass the WHATWG canonical-form check (default port `:443`
+omitted, no whitespace or backslash, no uppercase host, no IPv4 shorthand, no
+leading zeros, no percent escape in the host, and no non-ASCII host — write its
+punycode form).
 
-Concretely, `host` and `port` follow this grammar:
+The normative `host` and `port` grammar is:
 
-- **Domain name**: dot-separated labels of lowercase ASCII letters (`a-z`),
-  digits (`0-9`) and hyphens (`-`), not starting or ending with `-`, with any
-  `xn--` label valid punycode and an optional single trailing `.`.
+- **Domain name**: at most 253 bytes in total, consisting of dot-separated
+  labels of 1–63 bytes each of lowercase ASCII letters (`a-z`), digits (`0-9`)
+  and hyphens (`-`), not starting or ending with `-`, with no empty labels, an
+  optional single trailing `.`, the final label not all-numeric, and any
+  `xn--` label valid punycode.
 - **IPv4**: four decimal octets (`0`–`255`) separated by `.`, with no leading
-  zeros (except `0` itself); shorthand such as `127.1` or `0x7f.1` is rejected.
+  zeros (except `0` itself) and no trailing `.`; shorthand such as `127.1` or
+  `0x7f.1` is rejected.
 - **IPv6**: `[addr]` in RFC 5952 canonical compressed lowercase hexadecimal
   form (with IPv4-mapped addresses such as `[::ffff:1.2.3.4]` written in pure
   hex, `[::ffff:102:304]`).
