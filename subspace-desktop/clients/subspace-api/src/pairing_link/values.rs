@@ -206,3 +206,17 @@ pub(super) fn parse_fingerprint(value: &str) -> Result<String, PairingLinkError>
     }
     Ok(value.to_ascii_lowercase())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::is_valid_domain;
+
+    #[test]
+    fn a_final_hex_label_after_0x_is_an_ipv4_number_not_a_domain() {
+        assert!(!is_valid_domain("example.0x1f"));
+        assert!(!is_valid_domain("example.0x"));
+        assert!(!is_valid_domain("example.123"));
+        assert!(is_valid_domain("example.0xz1"));
+        assert!(is_valid_domain("example.x1f"));
+    }
+}
