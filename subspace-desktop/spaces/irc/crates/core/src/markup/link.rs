@@ -34,7 +34,7 @@ pub(crate) fn ref_url(found: &Ref) -> String {
     format!("{SCHEME}{path}{}", encode(name))
 }
 
-pub(crate) fn thread_url(channel: String, id: String) -> String {
+pub fn thread_url(channel: String, id: String) -> String {
     ref_url(&Ref::Thread(channel, id))
 }
 
@@ -50,7 +50,7 @@ fn encode(name: &str) -> String {
 }
 
 /// The reference a rewritten link names, if it is one.
-pub(crate) fn parse_ref_url(url: &str) -> Option<Ref> {
+pub fn parse_ref_url(url: &str) -> Option<Ref> {
     if supports_references()
         && let Some(link) = DocumentLink::from_url(url)
     {
@@ -101,7 +101,7 @@ fn pull_request(url: String) -> Ref {
 }
 
 /// The pull requests `source` links, in order.
-pub(crate) fn linked_pull_requests(source: &str) -> Vec<PrRef> {
+pub fn linked_pull_requests(source: &str) -> Vec<PrRef> {
     let prefix = format!("{SCHEME}{PR_PATH}");
     source
         .match_indices(&prefix)

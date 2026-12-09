@@ -17,7 +17,7 @@ use super::spans::{self, MARKS, NOT_IN_URL};
 /// autolink literal such as `https://…` or `ops@example.org` form. Such a
 /// literal runs to the next space and swallows the syntax in it, such as
 /// a code span's opening backtick, so the code after it would be read as
-/// Markdown. The board links real URLs itself.
+/// Markdown. The app links real URLs itself.
 const ESCAPED: &[char] = &['|', '#', '&', '$', '\\', ':', '@'];
 /// A literal `<`, as an entity rather than `\<`, which a GFM autolink
 /// literal could take in, leaving the `<` to start HTML.
@@ -40,7 +40,7 @@ pub(super) struct Inline {
 
 impl Inline {
     /// The line as part of a text in which it starts at `at`.
-    pub fn at(self, at: usize) -> Self {
+    pub(crate) fn at(self, at: usize) -> Self {
         let refs = self.refs.into_iter();
         Self {
             refs: refs

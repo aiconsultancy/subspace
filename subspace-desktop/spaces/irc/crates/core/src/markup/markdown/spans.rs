@@ -43,7 +43,7 @@ pub(super) struct Link {
 /// backslashes and `&` escaped with a backslash, which Markdown decodes, so
 /// the link opens exactly that URL and no entity changes it. `None` when the
 /// policy would not open it.
-pub(crate) fn destination(raw: &str) -> Option<String> {
+pub fn destination(raw: &str) -> Option<String> {
     if let Some(found) = super::super::link::thread_ref(raw) {
         return Some(super::super::link::ref_url(&found));
     }

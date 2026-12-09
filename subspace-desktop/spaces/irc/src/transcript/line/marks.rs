@@ -16,10 +16,10 @@ use crate::issues;
 use crate::markup::{Ref, Rendered};
 use crate::pull_requests;
 use crate::state::Entry;
-use crate::style::{self, Styled};
 use crate::text::{Look, RefHandlers, look};
 use subspace_framework::contracts::github::ResolutionState as PullRequestAnswer;
 use subspace_framework::contracts::issues::ResolutionState as IssueAnswer;
+use subspace_irc_core::styled::{Styled, with_focus, with_unavailable};
 
 /// `styled` with unavailable issue references and the focused reference
 /// marked.
@@ -32,11 +32,11 @@ pub(super) fn marked(
 ) -> Styled {
     let hub = context.hub.upgrade();
     let issues = hub.as_ref().map(|hub| &hub.read(cx).issues);
-    let styled = style::with_unavailable(styled, |identifier| {
+    let styled = with_unavailable(styled, |identifier| {
         issues.is_some_and(|issues| issues.is_unavailable(identifier))
     });
     let focused = focused_range(entry, &styled, rendered, context);
-    style::with_focus(styled, focused)
+    with_focus(styled, focused)
 }
 
 /// The range of the message's focused link or reference, if it has one.

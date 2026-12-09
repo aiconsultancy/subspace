@@ -28,9 +28,9 @@ use crate::fleet::Rank;
 use crate::hub::Hub;
 use crate::markup::{self, Mentions, Ref, Rendered};
 use crate::state::Entry;
-use crate::style::Styled;
 use crate::transcript::focus::TranscriptFocus;
 use crate::{lines, style, text};
+use subspace_irc_core::styled::Styled;
 
 /// The time format of every row, matching the rest of the app.
 const TIME_FORMAT: &str = "%H:%M";

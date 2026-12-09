@@ -25,7 +25,6 @@ subspace-client-irc = { workspace = true, features = ["test-support"] }
 subspace-irc-core = { path = "crates/core", features = ["test-support"] }
 subspace-client-fleet = { workspace = true, features = ["test-support"] }
 subspace-framework = { workspace = true, features = ["test-support"] }
-markdown = "=1.0.0"
 gpui-kit = { workspace = true, features = ["test-support"] }
 base64.workspace = true
 tempfile.workspace = true

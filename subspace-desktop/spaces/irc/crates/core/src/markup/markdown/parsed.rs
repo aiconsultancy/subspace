@@ -2,7 +2,7 @@
 //! the `markdown` crate with GFM and math, as `TextView` sets it up. No
 //! message, however hostile, may yield HTML, an image, a heading, a rule, a
 //! table, math or a definition, and every link must be one the link policy
-//! opens or a reference the board found itself.
+//! opens or a reference the app found itself.
 
 use markdown::mdast::Node;
 use markdown::{ParseOptions, to_mdast};

@@ -5,23 +5,21 @@
 //! end become character references, which Markdown neither reads as
 //! indentation nor drops. mIRC bold, italic, underline and strikethrough
 //! become the inline tags GPUI Kit's `TextView` reads, monospace a code
-//! span, URLs links the link policy opens, and references links the board
+//! span, URLs links the link policy opens, and references links the app
 //! opens. A `TextView` has no text colour for a run, so an mIRC colour
-//! becomes a tint of its theme tone behind the text (`<mark>`), as the
-//! caller's `tint` gives it.
+//! becomes a tint behind the text (`<mark>`), which the caller's `tint`
+//! gives for what the colour stands for.
 
 use std::ops::Range;
-
-use subspace_framework::dashboard::Tone;
 
 use self::shown::{Edges, shown, tagged};
 use super::super::link::ref_url;
 use super::spans::destination;
-use crate::style::{RunStyle, Styled};
+use crate::styled::{Colour, RunStyle, Styled};
 
-/// The `<mark>` colour, as CSS hex, that stands for a tone; `None` leaves
+/// The `<mark>` colour, as CSS hex, that stands for a colour; `None` leaves
 /// the text untinted.
-pub(crate) type Tint<'a> = &'a dyn Fn(Tone) -> Option<String>;
+pub type Tint<'a> = &'a dyn Fn(Colour) -> Option<String>;
 
 /// A hard line break: Markdown keeps the line break after a backslash.
 const HARD_BREAK: &str = "\\\n";
@@ -32,7 +30,7 @@ const BREAKS: [char; 2] = ['\n', '\r'];
 /// links, references and colours as tints. Each line ending, a lone `\r`
 /// included, is a hard break. Trailing ones are left out: Markdown would
 /// show a hard break at the very end as a backslash.
-pub(crate) fn literal(styled: &Styled, tint: Tint<'_>) -> String {
+pub fn literal(styled: &Styled, tint: Tint<'_>) -> String {
     let len = styled.text.trim_end_matches(BREAKS).len();
     let looks = pieces(styled, len)
         .into_iter()
@@ -45,7 +43,7 @@ pub(crate) fn literal(styled: &Styled, tint: Tint<'_>) -> String {
 }
 
 /// What decides how a piece is written, beyond its text: its formatting
-/// without the tone, its tint and its link.
+/// without the colour, its tint and its link.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Look {
     style: RunStyle,
@@ -57,10 +55,10 @@ fn look(styled: &Styled, range: &Range<usize>, tint: Tint<'_>) -> Look {
     let style = covering(&styled.runs, range).copied().unwrap_or_default();
     Look {
         style: RunStyle {
-            tone: None,
+            colour: None,
             ..style
         },
-        tint: style.tone.and_then(tint),
+        tint: style.colour.and_then(tint),
         target: target(styled, range),
     }
 }

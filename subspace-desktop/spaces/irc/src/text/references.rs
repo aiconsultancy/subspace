@@ -19,7 +19,7 @@ use subspace_framework::dashboard::{Tokens, rich};
 
 use super::{Opens, RefHandlers, look, targets};
 use crate::markup::{self, Ref};
-use crate::style::RunStyle;
+use subspace_irc_core::styled::RunStyle;
 
 mod thread;
 
@@ -353,8 +353,8 @@ mod tests {
 
     use super::{copied_link, reference_fill, reference_style};
     use crate::markup::{PrRef, Ref};
-    use crate::style::RunStyle;
     use crate::text::Opens;
+    use subspace_irc_core::styled::RunStyle;
 
     const WRITTEN: &str = "https://github.com/Octo-Org/API/pull/421/files?w=1#r9";
 
@@ -384,7 +384,7 @@ mod tests {
     fn a_partial_find_match_preserves_reference_styling_and_native_run_order() {
         let tokens = Tokens::one_dark();
         let style = super::reference_style(
-            crate::style::RunStyle {
+            subspace_irc_core::styled::RunStyle {
                 link: true,
                 ..Default::default()
             },
@@ -464,9 +464,9 @@ mod tests {
     fn normalised_urls_keep_the_original_links_underline_and_focus() {
         use super::References;
         use crate::markup::Mentions;
-        use crate::style;
         use crate::text::{Opens, RefHandlers};
         use std::sync::Arc;
+        use subspace_irc_core::styled::{with_focus, with_refs};
 
         for raw in [
             "https://example.org",
@@ -474,9 +474,9 @@ mod tests {
             "https://example.org/é",
         ] {
             for text in [raw.to_owned(), format!("\u{2}{raw}\u{2}")] {
-                let styled = style::with_refs(&text, &Mentions::default());
+                let styled = with_refs(&text, &Mentions::default());
                 let range = styled.links[0].0.clone();
-                let styled = style::with_focus(styled, Some(range));
+                let styled = with_focus(styled, Some(range));
                 let refs = References::new(RefHandlers {
                     open: Arc::new(|_, _, _| {}),
                     tooltip: Arc::new(|_, _, _| None),
@@ -498,14 +498,14 @@ mod tests {
     fn escaped_duplicate_links_keep_the_second_occurrences_focus() {
         use super::{References, link_occurrence};
         use crate::markup::Mentions;
-        use crate::style;
         use crate::text::{self, Opens, RefHandlers};
         use std::sync::Arc;
+        use subspace_irc_core::styled::{with_focus, with_refs};
 
         let raw = "https://EXAMPLE.org/a(b)?x=1&y=2";
-        let mut styled = style::with_refs(&format!("{raw} then {raw}"), &Mentions::default());
+        let mut styled = with_refs(&format!("{raw} then {raw}"), &Mentions::default());
         let second = styled.links[1].0.clone();
-        styled = style::with_focus(styled, Some(second));
+        styled = with_focus(styled, Some(second));
         let markdown = text::literal(&styled, &Tokens::one_dark()).markdown;
         let prefix = &markdown[..markdown.rfind('[').unwrap()];
         let url = subspace_framework::core::text::safe_url(raw).unwrap();

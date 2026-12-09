@@ -2,7 +2,7 @@
 //! or as a code span, inside its formatting tags.
 
 use super::super::inline::label;
-use crate::style::RunStyle;
+use crate::styled::RunStyle;
 
 /// Spaces and tabs at a line's start or end, as character references.
 const SPACE: &str = "&#32;";

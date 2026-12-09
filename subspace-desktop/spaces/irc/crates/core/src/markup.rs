@@ -4,23 +4,23 @@
 //! whether a person or a bot sent it. Plain text stays plain. Formatted text
 //! is rewritten so the shared rich text shows only that subset: other block
 //! syntax and HTML are escaped, each line break is kept, and references
-//! become links the board opens. Pure, so every rule is tested without GPUI.
+//! become links the app opens. Pure, so every rule is tested without a UI.
 
 use std::ops::Range;
 
+use crate::nick::is_mention_nick;
 use subspace_api_client::documents::{DocumentLink, supports_references};
-use subspace_irc_core::nick::is_mention_nick;
 
 mod issue;
 mod link;
 mod markdown;
 mod pull_request;
 
-pub(crate) use issue::IssueKeys;
-pub(crate) use link::{linked_pull_requests, parse_ref_url, thread_url};
+pub use issue::IssueKeys;
+pub use link::{linked_pull_requests, parse_ref_url, thread_url};
 use markdown::to_markdown;
-pub(crate) use markdown::{Rendered, destination, literal};
-pub(crate) use pull_request::PrRef;
+pub use markdown::{Rendered, Tint, destination, literal};
+pub use pull_request::PrRef;
 
 /// Characters that end a sentence rather than a reference or URL.
 const TRAILING: &[char] = &['.', ',', ';', ':', '!', '?', ')', ']', '\'', '"', '>'];
@@ -37,9 +37,9 @@ const MAX_NUMBER_DIGITS: usize = 9;
 /// What indents a line in Markdown.
 const INDENT: &[char] = &[' ', '\t'];
 
-/// Something in message text that the board can open.
+/// Something in message text that the app can open.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Ref {
+pub enum Ref {
     Channel(String),
     Nick(String),
     Thread(String, String),
@@ -52,7 +52,7 @@ pub(crate) enum Ref {
 }
 
 impl Ref {
-    pub(crate) fn is_record(&self) -> bool {
+    pub fn is_record(&self) -> bool {
         matches!(
             self,
             Self::Issue(_) | Self::PullRequest(_) | Self::Decision(_) | Self::Document(_)
@@ -63,7 +63,7 @@ impl Ref {
 /// What a message's text may mention: the channel's members, lower-cased,
 /// and the issues of the board that answers the `issues` contract.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Mentions {
+pub struct Mentions {
     nicks: Vec<String>,
     issues: IssueKeys,
     decisions: bool,
@@ -90,7 +90,7 @@ impl Mentions {
     }
 
     /// Names whose recognition changed; issue-key changes need full invalidation.
-    pub(crate) fn changed_nicks<'a>(&'a self, other: &'a Self) -> Option<Vec<&'a str>> {
+    pub fn changed_nicks<'a>(&'a self, other: &'a Self) -> Option<Vec<&'a str>> {
         if self.issues != other.issues || self.decisions != other.decisions {
             return None;
         }
@@ -218,7 +218,7 @@ fn words(text: &str) -> impl Iterator<Item = (usize, &str)> {
 }
 
 /// The channel, member and issue references in plain `text`, by byte range.
-pub(crate) fn refs(text: &str, mentions: &Mentions) -> Vec<(Range<usize>, Ref)> {
+pub fn refs(text: &str, mentions: &Mentions) -> Vec<(Range<usize>, Ref)> {
     words(text)
         .enumerate()
         .filter_map(|(index, (at, word))| {
@@ -231,7 +231,7 @@ pub(crate) fn refs(text: &str, mentions: &Mentions) -> Vec<(Range<usize>, Ref)> 
 }
 
 /// The distinct issue identifiers message `text` refers to, in order.
-pub(crate) fn issues(text: &str, mentions: &Mentions, rendered: Option<&Rendered>) -> Vec<String> {
+pub fn issues(text: &str, mentions: &Mentions, rendered: Option<&Rendered>) -> Vec<String> {
     distinct_issues(
         found_refs(text, mentions, rendered).filter_map(|found| match found {
             Ref::Issue(identifier) => Some(identifier),
@@ -242,11 +242,7 @@ pub(crate) fn issues(text: &str, mentions: &Mentions, rendered: Option<&Rendered
 
 /// The distinct pull requests message `text` refers to, by canonical key,
 /// in order.
-pub(crate) fn pull_requests(
-    text: &str,
-    mentions: &Mentions,
-    rendered: Option<&Rendered>,
-) -> Vec<String> {
+pub fn pull_requests(text: &str, mentions: &Mentions, rendered: Option<&Rendered>) -> Vec<String> {
     distinct_issues(
         found_refs(text, mentions, rendered).filter_map(|found| match found {
             Ref::PullRequest(found) => Some(found.key),
@@ -257,7 +253,7 @@ pub(crate) fn pull_requests(
 
 /// Every reference of message `text` in reading order, as the issue and
 /// pull request lists above read them.
-pub(crate) fn references(text: &str, mentions: &Mentions, rendered: Option<&Rendered>) -> Vec<Ref> {
+pub fn references(text: &str, mentions: &Mentions, rendered: Option<&Rendered>) -> Vec<Ref> {
     found_refs(text, mentions, rendered).collect()
 }
 
@@ -296,7 +292,7 @@ fn distinct_issues(identifiers: impl IntoIterator<Item = String>) -> Vec<String>
 /// formatting. `None` keeps the IRC presentation, which plain text and any
 /// text with mIRC codes use: mIRC colours have no Markdown form, so mIRC
 /// codes win and Markdown characters beside them stay as typed.
-pub(crate) fn rich(text: &str, mentions: &Mentions) -> Option<Rendered> {
+pub fn rich(text: &str, mentions: &Mentions) -> Option<Rendered> {
     let coded = subspace_client_irc::format::strip(text) != text;
     (!coded).then(|| to_markdown(text, mentions)).flatten()
 }

@@ -19,7 +19,7 @@ const NOT_IN_URL: &[char] = &['<', '>'];
 /// A pull request reference: its canonical identity and the URL to open,
 /// as written, or the canonical URL for a marker.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PrRef {
+pub struct PrRef {
     /// `owner/repo#n`, lower-cased.
     pub key: String,
     pub url: String,
@@ -40,7 +40,7 @@ impl PrRef {
     }
 
     /// The canonical pull request link for a retained key.
-    pub(crate) fn from_key(key: &str) -> Option<Self> {
+    pub fn from_key(key: &str) -> Option<Self> {
         let link = PullRequestLink::from_key(key)?;
         Some(Self::new(&link, &link.url()))
     }

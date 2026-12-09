@@ -1,7 +1,7 @@
 //! A message rewritten as Markdown limited to the safe subset, when it uses
 //! formatting: Slack's and Markdown's bold, italic and strikethrough, code,
 //! quotes, lists and links. Other block syntax and HTML are escaped, each
-//! line keeps its own line, and references become links the board opens.
+//! line keeps its own line, and references become links the app opens.
 
 mod blocks;
 mod emphasis;
@@ -12,15 +12,15 @@ mod spans;
 
 use self::blocks::Block;
 use self::inline::Inline;
-pub(crate) use self::literal::literal;
-pub(crate) use self::spans::destination;
+pub use self::literal::{Tint, literal};
+pub use self::spans::destination;
 use std::ops::Range;
 
 use super::{FENCE, Mentions, Ref};
 
 /// A message rewritten for the shared rich text.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Rendered {
+pub struct Rendered {
     /// Markdown limited to the safe subset: no images, and no HTML but the
     /// inline tags [`literal`] writes itself (`<b>`, `<i>`, `<u>`, `<s>`
     /// and `<mark color>`), which no message text can open.
