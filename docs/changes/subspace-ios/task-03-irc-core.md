@@ -55,9 +55,12 @@ approved (D-00118-SUB); Desktop's behaviour does not change.
   modules; composition suggestions on iOS are out of scope for the first
   release.
 - [x] A kept server login (`managed::login::ServerLogin`) belongs to the
-  account generation it was asked for: `login` and `ask` take the caller's
-  generation and never offer a login kept for another. Desktop passes the
-  generation it already checks.
+  account of the client that asked for it (`Client::account_key`). Nothing
+  is given through a client whose account was superseded, and an answer
+  that arrives after an account switch is neither kept nor returned.
+- [x] A typed password in a settings draft (`editor::draft::SecretEdit`)
+  is the Framework's `Secret`, so formatting a draft never shows it; only
+  the saved settings JSON holds it.
 - [x] Make what Desktop needs public in the core crate, and change
   `spaces/irc` to use it. GPUI code stays where it is.
 - [x] The core crate depends on `subspace-client-irc`, on
@@ -80,8 +83,9 @@ Slice 3, on top of slice 2 (`7353147a3`):
 
 - Tests: `subspace-irc-board` and `subspace-irc-core` ran 1,111 tests (and 4
   ignored) before the moves, split 1,002 and 109. After them they run the
-  same 1,111, split 911 and 200, plus one new test for the login's account
-  generation: 911 and 201. The Framework's `subspace-core` and
+  same 1,111, split 911 and 200. Review fixes added three core tests: a
+  login kept for another account, an answer after an account switch, and
+  a draft's Debug output (911 and 203). The Framework's `subspace-core` and
   `subspace-dashboard` ran 1,186 unit tests before and after, with the two
   helper tests moved from the dashboard to `subspace-core`.
 - `cargo check --locked -p subspace-irc-core --target aarch64-apple-ios`,
