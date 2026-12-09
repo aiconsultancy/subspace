@@ -11,17 +11,8 @@
 //! field is percent-decoded strictly, so a malformed escape or invalid UTF-8 is
 //! an error rather than replaced text.
 //!
-//! Errors are reported in this order: the raw length (`TooLarge`); the prefix
-//! (`NotPairingLink`); then each field in the order it appears in the link,
-//! checking in turn that it is not empty (`EmptyField`), that it has a `=`
-//! (`MalformedField`), that its name and then its value decode
-//! (`InvalidEncoding`), that its name is known (`UnknownField`) and that it is
-//! not repeated (`DuplicateField`); then `v`, which is checked for presence
-//! (`MissingField`) and then version (`UnknownVersion`); then `api`, `invite`
-//! and `exp`, each checked for presence (`MissingField`) and then validity, and
-//! then `control`, `key` and `ca`, each checked for validity when present,
-//! using the field's own error; then a `key` without a `control`
-//! (`KeyWithoutControl`); then the encoded length (`TooLarge`).
+//! The order in which errors are reported is set out in `subspace-api/README.md`,
+//! under Redeeming an invite.
 
 use std::fmt;
 use subspace_framework::core::Secret;

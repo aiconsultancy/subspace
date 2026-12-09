@@ -1551,7 +1551,7 @@ outcomes for edge cases are:
 | `https://example.com.`      | Accepted: the trailing dot is kept as written                                 |
 | `https://[::1]:8443`        | Accepted                                                                      |
 
-Errors are reported in this order: the raw length (`TooLarge`); the prefix
+**Error precedence.** Errors are reported in this order: the raw length (`TooLarge`); the prefix
 (`NotPairingLink`); then each field in the order it appears in the link,
 checking in turn that it is not empty (`EmptyField`), that it has a `=`
 (`MalformedField`), that its name and then its value decode (`InvalidEncoding`),
