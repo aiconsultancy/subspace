@@ -3,6 +3,7 @@ set -euo pipefail
 
 IOS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MANIFEST="$IOS_DIR/core/Cargo.toml"
+TARGET_DIR="$IOS_DIR/core/target"
 OUTPUT="$IOS_DIR/Generated"
 
 if ! command -v cargo >/dev/null; then
@@ -15,7 +16,7 @@ if ! command -v xcodebuild >/dev/null; then
 fi
 
 DEPLOYMENT_TARGET="$(sed -n 's/^let minimumIOSVersion = "\(.*\)"$/\1/p' "$IOS_DIR/Project.swift")"
-if [[ -z "$DEPLOYMENT_TARGET" ]]; then
+if [[ ! "$DEPLOYMENT_TARGET" =~ ^[0-9]+(\.[0-9]+){1,2}$ ]]; then
   echo "Could not read minimumIOSVersion from subspace-ios/Project.swift." >&2
   exit 1
 fi
@@ -27,14 +28,30 @@ for target in aarch64-apple-ios aarch64-apple-ios-sim; do
     exit 1
   fi
 done
-cargo build --locked --manifest-path "$MANIFEST" --release --target aarch64-apple-ios
-cargo build --locked --manifest-path "$MANIFEST" --release --target aarch64-apple-ios-sim
+(
+  # Cargo fingerprints rustflags, unlike the deployment-target environment alone.
+  deployment_flag="--cfg=ios_deployment_target_${DEPLOYMENT_TARGET//./_}"
+  if [[ "${CARGO_ENCODED_RUSTFLAGS+x}" ]]; then
+    export CARGO_ENCODED_RUSTFLAGS="${CARGO_ENCODED_RUSTFLAGS:+${CARGO_ENCODED_RUSTFLAGS}$'\x1f'}$deployment_flag"
+  else
+    export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }$deployment_flag"
+  fi
+  cargo build --locked --manifest-path "$MANIFEST" --target-dir "$TARGET_DIR" --release --target aarch64-apple-ios
+  cargo build --locked --manifest-path "$MANIFEST" --target-dir "$TARGET_DIR" --release --target aarch64-apple-ios-sim
+)
 
-DEVICE_LIB="$IOS_DIR/core/target/aarch64-apple-ios/release/libsubspace_mobile_core.a"
-SIMULATOR_LIB="$IOS_DIR/core/target/aarch64-apple-ios-sim/release/libsubspace_mobile_core.a"
+DEVICE_LIB="$TARGET_DIR/aarch64-apple-ios/release/libsubspace_mobile_core.a"
+SIMULATOR_LIB="$TARGET_DIR/aarch64-apple-ios-sim/release/libsubspace_mobile_core.a"
 FRAMEWORK="$OUTPUT/SubspaceCore.xcframework"
-if [[ -f "$FRAMEWORK/Info.plist" && -f "$OUTPUT/Swift/subspace_mobile_core.swift" \
+if [[ -f "$DEVICE_LIB" && -f "$SIMULATOR_LIB" \
+  && -f "$FRAMEWORK/Info.plist" && -f "$OUTPUT/Swift/subspace_mobile_core.swift" \
   && -f "$OUTPUT/Headers/subspace_mobile_coreFFI.h" && -f "$OUTPUT/Headers/module.modulemap" \
+  && -f "$FRAMEWORK/ios-arm64/libsubspace_mobile_core.a" \
+  && -f "$FRAMEWORK/ios-arm64/Headers/subspace_mobile_coreFFI.h" \
+  && -f "$FRAMEWORK/ios-arm64/Headers/module.modulemap" \
+  && -f "$FRAMEWORK/ios-arm64-simulator/libsubspace_mobile_core.a" \
+  && -f "$FRAMEWORK/ios-arm64-simulator/Headers/subspace_mobile_coreFFI.h" \
+  && -f "$FRAMEWORK/ios-arm64-simulator/Headers/module.modulemap" \
   && "$DEVICE_LIB" -ot "$FRAMEWORK/Info.plist" && "$SIMULATOR_LIB" -ot "$FRAMEWORK/Info.plist" \
   && "$IOS_DIR/core/uniffi-bindgen.rs" -ot "$FRAMEWORK/Info.plist" \
   && "$IOS_DIR/core/Cargo.lock" -ot "$FRAMEWORK/Info.plist" \
@@ -44,7 +61,7 @@ if [[ -f "$FRAMEWORK/Info.plist" && -f "$OUTPUT/Swift/subspace_mobile_core.swift
 fi
 
 mkdir -p "$OUTPUT/Swift"
-(cd "$IOS_DIR/core" && cargo run --locked --features cli --bin uniffi-bindgen -- generate \
+(cd "$IOS_DIR/core" && cargo run --locked --target-dir "$TARGET_DIR" --features cli --bin uniffi-bindgen -- generate \
   --library --no-format --metadata-no-deps \
   "$DEVICE_LIB" \
   --language swift --out-dir "$OUTPUT/Swift")
