@@ -1,3 +1,4 @@
+#if DEBUG
 import Foundation
 
 @MainActor
@@ -32,6 +33,13 @@ final class FakeChannelsService: ChannelsService {
         if failSend { throw Failure.send }
         update(bufferID) { buffer in
             buffer.lines.append(ChannelLine(id: UUID().uuidString, author: "You", runs: [ChannelRun(text: text)]))
+        }
+    }
+
+    func markRead(_ bufferID: String) async throws {
+        update(bufferID) { buffer in
+            buffer.unread = 0
+            buffer.mentions = 0
         }
     }
 
@@ -105,3 +113,4 @@ final class FakeChannelsService: ChannelsService {
         ])
     ])
 }
+#endif

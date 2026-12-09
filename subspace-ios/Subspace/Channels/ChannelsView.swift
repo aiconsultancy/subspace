@@ -86,10 +86,19 @@ private struct TranscriptView: View {
                     .padding()
                 }
                 .scrollPosition(id: $visibleLine, anchor: .top)
-                .onAppear { proxy.scrollTo("transcript-bottom", anchor: .bottom) }
+                .onAppear {
+                    proxy.scrollTo("transcript-bottom", anchor: .bottom)
+                    Task { await model.markRead(buffer.id) }
+                }
+                .onChange(of: visibleLine) { _, line in
+                    if line == "transcript-bottom" {
+                        Task { await model.markRead(buffer.id) }
+                    }
+                }
                 .overlay(alignment: .bottomTrailing) {
                     Button {
                         proxy.scrollTo("transcript-bottom", anchor: .bottom)
+                        Task { await model.markRead(buffer.id) }
                     } label: {
                         Image(systemName: "arrow.down")
                             .padding(10)
@@ -105,13 +114,16 @@ private struct TranscriptView: View {
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal)
             }
             HStack(alignment: .bottom) {
-                TextField("Message \(buffer.name)", text: $model.draft, axis: .vertical)
+                TextField("Message \(buffer.name)", text: Binding(
+                    get: { model.drafts[buffer.id, default: ""] },
+                    set: { model.drafts[buffer.id] = $0 }
+                ), axis: .vertical)
                     .lineLimit(1...5)
                     .textFieldStyle(.roundedBorder)
                     .accessibilityIdentifier("channel-composer")
-                Button("Send") { Task { await model.send() } }
+                Button("Send") { Task { await model.send(buffer.id) } }
                     .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(model.sending || model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(model.sending || model.drafts[buffer.id, default: ""].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .accessibilityIdentifier("channel-send")
             }
             .padding()
@@ -186,6 +198,8 @@ private struct MessageRow: View {
     }
 }
 
+#if DEBUG
 #Preview {
     ChannelsView(service: FakeChannelsService())
 }
+#endif

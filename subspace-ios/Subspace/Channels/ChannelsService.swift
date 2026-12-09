@@ -60,6 +60,7 @@ protocol ChannelsService: AnyObject {
     // into this stream. Consumers always apply snapshots on the main actor.
     func snapshots() -> AsyncStream<ChannelsSnapshot>
     func send(_ text: String, to bufferID: String) async throws
+    func markRead(_ bufferID: String) async throws
     func react(_ emoji: String, to lineID: String, in bufferID: String) async throws
     func join(_ name: String, on networkID: String) async throws
     func part(_ bufferID: String) async throws

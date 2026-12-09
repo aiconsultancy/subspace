@@ -9,7 +9,7 @@ final class ChannelsViewModel {
     private(set) var sending = false
     private(set) var loadingOlder = false
     var selection: String?
-    var draft = ""
+    var drafts: [String: String] = [:]
     var error: String?
 
     init(service: any ChannelsService) {
@@ -27,19 +27,28 @@ final class ChannelsViewModel {
         }
     }
 
-    func send() async {
+    func send(_ bufferID: String) async {
+        let draft = drafts[bufferID, default: ""]
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !sending, let bufferID = selection else { return }
+        guard !text.isEmpty, !sending else { return }
         sending = true
         defer { sending = false }
         do {
             try await service.send(text, to: bufferID)
-            if selection == bufferID && draft.trimmingCharacters(in: .whitespacesAndNewlines) == text {
-                draft = ""
+            if drafts[bufferID] == draft {
+                drafts.removeValue(forKey: bufferID)
             }
             error = nil
         } catch {
             self.error = "Could not send the message. Try again."
+        }
+    }
+
+    func markRead(_ bufferID: String) async {
+        do {
+            try await service.markRead(bufferID)
+        } catch {
+            self.error = "Could not mark the conversation as read."
         }
     }
 
