@@ -227,8 +227,10 @@ impl Client {
     }
     /// Which account this client acts for: its native lease, or for an
     /// explicit loopback client a digest of its token. Caches of private
-    /// answers, such as file grants, are kept apart by it.
-    pub(crate) fn account_key(&self) -> u64 {
+    /// answers, such as file grants and issued IRC logins, are kept apart
+    /// by it. A client whose account was superseded keeps its old key, so
+    /// pair it with [`Self::account_changed`].
+    pub fn account_key(&self) -> u64 {
         if let Some(NativeLease(Some(generation))) = self.native_lease {
             return generation;
         }
