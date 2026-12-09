@@ -486,7 +486,7 @@ final class PairingModel {
                 )
             )
 
-        case .deviceRevoked:
+        case .deviceRevoked, .unauthorisedWithCheckedToken:
             // The profile call is unsigned, so it says nothing about this device: never wipe.
             restoreOrFailUnpaired(
                 PairingNotice(kind: .error, message: "The deployment refused to start pairing.")
@@ -562,7 +562,7 @@ final class PairingModel {
                         statusMessage: "Checking whether this device was already paired…"
                     )
 
-                case .definiteRefusal:
+                case .definiteRefusal, .unauthorisedWithCheckedToken:
                     // REQ-04: any other definite answer (e.g. 400 or 409) does not discard the
                     // pending key; continue by confirming with GET /api/v1/me within the budget.
                     pending.redemptionSettled = true
@@ -686,19 +686,25 @@ final class PairingModel {
             await handlePendingRevoked(pending)
             return .done
 
-        case .definiteRefusal(let statusCode, _):
-            if statusCode == 401 && pending.inviteRefusedAsUnusable {
-                // REQ-04: invite refused as unusable AND fresh /me returned 401 -> unlock new link.
-                // Keep the abandoned pending key until a later pairing is confirmed.
-                try? store.addAbandonedKeyReference(pending.deviceKey.keyReference)
-                try? store.deletePendingRecord()
-                state = .inviteUnusable(
-                    message: "This invite can no longer be used. Request a new pairing link from Desktop and try again."
+        case .unauthorisedWithCheckedToken where pending.inviteRefusedAsUnusable:
+            // REQ-04: only pairing-invite-unusable followed by a 401 to a token checked against the
+            // audience and the API clock unlocks a new link. Keep the abandoned key until a later
+            // pairing is confirmed; the record goes only once the key is listed for deletion.
+            do {
+                try store.addAbandonedKeyReference(pending.deviceKey.keyReference)
+            } catch {
+                state = .unresolved(
+                    pending: pending,
+                    message: "This invite can no longer be used, but this device could not update secure storage. Check again to retry.",
+                    certificateErrorMessage: nil
                 )
                 return .done
             }
-            // A /me 401 alone (without inviteUnusable) or other refusal never unlocks a replacement link.
-            return .continueRetrying
+            try? store.deletePendingRecord()
+            state = .inviteUnusable(
+                message: "This invite can no longer be used. Request a new pairing link from Desktop and try again."
+            )
+            return .done
 
         case .certificateError(let certError):
             let message = certError.userMessage(for: pending.trustMode)
@@ -709,7 +715,8 @@ final class PairingModel {
             )
             return .done
 
-        case .inviteUnusable, .unknown:
+        case .definiteRefusal, .inviteUnusable, .unknown, .unauthorisedWithCheckedToken:
+            // A plain 401, any other refusal or a transport failure never unlocks a new link.
             return .continueRetrying
         }
     }

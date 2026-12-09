@@ -147,7 +147,7 @@ final class PairingModelTests: XCTestCase {
                 .success((), apiDate: baseNow),
             ],
             confirmOutcomes: [
-                .definiteRefusal(statusCode: 401, apiDate: baseNow),
+                .unauthorisedWithCheckedToken(apiDate: baseNow),
                 .success(PairedMember(userID: "m1", displayName: "Corin Tarrowmere"), apiDate: baseNow),
             ]
         )
@@ -171,6 +171,24 @@ final class PairingModelTests: XCTestCase {
         XCTAssertTrue(model.isPaired)
         XCTAssertEqual(model.confirmedIdentity?.deviceKey.keyReference, "fake-key-2")
         XCTAssertEqual(service.deletedKeyReferences, ["fake-key-1"])
+        XCTAssertTrue(try store.loadAbandonedKeyReferences().isEmpty)
+    }
+
+    func testInviteUnusableWithAPlain401OrTransportFailureNeverUnlocksANewLink() async throws {
+        let service = FakePairingService(
+            redeemOutcomes: [.inviteUnusable(apiDate: baseNow)],
+            confirmOutcomes: [.definiteRefusal(statusCode: 401, apiDate: baseNow)],
+            defaultConfirmOutcome: .unknown(apiDate: nil)
+        )
+        let (model, _, store, _, _, _) = makeHarness(service: service, monotonicStep: .seconds(500))
+
+        await model.openLink(makeLink())
+
+        guard case .unresolved(let pending, _, nil) = model.state else {
+            return XCTFail("Expected unresolved state, got \(model.state)")
+        }
+        XCTAssertTrue(pending.inviteRefusedAsUnusable)
+        XCTAssertEqual(try store.loadPendingIdentity(), pending)
         XCTAssertTrue(try store.loadAbandonedKeyReferences().isEmpty)
     }
 

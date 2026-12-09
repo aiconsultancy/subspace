@@ -65,7 +65,10 @@ retry or manage the lifecycle budget; `PairingModel` does.
   pending record or any earlier key is deleted. If that save fails, the app
   keeps the pending identity, says so and offers **Check again**.
 - A replacement link is unlocked only after `pairing-invite-unusable` and a
-  fresh `GET /api/v1/me` 401. Abandoned pending keys are deleted only after a
+  `GET /api/v1/me` 401 that the service reports as
+  `unauthorisedWithCheckedToken`: the token used the profile's audience and the
+  device clock agreed with the API's `Date` header. A plain 401 or a transport
+  failure never unlocks one. Abandoned pending keys are deleted only after a
   later pairing is confirmed.
 - Only `device-revoked` wipes the identity automatically, and only from a
   signed request. While a replacement is confirming, it concerns only the

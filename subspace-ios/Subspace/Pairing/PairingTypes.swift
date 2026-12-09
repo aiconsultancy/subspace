@@ -135,6 +135,9 @@ enum PairingCallOutcome<Value: Sendable>: Sendable {
     /// A definite 4xx other than 408 and 429 that is not one of the cases below.
     case definiteRefusal(statusCode: Int, apiDate: Date?)
     case inviteUnusable(apiDate: Date?)
+    /// A `GET /api/v1/me` 401 to a token signed with the profile's audience, sent while the device
+    /// clock agreed with the API's `Date` header. Only the service can establish both (REQ-04).
+    case unauthorisedWithCheckedToken(apiDate: Date?)
     case deviceRevoked(apiDate: Date?)
     case certificateError(PairingCertificateError)
     /// A network failure, a 5xx, a 408 or a 429: the request may or may not have taken effect.
