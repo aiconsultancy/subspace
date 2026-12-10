@@ -5,7 +5,7 @@ import XCTest
 
 final class ChannelsCoreTests: XCTestCase {
     func testEmbeddedNetworkPathIsRejected() throws {
-        let client = ChannelsClient()
+        let client = try ChannelsClient()
         defer { client.shutdown() }
 
         let config = IrcNetworkConfig(
@@ -38,7 +38,7 @@ final class ChannelsCoreTests: XCTestCase {
     }
 
     func testSaslWithoutTlsIsRejected() throws {
-        let client = ChannelsClient()
+        let client = try ChannelsClient()
         defer { client.shutdown() }
 
         let config = IrcNetworkConfig(
@@ -90,7 +90,7 @@ final class ChannelsCoreTests: XCTestCase {
         let server = try FakeIrcServer()
         defer { server.stop() }
 
-        let client = ChannelsClient()
+        let client = try ChannelsClient()
         defer { client.shutdown() }
 
         let receivedLine = expectation(description: "Observer receives formatted line and reaction")
@@ -158,7 +158,7 @@ final class ChannelsCoreTests: XCTestCase {
         defer { server.stop() }
 
         let connected = expectation(description: "Client connects before being released")
-        var client: ChannelsClient? = ChannelsClient()
+        var client: ChannelsClient? = try ChannelsClient()
         let observer = RecordingObserver { snapshot in
             snapshot.networks.contains { net in
                 guard net.id == "local", case .connected = net.status else { return false }
@@ -199,7 +199,7 @@ final class ChannelsCoreTests: XCTestCase {
         let server = try FakeIrcServer()
         defer { server.stop() }
 
-        let client = ChannelsClient()
+        let client = try ChannelsClient()
         let shutDownOnConnect = expectation(description: "Observer calls shutdown from onSnapshot")
         let observer = RecordingObserver { snapshot in
             snapshot.networks.contains { net in

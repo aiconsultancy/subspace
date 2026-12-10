@@ -25,6 +25,8 @@ pub enum ChannelsError {
     UnsupportedNetworkPath,
     #[error("Channels runtime is shut down")]
     RuntimeStopped,
+    #[error("Channels runtime could not start")]
+    RuntimeUnavailable,
     #[error("Network ID must not be empty")]
     EmptyNetworkId,
     #[error("Host must not be empty")]
@@ -335,27 +337,12 @@ impl Drop for ChannelsClient {
 #[uniffi::export]
 impl ChannelsClient {
     #[uniffi::constructor]
-    pub fn new() -> Arc<Self> {
-        let runtime = Runtime::start();
-        let inner = Arc::new(ClientInner {
-            runtime: Mutex::new(Some(runtime)),
-            model: Mutex::new(ChannelsModel::default()),
-            observer: Mutex::new(None),
-            pending_sends: Mutex::new(BTreeMap::new()),
-            next_send: AtomicU64::new(0),
-            stop: AtomicBool::new(false),
-            wake: (Mutex::new(false), Condvar::new()),
-            pump: Mutex::new(None),
-        });
-        let pump_inner = Arc::clone(&inner);
-        let handle = std::thread::Builder::new()
-            .name("subspace-mobile-channels".to_owned())
-            .spawn(move || run_pump(&pump_inner))
-            .ok();
-        if let Ok(mut pump) = inner.pump.lock() {
-            *pump = handle;
-        }
-        Arc::new(Self { inner })
+    pub fn new() -> Result<Arc<Self>, ChannelsError> {
+        Self::with_pump(|inner| {
+            std::thread::Builder::new()
+                .name("subspace-mobile-channels".to_owned())
+                .spawn(move || run_pump(&inner))
+        })
     }
 
     /// Registers or clears the observer. A new observer soon receives the
@@ -640,6 +627,32 @@ impl ChannelsClient {
 }
 
 impl ChannelsClient {
+    fn with_pump(
+        spawn: impl FnOnce(Arc<ClientInner>) -> std::io::Result<JoinHandle<()>>,
+    ) -> Result<Arc<Self>, ChannelsError> {
+        let runtime = Runtime::start();
+        let client = Self {
+            inner: Arc::new(ClientInner {
+                runtime: Mutex::new(Some(runtime)),
+                model: Mutex::new(ChannelsModel::default()),
+                observer: Mutex::new(None),
+                pending_sends: Mutex::new(BTreeMap::new()),
+                next_send: AtomicU64::new(0),
+                stop: AtomicBool::new(false),
+                wake: (Mutex::new(false), Condvar::new()),
+                pump: Mutex::new(None),
+            }),
+        };
+        // Without a pump nothing is delivered; dropping the client stops the
+        // runtime again.
+        let handle =
+            spawn(Arc::clone(&client.inner)).map_err(|_| ChannelsError::RuntimeUnavailable)?;
+        if let Ok(mut pump) = client.inner.pump.lock() {
+            *pump = Some(handle);
+        }
+        Ok(Arc::new(client))
+    }
+
     /// Checked before a change to the model that a command must follow, so
     /// a stopped runtime leaves the model as it was.
     fn ensure_running(&self) -> Result<(), ChannelsError> {
@@ -1366,7 +1379,7 @@ mod tests {
 
     #[tokio::test]
     async fn failed_write_completes_only_the_corresponding_send_as_uncertain() {
-        let client = ChannelsClient::new();
+        let client = ChannelsClient::new().unwrap();
         let (first, first_result) = tokio::sync::oneshot::channel();
         let (second, mut second_result) = tokio::sync::oneshot::channel();
         {
@@ -1396,7 +1409,7 @@ mod tests {
 
     #[tokio::test]
     async fn removing_network_completes_accepted_send_as_uncertain() {
-        let client = ChannelsClient::new();
+        let client = ChannelsClient::new().unwrap();
         let mut config = local_network_config(1);
         config.auto_connect = false;
         client.configure_networks(vec![config], vec![]).unwrap();
@@ -1425,7 +1438,7 @@ mod tests {
 
     #[test]
     fn a_send_is_answered_only_after_its_updates_are_applied() {
-        let client = ChannelsClient::new();
+        let client = ChannelsClient::new().unwrap();
         let mut config = local_network_config(1);
         config.auto_connect = false;
         client.configure_networks(vec![config], vec![]).unwrap();
@@ -1478,7 +1491,7 @@ mod tests {
 
     #[test]
     fn a_stopped_runtime_leaves_the_configuration_unchanged() {
-        let client = ChannelsClient::new();
+        let client = ChannelsClient::new().unwrap();
         let mut config = local_network_config(1);
         config.auto_connect = false;
         client.configure_networks(vec![config], vec![]).unwrap();
@@ -1494,7 +1507,7 @@ mod tests {
 
     #[test]
     fn removing_a_network_clears_its_reactions() {
-        let client = ChannelsClient::new();
+        let client = ChannelsClient::new().unwrap();
         let mut config = local_network_config(1);
         config.auto_connect = false;
         client
@@ -1628,13 +1641,19 @@ mod tests {
     }
 
     #[test]
+    fn a_pump_that_cannot_start_is_an_error() {
+        let failed = ChannelsClient::with_pump(|_| Err(std::io::Error::other("no threads")));
+        assert!(matches!(failed, Err(ChannelsError::RuntimeUnavailable)));
+    }
+
+    #[test]
     fn the_pump_expires_typing_and_takes_request_endings() {
         use subspace_irc_core::test_support::fixtures::at;
         use subspace_irc_core::test_support::requests::{
             joined, live, progress, request, room, ship,
         };
 
-        let client = ChannelsClient::new();
+        let client = ChannelsClient::new().unwrap();
         {
             let mut model = client.inner.model.lock().unwrap();
             let mut state = joined(vec![ship()]);
@@ -1677,7 +1696,7 @@ mod tests {
 
     #[test]
     fn a_stopped_runtime_leaves_history_and_read_state_unchanged() {
-        let client = ChannelsClient::new();
+        let client = ChannelsClient::new().unwrap();
         let mut config = local_network_config(1);
         config.auto_connect = false;
         client.configure_networks(vec![config], vec![]).unwrap();
@@ -1731,7 +1750,7 @@ mod tests {
     #[test]
     fn only_the_pump_delivers_snapshots_and_they_arrive_in_order() {
         let log = Arc::new(DeliveryLog::default());
-        let client = ChannelsClient::new();
+        let client = ChannelsClient::new().unwrap();
         client.set_observer(Some(Box::new(LoggingObserver(Arc::clone(&log)))));
         log.wait_until(|deliveries| deliveries.len() == 1);
 
@@ -1794,7 +1813,7 @@ mod tests {
 
     #[tokio::test]
     async fn removed_network_rejects_sends() {
-        let client = ChannelsClient::new();
+        let client = ChannelsClient::new().unwrap();
         let mut config = local_network_config(1);
         config.auto_connect = false;
         client.configure_networks(vec![config], vec![]).unwrap();
@@ -1813,7 +1832,7 @@ mod tests {
 
     #[test]
     fn late_events_cannot_restore_removed_network_buffers() {
-        let client = ChannelsClient::new();
+        let client = ChannelsClient::new().unwrap();
         let mut config = local_network_config(1);
         config.auto_connect = false;
         client.configure_networks(vec![config], vec![]).unwrap();
@@ -1838,7 +1857,7 @@ mod tests {
 
     #[test]
     fn queued_old_generation_event_cannot_restore_buffer_after_readd() {
-        let client = ChannelsClient::new();
+        let client = ChannelsClient::new().unwrap();
         let mut config = local_network_config(1);
         config.auto_connect = false;
         client
@@ -1902,7 +1921,7 @@ mod tests {
 
     #[test]
     fn fingerprint_without_tls_is_rejected() {
-        let client = ChannelsClient::new();
+        let client = ChannelsClient::new().unwrap();
         let mut config = local_network_config(1);
         config.tls = false;
         config.ca_fingerprint = Some("00".repeat(32));
@@ -1940,7 +1959,7 @@ mod tests {
 
     #[test]
     fn embedded_network_path_is_rejected() {
-        let client = ChannelsClient::new();
+        let client = ChannelsClient::new().unwrap();
         let err = client
             .configure_networks(
                 vec![IrcNetworkConfig {
@@ -2030,7 +2049,7 @@ mod tests {
         });
 
         let observer = Arc::new(TestObserver::new());
-        let client = ChannelsClient::new();
+        let client = ChannelsClient::new().unwrap();
         client.set_observer(Some(Box::new(SharedObserver(Arc::clone(&observer)))));
 
         client
@@ -2252,7 +2271,7 @@ mod tests {
 
     fn connect_to_general(port: u16) -> (Arc<ChannelsClient>, Arc<TestObserver>) {
         let observer = Arc::new(TestObserver::new());
-        let client = ChannelsClient::new();
+        let client = ChannelsClient::new().unwrap();
         client.set_observer(Some(Box::new(SharedObserver(Arc::clone(&observer)))));
         let mut config = local_network_config(port);
         config.channels = vec!["#general".to_owned()];
@@ -2416,7 +2435,7 @@ mod tests {
     fn dropping_client_without_shutdown_closes_irc_socket() {
         let (port, eof_rx, server_thread) = spawn_handshake_server();
         let observer = Arc::new(TestObserver::new());
-        let client = ChannelsClient::new();
+        let client = ChannelsClient::new().unwrap();
         client.set_observer(Some(Box::new(SharedObserver(Arc::clone(&observer)))));
         client
             .configure_networks(vec![local_network_config(port)], vec![])
@@ -2471,7 +2490,7 @@ mod tests {
         }
 
         let (port, eof_rx, server_thread) = spawn_handshake_server();
-        let client = ChannelsClient::new();
+        let client = ChannelsClient::new().unwrap();
         let (done_tx, done_rx) = mpsc::channel();
         client.set_observer(Some(Box::new(ShutdownOnConnectObserver {
             client: Arc::downgrade(&client),
@@ -2513,7 +2532,7 @@ mod tests {
         listener.set_nonblocking(true).unwrap();
         let port = listener.local_addr().unwrap().port();
 
-        let client = ChannelsClient::new();
+        let client = ChannelsClient::new().unwrap();
         let mut config = local_network_config(port);
         config.tls = false;
         config.sasl = Some(IrcSaslCredentials {
@@ -2626,7 +2645,7 @@ mod tests {
 
     #[test]
     fn invalid_ca_fingerprint_is_rejected() {
-        let client = ChannelsClient::new();
+        let client = ChannelsClient::new().unwrap();
         let mut config = local_network_config(6697);
         config.tls = true;
         config.ca_fingerprint = Some("not-a-sha256-hex".to_owned());
@@ -2641,7 +2660,7 @@ mod tests {
         let (port, fingerprint, server_thread) =
             spawn_tls_handshake_server(vec!["127.0.0.1".to_owned()]);
         let observer = Arc::new(TestObserver::new());
-        let client = ChannelsClient::new();
+        let client = ChannelsClient::new().unwrap();
         client.set_observer(Some(Box::new(SharedObserver(Arc::clone(&observer)))));
 
         let mut config = local_network_config(port);
@@ -2663,7 +2682,7 @@ mod tests {
     /// The connection error after a pinned TLS handshake fails.
     fn pinned_failure(port: u16, fingerprint: String) -> String {
         let observer = Arc::new(TestObserver::new());
-        let client = ChannelsClient::new();
+        let client = ChannelsClient::new().unwrap();
         client.set_observer(Some(Box::new(SharedObserver(Arc::clone(&observer)))));
 
         let mut config = local_network_config(port);
@@ -2801,7 +2820,7 @@ mod tests {
         });
 
         let observer = Arc::new(TestObserver::new());
-        let client = ChannelsClient::new();
+        let client = ChannelsClient::new().unwrap();
         client.set_observer(Some(Box::new(SharedObserver(Arc::clone(&observer)))));
 
         let mut config = local_network_config(port);
