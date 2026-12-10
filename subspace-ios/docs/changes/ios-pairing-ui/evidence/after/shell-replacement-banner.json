@@ -1,0 +1,10 @@
+{
+  "title": "Paired shell: failed replacement",
+  "description": "A replacement the deployment refused returns to the paired shell, where its notice stays until dismissed. iPhone (left) and iPad in landscape (right), fixture data only.",
+  "background": "#f3f5f8",
+  "panels": [
+    {
+      "image": "pair-shell-replacement-banner.png"
+    }
+  ]
+}
