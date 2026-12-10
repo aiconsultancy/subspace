@@ -2,12 +2,9 @@
 
 use gpui_kit::{App, Context, Window};
 use subspace_api_client::initiative_admin::{Initiative, Repositories, SettingsError};
-use subspace_api_client::{
-    Client,
-    initiatives::{Catalog, repositories},
-};
+use subspace_api_client::{Client, initiatives::repositories};
 
-use super::{Page, Screen};
+use super::{Page, Screen, refresh_assignments};
 
 const MAX_INITIATIVE_NAME: usize = 120;
 const MAX_DIRECT_FLEETS: usize = 100;
@@ -104,6 +101,8 @@ impl Page {
 
     fn apply_fleets(&mut self, initiative: Initiative, _: &mut Context<Self>) {
         self.remember(&initiative);
+        // Descendants can inherit this assignment. Read their summaries again on return.
+        self.catalogue_stale = true;
         let Some(detail) = self.detail_mut() else {
             return;
         };
@@ -195,10 +194,6 @@ impl Page {
         }
         self.run(label, request, refresh, apply, cx);
     }
-}
-
-fn refresh_assignments(cx: &mut App) {
-    Catalog::shared(cx).update(cx, Catalog::refresh_after_edit);
 }
 
 fn repository_name(name: &str) -> bool {

@@ -8,7 +8,11 @@ use gpui_kit::{
     AnyView, AnyWindowHandle, App, AppContext as _, Context, Entity, Subscription, Window,
 };
 use subspace_api_client::initiative_admin::{Fleet, Initiative, Repositories, SettingsError};
-use subspace_api_client::{Client, model::Me};
+use subspace_api_client::{
+    Client,
+    initiatives::{Catalog, repositories},
+    model::Me,
+};
 use subspace_framework::{lucide::IconName, shell::SettingsExtension};
 
 const ID: &str = "initiatives";
@@ -120,6 +124,7 @@ struct Page {
     error: Option<String>,
     confirmation: Option<&'static str>,
     reload_needed: bool,
+    catalogue_stale: bool,
     started: bool,
 }
 
@@ -135,6 +140,7 @@ impl Page {
             error: None,
             confirmation: None,
             reload_needed: false,
+            catalogue_stale: false,
             started: false,
         }
     }
@@ -143,8 +149,14 @@ impl Page {
         if self.busy.is_some() {
             return;
         }
+        let recovering = self.reload_needed;
+        let edited = match &self.screen {
+            Screen::Detail { id, .. } if recovering => Some(id.clone()),
+            _ => None,
+        };
         self.screen = Screen::List;
         self.catalogue = None;
+        self.catalogue_stale = false;
         self.client = None;
         self.reset_feedback();
         let client = match Client::new() {
@@ -159,13 +171,21 @@ impl Page {
         self.run(
             "Loading initiatives…",
             Catalogue::load,
-            |_, _| {},
+            move |_, cx| {
+                if recovering {
+                    refresh_after_reload(edited.as_deref(), cx);
+                }
+            },
             |page, catalogue, _| page.catalogue = Some(catalogue),
             cx,
         );
     }
 
     fn open(&mut self, id: String, cx: &mut Context<Self>) {
+        self.load_detail(id, false, cx);
+    }
+
+    fn load_detail(&mut self, id: String, refresh_spaces: bool, cx: &mut Context<Self>) {
         if self.busy.is_some() || !self.connected(cx) {
             return;
         }
@@ -176,8 +196,13 @@ impl Page {
         self.run(
             "Loading initiative…",
             move |client| client.initiative_settings(&id),
-            |_, _| {},
-            |page, result, _| {
+            move |(initiative, _), cx| {
+                if refresh_spaces {
+                    refresh_after_reload(Some(&initiative.id), cx);
+                }
+            },
+            move |page, result, _| {
+                page.catalogue_stale |= refresh_spaces;
                 page.remember(&result.0);
                 if let Screen::Detail { data, .. } = &mut page.screen {
                     *data = Some(Box::new(Detail::new(result)));
@@ -274,5 +299,16 @@ impl Page {
                 self.error = Some(error.to_string());
             }
         }
+    }
+}
+
+fn refresh_assignments(cx: &mut App) {
+    Catalog::shared(cx).update(cx, Catalog::refresh_after_edit);
+}
+
+fn refresh_after_reload(initiative: Option<&str>, cx: &mut App) {
+    refresh_assignments(cx);
+    if let Some(initiative) = initiative {
+        repositories::refresh_after_edit(initiative, cx);
     }
 }

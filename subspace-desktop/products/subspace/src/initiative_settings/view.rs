@@ -202,7 +202,7 @@ impl Page {
         )
         .disabled(self.busy.is_some())
         .on_click(cx.listener(|page, _, _, cx| {
-            if page.reload_needed && matches!(page.screen, Screen::Create) {
+            if page.catalogue_stale || page.reload_needed {
                 page.load_catalogue(cx);
             } else {
                 page.screen = Screen::List;
@@ -223,7 +223,7 @@ impl Page {
         .disabled(self.busy.is_some())
         .on_click(cx.listener(move |page, _, _, cx| {
             if let Some(id) = &id {
-                page.open(id.clone(), cx);
+                page.load_detail(id.clone(), true, cx);
             } else {
                 page.load_catalogue(cx);
             }
