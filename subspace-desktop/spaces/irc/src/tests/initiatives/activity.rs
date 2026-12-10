@@ -52,7 +52,7 @@ fn snapshot(collected: bool, output: &str) -> AgentActivity {
          "status": "completed", "text": "Earlier reply"}
     ]);
     serde_json::from_value(json!({
-        "agent": {"id": "aurora-lyra", "role": "captain", "backend": "opencode",
+        "agent": {"id": "aurora-lark", "role": "captain", "backend": "opencode",
                   "collected": collected},
         "turns": [turn("t-old", "completed", 0, done), turn("t-now", "running", 1, running)],
         "cursor": {"generation": "g1", "seq": 5}
@@ -99,7 +99,7 @@ fn refresh(board: &Entity<Irc>, cx: &mut VisualTestContext) {
     });
 }
 
-/// The live Ship tab of `#aurora-lyra` with its turns open.
+/// The live Ship tab of `#aurora-lark` with its turns open.
 fn opened(cx: &mut TestAppContext) -> (Entity<Irc>, &mut VisualTestContext) {
     let (board, hub, cx) = ship(cx);
     set_fleet(&hub, live(), cx);
@@ -272,7 +272,7 @@ fn the_end_of_a_long_tool_output_is_in_reach(cx: &mut TestAppContext) {
 /// A snapshot of one running turn, `t-now`, with `items`.
 fn running(items: Value) -> AgentActivity {
     serde_json::from_value(json!({
-        "agent": {"id": "aurora-lyra", "role": "captain", "backend": "opencode",
+        "agent": {"id": "aurora-lark", "role": "captain", "backend": "opencode",
                   "collected": true},
         "turns": [turn("t-now", "running", 0, items)],
         "cursor": {"generation": "g1", "seq": 5}

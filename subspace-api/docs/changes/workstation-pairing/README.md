@@ -86,11 +86,11 @@ symlink). It has no HTTP route. A request looks like this:
   "rearAdmiral": { "name": "atlas", "ircNick": "atlas", "model": "example-model" },
   "captains": [
     {
-      "name": "vega",
-      "ircNick": "vega",
+      "name": "vireo",
+      "ircNick": "vireo",
       "model": "example-model",
-      "ship": "Vega",
-      "channel": "#vega"
+      "ship": "Vireo",
+      "channel": "#vireo"
     }
   ],
   "repositories": ["example/repository"]

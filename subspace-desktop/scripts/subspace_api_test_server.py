@@ -278,15 +278,15 @@ def seed_issues(now):
 # these issues under the same numbers, titles and states. Every person,
 # captain and repository is fictional.
 FLEET_PEOPLE = dict(mira='Mira Fenwick', tavi='Tavi Quill', sela='Sela Bracken')
-FLEET_CAPTAINS = {'lyra': ('aurora-lyra', 'aurora'), 'orion': ('aurora-orion', 'aurora'),
-                  'castor': ('aurora-castor', 'aurora'), 'vega': ('aurora-vega', 'aurora'),
+FLEET_CAPTAINS = {'lark': ('aurora-lark', 'aurora'), 'ouzel': ('aurora-ouzel', 'aurora'),
+                  'castor': ('aurora-castor', 'aurora'), 'vireo': ('aurora-vireo', 'aurora'),
                   'rigel': ('borealis-rigel', 'borealis')}
 # --fleet: the aurora fleet's initiative, so Channels knows its roles: on the
 # fleet's connection (any loopback one in a capture) the API's agents give
 # each rank by IRC nick: aurora-admiral is the rear admiral (named
-# admiral-vance, so no name rule could guess it), aurora-lyra, aurora-orion,
-# aurora-castor and aurora-vega are the captains of the ships Lyra, Orion,
-# Castor and Vega (a captain is named by its ship), and Wren is Lyra's crew.
+# admiral-vance, so no name rule could guess it), aurora-lark, aurora-ouzel,
+# aurora-castor and aurora-vireo are the captains of the ships Lark, Ouzel,
+# Castor and Vireo (a captain is named by its ship), and Wren is Lark's crew.
 # The fleet records #aurora-starbase and #aurora-command; each captain's ship
 # channel is the standard #<nick>. Never selected, so it joins nothing. Its
 # Fleet API address is the Fleet API fixture's default port unless
@@ -296,14 +296,14 @@ FLEET_AGENTS = [dict(userId='fixture-agent-admiral', name='admiral-vance', rank=
                      ship=None, ircNick='aurora-admiral', shipChannel=None, available=True)] + [
     dict(userId=f'fixture-agent-{code}', name=f'aurora-{code}', rank='captain', shipId=f'fixture-ship-{code}',
          ship=code.title(), ircNick=f'aurora-{code}', shipChannel=None, available=True)
-    for code in ('castor', 'lyra', 'orion', 'vega')] + [
-    dict(userId='fixture-agent-wren', name='Wren', rank='crew', shipId='fixture-ship-lyra', ship='Lyra',
+    for code in ('castor', 'lark', 'ouzel', 'vireo')] + [
+    dict(userId='fixture-agent-wren', name='Wren', rank='crew', shipId='fixture-ship-lark', ship='Lark',
          ircNick=None, shipChannel=None, available=True)]
 FLEET_INITIATIVE = dict(
-    id='5d1f0c2e-5b7a-4f0e-9a51-2a8f3c6d7e10', name='Fallow Reach', channels='#aurora-starbase, #aurora-lyra',
+    id='5d1f0c2e-5b7a-4f0e-9a51-2a8f3c6d7e10', name='Fallow Reach', channels='#aurora-starbase, #aurora-lark',
     fleetId='aurora', fleet=dict(id='aurora', slug='aurora', name='Aurora', ircHost='irc.example.test', ircPort=6697,
                                  ircTls=True, ircWebsocketUrl=None, rearAdmiralName='admiral-vance',
-                                 captainNames=['aurora-castor', 'aurora-lyra', 'aurora-orion', 'aurora-vega'],
+                                 captainNames=['aurora-castor', 'aurora-lark', 'aurora-ouzel', 'aurora-vireo'],
                                  vmHost=None, fleetApiUrl=FLEET_API_URL,
                                  starbaseChannel='#aurora-starbase', commandChannel='#aurora-command',
                                  agents=FLEET_AGENTS,
@@ -333,31 +333,31 @@ FLEET_PROJECTS = (
         ('Document the telemetry frame format', 'completed', 'docs', 4, None, 'sela', dict(e=2, c=2, p=(0, 1))),
         ('Retry telemetry uploads with backoff', 'triage', 'bug', 2, None, None, dict(c=1, p=(1, 0))),
         ('Capture a chart-pan baseline on the pilot laptop', 'completed', 'performance', 3, 1, 'tavi', dict(e=2, c=4)),
-        ('Cancel tile decodes that leave the viewport', 'started', 'performance', 2, 1, 'lyra', dict(e=3, d=2, c=5, p=(1, 0))),
+        ('Cancel tile decodes that leave the viewport', 'started', 'performance', 2, 1, 'lark', dict(e=3, d=2, c=5, p=(1, 0))),
         ('Label unconfirmed burns in the route preview', 'unstarted', 'design', 2, 2, 'sela', dict(e=3, d=8, p=(1, 0))),
         ('Retire the legacy route wizard', 'canceled', 'feature', 4, None, None, dict(c=2)),
         ('Route editor jumps when panning across a seam', 'duplicate', 'bug', 3, None, None, dict(c=1)),
-        ('Tab from a chart marker to the burn summary', 'started', 'design', 2, None, 'lyra', dict(e=3, d=5, c=2, p=(1, 0))),
+        ('Tab from a chart marker to the burn summary', 'started', 'design', 2, None, 'lark', dict(e=3, d=5, c=2, p=(1, 0))),
         ('Make the training route available offline', 'backlog', 'reliability', 4, None, 'tavi', dict(e=5)),
         ('Pan inertia overshoots on trackpads', 'triage', 'bug', 3, None, None, dict(c=2)),
-        ('Show sector names on the minimap', 'unstarted', 'feature', 3, None, 'lyra', dict(e=2, d=10)),
+        ('Show sector names on the minimap', 'unstarted', 'feature', 3, None, 'lark', dict(e=2, d=10)),
         ('Remember the last chart zoom per route', 'unstarted', 'feature', 4, None, None, dict(e=1)),
-        ('Telemetry parser rejects empty checksums', 'completed', 'bug', 2, None, 'lyra', dict(e=1, c=3, p=(0, 1))),
+        ('Telemetry parser rejects empty checksums', 'completed', 'bug', 2, None, 'lark', dict(e=1, c=3, p=(0, 1))),
         ('Export the route as a printable briefing', 'canceled', 'feature', 4, None, None, dict()),
         ('Chart stalls when crossing sector seams', 'duplicate', 'performance', 3, None, None, dict(c=1)),
         ('Recentre the chart on the ship with one key', 'started', 'design', 3, None, 'sela', dict(e=2, d=1, c=1)),
         ('Burn summary announces the fuel reserve twice', 'triage', 'bug', 2, None, None, dict(c=1)),
     )),
     ('MAP', 'Sector atlas', 'sela', (
-        ('Show the survey corridor at every zoom level', 'started', 'design', 2, None, 'orion', dict(e=5, d=4, c=4, p=(1, 0))),
-        ('Pick atlas label density by zoom band', 'unstarted', 'design', 2, 1, 'orion', dict(e=3, d=7)),
+        ('Show the survey corridor at every zoom level', 'started', 'design', 2, None, 'ouzel', dict(e=5, d=4, c=4, p=(1, 0))),
+        ('Pick atlas label density by zoom band', 'unstarted', 'design', 2, 1, 'ouzel', dict(e=3, d=7)),
         ('Record the high-contrast map palette', 'completed', 'docs', 3, 1, 'sela', dict(e=1, c=2)),
         ('Detect outdated sector packs at startup', 'unstarted', 'reliability', 2, None, None, dict(e=3)),
         ('Cache the last viewed sector', 'backlog', 'feature', 3, None, None, dict(e=2)),
         ('Investigate clipped labels on narrow windows', 'triage', 'bug', 2, None, None, dict(c=3)),
         ('Keyboard shortcuts for layer toggles', 'backlog', 'feature', 4, None, None, dict(e=3)),
         ('Move the scale bar above the annotation tray', 'completed', 'design', 3, None, 'sela', dict(e=1, p=(0, 1))),
-        ('Reject route manifests with mismatched atlas versions', 'started', 'reliability', 2, None, 'orion', dict(e=3, d=2, c=2, p=(1, 0))),
+        ('Reject route manifests with mismatched atlas versions', 'started', 'reliability', 2, None, 'ouzel', dict(e=3, d=2, c=2, p=(1, 0))),
         ('Drop the separate night palette preview', 'canceled', 'design', 4, None, None, dict()),
         ('Compare tile cache hit rates after warm-up', 'completed', 'performance', 3, None, 'tavi', dict(e=2, c=1)),
         ('Surface route provenance in the atlas', 'backlog', 'feature', 4, None, None, dict(e=5)),
@@ -379,18 +379,18 @@ FLEET_PROJECTS = (
         ('Alert fires twice on the 09:42 replay', 'duplicate', 'bug', 3, None, None, dict(c=1)),
     )),
     ('RELAY', 'Relay handover', 'mira', (
-        ('Recover queued frames after a relay swap', 'started', 'reliability', 1, None, 'orion', dict(e=8, d=2, c=8, p=(1, 1))),
-        ('Add sequence counters to the handover dashboard', 'completed', 'feature', 2, 1, 'orion', dict(e=2, c=2, p=(0, 1))),
-        ('Replay a duplicate acknowledgement in the simulator', 'started', 'bug', 2, 1, 'orion', dict(e=3, d=1, c=4, p=(1, 0))),
+        ('Recover queued frames after a relay swap', 'started', 'reliability', 1, None, 'ouzel', dict(e=8, d=2, c=8, p=(1, 1))),
+        ('Add sequence counters to the handover dashboard', 'completed', 'feature', 2, 1, 'ouzel', dict(e=2, c=2, p=(0, 1))),
+        ('Replay a duplicate acknowledgement in the simulator', 'started', 'bug', 2, 1, 'ouzel', dict(e=3, d=1, c=4, p=(1, 0))),
         ('Cap the retry queue on slow relays', 'unstarted', 'performance', 2, None, None, dict(e=3, d=12)),
-        ('Publish the pilot handover runbook', 'completed', 'docs', 3, None, 'vega', dict(e=2, c=1)),
+        ('Publish the pilot handover runbook', 'completed', 'docs', 3, None, 'vireo', dict(e=2, c=1)),
         ('Show when the backup relay last responded', 'started', 'design', 3, None, 'castor', dict(e=2, d=4, c=1)),
         ('Retry a stale DNS lookup after stand-down', 'triage', 'bug', 2, None, None, dict(c=1)),
         ('Prototype peer-to-peer relay discovery', 'canceled', 'feature', 4, None, None, dict(c=3)),
         ('Limit simultaneous handover candidates', 'backlog', 'reliability', 3, None, None, dict(e=3)),
         ('Write an operator checklist for clean rollback', 'unstarted', 'docs', 2, None, 'mira', dict(e=2, d=5)),
         ('Track reconnect time at the 95th percentile', 'backlog', 'performance', 3, None, None, dict(e=3)),
-        ('Replay edge-case sequence gaps during rollout', 'completed', 'reliability', 2, None, 'orion', dict(e=3, c=2)),
+        ('Replay edge-case sequence gaps during rollout', 'completed', 'reliability', 2, None, 'ouzel', dict(e=3, c=2)),
     )),
 )
 FLEET_ISSUES = tuple((f'{key}-{number}', title, kind, assignee)
@@ -408,7 +408,7 @@ FLT_ASSIGNEES = {'FLT-198': 'Rosa Fixture', 'FLT-205': 'Jo Fixture', 'FLT-212': 
 FLEET_DECISIONS = (
     ('NAV', 'two-workers', 'Keep two tile workers on the pilot console', 'superseded', 16, (1, 6), 'mira',
      ('performance',), 'Flight operations runs the pilot on a shared laptop.'),
-    ('NAV', 'viewport-pool', 'Size the tile pool to the current viewport', 'accepted', 9, (1, 7), 'lyra',
+    ('NAV', 'viewport-pool', 'Size the tile pool to the current viewport', 'accepted', 9, (1, 7), 'lark',
      ('performance',), 'A bounded adaptive pool reduced panning stalls without holding obsolete frames.'),
     ('NAV', 'drift-overlay', 'Show drift as a separate route overlay', 'proposed', 4, (2, 8), 'sela',
      ('design', 'navigation'), 'Operators need to compare the planned and corrected path in one view.'),
@@ -422,11 +422,11 @@ FLEET_DECISIONS = (
      ('performance',), 'Reports over six hours of samples exceed the request timeout.'),
     ('MAP', 'route-layer', 'Pin the route layer across zoom bands', 'accepted', 7, (1, 2), 'sela',
      ('design',), 'The survey crew uses the corridor to orient themselves before reading place names.'),
-    ('MAP', 'night-preview', 'Offer a separate night palette preview', 'rejected', 8, (10,), 'orion',
+    ('MAP', 'night-preview', 'Offer a separate night palette preview', 'rejected', 8, (10,), 'ouzel',
      ('design',), 'The theme picker already offers the approved dark map.'),
-    ('RELAY', 'immediate-replay', 'Replay pending frames as soon as the backup relay connects', 'rejected', 6, (1, 3), 'orion',
+    ('RELAY', 'immediate-replay', 'Replay pending frames as soon as the backup relay connects', 'rejected', 6, (1, 3), 'ouzel',
      ('handover',), 'Waiting for the acknowledgement window avoids duplicate traffic at the receivers.'),
-    ('RELAY', 'hold-rollout', 'Hold the handover rehearsal at 25% traffic', 'proposed', 1, (1, 10), 'orion',
+    ('RELAY', 'hold-rollout', 'Hold the handover rehearsal at 25% traffic', 'proposed', 1, (1, 10), 'ouzel',
      ('handover', 'rollout'), 'One retransmission appeared in the simulated far-side relay.'),
     ('RELAY', 'manual-handover', 'Hand over relays manually during rehearsals', 'superseded', 14, (1,), 'mira',
      ('handover',), 'Operators wanted to watch every swap during the first rehearsal.'),
@@ -448,7 +448,7 @@ FLEET_COMMENTS = {
                          'Trace attached to the pull request.'),
               ('tavi', 'Matches the baseline from NAV-6. Leaving the cold pass as the gate.')),
     'RELAY-1': (('mira', 'Hold the rollout at 25% until the rollback run completes.'),
-                ('orion', 'Rollback run queued for the Fallow Reach rehearsal; no lost frames so far.')),
+                ('ouzel', 'Rollback run queued for the Fallow Reach rehearsal; no lost frames so far.')),
 }
 FLEET_RELATIONS = {'NAV-1': ('NAV-18', 'MAP-11'), 'NAV-18': ('NAV-1',)}
 # The GitHub fixture's repositories, and the numbers of its pull requests.
@@ -465,7 +465,7 @@ def fleet_person(code):
     if code in FLEET_PEOPLE:
         return person(FLEET_PEOPLE[code])
     name, fleet = FLEET_CAPTAINS[code]
-    # A captain is its ship: nick aurora-lyra is the captain of the ship Lyra.
+    # A captain is its ship: nick aurora-lark is the captain of the ship Lark.
     return dict(person(name), kind='agent', agent=dict(rank='captain', fleet=fleet, ship=code.title()))
 
 
@@ -1481,7 +1481,7 @@ class FixtureServer(ThreadingHTTPServer):
                         context='The new search is ready for testers.',
                         why='A pilot gives us real feedback with an easy rollback.',
                         alternatives='',
-                        recorderIrcAccount='aurora-lyra',
+                        recorderIrcAccount='aurora-lark',
                         chatExpiresAt=(datetime.now(timezone.utc) + timedelta(
                             minutes=15 if decision_scenario == 'choices' else -1,
                         )).isoformat(),

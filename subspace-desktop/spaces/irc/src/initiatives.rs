@@ -582,7 +582,7 @@ mod tests {
             serde_json::from_value(serde_json::json!([
                 {"id": "one", "name": "One", "channels": "#aurora-starbase", "fleetId": "aurora",
                  "fleet": {"id": "aurora", "slug": "aurora", "ircHost": "irc.example.com",
-                           "ircPort": 6697, "ircTls": true, "captainNames": ["Lyra"]}},
+                           "ircPort": 6697, "ircTls": true, "captainNames": ["Lark"]}},
                 {"id": "two", "name": "Two", "channels": "#local", "fleetId": null, "fleet": null}
             ]))
             .unwrap();
@@ -612,7 +612,7 @@ mod tests {
         let fleet = serde_json::json!({
             "id": "aurora", "slug": "aurora", "ircHost": "irc.example.com", "ircPort": 6697,
             "ircTls": true,
-            "agents": [{"name": "Lyra", "rank": "captain", "ircNick": "aurora-lyra",
+            "agents": [{"name": "Lark", "rank": "captain", "ircNick": "aurora-lark",
                         "available": true}]
         });
         let initiatives: Vec<subspace_api_client::model::MemberInitiative> =
@@ -630,7 +630,7 @@ mod tests {
         assert_eq!(held.len(), 2, "one per initiative");
         let roster = crate::fleet::Roster::for_catalogue(&held, true);
         assert_eq!(
-            roster.rank("aurora-lyra"),
+            roster.rank("aurora-lark"),
             Some(crate::fleet::Rank::Captain),
             "the shared fleet is no clash with itself"
         );
@@ -660,9 +660,9 @@ mod tests {
                 "fleet": {"id": "aurora", "slug": "aurora",
                           "ircHost": "irc.example.test", "ircPort": 6697, "ircTls": true,
                           "starbaseChannel": "#aurora-starbase", "commandChannel": "#aurora-command",
-                          "agents": [{"name": "Lyra", "rank": "captain", "ircNick": "aurora-lyra",
-                                      "shipChannel": "#aurora-lyra"}],
-                          "ships": [{"id": "s1", "name": "Lattice", "channel": "#aurora-lyra"},
+                          "agents": [{"name": "Lark", "rank": "captain", "ircNick": "aurora-lark",
+                                      "shipChannel": "#aurora-lark"}],
+                          "ships": [{"id": "s1", "name": "Lattice", "channel": "#aurora-lark"},
                                     {"id": "s2", "name": "Plover", "channel": null}]}
             }))
             .unwrap();
@@ -671,7 +671,7 @@ mod tests {
             [
                 "#aurora-starbase",
                 "#aurora-command",
-                "#aurora-lyra",
+                "#aurora-lark",
                 "#aurora-nav"
             ],
             "the fleet's first, each once ignoring case, then the initiative's own"
@@ -680,7 +680,7 @@ mod tests {
             serde_json::from_value(serde_json::json!({
                 "id": "two", "name": "Two", "channels": "#local", "fleetId": "aurora",
                 "fleet": {"id": "aurora", "slug": "aurora",
-                          "agents": [{"name": "Lyra", "rank": "captain", "ircNick": "aurora-lyra"}]}
+                          "agents": [{"name": "Lark", "rank": "captain", "ircNick": "aurora-lark"}]}
             }))
             .unwrap();
         assert_eq!(

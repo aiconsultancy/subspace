@@ -17,7 +17,7 @@ import { isolatedDatabase, lockWaiters, testDatabase } from "./entra-stack";
 
 const reserved = new Set<string>();
 
-function spec(organisation: string, slug = "locks", ships = ["Vega"]) {
+function spec(organisation: string, slug = "locks", ships = ["Vireo"]) {
   return {
     organisation,
     owner: { name: "Aubrey Example", email: "aubrey@example.com" },
@@ -134,7 +134,7 @@ describe.skipIf(!testDatabase)(
         first.initiativeId,
       ]);
       const [rerun, ship] = await interleave(
-        shipLock(first.fleetId, "Vega"),
+        shipLock(first.fleetId, "Vireo"),
         () => provision(input),
         () => run(createShip(owner, first.fleetId, "Other")),
       );
@@ -151,8 +151,8 @@ describe.skipIf(!testDatabase)(
       const first = await provision(input);
       const owner = await member(first.ownerId);
       const [rerun, ship] = await interleave(
-        shipLock(first.fleetId, "Vega"),
-        () => provision(spec("locks-ship", "ship", ["Vega", "Newship"])),
+        shipLock(first.fleetId, "Vireo"),
+        () => provision(spec("locks-ship", "ship", ["Vireo", "Newship"])),
         () => run(createShip(owner, first.fleetId, "Newship")),
       );
       noDeadlock([rerun!, ship!]);

@@ -19,7 +19,7 @@ fn board(cx: &mut TestAppContext) -> (Entity<Irc>, Entity<Hub>, &mut VisualTestC
     let mut events = channel_events();
     events.push(Event::ChannelList {
         network: network_id(),
-        channels: ["#rust", "#subspace", "#aurora-lyra"]
+        channels: ["#rust", "#subspace", "#aurora-lark"]
             .map(|name| ListedChannel {
                 name: name.into(),
                 users: 7,
@@ -56,7 +56,7 @@ fn an_unjoined_channel_is_greyed_and_its_menu_joins_and_opens_it(cx: &mut TestAp
         let board = board.read(cx);
         let rows = &board.list().groups()[0].rows;
         let titles: Vec<&str> = rows.iter().map(|row| row.title.as_ref()).collect();
-        assert_eq!(titles, ["#subspace", "#aurora-lyra", "#rust"]);
+        assert_eq!(titles, ["#subspace", "#aurora-lark", "#rust"]);
         assert!(
             board
                 .group_captions(&board.list().groups()[0], cx)

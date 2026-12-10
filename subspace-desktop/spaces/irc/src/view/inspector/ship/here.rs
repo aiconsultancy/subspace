@@ -56,7 +56,7 @@ pub(super) fn section(here: &[String], cx: &App) -> Option<AnyElement> {
     )
 }
 
-/// `aurora-lyra, mira, tavi and 2 others`.
+/// `aurora-lark, mira, tavi and 2 others`.
 fn here_line(here: &[String]) -> String {
     let named = here
         .iter()

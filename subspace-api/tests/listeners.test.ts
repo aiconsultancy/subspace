@@ -23,9 +23,9 @@ const created = new Date("2026-11-02T09:00:00.000Z");
 const captain: Member = {
   id: "00000000-0000-4000-8000-000000000011",
   organisationId: "00000000-0000-4000-8000-000000000001",
-  subject: "orion@agents.example.com",
+  subject: "ouzel@agents.example.com",
   email: null,
-  displayName: "Orion",
+  displayName: "Ouzel",
   role: "member",
   tokenRole: null,
   active: true,
@@ -35,8 +35,8 @@ const captain: Member = {
   agentShipId: null,
   agentShip: null,
   agentModel: "example-model",
-  agentIrcNick: "orion",
-  username: "orion",
+  agentIrcNick: "ouzel",
+  username: "ouzel",
   registeredById: "00000000-0000-4000-8000-0000000000ff",
   deactivatedById: null,
   deactivatedAt: null,
@@ -67,7 +67,7 @@ const shared = stubResources(stub);
 const directory = Layer.succeed(
   AgentDirectory,
   AgentDirectory.of({
-    find: (reference) => Effect.succeed(reference.toLowerCase() === "orion" ? [captain] : []),
+    find: (reference) => Effect.succeed(reference.toLowerCase() === "ouzel" ? [captain] : []),
   }),
 );
 
@@ -116,7 +116,7 @@ function call(
     signal: AbortSignal.timeout(5000),
   });
 }
-const agent = { "X-Subspace-Agent": "Orion" };
+const agent = { "X-Subspace-Agent": "Ouzel" };
 
 describe("the API process with both listeners", () => {
   test("the agent port serves no sign-in, documentation, webhook or administrator route", async () => {
@@ -174,7 +174,7 @@ describe("the API process with both listeners", () => {
       ).status,
     ).toBe(401);
     const hook = (headers: Record<string, string>) =>
-      call(mainPort, "/api/v1/irc/authenticate", "POST", headers, { accountName: "orion" });
+      call(mainPort, "/api/v1/irc/authenticate", "POST", headers, { accountName: "ouzel" });
     expect((await hook({})).status).toBe(401);
     expect((await hook({ Authorization: "Bearer wrong-token" })).status).toBe(401);
     // The agent header grants nothing here either.

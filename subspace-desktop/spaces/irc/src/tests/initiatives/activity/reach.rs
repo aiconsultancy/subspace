@@ -185,7 +185,7 @@ fn step(status: &str, tokens: Value) -> AgentActivity {
     let items = json!([{"id": "i2", "kind": "step", "seq": 6, "startedAt": 1,
                         "updatedAt": 2, "status": "completed", "tokens": tokens}]);
     serde_json::from_value(json!({
-        "agent": {"id": "aurora-lyra", "role": "captain", "backend": "opencode",
+        "agent": {"id": "aurora-lark", "role": "captain", "backend": "opencode",
                   "collected": true},
         "turns": [turn("t-now", status, 0, items)],
         "cursor": {"generation": "g1", "seq": 5}

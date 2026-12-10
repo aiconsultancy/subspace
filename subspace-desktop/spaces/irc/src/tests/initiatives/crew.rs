@@ -99,7 +99,7 @@ fn thread_tab_pauses_refresh_until_the_ship_tab_returns(cx: &mut TestAppContext)
         assert!(crew_read_visible_for_test(board));
     });
     board.update_in(cx, |board, window, cx| {
-        crate::thread::open(board, &channel("#aurora-lyra"), "root".into(), window, cx);
+        crate::thread::open(board, &channel("#aurora-lark"), "root".into(), window, cx);
         assert!(!crew_read_visible_for_test(board));
     });
     cx.update(|window, cx| window.click(SHIP, cx));
@@ -141,7 +141,7 @@ fn an_expanded_roster_opens_the_thirtieth_member(cx: &mut TestAppContext) {
     board.update(cx, crate::live::watch::sync);
     settle(cx);
     let mut snapshot = crate::live::tests::snapshot();
-    let members = &mut snapshot.ships.get_mut("aurora-lyra").unwrap().crew_members;
+    let members = &mut snapshot.ships.get_mut("aurora-lark").unwrap().crew_members;
     *members = (1..=30)
         .map(|i| {
             let mut member = subspace_client_fleet::model::CrewMember::default();
@@ -165,7 +165,7 @@ fn an_expanded_roster_opens_the_thirtieth_member(cx: &mut TestAppContext) {
         assert_eq!(window.find(LAST).focused(), Some(true));
         window.click(LAST, cx);
     });
-    let detail = snapshot.ships.get_mut("aurora-lyra").unwrap();
+    let detail = snapshot.ships.get_mut("aurora-lark").unwrap();
     detail.crew_members[29].contexts =
         serde_json::from_str(r#"[{"current":{"id":"task-chart","summary":"Chart the coast"}}]"#)
             .unwrap();
@@ -208,7 +208,7 @@ fn partial_roster(cx: &mut TestAppContext, detail_stale: bool) -> &mut VisualTes
         .collect::<Vec<_>>();
     let detail: subspace_client_fleet::model::ShipDetail =
         serde_json::from_value(serde_json::json!({
-            "id": "aurora-lyra", "available": true, "detailStale": detail_stale,
+            "id": "aurora-lark", "available": true, "detailStale": detail_stale,
             "crew": {"people": 20, "busy": 0, "queued": 0, "partial": true},
             "crewMembers": members,
         }))
@@ -266,7 +266,7 @@ fn back_to_ship_focuses_the_ship_tab_when_no_crew_row_remains(cx: &mut TestAppCo
     let mut snapshot = crate::live::tests::snapshot();
     snapshot
         .ships
-        .get_mut("aurora-lyra")
+        .get_mut("aurora-lark")
         .unwrap()
         .crew_members
         .clear();

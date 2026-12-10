@@ -87,7 +87,7 @@ fn a_row_is_named_with_every_fact_its_lanes_show() {
             Default::default()
         ),
         "Read the relay position after the correction is applied, Accepted, D-00002-NAV, \
-         made by aurora-lyra · captain, decided 19 November 2026, supersedes, \
+         made by aurora-lark · captain, decided 19 November 2026, supersedes, \
          2 linked issues"
     );
 }

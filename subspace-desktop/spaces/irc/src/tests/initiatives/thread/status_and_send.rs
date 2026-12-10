@@ -5,7 +5,7 @@ fn officers_share_a_status_under_the_message_in_both_views(cx: &mut TestAppConte
     cx.update(|cx| cx.set_reduce_motion(true));
     let (board, hub, cx) = ship(cx);
     let mut root = asked();
-    root.text = "@aurora-lyra @nova please check the release together.".into();
+    root.text = "@aurora-lark @nova please check the release together.".into();
     let mut live = progress("tool", 7);
     live.time = near_expiry();
     let mut done = progress("completed", 8);
@@ -26,7 +26,7 @@ fn officers_share_a_status_under_the_message_in_both_views(cx: &mut TestAppConte
         let status = window.find("irc-status:ask1");
         assert_eq!(
             status.label(),
-            Some("aurora-lyra: Using a tool. nova: Done · 1 reply. Opens the thread")
+            Some("aurora-lark: Using a tool. nova: Done · 1 reply. Opens the thread")
         );
         window.click("irc-status:ask1", cx);
     });
@@ -38,7 +38,7 @@ fn officers_share_a_status_under_the_message_in_both_views(cx: &mut TestAppConte
         let thread = window.within("irc-thread");
         assert_eq!(
             thread.find("irc-status:ask1").label(),
-            Some("aurora-lyra: Using a tool. nova: Done")
+            Some("aurora-lark: Using a tool. nova: Done")
         );
     });
 
@@ -52,7 +52,7 @@ fn officers_share_a_status_under_the_message_in_both_views(cx: &mut TestAppConte
         let thread = window.within("irc-thread");
         assert_eq!(
             thread.find("irc-status:ask1").label(),
-            Some("aurora-lyra: Thinking. nova: Done")
+            Some("aurora-lark: Thinking. nova: Done")
         );
     });
     assert_status_ages(cx);
@@ -74,12 +74,12 @@ fn assert_status_ages(cx: &mut VisualTestContext) {
         let transcript = window.within("irc-transcript-viewport");
         assert_eq!(
             transcript.find("irc-status:ask1").label(),
-            Some("aurora-lyra: Stale. nova: Done · 1 reply. Opens the thread")
+            Some("aurora-lark: Stale. nova: Done · 1 reply. Opens the thread")
         );
         let thread = window.within("irc-thread");
         assert_eq!(
             thread.find("irc-status:ask1").label(),
-            Some("aurora-lyra: Stale. nova: Done")
+            Some("aurora-lark: Stale. nova: Done")
         );
     });
 }

@@ -20,7 +20,7 @@ fn network(caps: &[&str]) -> Network {
 
 #[test]
 fn replies_use_the_original_irc_id_and_allow_literal_slashes() {
-    let room = channel("#aurora-lyra");
+    let room = channel("#aurora-lark");
     let tagged = network(&[MESSAGE_TAGS]);
     assert_eq!(
         command(&room, "first", "//etc/hosts is fine", true, Some(&tagged)),
@@ -37,7 +37,7 @@ fn command_text_never_runs_from_a_reply() {
     let tagged = network(&[MESSAGE_TAGS]);
     for text in [" /msg mira hello", "/ready NAV-2", "/part"] {
         assert_eq!(
-            command(&channel("#aurora-lyra"), "first", text, true, Some(&tagged)),
+            command(&channel("#aurora-lark"), "first", text, true, Some(&tagged)),
             Err(COMMAND)
         );
     }
@@ -45,7 +45,7 @@ fn command_text_never_runs_from_a_reply() {
 
 #[test]
 fn replies_wait_for_a_loaded_message_and_the_server_capability() {
-    let room = channel("#aurora-lyra");
+    let room = channel("#aurora-lark");
     let tagged = network(&[MESSAGE_TAGS]);
     assert_eq!(
         command(&room, "first", "Hello", false, Some(&tagged)),

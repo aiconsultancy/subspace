@@ -52,10 +52,10 @@ fn reads_the_fleet_and_a_ship_with_its_crew() {
 fn reads_the_selected_member_and_its_projects() {
     let (address, server) = answer_once(concat!(
         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n",
-        r#"{"ship":"lyra","member":{"id":"wren","contexts":[{"project":null,"git":null},{"project":"maps","current":{"progress":"Two checks left"},"git":{"branch":"feat/maps","changedFiles":0},"pullRequest":{"number":3,"url":"https://example.com/maps/pull/3"}}]}}"#
+        r#"{"ship":"lark","member":{"id":"wren","contexts":[{"project":null,"git":null},{"project":"maps","current":{"progress":"Two checks left"},"git":{"branch":"feat/maps","changedFiles":0},"pullRequest":{"number":3,"url":"https://example.com/maps/pull/3"}}]}}"#
     ));
     let detail = FleetClient::new(address, Secret::new(TOKEN))
-        .crew("lyra", "wren", 2, false)
+        .crew("lark", "wren", 2, false)
         .unwrap();
     assert_eq!(detail.json_limit(), Some(32 << 20));
     assert!(
@@ -65,7 +65,7 @@ fn reads_the_selected_member_and_its_projects() {
     let head = server.join().unwrap();
     assert_eq!(
         head.lines().next().unwrap(),
-        "GET /stargate/api/v1/ships/lyra/crew/wren HTTP/1.1"
+        "GET /stargate/api/v1/ships/lark/crew/wren HTTP/1.1"
     );
     assert!(
         head.lines()
@@ -92,7 +92,7 @@ fn only_an_explicit_full_marker_confirms_crew_task_text() {
         (serde_json::json!(true), false),
     ] {
         let detail: crate::CrewDetail = serde_json::from_value(serde_json::json!({
-            "ship": "lyra", "member": {"id": "wren"}, "taskText": marker,
+            "ship": "lark", "member": {"id": "wren"}, "taskText": marker,
         }))
         .unwrap();
         assert_eq!(detail.has_full_task_text(), full, "{marker}");
@@ -109,14 +109,14 @@ fn a_crew_read_reports_missing_or_mismatched_members() {
         (
             concat!(
                 "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
-                r#"{"ship":"lyra","member":{"id":"other"}}"#
+                r#"{"ship":"lark","member":{"id":"other"}}"#
             ),
             Error::InvalidResponse,
         ),
     ] {
         let (address, server) = answer_once(reply);
         assert_eq!(
-            FleetClient::new(address, Secret::new(TOKEN)).crew("lyra", "wren", 0, false),
+            FleetClient::new(address, Secret::new(TOKEN)).crew("lark", "wren", 0, false),
             Err(error)
         );
         server.join().unwrap();
@@ -229,7 +229,7 @@ fn the_token_goes_only_in_the_authorization_header_and_redirects_are_not_followe
 fn unknown_fields_from_a_newer_stargate_are_ignored() {
     let (address, server) = answer_once(concat!(
         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n",
-        r#"{"apiVersion":1,"name":"Future","warpDrive":{"x":1},"ships":[{"id":"s","name":"Lyra","available":true,"captain":{"id":"s","activity":"hyperspace","queue":{"queued":1}},"hull":"steel"}],"admiral":null}"#
+        r#"{"apiVersion":1,"name":"Future","warpDrive":{"x":1},"ships":[{"id":"s","name":"Lark","available":true,"captain":{"id":"s","activity":"hyperspace","queue":{"queued":1}},"hull":"steel"}],"admiral":null}"#
     ));
     let fleet = FleetClient::new(address, Secret::new(TOKEN))
         .fleet()

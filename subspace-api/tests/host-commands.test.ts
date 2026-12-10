@@ -143,11 +143,11 @@ const fleetSpec = JSON.stringify({
   rearAdmiral: { name: "aurora-atlas", ircNick: "aurora-atlas", model: "example-model" },
   captains: [
     {
-      name: "aurora-vega",
-      ircNick: "aurora-vega",
+      name: "aurora-vireo",
+      ircNick: "aurora-vireo",
       model: "example-model",
-      ship: "Vega",
-      channel: "#aurora-vega",
+      ship: "Vireo",
+      channel: "#aurora-vireo",
     },
   ],
 });

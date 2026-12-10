@@ -346,7 +346,7 @@ fleets on one network claim belongs to neither.
   `irc␟<network>␟f␟<fleet id>`, holding that fleet's channels: the Starbase,
   the command channel, the ships, then the rest, each by the name the row
   shows. A fleet's rows drop the `#` and the `<slug>-` prefix
-  (`#aurora-lyra` shows as `lyra`); search still finds the full name. The
+  (`#aurora-lark` shows as `lark`); search still finds the full name. The
   captions `Ships` (above the first ship) and `Channels` (above the fleet's
   other channels after its ships) come through `ListDashboard::group_captions`.
   The group is visible before its channels are listed or joined. Expand it
@@ -376,12 +376,12 @@ fleets on one network claim belongs to neither.
   the `#`'s size, **Off** the `#`.
 - A ship's row ends with one dot (`view/navigator.rs`, `ship_dot`): filled
   green while the ship is working, a muted ring while not, named
-  *aurora-lyra: working* or *aurora-lyra: idle* (the row's spoken name ends
+  *aurora-lark: working* or *aurora-lark: idle* (the row's spoken name ends
   with the same words), and showing Kit's tooltip on hover: the captain's
   what is at work. Whether a ship is working comes from one function,
   `rows::activity::ship`. With live fleet data (see
   [Live fleet state](#live-fleet-state)) it follows the crew: filled while at
-  least one crew member has a task, named *aurora-lyra: 3 crew working*,
+  least one crew member has a task, named *aurora-lark: 3 crew working*,
   and the tooltip reads `3 crew working` then one line per member and task.
   Without it, the captain's nick status while the server vouches for it, by
   the heading pill's rule (`conversation::vouched_status`: a member with the
@@ -452,7 +452,7 @@ in `live.rs` and `live/`.
   whose crew the API cannot read or does not have falls back to the
   captain's status.
 - **The header pill** on a ship's channel: the captain's vouched status, or
-  else the Fleet API's word for the captain (`Lyra is working`, `has work
+  else the Fleet API's word for the captain (`Lark is working`, `has work
   queued`, `is idle`), then `N of M crew busy` when the API counts the crew.
   Without live data, the vouched status alone, as before.
 - **The inspector** (`view/inspector.rs` and `view/inspector/`) has tabs on
@@ -1002,7 +1002,7 @@ private message.
   then the issues the conversation has shown (its tile owners, newest
   first), the tracker's project keys, whom to assign and `off`. Once the
   draft is a whole command that can run, the first row says what Return will
-  do (`Return assigns NAV-2 · … to aurora-lyra`); Return or a click on it
+  do (`Return assigns NAV-2 · … to aurora-lark`); Return or a click on it
   runs it (`ChatInput::completion_key`), while Tab only completes and on
   that row takes the first row that inserts. The row carries what it
   showed (its words, plan and tracker) and the API client signed in when

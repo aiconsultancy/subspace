@@ -3,7 +3,7 @@
 ## Intent
 
 The owner's mock-up of the Channels redesign shows a ship's channel with
-its fleet's live state: the header pill `Lyra is delegating · 3 of 4 crew
+its fleet's live state: the header pill `Lark is delegating · 3 of 4 crew
 busy`, an inspector with **Ship**, **Thread** and **People** tabs (the
 ship's card, its crew and what each is on, what is in play in the
 conversation, the last decision and who is here), and a ship row's one dot
@@ -52,7 +52,7 @@ members (any context with a current task) and members with queued work.
 
 | Surface | Live | Not live |
 | --- | --- | --- |
-| A ship row's dot (`rows::activity::ship`) | Filled while any crew member has a task; tooltip `3 crew working` then `Wren · <task>` per working member; named `aurora-lyra: 3 crew working` | The captain's vouched status, as before |
+| A ship row's dot (`rows::activity::ship`) | Filled while any crew member has a task; tooltip `3 crew working` then `Wren · <task>` per working member; named `aurora-lark: 3 crew working` | The captain's vouched status, as before |
 | Header pill | The vouched status or the Fleet API's word for the captain, then `N of M crew busy` | The vouched status, as before |
 | Ship tab | Card (captain's avatar with crew ring under the Icons setting, name, `captain · <model>`, state pill, Crew busy, Queued, Done when given), Crew, In play here, Here now | One sentence why (the state's label and help, and Settings › Fleets for No token and Address changed), then In play here and Here now |
 | Starbase tab | Ships: icon, name, state, crew meter | One sentence why |
@@ -121,9 +121,9 @@ loopback Ergo 2.19.1 (`scripts/irc-test-server.sh` with
 run, and a Channels config naming that server as the network **Acme IRC**
 (id `acme`) with the aurora channels. Every name, issue and message is
 fictional. Steps begin `wait:9000;click:70,215;wait:4000`, choosing the
-ship `lyra`.
+ship `lark`.
 
-![A ship's channel with the fleet live: the navigator's one Aurora group with Ships and Other captions and the Server row last, the header pill "Lyra is delegating NAV-2 to Juniper · 2 of 4 crew busy", and the Ship tab with the card, Crew, In play here and Here now](evidence/ship-live.png)
+![A ship's channel with the fleet live: the navigator's one Aurora group with Ships and Other captions and the Server row last, the header pill "Lark is delegating NAV-2 to Juniper · 2 of 4 crew busy", and the Ship tab with the card, Crew, In play here and Here now](evidence/ship-live.png)
 
 ![The ship row's dot hovered: "2 crew working", then Wren and Quill and what each is on](evidence/dot-tooltip.png)
 

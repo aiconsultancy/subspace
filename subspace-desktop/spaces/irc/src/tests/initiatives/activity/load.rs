@@ -131,7 +131,7 @@ fn page(gateway: &Gateway, target: &str) -> Option<Value> {
         .collect();
     let data = pages.get(number)?;
     Some(json!({
-        "agent": "aurora-lyra", "turn": "t-now", "item": id, "seq": seq,
+        "agent": "aurora-lark", "turn": "t-now", "item": id, "seq": seq,
         "page": number, "pages": pages.len(), "bytes": item.len(),
         "data": data
     }))

@@ -20,7 +20,7 @@ language to the Framework, additively, so any Space can use it.
   rank's Lucide glyph, all in the rank's tone (captain `Navigation2` in
   `Tone::Blue`, rear admiral `Diamond` in `Tone::Accent`). `.small()` makes
   it as large as `avatar::member`. Its role is image and its accessible name
-  is the name and the rank, such as *aurora-lyra, captain*.
+  is the name and the rank, such as *aurora-lark, captain*.
   `AgentRank` is `#[non_exhaustive]`, so a crew rank can follow without a
   breaking change.
 - `AgentAvatar::crew(busy, total)` draws GPUI Kit's `ProgressCircle` around

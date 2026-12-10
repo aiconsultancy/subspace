@@ -70,7 +70,7 @@ fn each_show_requests_once_and_a_read_from_before_hiding_cannot_win() {
 #[test]
 fn missing_route_uses_the_current_roster() {
     let ship: ShipDetail = serde_json::from_str(
-        r#"{"id":"lyra","available":true,"crewMembers":[{"id":"wren","name":"Wren"}]}"#,
+        r#"{"id":"lark","available":true,"crewMembers":[{"id":"wren","name":"Wren"}]}"#,
     )
     .unwrap();
     let mut state = DetailState::new(Roster::find(Some(ship), "wren"), 0);

@@ -35,7 +35,7 @@ export const initiatives = [
     name: "Navigation console",
     fleet: "aurora",
     additionalFleets: ["borealis"],
-    channels: "#aurora-starbase #aurora-command #aurora-lyra #aurora-orion",
+    channels: "#aurora-starbase #aurora-command #aurora-lark #aurora-ouzel",
     description: "Get survey crews from route planning to the first verified burn.",
     stakeholders: ["mira", "sela"],
   },
@@ -50,7 +50,7 @@ export const initiatives = [
   {
     name: "Relay reliability",
     fleet: "aurora",
-    channels: "#aurora-starbase #aurora-command #aurora-orion",
+    channels: "#aurora-starbase #aurora-command #aurora-ouzel",
     description: "Recover gracefully when trackside relays disappear mid-survey.",
     stakeholders: ["mira", "tavi"],
   },
@@ -92,7 +92,7 @@ export const projects: Project[] = [
     name: "Navigation console",
     initiative: 0,
     lead: "mira",
-    captain: "aurora-lyra",
+    captain: "aurora-lark",
     status: "started",
     brief: "Pilot the route editor on the Fallow Reach survey.",
     issues: [
@@ -288,7 +288,7 @@ export const projects: Project[] = [
     name: "Sector atlas",
     initiative: 0,
     lead: "sela",
-    captain: "aurora-orion",
+    captain: "aurora-ouzel",
     status: "planned",
     brief: "Prepare the atlas overlays and review the pilot's visual hierarchy.",
     issues: [
@@ -385,7 +385,7 @@ export const projects: Project[] = [
     name: "Relay handover",
     initiative: 2,
     lead: "mira",
-    captain: "aurora-orion",
+    captain: "aurora-ouzel",
     status: "started",
     brief: "Rehearse a graceful handover when the far relay stops acknowledging frames.",
     issues: [

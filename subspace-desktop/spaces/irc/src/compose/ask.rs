@@ -94,13 +94,13 @@ mod tests {
     use crate::fleet::tests::{agent, fleet_with};
 
     /// The aurora fleet: rear admiral `aurora-admiral` in `#aurora-starbase`
-    /// and the captain of the ship Lyra, `aurora-lyra`.
+    /// and the captain of the ship Lark, `aurora-lark`.
     fn roster() -> Roster {
         let aurora = fleet_with(
             "aurora",
             vec![
                 agent("admiral-vance", "rearAdmiral", Some("aurora-admiral"), None),
-                agent("aurora-lyra", "captain", Some("aurora-lyra"), Some("Lyra")),
+                agent("aurora-lark", "captain", Some("aurora-lark"), Some("Lark")),
             ],
             serde_json::json!({"starbaseChannel": "#aurora-starbase"}),
         );
@@ -124,8 +124,8 @@ mod tests {
     fn ask_builds_a_say_command_addressed_to_the_channel_s_agent() {
         let roster = roster();
         assert_eq!(
-            ask("/ask capture a baseline", &channel("#aurora-lyra"), &roster),
-            said("aurora-lyra: capture a baseline", "#aurora-lyra"),
+            ask("/ask capture a baseline", &channel("#aurora-lark"), &roster),
+            said("aurora-lark: capture a baseline", "#aurora-lark"),
             "the ship's captain"
         );
         assert_eq!(
@@ -143,7 +143,7 @@ mod tests {
     fn ask_is_refused_when_the_address_makes_it_too_long() {
         use super::{TOO_LONG, within_limits};
         let roster = roster();
-        let room = channel("#aurora-lyra");
+        let room = channel("#aurora-lark");
         let fits = ask("/ask capture a baseline", &room, &roster).unwrap();
         assert_eq!(within_limits(fits.clone(), false), fits);
         let limit = subspace_client_irc::MAX_INLINE_BYTES;
@@ -187,10 +187,10 @@ mod tests {
             ));
         }
         assert_eq!(
-            ask("/ask ", &channel("#aurora-lyra"), &roster),
+            ask("/ask ", &channel("#aurora-lark"), &roster),
             Some(Asked::Refused("Type what to ask after /ask."))
         );
-        assert_eq!(ask("/asking", &channel("#aurora-lyra"), &roster), None);
-        assert_eq!(ask("ask me", &channel("#aurora-lyra"), &roster), None);
+        assert_eq!(ask("/asking", &channel("#aurora-lark"), &roster), None);
+        assert_eq!(ask("ask me", &channel("#aurora-lark"), &roster), None);
     }
 }

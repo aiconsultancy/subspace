@@ -209,7 +209,7 @@ const userRows = [
     active: false,
   },
   agent(ids.captain, "Pioneer", "captain"),
-  agent(ids.rearAdmiral, "Polaris", "rearAdmiral"),
+  agent(ids.rearAdmiral, "Pelican", "rearAdmiral"),
   agent(ids.crew, "Ember", "crew"),
   {
     id: ids.foreignAdmin,

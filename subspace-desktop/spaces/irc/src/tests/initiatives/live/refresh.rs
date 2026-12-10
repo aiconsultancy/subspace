@@ -10,7 +10,7 @@ use super::{channel, inject, live, message, set_fleet, set_snapshot, settle, shi
 #[gpui_kit::test]
 fn the_ship_waits_for_crew_and_keeps_complete_details_during_refresh(cx: &mut TestAppContext) {
     let (_, hub, cx) = ship(cx);
-    let room = channel("#aurora-lyra");
+    let room = channel("#aurora-lark");
     inject(
         &hub,
         vec![Event::Line(message(
@@ -22,7 +22,7 @@ fn the_ship_waits_for_crew_and_keeps_complete_details_during_refresh(cx: &mut Te
         cx,
     );
     let mut snapshot = tests::snapshot();
-    let detail = snapshot.ships.remove("aurora-lyra").unwrap();
+    let detail = snapshot.ships.remove("aurora-lark").unwrap();
     set_snapshot(&hub, live(), &snapshot, cx);
     cx.update(|window, _| {
         assert!(
@@ -35,7 +35,7 @@ fn the_ship_waits_for_crew_and_keeps_complete_details_during_refresh(cx: &mut Te
         assert!(window.try_find("irc-inspector-ship").is_none());
         assert!(window.try_find("irc-inspector-play:acme/web#492").is_none());
     });
-    snapshot.ships.insert("aurora-lyra".into(), detail);
+    snapshot.ships.insert("aurora-lark".into(), detail);
     set_snapshot(&hub, live(), &snapshot, cx);
     let before = ship_rows(cx);
 
@@ -50,7 +50,7 @@ fn the_ship_waits_for_crew_and_keeps_complete_details_during_refresh(cx: &mut Te
     assert_eq!(ship_rows(cx), before, "reconnecting keeps the panel steady");
 
     let mut partial = tests::snapshot();
-    partial.ships.remove("aurora-lyra").unwrap();
+    partial.ships.remove("aurora-lark").unwrap();
     set_snapshot(&hub, live(), &partial, cx);
     assert_eq!(ship_rows(cx), before, "the overview arrives before crew");
 

@@ -85,7 +85,7 @@ file holds no IRC password, and every optional feature off.
 [Optional settings](#optional-settings) shows the others together.
 
 For remote IRC, register a SASL account for the rear admiral and each
-captain, named as the officer: its ID, such as `atlas` and `orion`
+captain, named as the officer: its ID, such as `atlas` and `ouzel`
 ([Officer names](#officer-names)). They sign in with a
 certificate each, whose fingerprints the installer prints for you to bind to
 the accounts ([IRC sign-in](#irc-sign-in)); with `"auth": "password"` under
@@ -372,7 +372,7 @@ In Space, `subspace-setup` asks for new crew names. Every universe accepts
 then Codex-family:
 
 ```sh
-sudo subspace-setup --crew-names 'Orion=Rigel,Deneb,Mira,Sirius;Vega=Altair,Castor,Pollux,Spica'
+sudo subspace-setup --crew-names 'Ouzel=Rigel,Deneb,Mira,Sirius;Vireo=Avocet,Castor,Pollux,Spica'
 ```
 
 Setup keeps the names in `fleet.json` as each captain's `crewNames`, keyed by
@@ -414,7 +414,7 @@ only the remaining slots' names to `fleet.json`.
   plugin requires a crew member's name to match its ID ("Agent IDs must
   match assigned names", `src/coordination/crew/team.ts`), so `Claude 1`
   can be named only `Claude 1`. Once a Stargate release drops that rule,
-  `sudo subspace-setup rename-officers --crew-names 'Orion=Rigel,...'`
+  `sudo subspace-setup rename-officers --crew-names 'Ouzel=Rigel,...'`
   keeps each crew member's ID (`crewIds`) and gives it the new name, so its
   sessions, worktrees and queued tasks stay. With today's Stargate it stops,
   saying so, and changes nothing. Later runs of setup take the same names
@@ -564,7 +564,7 @@ change.
 
 To add your own guidance for one captain, write it between the two operator
 notes markers at the end of its `AGENTS.md`, as the captain's user, for
-example `sudo -e -u ss-orion /var/lib/subspace-fleet/agents/orion/workspace/AGENTS.md`.
+example `sudo -e -u ss-ouzel /var/lib/subspace-fleet/agents/ouzel/workspace/AGENTS.md`.
 Everything between the markers survives regeneration; anything else in the
 file is replaced. The captain can add notes there too. If the installer finds
 an `AGENTS.md` or `CLAUDE.md` it did not write, it keeps that text in the
@@ -1328,7 +1328,7 @@ the install summary print one line per officer, with the SHA-256 fingerprint
 in the lower-case hex form Ergo's NickServ takes, and never key material:
 
 ```text
-/msg NickServ CERT ADD orion 4b1d…0c9e
+/msg NickServ CERT ADD ouzel 4b1d…0c9e
 ```
 
 Send each line as an IRC operator whose operator class has Ergo's `accreg`
@@ -1371,7 +1371,7 @@ to move without a gap, work on your copies of the inputs in this order:
    umask 077
    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
      -pkeyopt ec_param_enc:named_curve -nodes \
-     -days 3650 -sha256 -subj "/CN=orion" -keyout key.pem -out irc-client.pem
+     -days 3650 -sha256 -subj "/CN=ouzel" -keyout key.pem -out irc-client.pem
    cat key.pem >> irc-client.pem && rm key.pem
    ```
 
@@ -1399,8 +1399,8 @@ prints, for each officer, its account, its
 SHA-256 fingerprint and the two lines the server's operator runs:
 
 ```text
-/NS SAREGISTER orion
-/NS CERT ADD orion 4b1d…0c9e
+/NS SAREGISTER ouzel
+/NS CERT ADD ouzel 4b1d…0c9e
 ```
 
 A dry run generates nothing, so it prints these only for certificates a
@@ -1433,17 +1433,17 @@ its sign-in mode on reruns. Human and operator passwords are still seeded.
 
 ## Officer names
 
-**An officer has one name, its ID** (`orion`): its IRC account and nick, its
+**An officer has one name, its ID** (`ouzel`): its IRC account and nick, its
 agent name and IRC nick in the Subspace API, and its Stargate registration
 ID, by which Stargate's Fleet API lists its ship. The desktop's Ship panel
 finds a captain's ship in the Fleet API by the captain's IRC nick, so the
 three must be the same name. A captain's ship channel is named after it,
-`#orion`. Starbase and fleet command keep the fleet's slug
+`#ouzel`. Starbase and fleet command keep the fleet's slug
 ([Channels](#channels)). `fleet.json` says so with `"officerNames": "plain"`,
 which `subspace-setup` writes for every new fleet.
 
 **Names are unique on the IRC server and in the organisation**, compared
-without case: two fleets on one server cannot both have an `orion`. The IRC
+without case: two fleets on one server cannot both have an `ouzel`. The IRC
 server's accounts are unique by nature, and the API refuses a taken agent
 name or IRC nick, naming the agent and fleet that hold it. Before it changes
 anything, setup, and its `--dry-run`, checks each officer's name:
@@ -1462,8 +1462,8 @@ It also refuses two officers whose names differ only by case or
 punctuation. When a name is taken, pick another name for that officer.
 
 **Fleets installed before plain names keep their names.** Their officers'
-accounts carry the fleet's slug (`example-fleet-orion`), as do their ship
-channels (`#example-fleet-orion`), and a captain's agent name is its
+accounts carry the fleet's slug (`example-fleet-ouzel`), as do their ship
+channels (`#example-fleet-ouzel`), and a captain's agent name is its
 account. Every re-run keeps them: setup records `"officerNames": "prefixed"`
 for such a fleet, and the fleet installer reads a `fleet.json` without
 `officerNames` the same way. Their ships show as "Not listed" in the
@@ -2489,7 +2489,7 @@ permissions needed for the requested operation. Issue and PR collaboration
 and CI reads are allowed. Raw API calls are limited to selected read-only
 repository endpoints. The wrapper rejects administrative commands and flags.
 To use it from an operator shell, run
-`sudo -H -u ss-orion /opt/subspace-fleet/bin/subspace-github gh ...`.
+`sudo -H -u ss-ouzel /opt/subspace-fleet/bin/subspace-github gh ...`.
 
 OpenCode captains can post as their App using these commands. Use the
 repository's review rules when choosing a review outcome.
@@ -2703,8 +2703,8 @@ token (`xoxb-…`). Invite each bot to the channels where it should answer.
 
 ```json
 {
-  "id": "orion",
-  "name": "Orion",
+  "id": "ouzel",
+  "name": "Ouzel",
   "slack": {
     "appId": "A0EXAMPLE01",
     "users": ["U0EXAMPLE01"],
@@ -2731,7 +2731,7 @@ bot. The installer keeps root-only copies in
 `/etc/subspace-fleet/extra-secrets.json` and gives them to the gateway only
 through its private runtime settings, as `SLACK_APP_TOKEN_<ID>` and
 `SLACK_BOT_TOKEN_<ID>`, where `<ID>` is the member ID in capitals with
-hyphens as underscores, such as `SLACK_BOT_TOKEN_ORION`. Stargate's
+hyphens as underscores, such as `SLACK_BOT_TOKEN_OUZEL`. Stargate's
 configuration names only the variables. Two officers cannot share a token.
 The installed copies record their app: after changing an officer's `appId`,
 supply both of the new app's tokens, or the run stops.
@@ -2978,7 +2978,7 @@ over the sizing.
     "rearAdmiral": { "max": "4G", "tasksMax": 2048 },
     "swap": "8G"
   },
-  "captains": [{ "id": "orion", "name": "Orion", "memory": { "max": "32G" } }]
+  "captains": [{ "id": "ouzel", "name": "Ouzel", "memory": { "max": "32G" } }]
 }
 ```
 
@@ -3266,7 +3266,7 @@ This fragment of a `fleet.json` adds this page's optional settings to the
 example: repository notes, a captain's `sessionRoot` and Slack bots for the
 rear admiral and the captain. Leave out any of them. Each bot needs its two
 token files in the [secrets directory](#secrets-directory), here
-`fleet.secrets/atlas/` and `fleet.secrets/orion/`. The captain's
+`fleet.secrets/atlas/` and `fleet.secrets/ouzel/`. The captain's
 `sessionRoot` names the default, which a captain already pinned in its first
 repository cannot take. With an IRC server that cannot take
 certificates, set `"auth": "password"` and add `ircPasswords` to the
@@ -3281,7 +3281,7 @@ is a `subspace-setup` option, not part of this file.
   },
   "captains": [
     {
-      "id": "orion", "name": "Orion",
+      "id": "ouzel", "name": "Ouzel",
       "crewNames": { "claude-1": "Rigel", "claude-2": "Deneb", "codex-1": "Mira", "codex-2": "Sirius" },
       "sessionRoot": "workspace",
       "slack": { "appId": "A0EXAMPLE02", "users": ["U0EXAMPLE01"], "channels": ["C0EXAMPLE02"], "mentionOnly": true }
@@ -3301,7 +3301,7 @@ is a `subspace-setup` option, not part of this file.
 ## Operate a fleet
 
 ```sh
-sudo subspace-fleetctl attach orion
+sudo subspace-fleetctl attach ouzel
 sudo journalctl --namespace=subspace-fleet -u subspace-fleet-gateway.service -f
 ssh -N -L 8070:127.0.0.1:8070 -L 8080:127.0.0.1:8080 operator@fleet.example.com
 ```

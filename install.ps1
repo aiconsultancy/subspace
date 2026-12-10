@@ -40,7 +40,7 @@ for a server that admits only signed-in connections (require-sasl).
 host), gives the fleet's enrolment token; it too is removed from the VM after
 the run.
 Every other option goes to subspace-setup on the VM, for example
-  --name "Example Fleet" --rear-admiral Atlas --captains 'Orion,Vega' --admin admiral --demo
+  --name "Example Fleet" --rear-admiral Atlas --captains 'Ouzel,Vireo' --admin admiral --demo
 Quote comma-separated lists, such as --toolchains 'node@24,pnpm@9.12.3'.
 #>
 $ErrorActionPreference = 'Stop'

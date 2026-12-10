@@ -192,7 +192,7 @@ fixture fleet load before opening Wren's checkout in PRs:
 ```bash
 CAPTURE_THEME="Twilight Two" CAPTURE_FLEET_API=1 CAPTURE_FLEET=1 \
   CAPTURE_STATE='{"app.dashboard":"fleet-console"}' \
-  make capture OUT=dist/capture STEPS='wait:9000;link:github,subspace-crew-diff://open?fleet=aurora&ship=aurora-lyra&member=wren&project=navigation-console;wait:1000;shot:crew-diff'
+  make capture OUT=dist/capture STEPS='wait:9000;link:github,subspace-crew-diff://open?fleet=aurora&ship=aurora-lark&member=wren&project=navigation-console;wait:1000;shot:crew-diff'
 ```
 
 Linux does not ship Fleet Console. Open **Settings › Fleets** to start the
@@ -209,7 +209,7 @@ disabled **Retry page** control alongside the already loaded content.
 fictional Stargate Fleet API v1 serving the demo world's `aurora` fleet (host
 `aurora-vm-01`, Stargate 0.43.0) with the routes, fields and event stream of
 Stargate's `src/api/v1/types.ts`. The rear admiral `aurora-admiral` runs four
-ships, Lyra, Orion, Vega and Castor, with 16 crew: nine busy, five tasks
+ships, Lark, Ouzel, Vireo and Castor, with 16 crew: nine busy, five tasks
 queued, one uncertain, idle and not yet provisioned crew, branches, pull
 requests, subagents and 24 hours of outcomes. Every few seconds a crew member
 moves to the next phase, opens a pull request, finishes or picks up queued
@@ -221,7 +221,7 @@ allowed, so Fleet Console shows the fleet live, not in sample mode. Set
 to show Starbase with a retained fleet overview. For crew detail, use
 `CAPTURE_CREW_DETAIL_MODE=old-200` to omit the full-text marker, or
 `not-found` to omit the route. The default is `full`. Use `over-cap` for
-Lyra's 20-member partial roster and Quill's oversized reply, or
+Lark's 20-member partial roster and Quill's oversized reply, or
 `checkout-update` for one scripted checkout change and a rejected refresh.
 See the [Channels crew capture commands](changes/channels-crew-details/README.md#captures).
 When capturing Channels with the Aurora fleet, set `CAPTURE_FLEET_IRC_PORT`
@@ -270,19 +270,19 @@ CAPTURE_THEME="Twilight Two" CAPTURE_FLEET_API=1 CAPTURE_FLEET=1 \
 ```
 
 For the Channels image, start `scripts/irc-test-server.sh`, then
-`scripts/irc-history-fixture.py`, which posts a fictional `#aurora-lyra`
+`scripts/irc-history-fixture.py`, which posts a fictional `#aurora-lark`
 conversation between people and captains that names fixture issues and links
 the GitHub fixture's pull requests, and stays connected so the server keeps
 it as chat history. Pass `CAPTURE_IRC_CONFIG` a config for that server with
-`#aurora-lyra` in its channels, with `CAPTURE_FLEET=1` so the issue tiles
+`#aurora-lark` in its channels, with `CAPTURE_FLEET=1` so the issue tiles
 resolve. `CAPTURE_FLEET=1` also lists the aurora fleet's initiative, after
 the fixture's others, so Channels marks its captains and rear admiral on any
 loopback connection. The fixture's first initiative, **Design Studio**, is
 selected unless a choice is remembered, and its channels take the place of
-the configuration's on the loopback connection. `--status` gives `aurora-lyra` a nick status, and
+the configuration's on the loopback connection. `--status` gives `aurora-lark` a nick status, and
 `--late-after <s>` posts three more lines that many seconds after the
 capture build joins, so a capture that shows another buffer meanwhile finds
-them new; `--thread` adds two requests to `aurora-lyra` with its threaded
+them new; `--thread` adds two requests to `aurora-lark` with its threaded
 progress notices and replies, one finished and one still working, for the
 Thread tab; `--reactions` has people react to some lines and, with
 `--thread`, sela react with ✋ to the running request; restart the server

@@ -7,7 +7,7 @@ use subspace_framework::client_test_support::Mock;
 
 use super::super::plan::{Plan, Who};
 use super::super::write::{self, Job};
-use super::lyra;
+use super::lark;
 
 /// A mock tracker: `me`, NAV-2 at version 4, and whatever a write returns.
 fn tracker(ready: bool, assignee: Option<&str>) -> Mock {
@@ -22,7 +22,7 @@ fn tracker(ready: bool, assignee: Option<&str>) -> Mock {
                 let sent: Value = serde_json::from_str(&request.body).unwrap();
                 let mut after = issue.clone();
                 if let Some(id) = sent.get("assigneeId") {
-                    after["assignee"] = json!({"userId":id,"displayName":"aurora-lyra","isFormerMember":false,"kind":"agent","agent":null});
+                    after["assignee"] = json!({"userId":id,"displayName":"aurora-lark","isFormerMember":false,"kind":"agent","agent":null});
                     after["readyForAgents"] = json!(false);
                 }
                 if let Some(flag) = sent.get("readyForAgents") {
@@ -66,19 +66,19 @@ fn assign_reads_the_issue_then_patches_only_the_assignee_at_its_version() {
     let mock = tracker(true, None);
     let job = Job::Assign {
         issue: "NAV-2".into(),
-        to: Who::Agent(lyra()),
+        to: Who::Agent(lark()),
     };
     let done = write::run(&client(&mock), &job).unwrap();
     assert_eq!(
         done.notice,
-        "Assigned NAV-2 to aurora-lyra. It is no longer flagged Ready for agents."
+        "Assigned NAV-2 to aurora-lark. It is no longer flagged Ready for agents."
     );
     assert_eq!(done.changed, "NAV-2");
     let requests = sent(&mock);
     assert_eq!(requests.len(), 3, "me, the issue, one write");
     assert_eq!(requests[2].0, "PATCH");
     assert_eq!(requests[2].1, "/api/v1/issues/issue-2");
-    assert_eq!(requests[2].2, json!({"assigneeId":"user-lyra","version":4}));
+    assert_eq!(requests[2].2, json!({"assigneeId":"user-lark","version":4}));
 }
 
 #[test]
@@ -117,7 +117,7 @@ fn a_decision_posts_once_on_the_issue_s_project() {
             issue: "NAV-2".into(),
             text: "Decode tiles on a worker pool.\nNot on the UI thread.".into(),
         },
-        "Recorded in Channels from #aurora-lyra on Acme IRC.".into(),
+        "Recorded in Channels from #aurora-lark on Acme IRC.".into(),
     );
     let done = write::run(&client(&mock), &job).unwrap();
     assert_eq!(
@@ -131,7 +131,7 @@ fn a_decision_posts_once_on_the_issue_s_project() {
     assert_eq!(posted["title"], "Decode tiles on a worker pool.");
     assert_eq!(
         posted["context"],
-        "Recorded in Channels from #aurora-lyra on Acme IRC."
+        "Recorded in Channels from #aurora-lark on Acme IRC."
     );
     assert!(
         posted.get("madeByType").is_none(),

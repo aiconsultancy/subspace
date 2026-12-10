@@ -57,7 +57,7 @@ pub(crate) struct Agent {
     pub recorded: bool,
     /// The agent's API user, whom an assignment names.
     pub user_id: String,
-    /// The agent's ship's name, such as `Lyra`, when it has one.
+    /// The agent's ship's name, such as `Lark`, when it has one.
     pub ship: Option<String>,
 }
 

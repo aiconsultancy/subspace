@@ -229,7 +229,7 @@ mod tests {
         let issue = issue()
             .with_markers(true, false)
             .with_ready_for_agents(Some(true))
-            .with_assignee(Some("aurora-lyra"))
+            .with_assignee(Some("aurora-lark"))
             .with_assignee_kind(Some("agent"))
             .with_assignee_rank(Some("captain"))
             .with_due_date(Some("2026-11-18"))
@@ -241,7 +241,7 @@ mod tests {
                 text("Tracker"),
                 text("In progress"),
                 Part::Assignee {
-                    name: "aurora-lyra".into(),
+                    name: "aurora-lark".into(),
                     rank: Some(AgentRank::Captain),
                 },
                 text("due Wed"),

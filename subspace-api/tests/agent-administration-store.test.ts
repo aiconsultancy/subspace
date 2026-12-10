@@ -70,7 +70,7 @@ function fixture() {
     createdAt: seededAt,
   });
   const ada = agent({ name: "Ada", nick: "ada", fleet: alpha, ship: bridge });
-  const orion = agent({ name: "Orion", nick: "orion", fleet: beta, ship: lantern });
+  const ouzel = agent({ name: "Ouzel", nick: "ouzel", fleet: beta, ship: lantern });
   const credential = {
     id: crypto.randomUUID(),
     organisationId,
@@ -87,7 +87,7 @@ function fixture() {
     persons: [admin, member],
     fleets: [alpha, beta],
     ships: [bridge, lantern],
-    agents: [ada, orion],
+    agents: [ada, ouzel],
     credentials: [credential],
     organisationId,
     admin,
@@ -95,7 +95,7 @@ function fixture() {
     alpha,
     beta,
     ada,
-    orion,
+    ouzel,
   };
 }
 
@@ -330,7 +330,7 @@ function administrationTests(open: Open) {
       Effect.gen(function* () {
         const data = fixture();
         yield* engine.seed(data);
-        const body = registration({ name: "Vega", fleetId: data.beta.id, ship: "Beacon" });
+        const body = registration({ name: "Vireo", fleetId: data.beta.id, ship: "Beacon" });
         expectRefusal(
           yield* Effect.result(
             engine.change(personAs(data.member), { kind: "register", registration: body }),
@@ -353,12 +353,12 @@ function administrationTests(open: Open) {
         const data = fixture();
         yield* engine.seed(data);
         const admin = personAs(data.admin);
-        const vega = yield* engine.change(admin, {
+        const vireo = yield* engine.change(admin, {
           kind: "register",
-          registration: registration({ name: "Vega", fleetId: data.beta.id, ship: "Beacon" }),
+          registration: registration({ name: "Vireo", fleetId: data.beta.id, ship: "Beacon" }),
         });
-        expect(vega).toMatchObject({
-          name: "Vega",
+        expect(vireo).toMatchObject({
+          name: "Vireo",
           fleet: "beta",
           ship: "Beacon",
           version: 1,
@@ -371,7 +371,7 @@ function administrationTests(open: Open) {
           registration: registration({ name: "Spark", fleetId: data.beta.id, ship: "BEACON" }),
         });
         expect(spark).toMatchObject({ name: "Spark", ship: "Beacon" });
-        expect(spark.shipId).toBe(vega.shipId);
+        expect(spark.shipId).toBe(vireo.shipId);
         expect(yield* engine.shipNames(data.beta.id)).toEqual(["Beacon", "Lantern"]);
 
         const nova = yield* engine.change(admin, {
@@ -379,7 +379,7 @@ function administrationTests(open: Open) {
           registration: registration({ name: "Nova", fleetId: data.alpha.id, ship: "BEACON" }),
         });
         expect(nova).toMatchObject({ fleet: "alpha", ship: "BEACON" });
-        expect(nova.shipId).not.toBe(vega.shipId);
+        expect(nova.shipId).not.toBe(vireo.shipId);
         expect(yield* engine.shipNames(data.alpha.id)).toEqual(["BEACON", "Bridge"]);
         expect(yield* engine.shipNames(data.beta.id)).toEqual(["Beacon", "Lantern"]);
       }),
@@ -539,7 +539,7 @@ function administrationTests(open: Open) {
                 name: "Ada",
                 fleetId: data.alpha.id,
                 shipId: data.ada.agentShipId!,
-                serviceTokenClientId: "orion@example.com",
+                serviceTokenClientId: "ouzel@example.com",
                 ircNick: "ada",
               }),
             },
@@ -575,8 +575,8 @@ function administrationTests(open: Open) {
           {
             kind: "update",
             registration: registration({
-              name: "Altair",
-              ircNick: "altair",
+              name: "Avocet",
+              ircNick: "avocet",
               serviceTokenClientId: data.ada.subject,
               fleetId: data.alpha.id,
               ship: "Bridge",
@@ -677,15 +677,15 @@ function administrationTests(open: Open) {
                 kind: "update",
                 version: 1,
                 registration: registration({
-                  name: "Orion",
+                  name: "Ouzel",
                   fleetId: data.beta.id,
-                  shipId: data.orion.agentShipId!,
-                  serviceTokenClientId: "orion@example.com",
-                  ircNick: "orion",
+                  shipId: data.ouzel.agentShipId!,
+                  serviceTokenClientId: "ouzel@example.com",
+                  ircNick: "ouzel",
                   defaultModel: model,
                 }),
               },
-              data.orion.id,
+              data.ouzel.id,
             ),
           );
         const results = yield* Effect.all([edit("model-a"), edit("model-b")], {
@@ -693,7 +693,7 @@ function administrationTests(open: Open) {
         });
         expect(results.filter(Result.isSuccess)).toHaveLength(1);
         expect(results.filter(Result.isFailure)).toHaveLength(1);
-        expect(yield* engine.agent(data.organisationId, "Orion")).toMatchObject({ version: 2 });
+        expect(yield* engine.agent(data.organisationId, "Ouzel")).toMatchObject({ version: 2 });
       }),
     ));
 

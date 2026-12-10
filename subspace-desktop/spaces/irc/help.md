@@ -105,7 +105,7 @@ text, with its topic beside it in quieter text (its network while it has no
 topic). The initiative picker, when you have one, comes before
 that name. A fleet's ship channel leads with its captain's avatar, and the
 Starbase or command channel with a glyph. A ship's channel ends with a pill
-holding its captain's current status, such as *Lyra is delegating NAV-2*,
+holding its captain's current status, such as *Lark is delegating NAV-2*,
 while the captain has one and is signed in to its own account; a long
 status ends in an ellipsis. The
 search button and **More** are on the right; **More** holds **Connect** or
@@ -155,7 +155,7 @@ On a network that serves a Subspace fleet, the fleet's channels have a group
 named after the fleet and showing the network's connection state. A fleet's
 group lists its Starbase, its command channel, its ships' channels under
 **Ships**, then the other channels of its initiatives, each without the
-fleet's prefix: `#aurora-lyra` shows as `lyra`. Channels from the server's
+fleet's prefix: `#aurora-lark` shows as `lark`. Channels from the server's
 list take their places as soon as the fleet details are available, even
 before you join them. When the network holds only that fleet, its group
 also holds the network's other channels under
@@ -427,7 +427,7 @@ you can change and send it again.
 
 In a fleet's ship channel or its Starbase, `/ask` comes first: `/ask` and
 your text send the text to the channel's agent, the ship's captain or the
-rear admiral, as `aurora-lyra: <text>`, so its status line shows under your
+rear admiral, as `aurora-lark: <text>`, so its status line shows under your
 message as the agent works on it. Elsewhere, or with nothing after it,
 `/ask` sends nothing and the input says why.
 
@@ -836,7 +836,7 @@ message input takes three tracker commands. They change the tracker as you,
 directly; nothing is posted to the channel.
 
 - `/assign NAV-2` assigns an issue to the ship's captain in a ship's
-  channel; `/assign NAV-2 to aurora-orion` names another fleet agent, and
+  channel; `/assign NAV-2 to aurora-ouzel` names another fleet agent, and
   `/assign NAV-2 to me` assigns it to you.
 - `/ready NAV-2` flags an issue **Ready for agents**, and `/ready NAV-2 off`
   clears the flag. Only an open, unassigned issue that is not a tracker can

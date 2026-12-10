@@ -125,7 +125,7 @@ fn ada_signed_in(
     publish(
         &service,
         vec![
-            recent(message(&nav(&ada()), "lyra", "launch window for ada", 1)),
+            recent(message(&nav(&ada()), "lark", "launch window for ada", 1)),
             recent(message(
                 &channel("#subspace"),
                 "alice",
@@ -253,32 +253,32 @@ fn anchored(hub: &Entity<Hub>, cx: &VisualTestContext) -> Vec<Target> {
 
 #[gpui_kit::test]
 fn an_account_network_connects_only_once_its_history_is_restored(cx: &mut TestAppContext) {
-    let lyra = BufferKey {
+    let lark = BufferKey {
         network: ada(),
-        target: Target::Query("lyra".into()),
+        target: Target::Query("lark".into()),
     };
     let (_root, service) = service();
     publish(
         &service,
         vec![
-            recent(message(&nav(&ada()), "lyra", "launch window for ada", 1)),
-            recent(message(&lyra, "lyra", "docking at nine", 2)),
+            recent(message(&nav(&ada()), "lark", "launch window for ada", 1)),
+            recent(message(&lark, "lark", "docking at nine", 2)),
         ],
     );
     let (_board, hub, cx) = mount_hub(cx, move |cx| {
         hub::install_with_store_for_test(&settings(), service, cx)
     });
     cx.run_until_parked();
-    let early = watch_early(&hub, vec![nav(&ada()), lyra.clone()], cx);
+    let early = watch_early(&hub, vec![nav(&ada()), lark.clone()], cx);
     let api = Api::new(&["127.0.0.1"]);
     connect(&hub, &api, cx);
     member_of(&hub, (Some(1), "user-ada"), fleets("127.0.0.1", None), cx);
     settle(&hub, cx);
     assert!(!early.get(), "configured before its history was restored");
-    assert_eq!(held(&hub, &lyra, cx), ["docking at nine"]);
+    assert_eq!(held(&hub, &lark, cx), ["docking at nine"]);
     assert_eq!(
         anchored(&hub, cx),
-        [Target::Channel("#aurora-nav".into()), lyra.target],
+        [Target::Channel("#aurora-nav".into()), lark.target],
         "the channel and the private conversation"
     );
 }

@@ -67,13 +67,13 @@ test("the inspector shows the rear admiral, host and system at fleet tier, and s
     assert.ok(fleet.includes(text), text);
   }
   assert.match(fleet, /Queue: 1 running · 2 queued · 57 done · 1 failed/);
-  const ship = shipPanel(view, "aurora-orion");
-  for (const text of ["Orion", "aurora-orion", "Marlow", "fix/relay-1-recover-queued-frames", "Uncertain"]) assert.ok(ship.includes(text), text);
-  const crew = crewPanel(view, "aurora-orion", "ines");
+  const ship = shipPanel(view, "aurora-ouzel");
+  for (const text of ["Ouzel", "aurora-ouzel", "Marlow", "fix/relay-1-recover-queued-frames", "Uncertain"]) assert.ok(ship.includes(text), text);
+  const crew = crewPanel(view, "aurora-ouzel", "ines");
   for (const text of ["Ines", "Show the survey corridor at every zoom level", "sector-atlas", "relay-handover", "explore · zoom bands", "None yet.", "Recent outcomes"]) {
     assert.ok(crew.includes(text), text);
   }
-  assert.match(crewPanel(view, "aurora-lyra", "wren"), /#492/);
+  assert.match(crewPanel(view, "aurora-lark", "wren"), /#492/);
 });
 
 test("crew work links to the demo world's NAV, MAP, WARP and RELAY issues", { skip }, () => {

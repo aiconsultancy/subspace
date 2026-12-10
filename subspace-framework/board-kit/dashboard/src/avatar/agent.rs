@@ -107,7 +107,7 @@ struct Crew {
 
 /// An agent's avatar, as large as [`super::sender`]: a circle with a ring
 /// and its rank's glyph, in its rank's tone. `name` is its accessible name
-/// with the rank, such as *aurora-lyra, captain*.
+/// with the rank, such as *aurora-lark, captain*.
 pub fn agent(
     id: impl Into<ElementId>,
     rank: AgentRank,
@@ -273,20 +273,20 @@ mod tests {
 
     #[test]
     fn an_agent_is_as_large_as_a_sender_or_a_member_and_says_its_rank() {
-        let lyra = agent("lyra", AgentRank::Captain, "aurora-lyra");
-        assert_eq!(lyra.side(), px(SENDER_SIZE_PX));
-        assert_eq!(lyra.spoken(), "aurora-lyra, captain");
-        let small = agent("vega", AgentRank::RearAdmiral, "aurora-admiral").small();
+        let lark = agent("lark", AgentRank::Captain, "aurora-lark");
+        assert_eq!(lark.side(), px(SENDER_SIZE_PX));
+        assert_eq!(lark.spoken(), "aurora-lark, captain");
+        let small = agent("vireo", AgentRank::RearAdmiral, "aurora-admiral").small();
         assert_eq!(small.side(), px(MEMBER_SIZE_PX));
         assert_eq!(small.spoken(), "aurora-admiral, rear admiral");
     }
 
     #[test]
     fn a_crew_ring_says_how_many_are_busy_and_never_more_than_all() {
-        let ringed = agent("lyra", AgentRank::Captain, "aurora-lyra").crew(3, 4);
+        let ringed = agent("lark", AgentRank::Captain, "aurora-lark").crew(3, 4);
         assert_eq!(ringed.crew, Some(Crew { busy: 3, total: 4 }));
-        assert_eq!(ringed.spoken(), "aurora-lyra, captain, 3 of 4 crew busy");
-        let over = agent("lyra", AgentRank::Captain, "aurora-lyra").crew(9, 4);
+        assert_eq!(ringed.spoken(), "aurora-lark, captain, 3 of 4 crew busy");
+        let over = agent("lark", AgentRank::Captain, "aurora-lark").crew(9, 4);
         assert_eq!(over.crew, Some(Crew { busy: 4, total: 4 }));
         assert!((busy_percent(3, 4) - 75.).abs() < f32::EPSILON);
         assert!(busy_percent(0, 0).abs() < f32::EPSILON, "no crew, no arc");
@@ -296,12 +296,12 @@ mod tests {
 
     #[test]
     fn the_icons_setting_keeps_an_icon_large_makes_it_small_or_leaves_it_out() {
-        let lyra = || agent("lyra", AgentRank::Captain, "aurora-lyra").small();
-        let large = agent_icon(lyra(), AgentIcons::Large).map(|icon| icon.side());
+        let lark = || agent("lark", AgentRank::Captain, "aurora-lark").small();
+        let large = agent_icon(lark(), AgentIcons::Large).map(|icon| icon.side());
         assert_eq!(large, Some(px(MEMBER_SIZE_PX)), "as the surface drew it");
-        let small = agent_icon(lyra(), AgentIcons::Small).expect("a small icon");
+        let small = agent_icon(lark(), AgentIcons::Small).expect("a small icon");
         assert_eq!(small.side(), px(MARK_SIZE_PX));
-        assert_eq!(small.spoken(), "aurora-lyra, captain", "still named");
-        assert!(agent_icon(lyra(), AgentIcons::Off).is_none());
+        assert_eq!(small.spoken(), "aurora-lark, captain", "still named");
+        assert!(agent_icon(lark(), AgentIcons::Off).is_none());
     }
 }

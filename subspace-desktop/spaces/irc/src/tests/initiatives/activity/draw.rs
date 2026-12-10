@@ -33,7 +33,7 @@ fn reply_of(id: &str, text: &str) -> Value {
 /// A completed turn with one reply, and the running turn with `items`.
 fn activity(items: Value) -> AgentActivity {
     serde_json::from_value(json!({
-        "agent": {"id": "aurora-lyra", "role": "captain", "backend": "opencode",
+        "agent": {"id": "aurora-lark", "role": "captain", "backend": "opencode",
                   "collected": true},
         "turns": [turn("t-old", "completed", 0, json!([reply("o1", "o")])),
                   turn("t-now", "running", 0, items)],

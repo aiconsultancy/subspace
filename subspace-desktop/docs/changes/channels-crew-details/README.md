@@ -101,9 +101,9 @@ the fictional Fleet API and loopback IRC fixtures described in
 [Desktop capture](../../capture.md). The Ship tab stays beside the open
 conversation as the inspector moves from the roster to a crew member.
 
-![Lyra’s crew roster with the shared crew rows beside the conversation](evidence/ship-crew-roster.png)
+![Lark’s crew roster with the shared crew rows beside the conversation](evidence/ship-crew-roster.png)
 
-![Lyra’s Ship tab labels the 20 delivered members as a partial roster](evidence/ship-crew-partial-roster.png)
+![Lark’s Ship tab labels the 20 delivered members as a partial roster](evidence/ship-crew-partial-roster.png)
 
 ![Quill’s confirmed crew detail, with the pager below Progress](evidence/crew-detail-quill.png)
 
@@ -134,19 +134,19 @@ same Channels view:
 mkdir -p .cache
 cat > .cache/crew-capture-irc.json <<'EOF'
 {"networks":[{"id":"local","name":"Aurora","host":"127.0.0.1","port":16667,"tls":false,"nickname":"subspace",
-"channels":["#aurora-starbase","#aurora-command","#aurora-castor","#aurora-lyra","#aurora-orion","#aurora-vega","#design","#releases"]}],"highlights":[]}
+"channels":["#aurora-starbase","#aurora-command","#aurora-castor","#aurora-lark","#aurora-ouzel","#aurora-vireo","#design","#releases"]}],"highlights":[]}
 EOF
 export CAPTURE_THEME='Twilight Two' CAPTURE_IRC_CONFIG=.cache/crew-capture-irc.json
 export CAPTURE_FLEET=1 CAPTURE_FLEET_API=1 CAPTURE_FLEET_IRC_PORT=16667 CAPTURE_FLEET_TICK=0
 export CAPTURE_STATE='{"app.dashboard":"irc","app.window":"[0,0,1440,900]",
-"irc.dock-layout":"{\"center\":{\"kind\":\"tabs\",\"buffers\":[{\"network\":\"local\",\"target\":{\"Channel\":\"#aurora-lyra\"}}],\"active\":0}}"}'
+"irc.dock-layout":"{\"center\":{\"kind\":\"tabs\",\"buffers\":[{\"network\":\"local\",\"target\":{\"Channel\":\"#aurora-lark\"}}],\"active\":0}}"}'
 crew_steps='wait:5000;move:321,55;click:321,55;wait:400;type:Fallow;wait:700;move:321,125;click:321,125;wait:4500'
 crew_steps="$crew_steps;move:68,247;click:68,247;wait:3000;move:1155,55;click:1155,55;wait:1000"
 ```
 
 For `ship-crew-partial-roster.png` and `crew-detail-over-cap.png`, start
 `fleet_api_test_server.py` through `make capture` in `--crew-detail-mode over-cap`.
-It delivers a 20-member partial Lyra roster and a reply one byte above 128 MiB
+It delivers a 20-member partial Lark roster and a reply one byte above 128 MiB
 on Quill's detail route:
 
 ```sh

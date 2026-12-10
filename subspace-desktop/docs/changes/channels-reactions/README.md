@@ -48,7 +48,7 @@ stakeholder relay.
   says only: `Sent ✋ to ask <ship> to stop. The status line shows the
   result when Stargate reports it.` A ✋ or 🛑 pill on a request to a
   verified agent, or the agent's reply, has the tooltip `✋ from sela. It
-  asked aurora-lyra to stop; the status line shows whether it did.`
+  asked aurora-lark to stop; the status line shows whether it did.`
   Each pending stop is kept by its message and exact reaction, so another
   reaction sent before its echo loses no notice. Nothing claims an agent
   stopped; that is the status line's.
@@ -346,13 +346,13 @@ Every name, issue and message is fictional. Steps:
 The first click on 👍 is the capture build reacting; its pill shows as ours
 once the server echoed it.
 
-![The ship's channel #aurora-lyra: under sela's message the pills ❤️ 1, 👍 2 (ours, on a filled surface with bold text) and 👀 1, then Add reaction; the admiral's message has 👀 1](evidence/channel-reactions.png)
+![The ship's channel #aurora-lark: under sela's message the pills ❤️ 1, 👍 2 (ours, on a filled surface with bold text) and 👀 1, then Add reaction; the admiral's message has 👀 1](evidence/channel-reactions.png)
 
 ![Add reaction on an ordinary message: Thumbs up (ticked, ours), Heart, Smile, Celebrate, Looking and Done, with no stop group](evidence/choices-ordinary.png)
 
-![Add reaction on mira's running request to aurora-lyra: the six common reactions, then apart under "Stop aurora-lyra", Raised hand and Stop sign](evidence/choices-stop.png)
+![Add reaction on mira's running request to aurora-lark: the six common reactions, then apart under "Stop aurora-lark", Raised hand and Stop sign](evidence/choices-stop.png)
 
-![The ✋ pill on the running request hovered: "✋ from sela. It asked aurora-lyra to stop; the status line shows whether it did." The request's linked status line, working with 1 reply, sits unchanged above the pill row](evidence/stop-pill-tooltip.png)
+![The ✋ pill on the running request hovered: "✋ from sela. It asked aurora-lark to stop; the status line shows whether it did." The request's linked status line, working with 1 reply, sits unchanged above the pill row](evidence/stop-pill-tooltip.png)
 
 Each image was compared with the design guide's shell anatomy: the zones
 are where they belong, the pills sit inside the message's own row at its

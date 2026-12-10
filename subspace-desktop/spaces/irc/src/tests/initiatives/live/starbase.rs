@@ -27,15 +27,15 @@ fn the_starbase_lists_the_roster_s_ships_with_their_crew(cx: &mut TestAppContext
     cx.update(|window, _| {
         let tabs = window.within("workspace-inspector-tabs");
         assert!(tabs.try_find_by_label("Starbase").is_some());
-        assert!(window.find("irc-inspector-ship-row:aurora-lyra").visible());
+        assert!(window.find("irc-inspector-ship-row:aurora-lark").visible());
         assert!(
             window
-                .try_find("irc-inspector-ship-row:aurora-orion")
+                .try_find("irc-inspector-ship-row:aurora-ouzel")
                 .is_none(),
-            "the roster names no Orion captain"
+            "the roster names no Ouzel captain"
         );
         assert_eq!(
-            window.find("irc-inspector-ship-meter:aurora-lyra").label(),
+            window.find("irc-inspector-ship-meter:aurora-lark").label(),
             Some("3 of 4 crew busy")
         );
     });
@@ -45,30 +45,30 @@ fn the_starbase_lists_the_roster_s_ships_with_their_crew(cx: &mut TestAppContext
 fn the_starbase_keeps_ship_rows_in_place_during_refresh(cx: &mut TestAppContext) {
     let (hub, cx) = open_starbase(cx);
     set_fleet(&hub, live(), cx);
-    let lyra = "irc-inspector-ship-row:aurora-lyra";
-    let before = cx.update(|window, _| window.find(lyra).bounds());
+    let lark = "irc-inspector-ship-row:aurora-lark";
+    let before = cx.update(|window, _| window.find(lark).bounds());
     let mut snapshot = tests::snapshot();
     snapshot.overview.as_mut().unwrap().overview_stale = true;
     for state in [live(), FleetState::Followed(Link::Reconnecting)] {
         set_snapshot(&hub, state, &snapshot, cx);
         cx.update(|window, _| {
-            assert_eq!(window.find(lyra).bounds(), before);
+            assert_eq!(window.find(lark).bounds(), before);
             assert!(
                 window
-                    .try_find("irc-inspector-ship-row:aurora-orion")
+                    .try_find("irc-inspector-ship-row:aurora-ouzel")
                     .is_none()
             );
         });
     }
     set_fleet(&hub, live(), cx);
     cx.update(|window, _| {
-        assert_eq!(window.find(lyra).bounds(), before);
+        assert_eq!(window.find(lark).bounds(), before);
     });
     set_fleet(&hub, FleetState::NoToken, cx);
     let said = cx.update(|window, _| {
         assert!(
             window
-                .try_find("irc-inspector-ship-row:aurora-lyra")
+                .try_find("irc-inspector-ship-row:aurora-lark")
                 .is_none()
         );
         window

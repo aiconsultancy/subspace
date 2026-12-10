@@ -152,15 +152,15 @@ mod tests {
             "id": "fleet-aurora", "slug": "aurora", "name": "Aurora",
             "starbaseChannel": "#aurora-starbase", "commandChannel": null,
             "agents": [
-                {"userId": "u1", "name": "Vega", "rank": "rearAdmiral", "shipId": null,
+                {"userId": "u1", "name": "Vireo", "rank": "rearAdmiral", "shipId": null,
                  "ship": null, "ircNick": "aurora-admiral", "shipChannel": null,
                  "available": true},
-                {"userId": "u2", "name": "Lyra", "rank": "captain", "shipId": "s1",
-                 "ship": "Lattice", "ircNick": null, "shipChannel": "#aurora-lyra",
+                {"userId": "u2", "name": "Lark", "rank": "captain", "shipId": "s1",
+                 "ship": "Lattice", "ircNick": null, "shipChannel": "#aurora-lark",
                  "available": false},
                 {"userId": "u3", "name": "Wren", "rank": "somethingNew"}
             ],
-            "ships": [{"id": "s1", "name": "Lattice", "channel": "#aurora-lyra"}]
+            "ships": [{"id": "s1", "name": "Lattice", "channel": "#aurora-lark"}]
         }))
         .unwrap();
         assert_eq!(fleet.starbase_channel.as_deref(), Some("#aurora-starbase"));
@@ -177,9 +177,9 @@ mod tests {
         } = &fleet.agents[1];
         assert_eq!(
             (irc_nick, ship_channel.as_deref()),
-            (&None, Some("#aurora-lyra"))
+            (&None, Some("#aurora-lark"))
         );
-        assert_eq!(fleet.ships[0].channel.as_deref(), Some("#aurora-lyra"));
+        assert_eq!(fleet.ships[0].channel.as_deref(), Some("#aurora-lark"));
         let legacy: Fleet = serde_json::from_value(serde_json::json!({"id": "old"})).unwrap();
         assert!(legacy.agents.is_empty() && legacy.ships.is_empty());
         assert_eq!(legacy.fleet_api_url, None);

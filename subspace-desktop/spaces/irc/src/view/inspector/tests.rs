@@ -12,12 +12,12 @@ use super::reason::{SETTINGS, WAITING, reason};
 use super::ship::{age, figures, subtitle, work};
 use super::{InspectorTab, Subject, tabs};
 use crate::fleet::ChannelKind;
-use crate::live::tests::{NOW, lyra};
+use crate::live::tests::{NOW, lark};
 
 #[test]
 fn all_fleet_channels_have_their_subject_thread_and_people() {
     let ship = Subject::of(&ChannelKind::Ship {
-        captain: "aurora-lyra".into(),
+        captain: "aurora-lark".into(),
     });
     let labels = |tabs: Vec<subspace_framework::dashboard::workspace::InspectorTab>| {
         tabs.iter()
@@ -92,7 +92,7 @@ fn every_state_that_is_not_live_has_its_reason_in_the_client_s_words() {
 
 #[test]
 fn the_card_shows_only_the_figures_the_api_gives() {
-    let ship = lyra();
+    let ship = lark();
     assert_eq!(
         subtitle(&ship, Default::default()),
         "captain · claude-opus-5-5"
@@ -123,7 +123,7 @@ fn the_card_shows_only_the_figures_the_api_gives() {
 
 #[test]
 fn a_crew_line_says_what_each_is_on_and_since_when() {
-    let ship = lyra();
+    let ship = lark();
     assert_eq!(
         work(&ship.members[0]),
         "Reviewing diff · Cancel tile decodes that leave the viewport (NAV-7)"
@@ -206,24 +206,24 @@ fn a_live_fleet_with_no_current_overview_never_says_not_listed() {
 fn a_kept_crew_detail_says_so_rather_than_not_arrived() {
     use super::ship::crew_note;
     let mut kept = crate::live::tests::snapshot();
-    kept.ships.get_mut("aurora-lyra").unwrap().detail_stale = true;
-    let lyra_kept = crate::live::ship::of(&kept, "aurora-lyra").unwrap();
-    assert!(lyra_kept.members.is_empty());
+    kept.ships.get_mut("aurora-lark").unwrap().detail_stale = true;
+    let lark_kept = crate::live::ship::of(&kept, "aurora-lark").unwrap();
+    assert!(lark_kept.members.is_empty());
     assert_eq!(
-        crew_note(&lyra_kept, Default::default()),
+        crew_note(&lark_kept, Default::default()),
         "The crew's detail is kept from an earlier read and not current, so it is not shown."
     );
     let mut pending = crate::live::tests::snapshot();
-    pending.ships.remove("aurora-lyra");
-    let lyra_pending = crate::live::ship::of(&pending, "aurora-lyra").unwrap();
+    pending.ships.remove("aurora-lark");
+    let lark_pending = crate::live::ship::of(&pending, "aurora-lark").unwrap();
     assert_eq!(
-        crew_note(&lyra_pending, Default::default()),
+        crew_note(&lark_pending, Default::default()),
         "The crew's detail has not arrived yet."
     );
     let none = crate::live::ShipLive {
         crew: None,
         members: Vec::new(),
-        ..lyra()
+        ..lark()
     };
     assert_eq!(
         crew_note(&none, Default::default()),

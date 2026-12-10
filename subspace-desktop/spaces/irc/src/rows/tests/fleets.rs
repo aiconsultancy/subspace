@@ -53,7 +53,7 @@ pub(super) fn aurora() -> Rosters {
     rosters(json!([initiative(
         "aurora",
         "Aurora",
-        &["lyra", "orion"],
+        &["lark", "ouzel"],
         "#aurora-nav, #Aurora-Starbase"
     )]))
 }
@@ -105,10 +105,10 @@ fn a_fleet_appears_before_its_channels_are_listed_or_joined() {
 #[test]
 fn fleet_audit_sorts_after_command_and_before_ships() {
     let state = joined([
-        channel("#aurora-orion"),
+        channel("#aurora-ouzel"),
         channel("#aurora-nav"),
         channel("#aurora-audit"),
-        channel("#aurora-lyra"),
+        channel("#aurora-lark"),
         channel("#aurora-command"),
         channel("#aurora-starbase"),
         channel("#lounge"),
@@ -119,7 +119,7 @@ fn fleet_audit_sorts_after_command_and_before_ships() {
         owned(&[
             (
                 "Aurora",
-                &["starbase", "command", "fleet-audit", "lyra", "orion", "nav"]
+                &["starbase", "command", "fleet-audit", "lark", "ouzel", "nav"]
             ),
             ("Other channels", &["#lounge"]),
         ])
@@ -131,15 +131,15 @@ fn fleet_audit_sorts_after_command_and_before_ships() {
         Some("aurora")
     );
     assert_eq!(layout.networks.get(&fleet), Some(&network_id()));
-    let lyra = row_key(&channel("#aurora-lyra"));
+    let lark = row_key(&channel("#aurora-lark"));
     assert_eq!(
-        layout.groups[0].rows[3].key, lyra,
+        layout.groups[0].rows[3].key, lark,
         "a row keeps its buffer's key, so selection and the dock restore keep working"
     );
-    assert_eq!(layout.buffers.get(&lyra), Some(&channel("#aurora-lyra")));
+    assert_eq!(layout.buffers.get(&lark), Some(&channel("#aurora-lark")));
     assert_eq!(
-        layout.ships.get(&lyra).map(|ship| ship.captain.as_str()),
-        Some("aurora-lyra"),
+        layout.ships.get(&lark).map(|ship| ship.captain.as_str()),
+        Some("aurora-lark"),
         "a ship row has a dot for its captain"
     );
     for plain in [
@@ -158,7 +158,7 @@ fn fleet_audit_sorts_after_command_and_before_ships() {
 
 #[test]
 fn a_one_fleet_network_has_one_connection_state() {
-    let mut state = joined([channel("#aurora-lyra")]);
+    let mut state = joined([channel("#aurora-lark")]);
     state.apply(
         Event::Status {
             network: network_id(),
@@ -182,12 +182,12 @@ fn a_one_fleet_network_has_one_connection_state() {
 #[test]
 fn two_fleets_on_one_network_each_have_a_group_and_a_shared_channel_has_none() {
     let rosters = rosters(json!([
-        initiative("aurora", "Aurora", &["lyra"], "#shared"),
-        initiative("borealis", "Borealis", &["vega"], "#shared"),
+        initiative("aurora", "Aurora", &["lark"], "#shared"),
+        initiative("borealis", "Borealis", &["vireo"], "#shared"),
     ]));
     let state = joined([
-        channel("#borealis-vega"),
-        channel("#aurora-lyra"),
+        channel("#borealis-vireo"),
+        channel("#aurora-lark"),
         channel("#shared"),
         channel("#borealis-starbase"),
     ]);
@@ -195,8 +195,8 @@ fn two_fleets_on_one_network_each_have_a_group_and_a_shared_channel_has_none() {
     assert_eq!(
         outline(&layout),
         owned(&[
-            ("Aurora", &["lyra"]),
-            ("Borealis", &["starbase", "vega"]),
+            ("Aurora", &["lark"]),
+            ("Borealis", &["starbase", "vireo"]),
             ("Other channels", &["#shared"]),
         ])
     );
@@ -218,16 +218,16 @@ fn a_one_fleet_network_with_no_fleet_channel_open_is_still_named_after_its_fleet
 fn people_hold_private_conversations() {
     let state = joined([
         query("mira"),
-        query("aurora-lyra"),
+        query("aurora-lark"),
         query("Anna"),
-        channel("#aurora-lyra"),
+        channel("#aurora-lark"),
     ]);
     let layout = super::super::layout(&state, &aurora(), &Default::default(), &[]);
     assert_eq!(
         outline(&layout),
         owned(&[
-            ("Aurora", &["lyra"]),
-            ("People", &["Anna", "aurora-lyra", "mira"]),
+            ("Aurora", &["lark"]),
+            ("People", &["Anna", "aurora-lark", "mira"]),
         ]),
         "older private conversations remain accessible"
     );
@@ -242,31 +242,31 @@ fn people_hold_private_conversations() {
 fn a_network_that_serves_no_fleet_uses_the_raw_audit_channel_name() {
     let state = joined([
         query("mira"),
-        channel("#aurora-lyra"),
+        channel("#aurora-lark"),
         channel("#aurora-audit"),
     ]);
     let layout = super::super::layout(&state, &Rosters::default(), &Default::default(), &[]);
     assert_eq!(
         outline(&layout),
-        owned(&[("Acme IRC", &["#aurora-audit", "#aurora-lyra", "mira"])])
+        owned(&[("Acme IRC", &["#aurora-audit", "#aurora-lark", "mira"])])
     );
 }
 
 #[test]
 fn search_finds_a_fleet_channel_by_its_full_name() {
-    let state = joined([channel("#aurora-lyra")]);
+    let state = joined([channel("#aurora-lark")]);
     let layout = super::super::layout(&state, &aurora(), &Default::default(), &[]);
     let index = super::super::search(&layout);
-    let found = index.search("aurora-lyra", 5);
-    assert_eq!(found.first().map(|hit| hit.1.title.as_ref()), Some("lyra"));
+    let found = index.search("aurora-lark", 5);
+    assert_eq!(found.first().map(|hit| hit.1.title.as_ref()), Some("lark"));
 }
 
 #[test]
 fn search_still_finds_a_fleet_channel_and_a_person_by_their_network() {
-    let state = joined([channel("#aurora-lyra"), query("mira")]);
+    let state = joined([channel("#aurora-lark"), query("mira")]);
     let layout = super::super::layout(&state, &aurora(), &Default::default(), &[]);
     let index = super::super::search(&layout);
-    for (query, title) in [("Acme IRC lyra", "lyra"), ("Acme IRC mira", "mira")] {
+    for (query, title) in [("Acme IRC lark", "lark"), ("Acme IRC mira", "mira")] {
         let found = index.search(query, 5);
         assert_eq!(
             found.first().map(|(_, row)| row.title.as_ref()),
@@ -278,16 +278,16 @@ fn search_still_finds_a_fleet_channel_and_a_person_by_their_network() {
 
 #[test]
 fn channels_whose_short_names_clash_keep_their_full_names() {
-    // The initiative names `#lyra`, which would read as the ship `#aurora-lyra`.
+    // The initiative names `#lark`, which would read as the ship `#aurora-lark`.
     let rosters = rosters(json!([initiative(
         "aurora",
         "Aurora",
-        &["lyra"],
-        "#lyra, #aurora-nav"
+        &["lark"],
+        "#lark, #aurora-nav"
     )]));
     let state = joined([
-        channel("#aurora-lyra"),
-        channel("#lyra"),
+        channel("#aurora-lark"),
+        channel("#lark"),
         channel("#aurora-nav"),
     ]);
     let layout = super::super::layout(&state, &rosters, &Default::default(), &[]);
@@ -295,8 +295,8 @@ fn channels_whose_short_names_clash_keep_their_full_names() {
         .into_iter()
         .find(|(name, _)| name == "Aurora")
         .expect("the fleet's group");
-    assert!(titles.contains(&"#aurora-lyra".to_owned()), "{titles:?}");
-    assert!(titles.contains(&"#lyra".to_owned()), "{titles:?}");
+    assert!(titles.contains(&"#aurora-lark".to_owned()), "{titles:?}");
+    assert!(titles.contains(&"#lark".to_owned()), "{titles:?}");
     assert!(
         titles.contains(&"nav".to_owned()),
         "an unclashed name stays short"
@@ -308,12 +308,12 @@ fn ask_addresses_no_one_in_a_channel_two_fleets_claim() {
     // Borealis's initiative names Aurora's ship channel too, so the
     // navigator shows it in neither fleet, and /ask refuses it.
     let rosters = rosters(json!([
-        initiative("aurora", "Aurora", &["lyra", "orion"], ""),
-        initiative("borealis", "Borealis", &["vega"], "#aurora-lyra"),
+        initiative("aurora", "Aurora", &["lark", "ouzel"], ""),
+        initiative("borealis", "Borealis", &["vireo"], "#aurora-lark"),
     ]));
     let roster = &rosters[&network_id()];
-    assert_eq!(roster.asked_in("#aurora-lyra"), None);
-    assert_eq!(roster.asked_in("#aurora-orion"), Some("aurora-orion"));
+    assert_eq!(roster.asked_in("#aurora-lark"), None);
+    assert_eq!(roster.asked_in("#aurora-ouzel"), Some("aurora-ouzel"));
     assert_eq!(
         roster.asked_in("#borealis-starbase"),
         Some("borealis-admiral")

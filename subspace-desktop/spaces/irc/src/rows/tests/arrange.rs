@@ -26,20 +26,20 @@ fn network_named(name: &str, channels: &[&str]) -> IrcState {
 
 fn two_fleets() -> super::super::Rosters {
     rosters(json!([
-        initiative("aurora", "Aurora", &["lyra"], ""),
-        initiative("borealis", "Borealis", &["vega"], ""),
+        initiative("aurora", "Aurora", &["lark"], ""),
+        initiative("borealis", "Borealis", &["vireo"], ""),
     ]))
 }
 
 #[test]
 fn a_shared_network_shows_fleets_once_and_only_joined_extra_channels() {
-    let mut state = network_named("Acme IRC", &["#aurora-lyra", "#borealis-vega", "#lounge"]);
+    let mut state = network_named("Acme IRC", &["#aurora-lark", "#borealis-vireo", "#lounge"]);
     let groups = layout(&state, &two_fleets(), &Default::default(), &[]);
     assert_eq!(
         outline(&groups),
         owned(&[
-            ("Aurora", &["lyra"]),
-            ("Borealis", &["vega"]),
+            ("Aurora", &["lark"]),
+            ("Borealis", &["vireo"]),
             ("Other channels", &["#lounge"]),
         ])
     );
@@ -58,7 +58,7 @@ fn a_shared_network_shows_fleets_once_and_only_joined_extra_channels() {
 
 #[test]
 fn a_shared_network_without_other_channels_has_no_extra_group() {
-    let state = network_named("aurora", &["#aurora-lyra", "#borealis-vega"]);
+    let state = network_named("aurora", &["#aurora-lark", "#borealis-vireo"]);
     let groups = layout(&state, &two_fleets(), &Default::default(), &[]);
     let names: Vec<&str> = groups
         .groups
@@ -67,8 +67,8 @@ fn a_shared_network_without_other_channels_has_no_extra_group() {
         .collect();
     assert_eq!(names, ["Aurora", "Borealis"]);
     // A single fleet without extra channels also occupies one group.
-    let one = rosters(json!([initiative("aurora", "Aurora", &["lyra"], "")]));
-    let state = network_named("aurora", &["#aurora-lyra"]);
+    let one = rosters(json!([initiative("aurora", "Aurora", &["lark"], "")]));
+    let state = network_named("aurora", &["#aurora-lark"]);
     let groups = layout(&state, &one, &Default::default(), &[]);
     let names: Vec<&str> = groups
         .groups
@@ -80,15 +80,15 @@ fn a_shared_network_without_other_channels_has_no_extra_group() {
 
 #[test]
 fn search_finds_a_channel_by_its_network_and_by_its_fleet_in_one_group() {
-    let state = network_named("Acme IRC", &["#aurora-lyra", "#lounge"]);
-    let one = rosters(json!([initiative("aurora", "Aurora", &["lyra"], "")]));
+    let state = network_named("Acme IRC", &["#aurora-lark", "#lounge"]);
+    let one = rosters(json!([initiative("aurora", "Aurora", &["lark"], "")]));
     let groups = layout(&state, &one, &Default::default(), &[]);
     let index = super::super::search(&groups);
     for (query, title) in [
         ("Acme IRC lounge", "#lounge"),
         ("Aurora lounge", "#lounge"),
-        ("Aurora lyra", "lyra"),
-        ("Acme IRC lyra", "lyra"),
+        ("Aurora lark", "lark"),
+        ("Acme IRC lark", "lark"),
     ] {
         let found = index.search(query, 5);
         let titles: Vec<&str> = found.iter().map(|hit| hit.1.title.as_ref()).collect();
@@ -174,20 +174,20 @@ fn recorded_legacy_audit_joins_the_standard_rooms_above_ships() {
         channel("#aurora-fleet-starbase"),
         channel("#aurora-fleet-command"),
         channel("#Aurora-Fleet-Audit"),
-        channel("#aurora-lyra"),
+        channel("#aurora-lark"),
     ]);
     let one = rosters(json!([{
         "id": "nav", "name": "Navigation", "channels": "#aurora-fleet-audit",
         "fleet": {
             "id": "aurora", "slug": "aurora", "name": "Aurora",
             "starbaseChannel": "#aurora-fleet-starbase", "commandChannel": "#aurora-fleet-command",
-            "agents": [{"userId": "captain", "name": "lyra", "ircNick": "aurora-lyra",
+            "agents": [{"userId": "captain", "name": "lark", "ircNick": "aurora-lark",
                         "rank": "captain", "available": true}]
         }
     }]));
     let groups = layout(&state, &one, &Default::default(), &[]);
     assert_eq!(
         outline(&groups),
-        owned(&[("Aurora", &["starbase", "command", "fleet-audit", "lyra"]),])
+        owned(&[("Aurora", &["starbase", "command", "fleet-audit", "lark"]),])
     );
 }

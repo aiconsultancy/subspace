@@ -177,7 +177,7 @@ mod tests {
     use crate::fleet::tests::{agent, aurora, fleet, fleet_with};
 
     fn channel() -> Target {
-        Target::Channel("#aurora-lyra".into())
+        Target::Channel("#aurora-lark".into())
     }
 
     fn unlisted(_: &str) -> bool {
@@ -188,19 +188,19 @@ mod tests {
     fn msg_query_and_notice_name_each_nick_and_never_a_channel() {
         let room = channel();
         assert_eq!(
-            direct_targets("/msg aurora-lyra hello", &room),
-            ["aurora-lyra"]
+            direct_targets("/msg aurora-lark hello", &room),
+            ["aurora-lark"]
         );
-        assert_eq!(direct_targets("/QUERY Aurora-Lyra", &room), ["Aurora-Lyra"]);
+        assert_eq!(direct_targets("/QUERY Aurora-Lark", &room), ["Aurora-Lark"]);
         assert_eq!(
-            direct_targets("/notice mira,aurora-lyra hi", &room),
-            ["mira", "aurora-lyra"]
+            direct_targets("/notice mira,aurora-lark hi", &room),
+            ["mira", "aurora-lark"]
         );
-        assert!(direct_targets("/msg #aurora-lyra hi", &room).is_empty());
+        assert!(direct_targets("/msg #aurora-lark hi", &room).is_empty());
         assert!(direct_targets("hello", &room).is_empty());
         assert!(direct_targets("/join #ops", &room).is_empty());
         assert!(
-            direct_targets("//msg aurora-lyra", &room).is_empty(),
+            direct_targets("//msg aurora-lark", &room).is_empty(),
             "literal"
         );
     }
@@ -209,25 +209,25 @@ mod tests {
     fn raw_quote_and_unknown_commands_are_read_for_their_privmsg_or_notice() {
         let room = channel();
         assert_eq!(
-            direct_targets("/raw PRIVMSG aurora-lyra :hi", &room),
-            ["aurora-lyra"]
+            direct_targets("/raw PRIVMSG aurora-lark :hi", &room),
+            ["aurora-lark"]
         );
         assert_eq!(
-            direct_targets("/quote NOTICE #ops,aurora-lyra :hi", &room),
-            ["aurora-lyra"]
+            direct_targets("/quote NOTICE #ops,aurora-lark :hi", &room),
+            ["aurora-lark"]
         );
         assert_eq!(
-            direct_targets("/privmsg aurora-lyra hi", &room),
-            ["aurora-lyra"]
+            direct_targets("/privmsg aurora-lark hi", &room),
+            ["aurora-lark"]
         );
-        assert!(direct_targets("/raw PRIVMSG #aurora-lyra :hi", &room).is_empty());
+        assert!(direct_targets("/raw PRIVMSG #aurora-lark :hi", &room).is_empty());
     }
 
     #[test]
     fn in_a_private_conversation_text_and_actions_go_to_its_partner() {
-        let query = Target::Query("aurora-lyra".into());
-        assert_eq!(direct_targets("hello", &query), ["aurora-lyra"]);
-        assert_eq!(direct_targets("/me waves", &query), ["aurora-lyra"]);
+        let query = Target::Query("aurora-lark".into());
+        assert_eq!(direct_targets("hello", &query), ["aurora-lark"]);
+        assert_eq!(direct_targets("/me waves", &query), ["aurora-lark"]);
         assert!(direct_targets("/join #ops", &query).is_empty());
         assert!(direct_targets("/part", &Target::Server).is_empty());
     }
@@ -243,10 +243,10 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            AgentNotice::refusing_any(&roster, &nicks(&["mira", "Aurora-Lyra"]), unlisted)
+            AgentNotice::refusing_any(&roster, &nicks(&["mira", "Aurora-Lark"]), unlisted)
                 .map(|notice| notice.nick)
                 .as_deref(),
-            Some("Aurora-Lyra")
+            Some("Aurora-Lark")
         );
         assert_eq!(
             AgentNotice::refusing_any(&roster, &nicks(&["mira", "dave"]), unlisted),
@@ -258,11 +258,11 @@ mod tests {
     fn only_an_agent_the_roster_knows_is_refused_and_the_notice_names_its_channel() {
         let aurora = aurora();
         let roster = Roster::new([&aurora]);
-        let lyra = AgentNotice::refusing(&roster, "Aurora-Lyra", unlisted);
+        let lark = AgentNotice::refusing(&roster, "Aurora-Lark", unlisted);
         assert_eq!(
-            lyra.as_ref().map(AgentNotice::words).as_deref(),
+            lark.as_ref().map(AgentNotice::words).as_deref(),
             Some(
-                "Aurora-Lyra is a fleet agent. Agents talk in channels, where everyone can see: ask in #aurora-lyra."
+                "Aurora-Lark is a fleet agent. Agents talk in channels, where everyone can see: ask in #aurora-lark."
             )
         );
         let admiral = AgentNotice::refusing(&roster, "aurora-admiral", unlisted);
@@ -283,7 +283,7 @@ mod tests {
         );
         let unnamed = fleet(
             "Not A Slug",
-            vec![agent("Vega", "rearAdmiral", Some("odd-admiral"), None)],
+            vec![agent("Vireo", "rearAdmiral", Some("odd-admiral"), None)],
         );
         let roster = Roster::new([&unnamed]);
         let odd = AgentNotice::refusing(&roster, "odd-admiral", |_| true);
@@ -303,9 +303,9 @@ mod tests {
         let go = |nick: &str, listed: &dyn Fn(&str) -> bool| {
             AgentNotice::refusing(&roster, nick, listed).map(|notice| notice.go)
         };
-        assert_eq!(go("aurora-lyra", &unlisted), Some(false), "a guessed name");
+        assert_eq!(go("aurora-lark", &unlisted), Some(false), "a guessed name");
         assert_eq!(
-            go("aurora-lyra", &|channel| channel == "#aurora-lyra"),
+            go("aurora-lark", &|channel| channel == "#aurora-lark"),
             Some(true),
             "a channel the user's list holds"
         );

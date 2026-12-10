@@ -11,17 +11,17 @@ use super::plan::{AgentChoice, Answer, Facts, Known, Plan, Who, plan};
 use crate::compose::suggest::{Offer, suggest};
 use crate::markup::IssueKeys;
 
-fn lyra() -> AgentChoice {
+fn lark() -> AgentChoice {
     AgentChoice {
-        nick: "aurora-lyra".into(),
-        user_id: "user-lyra".into(),
+        nick: "aurora-lark".into(),
+        user_id: "user-lark".into(),
     }
 }
 
-fn orion() -> AgentChoice {
+fn ouzel() -> AgentChoice {
     AgentChoice {
-        nick: "aurora-orion".into(),
-        user_id: "user-orion".into(),
+        nick: "aurora-ouzel".into(),
+        user_id: "user-ouzel".into(),
     }
 }
 
@@ -32,7 +32,7 @@ fn known(title: &str) -> Known {
     }
 }
 
-/// `#aurora-lyra`: NAV-2 and NAV-7 in play, NAV-99 missing.
+/// `#aurora-lark`: NAV-2 and NAV-7 in play, NAV-99 missing.
 fn facts() -> Facts {
     let scope = IssueScope::new("subspace-api", "Subspace API", "http://127.0.0.1:9")
         .with_project_keys(["NAV", "MAP"]);
@@ -51,9 +51,9 @@ fn facts() -> Facts {
         projects: vec!["NAV".into(), "MAP".into()],
         in_play: vec!["NAV-7".into(), "NAV-2".into()],
         answers,
-        captain: Some(lyra()),
-        ship: Some("Lyra".into()),
-        agents: vec![lyra(), orion()],
+        captain: Some(lark()),
+        ship: Some("Lark".into()),
+        agents: vec![lark(), ouzel()],
         tracker: Some(("subspace-api".into(), "http://127.0.0.1:9".into())),
     }
 }
@@ -68,11 +68,11 @@ fn the_commands_name_no_irc_client_command_and_parse_in_any_case() {
         assert!(COMMANDS.iter().all(|command| !command.answers(name.word())));
     }
     assert_eq!(
-        typed("/ASSIGN nav-2   to aurora-lyra "),
+        typed("/ASSIGN nav-2   to aurora-lark "),
         Some(Typed {
             name: Name::Assign,
             issue: Some("NAV-2".into()),
-            rest: "to aurora-lyra".into(),
+            rest: "to aurora-lark".into(),
         })
     );
     assert_eq!(typed("/assigned NAV-2"), None);
@@ -87,14 +87,14 @@ fn assign_defaults_to_the_ship_s_captain_and_takes_an_agent_or_me() {
         planned("/assign NAV-2"),
         Ok(Plan::Assign {
             issue: "NAV-2".into(),
-            to: Who::Agent(lyra()),
+            to: Who::Agent(lark()),
         })
     );
     assert_eq!(
-        planned("/assign NAV-2 to @Aurora-Orion"),
+        planned("/assign NAV-2 to @Aurora-Ouzel"),
         Ok(Plan::Assign {
             issue: "NAV-2".into(),
-            to: Who::Agent(orion()),
+            to: Who::Agent(ouzel()),
         })
     );
     assert_eq!(
@@ -120,16 +120,16 @@ fn checks_refuse_before_anything_is_written() {
     assert!(refused("/assign SUB-1").contains("isn't an issue in this tracker"));
     assert!(refused("/assign NAV-99").contains("isn't in the tracker"));
     assert!(refused("/assign NAV-2 to mira").contains("isn't one of this fleet's agents"));
-    assert!(refused("/assign NAV-2 for aurora-lyra").starts_with("Use /assign"));
+    assert!(refused("/assign NAV-2 for aurora-lark").starts_with("Use /assign"));
     assert!(refused("/ready NAV-7").contains("assigned to Wren"));
     assert!(refused("/ready NAV-2 maybe").starts_with("Use /ready"));
     assert!(refused("/decision NAV-2").starts_with("Write the decision"));
-    let mut lyra_has_it = facts();
-    if let Some(Answer::Known(known)) = lyra_has_it.answers.get_mut("NAV-2") {
-        known.assignee_id = Some("user-lyra".into());
+    let mut lark_has_it = facts();
+    if let Some(Answer::Known(known)) = lark_has_it.answers.get_mut("NAV-2") {
+        known.assignee_id = Some("user-lark".into());
     }
-    let error = plan(&typed("/assign NAV-2").unwrap(), &lyra_has_it).unwrap_err();
-    assert_eq!(error, "NAV-2 is already assigned to aurora-lyra.");
+    let error = plan(&typed("/assign NAV-2").unwrap(), &lark_has_it).unwrap_err();
+    assert_eq!(error, "NAV-2 is already assigned to aurora-lark.");
 }
 
 #[test]
@@ -187,7 +187,7 @@ fn completion_offers_the_commands_then_issues_then_whom() {
         offer.choices[0]
             .item
             .spoken_label()
-            .contains("Assign an issue to Lyra"),
+            .contains("Assign an issue to Lark"),
         "the ship's captain by its ship's name"
     );
     assert_eq!(
@@ -197,7 +197,7 @@ fn completion_offers_the_commands_then_issues_then_whom() {
     );
     assert_eq!(labels(suggest("/assign m", 9, &completion())), ["MAP-"]);
     let whom = labels(suggest("/assign NAV-2 t", 15, &completion()));
-    assert_eq!(whom, ["to aurora-lyra", "to aurora-orion", "to me"]);
+    assert_eq!(whom, ["to aurora-lark", "to aurora-ouzel", "to me"]);
     assert_eq!(
         labels(suggest("/ready NAV-2 ", 13, &completion()))[1],
         "off"
@@ -223,7 +223,7 @@ fn a_whole_command_s_first_row_says_what_return_will_do() {
     assert!(first.run, "choosing it runs the draft");
     assert_eq!(
         first.item.spoken_label().as_ref(),
-        "Return assigns NAV-2 · Course correction preview to aurora-lyra"
+        "Return assigns NAV-2 · Course correction preview to aurora-lark"
     );
     let text = "/ready NAV-7 ";
     let offer = suggest(text, text.len(), &completion()).unwrap();
@@ -246,18 +246,18 @@ mod write;
 fn a_captain_without_a_user_is_no_default_assignee() {
     use crate::fleet::Roster;
     use crate::fleet::tests::{agent, fleet};
-    let mut lyra = agent("aurora-lyra", "captain", Some("aurora-lyra"), Some("Lyra"));
-    lyra["userId"] = serde_json::json!("");
-    let roster = Roster::new([&fleet("aurora", vec![lyra])]);
+    let mut lark = agent("aurora-lark", "captain", Some("aurora-lark"), Some("Lark"));
+    lark["userId"] = serde_json::json!("");
+    let roster = Roster::new([&fleet("aurora", vec![lark])]);
     let facts = super::gather(
         &crate::issues::IssueReferences::default(),
         &crate::tiles::Tiles::default(),
         &roster,
-        &crate::fixtures::channel("#aurora-lyra"),
+        &crate::fixtures::channel("#aurora-lark"),
         None,
     );
     assert!(facts.captain.is_none(), "no assigneeId \"\" is ever sent");
-    assert_eq!(facts.ship.as_deref(), Some("Lyra"));
+    assert_eq!(facts.ship.as_deref(), Some("Lark"));
     assert!(
         plan(&typed("/assign NAV-2").unwrap(), &facts).is_err(),
         "asks whom"

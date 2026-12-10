@@ -319,11 +319,11 @@ test("Entra registration, WorkOS membership and the IRC hook use the SQLite data
     const unknown = await call("/me", await workos.sign("user_other", workosOrganisation));
     expect(unknown.status).toBe(403);
 
-    const token = await entra.sign(crypto.randomUUID(), { given_name: "Orion" });
+    const token = await entra.sign(crypto.randomUUID(), { given_name: "Ouzel" });
     const registered = await call("/me", token);
     expect(registered.status).toBe(200);
     const member = (await registered.json()) as { userId: string; username: string };
-    expect(member).toMatchObject({ username: "orion", isAdmin: false });
+    expect(member).toMatchObject({ username: "ouzel", isAdmin: false });
     const credential = await call("/me/irc-credential", token, {
       host: "irc.example.com",
       port: 6697,
@@ -331,11 +331,11 @@ test("Entra registration, WorkOS membership and the IRC hook use the SQLite data
     expect(credential.status).toBe(200);
     const { password } = (await credential.json()) as { password: string };
     const hook = await call("/irc/authenticate", hookToken, {
-      accountName: "ORION@laptop",
+      accountName: "OUZEL@laptop",
       passphrase: password,
     });
     expect(hook.status).toBe(200);
-    expect(await hook.json()).toEqual({ success: true, accountName: "orion" });
+    expect(await hook.json()).toEqual({ success: true, accountName: "ouzel" });
     expect((await call("/irc/org-hq/admins", token)).status).toBe(401);
     const administrators = await call("/irc/org-hq/admins", hookToken);
     expect(administrators.status).toBe(200);
@@ -508,10 +508,10 @@ test("a paired owner enrols an agent whose key can then sign in on SQLite", asyn
     expect(issued.status).toBe(201);
     const { token } = (await issued.json()) as { token: string };
     const payload = {
-      name: "Vega",
+      name: "Vireo",
       rank: "captain",
       model: "example-model",
-      ircNick: "vega",
+      ircNick: "vireo",
       ship: "Example ship",
       certificate: agent.certificate,
       scopes: ["api"],

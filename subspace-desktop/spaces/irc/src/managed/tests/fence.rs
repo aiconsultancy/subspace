@@ -106,20 +106,20 @@ fn a_tool_call_queued_before_sign_out_is_not_sent_as_the_previous_account(cx: &m
 #[gpui_kit::test]
 fn a_message_after_sign_out_brings_back_no_conversation(cx: &mut TestAppContext) {
     let (hub, api, env, nav, cx) = ada_connected(cx);
-    let lyra = BufferKey {
+    let lark = BufferKey {
         network: nav.network.clone(),
-        target: Target::Query("lyra".into()),
+        target: Target::Query("lark".into()),
     };
     api.sign_in(401, json!({}));
     *env.generation.lock().unwrap() = Some(2);
-    let late = vec![Event::Line(message(&lyra, "lyra", "are you there?", 2))];
+    let late = vec![Event::Line(message(&lark, "lark", "are you there?", 2))];
     hub.update(cx, |hub, cx| hub.ingest(late.clone(), at(2), cx));
     hub.read_with(cx, |hub, _| {
-        assert!(hub.state.buffer(&lyra).is_none(), "no conversation");
+        assert!(hub.state.buffer(&lark).is_none(), "no conversation");
         assert!(hub.state.buffer(&nav).is_none());
         assert!(hub.state.network(&nav.network).is_none());
     });
     // Nor one that arrives after the network stopped.
     hub.update(cx, |hub, cx| hub.ingest(late, at(3), cx));
-    hub.read_with(cx, |hub, _| assert!(hub.state.buffer(&lyra).is_none()));
+    hub.read_with(cx, |hub, _| assert!(hub.state.buffer(&lark).is_none()));
 }

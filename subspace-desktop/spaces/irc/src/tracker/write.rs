@@ -39,7 +39,7 @@ pub(crate) struct DecisionDraft {
     pub title: String,
     pub text: String,
     /// Where it was recorded from, such as `Recorded in Channels from
-    /// #aurora-lyra on Acme IRC.`
+    /// #aurora-lark on Acme IRC.`
     pub context: String,
     /// The message it was taken from: a reference back to it and its
     /// words, when it came from a message.

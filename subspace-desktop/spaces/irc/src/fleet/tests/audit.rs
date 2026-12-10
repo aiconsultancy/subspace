@@ -11,7 +11,7 @@ fn a_legacy_audit_name_does_not_hide_a_collision_between_recorded_roles() {
             "id": "aurora", "slug": "aurora", "name": "Aurora",
             "commandChannel": "#aurora-fleet-audit",
             "agents": [{
-                "userId": "captain", "name": "Lyra", "ircNick": "aurora-lyra",
+                "userId": "captain", "name": "Lark", "ircNick": "aurora-lark",
                 "rank": "captain", "available": true, "shipChannel": "#aurora-fleet-audit"
             }]
         }

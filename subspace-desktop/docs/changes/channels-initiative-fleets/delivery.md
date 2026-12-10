@@ -6,7 +6,7 @@ fleet's mention indicator, and the space between Initiative and Comms.
 
 The isolated Desktop build connected to two separate loopback Ergo servers
 with empty configured auto-join lists. Selecting Fallow Reach automatically
-joined Aurora's Starbase, command and Lyra on Aurora's server and Borealis's
+joined Aurora's Starbase, command and Lark on Aurora's server and Borealis's
 Starbase on Borealis's server. The servers' channel lists confirmed the route
 for each fleet.
 

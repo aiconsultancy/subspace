@@ -72,7 +72,7 @@ def check(work):
     expected = json.loads((work / "github-fleet.json").read_text())
     payload = bundle({"config": "github-fleet.json", "secrets": "fleet.secrets.json", "secretsDir": "app-keys"}, work)
     with tarfile.open(fileobj=io.BytesIO(payload)) as archive:
-        for member in ("atlas", "orion"):
+        for member in ("atlas", "ouzel"):
             entry = archive.getmember(f"fleet.secrets/{member}/github-app.pem")
             assert entry.mode == 0o600
             assert archive.extractfile(entry).read() == (work / "app-keys" / member / "github-app.pem").read_bytes()
@@ -98,7 +98,7 @@ def check(work):
         assert subprocess.check_output([*git, "user.name"], text=True).strip() == person["githubApp"]["botLogin"]
         policy = json.loads((directory / "github-policy.json").read_text())
         assert policy["contents"] == ("read" if person["id"] == "atlas" else "write")
-        if person["id"] == "orion":
+        if person["id"] == "ouzel":
             checkout = Path(identity.pw_dir) / "workspace/sample"
             hook = checkout / ".git/hooks/pre-push"
             assert hook.is_symlink()

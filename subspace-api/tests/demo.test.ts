@@ -41,18 +41,18 @@ test("a re-run keeps a channel someone set and changes only a different IRC serv
 test("a re-run gives an agent its nick only when it has none", () => {
   const agent = {
     userId: "00000000-0000-4000-8000-000000000001",
-    name: "aurora-lyra",
+    name: "aurora-lark",
     rank: "captain",
     fleet: "aurora",
-    ship: "Lyra",
+    ship: "Lark",
     fleetId: "00000000-0000-4000-8000-000000000002",
     shipId: "00000000-0000-4000-8000-000000000003",
     defaultModel: "rehearsal-model",
-    serviceTokenClientId: "aurora-lyra@example.com",
+    serviceTokenClientId: "aurora-lark@example.com",
     ircNick: null,
     version: 4,
   };
   const { userId: _userId, ...registration } = agent;
-  expect(nickEdit(agent, "aurora-lyra")).toEqual({ ...registration, ircNick: "aurora-lyra" });
-  expect(nickEdit({ ...agent, ircNick: "renamed" }, "aurora-lyra")).toBeNull();
+  expect(nickEdit(agent, "aurora-lark")).toEqual({ ...registration, ircNick: "aurora-lark" });
+  expect(nickEdit({ ...agent, ircNick: "renamed" }, "aurora-lark")).toBeNull();
 });

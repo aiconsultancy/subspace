@@ -175,8 +175,8 @@ mod tests {
     #[test]
     fn the_query_changes_only_with_the_subscribed_officers() {
         let mut agents = Agents::default();
-        assert!(agents.set(set(&["example-lyra"])));
-        assert!(!agents.set(set(&["example-lyra"])));
+        assert!(agents.set(set(&["example-lark"])));
+        assert!(!agents.set(set(&["example-lark"])));
         let asked = agents.subscribed();
         assert!(
             !agents.refuse(Error::UnexpectedStatus(503), &asked),
@@ -188,7 +188,7 @@ mod tests {
             !agents.refuse(Error::NotFound, &agents.subscribed()),
             "nothing left to refuse"
         );
-        assert!(agents.news("example-lyra", 0).unwrap().refused);
+        assert!(agents.news("example-lark", 0).unwrap().refused);
         let many: Vec<String> = (0..10).map(|n| format!("example-{n}")).collect();
         assert!(agents.set(many.iter().cloned().collect()));
         assert_eq!(agents.subscribed().len(), MAX_AGENTS);
@@ -219,26 +219,26 @@ mod tests {
     #[test]
     fn a_reader_takes_events_once_and_learns_of_connections_and_losses() {
         let mut agents = Agents::default();
-        agents.set(set(&["example-lyra"]));
-        assert_eq!(agents.news("example-lyra", 0).unwrap().connection, None);
+        agents.set(set(&["example-lark"]));
+        assert_eq!(agents.news("example-lark", 0).unwrap().connection, None);
         agents.connected(&agents.subscribed());
         assert!(!agents.push(event("example-other", 1)));
-        assert!(agents.push(event("example-lyra", 1)));
-        let news = agents.news("example-lyra", 0).unwrap();
+        assert!(agents.push(event("example-lark", 1)));
+        let news = agents.news("example-lark", 0).unwrap();
         assert_eq!(
             (news.connection, news.events.len(), news.next),
             (Some(1), 1, 1)
         );
-        assert!(agents.news("example-lyra", 1).unwrap().events.is_empty());
+        assert!(agents.news("example-lark", 1).unwrap().events.is_empty());
         agents.disconnected();
-        assert_eq!(agents.news("example-lyra", 1).unwrap().connection, None);
+        assert_eq!(agents.news("example-lark", 1).unwrap().connection, None);
         for seq in 2..(MAX_EVENTS as u64 + 10) {
-            agents.push(event("example-lyra", seq));
+            agents.push(event("example-lark", seq));
         }
-        let news = agents.news("example-lyra", 1).unwrap();
+        let news = agents.news("example-lark", 1).unwrap();
         assert!(news.missed);
         assert_eq!(news.events.len(), MAX_EVENTS);
-        assert!(!agents.news("example-lyra", news.next).unwrap().missed);
+        assert!(!agents.news("example-lark", news.next).unwrap().missed);
     }
 
     #[test]
@@ -272,13 +272,13 @@ mod tests {
     #[test]
     fn an_officers_kept_events_are_bounded_by_bytes_too() {
         let mut agents = Agents::default();
-        agents.set(set(&["example-lyra"]));
+        agents.set(set(&["example-lark"]));
         for seq in 0..MAX_EVENTS as u64 {
-            let mut big = event("example-lyra", seq);
+            let mut big = event("example-lark", seq);
             big.bytes = 60 * 1024;
             assert!(agents.push(big));
         }
-        let news = agents.news("example-lyra", 0).unwrap();
+        let news = agents.news("example-lark", 0).unwrap();
         let kept: usize = news.events.iter().map(|event| event.bytes).sum();
         assert!(kept <= MAX_EVENT_BYTES, "{kept} bytes kept");
         assert_eq!(news.events.len(), MAX_EVENT_BYTES / (60 * 1024));

@@ -74,7 +74,7 @@
 #   -h, --help           show this help and the fleet options
 #
 # Every other option is passed to subspace-setup on the VM, for example
-#   --name "Example Fleet" --rear-admiral Atlas --captains Orion,Vega
+#   --name "Example Fleet" --rear-admiral Atlas --captains Ouzel,Vireo
 #   --universe space|movies|business (desktop presentation and setup names)
 #   --admin admiral --demo | --no-demo --crew-claude 2 --crew-codex 2
 #   --repositories https://github.com/example/project.git

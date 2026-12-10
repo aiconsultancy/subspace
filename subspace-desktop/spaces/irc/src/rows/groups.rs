@@ -256,8 +256,8 @@ fn fleet_row(entry: &Entry<'_>, fleet: &Fleet<'_>, layout: &mut Layout) -> Row {
 
 /// Gives every row of `rows` whose title another row also has, ignoring
 /// ASCII case, its channel's full name from `full` (in the same order), so
-/// no two rows of a group read alike: an initiative's `#lyra` or `#Lyra`
-/// beside the ship `#aurora-lyra`. Titles are counted in one pass.
+/// no two rows of a group read alike: an initiative's `#lark` or `#Lark`
+/// beside the ship `#aurora-lark`. Titles are counted in one pass.
 pub(super) fn unclash(rows: &mut [Row], full: &[&str]) {
     let mut counts: HashMap<String, usize> = HashMap::new();
     for row in rows.iter() {

@@ -503,7 +503,7 @@ describe.skipIf(!testDatabase)("registration on the first Entra sign-in", () => 
     const [{ id: ownerId, organisation_id: org }] = await userBySubject(owner);
     await database.client.query(
       `INSERT INTO users (organisation_id, subject, display_name, agent_rank, agent_fleet, agent_model, registered_by_id)
-       VALUES ($1, $2, 'Orion', 'crew', 'alpha', 'example-model', $3)`,
+       VALUES ($1, $2, 'Ouzel', 'crew', 'alpha', 'example-model', $3)`,
       [org, oid, ownerId],
     );
     const response = await admins.call(

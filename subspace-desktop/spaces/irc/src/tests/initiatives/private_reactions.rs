@@ -60,13 +60,13 @@ fn sent(hub: &Entity<Hub>, cx: &mut VisualTestContext) -> usize {
 #[gpui_kit::test]
 fn no_reaction_goes_to_a_fleet_agent_in_private(cx: &mut TestAppContext) {
     let (board, hub, cx) = ship(cx);
-    let (_, conversation) = private((&board, &hub), "aurora-lyra", "q1", cx);
+    let (_, conversation) = private((&board, &hub), "aurora-lark", "q1", cx);
     let seq = conversation.read_with(cx, |view, cx| {
         let held = view
             .hub
             .read(cx)
             .state
-            .buffer(&query("aurora-lyra"))
+            .buffer(&query("aurora-lark"))
             .unwrap();
         held.entries.back().unwrap().seq
     });
@@ -124,14 +124,14 @@ fn people_react_to_each_other_in_private(cx: &mut TestAppContext) {
     });
 }
 
-/// Reacts 👍 to `id` in aurora-lyra's private conversation; the
+/// Reacts 👍 to `id` in aurora-lark's private conversation; the
 /// conversation and how many commands had been sent before.
 fn react_privately(
     (board, hub): (&Entity<Irc>, &Entity<Hub>),
     id: &str,
     cx: &mut VisualTestContext,
 ) -> (Entity<Conversation>, usize) {
-    let (_, conversation) = private((board, hub), "aurora-lyra", id, cx);
+    let (_, conversation) = private((board, hub), "aurora-lark", id, cx);
     let before = sent(hub, cx);
     conversation.update(cx, |view, cx| {
         crate::conversation::reacting::toggle(view, (id.into(), "👍".into()), true, cx);

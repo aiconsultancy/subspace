@@ -274,7 +274,7 @@ def parse_args(argv):
                         "and Stargate ID, unique on the IRC server and in the API's organisation")
     parser.add_argument("--crew-names", help="names for each captain's crew, in slot order (Claude-family crew, then "
                         "Codex-family), as 'CAPTAIN=NAME,NAME,...;CAPTAIN=...', for example "
-                        "'Orion=Rigel,Deneb,Mira,Sirius'. Movies and Business generate names; Space requires them. Unique in the fleet "
+                        "'Ouzel=Rigel,Deneb,Mira,Sirius'. Movies and Business generate names; Space requires them. Unique in the fleet "
                         "ignoring case, and none an officer's name. Kept on later runs")
     parser.add_argument("--admin", help="your IRC account and nickname (default admiral)")
     parser.add_argument("--admin-email", help="development sign-in email (default developer@example.com)")
@@ -1167,7 +1167,7 @@ def check_crew_answers(answers, ids):
                and set(named.get(captain_id, {})) != set(slots)]
     require(not missing, f"Name every crew member of {', '.join(missing)}: pass --crew-names with "
             f"{len(slots)} names per captain, in slot order ({', '.join(slot_label(slot) for slot in slots)}), "
-            "such as 'Orion=Rigel,Deneb,Mira,Sirius' (INSTALL.md, question 3). Crew names are unique in the fleet.")
+            "such as 'Ouzel=Rigel,Deneb,Mira,Sirius' (INSTALL.md, question 3). Crew names are unique in the fleet.")
 
 
 # Secrets ---------------------------------------------------------------------

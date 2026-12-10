@@ -61,7 +61,7 @@ pub(crate) fn projects() -> Vec<Project> {
 pub(crate) fn people() -> People {
     [
         (OPERATOR, OPERATOR_NAME),
-        ("agent-lyra", "aurora-lyra (agent)"),
+        ("agent-lark", "aurora-lark (agent)"),
     ]
     .into_iter()
     .map(|(id, name)| (id.to_owned(), name.to_owned()))
@@ -138,7 +138,7 @@ fn proposed() -> Value {
         "proposed",
         "2026-11-20",
     );
-    agent(&mut value, "borealis-vega", "captain");
+    agent(&mut value, "borealis-vireo", "captain");
     issues(
         &mut value,
         &[("WARP-8", "Retry the plasma injector handshake")],
@@ -153,7 +153,7 @@ fn proposed() -> Value {
 
 fn accepted() -> [Value; 4] {
     let mut relay = item_value("d2", "NAV", RELAY_AFTER.1, "accepted", "2026-11-19");
-    agent(&mut relay, "aurora-lyra", "captain");
+    agent(&mut relay, "aurora-lark", "captain");
     issues(&mut relay, &[PREVIEW, CALIBRATE]);
     relation(&mut relay, "supersedes", RELAY_BEFORE);
     evidence(
@@ -195,14 +195,14 @@ fn rejected() -> Value {
         "rejected",
         "2026-11-10",
     );
-    agent(&mut value, "aurora-orion", "captain");
+    agent(&mut value, "aurora-ouzel", "captain");
     issues(&mut value, &[CALIBRATE]);
     value
 }
 
 fn superseded() -> [Value; 2] {
     let mut relay = item_value("d6", "NAV", RELAY_BEFORE.1, "superseded", "2026-11-04");
-    agent(&mut relay, "aurora-orion", "captain");
+    agent(&mut relay, "aurora-ouzel", "captain");
     issues(&mut relay, &[PREVIEW]);
     relation(&mut relay, "supersededBy", RELAY_AFTER);
     let mut poll = item_value("d7", "WARP", POLL.1, "superseded", "2026-11-01");

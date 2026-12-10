@@ -40,13 +40,13 @@ unknown command.
   the composer.
 - **Completion** (`tracker/suggest.rs`): the three commands follow `/ask`
   among the channel's own, each with its arguments and a one-line
-  description (`Assign an issue to Lyra` in Lyra's channel). Arguments
+  description (`Assign an issue to Lark` in Lark's channel). Arguments
   offer the issues the conversation has shown (its tile owners, newest
   first), then the tracker's project keys (`NAV-`), then whom to assign
   (the captain first, the fleet's agents, `me`) and `off`. Once the draft
   is a whole command that would run, the first row says what Return will do
   (`Return assigns NAV-8 · Label unconfirmed burns in the route preview to
-  aurora-lyra`); Return or a click on it runs the command. Tab only
+  aurora-lark`); Return or a click on it runs the command. Tab only
   completes: on that row it takes the first row that inserts, and never
   writes.
 - **The write** (`tracker/write.rs`, `flow.rs`): on a background task, read
@@ -54,7 +54,7 @@ unknown command.
   issue as the tracker returns it, then write once. One write at a time; the
   composer waits while it runs.
 - **The result**: a brief notice in the conversation's notice area, the one
-  the reactions piece uses for a refusal: `Assigned NAV-8 to aurora-lyra.`,
+  the reactions piece uses for a refusal: `Assigned NAV-8 to aurora-lark.`,
   `Flagged NAV-3 Ready for agents.`, `Recorded a decision on NAV-2: “…”.`, or
   the refusal in plain words (`NAV-9 isn't in the tracker, or you can't see
   it.`, `Couldn't change NAV-2: You don't have permission to save this
@@ -422,15 +422,15 @@ the aurora channels. Every name, issue and message is fictional. Steps:
 The click on the first completion row is the capture build running the
 command (a `key:` step would focus the Space first, not the composer).
 
-![#aurora-lyra with / typed: /ask, then /assign "Assign an issue to Lyra", /ready "Flag an issue Ready for agents" and /decision "Record a decision on an issue", then the IRC client's commands](evidence/commands.png)
+![#aurora-lark with / typed: /ask, then /assign "Assign an issue to Lark", /ready "Flag an issue Ready for agents" and /decision "Record a decision on an issue", then the IRC client's commands](evidence/commands.png)
 
-![/assign NAV-8 typed: the first row says "Return assigns NAV-8 · Label unconfirmed burns in the route preview to aurora-lyra", highlighted by its fill; NAV-8 is offered under it](evidence/assign-preview.png)
+![/assign NAV-8 typed: the first row says "Return assigns NAV-8 · Label unconfirmed burns in the route preview to aurora-lark", highlighted by its fill; NAV-8 is offered under it](evidence/assign-preview.png)
 
-![After Return: the notice above the composer says "Assigned NAV-8 to aurora-lyra." and the NAV-8 tile at the top now reads Todo · aurora-lyra · due 01 Dec 2026, read again from the tracker](evidence/assigned.png)
+![After Return: the notice above the composer says "Assigned NAV-8 to aurora-lark." and the NAV-8 tile at the top now reads Todo · aurora-lark · due 01 Dec 2026, read again from the tracker](evidence/assigned.png)
 
 ![The pointer over mira's message: at its top right, on the content surface, the toolbar's Add reaction, Reply in thread, Make issue and Record decision glyphs; the row shows its hover fill](evidence/toolbar.png)
 
-![Make issue on mira's message: the dialog quotes "Thanks. Then NAV-6 is settled for the review." from #aurora-lyra on Acme IRC, with its first line as the editable title, Project NAV (from NAV-6) as a neutral menu, Cancel and the primary Create issue](evidence/make-issue.png)
+![Make issue on mira's message: the dialog quotes "Thanks. Then NAV-6 is settled for the review." from #aurora-lark on Acme IRC, with its first line as the editable title, Project NAV (from NAV-6) as a neutral menu, Cancel and the primary Create issue](evidence/make-issue.png)
 
 Each image was compared with the design guide's shell anatomy: the zones
 are where they belong; the completion list, notice and dialog sit in the

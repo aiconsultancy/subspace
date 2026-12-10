@@ -26,10 +26,10 @@ FLEET = {
     "id": "00000000-0000-4000-8000-000000000001", "slug": "example-fleet", "name": "Example Fleet",
     "irc": {"host": "irc.example.com", "port": 6697, "tls": False, "websocketUrl": None},
     "starbaseChannel": "#example-fleet-starbase", "commandChannel": "#example-fleet-command",
-    "ships": [{"id": "00000000-0000-4000-8000-000000000002", "name": "Orion", "channel": "#example-fleet-orion"}],
+    "ships": [{"id": "00000000-0000-4000-8000-000000000002", "name": "Ouzel", "channel": "#example-fleet-ouzel"}],
     "agents": [
         {"name": "Atlas", "rank": "rearAdmiral", "ircNick": "example-fleet-atlas", "shipId": None, "available": True},
-        {"name": "Orion", "rank": "captain", "ircNick": "example-fleet-orion",
+        {"name": "Ouzel", "rank": "captain", "ircNick": "example-fleet-ouzel",
          "shipId": "00000000-0000-4000-8000-000000000002", "available": True},
     ],
 }
@@ -260,7 +260,7 @@ class IrcHelperTest(unittest.TestCase):
         self.assertIn("You are Example Person, IRC account example-person.", output)
         self.assertEqual(output.count("Example Fleet (fleet example-fleet) on irc.example.com:6697"), 1)
         self.assertIn("#example-fleet-starbase  Starbase: people and the rear admiral, example-fleet-atlas,", output)
-        self.assertIn("#example-fleet-orion     Ship Orion: captain example-fleet-orion answers every message", output)
+        self.assertIn("#example-fleet-ouzel     Ship Ouzel: captain example-fleet-ouzel answers every message", output)
         self.assertIn("#example-notes", output)
         self.assertNotIn("#elsewhere", output)
         self.assertTrue(all(request[2] == "Bearer fixture-access" for request in api.requests))
@@ -268,30 +268,30 @@ class IrcHelperTest(unittest.TestCase):
     def test_say_signs_in_with_an_api_credential_for_that_server_and_marks_one_threaded_message(self):
         with self.hosted() as api, self.irc() as (server, connection):
             code, output, _ = self.run_helper(
-                "say", "#example-fleet-orion", "--as", "Claude Opus 5.5", "--for", "George",
-                "--reply-to", "root1", "Orion, please take NAV-12.\n\nThen tell me what blocks it.")
+                "say", "#example-fleet-ouzel", "--as", "Claude Opus 5.5", "--for", "George",
+                "--reply-to", "root1", "Ouzel, please take NAV-12.\n\nThen tell me what blocks it.")
         self.assertEqual(code, 0, output)
         connection.assert_called_once_with(("irc.example.com", 6697))
         self.assertIn(("/api/v1/me/irc-credential", {"host": "irc.example.com", "port": 6697}, "Bearer fixture-access"),
                       api.requests)
         self.assertEqual(server.sasl, [b"example-person", b"example-person", PASSWORD.encode()])
         posted = server.history[-1]
-        self.assertEqual(posted["text"], "[on behalf of George (Claude Opus 5.5)] Orion, please take NAV-12.\n\n"
+        self.assertEqual(posted["text"], "[on behalf of George (Claude Opus 5.5)] Ouzel, please take NAV-12.\n\n"
                                          "Then tell me what blocks it.")
         self.assertEqual(posted["reply"], "root1")
-        self.assertIn("@+draft/reply=root1 BATCH +say draft/multiline #example-fleet-orion", server.received)
-        self.assertEqual(output.strip(), "sent message to #example-fleet-orion as example-person, marked "
+        self.assertIn("@+draft/reply=root1 BATCH +say draft/multiline #example-fleet-ouzel", server.received)
+        self.assertEqual(output.strip(), "sent message to #example-fleet-ouzel as example-person, marked "
                                          "[on behalf of George (Claude Opus 5.5)] [id fixture1]")
         self.assertNotIn(PASSWORD, output)
 
     def test_a_long_paragraph_wraps_inside_one_message_and_lines_without_multiline_each_carry_the_marker(self):
         words = " ".join(f"word{index}" for index in range(120))
         with self.hosted(), self.irc() as (server, _):
-            self.assertEqual(self.run_helper("say", "#example-fleet-orion", "--as", "Model 1", "--for", "George", words)[0], 0)
+            self.assertEqual(self.run_helper("say", "#example-fleet-ouzel", "--as", "Model 1", "--for", "George", words)[0], 0)
         self.assertEqual(server.history[-1]["text"], "[on behalf of George (Model 1)] " + words)
         self.assertTrue(any(line.startswith("@batch=say;draft/multiline-concat PRIVMSG") for line in server.received))
         with self.hosted(), self.irc(caps="sasl=PLAIN message-tags batch echo-message") as (server, _):
-            code, output, _ = self.run_helper("say", "#example-fleet-orion", "--as", "Model 1", "--for", "George", words)
+            code, output, _ = self.run_helper("say", "#example-fleet-ouzel", "--as", "Model 1", "--for", "George", words)
         self.assertEqual(code, 0)
         lines = [line for line in server.received if line.startswith("PRIVMSG")]
         self.assertGreater(len(lines), 1)
@@ -306,57 +306,57 @@ class IrcHelperTest(unittest.TestCase):
                             "text": "the person typing in the desktop", "reply": posted["msgid"]})
             server.deliver({"msgid": "elsewhere", "nick": "example-fleet-atlas", "target": posted["target"],
                             "text": "an unrelated message"})
-            server.deliver({"msgid": "p1", "nick": "example-fleet-orion", "target": posted["target"], "command": "NOTICE",
+            server.deliver({"msgid": "p1", "nick": "example-fleet-ouzel", "target": posted["target"], "command": "NOTICE",
                             "text": "Looking at NAV-12", "reply": posted["msgid"], "progress": "working"})
-            server.deliver({"msgid": "r1", "nick": "example-fleet-orion", "target": posted["target"],
+            server.deliver({"msgid": "r1", "nick": "example-fleet-ouzel", "target": posted["target"],
                             "text": "On it.", "reply": posted["msgid"]})
 
         with self.hosted(), self.irc(on_message=officer):
-            code, output, _ = self.run_helper("say", "#example-fleet-orion", "--as", "Model 1", "--for", "George",
-                                              "--wait", "5", "Orion, please take NAV-12.")
+            code, output, _ = self.run_helper("say", "#example-fleet-ouzel", "--as", "Model 1", "--for", "George",
+                                              "--wait", "5", "Ouzel, please take NAV-12.")
         self.assertEqual(code, 0)
-        self.assertIn("... example-fleet-orion is working (working): Looking at NAV-12", output)
-        self.assertIn("<example-fleet-orion> On it.  [id r1, reply to fixture1]", output)
+        self.assertIn("... example-fleet-ouzel is working (working): Looking at NAV-12", output)
+        self.assertIn("<example-fleet-ouzel> On it.  [id r1, reply to fixture1]", output)
         self.assertNotIn("the person typing", output)
         self.assertNotIn("unrelated", output)
-        self.assertIn("To wait for the next reply: wait '#example-fleet-orion' --thread fixture1 --after r1", output)
+        self.assertIn("To wait for the next reply: wait '#example-fleet-ouzel' --thread fixture1 --after r1", output)
 
     def test_wait_finds_a_reply_already_in_history_and_times_out_cleanly_otherwise(self):
         history = [
-            {"msgid": "q1", "nick": "example-person", "target": "#example-fleet-orion", "text": "question"},
-            {"msgid": "r1", "nick": "example-fleet-orion", "target": "#example-fleet-orion", "text": "answer",
+            {"msgid": "q1", "nick": "example-person", "target": "#example-fleet-ouzel", "text": "question"},
+            {"msgid": "r1", "nick": "example-fleet-ouzel", "target": "#example-fleet-ouzel", "text": "answer",
              "reply": "q1"},
         ]
         with self.hosted(), self.irc(history=history):
-            code, output, _ = self.run_helper("wait", "#example-fleet-orion", "--thread", "q1")
+            code, output, _ = self.run_helper("wait", "#example-fleet-ouzel", "--thread", "q1")
         self.assertEqual(code, 0)
-        self.assertIn("<example-fleet-orion> answer  [id r1, reply to q1]", output)
+        self.assertIn("<example-fleet-ouzel> answer  [id r1, reply to q1]", output)
         with self.hosted(), self.irc(history=history[:1]):
-            code, output, errors = self.run_helper("wait", "#example-fleet-orion", "--thread", "q1", "--timeout", "1")
+            code, output, errors = self.run_helper("wait", "#example-fleet-ouzel", "--thread", "q1", "--timeout", "1")
         self.assertIn("no reply within 1 seconds", str(code))
         self.assertEqual(output, "")
 
     def test_wait_needs_the_thread_and_the_sender_when_given_both(self):
         history = [
-            {"msgid": "q1", "nick": "example-person", "target": "#example-fleet-orion", "text": "question"},
-            {"msgid": "a1", "nick": "example-fleet-atlas", "target": "#example-fleet-orion", "text": "atlas in the thread",
+            {"msgid": "q1", "nick": "example-person", "target": "#example-fleet-ouzel", "text": "question"},
+            {"msgid": "a1", "nick": "example-fleet-atlas", "target": "#example-fleet-ouzel", "text": "atlas in the thread",
              "reply": "q1"},
-            {"msgid": "o1", "nick": "example-fleet-orion", "target": "#example-fleet-orion", "text": "orion elsewhere"},
+            {"msgid": "o1", "nick": "example-fleet-ouzel", "target": "#example-fleet-ouzel", "text": "ouzel elsewhere"},
         ]
         with self.hosted(), self.irc(history=history):
-            code, output, _ = self.run_helper("wait", "#example-fleet-orion", "--thread", "q1",
-                                              "--from", "example-fleet-orion", "--timeout", "1")
+            code, output, _ = self.run_helper("wait", "#example-fleet-ouzel", "--thread", "q1",
+                                              "--from", "example-fleet-ouzel", "--timeout", "1")
         self.assertIn("no reply within 1 seconds", str(code))
         self.assertEqual(output, "")
-        history.append({"msgid": "o2", "nick": "example-fleet-orion", "target": "#example-fleet-orion",
-                        "text": "orion in the thread", "reply": "q1"})
+        history.append({"msgid": "o2", "nick": "example-fleet-ouzel", "target": "#example-fleet-ouzel",
+                        "text": "ouzel in the thread", "reply": "q1"})
         with self.hosted(), self.irc(history=history):
-            code, output, _ = self.run_helper("wait", "#example-fleet-orion", "--thread", "q1",
-                                              "--from", "example-fleet-orion", "--timeout", "5")
+            code, output, _ = self.run_helper("wait", "#example-fleet-ouzel", "--thread", "q1",
+                                              "--from", "example-fleet-ouzel", "--timeout", "5")
         self.assertEqual(code, 0)
-        self.assertIn("orion in the thread", output)
+        self.assertIn("ouzel in the thread", output)
         self.assertNotIn("atlas in the thread", output)
-        self.assertNotIn("orion elsewhere", output)
+        self.assertNotIn("ouzel elsewhere", output)
 
     def test_wait_keeps_one_deadline_even_when_history_stalls_amid_other_traffic(self):
         def stall(server, params):
@@ -369,7 +369,7 @@ class IrcHelperTest(unittest.TestCase):
 
         with self.hosted(), self.irc(on_history=stall):
             started = time.monotonic()
-            code, output, _ = self.run_helper("wait", "#example-fleet-orion", "--thread", "q1", "--timeout", "1")
+            code, output, _ = self.run_helper("wait", "#example-fleet-ouzel", "--thread", "q1", "--timeout", "1")
             elapsed = time.monotonic() - started
         self.assertIn("no reply within 1 seconds", str(code))
         self.assertLess(elapsed, 3)
@@ -377,57 +377,57 @@ class IrcHelperTest(unittest.TestCase):
 
     def test_wait_after_an_id_waits_for_the_next_reply_and_from_catches_up_too(self):
         history = [
-            {"msgid": "q1", "nick": "example-person", "target": "#example-fleet-orion", "text": "question"},
-            {"msgid": "r1", "nick": "example-fleet-orion", "target": "#example-fleet-orion", "text": "on it",
+            {"msgid": "q1", "nick": "example-person", "target": "#example-fleet-ouzel", "text": "question"},
+            {"msgid": "r1", "nick": "example-fleet-ouzel", "target": "#example-fleet-ouzel", "text": "on it",
              "reply": "q1"},
         ]
         with self.hosted(), self.irc(history=history):
-            code, output, _ = self.run_helper("wait", "#example-fleet-orion", "--thread", "q1")
+            code, output, _ = self.run_helper("wait", "#example-fleet-ouzel", "--thread", "q1")
         self.assertEqual(code, 0)
         self.assertIn("on it", output)
-        self.assertIn("To wait for the next reply: wait '#example-fleet-orion' --thread q1 --after r1", output)
+        self.assertIn("To wait for the next reply: wait '#example-fleet-ouzel' --thread q1 --after r1", output)
         # The acknowledgement is not news a second time: wait after it.
         with self.hosted(), self.irc(history=history):
-            code, output, _ = self.run_helper("wait", "#example-fleet-orion", "--thread", "q1", "--after", "r1",
+            code, output, _ = self.run_helper("wait", "#example-fleet-ouzel", "--thread", "q1", "--after", "r1",
                                               "--timeout", "1")
-        self.assertIn("Keep waiting with: wait '#example-fleet-orion' --thread q1 --after r1", str(code))
+        self.assertIn("Keep waiting with: wait '#example-fleet-ouzel' --thread q1 --after r1", str(code))
         self.assertEqual(output, "")
-        history.append({"msgid": "r2", "nick": "example-fleet-orion", "target": "#example-fleet-orion",
+        history.append({"msgid": "r2", "nick": "example-fleet-ouzel", "target": "#example-fleet-ouzel",
                         "text": "done, see NAV-12", "reply": "q1"})
-        for args in (["--thread", "q1"], ["--from", "example-fleet-orion"]):
+        for args in (["--thread", "q1"], ["--from", "example-fleet-ouzel"]):
             with self.subTest(args), self.hosted(), self.irc(history=history):
-                code, output, _ = self.run_helper("wait", "#example-fleet-orion", *args, "--after", "r1")
+                code, output, _ = self.run_helper("wait", "#example-fleet-ouzel", *args, "--after", "r1")
             self.assertEqual(code, 0)
             self.assertIn("done, see NAV-12", output)
             self.assertNotIn("on it", output)
             self.assertIn("--after r2", output)
         # Without --after, --from starts now, and its timeout says where to pick up.
         with self.hosted(), self.irc(history=history):
-            code, output, _ = self.run_helper("wait", "#example-fleet-orion", "--from", "example-fleet-orion",
+            code, output, _ = self.run_helper("wait", "#example-fleet-ouzel", "--from", "example-fleet-ouzel",
                                               "--timeout", "1")
-        self.assertIn("Keep waiting with: wait '#example-fleet-orion' --from example-fleet-orion --after r2", str(code))
+        self.assertIn("Keep waiting with: wait '#example-fleet-ouzel' --from example-fleet-ouzel --after r2", str(code))
         self.assertEqual(output, "")
         with self.hosted(), self.irc() as (_, connection):
-            code, _, _ = self.run_helper("wait", "#example-fleet-orion", "--thread", "q1", "--after", "not an id")
+            code, _, _ = self.run_helper("wait", "#example-fleet-ouzel", "--thread", "q1", "--after", "not an id")
         self.assertIn("take a message ID", str(code))
         connection.assert_not_called()
 
     def test_a_failure_after_the_message_is_written_says_it_may_have_been_posted(self):
-        say = ("say", "#example-fleet-orion", "--as", "Model 1", "--for", "George", "Orion, please take NAV-12.")
+        say = ("say", "#example-fleet-ouzel", "--as", "Model 1", "--for", "George", "Ouzel, please take NAV-12.")
         for after_message in ("drop", "silent"):
             with self.subTest(after_message), self.hosted(), self.irc(after_message=after_message) as (server, _), \
                     patch.object(irc_helper, "TIMEOUT", 1):
                 code, output, errors = self.run_helper(*say)
             self.assertEqual(code, irc_helper.POSTED)
             self.assertIn("may have been posted", errors)
-            self.assertIn("history '#example-fleet-orion' --limit 10", errors)
+            self.assertIn("history '#example-fleet-ouzel' --limit 10", errors)
             self.assertNotIn("sent message", output)
         # Once the server has echoed it, a lost connection says it was sent, and how to wait for the reply.
         with self.hosted(), self.irc(on_message=lambda server, posted: "drop"):
             code, output, errors = self.run_helper(*say)
         self.assertEqual(code, irc_helper.POSTED)
         self.assertIn("The message was sent [id fixture1]; do not send it again. Keep waiting with: "
-                      "wait '#example-fleet-orion' --thread fixture1 --after fixture1", errors)
+                      "wait '#example-fleet-ouzel' --thread fixture1 --after fixture1", errors)
 
         def later_drop(server, posted):
             threading.Timer(0.3, server.server.shutdown, [socket.SHUT_RDWR]).start()
@@ -435,7 +435,7 @@ class IrcHelperTest(unittest.TestCase):
         with self.hosted(), self.irc(on_message=later_drop):
             code, output, errors = self.run_helper(*say[:-1], "--wait", "5", say[-1])
         self.assertEqual(code, irc_helper.POSTED)
-        self.assertIn("sent message to #example-fleet-orion", output)
+        self.assertIn("sent message to #example-fleet-ouzel", output)
         self.assertIn("The message was sent [id fixture1]; do not send it again. Keep waiting with:", errors)
         # A failure before anything is written is an ordinary one.
         with self.hosted(), self.irc(drop_on="JOIN") as (server, _):
@@ -482,7 +482,7 @@ class IrcHelperTest(unittest.TestCase):
                 self.assertEqual("".join(irc_helper.wrap(line, limit)), line)
                 self.assertTrue(all(len(piece.encode()) <= limit for piece in irc_helper.wrap(line, limit)))
         with self.hosted(), self.irc() as (server, _):
-            code, output, _ = self.run_helper("say", "#example-fleet-orion", "--as", "Model 1", "--for", "George",
+            code, output, _ = self.run_helper("say", "#example-fleet-ouzel", "--as", "Model 1", "--for", "George",
                                               "\n" + text + "\n\n")
         self.assertEqual(code, 0, output)
         self.assertEqual(server.history[-1]["text"], prefix + text)
@@ -490,7 +490,7 @@ class IrcHelperTest(unittest.TestCase):
         self.assertTrue(all(len(line.encode()) <= irc_helper.LINE_BYTES for line in sent))
         # Without multiline each line is its own marked message: blank lines go, but words and links stay whole.
         with self.hosted(), self.irc(caps="sasl=PLAIN message-tags batch echo-message") as (server, _):
-            code, output, _ = self.run_helper("say", "#example-fleet-orion", "--as", "Model 1", "--for", "George", text)
+            code, output, _ = self.run_helper("say", "#example-fleet-ouzel", "--as", "Model 1", "--for", "George", text)
         self.assertEqual(code, 0, output)
         texts = [message["text"] for message in server.history]
         self.assertTrue(all(posted.startswith(prefix) for posted in texts))
@@ -527,13 +527,13 @@ class IrcHelperTest(unittest.TestCase):
         self.addCleanup(os.chdir, here)
         os.chdir(repository / "agent-kit")
         with self.hosted(settings=settings) as api, self.irc() as (_, connection):
-            code, _, _ = self.run_helper("history", "#example-fleet-orion")
+            code, _, _ = self.run_helper("history", "#example-fleet-ouzel")
         self.assertIn("deployment with its own sign-in settings", str(code))
         self.assertIn(f"--config {settings}", str(code))
         self.assertEqual(api.requests, [])
         connection.assert_not_called()
         with self.hosted(settings=settings, signed_in=False):
-            code, _, _ = self.run_helper("history", "#example-fleet-orion", "--config", str(settings))
+            code, _, _ = self.run_helper("history", "#example-fleet-ouzel", "--config", str(settings))
         self.assertIn(f"subspace_token.py --config {settings} --login", str(code))
         os.chdir(here)
 
@@ -557,23 +557,23 @@ class IrcHelperTest(unittest.TestCase):
 
     def test_refusals_come_before_any_credential_is_requested(self):
         with self.hosted(signed_in=False):
-            code, _, _ = self.run_helper("history", "#example-fleet-orion")
+            code, _, _ = self.run_helper("history", "#example-fleet-ouzel")
         self.assertIn("not signed in to Subspace", str(code))
         self.assertIn("subspace_token.py --login", str(code))
         with self.hosted(credential_status=404), self.irc():
-            code, _, _ = self.run_helper("history", "#example-fleet-orion")
+            code, _, _ = self.run_helper("history", "#example-fleet-ouzel")
         self.assertIn("issues no IRC sign-in for irc.example.com:6697", str(code))
         with self.hosted() as api, self.irc() as (server, connection):
-            code, _, _ = self.run_helper("say", "#example-fleet-orion", "--as", "Model 1", "--for", "George",
+            code, _, _ = self.run_helper("say", "#example-fleet-ouzel", "--as", "Model 1", "--for", "George",
                                          "here is the key -----BEGIN " + "OPENSSH PRIVATE KEY----- abc")
             self.assertIn("looks like it contains a key or token", str(code))
             connection.assert_not_called()
-            code, _, _ = self.run_helper("say", "#example-fleet-orion", "--for", "George", "hello")
+            code, _, _ = self.run_helper("say", "#example-fleet-ouzel", "--for", "George", "hello")
             self.assertEqual(code, 2)  # --as is required
         self.assertFalse(any(path == "/api/v1/me/irc-credential" for path, _, _ in api.requests))
         with self.hosted() as api, self.irc() as (server, _):
             with patch.object(irc_helper, "peer_address", return_value="203.0.113.7"):
-                code, _, _ = self.run_helper("history", "#example-fleet-orion")
+                code, _, _ = self.run_helper("history", "#example-fleet-ouzel")
         self.assertIn("an IRC sign-in is sent only over TLS", str(code))
         self.assertFalse(any(path == "/api/v1/me/irc-credential" for path, _, _ in api.requests))
 
@@ -586,10 +586,10 @@ class IrcHelperTest(unittest.TestCase):
         target = self.home / "targets" / "example-fleet"
         target.mkdir(parents=True)
         (target / "summary.env").write_text("SUBSPACE_ADMIN_ACCOUNT=example-person\n"
-                                            "SUBSPACE_CHANNELS=#example-fleet-starbase #example-fleet-orion\n")
+                                            "SUBSPACE_CHANNELS=#example-fleet-starbase #example-fleet-ouzel\n")
         (target / "irc.password").write_text(PASSWORD + "\n")
         (self.home / "agents.env").write_text("SUBSPACE_TARGET=example-fleet\nSUBSPACE_HUMAN_NAME=George\n")
-        self.assertEqual(self.run_helper("channels")[1], "#example-fleet-starbase\n#example-fleet-orion\n")
+        self.assertEqual(self.run_helper("channels")[1], "#example-fleet-starbase\n#example-fleet-ouzel\n")
         with self.irc() as (server, connection):
             code, output, _ = self.run_helper("say", "#example-fleet-starbase", "--as", "Model 1", "hello")
         self.assertEqual(code, 0)

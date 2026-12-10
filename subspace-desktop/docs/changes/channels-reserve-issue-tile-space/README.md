@@ -59,7 +59,7 @@ its first frame.
 ### Captures
 
 Captured on macOS with `make capture` in Twilight Two at 1440 x 900, from
-the `#aurora-lyra` history fixture (`scripts/irc-test-server.sh`,
+the `#aurora-lark` history fixture (`scripts/irc-test-server.sh`,
 `scripts/irc-history-fixture.py`) with `CAPTURE_FLEET=1`. The before build is
 `origin/main` at `4bbba18`; the after build is this branch. Each pair was
 taken 100 ms and 250 ms after the window opened, while the Issues Space was

@@ -5,7 +5,7 @@
   "rearAdmiral": { "id": "atlas", "name": "Atlas" },
   "captains": [
     {
-      "id": "orion", "name": "Orion",
+      "id": "ouzel", "name": "Ouzel",
       "crewNames": { "claude-1": "Rigel", "claude-2": "Deneb", "codex-1": "Mira", "codex-2": "Sirius" }
     }
   ],

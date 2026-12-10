@@ -30,10 +30,10 @@ COMMAND = command("example-fleet")
 INITIATIVE = "00000000-0000-0000-0000-000000000001"
 TOKEN = "fixture.header.signature"
 PROXY = "fixture-proxy-client-key"
-# Crew run as their captain, ss-orion, with no Linux user, engine or IRC account of their own.
+# Crew run as their captain, ss-ouzel, with no Linux user, engine or IRC account of their own.
 CREW = [f"{family}-{index}" for family in ("claude", "codex") for index in (1, 2)]
-MEMBERS = ["atlas", "orion"]
-CAPTAIN_HOME = Path("/var/lib/subspace-fleet/agents/orion")
+MEMBERS = ["atlas", "ouzel"]
+CAPTAIN_HOME = Path("/var/lib/subspace-fleet/agents/ouzel")
 SENTRY_TOKEN = "fixture-sentry-read-token"
 MEDICAL_ACCOUNT = "example-medical"
 
@@ -536,7 +536,7 @@ def check():
         info = json.loads(ready.read_text())
         assert sum(item["state"] == "connected" for item in info["transports"]) == len(MEMBERS)
         value = json.loads(request(8070, "/api/fleet"))
-        assert "atlas" in json.dumps(value) and "orion" in json.dumps(value)
+        assert "atlas" in json.dumps(value) and "ouzel" in json.dumps(value)
     retry(gateway, "Stargate IRC and dashboard")
 
     for agent, port in zip(MEMBERS, range(4096, 4096 + len(MEMBERS))):
@@ -562,15 +562,15 @@ def check():
 def check_pinned_session():
     """The captain's root session exists on its engine and both Stargate pins name it."""
     etc = Path("/etc/subspace-fleet")
-    record = json.loads((etc / "sessions/orion.json").read_text())
+    record = json.loads((etc / "sessions/ouzel.json").read_text())
     assert record["confirmed"] and record["crew"] == CREW
-    assert stat.S_IMODE((etc / "sessions/orion.json").stat().st_mode) == 0o600
-    backend = next(entry for entry in json.loads((etc / "stargate.json").read_text())["irc"] if entry["id"] == "orion")["backend"]
+    assert stat.S_IMODE((etc / "sessions/ouzel.json").stat().st_mode) == 0o600
+    backend = next(entry for entry in json.loads((etc / "stargate.json").read_text())["irc"] if entry["id"] == "ouzel")["backend"]
     assert backend["sessionID"] == record["sessionID"] and backend["agent"] == "build" and backend["enforcePermissions"]
-    profile = json.loads((etc / "opencode-orion.json").read_text())
+    profile = json.loads((etc / "opencode-ouzel.json").read_text())
     [plugin] = profile["plugins"]
     assert plugin["options"]["captainSessionID"] == record["sessionID"]
-    engine = json.loads((etc / "engine-orion.json").read_text())
+    engine = json.loads((etc / "engine-ouzel.json").read_text())
     auth = base64.b64encode(f"opencode:{engine['environment']['OPENCODE_PASSWORD']}".encode()).decode()
     session = json.loads(request(engine["port"], f"/api/session/{record['sessionID']}", {"Authorization": f"Basic {auth}"}))["data"]
     assert session["agent"] == "build" and session["location"]["directory"] == backend["directory"]
@@ -587,24 +587,24 @@ def check_shape(phase):
     rear, *captains = settings["irc"]
     assert phase in ("uncommissioned", "commissioned")
     pinned = phase == "commissioned"
-    assert (etc / "sessions/orion.json").is_file() == pinned
+    assert (etc / "sessions/ouzel.json").is_file() == pinned
     # A newly installed captain joins the gateway once its engine has commissioned its root session.
-    assert [person["id"] for person in captains] == (["orion"] if pinned else [])
+    assert [person["id"] for person in captains] == (["ouzel"] if pinned else [])
     guard = settings["usageGuard"]
     assert guard["sender"] == rear["id"] == "atlas"
-    assert guard["captains"] == [{"account": "example-orion", "channel": "#example-fleet-orion"}]
+    assert guard["captains"] == [{"account": "example-ouzel", "channel": "#example-fleet-ouzel"}]
     for provider in ("claude", "codex"):
         assert guard["providers"][provider]["limits"] == [
             {"remainingPercent": 20, "action": "warn"}, {"remainingPercent": 10, "action": "pause"},
         ]
     # The standard set: the rear admiral joins all of it, a captain its ship, command and the other ships.
-    assert rear["channels"] == ["#example-fleet-starbase", COMMAND, "#example-fleet-orion"]
+    assert rear["channels"] == ["#example-fleet-starbase", COMMAND, "#example-fleet-ouzel"]
     assert rear["access"]["humanWakeChannels"] == [{"channel": "#example-fleet-starbase", "replies": "all"}]
     assert rear["dmPolicy"] == "redirect" and not rear.get("crew") and "sessionID" not in rear["backend"]
     if pinned:
         [captain] = captains
-        assert captain["channels"] == ["#example-fleet-orion", COMMAND]
-        assert captain["access"]["humanWakeChannels"] == [{"channel": "#example-fleet-orion", "replies": "all"}]
+        assert captain["channels"] == ["#example-fleet-ouzel", COMMAND]
+        assert captain["access"]["humanWakeChannels"] == [{"channel": "#example-fleet-ouzel", "replies": "all"}]
         assert captain["access"]["channelRequests"] == "nick-mention"
         assert captain["dmPolicy"] == "redirect" and not captain.get("crew")
         assert captain["access"]["peerCaptains"] == ["example-atlas"]
@@ -620,14 +620,14 @@ def check_shape(phase):
                   *(pwd.getpwnam(f"ss-{agent}").pw_uid for agent in MEMBERS)}
     for worker in CREW:
         try:
-            pwd.getpwnam(f"ss-orion-{worker}")
+            pwd.getpwnam(f"ss-ouzel-{worker}")
         except KeyError:
             continue
         raise AssertionError(f"Crew member {worker} has its own Linux user")
     units = (etc / "units").read_text().splitlines()
     assert sorted(unit for unit in units if "-engine-" in unit) == [f"subspace-fleet-engine-{agent}.service" for agent in MEMBERS]
     gateway_unit = Path("/etc/systemd/system/subspace-fleet-gateway.service").read_text()
-    ready_marker = etc / "sessions/orion.ready"
+    ready_marker = etc / "sessions/ouzel.ready"
     assert ready_marker.is_file() == pinned
     assert (f"ConditionPathExists={ready_marker}" in gateway_unit.splitlines()) == pinned
     assert f'tcp dport 8317 meta skuid != {{ {", ".join(map(str, sorted(model_uids)))} }}' in firewall
@@ -668,24 +668,24 @@ def check_shape(phase):
         assert ({"action": "shell", "resource": "*git push *", "effect": "deny"} in permissions) == delegate
     ref = Path("/var/lib/subspace-fleet/references/atlas/sample")
     assert subprocess.check_output(["runuser", "-u", "ss-atlas", "--", "git", "-C", ref, "show", "HEAD:README.md"], text=True).strip() == "sample"
-    for user in ("ss-atlas", "ss-orion"):
+    for user in ("ss-atlas", "ss-ouzel"):
         assert subprocess.run(["runuser", "-u", user, "--", "test", "-w", ref]).returncode == 1
         assert subprocess.run(["runuser", "-u", user, "--", "test", "-w", ref / "README.md"]).returncode == 1
-    assert subprocess.run(["runuser", "-u", "ss-orion", "--", "test", "-r", ref / "README.md"]).returncode == 1
+    assert subprocess.run(["runuser", "-u", "ss-ouzel", "--", "test", "-r", ref / "README.md"]).returncode == 1
     # The captain's tools, with its engine's environment: the shared Node through mise's system data directory,
     # from its workspace, and its own mise data directory under its home.
-    environment = json.loads((etc / "engine-orion.json").read_text())["environment"]
+    environment = json.loads((etc / "engine-ouzel.json").read_text())["environment"]
     tools = {key: value for key, value in environment.items() if key.startswith("MISE_") or key == "PATH"}
     assert tools["MISE_DATA_DIR"] == str(CAPTAIN_HOME / ".local/share/mise")
-    assert environment["TMPDIR"] == "/tmp/ss-orion"
-    command = ["runuser", "-u", "ss-orion", "--", "env", *(f"{key}={value}" for key, value in tools.items()),
+    assert environment["TMPDIR"] == "/tmp/ss-ouzel"
+    command = ["runuser", "-u", "ss-ouzel", "--", "env", *(f"{key}={value}" for key, value in tools.items()),
                f"HOME={CAPTAIN_HOME}", "sh", "-c", f"cd {CAPTAIN_HOME / 'workspace'} && node --version && mise which node"]
     output = subprocess.check_output(command, text=True).splitlines()
     assert output[0].startswith("v24."), output
     # mise may return the major-version alias or the full installed version.
     shared_node = Path("/opt/subspace-fleet/toolchains/installs/node")
     assert Path(output[1]) in {shared_node / version / "bin/node" for version in ("24", output[0].removeprefix("v"))}, output
-    captain = pwd.getpwnam("ss-orion")
+    captain = pwd.getpwnam("ss-ouzel")
     # The captain's workspace instructions sit beside its checkouts, written as the captain.
     workspace = CAPTAIN_HOME / "workspace"
     instructions = (workspace / "AGENTS.md").read_text()
@@ -694,7 +694,7 @@ def check_shape(phase):
     assert {(workspace / name).stat().st_uid for name in ("AGENTS.md", "CLAUDE.md")} == {captain.pw_uid}
     for repo in ("sample", "second"):
         checkout = CAPTAIN_HOME / "workspace" / repo
-        git = ["runuser", "-u", "ss-orion", "--", "git", "-C", str(checkout)]
+        git = ["runuser", "-u", "ss-ouzel", "--", "git", "-C", str(checkout)]
         assert subprocess.check_output([*git, "branch", "--show-current"], text=True).strip() == "main"
         # Nothing is written into a checkout.
         assert subprocess.check_output([*git, "status", "--porcelain"], text=True) == ""
@@ -706,18 +706,18 @@ def check_shape(phase):
         # One worktree per repository per crew member, owned by the captain and sharing its checkout's Git data.
         for worker in CREW:
             worktree = CAPTAIN_HOME / "worktrees" / worker / repo
-            git = ["runuser", "-u", "ss-orion", "--", "git", "-C", str(worktree)]
+            git = ["runuser", "-u", "ss-ouzel", "--", "git", "-C", str(worktree)]
             branch = subprocess.check_output([*git, "branch", "--show-current"], text=True).strip()
-            assert branch == f"crew/example-fleet-orion-{worker}"
+            assert branch == f"crew/example-fleet-ouzel-{worker}"
             common = subprocess.check_output([*git, "rev-parse", "--path-format=absolute", "--git-common-dir"], text=True).strip()
             assert common == str(checkout / ".git")
             assert (worktree / ".git").is_file() and (worktree / "README.md").read_text().strip() == repo
             assert worktree.stat().st_uid == captain.pw_uid
             assert stat.S_IMODE(worktree.parent.stat().st_mode) == 0o700
-    engine = json.loads((etc / "opencode-orion.json").read_text())
+    engine = json.loads((etc / "opencode-ouzel.json").read_text())
     assert engine["default_agent"] == "build"
     for worker in CREW:
-        agent = engine["agents"][f"orion-crew-{worker}"]
+        agent = engine["agents"][f"ouzel-crew-{worker}"]
         assert agent["mode"] == "primary"
         family = "claude-proxy" if worker.startswith("claude") else "openai-proxy"
         assert agent["model"].startswith(f"{family}/")
@@ -733,7 +733,7 @@ def check_firewall():
     other = socket.create_server(("127.0.0.1", 0))
     free = other.getsockname()[1]
     try:
-        for user, allowed in (("fixture-operator", {8070, 8080, 8317, free}), ("ss-orion", {8317, free}),
+        for user, allowed in (("fixture-operator", {8070, 8080, 8317, free}), ("ss-ouzel", {8317, free}),
                               ("nobody", {free}), ("ss-fleet-web", {8080, 8317})):
             for port in (8070, 8080, 8317, free):
                 result = subprocess.run(["runuser", "-u", user, "--", "python3", "-c", command, str(port)],
@@ -746,7 +746,7 @@ def check_firewall():
 
 
 def officer_file_tools():
-    engine = json.loads(Path("/etc/subspace-fleet/opencode-orion.json").read_text())
+    engine = json.loads(Path("/etc/subspace-fleet/opencode-ouzel.json").read_text())
     tools = engine["mcp"]["servers"]
     command = tools["subspace_publish"]["command"]
     assert any(arg.endswith("/scripts/officer-files.ts") for arg in command)
@@ -761,7 +761,7 @@ def officer_file_tools():
         }}},
     ]
     result = subprocess.run(
-        ["runuser", "-u", "ss-orion", "--", *command], check=True, capture_output=True, text=True, timeout=20,
+        ["runuser", "-u", "ss-ouzel", "--", *command], check=True, capture_output=True, text=True, timeout=20,
         input="".join(json.dumps({"jsonrpc": "2.0", "id": i, **request}) + "\n"
                       for i, request in enumerate(requests)),
     )
@@ -771,7 +771,7 @@ def officer_file_tools():
     prepared = json.loads(results[2]["content"][0]["text"])
     uri = re.search(r"\((file://[^)]+)\)$", prepared["marker"]).group(1)
     exported = Path(url2pathname(urlsplit(uri).path))
-    assert exported.is_relative_to("/var/lib/subspace-fleet/file-exports/orion")
+    assert exported.is_relative_to("/var/lib/subspace-fleet/file-exports/ouzel")
     assert exported.name == "fleet-notes.md"
     assert stat.S_IMODE(exported.stat().st_mode) == 0o640
     assert exported.read_text() == "Fixture officer document\n"
@@ -792,7 +792,7 @@ def check_cloud():
             if not source.exists():
                 source = source.parent / "cloud" / name
             assert file.read_bytes() == source.read_bytes()
-            other = "orion" if agent == "atlas" else "atlas"
+            other = "ouzel" if agent == "atlas" else "atlas"
             assert subprocess.run(["runuser", "-u", f"ss-{other}", "--", "test", "-r", str(file)]).returncode != 0
 
 
@@ -800,13 +800,13 @@ def local():
     config = json.loads((WORK / "fleet.json").read_text())
     config["irc"] = {"mode": "local", "allowedAccounts": ["operator"],
                      "compose": {"operator": "operator", "ref": "0" * 40, "channels": ["#initiative"]}}
-    config["captains"][0]["channel"] = "#example-fleet-orion"
-    config["medical"].update(channel="#example-fleet-orion", target="orion")
+    config["captains"][0]["channel"] = "#example-fleet-ouzel"
+    config["medical"].update(channel="#example-fleet-ouzel", target="ouzel")
     # Test a second ship's membership without launching local Docker-in-Docker.
-    config["captains"].append({"id": "lyra", "name": "Lyra", "account": "example-lyra",
+    config["captains"].append({"id": "lark", "name": "Lark", "account": "example-lark",
                                "crew": {"claude": {"count": 0}, "codex": {"count": 1}}})
     source = json.loads((WORK / "fleet.secrets.json").read_text())
-    source["ircPasswords"]["example-lyra"] = "fixture-irc-password"
+    source["ircPasswords"]["example-lark"] = "fixture-irc-password"
     source["ircOperatorPassword"] = "fixture-operator-password"
     config_path = WORK / "local-fixture.json"
     config_path.write_text(json.dumps(config))
@@ -818,7 +818,7 @@ def local():
     )
     subprocess.run(["/opt/subspace-fleet/lib/runtime.py", "check"], check=True)
     etc = Path("/etc/subspace-fleet")
-    expected = sorted([COMMAND, "#example-fleet-lyra", "#example-fleet-orion", "#example-fleet-starbase", "#initiative"])
+    expected = sorted([COMMAND, "#example-fleet-lark", "#example-fleet-ouzel", "#example-fleet-starbase", "#initiative"])
     assert json.loads((etc / "irc/channels.json").read_text()) == [{"name": name} for name in expected]
     compose = json.loads((etc / "irc/override.json").read_text())["services"]["irc"]
     assert compose["environment"]["IRC_CHANNELS_FILE"] == "/run/subspace/channels.json"
@@ -826,16 +826,16 @@ def local():
     assert {"name": MEDICAL_ACCOUNT, "password": "fixture-irc-password"} in json.loads((etc / "irc/accounts.json").read_text())
     medical_unit = Path("/etc/systemd/system/subspace-fleet-medical.service").read_text()
     assert "After=network-online.target subspace-fleet-firewall.service subspace-fleet-irc.service" in medical_unit
-    assert [entry["id"] for entry in json.loads((etc / "stargate.json").read_text())["irc"]] == ["atlas", "orion"]
+    assert [entry["id"] for entry in json.loads((etc / "stargate.json").read_text())["irc"]] == ["atlas", "ouzel"]
 
 
 def local_routing():
     registrations = json.loads(Path("/etc/subspace-fleet/stargate.json").read_text())["irc"]
-    assert registrations[0]["channels"] == ["#example-fleet-starbase", COMMAND, "#example-fleet-orion", "#example-fleet-lyra"]
-    assert registrations[1]["channels"] == ["#example-fleet-orion", COMMAND, "#example-fleet-lyra"]
-    assert registrations[2]["channels"] == ["#example-fleet-lyra", COMMAND, "#example-fleet-orion"]
-    assert registrations[1]["access"]["humanWakeChannels"] == [{"channel": "#example-fleet-orion", "replies": "all"}]
-    assert "example-lyra" in registrations[1]["access"]["peerCaptains"]
+    assert registrations[0]["channels"] == ["#example-fleet-starbase", COMMAND, "#example-fleet-ouzel", "#example-fleet-lark"]
+    assert registrations[1]["channels"] == ["#example-fleet-ouzel", COMMAND, "#example-fleet-lark"]
+    assert registrations[2]["channels"] == ["#example-fleet-lark", COMMAND, "#example-fleet-ouzel"]
+    assert registrations[1]["access"]["humanWakeChannels"] == [{"channel": "#example-fleet-ouzel", "replies": "all"}]
+    assert "example-lark" in registrations[1]["access"]["peerCaptains"]
     subprocess.run(
         ["/opt/subspace-fleet/bin/bun", str(Path(__file__).with_name("routing.mjs"))], check=True,
     )
@@ -885,11 +885,11 @@ def check_addons():
     assert stat.S_IMODE(teams.stat().st_mode) == 0o2750
     other = json.loads((etc / "stargate-gateway-opencode.json").read_text())
     [captain] = other["irc"]
-    assert captain["id"] == "orion" and not captain.get("crew") and captain["backend"]["sessionID"]
+    assert captain["id"] == "ouzel" and not captain.get("crew") and captain["backend"]["sessionID"]
     assert {"bots", "teams", "quotaWatch"}.isdisjoint(other)
-    assert "ConditionPathExists=/etc/subspace-fleet/sessions/orion.ready" in \
+    assert "ConditionPathExists=/etc/subspace-fleet/sessions/ouzel.ready" in \
         Path("/etc/systemd/system/subspace-fleet-gateway-opencode.service").read_text()
-    assert not list(Path("/etc/systemd/system").glob("subspace-fleet-gateway-agent-orion-*"))
+    assert not list(Path("/etc/systemd/system").glob("subspace-fleet-gateway-agent-ouzel-*"))
     check_cloud()
 
     def quota_api():
@@ -919,9 +919,9 @@ def api():
     assert results["records"] == {
         "fleets": {"example-fleet": {"name": "Updated Fleet", "starbaseChannel": "#example-fleet-starbase",
                                      "commandChannel": COMMAND}},
-        "ships": [["Orion", "#example-fleet-orion"]],
+        "ships": [["Ouzel", "#example-fleet-ouzel"]],
         "agents": [["Atlas", "rearAdmiral", "example-atlas", None, True],
-                   ["example-orion", "captain", "example-orion", "Orion", True]],
+                   ["example-ouzel", "captain", "example-ouzel", "Ouzel", True]],
     }, results
     print("API creation, update, idempotent registration of the fleet's channels, ship and officers, unassign "
           "and reassign passed.")

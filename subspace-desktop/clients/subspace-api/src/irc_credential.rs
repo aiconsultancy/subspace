@@ -164,7 +164,7 @@ mod tests {
 
     #[test]
     fn an_account_is_one_irc_name_without_a_device_or_separator() {
-        for good in ["ada", "ada2", "aurora-lyra", "Wren_", &"a".repeat(64)] {
+        for good in ["ada", "ada2", "aurora-lark", "Wren_", &"a".repeat(64)] {
             assert!(valid_account(good), "{good}");
         }
         for bad in [

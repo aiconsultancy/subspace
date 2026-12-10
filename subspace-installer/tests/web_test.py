@@ -78,7 +78,7 @@ class ConfigTests(unittest.TestCase):
             ({"address": "203.0.113.4"}, "203.0.113.4 is not private"),
             ({"address": "127.0.0.1"}, "127.0.0.1 is loopback: only a site with overlayUser"),
             ({"overlayUser": "subspace-headscale-router"}, "has overlayUser, so it listens on a loopback address"),
-            ({"address": "127.0.0.1", "overlayUser": "ss-orion"}, "overlayUser must name the Linux account"),
+            ({"address": "127.0.0.1", "overlayUser": "ss-ouzel"}, "overlayUser must name the Linux account"),
             ({"address": "127.0.0.1", "overlayUser": "root"}, "overlayUser must name the Linux account"),
             ({"upstream": 3000}, "fleet service's port"),
             ({"upstream": "apache"}, "unknown upstream 'apache'"),
@@ -203,7 +203,7 @@ class HostTests(unittest.TestCase):
             self.assertEqual(web.listening()[1], ("::", 80, None, 0))
             with self.assertRaisesRegex(Invalid, r"httpd \(root\) already listens on 10.20.0.6:443"):
                 web.check_host(self.sites)
-        accounts = {0: "root", 33: "www-data", 997: "ss-fleet-officer-code", 999: "ss-fleet-web", 1001: "ss-orion"}
+        accounts = {0: "root", 33: "www-data", 997: "ss-fleet-officer-code", 999: "ss-fleet-web", 1001: "ss-ouzel"}
 
         def check(line):
             with patch.object(web, "owned", return_value=True), \
@@ -220,8 +220,8 @@ class HostTests(unittest.TestCase):
              r"--private-network off\), then add the site in another run"),
             # An officer, or any fleet account other than the web server's, holding the site's port is refused.
             ('LISTEN 0 5 10.20.0.6:443 0.0.0.0:* users:(("python3",pid=7,fd=3)) uid:1001',
-             r"python3 \(ss-orion\) already listens on 10.20.0.6:443"),
-            ("LISTEN 0 5 10.20.0.6:443 0.0.0.0:* uid:1001", r"another process \(ss-orion\) already listens"),
+             r"python3 \(ss-ouzel\) already listens on 10.20.0.6:443"),
+            ("LISTEN 0 5 10.20.0.6:443 0.0.0.0:* uid:1001", r"another process \(ss-ouzel\) already listens"),
             ('LISTEN 0 5 10.20.0.6:443 0.0.0.0:* users:(("python3",pid=7,fd=3)) uid:999',
              r"python3 \(ss-fleet-web\) already listens"),
         ]
@@ -273,8 +273,8 @@ class RenderTests(unittest.TestCase):
             web.config([site(upstream=3001)], {**UPSTREAMS, "subspace-api": None}, {},
                        protected={3000: "the API's", 3001: "the agent listener's"})
         # A port the fleet's listeners or engines hold is refused as a site's port too, naming its owner.
-        with self.assertRaisesRegex(Invalid, "port 4096 is officer orion's OpenCode engine port"):
-            web.config([site(port=4096)], UPSTREAMS, {4096: "officer orion's OpenCode engine"})
+        with self.assertRaisesRegex(Invalid, "port 4096 is officer ouzel's OpenCode engine port"):
+            web.config([site(port=4096)], UPSTREAMS, {4096: "officer ouzel's OpenCode engine"})
         self.assertEqual(web.config([site(upstream=9000)], UPSTREAMS, {}, protected={3000: "the API's"})[0]["target"],
                          9000)
 
@@ -474,12 +474,12 @@ class PlanTests(unittest.TestCase):
         sites = [{"target": 8080}, {"target": None}, {"target": 9000}]
         cfg = {"sites": sites, "officerCode": None, "members": []}
         # No HTTPS origin without a management site or the officer code view.
-        self.assertEqual(web.egress(cfg, {"orion": 4096}), ({8080, 9000}, set()))
+        self.assertEqual(web.egress(cfg, {"ouzel": 4096}), ({8080, 9000}, set()))
         sites.append({"target": 8317, "management": {"apiOrigin": "https://api.example.com"}})
         cfg.update(officerCode={"domain": "code.fleet.example.com", "apiOrigin": "https://subspace.example.com"},
-                   members=[{"id": "orion", "name": "Orion", "harness": {"type": "opencode"}},
+                   members=[{"id": "ouzel", "name": "Ouzel", "harness": {"type": "opencode"}},
                             {"id": "atlas", "name": "Atlas", "harness": {"type": "claude-sdk"}}])
-        self.assertEqual(web.egress(cfg, {"orion": 4096, "vega": 4097}),
+        self.assertEqual(web.egress(cfg, {"ouzel": 4096, "vireo": 4097}),
                          ({4096, 8080, 8317, 9000}, {"api.example.com", "subspace.example.com"}))
 
 
@@ -618,8 +618,8 @@ class LiveSiteTests(unittest.TestCase):
             # The wildcard covers names that no site declares, which Caddy must still refuse.
             crt, key = certificate(folder, [*HOSTS, "*.fleet.example.com"])
             preview = folder / "previews"
-            (preview / "public/p/orion/demo").mkdir(parents=True)
-            (preview / "public/p/orion/demo/index.html").write_text("preview")
+            (preview / "public/p/ouzel/demo").mkdir(parents=True)
+            (preview / "public/p/ouzel/demo/index.html").write_text("preview")
             port = free_port()
             # Every site on one loopback listener, published as an overlay node would.
             loopback = {"port": port, "address": "127.0.0.1", "overlayUser": "fixture-router"}
@@ -740,8 +740,8 @@ class LiveSiteTests(unittest.TestCase):
                     request("sessions.fleet.example.com", "/api/v1/sessions")
                     self.assertEqual(seen[-1][2]["Host"], f"127.0.0.1:{service}")
                     # A11: previews are files under /p/, GET only.
-                    self.assertEqual(request("previews.fleet.example.com", "/p/orion/demo/")[2], b"preview")
-                    self.assertEqual(request("previews.fleet.example.com", "/p/orion/demo/", "POST", body=b"")[0], 403)
+                    self.assertEqual(request("previews.fleet.example.com", "/p/ouzel/demo/")[2], b"preview")
+                    self.assertEqual(request("previews.fleet.example.com", "/p/ouzel/demo/", "POST", body=b"")[0], 403)
                     self.assertEqual(request("previews.fleet.example.com", "/")[0], 404)
                     # A read-gateway source opens no upgraded connection with the stored token.
                     count = len(seen)

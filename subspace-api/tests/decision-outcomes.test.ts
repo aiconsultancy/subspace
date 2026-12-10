@@ -48,7 +48,7 @@ test.skipIf(!testDatabase)(
         return { id, token: await tenant.sign(subject) };
       }
       const captain = await officer("Pioneer", "captain", ownFleet, "alpha");
-      const dispatcher = await officer("Polaris", "rearAdmiral", ownFleet, "alpha");
+      const dispatcher = await officer("Pelican", "rearAdmiral", ownFleet, "alpha");
       const recorder = await officer("Beacon", "rearAdmiral", ownFleet, "alpha");
       const outsider = await officer("Horizon", "rearAdmiral", otherFleet, "beta");
       const [first, second, , deferred] = (

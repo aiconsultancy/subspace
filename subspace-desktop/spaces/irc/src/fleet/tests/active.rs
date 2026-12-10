@@ -9,18 +9,18 @@ use super::{agent, fleet, fleet_with};
 
 #[test]
 fn an_agent_that_is_no_longer_active_has_no_rank_or_ship() {
-    let mut retired = agent("aurora-lyra", "captain", Some("aurora-lyra"), Some("Lyra"));
+    let mut retired = agent("aurora-lark", "captain", Some("aurora-lark"), Some("Lark"));
     retired["available"] = json!(false);
     let aurora = fleet(
         "aurora",
         vec![
             retired,
-            agent("Wren", "crew", Some("aurora-wren"), Some("Lyra")),
+            agent("Wren", "crew", Some("aurora-wren"), Some("Lark")),
         ],
     );
     let roster = Roster::new([&aurora]);
-    assert_eq!(roster.agent("aurora-lyra"), None, "a retired captain");
-    assert_eq!(roster.channel("#aurora-lyra"), None, "nor its ship channel");
+    assert_eq!(roster.agent("aurora-lark"), None, "a retired captain");
+    assert_eq!(roster.channel("#aurora-lark"), None, "nor its ship channel");
     assert_eq!(
         roster.agent("aurora-wren").map(|wren| wren.channel.clone()),
         Some(None),
@@ -30,11 +30,11 @@ fn an_agent_that_is_no_longer_active_has_no_rank_or_ship() {
 
 #[test]
 fn a_crew_member_talks_in_its_ship_s_recorded_channel_else_its_only_captain_s() {
-    let crew = || agent("Wren", "crew", Some("aurora-wren"), Some("Lyra"));
+    let crew = || agent("Wren", "crew", Some("aurora-wren"), Some("Lark"));
     let captains = || {
         vec![
-            agent("Lyra", "captain", Some("aurora-lyra"), Some("Lyra")),
-            agent("Lyra-two", "captain", Some("aurora-lyra-two"), Some("Lyra")),
+            agent("Lark", "captain", Some("aurora-lark"), Some("Lark")),
+            agent("Lark-two", "captain", Some("aurora-lark-two"), Some("Lark")),
             crew(),
         ]
     };
@@ -51,29 +51,29 @@ fn a_crew_member_talks_in_its_ship_s_recorded_channel_else_its_only_captain_s() 
     let recorded = fleet_with(
         "aurora",
         captains(),
-        json!({"ships": [{"id": "ship-Lyra", "name": "Lyra", "channel": "#lyra-deck"}]}),
+        json!({"ships": [{"id": "ship-Lark", "name": "Lark", "channel": "#lark-deck"}]}),
     );
-    assert_eq!(channel(&recorded).as_deref(), Some("#lyra-deck"));
+    assert_eq!(channel(&recorded).as_deref(), Some("#lark-deck"));
     let mut wren = crew();
-    wren["shipChannel"] = json!("#lyra-own");
+    wren["shipChannel"] = json!("#lark-own");
     assert_eq!(
         channel(&fleet("aurora", vec![wren])).as_deref(),
-        Some("#lyra-own"),
+        Some("#lark-own"),
         "the copy on the crew member's own record"
     );
-    let mut retired = agent("Lyra-two", "captain", Some("aurora-lyra-two"), Some("Lyra"));
+    let mut retired = agent("Lark-two", "captain", Some("aurora-lark-two"), Some("Lark"));
     retired["available"] = json!(false);
     let one_active = fleet(
         "aurora",
         vec![
-            agent("Lyra", "captain", Some("aurora-lyra"), Some("Lyra")),
+            agent("Lark", "captain", Some("aurora-lark"), Some("Lark")),
             retired,
             crew(),
         ],
     );
     assert_eq!(
         channel(&one_active).as_deref(),
-        Some("#aurora-lyra"),
+        Some("#aurora-lark"),
         "a retired captain does not count"
     );
 }
@@ -85,18 +85,18 @@ fn a_ship_channel_of_an_agent_follows_the_roster_s_rule() {
     let aurora = fleet_with(
         "aurora",
         vec![
-            agent("Lyra", "captain", Some("aurora-lyra"), Some("Lyra")),
-            agent("Wren", "crew", Some("aurora-wren"), Some("Lyra")),
-            agent("Orion", "captain", Some("aurora-orion"), Some("Orion")),
+            agent("Lark", "captain", Some("aurora-lark"), Some("Lark")),
+            agent("Wren", "crew", Some("aurora-wren"), Some("Lark")),
+            agent("Ouzel", "captain", Some("aurora-ouzel"), Some("Ouzel")),
             agent("admiral-vance", "rearAdmiral", Some("aurora-admiral"), None),
             retired,
         ],
-        json!({"ships": [{"id": "ship-Orion", "name": "Orion", "channel": "#orion-deck"}]}),
+        json!({"ships": [{"id": "ship-Ouzel", "name": "Ouzel", "channel": "#ouzel-deck"}]}),
     );
     let channel = |user: &str| super::super::ship_channel_of(&aurora, user);
-    assert_eq!(channel("user-Lyra").as_deref(), Some("#aurora-lyra"));
-    assert_eq!(channel("user-Wren").as_deref(), Some("#aurora-lyra"));
-    assert_eq!(channel("user-Orion").as_deref(), Some("#orion-deck"));
+    assert_eq!(channel("user-Lark").as_deref(), Some("#aurora-lark"));
+    assert_eq!(channel("user-Wren").as_deref(), Some("#aurora-lark"));
+    assert_eq!(channel("user-Ouzel").as_deref(), Some("#ouzel-deck"));
     assert_eq!(channel("user-admiral-vance"), None, "no ship");
     assert_eq!(channel("user-Old"), None, "retired");
     assert_eq!(channel("user-unknown"), None);

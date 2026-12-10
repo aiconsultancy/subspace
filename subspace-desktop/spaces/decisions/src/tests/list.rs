@@ -58,7 +58,7 @@ fn one_click_selects_a_decision_and_peeks_without_opening_it(cx: &mut TestAppCon
     );
     assert_eq!(
         label(cx, "inspector-fact:Made by").as_deref(),
-        Some("Made by: aurora-lyra · captain · fixture-model (agent)")
+        Some("Made by: aurora-lark · captain · fixture-model (agent)")
     );
     assert_eq!(
         label(cx, "inspector-fact:Recorded by").as_deref(),

@@ -172,7 +172,7 @@ Captured on macOS with `make capture` in Twilight Two at 1440 x 900, with
 `scripts/irc-history-fixture.py --status --repeats`, both restarted for
 each run, and a Channels config naming that server with the aurora
 channels. Every name, issue, repository and message is fictional. Steps:
-`wait:2000;click:75,187;wait:3000;shot:…` opens `#aurora-lyra` at its
+`wait:2000;click:75,187;wait:3000;shot:…` opens `#aurora-lark` at its
 newest lines; `scroll:680,400,500;wait:1200;shot:…` shows its first ones.
 
 - **Loading**: the same with `CAPTURE_ITEM_DELAY=20` (well under the GitHub client's read timeout), a new capture

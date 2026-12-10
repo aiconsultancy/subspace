@@ -83,9 +83,9 @@ fn the_routes_read_the_snapshot_and_a_paged_item_in_full() {
         Some(Error::NotFound)
     );
     let heads = heads.lock().unwrap();
-    assert!(heads[0].starts_with("GET /api/v1/agents/example-lyra/activity HTTP/1.1"));
+    assert!(heads[0].starts_with("GET /api/v1/agents/example-lark/activity HTTP/1.1"));
     assert!(heads[1].starts_with(
-        "GET /api/v1/agents/example-lyra/activity?turn=t-now&item=i3&page=0 HTTP/1.1"
+        "GET /api/v1/agents/example-lark/activity?turn=t-now&item=i3&page=0 HTTP/1.1"
     ));
     for head in heads.iter() {
         assert!(

@@ -244,8 +244,8 @@ answer it now.
    names such as `Codex-Engineer-1`.
    - **An officer's name is its one name everywhere.** In lower case it is
      the rear admiral's or captain's IRC account and nick, its agent name in
-     the Subspace API, its Stargate ID and Linux user (`ss-orion`), and a
-     captain's ship channel (`#orion`). Keep it short: at most 16 letters,
+     the Subspace API, its Stargate ID and Linux user (`ss-ouzel`), and a
+     captain's ship channel (`#ouzel`). Keep it short: at most 16 letters,
      digits or hyphens.
    - **Officers' names must be unique on the IRC server and in the API's
      organisation**, compared without case, because other fleets and people
@@ -256,7 +256,7 @@ answer it now.
      it; suggest another name then.
    - **Crew names** go in `--crew-names`, each captain's crew in slot order,
      Claude-family first, then Codex-family, for example
-     `--crew-names 'Orion=Rigel,Deneb,Mira,Sirius;Vega=Altair,Castor,Pollux,Spica'`.
+     `--crew-names 'Ouzel=Rigel,Deneb,Mira,Sirius;Vireo=Avocet,Castor,Pollux,Spica'`.
      Each is unique in the fleet, ignoring case, and none is an officer's
      name. In Space, setup requires them for a new captain with crew. Each crew
      member's model family and slot is shown beside its name, so the name
@@ -706,7 +706,7 @@ Cloudflare tunnel too.
 ```sh
 ./install.sh --remote azureuser@fleet.example.ts.net --host-key SHA256:... --yes \
   --access tailscale \
-  --name "Example Fleet" --rear-admiral Atlas --captains Orion,Vega --admin admiral --demo
+  --name "Example Fleet" --rear-admiral Atlas --captains Ouzel,Vireo --admin admiral --demo
 ```
 
 Add `--identity ~/.ssh/key` for a specific key (load passphrase-protected keys
@@ -776,18 +776,18 @@ Windows, in PowerShell from the repository root:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install.ps1 --local --yes --install-deps `
-  --name "Example Fleet" --rear-admiral Atlas --captains 'Orion,Vega' `
+  --name "Example Fleet" --rear-admiral Atlas --captains 'Ouzel,Vireo' `
   --admin admiral --demo
 ```
 
-In PowerShell, quote every comma-separated list, as `--captains 'Orion,Vega'`
+In PowerShell, quote every comma-separated list, as `--captains 'Ouzel,Vireo'`
 above, or `--toolchains 'node@22.11.0,pnpm@9.12.3' --system-packages
 'zsh,clang'`: PowerShell otherwise reads one as an array. (`install.ps1`
 joins such an array with commas again, but other commands may not.)
 
 Add the user's repositories as `--repositories URL,URL` (HTTPS Git URLs,
 optionally `ID=URL`), their crew counts as `--crew-claude N --crew-codex N`,
-the crew's names as `--crew-names 'Orion=Rigel,Deneb,Mira,Sirius;Vega=...'`
+the crew's names as `--crew-names 'Ouzel=Rigel,Deneb,Mira,Sirius;Vireo=...'`
 (question 3; needed once captains have repositories, and so crew; later runs keep them, and an installed crew member's name cannot change this way), the crew models as `--crew-claude-model MODEL --crew-codex-model MODEL`, and
 the officers' as `--captain-model MODEL --rear-admiral-model MODEL` (with
 `--captain-effort` and `--rear-admiral-effort`), on this command and on the cloud VM one above. Leave out `--install-deps`
@@ -875,9 +875,9 @@ up once, then point each fleet at it:
 ./install.sh irc-server --remote ops@irc.example.ts.net --host-key SHA256:... --yes \
   --server-name irc.example.ts.net --admin admiral
 ./install.sh --remote ops@fleet-one.example.ts.net --host-key SHA256:... --yes \
-  --irc-server subspace-irc --name "Fleet One" --rear-admiral Atlas --captains Orion
+  --irc-server subspace-irc --name "Fleet One" --rear-admiral Atlas --captains Ouzel
 ./install.sh --remote ops@fleet-two.example.ts.net --host-key SHA256:... --yes --target fleet-two \
-  --irc-server subspace-irc --api-target subspace-fleet --name "Fleet Two" --rear-admiral Nova --captains Lyra
+  --irc-server subspace-irc --api-target subspace-fleet --name "Fleet Two" --rear-admiral Nova --captains Lark
 ```
 
 `--bind` picks the private address for the TLS listener (default: the
@@ -992,7 +992,7 @@ channels. Each fleet needs at least its
 [standard channels](subspace-installer/README.md#channels):
 `#<fleet>-starbase`, `#<fleet>-command` and `#<fleet>-<captain>` for each
 captain, as in `#fleet-one-starbase`, `#fleet-one-command` and
-`#fleet-one-orion`. Add any initiative channels beside them. Each fleet VM
+`#fleet-one-ouzel`. Add any initiative channels beside them. Each fleet VM
 prints what it needs as an IRC bundle (see the next section), with its
 standard channels already in it. Keep the bundles in an owner-only folder on this computer, because
 they hold the agents' IRC passwords, and build the seeds from them:
@@ -1538,7 +1538,7 @@ off too, and the fleet's agents then have no way into the API yet.
 | --- | --- |
 | See or add provider accounts (agents need one) | `./install.sh providers`, `./install.sh providers login codex-device` |
 | Open a shell on the VM | `./install.sh ssh` |
-| Watch a captain work | `./install.sh ssh`, then `sudo subspace-fleetctl attach orion` |
+| Watch a captain work | `./install.sh ssh`, then `sudo subspace-fleetctl attach ouzel` |
 | Change crew quota limits or switch off the usage guard | Re-run setup with `--usage-guard-warning 30 --usage-guard-cutoff 20`, or `--no-usage-guard` ([Usage guard](subspace-installer/README.md#usage-guard)). |
 | Follow Stargate's logs | `sudo journalctl --namespace=subspace-fleet -u subspace-fleet-gateway.service -f` |
 | Show the fleet and services | `./install.sh status` |
@@ -1548,7 +1548,7 @@ off too, and the fleet's agents then have no way into the API yet.
 | Add private repositories or GitHub Apps | Edit `/root/fleet/fleet.json` on the VM, put credential files under `/root/fleet/fleet.secrets/`, then `sudo subspace-setup` |
 | Change the toolchains | `sudo subspace-setup toolchains` shows what is installed and why; `--toolchains TOOL@VERSION,...` and `--system-packages NAME,...` add, `--toolchains=-TOOL@VERSION` removes, and `sudo subspace-setup toolchains detect` proposes from the repositories again |
 | See or change memory limits and swap | `sudo subspace-fleetctl memory` on the VM (also in `./install.sh status`) shows each engine's limits and use, the swap, and any fleet process killed for memory since boot; run the install command again with `--captain-memory SIZE`, `--rear-admiral-memory SIZE` or `--swap SIZE` (`none` or `auto`) to change them ([Memory limits and swap](subspace-installer/README.md#memory-limits-and-swap)) |
-| Give a fleet installed with fleet-prefixed names (`example-fleet-orion`) plain ones | `sudo subspace-setup rename-officers --dry-run`, then without `--dry-run`, on the VM ([Officer names](subspace-installer/README.md#rename-an-installed-fleet)); not for a fleet installed with `--api-target` |
+| Give a fleet installed with fleet-prefixed names (`example-fleet-ouzel`) plain ones | `sudo subspace-setup rename-officers --dry-run`, then without `--dry-run`, on the VM ([Officer names](subspace-installer/README.md#rename-an-installed-fleet)); not for a fleet installed with `--api-target` |
 | Print your IRC password | `sudo subspace-setup secret irc-admin` on the VM |
 | Seed the demo data again | `sudo subspace-setup demo` on the VM |
 | Stop or start a local VM | `./install.sh stop`, `./install.sh start` |

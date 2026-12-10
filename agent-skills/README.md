@@ -43,7 +43,7 @@ version. The skills require it, and the IRC helper starts every message with
 the marker and refuses to post without `--as`:
 
 ```text
-[on behalf of George (Claude Opus 5.5)] Atlas, please ask Orion to pick up NAV-12 next.
+[on behalf of George (Claude Opus 5.5)] Atlas, please ask Ouzel to pick up NAV-12 next.
 ```
 
 In the tracker, every text they write starts with

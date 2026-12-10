@@ -51,7 +51,7 @@ pub(super) struct Live {
 
 /// The live pill of a ship channel: its captain's state and, when the
 /// fleet's Fleet API counts the ship's crew, how many are busy, as in
-/// `Lyra is working · 3 of 4 crew busy`. The captain's state is its nick
+/// `Lark is working · 3 of 4 crew busy`. The captain's state is its nick
 /// status while the server vouches for it, else the Fleet API's word for
 /// what the captain is doing. Without live data (`ship` is `None`), the
 /// vouched status alone, as before; nothing for any other channel, or while
@@ -93,7 +93,7 @@ fn crew_busy((busy, people): (usize, usize), universe: FleetUniverse) -> String 
 }
 
 /// What the Fleet API says the ship's captain is doing, as a phrase about
-/// the ship, such as `Lyra is working`.
+/// the ship, such as `Lark is working`.
 fn captain_phrase(ship: &ShipLive) -> Option<String> {
     let phrase = match ship.activity {
         Activity::Running => "is working",
@@ -338,31 +338,31 @@ mod tests {
     #[test]
     fn a_ship_channel_s_live_pill_says_its_captain_s_status_and_nothing_without_one() {
         let ship = ChannelKind::Ship {
-            captain: "aurora-lyra".into(),
+            captain: "aurora-lark".into(),
         };
         let mut statuses = Statuses::default();
-        let lyra = |account: Option<&str>| Member {
-            nick: "Aurora-Lyra".into(),
+        let lark = |account: Option<&str>| Member {
+            nick: "Aurora-Lark".into(),
             prefixes: String::new(),
             away: false,
             account: account.map(str::to_owned),
         };
-        let signed = [lyra(Some("aurora-lyra"))];
+        let signed = [lark(Some("aurora-lark"))];
         assert_eq!(
             live(Some(&ship), &statuses, &signed, None),
             None,
             "no invented idle state"
         );
-        statuses.set("Aurora-Lyra", Some("Lyra is delegating NAV-2"));
+        statuses.set("Aurora-Lark", Some("Lark is delegating NAV-2"));
         statuses.set("aurora-admiral", Some("Reviewing the plan"));
         assert_eq!(
             live(Some(&ship), &statuses, &signed, None),
             Some(Live {
-                text: "Lyra is delegating NAV-2".into(),
-                spoken: "Captain aurora-lyra: Lyra is delegating NAV-2".into(),
+                text: "Lark is delegating NAV-2".into(),
+                spoken: "Captain aurora-lark: Lark is delegating NAV-2".into(),
             })
         );
-        for unvouched in [lyra(None), lyra(Some("mira"))] {
+        for unvouched in [lark(None), lark(Some("mira"))] {
             assert_eq!(live(Some(&ship), &statuses, &[unvouched], None), None);
         }
         assert_eq!(live(Some(&ship), &statuses, &[], None), None, "not here");
@@ -376,24 +376,24 @@ mod tests {
     #[test]
     fn a_long_status_ends_in_an_ellipsis_and_is_still_said_whole() {
         let ship = ChannelKind::Ship {
-            captain: "aurora-lyra".into(),
+            captain: "aurora-lark".into(),
         };
         let long =
-            "Lyra is delegating NAV-2 to Juniper while Wren reviews NAV-7 and Quill runs the tests";
+            "Lark is delegating NAV-2 to Juniper while Wren reviews NAV-7 and Quill runs the tests";
         let mut statuses = Statuses::default();
-        statuses.set("aurora-lyra", Some(long));
+        statuses.set("aurora-lark", Some(long));
         let signed = [Member {
-            nick: "aurora-lyra".into(),
+            nick: "aurora-lark".into(),
             prefixes: String::new(),
             away: false,
-            account: Some("aurora-lyra".into()),
+            account: Some("aurora-lark".into()),
         }];
         let Some(live) = live(Some(&ship), &statuses, &signed, None) else {
             panic!("a vouched captain's status shows");
         };
         assert!(live.text.chars().count() <= super::LIVE_MAX_CHARS);
         assert!(live.text.ends_with('…'));
-        let whole = statuses.get("aurora-lyra").unwrap_or_default();
+        let whole = statuses.get("aurora-lark").unwrap_or_default();
         assert!(whole.chars().count() > super::LIVE_MAX_CHARS);
         assert!(
             live.spoken.ends_with(whole),
@@ -418,38 +418,38 @@ mod tests {
     fn with_live_data_the_pill_says_the_captain_s_state_and_the_crew_busy() {
         use subspace_client_fleet::model::Activity;
         let ship = ChannelKind::Ship {
-            captain: "aurora-lyra".into(),
+            captain: "aurora-lark".into(),
         };
-        let lyra = crate::live::tests::lyra();
+        let lark = crate::live::tests::lark();
         let mut statuses = Statuses::default();
         let signed = [Member {
-            nick: "aurora-lyra".into(),
+            nick: "aurora-lark".into(),
             prefixes: String::new(),
             away: false,
-            account: Some("aurora-lyra".into()),
+            account: Some("aurora-lark".into()),
         }];
         assert_eq!(
-            live(Some(&ship), &statuses, &signed, Some(&lyra)),
+            live(Some(&ship), &statuses, &signed, Some(&lark)),
             Some(Live {
-                text: "Lyra is working · 3 of 4 crew busy".into(),
-                spoken: "Captain aurora-lyra: Lyra is working · 3 of 4 crew busy".into(),
+                text: "Lark is working · 3 of 4 crew busy".into(),
+                spoken: "Captain aurora-lark: Lark is working · 3 of 4 crew busy".into(),
             }),
             "the Fleet API's word while the captain sets no status"
         );
-        statuses.set("aurora-lyra", Some("Lyra is delegating"));
+        statuses.set("aurora-lark", Some("Lark is delegating"));
         assert_eq!(
-            live(Some(&ship), &statuses, &signed, Some(&lyra)).map(|live| live.text),
-            Some("Lyra is delegating · 3 of 4 crew busy".into()),
+            live(Some(&ship), &statuses, &signed, Some(&lark)).map(|live| live.text),
+            Some("Lark is delegating · 3 of 4 crew busy".into()),
             "a vouched status leads"
         );
         let idle = crate::live::ShipLive {
             activity: Activity::Idle,
             crew: None,
-            ..lyra.clone()
+            ..lark.clone()
         };
         assert_eq!(
             live(Some(&ship), &Statuses::default(), &[], Some(&idle)).map(|live| live.text),
-            Some("Lyra is idle".into()),
+            Some("Lark is idle".into()),
             "no crew count without one from the API"
         );
         let unknown = crate::live::ShipLive {
@@ -465,7 +465,7 @@ mod tests {
                 Some(&ChannelKind::Starbase),
                 &statuses,
                 &signed,
-                Some(&lyra)
+                Some(&lark)
             ),
             None
         );

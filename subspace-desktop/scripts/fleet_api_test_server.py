@@ -9,8 +9,8 @@ crew routes and the /api/v1/events stream, which sends `fleet` and one
 ten seconds and `heartbeat` every fifteen. Every name, host, repository and
 token is invented. Never calls upstream services.
 
-Crew diff routes provide a paged checkout for Lyra's Wren, a clean
-checkout for Lyra's Talon, and no checkout for Castor's Corvin. The
+Crew diff routes provide a paged checkout for Lark's Wren, a clean
+checkout for Lark's Talon, and no checkout for Castor's Corvin. The
 ordinary fleet, ship and crew reads and --snapshot keep their old shapes.
 
   python3 scripts/fleet_api_test_server.py --port 0 --token fixture-fleet
@@ -46,7 +46,7 @@ H = 60 * M
 GiB = 1024 ** 3
 HOST_INTERVAL = 10
 HEARTBEAT_INTERVAL = 15
-QUILL_ROUTE = ('aurora-lyra', 'quill')
+QUILL_ROUTE = ('aurora-lark', 'quill')
 QUILL_OVERSIZE = (128 << 20) + 1
 QUILL_CHECKOUT_DELAY_MS = 3000
 # Stargate's default browser origins: macOS web Spaces and WebView2 hosts.
@@ -62,8 +62,8 @@ REHEARSAL = 'acme/api'
 # Deliberately short pages make continuation controls reachable in captures.
 DIFF_LIST_LIMIT = 3
 DIFF_BYTES_LIMIT = 96
-DIFF_PROJECTS = {('aurora-lyra', 'wren'): 'navigation-console',
-                 ('aurora-lyra', 'talon'): 'navigation-console'}
+DIFF_PROJECTS = {('aurora-lark', 'wren'): 'navigation-console',
+                 ('aurora-lark', 'talon'): 'navigation-console'}
 DIFF_BASE = 'e19c4f0' + '0' * 33
 
 
@@ -400,8 +400,8 @@ QUILL_PROGRESS = (
 QUILL_PREVIEW = QUILL_PROGRESS[-400:]
 
 
-def lyra(c):
-    return ship('aurora-lyra', 'Lyra', captain(c, 'aurora-lyra', 'aurora-lyra', 'irc', 'opencode',
+def lark(c):
+    return ship('aurora-lark', 'Lark', captain(c, 'aurora-lark', 'aurora-lark', 'irc', 'opencode',
                 queue_counts(0, 0, 128, 2), 34, request_progress(c, 3811, [('completed', 41, 'done'), ('tool', 2, 'running')])),
                 NAVIGATION, [
         member('wren', 'Wren', 'Chart rendering', [context(
@@ -444,8 +444,8 @@ def lyra(c):
     ], peers=True)
 
 
-def orion(c):
-    return ship('aurora-orion', 'Orion', captain(c, 'aurora-orion', 'aurora-orion', 'irc', 'opencode',
+def ouzel(c):
+    return ship('aurora-ouzel', 'Ouzel', captain(c, 'aurora-ouzel', 'aurora-ouzel', 'irc', 'opencode',
                 queue_counts(0, 0, 96, 1), 52, request_progress(c, 2207, [('completed', 64, 'done'), ('reasoning', 1, 'running')])),
                 RELAY, [
         member('marlow', 'Marlow', 'Relay protocol', [context(
@@ -485,8 +485,8 @@ def orion(c):
     ], peers=True)
 
 
-def vega(c):
-    return ship('aurora-vega', 'Vega', captain(c, 'aurora-vega', 'aurora-vega', 'irc', 'pi-durable',
+def vireo(c):
+    return ship('aurora-vireo', 'Vireo', captain(c, 'aurora-vireo', 'aurora-vireo', 'irc', 'pi-durable',
                 queue_counts(0, 0, 41), 22, request_progress(c, 915, [('model', 3, 'running')])), REHEARSAL, [
         member('kestrel', 'Kestrel', 'Rehearsal scripts', [context(
             'fallow-reach-rehearsal', observed=True,
@@ -632,7 +632,7 @@ class Fleet:
                             queue=queue_counts(2, 1, 57, 1), activity='running', since=c.ago(6),
                             requests=request_progress(c, 5120, [('completed', 38, 'done'), ('completed', 17, 'done'),
                                                                  ('reasoning', 1, 'running')]))
-        self.ships = [derive_ship(build(c), now) for build in (lyra, orion, vega, castor)]
+        self.ships = [derive_ship(build(c), now) for build in (lark, ouzel, vireo, castor)]
         for detail in self.ships:
             detail['detailUpdatedAt'] = now
         self.quill_read = False
@@ -640,24 +640,24 @@ class Fleet:
         self.prepare_crew_capture()
 
     def prepare_crew_capture(self):
-        lyra_ship = self.ships[0]
+        lark_ship = self.ships[0]
         if self.crew_detail_mode == 'over-cap':
             for number in range(1, 17):
-                lyra_ship['crewMembers'].append(member(
+                lark_ship['crewMembers'].append(member(
                     f'deck-{number:02}', f'Deck {number:02}', 'Deck operations',
                     [context('navigation-console')]))
-            derive_ship(lyra_ship, self.now)
+            derive_ship(lark_ship, self.now)
         elif self.crew_detail_mode == 'checkout-update':
-            quill = self.quill_on_lyra()
+            quill = self.quill_on_lark()
             quill['contexts'] = [context(
                 'navigation-console', observed=True,
                 current=running(self.clock, 'Check keyboard shortcuts', 'Checking', '', 18))]
             derive_member(quill)
         else:
             return
-        lyra_ship['crew']['partial'] = True
+        lark_ship['crew']['partial'] = True
 
-    def quill_on_lyra(self):
+    def quill_on_lark(self):
         return next(who for who in self.ships[0]['crewMembers'] if who['id'] == QUILL_ROUTE[1])
 
     def quill_checkout(self, newer):
@@ -672,11 +672,11 @@ class Fleet:
     def quill_checkout_reply(self, head):
         # A HEAD probe must not consume the single successful GET.
         if self.quill_read:
-            return dict(ship='wrong-ship', member=copy.deepcopy(self.quill_on_lyra()))
+            return dict(ship='wrong-ship', member=copy.deepcopy(self.quill_on_lark()))
         if not head:
             self.quill_read = True
             self.quill_update_at = self.now + QUILL_CHECKOUT_DELAY_MS
-        quill = copy.deepcopy(self.quill_on_lyra())
+        quill = copy.deepcopy(self.quill_on_lark())
         quill['contexts'].append(self.quill_checkout(newer=False))
         derive_member(quill)
         return dict(ship=QUILL_ROUTE[0], member=quill, taskText='full')
@@ -685,7 +685,7 @@ class Fleet:
         if self.quill_update_at is None or self.now < self.quill_update_at:
             return []
         self.quill_update_at = None
-        quill = self.quill_on_lyra()
+        quill = self.quill_on_lark()
         quill['contexts'].append(self.quill_checkout(newer=True))
         return self.changed(self.ships[0], quill)
 

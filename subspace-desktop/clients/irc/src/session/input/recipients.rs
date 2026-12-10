@@ -107,11 +107,11 @@ mod tests {
     #[test]
     fn msg_notice_and_query_name_each_nick_of_a_target_list() {
         assert_eq!(
-            private_recipients("/msg mira,#ops,Lyra hi", &room()),
-            ["mira", "Lyra"]
+            private_recipients("/msg mira,#ops,Lark hi", &room()),
+            ["mira", "Lark"]
         );
-        assert_eq!(private_recipients("/notice lyra hi", &room()), ["lyra"]);
-        assert_eq!(private_recipients("/query Lyra", &room()), ["Lyra"]);
+        assert_eq!(private_recipients("/notice lark hi", &room()), ["lark"]);
+        assert_eq!(private_recipients("/query Lark", &room()), ["Lark"]);
         assert_eq!(
             private_recipients("/msg #ops,&local hi", &room()),
             Vec::<String>::new()
@@ -121,19 +121,19 @@ mod tests {
     #[test]
     fn raw_and_unknown_commands_name_the_nicks_of_their_privmsg_or_notice() {
         assert_eq!(
-            private_recipients("/raw PRIVMSG lyra :hi", &room()),
-            ["lyra"]
+            private_recipients("/raw PRIVMSG lark :hi", &room()),
+            ["lark"]
         );
         assert_eq!(
-            private_recipients("/quote notice #ops,lyra :hi", &room()),
-            ["lyra"]
+            private_recipients("/quote notice #ops,lark :hi", &room()),
+            ["lark"]
         );
         assert_eq!(
-            private_recipients("/privmsg mira,lyra hi", &room()),
-            ["mira", "lyra"]
+            private_recipients("/privmsg mira,lark hi", &room()),
+            ["mira", "lark"]
         );
         assert_eq!(
-            private_recipients("/raw WHOIS lyra", &room()),
+            private_recipients("/raw WHOIS lark", &room()),
             Vec::<String>::new()
         );
     }
@@ -142,10 +142,10 @@ mod tests {
     fn a_raw_tagmsg_s_reaction_is_read_with_the_tag_rules() {
         use super::raw_reactions;
         assert_eq!(
-            raw_reactions("/raw @+draft/react=\u{270B};+draft/reply=m1 TAGMSG #ops,lyra"),
+            raw_reactions("/raw @+draft/react=\u{270B};+draft/reply=m1 TAGMSG #ops,lark"),
             [
                 ("#ops".to_owned(), "\u{270B}".to_owned()),
-                ("lyra".to_owned(), "\u{270B}".to_owned())
+                ("lark".to_owned(), "\u{270B}".to_owned())
             ]
         );
         assert_eq!(
@@ -161,21 +161,21 @@ mod tests {
     fn only_a_raw_tagmsg_names_tag_recipients() {
         use super::private_tag_recipients;
         assert_eq!(
-            private_tag_recipients("/raw @+draft/react=\u{270B} TAGMSG #ops,lyra"),
-            ["lyra"]
+            private_tag_recipients("/raw @+draft/react=\u{270B} TAGMSG #ops,lark"),
+            ["lark"]
         );
-        assert!(private_tag_recipients("/raw PRIVMSG lyra :hi").is_empty());
-        assert!(private_tag_recipients("/msg lyra hi").is_empty());
+        assert!(private_tag_recipients("/raw PRIVMSG lark :hi").is_empty());
+        assert!(private_tag_recipients("/msg lark hi").is_empty());
     }
 
     #[test]
     fn a_raw_tagmsg_names_its_nicks_as_a_message_does() {
         assert_eq!(
             private_recipients(
-                "/raw @+draft/react=\u{270B};+draft/reply=m1 TAGMSG lyra",
+                "/raw @+draft/react=\u{270B};+draft/reply=m1 TAGMSG lark",
                 &room()
             ),
-            ["lyra"],
+            ["lark"],
             "a tagged reaction sent privately by hand"
         );
         assert_eq!(
@@ -183,28 +183,28 @@ mod tests {
             ["mira"]
         );
         assert_eq!(
-            private_recipients("/tagmsg lyra", &room()),
-            ["lyra"],
+            private_recipients("/tagmsg lark", &room()),
+            ["lark"],
             "an unknown command is sent raw"
         );
     }
 
     #[test]
     fn text_and_actions_go_to_a_private_conversation_s_other_side_only() {
-        let query = Target::Query("lyra".into());
-        assert_eq!(private_recipients("hello", &query), ["lyra"]);
-        assert_eq!(private_recipients("/me waves", &query), ["lyra"]);
+        let query = Target::Query("lark".into());
+        assert_eq!(private_recipients("hello", &query), ["lark"]);
+        assert_eq!(private_recipients("/me waves", &query), ["lark"]);
         assert_eq!(private_recipients("hello", &room()), Vec::<String>::new());
         assert_eq!(
             private_recipients("/join #ops", &query),
             Vec::<String>::new()
         );
         assert_eq!(
-            private_recipients("//msg lyra", &room()),
+            private_recipients("//msg lark", &room()),
             Vec::<String>::new()
         );
         assert_eq!(
-            private_recipients("/msg lyra", &room()),
+            private_recipients("/msg lark", &room()),
             Vec::<String>::new()
         );
     }

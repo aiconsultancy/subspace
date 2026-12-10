@@ -113,7 +113,7 @@ def answers_for(argv):
 
 
 # A new fleet names every crew member: here the example captain's four, Claude-family first.
-CREW = ["--crew-names", "Orion=Rigel,Deneb,Mira,Sirius"]
+CREW = ["--crew-names", "Ouzel=Rigel,Deneb,Mira,Sirius"]
 
 
 class UniverseAnswersTests(unittest.TestCase):
@@ -444,7 +444,7 @@ class UsageGuardAnswersTests(unittest.TestCase):
     def test_mockup_choices_persist_and_tunnel_restores_the_default_origin(self):
         selected = fleet_setup.parse_args([
             "--non-interactive", "--operator", "operator", "--name", "Example Fleet",
-            "--rear-admiral", "Atlas", "--captains", "Orion", *CREW, "--preview-url",
+            "--rear-admiral", "Atlas", "--captains", "Ouzel", *CREW, "--preview-url",
             "http://previews.example.com:8080/", "--no-impeccable",
         ])
         rerun = fleet_setup.parse_args(["--non-interactive", "--operator", "operator"])
@@ -472,7 +472,7 @@ class UsageGuardAnswersTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             args = fleet_setup.parse_args(["--non-interactive", "--inputs", root, "--operator", "operator",
                                            "--name", "Example Fleet", "--rear-admiral", "Atlas",
-                                           "--captains", "Orion", "--no-api", "--stargate-ref", "a" * 40])
+                                           "--captains", "Ouzel", "--no-api", "--stargate-ref", "a" * 40])
             with patch.object(fleet_setup.pwd, "getpwnam"), patch.object(fleet_setup.os, "geteuid", return_value=0), \
                     patch.object(fleet_setup, "check_usage_guard_source", check_usage_guard_source), \
                     patch.object(runtime, "require_usage_guard_source",
@@ -492,7 +492,7 @@ class UsageGuardAnswersTests(unittest.TestCase):
             (Path(root.name) / "answers.json").write_text(json.dumps(saved))
         before = inputs_snapshot(Path(root.name))
         args = fleet_setup.parse_args(["--non-interactive", "--inputs", root.name, "--operator", "operator",
-                                       "--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion",
+                                       "--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel",
                                        *CREW, "--stargate-ref", "a" * 40, *extra])
         ingress = MagicMock()
         refused = fleet_setup.SetupError("Site sessions: this VM does not have the address 10.20.0.6.")
@@ -528,7 +528,7 @@ class UsageGuardAnswersTests(unittest.TestCase):
     def test_a_run_prints_the_fingerprints_of_the_certificates_it_keeps(self):
         with tempfile.TemporaryDirectory() as root:
             args = fleet_setup.parse_args(["--non-interactive", "--inputs", root, "--operator", "operator",
-                                           "--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion",
+                                           "--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel",
                                            *CREW, "--stargate-ref", "a" * 40, "--no-api", "--irc", "remote",
                                            "--irc-host", "irc.example.com"])
             said = []
@@ -541,7 +541,7 @@ class UsageGuardAnswersTests(unittest.TestCase):
                     patch.object(fleet_setup, "installer", side_effect=fleet_setup.SetupError("installed")), \
                     self.assertRaisesRegex(fleet_setup.SetupError, "installed"):
                 fleet_setup.setup(args)
-            for person in ("atlas", "orion"):
+            for person in ("atlas", "ouzel"):
                 kept = Path(root) / "fleet.secrets" / person / runtime.IRC_CLIENT_PEM
                 fingerprint = runtime.irc_fingerprint(kept.read_text(), str(kept))
                 self.assertIn(f"  {person}: SHA-256 {fingerprint}", said)
@@ -552,7 +552,7 @@ class UsageGuardAnswersTests(unittest.TestCase):
             password.write_text("fixture-operator-password\n")
             password.chmod(0o600)
             args = fleet_setup.parse_args(["--non-interactive", "--inputs", root, "--operator", "operator",
-                                           "--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion",
+                                           "--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel",
                                            *CREW, "--stargate-ref", "a" * 40, "--no-api", "--irc", "remote",
                                            "--irc-host", "irc.example.com", "--managed-shared-irc",
                                            "--irc-operator", "ircop", "--irc-operator-password-file", str(password)])
@@ -570,7 +570,7 @@ class UsageGuardAnswersTests(unittest.TestCase):
                 fleet_setup.setup(args)
             bound = check.call_args.args[2]
             self.assertTrue(check.call_args.kwargs["register"])
-            for person in ("atlas", "orion"):
+            for person in ("atlas", "ouzel"):
                 path, fingerprint = bound[person]
                 self.assertEqual(path, Path(root) / "fleet.secrets" / person / runtime.IRC_CLIENT_PEM)
                 self.assertEqual(fingerprint, runtime.irc_fingerprint(path.read_text(), str(path)))
@@ -613,7 +613,7 @@ class UsageGuardAnswersTests(unittest.TestCase):
     def test_private_ingress_without_an_api_is_refused_before_anything_changes(self):
         with tempfile.TemporaryDirectory() as root:
             args = fleet_setup.parse_args(["--non-interactive", "--inputs", root, "--operator", "operator",
-                                           "--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion",
+                                           "--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel",
                                            *CREW, "--stargate-ref", "a" * 40, "--no-api",
                                            "--private-network", "fleet.example.com,eth0,10.20.1.4,10.21.0.0/24"])
             with patch.object(fleet_setup.pwd, "getpwnam"), patch.object(fleet_setup.os, "geteuid", return_value=0), \
@@ -634,7 +634,7 @@ class UsageGuardAnswersTests(unittest.TestCase):
                 (Path(root) / "fleet.json").write_text(json.dumps({"sites": [stargate_site]}))
                 args = fleet_setup.parse_args(["--non-interactive", "--inputs", root, "--operator", "operator",
                                                "--name", "Example Fleet", "--rear-admiral", "Atlas",
-                                               "--captains", "Orion", *CREW, "--stargate-ref", "a" * 40, "--no-api",
+                                               "--captains", "Ouzel", *CREW, "--stargate-ref", "a" * 40, "--no-api",
                                                *choice])
                 planned = []
                 with patch.object(fleet_setup.pwd, "getpwnam"), \
@@ -661,7 +661,7 @@ class UsageGuardAnswersTests(unittest.TestCase):
     def test_stale_officer_pin_is_refused_before_local_registration(self):
         with tempfile.TemporaryDirectory() as root:
             args = fleet_setup.parse_args(["--non-interactive", "--inputs", root, "--operator", "operator",
-                                           "--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion",
+                                           "--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel",
                                            *CREW, "--stargate-ref", "a" * 40])
             with patch.object(fleet_setup.pwd, "getpwnam"), patch.object(fleet_setup.os, "geteuid", return_value=0), \
                     patch.object(fleet_setup, "check_officer_tool_source", check_officer_tool_source), \
@@ -686,7 +686,7 @@ class UsageGuardAnswersTests(unittest.TestCase):
                 "attachmentFileHosts": ["contoso-my.sharepoint.com"],
             }}}))
             args = fleet_setup.parse_args(["--non-interactive", "--inputs", root, "--operator", "operator",
-                                           "--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion",
+                                           "--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel",
                                            *CREW, "--no-api", "--no-mockup-previews", "--stargate-ref", "a" * 40])
             before = config.read_bytes()
             listing = f"100644 blob {'b' * 40}\tscripts/officer-tools-contract.json"
@@ -766,7 +766,7 @@ class SetupInputsTests(unittest.TestCase):
         return answers, members, config, secrets, store
 
     def test_local_api_irc_hook_has_separate_persistent_files_and_keeps_operator_settings(self):
-        args = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion"]
+        args = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel"]
         answers, _, _ = answers_for(args)
         store = fleet_setup.Secrets(answers["slug"], None)
         environment, _ = fleet_setup.api_environment(answers, {})
@@ -815,13 +815,13 @@ class SetupInputsTests(unittest.TestCase):
     def test_local_fleet_validates_with_api_and_demo_channels(self):
         api = {"url": "http://127.0.0.1:3000", "initiatives": ["00000000-0000-4000-8000-000000000001"]}
         answers, members, config, secrets, _ = self.generate(
-            ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion, Vega",
+            ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel, Vireo",
              "--admin", "admiral", "--demo"], api_block=api)
         cfg = validate(config, secrets, check_files=False)
         self.assertEqual(answers["slug"], "example-fleet")
         # A new fleet's officers have plain names: each one's ID is its IRC account, API name and Stargate ID.
         self.assertEqual(config["officerNames"], "plain")
-        self.assertEqual([m["account"] for m in members], ["atlas", "orion", "vega"])
+        self.assertEqual([m["account"] for m in members], ["atlas", "ouzel", "vireo"])
         # Crew have no IRC accounts; without repositories they have no worktrees either.
         self.assertEqual(set(secrets["ircPasswords"]), {"admiral"})
         self.assertEqual(config["crew"], {"claude": {"count": 2, "model": "claude-opus-5-5"},
@@ -834,20 +834,20 @@ class SetupInputsTests(unittest.TestCase):
         self.assertEqual(cfg["irc"]["starbaseChannel"], "#example-fleet-starbase")
         self.assertEqual(cfg["irc"]["commandChannel"], command)
         # Starbase and fleet command keep the fleet's name; a ship channel is named after its captain.
-        standard = ["#example-fleet-starbase", command, "#orion", "#vega"]
+        standard = ["#example-fleet-starbase", command, "#ouzel", "#vireo"]
         self.assertEqual(cfg["irc"]["channels"], standard)
         self.assertEqual(fleet_setup.fleet_channels(answers, members), standard)
         rear = irc_officer(cfg, cfg["members"][0], {"account": "atlas", "backend": {"directory": "/w"}})
         self.assertEqual(rear["channels"], standard)
         self.assertEqual(rear["access"]["humanWakeChannels"], [{"channel": "#example-fleet-starbase", "replies": "all"}])
-        self.assertIn("#aurora-lyra", config["irc"]["compose"]["channels"])
+        self.assertIn("#aurora-lark", config["irc"]["compose"]["channels"])
         self.assertIn("admiral", secrets["ircPasswords"])
         self.assertEqual(cfg["operators"], ["operator"])
         self.assertEqual(len(set(secrets["ircPasswords"].values())), len(secrets["ircPasswords"]))
 
     def test_shared_irc_fleet_validates_without_human_passwords(self):
         answers, _, config, secrets, store = self.generate(
-            ["--name", "Fleet One", "--rear-admiral", "Atlas", "--captains", "Orion", "--admin", "admiral",
+            ["--name", "Fleet One", "--rear-admiral", "Atlas", "--captains", "Ouzel", "--admin", "admiral",
              "--no-demo", "--irc", "remote", "--irc-host", "irc.example.ts.net", "--irc-auth", "password",
              "--crew-claude", "1", "--crew-codex", "0"])
         cfg = validate(config, secrets, check_files=False)
@@ -856,19 +856,19 @@ class SetupInputsTests(unittest.TestCase):
         # The shared server seeds officers' accounts with passwords, so setup keeps password sign-in explicitly.
         self.assertEqual(cfg["irc"]["auth"], "password")
         self.assertNotIn("admiral", secrets["ircPasswords"])
-        members = fleet_setup.roster(answers, "atlas", ["orion"])
+        members = fleet_setup.roster(answers, "atlas", ["ouzel"])
         bundle = fleet_setup.irc_bundle(answers, members, store)
-        self.assertEqual({row["name"] for row in bundle["accounts"]}, {"atlas", "orion"})
+        self.assertEqual({row["name"] for row in bundle["accounts"]}, {"atlas", "ouzel"})
         self.assertEqual({row["name"] for row in bundle["accounts"]}, set(secrets["ircPasswords"]))
         self.assertEqual([row["name"] for row in bundle["channels"]],
-                         ["#fleet-one-starbase", f"#fleet-one-{COMMAND_SUFFIX}", "#orion"])
+                         ["#fleet-one-starbase", f"#fleet-one-{COMMAND_SUFFIX}", "#ouzel"])
         self.assertEqual(cfg["irc"]["channels"], [row["name"] for row in bundle["channels"]])
         self.assertIn("dispatch", bundle["channels"][1]["topic"])
         self.assertEqual(bundle["humans"], ["admiral"])
         self.assertEqual(bundle["rearAdmiral"], "atlas")
 
     def test_the_sizing_counts_the_api_setup_runs_on_this_vm_whatever_its_sign_in(self):
-        base = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion", "--no-demo"]
+        base = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel", "--no-demo"]
         local = runtime.memory.reserve(api_here=True, irc_here=True)
         # With development sign-in setup writes the API's block, and without it (WorkOS or Entra) none: either way
         # the API runs here, and the engines leave it its room.
@@ -888,7 +888,7 @@ class SetupInputsTests(unittest.TestCase):
         self.assertEqual(config["memory"], {"swap": "4G"})
 
     def test_the_local_demo_api_is_a_site_of_the_fleets_web_server(self):
-        base = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion,Vega", "--no-demo"]
+        base = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel,Vireo", "--no-demo"]
         answers, members, config, secrets, _ = self.generate(base)
         fleet_setup.write_json(fleet_setup.INPUTS / "fleet.json", {
             **config, "sites": [{"name": "local-demo-api", "hosts": ["old.example.com"]}, {"name": "kept"}]})
@@ -916,7 +916,7 @@ class SetupInputsTests(unittest.TestCase):
             self.assertEqual(port_users(), ["3000:ss-fleet-web", "3000:ss-fleet-gateway"])
 
     def test_a_fresh_local_demo_dry_run_plans_its_certificate_and_names_the_missing_account(self):
-        base = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion,Vega", "--no-demo"]
+        base = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel,Vireo", "--no-demo"]
         answers, members, _, _, _ = self.generate(base)
         config = fleet_setup.fleet_config({**answers, "localDemo": True}, members, "a" * 40)
         # Nothing exists yet: the dry run checks a planned copy of the secrets directory with the certificate.
@@ -1032,7 +1032,7 @@ class SetupInputsTests(unittest.TestCase):
         self.assertTrue(fleet_setup.cert_chains_to_ca(
             fleet_setup.INPUTS / "irc-tls" / "cert.pem", fleet_setup.INPUTS / "irc-tls" / "key.pem", ca_cert))
     def test_memory_options_reach_fleet_json_and_are_kept(self):
-        base = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion,Vega", "--no-demo"]
+        base = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel,Vireo", "--no-demo"]
         answers, members, config, secrets, _ = self.generate(
             [*base, "--captain-memory", "24G", "--rear-admiral-memory", "none", "--swap", "8G"])
         self.assertEqual(config["memory"], {"captain": {"max": "24G"}, "rearAdmiral": {"max": "none"}, "swap": "8G",
@@ -1041,7 +1041,7 @@ class SetupInputsTests(unittest.TestCase):
         self.assertEqual(cfg["memory"]["captain"], {"max": 24 * 1024})
         self.assertEqual(cfg["memory"]["rear_admiral"], {"max": "none"})
         plan = runtime.memory_plan(cfg, 64154)["limits"]
-        self.assertEqual((plan["orion"]["max"], plan["orion"]["high"], plan["atlas"]["max"]), (24 * 1024, 21 * 1024,
+        self.assertEqual((plan["ouzel"]["max"], plan["ouzel"]["high"], plan["atlas"]["max"]), (24 * 1024, 21 * 1024,
                                                                                             "none"))
         # Later runs keep the answers; what the operator added to fleet.json by hand stays beside them.
         fleet_setup.write_json(fleet_setup.INPUTS / "fleet.json", {
@@ -1071,9 +1071,9 @@ class SetupInputsTests(unittest.TestCase):
                                           "localApi": True})
         result = runtime.memory_plan(validate(auto, secrets, check_files=False), 64154)
         plan = result["limits"]
-        self.assertEqual((plan["orion"]["max"], plan["vega"]["max"], plan["atlas"]["max"]),
+        self.assertEqual((plan["ouzel"]["max"], plan["vireo"]["max"], plan["atlas"]["max"]),
                          (28 * 1024, result["computed"]["captain"], result["computed"]["rear_admiral"]))
-        self.assertEqual((plan["vega"]["max"], plan["atlas"]["max"]), (31 * 1024, 4 * 1024))
+        self.assertEqual((plan["vireo"]["max"], plan["atlas"]["max"]), (31 * 1024, 4 * 1024))
         # Bad values stop setup before it saves anything.
         for flag, value, message in (("--captain-memory", "lots", "--captain-memory must be a size such as 20G"),
                                      ("--rear-admiral-memory", "100M", "--rear-admiral-memory must be at least 512M"),
@@ -1082,7 +1082,7 @@ class SetupInputsTests(unittest.TestCase):
                 answers_for([*base, flag, value])
 
     def test_stargate_api_and_secrets_are_stable(self):
-        argv = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion", "--no-demo"]
+        argv = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel", "--no-demo"]
         _, _, config, secrets, _ = self.generate(argv, stargate_api=True)
         cfg = validate(config, secrets, check_files=False)
         self.assertEqual(cfg["stargate"]["api"]["port"], 8484)
@@ -1092,7 +1092,7 @@ class SetupInputsTests(unittest.TestCase):
         self.assertEqual(secrets["proxyKey"], again["proxyKey"])
 
     def test_single_host_keeps_irc_history_in_postgresql(self):
-        answers, rear, captains = answers_for(["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion", "--no-demo"])
+        answers, rear, captains = answers_for(["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel", "--no-demo"])
         store = fleet_setup.Secrets(answers["slug"], None)
         members = fleet_setup.roster(answers, rear, captains)
         history = {"database": "postgresql", "host": "postgres", "port": 5432, "user": "ergo", "name": "ergo_history",
@@ -1112,7 +1112,7 @@ class SetupInputsTests(unittest.TestCase):
         self.assertIsNone(validate(config, secrets, check_files=False)["historyPassword"])
 
     def test_crew_models_are_set_by_option_and_kept_on_a_rerun(self):
-        base = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion", "--no-demo",
+        base = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel", "--no-demo",
                 "--repositories", "https://github.com/example/project.git", *CREW]
         answers, members, config, secrets, _ = self.generate(
             [*base, "--crew-claude-model", "claude-opus-5-5", "--crew-codex-model", "gpt-5.4"])
@@ -1149,7 +1149,7 @@ class SetupInputsTests(unittest.TestCase):
             return fleet_setup.gather(args, fleet_setup.read_json(fleet_setup.INPUTS / "answers.json"))
 
     def test_agentsview_defaults_on_and_keeps_an_explicit_opt_out(self):
-        argv = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion", *CREW]
+        argv = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel", *CREW]
         answers, members, config, secrets, _ = self.generate(argv)
         self.assertIs(answers["agentsview"], True)
         self.assertEqual(validate(config, secrets, check_files=False)["agentsview"], {"enabled": True, "port": 8080})
@@ -1212,7 +1212,7 @@ class SetupInputsTests(unittest.TestCase):
         self.assertEqual(fleet_setup.fleet_config(upgraded, members, "a" * 40)["crew"], config["crew"])
 
     def test_captain_delegate_policy_grants_pull_requests_and_leaves_coding_to_crew(self):
-        args = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion",
+        args = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel",
                 "--no-demo", "--repositories", "https://github.com/example/project.git", "--captain-tools", "delegate",
                 *CREW]
         answers, members, config, secrets, _ = self.generate(args)
@@ -1230,7 +1230,7 @@ class SetupInputsTests(unittest.TestCase):
         self.assertEqual(fleet_setup.fleet_config(again, members, "a" * 40)["captainTools"], "delegate")
 
     def test_a_new_fleet_delegates_and_an_existing_one_keeps_its_captain_tools(self):
-        base = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion", "--no-demo"]
+        base = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel", "--no-demo"]
         repositories = ["--repositories", "https://github.com/example/project.git", *CREW]
         answers, members, config, secrets, _ = self.generate([*base, *repositories])
         self.assertEqual((answers["captainTools"], config["captainTools"]), ("delegate", "delegate"))
@@ -1265,9 +1265,9 @@ class SetupInputsTests(unittest.TestCase):
             self.assertNotIn("captainTools", answers_for([*base, *repositories])[0])
 
     def test_peer_message_selection_survives_setup_and_can_be_disabled(self):
-        argv = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion,Vega", "--no-demo",
+        argv = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel,Vireo", "--no-demo",
                 "--repositories", "https://github.com/example/project.git", "--captain-peer-messages",
-                "--crew-names", "Orion=Rigel,Deneb,Mira,Sirius;Vega=Arden,Brook,Cedar,Dale"]
+                "--crew-names", "Ouzel=Rigel,Deneb,Mira,Sirius;Vireo=Arden,Brook,Cedar,Dale"]
         answers, members, config, _, _ = self.generate(argv)
         self.assertTrue(config["captainPeerMessages"])
         kept = self.rerun(answers, config)
@@ -1276,7 +1276,7 @@ class SetupInputsTests(unittest.TestCase):
         self.assertNotIn("captainPeerMessages", fleet_setup.fleet_config(off, members, "a" * 40))
 
     def test_captain_merge_selection_survives_setup_and_can_be_cleared(self):
-        argv = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion", "--no-demo",
+        argv = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel", "--no-demo",
                 "--repositories", "https://github.com/example/project.git",
                 "--captain-merge-repositories", "example/project", *CREW]
         answers, members, config, _, _ = self.generate(argv)
@@ -1290,7 +1290,7 @@ class SetupInputsTests(unittest.TestCase):
                          {"protectedBranches": ["main"], "captainMergeRepositories": []})
 
     def test_workflow_repository_selection_survives_setup_and_can_be_cleared(self):
-        argv = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion", "--no-demo",
+        argv = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel", "--no-demo",
                 "--repositories", "https://github.com/example/project.git",
                 "--workflow-repositories", "example/project", *CREW]
         answers, members, config, _, _ = self.generate(argv)
@@ -1304,7 +1304,7 @@ class SetupInputsTests(unittest.TestCase):
                          {"workflowRepositories": [], "captainMergeRepositories": ["example/project"]})
 
     def test_extra_permissions_written_by_hand_are_kept_on_a_rerun(self):
-        args = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion", "--no-demo",
+        args = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel", "--no-demo",
                 "--repositories", "https://github.com/example/project.git", *CREW]
         answers, members, config, _, _ = self.generate(args)
         rule = {"action": "shell", "resource": "kubectl get *", "effect": "allow"}
@@ -1319,7 +1319,7 @@ class SetupInputsTests(unittest.TestCase):
         self.assertEqual(rebuilt["captains"][0]["harness"], {"extraPermissions": [rule]})
 
     def test_officer_models_are_set_by_option_and_kept_on_a_rerun(self):
-        base = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion", "--no-demo"]
+        base = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel", "--no-demo"]
         answers, members, config, secrets, _ = self.generate(
             [*base, "--captain-model", "gpt-6.2-sol", "--captain-effort", "high", "--rear-admiral-effort", "max"])
         self.assertEqual(config["harness"], {"captain": {"model": "gpt-6.2-sol", "family": "codex", "effort": "high"},
@@ -1354,7 +1354,7 @@ class SetupInputsTests(unittest.TestCase):
             self.officers(config, secrets)
 
     def test_an_empty_model_returns_one_role_to_its_default_over_a_fleet_wide_one(self):
-        base = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion", "--no-demo",
+        base = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel", "--no-demo",
                 "--crew-codex-model", "gpt-6.2-sol"]
         answers, members, config, secrets, _ = self.generate(base)
         config["harness"] = {"type": "opencode", "family": "codex", "model": "gpt-6.2-sol"}
@@ -1385,7 +1385,7 @@ class SetupInputsTests(unittest.TestCase):
                                                            ("claude", "claude-fable-5-2", "max")])
 
     def test_a_fleet_set_up_before_the_role_defaults_keeps_its_model_until_it_chooses(self):
-        base = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion", "--no-demo"]
+        base = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel", "--no-demo"]
         answers, members, config, secrets, _ = self.generate(base)
         del answers["officerModels"]
         output = io.StringIO()
@@ -1416,7 +1416,7 @@ class SetupInputsTests(unittest.TestCase):
                          [("codex", "gpt-6.2-sol", None), ("codex", "gpt-6.2-sol", None)])
 
     def test_repositories_answer_fills_the_fleet_list_and_gives_captains_crew(self):
-        argv = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion", "--no-demo", *CREW,
+        argv = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel", "--no-demo", *CREW,
                 "--repositories", "https://github.com/example/project.git, library=https://github.com/example/lib.git"]
         _, members, config, secrets, _ = self.generate(argv)
         self.assertEqual(config["repositories"], [
@@ -1450,7 +1450,7 @@ class SetupInputsTests(unittest.TestCase):
     def test_private_repositories_and_github_apps_added_by_hand_survive_a_rerun(self):
         # The documented way to add private repositories after the first install: edit fleet.json, then re-run
         # setup without --repositories. Nothing is dropped or reordered.
-        argv = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion,Vega", "--no-demo"]
+        argv = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel,Vireo", "--no-demo"]
         answers, members, config, _, _ = self.generate(argv)
         apps = {member["id"]: {"appId": index + 1, "installationId": index + 10, "clientId": f"client-{index}",
                                "botLogin": f"example-{member['id']}[bot]", "botId": index + 100}
@@ -1470,7 +1470,7 @@ class SetupInputsTests(unittest.TestCase):
         rerun = fleet_setup.fleet_config(again, members, "a" * 40)
         self.assertEqual(rerun["repositories"], config["repositories"])
         self.assertEqual([person.get("githubApp") for person in [rerun["rearAdmiral"], *rerun["captains"]]],
-                         [apps["atlas"], apps["orion"], apps["vega"]])
+                         [apps["atlas"], apps["ouzel"], apps["vireo"]])
         secrets = fleet_setup.fleet_secrets(fleet_setup.Secrets(again["slug"], None), members,
                                             again["admin"], certificates=True)
         cfg = validate(rerun, secrets, check_files=False)
@@ -1480,7 +1480,7 @@ class SetupInputsTests(unittest.TestCase):
         fixture = "fixture-not-a-secret"
         for url in (f"https://user:{fixture}@example.com/a.git", f"https://example.com/a.git?token={fixture}",
                     f"http://{fixture}@example.com/a.git"):
-            argv = ["--name", "X", "--rear-admiral", "Atlas", "--captains", "Orion",
+            argv = ["--name", "X", "--rear-admiral", "Atlas", "--captains", "Ouzel",
                     "--repositories", f"https://github.com/example/ok.git,{url}"]
             with self.subTest(url=url), self.assertRaises(fleet_setup.SetupError) as raised:
                 answers_for(argv)
@@ -1488,34 +1488,34 @@ class SetupInputsTests(unittest.TestCase):
             self.assertIn("Repository 2 (example.com)", str(raised.exception))
 
     def test_every_new_crew_member_is_named(self):
-        base = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion, Vega",
+        base = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel, Vireo",
                 "--repositories", "https://github.com/example/project.git"]
-        with self.assertRaisesRegex(fleet_setup.SetupError, "Name every crew member of orion, vega: pass --crew-names "
+        with self.assertRaisesRegex(fleet_setup.SetupError, "Name every crew member of ouzel, vireo: pass --crew-names "
                                     "with 4 names per captain, in slot order \\(Claude 1, Claude 2, Codex 1, Codex 2\\)"):
             answers_for(base)
-        for names, message in (("Orion=Rigel,Deneb", "gives Orion 2 crew names for 4 crew"),
-                               ("Lyra=Rigel,Deneb,Mira,Sirius", "not one of the captains"),
-                               ("Orion=Rigel,Deneb,Mira,Sirius;Vega=rigel,Castor,Pollux,Spica",
-                                "orion's Rigel and vega's rigel are the same"),
-                               ("Orion=Rigel,Deneb,Mira,Vega;Vega=Altair,Castor,Pollux,Spica", "is an officer's name"),
-                               ("Orion=Rigel,Deneb,Mira,Si/rius;Vega=Altair,Castor,Pollux,Spica", "use ASCII")):
+        for names, message in (("Ouzel=Rigel,Deneb", "gives Ouzel 2 crew names for 4 crew"),
+                               ("Lark=Rigel,Deneb,Mira,Sirius", "not one of the captains"),
+                               ("Ouzel=Rigel,Deneb,Mira,Sirius;Vireo=rigel,Castor,Pollux,Spica",
+                                "ouzel's Rigel and vireo's rigel are the same"),
+                               ("Ouzel=Rigel,Deneb,Mira,Vireo;Vireo=Avocet,Castor,Pollux,Spica", "is an officer's name"),
+                               ("Ouzel=Rigel,Deneb,Mira,Si/rius;Vireo=Avocet,Castor,Pollux,Spica", "use ASCII")):
             with self.subTest(names), self.assertRaisesRegex(fleet_setup.SetupError, message):
                 answers_for([*base, "--crew-names", names])
         answers, rear, captains = answers_for([*base, "--crew-names",
-                                               "Orion=Rigel,Deneb,Mira,Sirius;Vega=Altair,Castor,Pollux,Spica"])
+                                               "Ouzel=Rigel,Deneb,Mira,Sirius;Vireo=Avocet,Castor,Pollux,Spica"])
         members = fleet_setup.roster(answers, rear, captains)
-        self.assertEqual(members[2]["crewNames"], {"claude-1": "Altair", "claude-2": "Castor", "codex-1": "Pollux",
+        self.assertEqual(members[2]["crewNames"], {"claude-1": "Avocet", "claude-2": "Castor", "codex-1": "Pollux",
                                                    "codex-2": "Spica"})
         # A captain already installed keeps its crew as installed, named or not.
-        fleet_setup.write_json(fleet_setup.INPUTS / "fleet.json", {"captains": [{"id": "orion"}, {"id": "vega"}],
+        fleet_setup.write_json(fleet_setup.INPUTS / "fleet.json", {"captains": [{"id": "ouzel"}, {"id": "vireo"}],
                                                                   "repositories": [{"id": "project"}]})
         answers_for(base[:6])
 
     def test_saved_crew_names_follow_the_roster_and_installed_crew_keep_their_ids(self):
-        base = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion, Vega", "--no-demo",
+        base = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel, Vireo", "--no-demo",
                 "--repositories", "https://github.com/example/project.git"]
         answers, _, config, secrets, _ = self.generate(
-            [*base, "--crew-names", "Orion=Rigel,Deneb,Mira,Sirius;Vega=Altair,Castor,Pollux,Spica"])
+            [*base, "--crew-names", "Ouzel=Rigel,Deneb,Mira,Sirius;Vireo=Avocet,Castor,Pollux,Spica"])
 
         def rebuilt(*argv):
             again = self.rerun(answers, config, *argv)
@@ -1523,69 +1523,69 @@ class SetupInputsTests(unittest.TestCase):
                 rear, captains = fleet_setup.check_answers(again)
             return again, fleet_setup.fleet_config(again, fleet_setup.roster(again, rear, captains), "a" * 40)
         # A captain taken out of the roster takes its crew's names along, so later runs still pass.
-        again, fewer = rebuilt("--captains", "Orion")
-        self.assertEqual(set(again["crewNames"]), {"orion"})
+        again, fewer = rebuilt("--captains", "Ouzel")
+        self.assertEqual(set(again["crewNames"]), {"ouzel"})
         # With fewer crew, only the remaining slots' names reach fleet.json, which the fleet installer takes.
         again, fewer = rebuilt("--crew-codex", "0")
-        self.assertEqual(fewer["captains"][1]["crewNames"], {"claude-1": "Altair", "claude-2": "Castor"})
+        self.assertEqual(fewer["captains"][1]["crewNames"], {"claude-1": "Avocet", "claude-2": "Castor"})
         validate(fewer, secrets, check_files=False)
-        self.assertEqual(again["crewNames"]["vega"]["codex-1"], "Pollux")  # Kept for when the slot comes back.
+        self.assertEqual(again["crewNames"]["vireo"]["codex-1"], "Pollux")  # Kept for when the slot comes back.
         # Names that would give installed crew new IDs are refused before anything is saved, pointing to the
         # rename; the names they have already are accepted.
-        with self.assertRaisesRegex(fleet_setup.SetupError, "would give installed crew new IDs: vega's Claude 1 "
-                                    "\\(altair would become lyra\\).*rename-officers --crew-names.*Nothing was "
+        with self.assertRaisesRegex(fleet_setup.SetupError, "would give installed crew new IDs: vireo's Claude 1 "
+                                    "\\(avocet would become lark\\).*rename-officers --crew-names.*Nothing was "
                                     "changed"):
-            self.rerun(answers, config, "--crew-names", "Vega=Lyra,Castor,Pollux,Spica")
-        self.rerun(answers, config, "--crew-names", "Vega=ALTAIR,Castor,Pollux,Spica")
+            self.rerun(answers, config, "--crew-names", "Vireo=Lark,Castor,Pollux,Spica")
+        self.rerun(answers, config, "--crew-names", "Vireo=AVOCET,Castor,Pollux,Spica")
         # A fleet installed before crew names keeps its slot names, which it may also give.
         for captain in config["captains"]:
             captain.pop("crewNames")
-        with self.assertRaisesRegex(fleet_setup.SetupError, "orion's Claude 1 \\(claude-1 would become rigel\\)"):
-            self.rerun({**answers, "crewNames": {}}, config, "--crew-names", "Orion=Rigel,Deneb,Mira,Sirius")
-        self.rerun({**answers, "crewNames": {}}, config, "--crew-names", "Orion=Claude 1,Claude 2,Codex 1,Codex 2")
+        with self.assertRaisesRegex(fleet_setup.SetupError, "ouzel's Claude 1 \\(claude-1 would become rigel\\)"):
+            self.rerun({**answers, "crewNames": {}}, config, "--crew-names", "Ouzel=Rigel,Deneb,Mira,Sirius")
+        self.rerun({**answers, "crewNames": {}}, config, "--crew-names", "Ouzel=Claude 1,Claude 2,Codex 1,Codex 2")
         # Crew named by rename-officers keep their installed IDs under their names (crewIds), and take the same
         # names again, as any later run may pass them; another name is still refused.
         slots = ["claude-1", "claude-2", "codex-1", "codex-2"]
         config["captains"][0].update(crewNames=dict(zip(slots, ["Rigel", "Deneb", "Mira", "Sirius"], strict=True)),
                                      crewIds={slot: slot for slot in slots})
-        renamed = {**answers, "crewNames": {"orion": config["captains"][0]["crewNames"]},
-                   "crewIds": {"orion": config["captains"][0]["crewIds"]}}
-        again = self.rerun(renamed, config, "--crew-names", "Orion=rigel,Deneb,Mira,Sirius")
-        self.assertEqual((again["crewNames"]["orion"]["claude-1"], again["crewIds"]["orion"]["claude-1"]),
+        renamed = {**answers, "crewNames": {"ouzel": config["captains"][0]["crewNames"]},
+                   "crewIds": {"ouzel": config["captains"][0]["crewIds"]}}
+        again = self.rerun(renamed, config, "--crew-names", "Ouzel=rigel,Deneb,Mira,Sirius")
+        self.assertEqual((again["crewNames"]["ouzel"]["claude-1"], again["crewIds"]["ouzel"]["claude-1"]),
                          ("rigel", "claude-1"))
-        with self.assertRaisesRegex(fleet_setup.SetupError, "orion's Claude 1 \\(claude-1 would become canopus\\)"):
-            self.rerun(renamed, config, "--crew-names", "Orion=Canopus,Deneb,Mira,Sirius")
+        with self.assertRaisesRegex(fleet_setup.SetupError, "ouzel's Claude 1 \\(claude-1 would become canopus\\)"):
+            self.rerun(renamed, config, "--crew-names", "Ouzel=Canopus,Deneb,Mira,Sirius")
 
     def test_rejects_unsafe_or_ambiguous_answers(self):
         cases = [
             ["--name", "X", "--rear-admiral", "Atlas", "--captains", "Atlas"],
-            ["--name", "X", "--rear-admiral", "Atlas", "--captains", "Orion", "--admin", "orion"],
+            ["--name", "X", "--rear-admiral", "Atlas", "--captains", "Ouzel", "--admin", "ouzel"],
             # Names that differ only by case are one name on IRC and in the API.
-            ["--name", "X", "--rear-admiral", "Atlas", "--captains", "Orion, ORION"],
-            ["--name", "X", "--rear-admiral", "Atlas", "--captains", "Orion", "--admin", "NickServ"],
+            ["--name", "X", "--rear-admiral", "Atlas", "--captains", "Ouzel, OUZEL"],
+            ["--name", "X", "--rear-admiral", "Atlas", "--captains", "Ouzel", "--admin", "NickServ"],
             # A ship channel, #<captain-id>, may not be one of the fleet's own standard channels.
-            ["--name", "X", "--rear-admiral", "Atlas", "--captains", f"Orion, X {COMMAND_SUFFIX.title()}"],
+            ["--name", "X", "--rear-admiral", "Atlas", "--captains", f"Ouzel, X {COMMAND_SUFFIX.title()}"],
             ["--name", "X", "--rear-admiral", "Atlas", "--captains", "X Starbase"],
             ["--name", "X", "--rear-admiral", "Atlas", "--captains", "NickServ"],
-            ["--name", "X", "--rear-admiral", "9lives", "--captains", "Orion"],
+            ["--name", "X", "--rear-admiral", "9lives", "--captains", "Ouzel"],
             # A ship's name is at most 64 characters.
-            ["--name", "X", "--rear-admiral", "Atlas", "--captains", "Orion" + "!" * 60],
-            ["--name", "X", "--rear-admiral", "Atlas", "--captains", "Orion", "--irc", "remote", "--irc-host", "localhost"],
-            ["--name", "X", "--rear-admiral", "Atlas", "--captains", "Orion", "--ssh-from", "0.0.0.0/0; rm"],
-            ["--name", "X", "--rear-admiral", "Atlas", "--captains", "Orion", "--repositories", "http://example.com/a.git"],
-            ["--name", "X", "--rear-admiral", "Atlas", "--captains", "Orion",
+            ["--name", "X", "--rear-admiral", "Atlas", "--captains", "Ouzel" + "!" * 60],
+            ["--name", "X", "--rear-admiral", "Atlas", "--captains", "Ouzel", "--irc", "remote", "--irc-host", "localhost"],
+            ["--name", "X", "--rear-admiral", "Atlas", "--captains", "Ouzel", "--ssh-from", "0.0.0.0/0; rm"],
+            ["--name", "X", "--rear-admiral", "Atlas", "--captains", "Ouzel", "--repositories", "http://example.com/a.git"],
+            ["--name", "X", "--rear-admiral", "Atlas", "--captains", "Ouzel",
              "--repositories", "https://user:secret@example.com/a.git"],
-            ["--name", "X", "--rear-admiral", "Atlas", "--captains", "Orion", "--repositories", "https://example.com/9lives.git"],
-            ["--name", "X", "--rear-admiral", "Atlas", "--captains", "Orion",
+            ["--name", "X", "--rear-admiral", "Atlas", "--captains", "Ouzel", "--repositories", "https://example.com/9lives.git"],
+            ["--name", "X", "--rear-admiral", "Atlas", "--captains", "Ouzel",
              "--repositories", "https://example.com/a/web.git,https://example.com/b/web.git"],
-            ["--name", "X", "--rear-admiral", "Atlas", "--captains", "Orion",
+            ["--name", "X", "--rear-admiral", "Atlas", "--captains", "Ouzel",
              "--repositories", ",".join(f"https://example.com/r{index}.git" for index in range(10))],
         ]
         for argv in cases:
             with self.subTest(argv=argv), self.assertRaises(fleet_setup.SetupError):
                 answers_for(argv)
         with self.assertRaises(fleet_setup.SetupError):
-            answers_for(["--rear-admiral", "Atlas", "--captains", "Orion"])
+            answers_for(["--rear-admiral", "Atlas", "--captains", "Ouzel"])
 
     def test_operator_sign_in_settings_survive_a_rerun(self):
         api_env = fleet_setup.INPUTS / "api.env"
@@ -1593,7 +1593,7 @@ class SetupInputsTests(unittest.TestCase):
         self.assertTrue(fleet_setup.dev_auth_enabled())
         api_env.write_text("AUTH_PROVIDERS=workos\nENABLE_DEV_AUTH=false\nWORKOS_CLIENT_ID=client_example\n")
         self.assertFalse(fleet_setup.dev_auth_enabled())
-        answers, _, _ = answers_for(["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion"])
+        answers, _, _ = answers_for(["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel"])
         store = fleet_setup.Secrets(answers["slug"], None)
         payload = Path(self.directory.name) / "payload"
         (payload / "subspace-api").mkdir(parents=True)
@@ -1611,7 +1611,7 @@ class SetupInputsTests(unittest.TestCase):
         self.assertIn("POSTGRES_PASSWORD=", written)
 
     def test_the_api_build_gets_the_web_app_beside_it(self):
-        answers, _, _ = answers_for(["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion"])
+        answers, _, _ = answers_for(["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel"])
         store = fleet_setup.Secrets(answers["slug"], None)
         payload = Path(self.directory.name) / "payload"
         (payload / "subspace-api").mkdir(parents=True)
@@ -1650,7 +1650,7 @@ class SetupInputsTests(unittest.TestCase):
         self.assertRegex(build, r"(?m)^ +additional_contexts:\n +web: \.\./subspace-web$")
 
     def test_the_api_runs_an_agent_listener_for_the_sign_in_organisation(self):
-        answers, _, _ = answers_for(["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion"])
+        answers, _, _ = answers_for(["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel"])
         store = fleet_setup.Secrets(answers["slug"], None)
         payload = Path(self.directory.name) / "payload"
         (payload / "subspace-api").mkdir(parents=True)
@@ -1717,7 +1717,7 @@ class SetupInputsTests(unittest.TestCase):
 
     def test_the_dry_run_previews_the_api_settings_the_real_run_uses(self):
         argv = ["--non-interactive", "--operator", "operator", "--name", "Example Fleet", "--rear-admiral", "Atlas",
-                "--captains", "Orion", "--inputs", str(fleet_setup.INPUTS), "--stargate-ref", "c" * 40, "--no-demo"]
+                "--captains", "Ouzel", "--inputs", str(fleet_setup.INPUTS), "--stargate-ref", "c" * 40, "--no-demo"]
         payload = Path(self.directory.name) / "payload"
         (payload / "subspace-api").mkdir(parents=True)
         (payload / "subspace-api" / "compose.yaml").write_text("services: {}\n")
@@ -1791,7 +1791,7 @@ class SetupInputsTests(unittest.TestCase):
         self.assertNotIn("api", config)
 
     def test_further_fleet_registration_carries_its_records_and_is_checked(self):
-        argv = ["--name", "Fleet Two", "--rear-admiral", "Nova", "--captains", "Lyra, Vega",
+        argv = ["--name", "Fleet Two", "--rear-admiral", "Nova", "--captains", "Lark, Vireo",
                 "--irc", "remote", "--irc-host", "irc.example.com", "--no-api"]
         answers, members, config, secrets, _ = self.generate(argv)
         fleet_setup.write_json(fleet_setup.INPUTS / "fleet.json", config)
@@ -1807,8 +1807,8 @@ class SetupInputsTests(unittest.TestCase):
             "serviceTokenClientId": "nova@agents.example.com"})
         self.assertEqual([(row["name"], row["ship"], row["channel"], row["ircNick"], row["defaultModel"])
                           for row in registration["captains"]],
-                         [("lyra", "Lyra", "#lyra", "lyra", "claude-opus-5-5"),
-                          ("vega", "Vega", "#vega", "vega", "claude-opus-5-5")])
+                         [("lark", "Lark", "#lark", "lark", "claude-opus-5-5"),
+                          ("vireo", "Vireo", "#vireo", "vireo", "claude-opus-5-5")])
         self.assertNotIn("Password", fleet_setup.json.dumps(registration))
         # Its Fleet API is off, so the bundle says it has no address.
         self.assertIsNone(registration["fleetApiUrl"])
@@ -1822,9 +1822,9 @@ class SetupInputsTests(unittest.TestCase):
             fleet_setup.register_fleet(registration)
         self.assertEqual(len(api.writes), writes)
         self.assertEqual(api.summary()["fleets"]["fleet-two"]["commandChannel"], f"#fleet-two-{COMMAND_SUFFIX}")
-        self.assertEqual(api.summary()["ships"], [("Lyra", "#lyra"), ("Vega", "#vega")])
+        self.assertEqual(api.summary()["ships"], [("Lark", "#lark"), ("Vireo", "#vireo")])
         self.assertEqual([row[:3] for row in api.summary()["agents"]], [
-            ("lyra", "captain", "lyra"), ("nova", "rearAdmiral", "nova"), ("vega", "captain", "vega")])
+            ("lark", "captain", "lark"), ("nova", "rearAdmiral", "nova"), ("vireo", "captain", "vireo")])
         [initiative] = [row for row in api.initiatives.values() if row["name"] == "Fleet Two"]
         self.assertEqual((initiative["channels"], initiative["fleetId"]), ("", api.fleet_by("fleet-two")["id"]))
         captain = registration["captains"][0]
@@ -1835,8 +1835,8 @@ class SetupInputsTests(unittest.TestCase):
             {**registration, "starbaseChannel": "#fleet-one-starbase"},
             {**registration, "commandChannel": None},
             {**registration, "captains": [{**captain, "channel": "#fleet-two-command"}]},
-            {**registration, "captains": [{**captain, "channel": "#vega"}]},
-            {**registration, "captains": [{**captain, "name": "Lyra-Prime"}]},
+            {**registration, "captains": [{**captain, "channel": "#vireo"}]},
+            {**registration, "captains": [{**captain, "name": "Lark-Prime"}]},
             {**registration, "captains": [captain, captain]},
             {**registration, "rearAdmiral": {**registration["rearAdmiral"], "name": "Rear Admiral Nova"}},
             {**registration, "rearAdmiral": {**registration["rearAdmiral"], "ircNick": "9nova"}},
@@ -1846,7 +1846,7 @@ class SetupInputsTests(unittest.TestCase):
             {**registration, "fleetApiUrl": "http://127.0.0.1:8484"},
             # A registration from an older installer, with names but no records, is refused.
             {**{key: value for key, value in registration.items() if key not in ("rearAdmiral", "captains")},
-             "rearAdmiralName": "Nova", "captainNames": ["Lyra"]},
+             "rearAdmiralName": "Nova", "captainNames": ["Lark"]},
         ]
         for value in bad:
             with self.subTest(value=value), patch.object(fleet_setup, "api_token") as token:
@@ -1855,7 +1855,7 @@ class SetupInputsTests(unittest.TestCase):
                 token.assert_not_called()
 
     def test_further_fleet_registration_carries_only_a_fleet_api_address_it_knows(self):
-        argv = ["--name", "Fleet Two", "--rear-admiral", "Nova", "--captains", "Lyra",
+        argv = ["--name", "Fleet Two", "--rear-admiral", "Nova", "--captains", "Lark",
                 "--irc", "remote", "--irc-host", "irc.example.com", "--no-api"]
         fleet_setup.write_json(fleet_setup.INPUTS / "api.env", {})
         (fleet_setup.INPUTS / "api.env").write_text("AUTH_PROVIDERS=dev\nENABLE_DEV_AUTH=true\n")
@@ -1886,7 +1886,7 @@ class SetupInputsTests(unittest.TestCase):
 
     def test_the_fleet_api_address_is_the_tunnel_s_end_unless_given(self):
         api_block = {"url": "http://127.0.0.1:3000", "initiatives": ["00000000-0000-4000-8000-000000000001"]}
-        argv = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion", "--no-demo"]
+        argv = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel", "--no-demo"]
         api = fixture.Subspace()
         for extra, stargate_api, address in (
                 ([], True, "http://127.0.0.1:8484"),
@@ -1915,7 +1915,7 @@ class SetupInputsTests(unittest.TestCase):
     def test_setup_registers_the_fleet_its_ships_and_officers_without_dispatch(self):
         api_block = {"url": "http://127.0.0.1:3000", "initiatives": ["00000000-0000-4000-8000-000000000001"]}
         _, _, config, secrets, _ = self.generate(
-            ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion", "--no-demo"], api_block)
+            ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel", "--no-demo"], api_block)
         api = fixture.Subspace()
         with fake_api(api):
             records = fleet_setup.register_own("admin", config, secrets)
@@ -1925,7 +1925,7 @@ class SetupInputsTests(unittest.TestCase):
         self.assertEqual(records["rearAdmiral"]["ircNick"], "atlas")
         self.assertEqual(api.summary()["fleets"]["example-fleet"]["starbaseChannel"], "#example-fleet-starbase")
         self.assertEqual(api.summary()["agents"], [
-            ("atlas", "rearAdmiral", "atlas", None, True), ("orion", "captain", "orion", "Orion", True)])
+            ("atlas", "rearAdmiral", "atlas", None, True), ("ouzel", "captain", "ouzel", "Ouzel", True)])
         # The desktop's local IRC endpoint is what the fleet records.
         self.assertEqual((api.fleet_by("example-fleet")["ircHost"], api.fleet_by("example-fleet")["ircTls"]),
                          ("127.0.0.1", False))
@@ -1944,7 +1944,7 @@ class SetupInputsTests(unittest.TestCase):
         self.assertNotIn("PATCH", api.counts)
 
     def test_an_adopted_initiative_is_kept_as_the_fleets_by_its_id(self):
-        base = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion", "--no-demo"]
+        base = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel", "--no-demo"]
         adopted = "0000000A-0000-4000-8000-00000000000B"
         answers, _, _ = answers_for([*base, "--initiative", adopted])
         self.assertEqual(answers["initiativeId"], adopted.lower())
@@ -2040,7 +2040,7 @@ class SetupInputsTests(unittest.TestCase):
         # A fresh single-VM fleet: local Ergo and a local API with development sign-in. api_up runs for real but for
         # Compose, after publishing, so the guard sees its writes, the IRC hook files among them (0444).
         argv = ["--non-interactive", "--operator", "operator", "--name", "Example Fleet", "--rear-admiral", "Atlas",
-                "--captains", "Orion", "--inputs", str(fleet_setup.INPUTS), "--stargate-ref", "c" * 40,
+                "--captains", "Ouzel", "--inputs", str(fleet_setup.INPUTS), "--stargate-ref", "c" * 40,
                 "--irc-auth", "password"]
         api = fixture.Subspace()
         payload = Path(self.directory.name) / "payload"
@@ -2103,7 +2103,7 @@ class SetupInputsTests(unittest.TestCase):
         # A local API with signed access: the plan and the registration both validate the enrolled fleet, which
         # fleetCheckout needs; the admin's development token stays the registration's own credential.
         argv = ["--non-interactive", "--operator", "operator", "--name", "Example Fleet", "--rear-admiral", "Atlas",
-                "--captains", "Orion", "--inputs", str(fleet_setup.INPUTS), "--stargate-ref", "c" * 40,
+                "--captains", "Ouzel", "--inputs", str(fleet_setup.INPUTS), "--stargate-ref", "c" * 40,
                 "--irc-auth", "password", "--stargate-api", "on"]
         api = fixture.Subspace()
         workspace = "00000000-0000-4000-8000-0000000000a1"
@@ -2153,7 +2153,7 @@ class SetupInputsTests(unittest.TestCase):
 
     def test_only_initiative_on_the_run_adopts_and_only_one_that_exists(self):
         argv = ["--non-interactive", "--operator", "operator", "--name", "Example Fleet", "--rear-admiral", "Atlas",
-                "--captains", "Orion", "--inputs", str(fleet_setup.INPUTS), "--stargate-ref", "c" * 40,
+                "--captains", "Ouzel", "--inputs", str(fleet_setup.INPUTS), "--stargate-ref", "c" * 40,
                 "--irc-auth", "password"]
         api = fixture.Subspace()
         api.call("POST", "/fleets", {"slug": "local", "name": "Local fleet"})
@@ -2441,7 +2441,7 @@ class AgentDispatchSetupTests(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         fleet_setup.INPUTS = Path(self.directory.name)
-        self.argv = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion",
+        self.argv = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel",
                      "--repositories", "https://github.com/example/project.git", "--no-demo", *CREW]
         self.api = {"url": "http://127.0.0.1:3000", "initiatives": ["00000000-0000-4000-8000-000000000001"]}
 
@@ -2770,7 +2770,7 @@ class AgentDispatchSetupTests(unittest.TestCase):
         self.assertEqual((rear["serviceTokenClientId"], rear["fleetId"], rear["ircNick"]),
                          ("atlas@agents.example.com", fixture.FLEET, "atlas"))
         captains = [row for row in api.agents.values() if row["rank"] == "captain"]
-        self.assertEqual([(row["name"], row["fleetId"]) for row in captains], [("orion", fixture.FLEET)])
+        self.assertEqual([(row["name"], row["fleetId"]) for row in captains], [("ouzel", fixture.FLEET)])
         rear["fleetId"] = "another-fleet"
         with fake_api(api), self.assertRaisesRegex(fleet_setup.SetupError, "belongs to another fleet"):
             fleet_setup.register_own("header.payload.admin", config, secrets)
@@ -2813,13 +2813,13 @@ class AgentDispatchSetupTests(unittest.TestCase):
     def test_only_the_officers_may_reach_the_agent_listener(self):
         answers = {"operator": "operator", "api": True, "agentDispatch": True, "metadataUsers": [],
                    "agentListener": True, "organisation": "local"}
-        config = {"rearAdmiral": {"id": "atlas"}, "captains": [{"id": "orion"}, {"id": "vega"}]}
+        config = {"rearAdmiral": {"id": "atlas"}, "captains": [{"id": "ouzel"}, {"id": "vireo"}]}
         with patch.object(fleet_setup.pwd, "getpwnam"), patch.object(fleet_setup, "metadata_users", return_value=[]):
             args = fleet_setup.isolation_args(answers, config, access(answers))
         protected = [args[i + 1] for i, arg in enumerate(args) if arg == "--operator-only-port"]
         self.assertEqual(protected, [str(fleet_setup.API_PORT), "5432", str(fleet_setup.AGENT_API_PORT)])
         exceptions = [args[i + 1] for i, arg in enumerate(args) if arg == "--port-user"]
-        self.assertEqual(exceptions, ["3000:ss-fleet-gateway", "3001:ss-atlas", "3001:ss-orion", "3001:ss-vega"])
+        self.assertEqual(exceptions, ["3000:ss-fleet-gateway", "3001:ss-atlas", "3001:ss-ouzel", "3001:ss-vireo"])
         # Officers not yet created get no exception; setup isolates again after the installer has run.
         with patch.object(fleet_setup.pwd, "getpwnam", side_effect=KeyError), \
                 patch.object(fleet_setup, "metadata_users", return_value=[]):
@@ -2887,7 +2887,7 @@ class ExternalDatabaseTests(unittest.TestCase):
 
     def answers(self, *extra, saved=None):
         args = fleet_setup.parse_args(["--non-interactive", "--operator", "operator", "--name", "Example Fleet",
-                                       "--rear-admiral", "Atlas", "--captains", "Orion", *extra])
+                                       "--rear-admiral", "Atlas", "--captains", "Ouzel", *extra])
         with patch.object(fleet_setup.pwd, "getpwnam"):
             answers = fleet_setup.gather(args, saved or {})
             fleet_setup.check_answers(answers)
@@ -3055,7 +3055,7 @@ class ExternalDatabaseTests(unittest.TestCase):
 
     def test_the_dry_run_validates_and_never_prints_the_url(self):
         argv = ["--non-interactive", "--operator", "operator", "--name", "Example Fleet", "--rear-admiral", "Atlas",
-                "--captains", "Orion", "--inputs", str(fleet_setup.INPUTS), "--stargate-ref", "c" * 40,
+                "--captains", "Ouzel", "--inputs", str(fleet_setup.INPUTS), "--stargate-ref", "c" * 40,
                 "--database-url-file", self.url_file, "--dry-run"]
         output, written, vm_inputs = [], [], fleet_setup.INPUTS
 
@@ -3143,14 +3143,14 @@ class ExternalDatabaseTests(unittest.TestCase):
         # the lockdown, the API or --migrate change anything.
         (fleet_setup.INPUTS / "fleet.secrets").mkdir(mode=0o700)
         argv = ["--non-interactive", "--operator", "operator", "--name", "Example Fleet", "--rear-admiral", "Atlas",
-                "--captains", "Orion", "--inputs", str(fleet_setup.INPUTS), "--stargate-ref", "c" * 40,
+                "--captains", "Ouzel", "--inputs", str(fleet_setup.INPUTS), "--stargate-ref", "c" * 40,
                 "--database-url-file", self.url_file, "--migrate", "--irc-auth", "password"]
         checks = []
 
         def refuse(config_path, dry_run=False, secrets_dir=None, quiet=False):
             checks.append((dry_run, (secrets_dir / runtime.ENROLMENT_TOKEN).exists(),
                            json.loads(Path(config_path).read_text())["slug"]))
-            raise fleet_setup.SetupError("Supply slack-app-token in captain orion's secrets directory.")
+            raise fleet_setup.SetupError("Supply slack-app-token in captain ouzel's secrets directory.")
         with patch.object(fleet_setup.pwd, "getpwnam"), patch.object(fleet_setup.os, "geteuid", return_value=0), \
                 patch.object(fleet_setup, "installer", side_effect=refuse), \
                 patch.object(fleet_setup, "run") as run, patch.object(fleet_setup, "api_up") as api_up, \
@@ -3248,12 +3248,12 @@ class ExternalDatabaseTests(unittest.TestCase):
         slack = {"appId": "AFIXTURE1", "users": ["UFIXTURE1"], "channels": ["CFIXTURE1"]}
         fleet_setup.write_json(fleet_setup.INPUTS / "fleet.json", {
             "rearAdmiral": {"id": "atlas", "slack": slack},
-            "captains": [{"id": "orion", "sessionRoot": "workspace", "slack": {**slack, "appId": "AFIXTURE2"}}],
+            "captains": [{"id": "ouzel", "sessionRoot": "workspace", "slack": {**slack, "appId": "AFIXTURE2"}}],
             "repositories": [{"id": "project", "url": url, "description": "The example service.",
                               "tracker": "Example issues"}],
         })
         answers, _ = self.answers("--database-url-file", self.url_file, "--repositories", url)
-        members = fleet_setup.roster(answers, "atlas", ["orion"])
+        members = fleet_setup.roster(answers, "atlas", ["ouzel"])
         api = {"url": f"http://{fleet_setup.LOOPBACK}:{fleet_setup.API_PORT}",
                "initiatives": ["00000000-0000-4000-8000-000000000001"],
                "agentUrl": f"http://{fleet_setup.LOOPBACK}:{fleet_setup.AGENT_API_PORT}"}
@@ -3261,8 +3261,8 @@ class ExternalDatabaseTests(unittest.TestCase):
         secrets = fleet_setup.fleet_secrets(fleet_setup.Secrets(answers["slug"], None), members,
                                             answers["admin"], "header.payload.signature", certificates=True)
         cfg = validate(config, secrets, check_files=False)
-        rear, orion = cfg["members"]
-        self.assertEqual((rear["slack"]["appId"], orion["slack"]["appId"], orion["sessionRoot"]),
+        rear, ouzel = cfg["members"]
+        self.assertEqual((rear["slack"]["appId"], ouzel["slack"]["appId"], ouzel["sessionRoot"]),
                          ("AFIXTURE1", "AFIXTURE2", "workspace"))
         self.assertEqual(cfg["repositoryNotes"]["project"], {"description": "The example service.",
                                                              "tracker": "Example issues"})
@@ -3492,7 +3492,7 @@ class IrcCertificateSetupTests(unittest.TestCase):
 
     def answers(self, *extra, saved=None):
         args = fleet_setup.parse_args(["--non-interactive", "--operator", "operator", "--name", "Example Fleet",
-                                       "--rear-admiral", "Atlas", "--captains", "Orion", "--irc", "remote",
+                                       "--rear-admiral", "Atlas", "--captains", "Ouzel", "--irc", "remote",
                                        "--irc-host", "irc.example.com", *extra])
         with patch.object(fleet_setup.pwd, "getpwnam"):
             answers = fleet_setup.gather(args, saved or {})
@@ -3502,7 +3502,7 @@ class IrcCertificateSetupTests(unittest.TestCase):
     def test_managed_shared_irc_bundle_carries_fingerprints(self):
         answers, _ = self.answers("--managed-shared-irc")
         self.assertTrue(answers["managedSharedIrc"])
-        members = fleet_setup.roster(answers, "atlas", ["orion"])
+        members = fleet_setup.roster(answers, "atlas", ["ouzel"])
         fingerprints = {person["account"]: (None, str(index) * 64) for index, person in enumerate(members)}
         with patch.object(fleet_setup.Secrets, "password", side_effect=AssertionError("unexpected password")):
             bundle = fleet_setup.irc_bundle(
@@ -3518,7 +3518,7 @@ class IrcCertificateSetupTests(unittest.TestCase):
     def test_a_remote_server_signs_officers_in_by_certificate_unless_told_otherwise(self):
         answers, _ = self.answers()
         self.assertEqual(answers["ircAuth"], "certificate")
-        members = fleet_setup.roster(answers, "atlas", ["orion"])
+        members = fleet_setup.roster(answers, "atlas", ["ouzel"])
         config = fleet_setup.fleet_config(answers, members, "a" * 40)
         secrets = fleet_setup.fleet_secrets(fleet_setup.Secrets(answers["slug"], None), members,
                                             answers["admin"], local_irc=False, certificates=True)
@@ -3531,7 +3531,7 @@ class IrcCertificateSetupTests(unittest.TestCase):
         self.assertEqual(self.answers(saved={"irc": "remote", "slug": "example-fleet"})[0]["ircAuth"], "password")
         self.assertEqual(self.answers(saved={**answers})[0]["ircAuth"], "certificate")
         args = fleet_setup.parse_args(["--non-interactive", "--operator", "operator", "--name", "Example Fleet",
-                                       "--rear-admiral", "Atlas", "--captains", "Orion", "--irc", "local",
+                                       "--rear-admiral", "Atlas", "--captains", "Ouzel", "--irc", "local",
                                        "--irc-auth", "certificate"])
         self.assertEqual(fleet_setup.gather(args, {})["ircAuth"], "certificate")
         with self.assertRaisesRegex(fleet_setup.SetupError, "retain its IRC sign-in mode"):
@@ -3547,20 +3547,20 @@ class IrcCertificateSetupTests(unittest.TestCase):
         etc = self.root / "etc"
         (etc / "irc-certs").mkdir(parents=True)
         (etc / "fleet.json").write_text(json.dumps({"irc": {"mode": "remote", "auth": "certificate"}}))
-        bundle = runtime.new_irc_bundle("example-fleet-orion")
-        (etc / "irc-certs/orion.pem").write_text(bundle)
+        bundle = runtime.new_irc_bundle("example-fleet-ouzel")
+        (etc / "irc-certs/ouzel.pem").write_text(bundle)
         saved = {"irc": "remote", "slug": "example-fleet", "ircAuth": "password"}
         answers, _ = self.answers(saved=saved)
         self.assertEqual(answers["ircAuth"], "certificate")
         self.assertEqual(self.answers("--irc-auth", "password", saved=saved)[0]["ircAuth"], "password")
-        members = fleet_setup.roster(answers, "atlas", ["orion"])
-        fingerprint = runtime.irc_fingerprint(bundle, "orion")
+        members = fleet_setup.roster(answers, "atlas", ["ouzel"])
+        fingerprint = runtime.irc_fingerprint(bundle, "ouzel")
         # The dry run reads the installed certificate; the real run keeps it, so its bound fingerprint holds.
         planned = fleet_setup.officer_certificates(members, generate=False)
-        self.assertEqual(planned["example-fleet-orion"][1], fingerprint)
+        self.assertEqual(planned["example-fleet-ouzel"][1], fingerprint)
         self.assertIsNone(planned["example-fleet-atlas"][1])
         made = fleet_setup.officer_certificates(members, generate=True)
-        self.assertEqual(made["example-fleet-orion"][0].read_text(), bundle)
+        self.assertEqual(made["example-fleet-ouzel"][0].read_text(), bundle)
         self.assertNotEqual(made["example-fleet-atlas"][1], None)
         # Without an installed method, an older remote fleet keeps passwords and a new one gets certificates.
         (etc / "fleet.json").unlink()
@@ -3569,7 +3569,7 @@ class IrcCertificateSetupTests(unittest.TestCase):
 
     def test_certificates_live_in_the_secrets_directory_and_the_lines_bind_them(self):
         answers, _ = self.answers()
-        members = fleet_setup.roster(answers, "atlas", ["orion"])
+        members = fleet_setup.roster(answers, "atlas", ["ouzel"])
         # A dry run generates nothing and says the real run will.
         planned = fleet_setup.officer_certificates(members, generate=False)
         self.assertEqual({fingerprint for _, fingerprint in planned.values()}, {None})
@@ -3590,7 +3590,7 @@ class IrcCertificateSetupTests(unittest.TestCase):
         # The fleet installer takes them from there as supplied bundles.
         config = fleet_setup.fleet_config(answers, members, "a" * 40)
         cfg = validate(config, {"proxyKey": "fixture-model-proxy-key"}, check_files=False)
-        self.assertEqual(set(runtime.irc_bundles(cfg, fleet_setup.INPUTS / "fleet.secrets")), {"atlas", "orion"})
+        self.assertEqual(set(runtime.irc_bundles(cfg, fleet_setup.INPUTS / "fleet.secrets")), {"atlas", "ouzel"})
 
     def test_the_operator_password_is_read_from_a_root_only_file_and_never_shown(self):
         secret = "operator-secret-value"
@@ -3630,24 +3630,24 @@ class IrcCertificateSetupTests(unittest.TestCase):
 
     def test_names_taken_on_the_irc_server_stop_setup_before_it_changes_anything(self):
         answers, _ = self.answers()
-        members = fleet_setup.roster(answers, "atlas", ["orion"])
+        members = fleet_setup.roster(answers, "atlas", ["ouzel"])
         certificates = fleet_setup.officer_certificates(members, generate=True)
         server = FakeIrcServer(self.root, [path.read_text() for path, _ in certificates.values()])
         self.addCleanup(server.listener.close)
         answers.update(ircHost="localhost", ircPort=server.port, ircCa=server.ca)
-        # orion is someone else's account; atlas is the officer's own, as its certificate signs in to it.
-        server.accounts = {"orion": {"0" * 64}, "atlas": {certificates["atlas"][1]}}
+        # ouzel is someone else's account; atlas is the officer's own, as its certificate signs in to it.
+        server.accounts = {"ouzel": {"0" * 64}, "atlas": {certificates["atlas"][1]}}
         with patch.object(fleet_setup, "say"):
             problems = fleet_setup.irc_name_problems(answers, members, certificates, None)
-        self.assertEqual(problems, ["orion is taken on localhost: NickServ knows it as account orion, which the "
+        self.assertEqual(problems, ["ouzel is taken on localhost: NickServ knows it as account ouzel, which the "
                                     "officer's certificate does not sign in to"])
-        self.assertIn(["INFO", "orion"], server.requests)
-        server.accounts.pop("orion")
+        self.assertIn(["INFO", "ouzel"], server.requests)
+        server.accounts.pop("ouzel")
         with patch.object(fleet_setup, "say"):
             self.assertEqual(fleet_setup.irc_name_problems(answers, members, certificates, None), [])
         # A server that admits only signed-in connections is asked through an officer certificate that signs in.
         server.require_sasl = True
-        server.accounts["orion"] = {"1" * 64}
+        server.accounts["ouzel"] = {"1" * 64}
         with patch.object(fleet_setup, "say"):
             self.assertEqual(len(fleet_setup.irc_name_problems(answers, members, certificates, None)), 1)
 
@@ -3657,8 +3657,8 @@ class IrcCertificateSetupTests(unittest.TestCase):
         self.assertEqual(answers["officerNames"], "prefixed")
         if server:
             answers.update(ircHost="localhost", ircPort=server.port, ircCa=server.ca)
-        members = fleet_setup.roster(answers, "atlas", ["orion"])
-        self.assertEqual([person["account"] for person in members], ["example-fleet-atlas", "example-fleet-orion"])
+        members = fleet_setup.roster(answers, "atlas", ["ouzel"])
+        self.assertEqual([person["account"] for person in members], ["example-fleet-atlas", "example-fleet-ouzel"])
         certificates = fleet_setup.officer_certificates(members, generate=True)
         config = fleet_setup.fleet_config(answers, members, "a" * 40)
         self.assertEqual(config["officerNames"], "prefixed")
@@ -3671,13 +3671,13 @@ class IrcCertificateSetupTests(unittest.TestCase):
         again, _ = self.answers(saved=fleet_setup.read_json(fleet_setup.INPUTS / "answers.json"))
         self.assertEqual(again["officerNames"], "prefixed")
         self.assertEqual(fleet_setup.fleet_channels(again, members),
-                         ["#example-fleet-starbase", "#example-fleet-command", "#example-fleet-orion"])
+                         ["#example-fleet-starbase", "#example-fleet-command", "#example-fleet-ouzel"])
 
     def test_rename_officers_moves_a_prefixed_fleet_to_plain_names(self):
         answers, members, certificates = self.installed_prefixed()
         # The new certificates the rename makes, made here so that the test server trusts them.
         staged = {}
-        for agent in ("atlas", "orion"):
+        for agent in ("atlas", "ouzel"):
             staged[agent] = fleet_setup.INPUTS / "rename" / agent / "irc-client.pem"
             staged[agent].parent.mkdir(mode=0o700, parents=True)
             fleet_setup.write_private(staged[agent], runtime.new_irc_bundle(agent))
@@ -3713,17 +3713,17 @@ class IrcCertificateSetupTests(unittest.TestCase):
         server.require_sasl = True
         fleet_setup.rename_officers(["--dry-run", "--inputs", str(fleet_setup.INPUTS)])
         self.assertIn("dry run: the names are free", "\n".join(output))
-        self.assertIn(["INFO", "orion"], server.requests)
+        self.assertIn(["INFO", "ouzel"], server.requests)
         server.require_sasl = False
-        self.assertEqual(sorted(server.accounts), ["example-fleet-atlas", "example-fleet-orion"])
+        self.assertEqual(sorted(server.accounts), ["example-fleet-atlas", "example-fleet-ouzel"])
         self.assertEqual(sorted(path.name for path in (fleet_setup.INPUTS / "rename").rglob("*.pem")),
                          ["irc-client.pem", "irc-client.pem"])
         # Without an operator, the real run makes the new certificates, prints the lines that bind them and stops.
         with self.assertRaisesRegex(fleet_setup.SetupError, "not registered yet.*keep signing in to their old"):
             fleet_setup.rename_officers(["--inputs", str(fleet_setup.INPUTS)])
-        self.assertTrue(any(line.strip().startswith("/NS CERT ADD orion ") for line in output))
+        self.assertTrue(any(line.strip().startswith("/NS CERT ADD ouzel ") for line in output))
         self.assertEqual(fleet_setup.read_json(fleet_setup.INPUTS / "answers.json")["officerNames"], "prefixed")
-        self.assertEqual({row["ircNick"] for row in api.agents.values()}, {"example-fleet-atlas", "example-fleet-orion"})
+        self.assertEqual({row["ircNick"] for row in api.agents.values()}, {"example-fleet-atlas", "example-fleet-ouzel"})
         # With an operator it registers them. The connection drops after atlas's SAREGISTER, before its CERT ADD:
         # the run stops, and the next one recognises the account it made and only binds the certificate.
         operator = self.root / "operator-password"
@@ -3748,24 +3748,24 @@ class IrcCertificateSetupTests(unittest.TestCase):
         self.assertEqual(server.requests.count(["SAREGISTER", "atlas"]), 1)
         self.assertEqual(server.requests.count(["CERT", "ADD", "atlas", fingerprints["atlas"]]), 1)
         self.assertEqual(fleet_setup.registered_accounts(), {})
-        self.assertEqual(sorted(server.accounts), ["atlas", "example-fleet-atlas", "example-fleet-orion", "orion"])
-        self.assertEqual(server.accounts["example-fleet-orion"], {certificates["example-fleet-orion"][1]})
+        self.assertEqual(sorted(server.accounts), ["atlas", "example-fleet-atlas", "example-fleet-ouzel", "ouzel"])
+        self.assertEqual(server.accounts["example-fleet-ouzel"], {certificates["example-fleet-ouzel"][1]})
         # The API's records are renamed in place: the same IDs, account subjects kept, the ship's channel moved.
         self.assertEqual(sorted(api.agents), ids)
         self.assertEqual(api.summary()["agents"], [("atlas", "rearAdmiral", "atlas", None, True),
-                                                   ("orion", "captain", "orion", "Orion", True)])
-        self.assertEqual(api.summary()["ships"], [("Orion", "#orion")])
+                                                   ("ouzel", "captain", "ouzel", "Ouzel", True)])
+        self.assertEqual(api.summary()["ships"], [("Ouzel", "#ouzel")])
         saved = fleet_setup.read_json(fleet_setup.INPUTS / "answers.json")
         self.assertEqual(saved["officerNames"], "plain")
-        self.assertEqual(saved["officerRename"]["from"], {"atlas": "example-fleet-atlas", "orion": "example-fleet-orion"})
+        self.assertEqual(saved["officerRename"]["from"], {"atlas": "example-fleet-atlas", "ouzel": "example-fleet-ouzel"})
         self.assertNotIn("switched", saved["officerRename"])
-        self.assertEqual(saved["officerRename"]["subjects"]["orion"], "example-fleet-orion@agents.example.com")
-        renamed = fleet_setup.roster(saved, "atlas", ["orion"])
+        self.assertEqual(saved["officerRename"]["subjects"]["ouzel"], "example-fleet-ouzel@agents.example.com")
+        renamed = fleet_setup.roster(saved, "atlas", ["ouzel"])
         self.assertEqual([(person["account"], person["serviceTokenClientId"]) for person in renamed],
                          [("atlas", "example-fleet-atlas@agents.example.com"),
-                          ("orion", "example-fleet-orion@agents.example.com")])
+                          ("ouzel", "example-fleet-ouzel@agents.example.com")])
         # The new certificate is the fleet's, and the old one is kept beside it.
-        for agent in ("atlas", "orion"):
+        for agent in ("atlas", "ouzel"):
             self.assertEqual((fleet_setup.INPUTS / "fleet.secrets" / agent / "irc-client.pem").read_text(),
                              (fleet_setup.INPUTS / "rename" / agent / "irc-client.pem").read_text())
             self.assertTrue((fleet_setup.INPUTS / "rename" / agent / "irc-client.previous.pem").is_file())
@@ -3774,7 +3774,7 @@ class IrcCertificateSetupTests(unittest.TestCase):
         # the rename is not finished, and nothing says to drop the old ones.
         output.clear()
         with patch.object(fleet_setup, "configure") as configure, \
-                self.assertRaisesRegex(fleet_setup.SetupError, "atlas, orion does not sign in as the new account.*"
+                self.assertRaisesRegex(fleet_setup.SetupError, "atlas, ouzel does not sign in as the new account.*"
                                        "not finished"):
             fleet_setup.rename_officers(["--inputs", str(fleet_setup.INPUTS)])
         configure.assert_called_once()
@@ -3786,7 +3786,7 @@ class IrcCertificateSetupTests(unittest.TestCase):
 
         def install(_args, _staging=None):
             (fleet_setup.FLEET_ETC / "irc-certs").mkdir(parents=True, exist_ok=True)
-            for agent in ("atlas", "orion"):
+            for agent in ("atlas", "ouzel"):
                 shutil.copy(fleet_setup.INPUTS / "fleet.secrets" / agent / "irc-client.pem",
                             fleet_setup.FLEET_ETC / "irc-certs" / f"{agent}.pem")
         output.clear()
@@ -3798,15 +3798,15 @@ class IrcCertificateSetupTests(unittest.TestCase):
         self.assertTrue(fleet_setup.read_json(fleet_setup.INPUTS / "answers.json")["officerRename"]["switched"])
         cleanup = "\n".join(output)
         self.assertIn("atlas: the installed certificate signs in as atlas", cleanup)
-        self.assertIn("/NS ERASE example-fleet-atlas; /NS ERASE example-fleet-orion", cleanup)
-        self.assertIn("IRC_AUTH_LOCAL_ACCOUNTS), add atlas orion", cleanup)
-        self.assertIn("old ship channels (#example-fleet-orion)", cleanup)
+        self.assertIn("/NS ERASE example-fleet-atlas; /NS ERASE example-fleet-ouzel", cleanup)
+        self.assertIn("IRC_AUTH_LOCAL_ACCOUNTS), add atlas ouzel", cleanup)
+        self.assertIn("old ship channels (#example-fleet-ouzel)", cleanup)
         # Run again, it says the fleet is renamed and repeats what is left.
         output.clear()
         with patch.object(fleet_setup, "configure") as configure:
             fleet_setup.rename_officers(["--inputs", str(fleet_setup.INPUTS)])
         configure.assert_not_called()
-        self.assertIn("already have plain names (renamed from example-fleet-atlas, example-fleet-orion)",
+        self.assertIn("already have plain names (renamed from example-fleet-atlas, example-fleet-ouzel)",
                       "\n".join(output))
 
     def test_the_rename_checks_the_plain_names_before_it_changes_anything(self):
@@ -3856,20 +3856,20 @@ class IrcCertificateSetupTests(unittest.TestCase):
             "repositories": [{"id": "project", "url": "https://github.com/example/project.git"}]})
         with patch.object(fleet_setup, "say"), patch.object(fleet_setup, "installed_stargate_source", return_value=None), \
                 self.assertRaisesRegex(fleet_setup.SetupError, "crew plugin requires a crew member's name to match "
-                                       "its ID.*orion claude-1.*Nothing was changed"):
+                                       "its ID.*ouzel claude-1.*Nothing was changed"):
             fleet_setup.rename_officers(["--inputs", str(fleet_setup.INPUTS), "--dry-run",
-                                         "--crew-names", "Orion=Rigel,Deneb,Mira,Sirius"])
+                                         "--crew-names", "Ouzel=Rigel,Deneb,Mira,Sirius"])
         with patch.object(fleet_setup, "crew_names_supported", return_value=True):
             crew = fleet_setup.rename_crew(fleet_setup.read_json(fleet_setup.INPUTS / "answers.json"),
-                                           "Orion=Rigel,Deneb,Mira,Sirius")
+                                           "Ouzel=Rigel,Deneb,Mira,Sirius")
         # Each crew member keeps its installed ID, so its sessions, worktrees and queued tasks stay.
-        self.assertEqual(crew["crewIds"], {"orion": {"claude-1": "claude-1", "claude-2": "claude-2",
+        self.assertEqual(crew["crewIds"], {"ouzel": {"claude-1": "claude-1", "claude-2": "claude-2",
                                                      "codex-1": "codex-1", "codex-2": "codex-2"}})
-        self.assertEqual(crew["crewNames"]["orion"]["claude-1"], "Rigel")
+        self.assertEqual(crew["crewNames"]["ouzel"]["claude-1"], "Rigel")
 
     def test_with_an_operator_setup_registers_binds_and_checks_each_certificate(self):
         answers, _ = self.answers()
-        members = fleet_setup.roster(answers, "atlas", ["orion"])
+        members = fleet_setup.roster(answers, "atlas", ["ouzel"])
         certificates = fleet_setup.officer_certificates(members, generate=True)
         server = FakeIrcServer(self.root, [path.read_text() for path, _ in certificates.values()])
         self.addCleanup(server.listener.close)
@@ -4004,7 +4004,7 @@ class HostedApiSetupTests(unittest.TestCase):
 
     def answers(self, *extra, saved=None):
         args = fleet_setup.parse_args(["--non-interactive", "--operator", "operator", "--name", "Example Fleet",
-                                       "--rear-admiral", "Atlas", "--captains", "Orion", *extra])
+                                       "--rear-admiral", "Atlas", "--captains", "Ouzel", *extra])
         with patch.object(fleet_setup.pwd, "getpwnam"):
             answers = fleet_setup.gather(args, saved or {})
             fleet_setup.check_answers(answers)
@@ -4342,8 +4342,8 @@ class HostedApiSetupTests(unittest.TestCase):
         self.addCleanup(server.shutdown)
         answers, _ = self.answers("--api-url", "https://subspace.example.com")
         answers["apiUrl"] = f"http://127.0.0.1:{server.server_port}"
-        members = fleet_setup.roster(answers, "atlas", ["orion"])
-        HostedApi.checks = {"orion": {"outcome": "refused", "detail": "The name orion is taken: agent orion of "
+        members = fleet_setup.roster(answers, "atlas", ["ouzel"])
+        HostedApi.checks = {"ouzel": {"outcome": "refused", "detail": "The name ouzel is taken: agent ouzel of "
                                       "fleet other-fleet has it, and agent names are unique in an organisation."}}
         self.addCleanup(setattr, HostedApi, "checks", None)
         output = []
@@ -4351,9 +4351,9 @@ class HostedApiSetupTests(unittest.TestCase):
             problems = fleet_setup.hosted_name_problems(answers, members, HostedApi.token)
         self.assertEqual(server.checked, [
             {"name": "atlas", "rank": "rearAdmiral", "ircNick": "atlas"},
-            {"name": "orion", "rank": "captain", "ircNick": "orion", "ship": "Orion"}])
+            {"name": "ouzel", "rank": "captain", "ircNick": "ouzel", "ship": "Ouzel"}])
         self.assertEqual(server.enrolments, 0)
-        self.assertEqual(problems, ["orion: The name orion is taken: agent orion of fleet other-fleet has it, and "
+        self.assertEqual(problems, ["ouzel: The name ouzel is taken: agent ouzel of fleet other-fleet has it, and "
                                     "agent names are unique in an organisation."])
         with self.assertRaisesRegex(fleet_setup.SetupError, "Pick another name for that officer.*Nothing was changed"):
             fleet_setup.require_names(problems)
@@ -4371,7 +4371,7 @@ class HostedApiSetupTests(unittest.TestCase):
         answers, _ = self.answers("--api-url", "https://subspace.example.com", "--irc-auth", "password",
                                   saved={"slug": "example-fleet"})
         self.assertEqual(answers["officerNames"], "prefixed")
-        members = fleet_setup.roster(answers, "atlas", ["orion"])
+        members = fleet_setup.roster(answers, "atlas", ["ouzel"])
         config = fleet_setup.fleet_config(answers, members, "a" * 40, stargate_ref=runtime.SUBSPACE_AGENTS_COMMIT)
         fleet_setup.write_json(fleet_setup.INPUTS / "fleet.json", config)
         fleet_setup.save_answers(answers)
@@ -4384,10 +4384,10 @@ class HostedApiSetupTests(unittest.TestCase):
         for ship in api.ships.values():
             ship["channel"] = None
         ids = sorted(api.agents)
-        api.people = ["orion"]  # A person whose username is the captain's plain name.
+        api.people = ["ouzel"]  # A person whose username is the captain's plain name.
         keys = self.root / "subspace-agents"
         keys.mkdir()
-        for name in ("Atlas", "example-fleet-orion"):
+        for name in ("Atlas", "example-fleet-ouzel"):
             (keys / f"{name}.pem").write_text(f"{name} key\n")
             (keys / f"{name}.pem").chmod(0o600)
         # An identity provider's access token, longer than any password the installer reads.
@@ -4418,7 +4418,7 @@ class HostedApiSetupTests(unittest.TestCase):
         # With it, a person's username is found before anything changes, and no person is named.
         rename += ["--api-admin-token-file", str(token_file)]
         writes = list(api.writes)
-        with self.assertRaisesRegex(fleet_setup.SetupError, "orion is taken in the Subspace API: a person in the "
+        with self.assertRaisesRegex(fleet_setup.SetupError, "ouzel is taken in the Subspace API: a person in the "
                                     "organisation has it as their username.*Nothing was changed"):
             fleet_setup.rename_officers(rename)
         self.assertEqual(api.writes, writes)
@@ -4429,11 +4429,11 @@ class HostedApiSetupTests(unittest.TestCase):
         # The records are renamed in place, and the ship enrolment left without a channel gets its new one.
         self.assertEqual(sorted(api.agents), ids)
         self.assertEqual(api.summary()["agents"], [("atlas", "rearAdmiral", "atlas", None, True),
-                                                   ("orion", "captain", "orion", "Orion", True)])
-        self.assertEqual(api.summary()["ships"], [("Orion", "#orion")])
+                                                   ("ouzel", "captain", "ouzel", "Ouzel", True)])
+        self.assertEqual(api.summary()["ships"], [("Ouzel", "#ouzel")])
         # Stargate's enrolled keys are kept under the new names (atlas.pem is Atlas.pem on a case-blind disk).
-        self.assertEqual(((keys / "atlas.pem").read_text(), (keys / "orion.pem").read_text()),
-                         ("Atlas key\n", "example-fleet-orion key\n"))
+        self.assertEqual(((keys / "atlas.pem").read_text(), (keys / "ouzel.pem").read_text()),
+                         ("Atlas key\n", "example-fleet-ouzel key\n"))
         self.assertTrue(fleet_setup.read_json(fleet_setup.INPUTS / "answers.json")["officerRename"]["switched"])
         self.assertIn("Stargate kept the old key files", "\n".join(output))
         self.assertNotIn(token, "\n".join(output))
@@ -4707,7 +4707,7 @@ class HostedApiSetupTests(unittest.TestCase):
     def test_the_fleet_installer_gets_an_enrolment_api_and_no_administrator_token(self):
         answers, _ = self.answers("--api-url", "https://subspace.example.com", "--irc", "remote",
                                   "--irc-host", "irc.example.com")
-        members = fleet_setup.roster(answers, "atlas", ["orion"])
+        members = fleet_setup.roster(answers, "atlas", ["ouzel"])
         config = fleet_setup.fleet_config(answers, members, "a" * 40, stargate_ref=runtime.SUBSPACE_AGENTS_COMMIT)
         secrets = fleet_setup.fleet_secrets(fleet_setup.Secrets(answers["slug"], None), members,
                                             answers["admin"], local_irc=False, certificates=True)
@@ -4742,7 +4742,7 @@ class HostedApiSetupTests(unittest.TestCase):
         fleet_setup.write_json(fleet_setup.INPUTS / "answers.json", saved)
         (fleet_setup.INPUTS / "api.env").write_text("DATABASE_URL='postgresql://example'\n")
         before = {path.name: path.read_bytes() for path in fleet_setup.INPUTS.iterdir() if path.is_file()}
-        argv = ["--non-interactive", "--operator", "operator", "--rear-admiral", "Atlas", "--captains", "Orion",
+        argv = ["--non-interactive", "--operator", "operator", "--rear-admiral", "Atlas", "--captains", "Ouzel",
                 "--inputs", str(fleet_setup.INPUTS), "--stargate-ref", "c" * 40, "--api-url",
                 "https://subspace.example.com", "--switch-to-hosted-api", "--api-enrolment-token-file",
                 str(self.token_file)]
@@ -4783,7 +4783,7 @@ class HostedApiSetupTests(unittest.TestCase):
         root = Path(fleet_setup.HERE).parents[1]
         self.assertIn("passthrough+=(--shared-api-target)", (root / "install.sh").read_text())
         self.assertIn("$Passthrough.Add('--shared-api-target')", (root / "install.ps1").read_text())
-        base = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion",
+        base = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel",
                 "--non-interactive", "--shared-api-target"]
         remote = {"irc": "remote", "ircHost": "irc.example.com"}
         for flags, saved in ((["--irc", "remote", "--irc-host", "irc.example.com"], {}), ([], remote)):
@@ -4812,7 +4812,7 @@ class HostedApiSetupTests(unittest.TestCase):
         fleet_setup.FLEET_ETC.mkdir()
         (fleet_setup.FLEET_ETC / "extra-secrets.json").write_text('{"tokens": {}, "cloud": {}}')
         before = {path: path.read_bytes() for path in self.root.rglob("*") if path.is_file()}
-        argv = ["--non-interactive", "--operator", "operator", "--rear-admiral", "Atlas", "--captains", "Orion",
+        argv = ["--non-interactive", "--operator", "operator", "--rear-admiral", "Atlas", "--captains", "Ouzel",
                 "--inputs", str(fleet_setup.INPUTS), "--stargate-ref", "c" * 40, "--api-url",
                 "https://subspace.example.com", "--switch-to-hosted-api"]
         for dry in ([], ["--dry-run"]):
@@ -4834,7 +4834,7 @@ class HostedApiSetupTests(unittest.TestCase):
 
     def test_a_dry_run_on_the_pinned_release_stops_before_anything_else(self):
         argv = ["--non-interactive", "--operator", "operator", "--name", "Example Fleet", "--rear-admiral", "Atlas",
-                "--captains", "Orion", "--inputs", str(fleet_setup.INPUTS), "--stargate-ref", "c" * 40,
+                "--captains", "Ouzel", "--inputs", str(fleet_setup.INPUTS), "--stargate-ref", "c" * 40,
                 "--api-url", "https://subspace.example.com", "--api-enrolment-token-file", str(self.token_file),
                 "--dry-run"]
         with patch.object(fleet_setup.pwd, "getpwnam"), patch.object(fleet_setup, "stargate_agents",
@@ -4908,7 +4908,7 @@ class FirstFleetTests(unittest.TestCase):
 
     def test_the_fleet_record_names_the_vm_and_its_fleet_api(self):
         args = fleet_setup.parse_args(["--non-interactive", "--operator", "operator", "--name", "Example Fleet",
-                                       "--rear-admiral", "Atlas", "--captains", "Orion", "--vm-host", "10.0.0.5"])
+                                       "--rear-admiral", "Atlas", "--captains", "Ouzel", "--vm-host", "10.0.0.5"])
         with patch.object(fleet_setup.pwd, "getpwnam"):
             answers = fleet_setup.gather(args, {})
         self.assertEqual(answers["vmHost"], "10.0.0.5")
@@ -4921,7 +4921,7 @@ class FirstFleetTests(unittest.TestCase):
             with self.assertRaisesRegex(fleet_setup.SetupError, "--vm-host must be a DNS name"):
                 fleet_setup.gather(fleet_setup.parse_args(["--non-interactive", "--operator", "operator",
                                                            "--vm-host", "user@host"]), answers)
-        members = fleet_setup.roster(answers, "atlas", ["orion"])
+        members = fleet_setup.roster(answers, "atlas", ["ouzel"])
         api_block = {"url": "http://127.0.0.1:3000", "initiatives": [], "vmHost": answers["vmHost"]}
         config = fleet_setup.fleet_config(answers, members, "a" * 40, api_block, stargate_api=True)
         secrets = fleet_setup.fleet_secrets(fleet_setup.Secrets(answers["slug"], None), members,
@@ -5170,7 +5170,7 @@ class IrcServerTests(unittest.TestCase):
                 fleet_setup.write_json(Path(directory) / "fleets" / "one.json", {
                     "fleet": "one", "accounts": [{"name": "one-atlas", "password": "p1"}], "channels": []})
                 irc_server.conflicts("one", {"accounts": [{"name": "one-atlas", "password": "p1"},
-                                                          {"name": "one-orion", "password": "p2"}]})
+                                                          {"name": "one-ouzel", "password": "p2"}]})
                 with self.assertRaises(fleet_setup.SetupError):
                     irc_server.conflicts("one", {"accounts": [{"name": "one-atlas", "password": "changed"}]})
                 with self.assertRaises(fleet_setup.SetupError):
@@ -5431,7 +5431,7 @@ class IrcServerTests(unittest.TestCase):
             state = Path(directory)
             fleet_setup.write_json(state / "answers.json", {"humans": ["admiral"]})
             bundle = {"fleet": "two", "accounts": [{"name": "two-nova", "password": "p1"}],
-                      "channels": [{"name": "#two-starbase"}, {"name": "#two-lyra"}], "humans": ["admiral"]}
+                      "channels": [{"name": "#two-starbase"}, {"name": "#two-lark"}], "humans": ["admiral"]}
             with patch.object(irc_server, "STATE", state), patch.object(irc_server, "render") as render, \
                     patch("sys.stdin") as stdin:
                 stdin.read.return_value = fleet_setup.json.dumps(bundle)

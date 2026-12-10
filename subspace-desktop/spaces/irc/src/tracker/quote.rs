@@ -27,7 +27,7 @@ pub(crate) struct Quoted {
     pub time: DateTime<Utc>,
     pub text: String,
     pub msgid: Option<String>,
-    /// Such as `#aurora-lyra on Acme IRC`.
+    /// Such as `#aurora-lark on Acme IRC`.
     pub place: String,
 }
 

@@ -18,7 +18,7 @@ use crate::events::{FleetEvent, Frames};
 use crate::model::Role;
 use crate::{Error, FleetAddress, FleetClient};
 
-const AGENT: &str = "example-lyra";
+const AGENT: &str = "example-lark";
 
 fn turn(id: &str, seq: u64, status: &str, items: Value) -> Value {
     json!({

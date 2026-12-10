@@ -176,7 +176,7 @@ server tags their messages with `account`, and `astra` sends the agreed
    such as `IRC_TEST_LISTEN=127.0.0.1:16922`.
 
 For the inline mention follow-up, the same fixture ran against local Ergo
-with `#aurora-lyra` selected. The completed request in the changed build
+with `#aurora-lark` selected. The completed request in the changed build
 shows four replies, including the final answer. The progress notices fold
 into the status line. Both views are also checked with the Thread pane
 open while the answer and completion arrive separately.

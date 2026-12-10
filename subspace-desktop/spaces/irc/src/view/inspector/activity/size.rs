@@ -291,7 +291,7 @@ mod tests {
     fn inline_text_counts_in_utf8_bytes() {
         let words = "ネコ🐈é".repeat(1000);
         let activity: AgentActivity = serde_json::from_value(serde_json::json!({
-            "agent": {"id": "aurora-lyra", "role": "captain", "backend": "opencode",
+            "agent": {"id": "aurora-lark", "role": "captain", "backend": "opencode",
                       "collected": true},
             "turns": [{
                 "id": "t-1", "seq": 1, "status": "completed", "startedAt": 1,
@@ -321,7 +321,7 @@ mod tests {
     fn a_turns_use_charges_the_token_counts_this_version_does_not_know() {
         let activity = |tokens| -> AgentActivity {
             serde_json::from_value(serde_json::json!({
-                "agent": {"id": "aurora-lyra", "role": "captain", "backend": "opencode",
+                "agent": {"id": "aurora-lark", "role": "captain", "backend": "opencode",
                           "collected": true},
                 "turns": [{
                     "id": "t-1", "seq": 1, "status": "completed", "startedAt": 1,
