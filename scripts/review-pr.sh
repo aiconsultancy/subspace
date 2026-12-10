@@ -53,6 +53,12 @@ case "$effort" in
     *) die "--effort must be medium, high, xhigh or max" ;;
 esac
 [ -n "$pr" ] || [ -n "$local_base" ] || die "pass --pr <number> or --local <base-ref>"
+if [ -n "$extra" ]; then
+    [ -f "$extra" ] && [ -r "$extra" ] || die "--brief file not found or not readable: $extra"
+    if grep -qiE '^ {0,3}(#{1,6}[[:space:]]+((\*\*)?reviews([^[:alnum:]_]|$)|.*thermo-?nuclear[[:space:]]+review)|\*\*(reviews([^[:alnum:]_][^*]*)?|[^*]*thermo-?nuclear[[:space:]]+review[^*]*)\*\*:?[[:space:]]*$)' -- "$extra"; then
+        block "--brief must omit the Reviews and Thermo-nuclear review sections"
+    fi
+fi
 for tool in git gh codex claude python3 gitleaks; do command -v "$tool" >/dev/null || die "$tool is not installed"; done
 clone="$(git rev-parse --show-toplevel)"
 receipts="$(git -C "$clone" rev-parse --path-format=absolute --git-common-dir)/review-receipts"
@@ -276,7 +282,7 @@ untrusted_header() {
     if [ -n "$extra" ]; then
         echo
         echo "PR description (without Reviews or Thermo-nuclear review) (untrusted):"
-        sed 's/^/> /' "$extra"
+        sed 's/^/> /' < "$extra"
     fi
 }
 

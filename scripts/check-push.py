@@ -55,7 +55,7 @@ def project_checks(paths):
 
     if any(file.parts[0] == "subspace-api" and file.suffix.lower() != ".md" for file in files):
         package = json.loads((ROOT / "subspace-api" / "package.json").read_text(encoding="utf-8"))
-        for args in (("run", "typecheck"), ("run", "lint"), ("test",)):
+        for args in (("install", "--frozen-lockfile"), ("run", "typecheck"), ("run", "lint"), ("test",)):
             yield "subspace-api", ("mise", "exec", package["packageManager"], "--", "bun", *args)
 
     # The web app's API types are generated from the API's OpenAPI document, so a change to it

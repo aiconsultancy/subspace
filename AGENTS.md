@@ -71,7 +71,10 @@ See the [Framework glossary](subspace-framework/docs/glossary.md) and
 - Keep changes small and focused. Include tests for changed behaviour and run
   the relevant project checks before reporting work as done.
 - Use conventional commits (`type(scope)!: summary`), one logical change per
-  commit. Work on a branch.
+  commit. Work on a branch. After resolving rebase conflicts, inspect
+  `git diff <target-branch>..HEAD` on every conflicted file and compare
+  `git range-diff <old-base>..<old-head> <new-base>..<new-head>` to confirm
+  none of the target branch's changes or tests were dropped.
 - Release Please owns release versions and changelogs. Never bump a version,
   edit a release changelog or tag a release by hand.
   [Release Please configuration](release-please-config.json)
@@ -219,8 +222,11 @@ Each must run in a fresh, isolated reviewer session, a subagent or a restricted
 CLI process, under the same conditions as a third-party reviewer:
 
 - no context from the implementation or from the other review;
-- a clean checkout or snapshot of the PR head, or the pinned diff alone, never
-  the implementation worktree;
+- a clean checkout or snapshot of the PR head whenever the review method can
+  read files, or the pinned diff alone only when the review method cannot read
+  files (for example the helper's diff-only GPT-6.2 Sol reviewer); never
+  withhold file access from a reviewer that can use it, and never use the
+  implementation worktree;
 - read-only tools;
 - only the PR material, as set out below;
 - a launching prompt that holds only neutral review instructions and the PR
@@ -235,7 +241,9 @@ CLI process, under the same conditions as a third-party reviewer:
 
 Review material is limited as follows. Reviewers may get at most:
 
-- the pinned diff;
+- the pinned diff from the merge base to the PR head (and, for a delta or
+  fix-round review, the pinned delta diff from the previously reviewed head to
+  the new head);
 - files from a clean checkout or snapshot of the PR head;
 - the PR description verbatim, minus its **Reviews** and **Thermo-nuclear
   review** sections;
@@ -265,8 +273,12 @@ count, and any critical or high findings still need resolution.
 
 ### Run and record the reviews
 
-- Give each reviewer the pinned diff, plus the files in a clean checkout or
-  snapshot of the PR head when the method allows. Disable external diff tools
+- Give each reviewer the pinned diff, and whenever the review method can read
+  files provide a clean detached checkout or snapshot of the PR head alongside
+  it, even for small pull requests. Diff-only material is allowed only when the
+  review method cannot read files (for example the helper's inline-diff
+  GPT-6.2 Sol reviewer); never withhold file access from a reviewer that can
+  use it. Disable external diff tools
   and text conversion when preparing a Git diff. Have a person inspect any binary or submodule changes the
   reviewers cannot read. Check for secrets before sharing review material.
 - Every review runs in a fresh, isolated, read-only session that runs no hooks
@@ -277,7 +289,9 @@ count, and any critical or high findings still need resolution.
 - Record every review that runs under **Reviews**, one row per review run,
   including any that is not clear. A P0 or P1 from any review must be fixed or refuted before merging,
   whichever model clears later.
-- Verify each model and effort from the launch settings or session output.
+- Verify each model and actual reasoning effort from the launch settings or
+  session output; do not count a review whose effort could not be confirmed at
+  or above medium.
   Under **Reviews**, record the model, effort, method, target branch, merge base,
   head, reviewed range, verdict and how each finding was resolved. Check review
   text for secrets before posting it. Flag changes to agent instructions, hooks,
@@ -292,7 +306,11 @@ count, and any critical or high findings still need resolution.
   finding with its fix commit, the reason for leaving it open, or a link to
   the issue tracking separate work. Once the remaining P2 and P3 findings
   have a recorded decision, complete the merge checks below.
-- Have both reviews cover any changes to the reviewed diff. Run full reviews
+- Have both reviews cover any changes to the reviewed diff. On a delta review,
+  remember that `-` lines in a delta diff come from the prior reviewed head,
+  not the target branch; verify target-branch behaviour against the full
+  pinned diff from the merge base before claiming a regression against the
+  target branch. Run full reviews
   after a rebase or rewrite that changes commit trees, or when the target
   branch or merge base changes. For a metadata-only rewrite, where commit trees
   are unchanged, carry each review's verdict forward separately: a fresh,
@@ -303,8 +321,16 @@ count, and any critical or high findings still need resolution.
   conditions. If no such model is available, a person compares the commit trees
   with `git`. Record the verification against the new head.
 - Immediately before merging, confirm both clear verdicts cover the current
-  head, target branch and merge base, and that project checks pass. When
-  merging with `gh`, use `--match-head-commit` with the reviewed head.
+  head, target branch and merge base, and that project checks pass. Query
+  `gh pr view` for `isDraft`, `mergeable` and `mergeStateStatus`:
+  - `mergeable` must be `MERGEABLE`. If it is `UNKNOWN`, wait and re-query. A
+    `mergeStateStatus` of `DIRTY` runs no CI.
+  - If `isDraft` is `true`, stop. Drafts wait for a maintainer read or
+    unfinished work; run `gh pr ready` only when the reason for the draft is
+    gone (any required maintainer read is recorded and the work is complete) or
+    a person asks for it, and never swallow its errors.
+  - Check `isDraft` again right before calling `gh pr merge` with
+    `--match-head-commit` set to the reviewed head.
 
 ### Optional review helper
 
