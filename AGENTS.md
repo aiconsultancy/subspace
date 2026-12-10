@@ -195,15 +195,27 @@ listed exceptions.
 
 ## Pull request review clearance
 
-Before merging, obtain two independent, read-only reviews of the PR changes.
+Before merging, obtain two independent, read-only reviews of the PR changes,
+each at medium effort or higher:
 
-- **GPT-6.2 Sol** at medium effort or higher.
-- **Claude Opus 5.5** at medium effort or higher.
+- **First review** from one of: Gemini 4 Neon, GPT-6.2 Sol or Claude Opus 5.5.
+- **Second review** from one of: Gemini 4 Neon, GPT-6.2 Sol, Claude Opus 5.5,
+  GPT-6.1 Terra, Claude Sonnet 5.5, Gemini 4 Hydrogen or DeepSeek V4.1 Flash.
+  DeepSeek V4.1 Flash has no "medium" effort, so it runs at "high".
+
+The two reviews may use the same model, and may come from the agent that
+implemented the change. Each must run in a fresh subagent session under the
+same conditions as a third-party reviewer:
+
+- no context from the implementation or from the other review;
+- a clean checkout of the PR head, never the implementation worktree;
+- read-only tools;
+- only the PR material: the diff from pinned commits, the PR description and
+  the linked docs.
 
 Each reviewer must actually run the named model at a supported effort of
 medium or higher and inspect the PR diff. A read-only subagent or a
 restricted CLI reviewer counts.
-Both reviewers must be independent of the implementation agent.
 
 **The gate is the two model verdicts.** [`scripts/review-pr.sh`](scripts/review-pr.sh)
 is an optional helper. If the helper cannot launch a model, run that model
@@ -263,9 +275,10 @@ review_pr --pr "$pr" --repo aiconsultancy/subspace
 ```
 
 The helper verifies its own copy, scans for secrets and isolates its reviewers.
-It defaults both reviewers to medium effort. Pass `--effort high`,
-`--effort xhigh` or `--effort max` to raise both. Reviewers run separately
-can use different supported efforts. Use `review_pr --help` for local and
+It runs one allowed pairing, Claude Opus 5.5 and GPT-6.2 Sol, and defaults
+both reviewers to medium effort. Pass `--effort high`, `--effort xhigh` or
+`--effort max` to raise both. Reviewers run separately can use different
+supported efforts. Use `review_pr --help` for local and
 incremental runs. Its receipts apply to its own incremental mode.
 
 ### Exceptions

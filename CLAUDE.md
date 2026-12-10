@@ -9,8 +9,8 @@ screenshots with its shell anatomy image before asking for review.
 
 ## Pull request reviews from Claude Code
 
-Before merge, obtain and record the independent Claude Opus 5.5 and GPT-6.2 Sol
-reviews described in [Pull request review clearance](AGENTS.md#pull-request-review-clearance).
+Before merge, obtain and record the two independent reviews described in
+[Pull request review clearance](AGENTS.md#pull-request-review-clearance).
 Use high effort for both. A subagent counts when it runs the named model and
 reviews read-only. Use an isolated reviewer if the current session would run
 hooks or settings from the change under review.

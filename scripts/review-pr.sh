@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Two-model pull request review: Claude Opus 5.5 and GPT-6.2 Sol, both at
-# medium effort or higher, per AGENTS.md "Pull request review clearance".
+# Pull request review helper: runs one allowed pairing, Claude Opus 5.5 and
+# GPT-6.2 Sol, at medium effort or higher. AGENTS.md "Pull request review
+# clearance" lists all the allowed models.
 #
 # Run the trusted copy from the canonical repository's main branch, never the
 # copy in the change under review. The launcher is in AGENTS.md "Pull request
