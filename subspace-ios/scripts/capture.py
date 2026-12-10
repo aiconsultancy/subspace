@@ -313,6 +313,9 @@ def create_staging_dir(out_dir: Path) -> Path:
 
 def check_out_dir(out_dir: Path) -> None:
     """Refuses before any capture work: device screenshots already in OUT, or no writable place for it."""
+    for path in (out_dir, *out_dir.parents):
+        if path.is_symlink() and not path.exists():
+            raise RuntimeError(f"OUT or an ancestor is a dangling symlink: {path}")
     if out_dir.exists() and not out_dir.is_dir():
         raise RuntimeError(f"OUT is not a folder: {out_dir}")
     if out_dir.is_dir():

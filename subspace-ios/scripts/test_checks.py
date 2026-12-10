@@ -147,6 +147,19 @@ class CaptureChecks(unittest.TestCase):
             device.assert_not_called()
             self.assertFalse(out.exists())
 
+    def test_dangling_symlink_out_or_ancestor_is_refused_before_capturing(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            out = root / "evidence"
+            out.symlink_to(root / "missing")
+            with self.assertRaisesRegex(RuntimeError, "dangling symlink"):
+                capture.check_out_dir(out)
+            out.unlink()
+            ancestor = root / "link"
+            ancestor.symlink_to(root / "missing")
+            with self.assertRaisesRegex(RuntimeError, "dangling symlink"):
+                capture.check_out_dir(ancestor / "evidence")
+
     def test_staging_folder_sits_on_the_out_volume(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
