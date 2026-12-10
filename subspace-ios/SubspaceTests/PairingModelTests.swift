@@ -873,6 +873,46 @@ final class PairingModelTests: XCTestCase {
         }
     }
 
+    func testRemovePairingDataIgnoresASecondRemoveOrRetryWhileDeletingKeys() async throws {
+        let backing = FakeKeychainBacking()
+        let store = KeychainPairingIdentityStore(service: "com.example.subspace.tests", backing: backing)
+        try store.addAbandonedKeyReference("old-key")
+        backing.setRaw(Data("not json".utf8), account: "pairing.confirmed.identity")
+        let service = FakePairingService()
+        let deletion = TestGate()
+        let heldOnce = HeldOnce()
+        service.onDeleteDeviceKey = { _ in
+            if await heldOnce.claim() {
+                await deletion.wait()
+            }
+        }
+        let model = pairingTestModel(service: service, store: store)
+        await model.restoreOnLaunch()
+        guard case .storageError = model.state else {
+            return XCTFail("Expected storage error, got \(model.state)")
+        }
+
+        let removal = Task { await model.removePairingData() }
+        await deletion.waitForArrival()
+        XCTAssertTrue(model.isUnpairing)
+
+        await model.removePairingData()
+        await model.retryStorage()
+        await model.retryCleanup()
+
+        XCTAssertTrue(service.deletedKeyReferences.isEmpty)
+        guard case .storageError = model.state else {
+            return XCTFail("Expected the removal to keep the state, got \(model.state)")
+        }
+        await deletion.open()
+        await removal.value
+        XCTAssertEqual(service.deletedKeyReferences, ["old-key"])
+        XCTAssertFalse(model.isUnpairing)
+        guard case .unpaired = model.state else {
+            return XCTFail("Expected unpaired state, got \(model.state)")
+        }
+    }
+
     func testRemovePairingDataReplacesAnAbandonedListThatCannotBeDecoded() async throws {
         let backing = FakeKeychainBacking()
         let store = KeychainPairingIdentityStore(service: "com.example.subspace.tests", backing: backing)

@@ -263,7 +263,7 @@ extension PairingModel {
                 retained.insert(reference)
             }
         }
-        isUnpairing = false
+        // isUnpairing stays set (the defer clears it), so nothing else starts while this waits.
         await runCleanup(
             PendingCleanup(
                 scope: .everything,
