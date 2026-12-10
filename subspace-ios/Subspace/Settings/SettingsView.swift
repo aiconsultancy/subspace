@@ -134,6 +134,11 @@ struct SettingsView: View {
         .task {
             await networkService.refresh()
         }
+        .onChange(of: networkService.lastError) { _, message in
+            if let message {
+                AccessibilityNotification.Announcement(message).post()
+            }
+        }
     }
 
     @ViewBuilder

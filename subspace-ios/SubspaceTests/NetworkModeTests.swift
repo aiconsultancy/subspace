@@ -910,6 +910,33 @@ final class NetworkModeTests: XCTestCase {
         controller.stopMonitoring()
     }
 
+    @MainActor
+    func testSuccessfulRefreshClearsTheLastError() async {
+        let controller = NetworkController(
+            store: UserDefaultsNetworkModeStore(defaults: defaults, key: "mode"),
+            embeddedNode: FailingLeaveNode(),
+            prober: StubProber(outcomes: [:]),
+            pathMonitor: FakeNetworkPathMonitor()
+        )
+        await controller.leaveTailnet()
+        XCTAssertEqual(controller.lastError, "Could not leave the tailnet.")
+        await controller.refresh()
+        XCTAssertNil(controller.lastError)
+
+        let unjoined = NetworkController(
+            store: UserDefaultsNetworkModeStore(defaults: defaults, key: "unjoined"),
+            embeddedNode: FakeEmbeddedNode(),
+            prober: StubProber(outcomes: [:]),
+            pathMonitor: FakeNetworkPathMonitor()
+        )
+        await unjoined.selectMode(.embedded)
+        XCTAssertEqual(unjoined.lastError, "Embedded mode is available only after joining the tailnet.")
+        await unjoined.handleForeground()
+        XCTAssertNil(unjoined.lastError)
+        controller.stopMonitoring()
+        unjoined.stopMonitoring()
+    }
+
     func testUnavailableEmbeddedNodeIsAlwaysUnjoined() async {
         let node = UnavailableEmbeddedNode()
         let snapshot = node.snapshot()

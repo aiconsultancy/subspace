@@ -136,9 +136,7 @@ final class NetworkController: NetworkServiceProtocol {
         isNodeJoined = selection.node.readyEndpoint != nil
         routes = SelectedRoutes(mode: mode, values: selection.routes)
         effectiveMode = Self.effectiveMode(for: mode, routes: selection.routes, nodeReady: isNodeJoined)
-        if selection.startFailed {
-            lastError = "Could not start the embedded node."
-        }
+        lastError = selection.startFailed ? "Could not start the embedded node." : nil
     }
 
     func selectMode(_ mode: NetworkMode) async {
@@ -150,8 +148,8 @@ final class NetworkController: NetworkServiceProtocol {
             guard intentGeneration == currentIntent else { return }
             // A member whose node is stopped or failing can still choose Embedded; routing starts it.
             if snapshot.membership != .joined {
-                lastError = "Embedded mode is available only after joining the tailnet."
                 await refresh()
+                lastError = "Embedded mode is available only after joining the tailnet."
                 return
             }
         }
