@@ -210,6 +210,10 @@ two different models, each at medium effort or higher:
 The labels "first" and "second" name model choice, not order in time. The two
 reviews can run in either order.
 
+"Unavailable" means no access, a usage limit or a failed launch. It does not
+mean "not preferred". Switching a review to a different model partway through a
+PR needs a full review, not a delta.
+
 Either or both reviews may come from the agent that implemented the change.
 Each must run in a fresh, isolated reviewer session, a subagent or a restricted
 CLI process, under the same conditions as a third-party reviewer:
@@ -220,14 +224,20 @@ CLI process, under the same conditions as a third-party reviewer:
 - read-only tools;
 - only the PR material: the diff from pinned commits, the PR description
   without its **Reviews** or **Thermo-nuclear review** sections, and the linked
-  repository docs, meaning files in the PR's checkout. A delta or fix-round
+  repository docs, meaning files in a clean checkout or snapshot of the PR head.
+  A delta or fix-round
   review may see its own earlier round's findings, but never the other review's;
 - a prompt that holds only neutral review instructions and the PR material. It
   never summarises the implementation, the fixes or another review.
 
-The PR description and the committed files go to reviewers unchanged. Review
-findings and fix notes belong only under **Reviews**, not in the Summary, the
-checklist or the Thermo-nuclear review section, until both reviews clear.
+- Reviewers get the committed files and the PR description verbatim, minus the
+  **Reviews** and **Thermo-nuclear review** sections. Nothing else is edited or
+  summarised.
+- Model review findings and fix notes belong only under **Reviews** until the
+  PR merges. They do not go in the Summary, the checklist, the Thermo-nuclear
+  review section, committed files such as change records, or commit messages.
+- The Thermo-nuclear review section keeps its own evidence, as the Required
+  thermo-nuclear review section describes.
 
 The helper's two reviewers meet these conditions when `--brief` is absent or
 holds only the PR description without its **Reviews** or **Thermo-nuclear
@@ -238,22 +248,25 @@ medium or higher and inspect the PR diff. A fresh, isolated read-only subagent
 or restricted CLI reviewer counts.
 
 **The gate is the two model verdicts.** [`scripts/review-pr.sh`](scripts/review-pr.sh)
-is an optional helper. If the helper cannot launch a model, run another allowed
-model under the pairing rules through another read-only method. A launch error, timeout or missing receipt
-affects only the helper's own run. Completed reviews recorded in the PR still
+is an optional helper. If the helper cannot launch a model, run that model or
+another allowed model under the pairing rules through another read-only method.
+A launch error, timeout or missing receipt affects only the helper's own run. Completed reviews recorded in the PR still
 count, and any critical or high findings still need resolution.
 
 ### Run and record the reviews
 
-- Give each reviewer the diff from the pinned commits and the files in the
-  PR's checkout. Disable external diff tools and text conversion when preparing
-  a Git diff. Have a person inspect any binary or submodule changes the
+- Give each reviewer the pinned diff, plus the files in a clean checkout or
+  snapshot of the PR head when the method allows. Disable external diff tools
+  and text conversion when preparing a Git diff. Have a person inspect any binary or submodule changes the
   reviewers cannot read. Check for secrets before sharing review material.
 - Every review runs in a fresh, isolated, read-only session that runs no hooks
   or settings from the change. Reviewers read and report findings only, with
   write tools and external actions disabled.
 - Reviews can run before or after opening the PR. Confirm that a local review
   covers the PR's target branch, merge base and head.
+- Record every review that runs under **Reviews**, including any that is not
+  clear. A P0 or P1 from any review must be fixed or refuted before merging,
+  whichever model clears later.
 - Verify each model and effort from the launch settings or session output.
   Under **Reviews**, record the model, effort, method, target branch, merge base,
   head, reviewed range, verdict and how each finding was resolved. Check review
@@ -275,9 +288,10 @@ count, and any critical or high findings still need resolution.
   are unchanged, carry each review's verdict forward separately: a fresh,
   isolated, read-only session of the same model that gave that verdict, at
   medium effort or higher, verifies each commit tree in order against the
-  reviewed commits. If that model is unavailable, another first-review model
-  does it under the same conditions. A plain `git` tree comparison by a person
-  also counts. Record the verification against the new head.
+  reviewed commits. If that model is unavailable, a first-review model that
+  differs from the model verifying the other review does it under the same
+  conditions. If no such model is available, a person compares the commit trees
+  with `git`. Record the verification against the new head.
 - Immediately before merging, confirm both clear verdicts cover the current
   head, target branch and merge base, and that project checks pass. When
   merging with `gh`, use `--match-head-commit` with the reviewed head.
@@ -303,7 +317,9 @@ It runs one allowed pairing, Claude Opus 5.5 and GPT-6.2 Sol, and defaults
 both reviewers to medium effort. Pass `--effort high`, `--effort xhigh` or
 `--effort max` to raise both. Reviewers run separately can use different
 supported efforts. Use `review_pr --help` for local and
-incremental runs. Its receipts apply to its own incremental mode.
+incremental runs. Its receipts apply to its own incremental mode. The helper's
+fixed Opus and Sol pairing does not count towards Neon's rotation share, so use
+other methods to keep the rotation even.
 
 ### Exceptions
 

@@ -1,5 +1,7 @@
 # Two-model pull request review clearance
 
+Superseded by [Pull request review rule](../review-rule/README.md).
+
 This record describes the original review helper. The
 [current review rules](../../../../AGENTS.md#pull-request-review-clearance)
 require both model verdicts and allow read-only subagents. The script is optional.
