@@ -13,6 +13,8 @@ enum PairingFixture {
         case paired
         /// Paired, and the deployment refuses a replacement's profile request.
         case pairedRefusing = "paired-refusing"
+        /// The pending record cannot be read, so the app shows the storage error.
+        case storageError = "storage-error"
     }
 
     static let api = "https://api.example.test"
@@ -30,12 +32,15 @@ enum PairingFixture {
         let service = FakePairingService(
             defaultProfileOutcome: .success(DeviceTokenProfile(audience: api), apiDate: nil)
         )
-        let store = InMemoryPairingIdentityStore()
+        let memory = InMemoryPairingIdentityStore()
+        let store: any PairingIdentityStore = scenario == .storageError
+            ? UnreadablePendingStore(inner: memory)
+            : memory
         let clock = FixtureMonotonicClock()
         var pasteboard = FixturePasteboardReader(pinned: false)
 
         switch scenario {
-        case .unpaired:
+        case .unpaired, .storageError:
             break
         case .slowProfile:
             service.onFetchProfile = { try? await Task.sleep(for: .seconds(3600)) }
@@ -43,7 +48,7 @@ enum PairingFixture {
             // Only unknown answers: the budget runs out at once on the fixture clock.
             service.defaultRedeemOutcome = .unknown(apiDate: nil)
             service.defaultConfirmOutcome = .unknown(apiDate: nil)
-            try? store.savePendingRecord(
+            try? memory.savePendingRecord(
                 PendingPairingRecord(
                     identity: PendingPairingIdentity(
                         api: api,
@@ -65,7 +70,7 @@ enum PairingFixture {
             if scenario == .pairedRefusing {
                 service.defaultProfileOutcome = .definiteRefusal(statusCode: 404, apiDate: nil)
             }
-            try? store.saveConfirmedIdentity(
+            try? memory.saveConfirmedIdentity(
                 ConfirmedPairingIdentity(
                     api: api,
                     caFingerprint: nil,
@@ -91,6 +96,28 @@ enum PairingFixture {
         certificate: "fixture-certificate",
         storedInSecureEnclave: false
     )
+}
+
+/// A store whose pending record cannot be read, standing in for a Keychain read failure.
+private final class UnreadablePendingStore: PairingIdentityStore, @unchecked Sendable {
+    struct ReadFailure: Error {}
+
+    let inner: InMemoryPairingIdentityStore
+
+    init(inner: InMemoryPairingIdentityStore) {
+        self.inner = inner
+    }
+
+    func loadConfirmedIdentity() throws -> ConfirmedPairingIdentity? { try inner.loadConfirmedIdentity() }
+    func saveConfirmedIdentity(_ identity: ConfirmedPairingIdentity) throws { try inner.saveConfirmedIdentity(identity) }
+    func deleteConfirmedIdentity() throws { try inner.deleteConfirmedIdentity() }
+    func loadPendingRecord() throws -> PendingPairingRecord? { throw ReadFailure() }
+    func savePendingRecord(_ record: PendingPairingRecord) throws { try inner.savePendingRecord(record) }
+    func deletePendingRecord() throws { try inner.deletePendingRecord() }
+    func loadAbandonedKeyReferences() throws -> [String] { try inner.loadAbandonedKeyReferences() }
+    func addAbandonedKeyReference(_ reference: String) throws { try inner.addAbandonedKeyReference(reference) }
+    func removeAbandonedKeyReference(_ reference: String) throws { try inner.removeAbandonedKeyReference(reference) }
+    func clearAbandonedKeyReferences() throws { try inner.clearAbandonedKeyReferences() }
 }
 
 private struct FixturePasteboardReader: PasteboardReading {
