@@ -1,0 +1,27 @@
+{
+  "name": "subspace-fleet-opencode-pairing",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "exports": {
+    "./gui-experimental": "./dist/gui-experimental.cjs"
+  },
+  "scripts": {
+    "build": "vite build",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@opencode/plugin": "2.3.2",
+    "effect": "4.1.0"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.4",
+    "electron": "44.9.1",
+    "solid-js": "1.9.17",
+    "typescript": "7.0.2",
+    "vite": "8.2.4",
+    "vite-plugin-solid": "2.11.10"
+  }
+}

@@ -15,6 +15,11 @@ Give fleet operators direct access to an officer's OpenCode Web UI inside Subspa
 
 See the [Headscale setup guide](../../../../docs/headscale.md#officercode) for installer and profile configuration.
 
+On fleets that offer native pairing, the OfficerCode toolbar includes **Pair
+OpenCode Desktop…**. Copy one fleet link there and paste it into the
+[OpenCode Desktop extension](../../../../integrations/opencode-fleet-pairing/README.md).
+The extension adds each offered officer as a named server.
+
 The paired-device suite checks issuance, scope, demotion and revocation. The
 Caddy regression exercises two officer origins and verifies that the OpenCode
 request keeps its query while the authorisation request drops it. A local

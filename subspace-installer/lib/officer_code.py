@@ -14,19 +14,23 @@ PRIVATE_NETWORKS = tuple(map(IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.1
 DNS_NAME = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?")
 REQUIRED = {"address", "domain", "fleetId", "apiOrigin"}
 TLS = {"tlsCertificate", "tlsPrivateKey"}
+OPTIONAL = {"openCodePairing"}
+PAIRED_STREAM_LIMIT = "5m"
 
 
 def config(value, check_files):
     if value is None:
         return None
-    if not isinstance(value, dict) or set(value) != REQUIRED | TLS:
-        unknown = sorted(set(value) - REQUIRED - TLS) if isinstance(value, dict) else []
+    if not isinstance(value, dict) or not (REQUIRED | TLS) <= value.keys() or value.keys() - REQUIRED - TLS - OPTIONAL:
+        unknown = sorted(set(value) - REQUIRED - TLS - OPTIONAL) if isinstance(value, dict) else []
         raise Invalid("OfficerCode needs address, domain, fleetId, apiOrigin, tlsCertificate and tlsPrivateKey"
                       + (f", not {', '.join(unknown)}: the fleet's web server serves it on port 443 with those TLS "
                          "files, and serves any other private name as a site in sites (installer README, 'Operator "
                          "sites')." if unknown else "."))
-    if not all(isinstance(item, str) for item in value.values()):
+    if not all(isinstance(value[key], str) for key in REQUIRED | TLS):
         raise Invalid("OfficerCode expects strings.")
+    if "openCodePairing" in value and not isinstance(value["openCodePairing"], bool):
+        raise Invalid("OfficerCode openCodePairing needs a boolean.")
     try:
         address = IPv4Address(value["address"])
     except ValueError:
@@ -60,6 +64,52 @@ def roster(options, members):
             for person in members if person["harness"]["type"] == "opencode"}
 
 
+def paired_route(options, officer, upstream, auth):
+    if not options.get("openCodePairing"):
+        return "", ""
+    check = f"/api/v1/fleets/{options['fleetId']}/opencode-pairings/check/officer-code-{officer}"
+    matchers = """    @pairedClient header Authorization "Basic *"
+    @pairedAllowed vars opencode_pair_authorised yes
+    @pairedRestricted path /api/pair /auth/connect /auth/connect/* /api/shell /api/shell/* /api/pty /api/pty/* /api/credential /api/credential/* /api/debug /api/debug/* /api/rpc /api/rpc/* /api/experimental/config /api/experimental/config/* /api/experimental/integration /api/experimental/integration/* /api/experimental/mcp /api/experimental/mcp/*
+    @pairedRestrictedSession path_regexp ^/api/(session/[^/]+/shell|integration/[^/]+/connect)(/|$)
+"""
+    route = f"""        handle @pairedClient {{
+            route {{
+                respond @pairedRestricted 404
+                respond @pairedRestrictedSession 404
+                reverse_proxy {options['apiOrigin']} {{
+                    method GET
+                    rewrite {check}?
+                    header_up -Cookie
+                    header_up -Origin
+                    header_up -Referer
+                    header_up -Upgrade
+                    @pairAllowed status 204
+                    handle_response @pairAllowed {{
+                        vars opencode_pair_authorised yes
+                    }}
+                    @pairDenied status 401 403
+                    handle_response @pairDenied {{
+                        respond 401
+                    }}
+                    handle_response {{
+                        respond 503
+                    }}
+                }}
+                reverse_proxy @pairedAllowed 127.0.0.1:{upstream} {{
+                    stream_timeout {PAIRED_STREAM_LIMIT}
+                    header_up -Cookie
+                    header_up Authorization "Basic {auth}"
+                    header_up X-Forwarded-Proto https
+                    header_down -Set-Cookie
+                }}
+                respond 401
+            }}
+        }}
+"""
+    return matchers, route
+
+
 def caddyfile(options, routes, ports, password, tls):
     """One site block per officer, bound to the private address with the operator's certificate (tls)."""
     check = f"/api/v1/fleets/{options['fleetId']}/officer-code-session/check"
@@ -67,6 +117,7 @@ def caddyfile(options, routes, ports, password, tls):
     for officer, route in routes.items():
         origin = route["url"]
         auth = base64.b64encode(f"opencode:{password(officer)}".encode()).decode()
+        matchers, paired = paired_route(options, officer, ports[officer], auth)
         chunks.append(f"""{origin} {{
     bind {options['address']}
     {tls}
@@ -79,7 +130,7 @@ def caddyfile(options, routes, ports, password, tls):
         not method GET HEAD OPTIONS
         not header Origin {origin}
     }}
-    @signIn path /subspace-officer-code/sign-in-required
+{matchers}    @signIn path /subspace-officer-code/sign-in-required
     @nativeAuth path /api/pair /auth/connect /auth/connect/*
     @authorised vars officer_code_authorised yes
     @needsSignIn vars officer_code_authorised denied
@@ -87,7 +138,7 @@ def caddyfile(options, routes, ports, password, tls):
     route {{
         header >Cache-Control "private, no-store"
         respond @foreignOrigin 403
-        respond @unsafeRequest 403
+{paired}        respond @unsafeRequest 403
         respond @signIn 401
         respond @nativeAuth 404
         vars officer_code_authorised no

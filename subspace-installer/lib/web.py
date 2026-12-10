@@ -548,8 +548,16 @@ def check_host(sites):
 
 # Rendering --------------------------------------------------------------------------------------------------------
 
-def caddyfile(storage, blocks):
+def caddyfile(storage, blocks, pairing_listener=None):
     """The one Caddyfile: global options, then every site block."""
+    # SSE uses HTTP streaming, so reverse_proxy's WebSocket timeout alone does not bound it.
+    paired_options = f"""    servers {pairing_listener} {{
+        protocols h1 h2
+        timeouts {{
+            write {officer_code.PAIRED_STREAM_LIMIT}
+        }}
+    }}
+""" if pairing_listener else ""
     return "\n".join([f"""{{
     admin off
     persist_config off
@@ -558,7 +566,7 @@ def caddyfile(storage, blocks):
     servers {{
         protocols h1 h2
     }}
-    storage file_system {{
+{paired_options}    storage file_system {{
         root {storage}
     }}
 }}
@@ -767,12 +775,16 @@ def render(cfg, layout, officer, files, tokens, management_key, caddy):
     files the sites' certificates and keys and tokens their read-gateway tokens."""
     blocks, wanted, endpoints = [], {}, set()
     previews = cfg["mockupPreviews"]
+    pairing_listener = None
     if mockups.local(previews):
         blocks.append(mockups.block(layout.previews, previews["port"]))
     if officer:
         blocks.append(officer.blocks)
         wanted.update(zip(OFFICER_TLS, (officer.certificate, officer.key)))
-        endpoints.add((cfg["officerCode"]["address"], 443))
+        options = cfg["officerCode"]
+        endpoints.add((options["address"], 443))
+        if options.get("openCodePairing"):
+            pairing_listener = f"{options['address']}:443"
     static = layout.settings / "static"
     panel = None
     if management(cfg):
@@ -788,7 +800,7 @@ def render(cfg, layout, officer, files, tokens, management_key, caddy):
                           layout.settings / TOKENS_FOLDER, layout.settings / MANAGEMENT_KEY, handlers, static, panel)
         blocks.append(site_block(site, context))
         endpoints.add((site["address"], site["port"]))
-    text = caddyfile(layout.storage, blocks)
+    text = caddyfile(layout.storage, blocks, pairing_listener)
     return Plan(wanted, text, adapt(caddy, text), [f"{address} {port}" for address, port in sorted(endpoints)],
                 any(port < PRIVILEGED_PORTS for _, port in endpoints))
 

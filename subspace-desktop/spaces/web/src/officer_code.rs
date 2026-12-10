@@ -90,6 +90,7 @@ pub(crate) fn toolbar(board: &WebBoard, cx: &mut Context<WebBoard>) -> Option<To
         fleet_menu(board, cx)
             .into_iter()
             .chain(picker(board, cx))
+            .chain(crate::officer_pairing::control(board, cx))
             .fold(Toolbar::new("officer-code-toolbar"), Toolbar::leading)
     })
 }
