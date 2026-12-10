@@ -27,7 +27,8 @@ iPad layout and shortcuts. Covers REQ-10.
 
 ## Acceptance and verification
 
-- [ ] A-12 on an iPad.
+- [ ] Enable `testA12…` in `subspace-ios/SubspaceUITests/WorkspaceAcceptanceTests.swift`, removing its skip. The acceptance tier runs on iPhone, so this scenario needs an iPad destination: add one to the `acceptance` target in this task.
+- [ ] A-12 on an iPad, with a hardware keyboard, in Split View and Stage Manager (runbook §8).
 
 ## Evidence
 

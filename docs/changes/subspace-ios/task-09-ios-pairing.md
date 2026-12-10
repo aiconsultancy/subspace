@@ -16,7 +16,7 @@ work-items: []
 
 ## Objective and coverage
 
-Pair the app with a sign-in invite. Covers REQ-04 steps 2 to 5, REQ-09 except leaving the tailnet, and REQ-12. Links that carry a Headscale key are refused until task 10.
+Pair the app with a sign-in invite. Covers REQ-02 trust evaluation, REQ-04 steps 2 to 5, REQ-09 except leaving the tailnet, and REQ-12. Links that carry a Headscale key are refused until task 10.
 
 ## Scope and prerequisites
 
@@ -47,7 +47,10 @@ are stated once, in REQ-04 of the specification; these rules apply them.
 
 ## Acceptance and verification
 
-- [ ] Unit tests with a fake API; A-03, A-04, A-11, A-15, A-16 and A-17 on the simulator; A-19 with task 10.
+- [ ] Unit tests with a fake API and a fake log sink, including `PairingModelTests` and the REQ-02 trust evaluation (the unit part of A-17).
+- [ ] Enable these scenarios in `subspace-ios/SubspaceUITests/PairingAcceptanceTests.swift`, wiring fakes into `FixtureEnvironment` and removing each skip: `testA03…`, `testA04…`, `testA11…`, `testA14…`, `testA15…`, `testA16…` (its IRC leg waits for task 12), `testA17…`, and `testA19…` (which also needs task 10).
+- [ ] Settings shows a **Key storage** field whose value is Secure Enclave or Keychain, so the A-01 device check can observe the key type (runbook §1).
+- [ ] A-03, A-04, A-11, A-14, A-15, A-16 and A-17 pass on the simulator, and A-19 with task 10.
 
 ## Evidence
 

@@ -27,7 +27,9 @@ Issues in the app. Covers REQ-06.
 
 ## Acceptance and verification
 
-- [ ] Unit tests with a fake API; A-06 and A-07.
+- [ ] Unit tests with a fake API, including the stale-version reload that keeps unsent text (A-07).
+- [ ] Enable `testA06…` and `testA07…` in `subspace-ios/SubspaceUITests/WorkspaceAcceptanceTests.swift`, wiring fakes into `FixtureEnvironment` and removing their skips.
+- [ ] A-06 device spot-check against Desktop (runbook §7).
 
 ## Evidence
 
