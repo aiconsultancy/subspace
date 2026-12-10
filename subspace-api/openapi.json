@@ -45853,6 +45853,20 @@
                           },
                           "origin": {
                             "type": "string"
+                          },
+                          "crew": {
+                            "anyOf": [
+                              {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                },
+                                "maxItems": 64
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
                           }
                         },
                         "required": [
@@ -46253,6 +46267,20 @@
                           },
                           "origin": {
                             "type": "string"
+                          },
+                          "crew": {
+                            "anyOf": [
+                              {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                },
+                                "maxItems": 64
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
                           },
                           "password": {
                             "type": "string"

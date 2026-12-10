@@ -171,6 +171,8 @@ describe.skipIf(!testDatabase)("workstation pairing on the main listener", () =>
     id: `officer-code-${name}`,
     name,
     origin: `https://${name}.fleet.example.test`,
+    ...(name === "aster" && { crew: ["Aster Pilot", "Aster Engineer"] }),
+    ...(name === "birch" && { crew: ["Birch Navigator"] }),
   }));
   const logged: string[] = [];
   const restore: (() => void)[] = [];
@@ -1176,9 +1178,10 @@ describe.skipIf(!testDatabase)("workstation pairing on the main listener", () =>
     expect(attempts.map(({ status }) => status).sort()).toEqual([200, 404]);
     const paired = (await attempts.find(({ ok }) => ok)!.json()) as {
       pairingId: string;
-      servers: { id: string; password: string }[];
+      servers: { id: string; password: string; crew?: string[] }[];
     };
     expect(paired.servers.map(({ id }) => id)).toEqual(pairingRoster.map(({ id }) => id));
+    expect(paired.servers.map(({ crew }) => crew)).toEqual(pairingRoster.map(({ crew }) => crew));
     const check = (id: string, value: string) =>
       api.call(`${route}/check/${id}`, undefined, "GET", undefined, {
         Authorization: `Basic ${Buffer.from(`opencode:${value}`).toString("base64")}`,
