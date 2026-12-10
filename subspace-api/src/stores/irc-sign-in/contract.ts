@@ -20,6 +20,9 @@ export type IrcSignInStore = {
   certificates: (org: IrcOrganisation, fingerprint: string) => Query<readonly Certificate[]>;
   account: (userId: string) => Query<Account | undefined>;
   administrators: (org: IrcOrganisation) => Query<readonly Pick<Account, "username">[]>;
+  headquarters: (
+    org: IrcOrganisation,
+  ) => Query<{ organisationId: string | undefined; multipleFleets: boolean; accounts: string[] }>;
   activeScopes: (
     organisationId: string,
     userId: string,

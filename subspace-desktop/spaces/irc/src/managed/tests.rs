@@ -111,6 +111,23 @@ fn choosing_the_initiative_joins_its_channels_on_the_account_s_network(cx: &mut 
 }
 
 #[gpui_kit::test]
+fn the_account_joins_headquarters_on_its_own_server(cx: &mut TestAppContext) {
+    let (_board, hub, cx) = mount(cx, settings());
+    let api = Api::with_headquarters(&["127.0.0.1", "127.0.0.2"], Some("127.0.0.2"));
+    connect(&hub, &api, cx);
+    member_of(&hub, (Some(1), "user-ada"), fleets("127.0.0.1", None), cx);
+    settle(&hub, cx);
+    let networks = configured(&hub, cx);
+    let channels: Vec<_> = networks
+        .iter()
+        .filter(|network| network.channels.iter().any(|channel| channel == "#org-hq"))
+        .map(|network| network.host.as_str())
+        .collect();
+    assert_eq!(channels, ["127.0.0.2"]);
+    assert!(api.asked().iter().any(|host| host == "127.0.0.2"));
+}
+
+#[gpui_kit::test]
 fn saving_settings_keeps_the_account_s_network_running_as_it_was(cx: &mut TestAppContext) {
     let (_board, hub, cx) = mount(cx, settings());
     let api = Api::new(&["127.0.0.1"]);

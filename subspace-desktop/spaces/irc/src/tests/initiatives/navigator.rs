@@ -73,8 +73,7 @@ fn the_navigator_draws_a_fleet_s_channels_and_people_apart(cx: &mut TestAppConte
         outline(&board, cx),
         [
             ("Aurora".to_owned(), titles(&["starbase", "lyra"])),
-            ("Other".to_owned(), titles(&["aurora-lyra", "Server"])),
-            ("People".to_owned(), titles(&["mira"])),
+            ("People".to_owned(), titles(&["aurora-lyra", "mira"])),
         ]
     );
     let lyra = rows::row_key(&channel("#aurora-lyra"));

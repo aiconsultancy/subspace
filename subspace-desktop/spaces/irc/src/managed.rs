@@ -7,6 +7,7 @@
 //! and Settings offers to switch.
 
 mod device;
+mod headquarters;
 mod ids;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -52,6 +53,7 @@ pub(crate) struct Managed {
     /// verified account's, `None` while nobody is verified.
     searchable: Arc<RwLock<Option<String>>>,
     networks: Vec<NetworkConfig>,
+    headquarters: headquarters::Access,
 }
 
 /// What Settings shows of the account's networks.
@@ -92,6 +94,7 @@ impl Managed {
             catalogue: account::Retry::default(),
             searchable: Arc::default(),
             networks: Vec::new(),
+            headquarters: headquarters::Access::default(),
         }
     }
 
@@ -138,7 +141,9 @@ impl Managed {
             self.networks.clear();
             return;
         };
-        self.servers.follow(plan::servers(initiatives));
+        let mut planned = plan::servers(initiatives);
+        self.headquarters.include_server(&mut planned);
+        self.servers.follow(planned);
         let vouched = self
             .servers
             .vouched()
@@ -149,6 +154,17 @@ impl Managed {
             })
             .collect();
         self.networks = plan::networks(vouched, saved, (&binding.person_id, &self.device));
+        self.headquarters.join_on(&mut self.networks);
+    }
+
+    pub(crate) fn join_headquarters_on(&self, networks: &mut [NetworkConfig]) {
+        if self
+            .binding
+            .as_ref()
+            .is_some_and(|binding| binding.current())
+        {
+            self.headquarters.join_on(networks);
+        }
     }
 
     /// What Settings shows, while the memberships read for `owner` are the
@@ -191,6 +207,7 @@ impl Managed {
         self.binding = None;
         self.checked = None;
         self.servers.clear();
+        self.headquarters = headquarters::Access::default();
         self.epoch = self.epoch.wrapping_add(1);
         self.schedule.restart();
         self.publish_searchable();
@@ -212,6 +229,7 @@ impl Managed {
     pub(crate) fn retry_now(&mut self) {
         self.schedule.retry_now();
         self.servers.retry_now();
+        self.headquarters.retry_now();
     }
 
     /// Notes whether the latest request to the API reached it; true when
@@ -294,6 +312,7 @@ pub(crate) fn tick(hub: &mut Hub, cx: &mut Context<Hub>) {
         begin(hub, cx);
     }
     reread(hub, now, cx);
+    headquarters::read(hub, now, cx);
     probe(hub, now, cx);
 }
 

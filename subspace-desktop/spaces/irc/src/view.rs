@@ -48,6 +48,7 @@ pub(crate) fn new(window: &mut Window, cx: &mut Context<Irc>) -> Irc {
         me: cx.entity().downgrade(),
         focus,
         list: ListState::default(),
+        headquarters: Vec::new(),
         buffers: Default::default(),
         listed: Default::default(),
         group_networks: Default::default(),
@@ -213,7 +214,9 @@ pub(crate) fn reveal_row(board: &mut Irc, buffer: &BufferKey, cx: &mut Context<I
         return;
     }
     list::update(board, cx, |list| {
-        list.reveal(&key);
+        if !list.reveal(&key) {
+            list.select(key);
+        }
         list.close_detail();
     });
 }

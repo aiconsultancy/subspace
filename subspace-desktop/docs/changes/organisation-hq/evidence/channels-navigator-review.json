@@ -1,0 +1,11 @@
+{
+  "title": "HQ and fleets in Channels",
+  "description": "HQ sits below Comms. Each fleet has one section.",
+  "background": "#212730",
+  "crop": [0, 76, 480, 1298],
+  "layout": "side-by-side",
+  "panels": [
+    {"image": "channels-navigator-before.png"},
+    {"image": "channels-navigator-hq.png"}
+  ]
+}

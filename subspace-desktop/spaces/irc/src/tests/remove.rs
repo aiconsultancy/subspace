@@ -76,8 +76,8 @@ pub(super) fn choose(label: &str, cx: &mut VisualTestContext) {
 }
 
 #[gpui_kit::test]
-fn each_row_menu_offers_its_removal_and_the_server_none(cx: &mut TestAppContext) {
-    let (_, hub, cx) = board(cx);
+fn rows_offer_removal_and_server_opens_from_the_navigator_menu(cx: &mut TestAppContext) {
+    let (board, _, cx) = board(cx);
     let labels = row_menu(&query("mira"), cx);
     assert!(
         labels.contains(&"Close conversation".to_owned()),
@@ -92,28 +92,20 @@ fn each_row_menu_offers_its_removal_and_the_server_none(cx: &mut TestAppContext)
     cx.update(|window, cx| window.press("escape", cx));
     settle(cx);
 
-    let labels = row_menu(&server_key(&crate::fixtures::network_id()), cx);
-    let removals = ["Leave channel", "Remove from list", "Close conversation"];
-    assert!(
-        !labels
-            .iter()
-            .any(|label| removals.contains(&label.as_str())),
-        "{labels:?}"
-    );
-    cx.update(|window, cx| window.press("escape", cx));
+    let server = server_key(&crate::fixtures::network_id());
+    cx.update(|window, cx| {
+        assert!(
+            window
+                .try_find(format!("irc-row:{}", rows::row_key(&server)))
+                .is_none()
+        );
+        window.click("irc-navigator-menu", cx);
+    });
     settle(cx);
-
-    // Kicked: there is nothing to leave, so the item says what it does.
-    let kicked = Event::Left {
-        buffer: channel("#subspace"),
-    };
-    inject(&hub, vec![kicked], cx);
-    let labels = row_menu(&channel("#subspace"), cx);
-    assert!(
-        labels.contains(&"Remove from list".to_owned()),
-        "{labels:?}"
-    );
-    assert!(!labels.contains(&"Leave channel".to_owned()));
+    choose("Server", cx);
+    board.read_with(cx, |board, _| {
+        assert_eq!(board.dock.focused.as_ref(), Some(&server))
+    });
 }
 
 #[gpui_kit::test]
@@ -122,7 +114,7 @@ fn a_closed_conversation_stays_out_after_a_restart_until_a_new_message(cx: &mut 
     let mira = query("mira");
     row_menu(&mira, cx);
     choose("Close conversation", cx);
-    assert_eq!(titles(&board, cx), ["Server", "#subspace"]);
+    assert_eq!(titles(&board, cx), ["#subspace"]);
     let server = server_key(&crate::fixtures::network_id());
     board.read_with(cx, |board, _| {
         assert!(!board.dock.open.contains_key(&mira), "its panel closed");
@@ -131,7 +123,6 @@ fn a_closed_conversation_stays_out_after_a_restart_until_a_new_message(cx: &mut 
             Some(&server),
             "the server buffer comes to the front"
         );
-        assert_eq!(board.list().selected(), Some(&rows::row_key(&server)));
     });
     let saved = cx.update(|_, cx| subspace_framework::dashboard::prefs::get(cx, REMOVED_KEY));
     assert!(saved.is_some_and(|text| text.contains("mira")));
@@ -159,7 +150,11 @@ fn a_closed_conversation_stays_out_after_a_restart_until_a_new_message(cx: &mut 
         cx,
     );
     settle(cx);
-    assert_eq!(titles(&board, cx), ["Server"], "the replay stays out");
+    assert_eq!(
+        titles(&board, cx),
+        Vec::<String>::new(),
+        "the replay stays out"
+    );
 
     inject(
         &restarted,
@@ -167,7 +162,7 @@ fn a_closed_conversation_stays_out_after_a_restart_until_a_new_message(cx: &mut 
         cx,
     );
     settle(cx);
-    assert_eq!(titles(&board, cx), ["Server", "mira"], "a new message");
+    assert_eq!(titles(&board, cx), ["mira"], "a new message");
     let saved = cx.update(|_, cx| subspace_framework::dashboard::prefs::get(cx, REMOVED_KEY));
     assert_eq!(saved.as_deref(), Some("[]"), "and the removal is forgotten");
 }
@@ -178,7 +173,7 @@ fn leave_channel_parts_and_removes_it_from_the_list(cx: &mut TestAppContext) {
     let room = channel("#subspace");
     row_menu(&room, cx);
     choose("Leave channel", cx);
-    assert_eq!(titles(&board, cx), ["Server", "mira"]);
+    assert_eq!(titles(&board, cx), ["mira"]);
     board.read_with(cx, |board, _| {
         assert_eq!(
             board.list().selected(),
@@ -205,18 +200,14 @@ fn leave_channel_parts_and_removes_it_from_the_list(cx: &mut TestAppContext) {
     };
     inject(&hub, vec![Event::Line(part), left], cx);
     settle(cx);
-    assert_eq!(titles(&board, cx), ["Server", "mira"], "the echo stays out");
+    assert_eq!(titles(&board, cx), ["mira"], "the echo stays out");
 
     let joined = Event::Joined {
         buffer: room.clone(),
     };
     hub.update(cx, |hub, cx| hub.ingest(vec![joined], at(42), cx));
     settle(cx);
-    assert_eq!(
-        titles(&board, cx),
-        ["Server", "#subspace", "mira"],
-        "joined again"
-    );
+    assert_eq!(titles(&board, cx), ["#subspace", "mira"], "joined again");
 }
 
 #[gpui_kit::test]
@@ -227,22 +218,18 @@ fn a_notification_reopens_a_closed_conversation_but_not_a_left_channel(cx: &mut 
         board.update(cx, |board, cx| crate::remove::remove(board, buffer, cx));
         settle(cx);
     }
-    assert_eq!(titles(&board, cx), ["Server"]);
+    assert_eq!(titles(&board, cx), Vec::<String>::new());
 
     board.update(cx, |board, cx| view::show_notified(board, &mira, cx));
     settle(cx);
-    assert_eq!(titles(&board, cx), ["Server", "mira"]);
+    assert_eq!(titles(&board, cx), ["mira"]);
     board.read_with(cx, |board, _| {
         assert_eq!(board.dock.focused.as_ref(), Some(&mira));
     });
 
     board.update(cx, |board, cx| view::show_notified(board, &room, cx));
     settle(cx);
-    assert_eq!(
-        titles(&board, cx),
-        ["Server", "mira"],
-        "the channel stays left"
-    );
+    assert_eq!(titles(&board, cx), ["mira"], "the channel stays left");
     hub.read_with(cx, |hub, _| {
         assert!(
             !hub.sent()

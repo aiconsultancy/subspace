@@ -2,13 +2,13 @@
 //! menu, which connects or disconnects the selected network, joins a
 //! channel, and leaves or closes the selected buffer, then Refresh. While the navigator is
 //! hidden they act on the conversation the toolbar names instead. The
-//! navigator's header repeats Join, and the command palette offers Join,
+//! navigator's plus menu opens server logs and joins channels. The palette offers Join,
 //! Connect and Disconnect too. The workspace's own switch shows and hides
 //! the members.
 
-use gpui_kit::component::{Disableable as _, menu::PopupMenuItem};
-use gpui_kit::{App, ClickEvent, Context, Entity, IntoElement as _, Window};
-use subspace_client_irc::{BufferKey, Command, ConnectionStatus, NetworkId};
+use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::{App, Context, Entity, IntoElement as _, Window};
+use subspace_client_irc::{BufferKey, Command, ConnectionStatus, NetworkId, Target};
 use subspace_framework::dashboard::Dashboard as _;
 use subspace_framework::dashboard::action::{Intent, action_button, icon_button};
 use subspace_framework::dashboard::anchored;
@@ -181,39 +181,86 @@ fn join(board: &Irc, unavailable: Option<&'static str>) -> Control {
     }
 }
 
-pub(crate) fn navigator_join_overflow(board: &Irc, cx: &mut Context<Irc>) -> OverflowUnit {
-    const LABEL: &str = "Join a channel";
-    let network = board.selected_network();
-    let unavailable = board.hub.as_ref().and_then(|hub| {
-        let state = &hub.read(cx).state;
-        let known = network.as_ref().and_then(|id| state.network(id));
-        join_unavailable(known.map(|known| &known.status))
-    });
-    let on_click = std::rc::Rc::new(
-        cx.listener(|board, _: &ClickEvent, window, cx| join::open(board, window, cx)),
-    );
-    let disabled = unavailable.is_some();
-    let tooltip = unavailable.unwrap_or(LABEL);
-    let inline_click = on_click.clone();
-    let menu_click = on_click;
+/// Server logs and manual joins stay available even when a network has
+/// no joined channels. Every command carries its own network identity.
+pub(crate) fn navigator_menu(board: &Irc, cx: &App) -> OverflowUnit {
+    const LABEL: &str = "Channel and server commands";
+    let networks = board
+        .hub
+        .as_ref()
+        .map_or(&[][..], |hub| hub.read(cx).state.networks());
+    let distinguish = networks.len() > 1;
+    let items: Vec<_> = networks
+        .iter()
+        .flat_map(|network| network_menu_entries(board, network, distinguish))
+        .collect();
+    let inline_items = items.clone();
     OverflowUnit::inline(
-        "irc-navigator-join",
+        "irc-navigator-menu",
         OverflowUnit::UNMEASURED_WIDTH,
         move |_, _| {
-            let on_click = inline_click.clone();
-            icon_button("irc-navigator-join", Intent::Quiet, IconName::Plus, LABEL)
-                .disabled(disabled)
-                .tooltip(tooltip)
-                .on_click(move |event, window, cx| on_click(event, window, cx))
+            let items = inline_items.clone();
+            let button = icon_button("irc-navigator-menu", Intent::Quiet, IconName::Plus, LABEL)
+                .tooltip(LABEL);
+            anchored::dropdown_menu(button, move |menu, _, _| {
+                items.iter().fold(menu, |menu, entry| menu.item(entry()))
+            })
+            .into_any_element()
         },
-        vec![PopupEntry::new(move || {
-            let on_click = menu_click.clone();
-            PopupMenuItem::new(LABEL)
-                .icon(IconName::Plus)
-                .disabled(disabled)
-                .on_click(move |event, window, cx| on_click(event, window, cx))
-        })],
+        items
+            .into_iter()
+            .map(|entry| PopupEntry::new(move || entry()))
+            .collect(),
     )
+}
+
+fn network_menu_entries(
+    board: &Irc,
+    network: &crate::state::Network,
+    distinguish: bool,
+) -> [std::rc::Rc<dyn Fn() -> PopupMenuItem>; 2] {
+    let buffer = BufferKey {
+        network: network.id.clone(),
+        target: Target::Server,
+    };
+    let owner = board.me.clone();
+    let server = if distinguish {
+        format!("Server · {}", network.name)
+    } else {
+        "Server".into()
+    };
+    let server_entry = std::rc::Rc::new(move || {
+        let (owner, buffer) = (owner.clone(), buffer.clone());
+        PopupMenuItem::new(server.clone())
+            .icon(IconName::Server)
+            .on_click(move |_, _, cx| {
+                _ = owner.update(cx, |board, cx| crate::view::reveal(board, &buffer, cx));
+            })
+    });
+    let id = network.id.clone();
+    let owner = board.me.clone();
+    let join_label = if distinguish {
+        format!("Join channel on {}…", network.name)
+    } else {
+        "Join channel…".into()
+    };
+    let unavailable = join_unavailable(Some(&network.status));
+    let join_entry = std::rc::Rc::new(move || {
+        let (owner, id) = (owner.clone(), id.clone());
+        let title = unavailable.map_or_else(
+            || join_label.clone(),
+            |reason| format!("{join_label} {reason}"),
+        );
+        PopupMenuItem::new(title)
+            .icon(IconName::Hash)
+            .disabled(unavailable.is_some())
+            .on_click(move |_, window, cx| {
+                _ = owner.update(cx, |board, cx| {
+                    join::open_on(board, id.clone(), None, window, cx)
+                });
+            })
+    });
+    [join_entry, server_entry]
 }
 
 /// The More menu: the network's commands, Connect or Disconnect and

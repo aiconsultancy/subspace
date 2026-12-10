@@ -52,6 +52,16 @@ pub(crate) fn open(board: &mut Irc, window: &mut Window, cx: &mut Context<Irc>) 
     let Some(network) = board.toolbar_network() else {
         return;
     };
+    open_on(board, network, None, window, cx);
+}
+
+pub(crate) fn open_on(
+    board: &mut Irc,
+    network: NetworkId,
+    name: Option<&str>,
+    window: &mut Window,
+    cx: &mut Context<Irc>,
+) {
     let network_name = board
         .hub
         .as_ref()
@@ -63,6 +73,9 @@ pub(crate) fn open(board: &mut Irc, window: &mut Window, cx: &mut Context<Irc>) 
         })
         .unwrap_or_else(|| network.0.clone());
     let channel = cx.new(|cx| InputState::new(window, cx).placeholder("#channel"));
+    if let Some(name) = name {
+        channel.update(cx, |input, cx| input.set_value(name.to_owned(), window, cx));
+    }
     let key = cx.new(|cx| InputState::new(window, cx).placeholder("Optional"));
     let subscriptions = [&channel, &key]
         .into_iter()

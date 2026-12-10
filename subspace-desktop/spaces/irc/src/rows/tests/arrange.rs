@@ -1,11 +1,9 @@
-//! How a network's groups are arranged: one fleet's network as one group
-//! named after the fleet, several fleets with the network's own group last,
-//! and that group never named like a fleet.
+//! The fleet navigator, joined extra channels and the organisation's HQ.
 
 use serde_json::json;
 use subspace_client_irc::Event;
 
-use super::super::{group_key, layout};
+use super::super::{layout, other_group_key};
 use super::fleets::{initiative, joined, outline, owned, rosters};
 use crate::fixtures::{at, channel, config, network_id};
 use crate::state::IrcState;
@@ -34,7 +32,7 @@ fn two_fleets() -> super::super::Rosters {
 }
 
 #[test]
-fn a_network_with_several_fleets_ends_with_its_own_group_under_its_own_name() {
+fn a_shared_network_shows_fleets_once_and_only_joined_extra_channels() {
     let state = network_named("Acme IRC", &["#aurora-lyra", "#borealis-vega", "#lounge"]);
     let groups = layout(&state, &two_fleets(), &Default::default());
     assert_eq!(
@@ -42,15 +40,15 @@ fn a_network_with_several_fleets_ends_with_its_own_group_under_its_own_name() {
         owned(&[
             ("Aurora", &["lyra"]),
             ("Borealis", &["vega"]),
-            ("Acme IRC", &["Server", "#lounge"]),
+            ("Other channels", &["#lounge"]),
         ])
     );
-    assert_eq!(groups.groups[2].key, group_key(&network_id()));
+    assert_eq!(groups.groups[2].key, other_group_key(&network_id()));
     assert!(!groups.captions.contains_key(&groups.groups[2].key));
 }
 
 #[test]
-fn a_network_named_like_one_of_its_fleets_says_network_so_no_heading_shows_twice() {
+fn a_shared_network_without_other_channels_has_no_extra_group() {
     let state = network_named("aurora", &["#aurora-lyra", "#borealis-vega"]);
     let groups = layout(&state, &two_fleets(), &Default::default());
     let names: Vec<&str> = groups
@@ -58,16 +56,17 @@ fn a_network_named_like_one_of_its_fleets_says_network_so_no_heading_shows_twice
         .iter()
         .map(|group| group.name.as_ref())
         .collect();
-    assert_eq!(names, ["Aurora", "Borealis", "aurora network"]);
-    // With one fleet the network's other channels have their own heading.
+    assert_eq!(names, ["Aurora", "Borealis"]);
+    // A single fleet without extra channels also occupies one group.
     let one = rosters(json!([initiative("aurora", "Aurora", &["lyra"], "")]));
+    let state = network_named("aurora", &["#aurora-lyra"]);
     let groups = layout(&state, &one, &Default::default());
     let names: Vec<&str> = groups
         .groups
         .iter()
         .map(|group| group.name.as_ref())
         .collect();
-    assert_eq!(names, ["Aurora", "Other"]);
+    assert_eq!(names, ["Aurora"]);
 }
 
 #[test]
@@ -104,7 +103,7 @@ fn api_ship_and_audit_rows_replace_legacy_navigator_entries() {
         outline(&layout),
         owned(&[
             ("Aurora", &["command", "fleet-audit", "shipmate"]),
-            ("Other", &["#lounge", "Server"]),
+            ("Other channels", &["#lounge"]),
         ])
     );
 }
@@ -114,15 +113,9 @@ fn organisation_hq_sits_outside_the_fleet_group() {
     let hq = channel("#org-hq");
     let state = joined([hq.clone()]);
     let layout = layout(&state, &short_ship_roster(), &Default::default());
-    assert_eq!(
-        outline(&layout),
-        owned(&[
-            ("HQ", &["#org-hq"]),
-            ("Aurora", &[]),
-            ("Other", &["Server"])
-        ])
-    );
-    assert!(layout.buffers.values().any(|buffer| buffer == &hq));
+    assert_eq!(outline(&layout), owned(&[("Aurora", &[])]));
+    assert_eq!(layout.headquarters.len(), 1);
+    assert_eq!(layout.buffers.get(&layout.headquarters[0].key), Some(&hq));
 }
 
 fn short_ship_roster() -> super::super::Rosters {
@@ -154,10 +147,7 @@ fn a_listed_replacement_keeps_the_joined_legacy_channel_available() {
     let layout = layout(&state, &short_ship_roster(), &Default::default());
     assert!(layout.buffers.values().any(|buffer| buffer == &legacy));
     assert!(layout.listed.is_empty());
-    assert_eq!(
-        outline(&layout),
-        owned(&[("Aurora", &["shipmate"]), ("Other", &["Server"])])
-    );
+    assert_eq!(outline(&layout), owned(&[("Aurora", &["shipmate"])]));
 }
 
 #[test]
@@ -180,9 +170,6 @@ fn recorded_legacy_audit_joins_the_standard_rooms_above_ships() {
     let groups = layout(&state, &one, &Default::default());
     assert_eq!(
         outline(&groups),
-        owned(&[
-            ("Aurora", &["starbase", "command", "fleet-audit", "lyra"]),
-            ("Other", &["Server"]),
-        ])
+        owned(&[("Aurora", &["starbase", "command", "fleet-audit", "lyra"]),])
     );
 }

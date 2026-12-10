@@ -112,7 +112,7 @@ pub(crate) fn toggle_space_dock(board: &mut Irc, which: SpaceDock, cx: &mut Cont
     }
 }
 
-/// The navigator: the Space's name, Join, and the networks with their
+/// The navigator: the Space's name, channel commands, and its
 /// buffers. The shared list draws them, so the rows keep their selection,
 /// keys, folding and menus.
 fn navigator(
@@ -131,9 +131,12 @@ fn navigator(
         .min_h_0()
         .w_full()
         .bg(tokens.sidebar);
-    let navigator = navigator.overflow_action(toolbar::navigator_join_overflow(board, cx));
-    initiatives::navigator_controls(board, navigator, cx)
-        .row(comms::nav(board, cx))
+    let navigator = navigator.overflow_action(toolbar::navigator_menu(board, cx));
+    let navigator =
+        initiatives::navigator_controls(board, navigator, cx).row(comms::nav(board, cx));
+    super::navigator::headquarters(board, cx)
+        .into_iter()
+        .fold(navigator, |navigator, row| navigator.row(row))
         .child(buffers)
 }
 

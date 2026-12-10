@@ -41,12 +41,12 @@ fn local_network_actions_live_in_the_pane_toolbar(cx: &mut TestAppContext) {
             "the dock switches are the status bar's"
         );
         assert!(
-            window.find("irc-navigator-join").visible(),
-            "the navigator's header repeats Join"
+            window.find("irc-navigator-menu").visible(),
+            "the navigator has its channel and server menu"
         );
         assert_eq!(
-            window.find("irc-navigator-join").label(),
-            Some("Join a channel"),
+            window.find("irc-navigator-menu").label(),
+            Some("Channel and server commands"),
             "the accessible name stays independent of availability"
         );
         window.click("irc-more", cx);
@@ -98,11 +98,39 @@ fn the_navigator_holds_the_picker_and_the_toolbar_keeps_its_actions(cx: &mut Tes
                 "{id} at {edge:?}, the toolbar at {line:?}"
             );
         }
-        window.click("irc-more", cx);
+        window.click("irc-navigator-menu", cx);
     });
     crate::tests::remove::settle(cx);
-    crate::tests::remove::choose("Join…", cx);
+    crate::tests::remove::choose("Join channel…", cx);
     board.read_with(cx, |board, _| assert!(board.join.is_some()));
+}
+
+#[gpui_kit::test]
+fn headquarters_is_a_destination_directly_below_comms(cx: &mut TestAppContext) {
+    let (board, hub, cx) = mount(cx, settings());
+    member_of_the_catalogue(&hub, cx);
+    let room = crate::fixtures::channel("#org-hq");
+    let row = crate::rows::row_key(&room);
+    inject(
+        &hub,
+        vec![Event::Joined {
+            buffer: room.clone(),
+        }],
+        cx,
+    );
+    settle(cx);
+    cx.update(|window, cx| {
+        let comms = window.find("irc-comms-nav").bounds();
+        let hq = window.find(row.clone());
+        assert_eq!(hq.label(), Some("HQ"));
+        assert!(comms.bottom() <= hq.bounds().top());
+        window.click(row.clone(), cx);
+    });
+    settle(cx);
+    board.read_with(cx, |board, _| {
+        assert_eq!(board.dock.focused.as_ref(), Some(&room));
+        assert!(board.list.rows().all(|other| other.key != row));
+    });
 }
 
 #[gpui_kit::test]

@@ -751,6 +751,19 @@ credential is good while the current time is before its expiry, the expiry is no
 more than 660 seconds ahead, and its signature matches one of the hosts in
 `IRC_AUTH_SERVERS`. Each signature is compared in constant time.
 
+### Organisation headquarters
+
+The managed IRC server reads `GET /api/v1/irc/org-hq/roster` with its IRC hook
+token. The response carries the organisation's multi-fleet state and the
+IRC accounts eligible for the private room. It includes active administrators,
+fleet rear admirals and people named as owners, members or stakeholders of
+unarchived initiative branches.
+
+Signed-in members can read `GET /api/v1/me/irc-headquarters`. The API returns
+the first address in `IRC_AUTH_SERVERS` for eligible members of the hook's
+multi-fleet organisation, or a null server otherwise. It defaults to TLS
+port 6697 when that address has no port.
+
 ### `POST /api/v1/irc/authenticate`
 
 Called only by Ergo's auth-script. It is not part of the OpenAPI document or the

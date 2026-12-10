@@ -19,7 +19,7 @@ fn titles(state: &IrcState) -> Vec<String> {
 }
 
 #[test]
-fn server_then_channels_then_queries_each_sorted() {
+fn channels_then_queries_each_sorted() {
     let mut state = IrcState::new(&[config()], Vec::new());
     for buffer in [
         channel("#zeta"),
@@ -29,7 +29,7 @@ fn server_then_channels_then_queries_each_sorted() {
     ] {
         state.apply(Event::Joined { buffer }, at(0));
     }
-    assert_eq!(titles(&state), ["Server", "#Alpha", "#zeta", "Anna", "bob"]);
+    assert_eq!(titles(&state), ["#Alpha", "#zeta", "Anna", "bob"]);
     let layout = layout(&state);
     assert_eq!(layout.groups[0].name.as_ref(), "Acme IRC");
     assert_eq!(
@@ -50,7 +50,7 @@ fn rows_carry_counts_and_parted_channels_are_muted() {
     );
     state.apply(Event::Line(message(&room, "alice", "hi", 1)), at(1));
     let rows = layout(&state).groups.remove(0).rows;
-    let row = &rows[1];
+    let row = &rows[0];
     assert_eq!(row.trailing[0].text.as_ref(), "1");
     assert_eq!(row.trailing[0].tone, Tone::Muted);
     assert!(!row.done);
@@ -63,13 +63,13 @@ fn rows_carry_counts_and_parted_channels_are_muted() {
     );
     let rows = layout(&state).groups.remove(0).rows;
     assert_eq!(
-        rows[1].trailing[0].text.as_ref(),
+        rows[0].trailing[0].text.as_ref(),
         "@",
         "a mention's own mark"
     );
-    assert_eq!(rows[1].trailing[0].tone, Tone::Red);
-    assert_eq!(rows[1].trailing[1].tone, Tone::Accent);
-    assert!(rows[1].done);
+    assert_eq!(rows[0].trailing[0].tone, Tone::Red);
+    assert_eq!(rows[0].trailing[1].tone, Tone::Accent);
+    assert!(rows[0].done);
     let buffer = state.buffer(&room).unwrap();
     assert_eq!(
         accessible_label("#subspace", buffer).as_ref(),
@@ -144,7 +144,7 @@ fn listed_channels_we_are_not_in_follow_the_buffers_greyed_by_name() {
     let mut state = IrcState::new(&[config()], Vec::new());
     assert_eq!(
         titles(&state),
-        ["Server"],
+        Vec::<String>::new(),
         "no list yet shows nothing extra"
     );
     for buffer in [channel("#subspace"), query("anna")] {
@@ -156,16 +156,16 @@ fn listed_channels_we_are_not_in_follow_the_buffers_greyed_by_name() {
     );
     assert_eq!(
         titles(&state),
-        ["Server", "#subspace", "anna", "#alpha", "#zulu"],
+        ["#subspace", "anna", "#alpha", "#zulu"],
         "a listed channel we are in shows once, as its buffer"
     );
     let layout = layout(&state);
     let rows = &layout.groups[0].rows;
-    let alpha = &rows[3];
+    let alpha = &rows[2];
     assert!(alpha.done, "greyed");
     assert_eq!(alpha.trailing.len(), 1, "a user count, no unread count");
     assert_eq!(alpha.trailing[0].text.as_ref(), "1 user");
-    assert_eq!(rows[4].trailing[0].text.as_ref(), "2 users");
+    assert_eq!(rows[3].trailing[0].text.as_ref(), "2 users");
     assert_eq!(
         layout.listed.get(&alpha.key),
         Some(&channel("#alpha")),
@@ -193,11 +193,11 @@ fn a_parted_channel_stays_its_greyed_buffer_and_a_removed_one_returns_to_the_lis
         at(2),
     );
     let rows = layout(&state).groups.remove(0).rows;
-    assert_eq!(rows.len(), 2, "no second row for the parted channel");
-    assert!(rows[1].done, "greyed");
+    assert_eq!(rows.len(), 1, "no second row for the parted channel");
+    assert!(rows[0].done, "greyed");
     state.remove(&room);
     let layout = layout(&state);
-    assert_eq!(titles(&state), ["Server", "#subspace"]);
+    assert_eq!(titles(&state), ["#subspace"]);
     assert!(layout.listed.values().any(|key| key == &room));
 }
 

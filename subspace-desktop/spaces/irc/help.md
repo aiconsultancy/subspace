@@ -41,8 +41,10 @@ this pass: a live public network, SASL against a real account and macOS
 notification delivery.
 -->
 
-On a shared network, the private `#org-hq` channel appears under **HQ**,
-outside the individual fleets.
+The private organisation channel appears as **HQ**, directly below **Comms**.
+Each fleet for the selected initiative has a collapsible section.
+**Other channels** appears when you've joined a channel outside those fleets.
+Use **+** to open a server console or join a channel.
 
 ## Overview
 

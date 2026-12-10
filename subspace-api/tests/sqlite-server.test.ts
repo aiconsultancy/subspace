@@ -1,13 +1,21 @@
 import { expect, test } from "bun:test";
 import { writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { eq } from "drizzle-orm";
 import { Effect, Exit, Layer, Result, Scope } from "effect";
 import { server } from "../src/api";
 import { mintDevToken } from "../src/auth";
 import { config } from "../src/config";
 import { openSqlite } from "../src/db/sqlite";
+import { agentNameValues } from "../src/db/sqlite-agent-name";
 import { sqliteRuntimeLayer } from "../src/db/sqlite-runtime";
-import { initiatives, organisations, users } from "../src/db/sqlite-schema";
+import {
+  fleets,
+  initiativeMemberships,
+  initiatives,
+  organisations,
+  users,
+} from "../src/db/sqlite-schema";
 import { bootstrapOwner, deviceChoice } from "../src/pairing-owner";
 import { storage } from "../src/storage";
 import { agentKey, agentToken, deviceToken } from "./certificates";
@@ -313,7 +321,8 @@ test("Entra registration, WorkOS membership and the IRC hook use the SQLite data
     const token = await entra.sign(crypto.randomUUID(), { given_name: "Orion" });
     const registered = await call("/me", token);
     expect(registered.status).toBe(200);
-    expect(await registered.json()).toMatchObject({ username: "orion", isAdmin: false });
+    const member = (await registered.json()) as { userId: string; username: string };
+    expect(member).toMatchObject({ username: "orion", isAdmin: false });
     const credential = await call("/me/irc-credential", token, {
       host: "irc.example.com",
       port: 6697,
@@ -330,6 +339,114 @@ test("Entra registration, WorkOS membership and the IRC hook use the SQLite data
     const administrators = await call("/irc/org-hq/admins", hookToken);
     expect(administrators.status).toBe(200);
     expect(await administrators.json()).toEqual({ accounts: [] });
+    expect((await call("/irc/org-hq/roster", token)).status).toBe(401);
+    expect(await (await call("/irc/org-hq/roster", hookToken)).json()).toEqual({
+      multipleFleets: false,
+      accounts: [],
+    });
+
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const db = yield* openSqlite(fixture.path);
+          const [who] = yield* db
+            .select({ organisationId: users.organisationId })
+            .from(users)
+            .where(eq(users.id, member.userId));
+          const organisationId = who!.organisationId;
+          const fleetId = crypto.randomUUID();
+          yield* db.insert(fleets).values([
+            { id: fleetId, organisationId, slug: "aurora", name: "Aurora" },
+            { organisationId, slug: "borealis", name: "Borealis" },
+          ]);
+          const ownerId = crypto.randomUUID();
+          const archivedMemberId = crypto.randomUUID();
+          const inactiveId = crypto.randomUUID();
+          yield* db.insert(users).values([
+            {
+              id: ownerId,
+              organisationId,
+              subject: "owner",
+              displayName: "Owner",
+              username: "owner",
+            },
+            {
+              id: archivedMemberId,
+              organisationId,
+              subject: "archived-member",
+              displayName: "Archived member",
+              username: "archived-member",
+            },
+            {
+              id: inactiveId,
+              organisationId,
+              subject: "inactive",
+              displayName: "Inactive",
+              username: "inactive",
+              active: false,
+            },
+            {
+              organisationId,
+              subject: "captain",
+              ...agentNameValues({ name: "Captain" }),
+              username: "captain",
+              agentIrcNick: "captain",
+              agentFleet: "aurora",
+              agentModel: "example",
+              registeredById: ownerId,
+              agentRank: "captain",
+              agentFleetId: fleetId,
+            },
+            {
+              organisationId,
+              subject: "rear",
+              ...agentNameValues({ name: "Rear Admiral" }),
+              username: "rear",
+              agentIrcNick: "rear",
+              agentFleet: "aurora",
+              agentModel: "example",
+              registeredById: ownerId,
+              agentRank: "rearAdmiral",
+              agentFleetId: fleetId,
+            },
+          ]);
+          const activeId = crypto.randomUUID();
+          const archivedId = crypto.randomUUID();
+          const childId = crypto.randomUUID();
+          yield* db.insert(initiatives).values([
+            { id: activeId, organisationId, ownerId, fleetId, name: "Active" },
+            { id: archivedId, organisationId, ownerId, fleetId, name: "Archived", archived: true },
+          ]);
+          yield* db.insert(initiatives).values({
+            id: childId,
+            organisationId,
+            ownerId,
+            fleetId,
+            name: "Archived branch child",
+            parentId: archivedId,
+          });
+          yield* db.insert(initiativeMemberships).values([
+            { organisationId, initiativeId: activeId, userId: member.userId },
+            { organisationId, initiativeId: activeId, userId: inactiveId },
+            { organisationId, initiativeId: childId, userId: archivedMemberId },
+          ]);
+        }),
+      ),
+    );
+    expect(await (await call("/irc/org-hq/roster", hookToken)).json()).toEqual({
+      multipleFleets: true,
+      accounts: [member.username, "owner", "rear"],
+    });
+    expect(await (await call("/me/irc-headquarters", token)).json()).toEqual({
+      server: { host: "irc.example.com", port: 6697 },
+    });
+    expect(
+      await (
+        await call("/me/irc-headquarters", await workos.sign(workosSubject, workosOrganisation))
+      ).json(),
+    ).toEqual({
+      server: null,
+    });
   } finally {
     await Effect.runPromise(Scope.close(scope, Exit.void));
     await fixture.drop();

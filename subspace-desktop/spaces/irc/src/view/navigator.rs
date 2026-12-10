@@ -15,7 +15,7 @@ use subspace_client_irc::Target;
 use subspace_framework::dashboard::avatar::{self, AgentAvatar, AgentIcons, AgentRank};
 use subspace_framework::dashboard::list::{GroupCaption, GroupIndicator};
 use subspace_framework::dashboard::panel::IconName;
-use subspace_framework::dashboard::{Glyph, Group, Row, Tokens, Tone};
+use subspace_framework::dashboard::{Glyph, Group, Row, Tokens, Tone, workspace};
 
 mod folding;
 
@@ -44,8 +44,12 @@ pub(super) fn apply(board: &mut Irc, hub: &Entity<Hub>, cx: &mut Context<Irc>) {
     {
         layout.scope_fleets(initiative, state);
     }
+    layout.groups.sort_by_key(|group| {
+        !layout.fleets.contains_key(&group.key) && layout.networks.contains_key(&group.key)
+    });
     board.search = std::rc::Rc::new(rows::search(&layout));
     folding::apply(board, &layout);
+    board.headquarters = layout.headquarters;
     board.buffers = layout.buffers;
     board.listed = layout.listed;
     board.group_networks = layout.networks;
@@ -54,6 +58,44 @@ pub(super) fn apply(board: &mut Irc, hub: &Entity<Hub>, cx: &mut Context<Irc>) {
     board.captions = layout.captions;
     board.watch.navigator = layout.fleets.values().cloned().collect();
     board.list.set_groups(layout.groups);
+}
+
+/// HQ is a destination beside Comms, above the scrolling fleet groups.
+pub(super) fn headquarters(board: &Irc, cx: &App) -> Vec<workspace::NavRow> {
+    board
+        .headquarters
+        .iter()
+        .filter_map(|row| {
+            let buffer = board
+                .buffers
+                .get(&row.key)
+                .or_else(|| board.listed.get(&row.key))?;
+            let label = if board.headquarters.len() > 1 {
+                format!("HQ · {}", board.network_name(&buffer.network))
+            } else {
+                "HQ".into()
+            };
+            let selected = !board.comms.active && board.dock.focused.as_ref() == Some(buffer);
+            let listed = board.listed.contains_key(&row.key);
+            let (owner, buffer) = (board.me.clone(), buffer.clone());
+            Some(
+                workspace::NavRow::new(row.key.clone(), label)
+                    .icon(IconName::Hash)
+                    .strong(unread(board, row, cx))
+                    .selected(selected)
+                    .trailing(trailing(board, row, cx))
+                    .on_click(move |_, _, cx| {
+                        _ = owner.update(cx, |board, cx| {
+                            if listed {
+                                crate::listing::join(board, &buffer, cx);
+                            } else {
+                                super::reveal(board, &buffer, cx);
+                            }
+                        });
+                    }),
+            )
+        })
+        .collect()
 }
 
 /// The quiet captions inside fleet group `group`, such as `Ships` above

@@ -157,8 +157,8 @@ fn rows_show_networks_buffers_and_unread_state(cx: &mut TestAppContext) {
         assert_eq!(group.name.as_ref(), "Acme IRC");
         assert_eq!(group.count.as_deref(), Some("Connected"));
         let titles: Vec<&str> = group.rows.iter().map(|row| row.title.as_ref()).collect();
-        assert_eq!(titles, ["Server", "#subspace"]);
-        let row = &group.rows[1];
+        assert_eq!(titles, ["#subspace"]);
+        let row = &group.rows[0];
         assert_eq!(row.key, key);
         assert_eq!(
             board.row_accessible_label(row, cx).as_ref(),

@@ -72,6 +72,7 @@ pub struct Irc {
     me: WeakEntity<Self>,
     focus: FocusHandle,
     list: ListState,
+    headquarters: Vec<subspace_framework::dashboard::Row>,
     /// The buffer each row key names.
     buffers: HashMap<SharedString, BufferKey>,
     /// The channel each listed row we are not in names.
@@ -381,12 +382,16 @@ impl Dashboard for Irc {
 
     /// Shows the buffer of row `id`, from `/`, the palette or recent items.
     /// A channel we are not in is selected, for Enter to join.
-    fn open_search_result(&mut self, id: &str, _window: &mut Window, cx: &mut Context<Self>) {
+    fn open_search_result(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(buffer) = self.buffers.get(id).cloned() {
             view::reveal(self, &buffer, cx);
             cx.emit(DashboardEvent::Opened(id.to_owned().into()));
         } else if let Some(channel) = self.listed.get(id).cloned() {
-            listing::reveal(self, &channel, cx);
+            if self.list.rows().any(|row| row.key == id) {
+                listing::reveal(self, &channel, cx);
+            } else if let Target::Channel(name) = &channel.target {
+                join::open_on(self, channel.network, Some(name), window, cx);
+            }
         }
     }
 

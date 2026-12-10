@@ -10,6 +10,7 @@ impl Hub {
     /// account's networks.
     pub(crate) fn effective(&self) -> Settings {
         let mut settings = self.saved.clone();
+        self.managed.join_headquarters_on(&mut settings.networks);
         settings
             .networks
             .extend(self.managed.networks().iter().cloned());
