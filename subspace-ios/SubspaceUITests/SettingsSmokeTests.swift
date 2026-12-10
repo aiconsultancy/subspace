@@ -56,6 +56,13 @@ final class SettingsSmokeTests: XCTestCase {
         let leaveButton = app.buttons["leave-tailnet-button"]
         XCTAssertTrue(leaveButton.waitForExistence(timeout: 5))
         leaveButton.tap()
+        let confirmation = app.alerts["Leave tailnet?"]
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
+        confirmation.buttons["Cancel"].tap()
+        XCTAssertTrue(joinedStatus.label.contains("Joined"))
+        leaveButton.tap()
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
+        confirmation.buttons["Leave tailnet"].tap()
 
         let notJoined = NSPredicate(format: "label CONTAINS %@", "Not joined")
         expectation(for: notJoined, evaluatedWith: joinedStatus)

@@ -72,6 +72,7 @@ struct AppEnvironment {
 }
 
 #if DEBUG
+@MainActor
 enum FixtureEnvironment {
     // Feature services added to AppEnvironment must be replaced with in-memory
     // fakes here; fixture construction must never open a network or Keychain.
@@ -89,6 +90,7 @@ enum FixtureEnvironment {
             channelsService: channels,
             pairingModel: PairingFixture.model(environment: ProcessInfo.processInfo.environment),
             networkService: NetworkController(
+                store: FixtureNetworkModeStore(),
                 embeddedNode: FakeEmbeddedNode(initialJoined: joined),
                 pathMonitor: FixtureNetworkPathMonitor()
             )
@@ -99,5 +101,22 @@ enum FixtureEnvironment {
 private struct FixtureNetworkPathMonitor: NetworkPathMonitoring {
     func start(onChange: @escaping @Sendable () -> Void) {}
     func stop() {}
+}
+
+private final class FixtureNetworkModeStore: NetworkModeStoring, @unchecked Sendable {
+    private let lock = NSLock()
+    private var mode: NetworkMode = .automatic
+
+    func loadMode() -> NetworkMode {
+        lock.lock()
+        defer { lock.unlock() }
+        return mode
+    }
+
+    func saveMode(_ mode: NetworkMode) {
+        lock.lock()
+        defer { lock.unlock() }
+        self.mode = mode
+    }
 }
 #endif

@@ -6,6 +6,7 @@ struct SettingsView: View {
     @Bindable var pairingModel: PairingModel
     let networkService: NetworkServiceProtocol
     @State private var isConfirmingUnpair = false
+    @State private var confirmingLeave = false
 
     var body: some View {
         Form {
@@ -87,9 +88,7 @@ struct SettingsView: View {
 
                 if networkService.isNodeJoined {
                     Button(role: .destructive) {
-                        Task {
-                            await networkService.leaveTailnet()
-                        }
+                        confirmingLeave = true
                     } label: {
                         Text("Leave tailnet")
                     }
@@ -120,6 +119,16 @@ struct SettingsView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("This device's identity and local data will be removed. If the deployment cannot be reached, revoke this device from Desktop afterwards.")
+        }
+        .alert("Leave tailnet?", isPresented: $confirmingLeave) {
+            Button("Cancel", role: .cancel) {}
+            Button("Leave tailnet", role: .destructive) {
+                Task {
+                    await networkService.leaveTailnet()
+                }
+            }
+        } message: {
+            Text("This device will no longer use the embedded network.")
         }
         .task {
             await networkService.refresh()
