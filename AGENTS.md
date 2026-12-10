@@ -206,19 +206,26 @@ models, each at medium effort or higher:
   three is available. DeepSeek V4.1 Flash has no "medium" effort, so it runs at
   "high".
 
+The labels "first" and "second" name model choice, not order in time. The two
+reviews can run in either order.
+
 Either review may come from the agent that implemented the change. Each must
-run in a fresh subagent session under the same conditions as a third-party
-reviewer:
+run in a fresh, isolated reviewer session, a subagent or a restricted CLI
+process, under the same conditions as a third-party reviewer:
 
 - no context from the implementation or from the other review;
-- a clean checkout of the PR head, never the implementation worktree;
+- a clean checkout or snapshot of the PR head, or the pinned diff alone, never
+  the implementation worktree;
 - read-only tools;
-- only the PR material: the diff from pinned commits, the PR description and
-  the linked docs.
+- only the PR material: the diff from pinned commits, the PR description
+  without its **Reviews** section, and the linked docs. A delta or fix-round
+  review may see its own earlier round's findings, but never the other review's.
+
+The helper's two reviewers meet these conditions.
 
 Each reviewer must actually run the named model at a supported effort of
-medium or higher and inspect the PR diff. A read-only subagent or a
-restricted CLI reviewer counts.
+medium or higher and inspect the PR diff. A fresh, isolated read-only subagent
+or restricted CLI reviewer counts.
 
 **The gate is the two model verdicts.** [`scripts/review-pr.sh`](scripts/review-pr.sh)
 is an optional helper. If the helper cannot launch a model, run that model
@@ -252,11 +259,12 @@ count, and any critical or high findings still need resolution.
   finding with its fix commit, the reason for leaving it open, or a link to
   the issue tracking separate work. Once the remaining P2 and P3 findings
   have a recorded decision, complete the merge checks below.
-- Have both reviewers cover any changes to the reviewed diff. Run full reviews
+- Have both reviews cover any changes to the reviewed diff. Run full reviews
   after a rebase or rewrite that changes commit trees, or when the target
-  branch or merge base changes. If only commit metadata changes, the reviewers
-  may carry forward their verdicts after verifying each commit tree in order
-  against the reviewed commits. Record that verification against the new head.
+  branch or merge base changes. If only commit metadata changes, a fresh
+  session of an allowed model may verify each commit tree in order against the
+  reviewed commits and carry the verdict forward. Record that verification
+  against the new head.
 - Immediately before merging, confirm both clear verdicts cover the current
   head, target branch and merge base, and that project checks pass. When
   merging with `gh`, use `--match-head-commit` with the reviewed head.
