@@ -1,12 +1,15 @@
 import SwiftUI
 
 struct RootView: View {
+    var channelsService: (any ChannelsService)?
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var selection: AppSection? = AppSection.defaultSelection
 
     var body: some View {
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("-channels-ui-testing") {
+        if let channelsService {
+            ChannelsView(service: channelsService)
+        } else if ProcessInfo.processInfo.arguments.contains("-channels-ui-testing") {
             ChannelsView(service: FakeChannelsService())
         } else {
             navigation

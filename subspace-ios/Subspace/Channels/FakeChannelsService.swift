@@ -99,17 +99,19 @@ final class FakeChannelsService: ChannelsService {
     }
 
     static let example = ChannelsSnapshot(networks: [
-        ChannelNetwork(id: "example", name: "example.com", buffers: [
+        ChannelNetwork(id: "example", name: "example.test", buffers: [
             ChannelBuffer(id: "general", name: "#general", kind: .channel, unread: 3, mentions: 1, lines: [
                 ChannelLine(id: "welcome", author: "Member", runs: [
                     ChannelRun(text: "Welcome to "),
                     ChannelRun(text: "#general", colour: .blue, bold: true),
                     ChannelRun(text: ". See "),
-                    ChannelRun(text: "example.com", link: URL(string: "https://example.com")),
+                    ChannelRun(text: "example.test", link: URL(string: "https://example.test")),
                     ChannelRun(text: " for details.")
                 ], reactions: [ChannelReaction(emoji: "👍", count: 2, selected: false)])
             ], hasOlder: true),
-            ChannelBuffer(id: "member", name: "Member", kind: .directMessage, unread: 0, mentions: 0, lines: [], hasOlder: false)
+            ChannelBuffer(id: "member", name: "Member", kind: .directMessage, unread: 0, mentions: 0, lines: [
+                ChannelLine(id: "hello", author: "Member", runs: [ChannelRun(text: "Hello from the example team.")])
+            ], hasOlder: false)
         ])
     ])
 }
