@@ -482,6 +482,16 @@ final class PairingModel {
         state = .unpaired(notice: nil)
     }
 
+    /// Deletes a key that no record refers to yet. If the deletion fails, the key is listed as
+    /// abandoned so it still has a reference on disk.
+    private func discardUnsavedKey(_ reference: String) async {
+        do {
+            try await service.deleteDeviceKey(reference: reference)
+        } catch {
+            try? store.addAbandonedKeyReference(reference)
+        }
+    }
+
     private func startPairing(with link: ParsedPairingLink, token: UUID) async {
         // REQ-04: the link may have waited for approval, so check the device clock again at the
         // first request boundary.
@@ -532,7 +542,7 @@ final class PairingModel {
                 return
             }
             guard isCurrent(token) else {
-                try? await service.deleteDeviceKey(reference: deviceKey.keyReference)
+                await discardUnsavedKey(deviceKey.keyReference)
                 return
             }
 
@@ -552,7 +562,7 @@ final class PairingModel {
             do {
                 try store.savePendingRecord(record)
             } catch {
-                try? await service.deleteDeviceKey(reference: deviceKey.keyReference)
+                await discardUnsavedKey(deviceKey.keyReference)
                 guard isCurrent(token) else { return }
                 restoreOrFailUnpaired(
                     PairingNotice(

@@ -209,6 +209,40 @@ final class PairingModelTests: XCTestCase {
         XCTAssertEqual(label, label.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
+    func testAKeyThatCannotBeSavedOrDeletedIsListedAsAbandoned() async throws {
+        let store = FailingPairingIdentityStore()
+        store.failPendingSave = true
+        let service = FakePairingService()
+        service.failingKeyDeletions = ["fake-key-1"]
+        let model = pairingTestModel(service: service, store: store)
+
+        await model.openLink(makeLink())
+
+        XCTAssertTrue(service.redeemCalls.isEmpty)
+        XCTAssertNil(try store.loadPendingRecord())
+        XCTAssertEqual(try store.loadAbandonedKeyReferences(), ["fake-key-1"])
+    }
+
+    func testAKeyCreatedForAStoppedAttemptIsListedIfItCannotBeDeleted() async throws {
+        let gate = TestGate()
+        let store = InMemoryPairingIdentityStore()
+        let service = FakePairingService()
+        service.onCreateDeviceKey = { await gate.wait() }
+        service.failingKeyDeletions = ["fake-key-1"]
+        let model = pairingTestModel(service: service, store: store)
+
+        let opening = Task { await model.openLink(makeLink()) }
+        await gate.waitForArrival()
+        // The key arrives after the attempt stops, so it is unwanted and its deletion fails.
+        model.cancel()
+        await gate.open()
+        await opening.value
+
+        XCTAssertTrue(service.redeemCalls.isEmpty)
+        XCTAssertNil(try store.loadPendingRecord())
+        XCTAssertEqual(try store.loadAbandonedKeyReferences(), ["fake-key-1"])
+    }
+
     // MARK: - Invite unusable (A-03, A-15, REQ-04)
 
     func testInviteUnusableWithConfirmingMeSucceeds() async throws {
