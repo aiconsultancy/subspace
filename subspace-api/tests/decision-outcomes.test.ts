@@ -266,6 +266,7 @@ test.skipIf(!testDatabase)(
         selectedOptionId: "all",
       };
       for (const invalid of [
+        askedAnswer,
         { ...askedAnswer, onBehalf: { ...onBehalf, channel: "decisions" } },
         { ...askedAnswer, onBehalf: { evidenceExcerpt: "Use all sites." } },
         { ...askedAnswer, answerProvenance: { channel: "decisions" } },

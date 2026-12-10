@@ -1377,16 +1377,23 @@ function contract(harness: Harness) {
         expect(yield* answered(chat)).toEqual({ channel: "irc", ...none, evidenceExcerpt: null });
 
         const unstated = yield* plain("Answer through an agent without on-behalf details");
-        yield* b.change(
-          ownerAgent,
-          unstated.id,
-          { status: "rejected", version: 1 },
-          { channel: "mcpAgent" },
-        );
-        expect(yield* answered(unstated)).toEqual({
-          channel: "mcpAgent",
-          ...none,
-          evidenceExcerpt: null,
+        expect(
+          yield* Effect.flip(
+            b.change(
+              ownerAgent,
+              unstated.id,
+              { status: "rejected", version: 1 },
+              { channel: "mcpAgent" },
+            ),
+          ),
+        ).toMatchObject({
+          status: 400,
+          detail: "Answering for a person, put your model and version in onBehalf.agentModel.",
+        });
+        expect(yield* b.decision(unstated.id)).toMatchObject({
+          status: "proposed",
+          version: 1,
+          answerProvenance: null,
         });
 
         const choice = yield* b.create(captain, choicesProposal);

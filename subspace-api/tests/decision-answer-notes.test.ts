@@ -256,8 +256,22 @@ describe("decision answer provenance", () => {
     Effect.runPromise(resolveAnswerProvenance(...args));
 
   test("records the channel of the route the server states", async () => {
-    for (const channel of ["decisions", "irc", "slack", "mcpApp", "mcpAgent"] as const)
+    for (const channel of ["decisions", "irc", "slack", "mcpApp"] as const)
       expect(await derive(person, { channel })).toEqual({ channel, ...empty });
+  });
+
+  test("refuses a person's agent that does not state its model", async () => {
+    expect(
+      await Effect.runPromise(
+        Effect.flip(resolveAnswerProvenance(person, { channel: "mcpAgent" })),
+      ),
+    ).toMatchObject({
+      status: 400,
+      detail: "Answering for a person, put your model and version in onBehalf.agentModel.",
+    });
+    expect(
+      await derive(person, { channel: "mcpAgent", onBehalf: { agentModel: "Claude Opus 5.5" } }),
+    ).toEqual({ ...empty, channel: "mcpAgent", agentModel: "Claude Opus 5.5" });
   });
 
   test("records what a person's agent states about itself", async () => {

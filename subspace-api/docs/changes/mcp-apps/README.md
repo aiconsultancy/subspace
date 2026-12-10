@@ -120,7 +120,9 @@ existing 409 problem.
 
 ### `subspace_set_decision_status`
 
-Gains `answerNotes?` and an optional `onBehalf` object:
+Gains `answerNotes?` and an `onBehalf` object. A person's agent must send
+it, and a fleet agent must leave it out; either mistake receives 400. The
+evidence fields are optional.
 
 | Field                | Meaning                                                                       |
 | -------------------- | ----------------------------------------------------------------------------- |
@@ -129,7 +131,7 @@ Gains `answerNotes?` and an optional `onBehalf` object:
 | `evidenceReference?` | Where the instruction was given, such as a session or thread.                 |
 | `evidenceExcerpt?`   | The person's words, quoted.                                                   |
 
-Its answers record the channel `mcpAgent`, with or without `onBehalf`.
+Its answers record the channel `mcpAgent`.
 
 ## Answer authority and provenance
 

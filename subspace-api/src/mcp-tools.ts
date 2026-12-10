@@ -696,7 +696,7 @@ export const mcpTools = {
       changeDecision(member, decisionId, changes).pipe(Effect.map(redactDecisionComment)),
   ),
   subspace_set_decision_status: tool(
-    "Accept or reject a proposed decision at its current version. As a person's local agent, answer only when the person asked you to: put your model and version in onBehalf.agentModel and quote their words in onBehalf.evidenceExcerpt. The decision records that the answer came through an agent, with your model and evidence. A fleet agent answers as itself, without onBehalf.",
+    'Accept or reject a proposed decision at its current version. As a person\'s local agent (kind "human"), answer only when the person asked you to. Send onBehalf with your model and version in agentModel, which is required, and quote their words in evidenceExcerpt when you can. The decision records that the answer came through an agent, with your model and any evidence. A fleet agent answers as itself, without onBehalf.',
     false,
     StatusChange.mapFields(
       ({ selectedOptionId, revisionNotes, chatAnswerSource, answerNotes, version }) => ({

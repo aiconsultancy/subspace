@@ -903,20 +903,21 @@ approver rules are unchanged. There are two ways:
   needs one. The card needs no evidence: the person answered it directly.
 - **Through their local agent.** A person's local agent answers only when
   the person asks it to, with `subspace_set_decision_status`. It sends the
-  current `version`, any `answerNotes` and an `onBehalf` object:
-  `agentModel` (the model and version, required within it, at most 100
-  characters), `evidenceKind` (one of the decision evidence kinds, or
-  `agentConversation`), `evidenceReference` (at most 2,000 characters) and
+  current `version`, any `answerNotes` and an `onBehalf` object with
+  `agentModel`, the model and version (at most 100 characters). An answer
+  from a person's agent without `onBehalf.agentModel` receives 400. The
+  evidence is optional: `evidenceKind` (one of the decision evidence kinds,
+  or `agentConversation`), `evidenceReference` (at most 2,000 characters) and
   `evidenceExcerpt` (the person's words, quoted, at most 4,000 characters).
   The [tracker skills](../agent-skills/README.md) tell agents when they may.
 
 The server derives the answer channel from the route: `decisions` (web app,
 desktop and REST), `slack` (the relay), `irc` (an answer with an IRC
 `chatAnswerSource`), `mcpApp` (the card) or `mcpAgent`
-(`subspace_set_decision_status`, with or without `onBehalf`). A client cannot
-claim a channel. The channel, agent model and evidence are saved with the
-outcome, its revision and the audit event, and every decision returns them
-as `answerProvenance`, which is `null` until it is answered. So the record
+(`subspace_set_decision_status`). A client cannot claim a channel. The
+channel, agent model and evidence are saved with the outcome, its revision
+and the audit event, and every decision returns them as
+`answerProvenance`, which is `null` until it is answered. So the record
 shows who answered, through which channel and on what evidence, and a model
 that answers outside its remit can be identified. Fleet agents keep their
 rules: an agent with a rank still cannot answer a decision that needs a

@@ -48,14 +48,18 @@ export type AnswerRoute =
 type Answerer = { readonly agentRank: string | null; readonly agentModel: string | null };
 
 /**
- * The provenance an answer saves for its route. A fleet agent answers as itself, with its
- * registered model, and states nothing on a person's behalf.
+ * The provenance an answer saves for its route. A person's agent states its model; a fleet agent
+ * answers as itself, with its registered model, and states nothing on a person's behalf.
  */
 export function resolveAnswerProvenance(answerer: Answerer, route: AnswerRoute) {
   const onBehalf = route.channel === "mcpAgent" ? route.onBehalf : undefined;
   if (answerer.agentRank && onBehalf)
     return Effect.fail(
       problem(400, "A fleet agent answers as itself. Leave out on-behalf provenance."),
+    );
+  if (route.channel === "mcpAgent" && !answerer.agentRank && !onBehalf)
+    return Effect.fail(
+      problem(400, "Answering for a person, put your model and version in onBehalf.agentModel."),
     );
   const text = (value: string | undefined) => value?.trim() || null;
   return Effect.succeed({

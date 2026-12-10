@@ -510,7 +510,9 @@ a person, and its rules for decisions that need a person are unchanged.
    }
    ```
 
-   Add `evidenceReference`, such as the session or thread, when you have one.
+   `agentModel` is required, and an answer from you without it receives 400.
+   The evidence fields are optional: add `evidenceReference`, such as the
+   session or thread, when you have one.
    Notes you write start with the on-behalf marker, as all your text does.
 3. A 409 means the decision changed. Read it again and check with the person
    before answering the new version.
