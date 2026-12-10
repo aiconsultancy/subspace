@@ -32,13 +32,14 @@ names them `<device>-<shot>.png` (`iphone` or `ipad`), and downscales any image
 wider than 1600 px with `sips`. It creates or reuses the dedicated
 `Subspace Capture iPhone` and `Subspace Capture iPad` simulators and uninstalls
 the app before each run. Both devices' screenshots are staged in a temporary
-folder, and `OUT` changes only when both succeed. The new files are copied into
-hidden folders inside `OUT`, each file is then swapped in with an atomic rename,
-and the originals are restored if any step fails, so a failed run leaves `OUT`
-as it was and a retry works. A capture refuses to start when `OUT` already
-holds `iphone-*.png` or `ipad-*.png` files, so existing screenshots are never
-overwritten; move them away first. Other files in `OUT`, such as Capn specs and
-cards, are allowed.
+folder, then added to `OUT` only when both succeed. A capture never overwrites a
+file. It refuses to start when `OUT` already holds an `iphone-*.png` or
+`ipad-*.png` file, comparing names ignoring case, and checks again just before
+it adds the files. Each file is linked into place, which fails if the name is
+taken. If that happens, the run removes only the files it created, keeps the
+staged screenshots and reports their folder. Move existing screenshots away
+before a capture. Other files in `OUT`, such as Capn specs and cards, are
+allowed.
 Do not use these simulators for personal data. Each shot checks fixture mode and the iPad window's landscape
 orientation. The exporter strips PNG EXIF metadata, rotates an iPad image to
 landscape only when it arrives portrait (the angle comes from the orientation the

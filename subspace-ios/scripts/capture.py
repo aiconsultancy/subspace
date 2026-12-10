@@ -10,7 +10,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
 MAX_WIDTH_PX = 1600
@@ -304,7 +303,7 @@ def check_out_dir(out_dir: Path) -> None:
     if out_dir.exists() and not out_dir.is_dir():
         raise RuntimeError(f"OUT is not a folder: {out_dir}")
     if out_dir.is_dir():
-        held = sorted(path.name for path in out_dir.glob("*.png") if path.name.startswith(DEVICE_PREFIXES))
+        held = sorted(path.name for path in out_dir.iterdir() if is_device_screenshot(path.name))
         if held:
             raise RuntimeError(f"OUT already holds device screenshots ({', '.join(held)}); "
                                "choose another folder or move them away")
@@ -318,42 +317,33 @@ def check_out_dir(out_dir: Path) -> None:
         raise RuntimeError(f"OUT cannot be created: {out_dir}")
 
 
-def publish(staged: List[Path], out_dir: Path) -> List[Path]:
-    """Replaces the device screenshots in OUT as one batch, restoring the originals if any step fails.
+def is_device_screenshot(name: str) -> bool:
+    lowered = name.lower()
+    return lowered.endswith(".png") and lowered.startswith(DEVICE_PREFIXES)
 
-    The copies and the originals sit in hidden folders inside OUT, so every os.replace stays on OUT's
-    filesystem and is atomic per file.
+
+def publish(staged: List[Path], out_dir: Path) -> List[Path]:
+    """Adds the staged screenshots to OUT and never overwrites a file.
+
+    Each file is linked into place, which fails if the name exists, so a file that appears during the run
+    is refused rather than replaced. On failure only the files this run created are removed; the staged
+    files stay where they are, and the caller removes the staging folder after a successful publish.
     """
+    check_out_dir(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    destinations = [out_dir / path.name for path in staged]
-    for destination in destinations:
-        if destination.is_symlink() or (destination.exists() and not destination.is_file()):
-            raise RuntimeError(f"Refusing to replace a non-regular file: {destination}")
-    existing = {destination for destination in destinations if destination.exists()}
-    stage = out_dir / f".capture-stage-{uuid.uuid4().hex}"
-    backup = out_dir / f".capture-backup-{uuid.uuid4().hex}"
-    stage.mkdir()
-    backup.mkdir()
-    replaced: List[Path] = []
+    created: List[Path] = []
     try:
         for path in staged:
-            shutil.copy2(path, stage / path.name)
-        for destination in existing:
-            shutil.copy2(destination, backup / destination.name)
-        for path, destination in zip(staged, destinations):
-            os.replace(stage / path.name, destination)
-            replaced.append(destination)
-    except BaseException:
-        for destination in reversed(replaced):
-            if destination in existing:
-                os.replace(backup / destination.name, destination)
-            else:
-                destination.unlink()
-        raise
-    finally:
-        shutil.rmtree(stage, ignore_errors=True)
-        shutil.rmtree(backup, ignore_errors=True)
-    return destinations
+            destination = out_dir / path.name
+            os.link(path, destination)
+            created.append(destination)
+    except OSError as error:
+        for destination in created:
+            destination.unlink()
+        staged_folder = staged[0].parent if staged else out_dir
+        raise RuntimeError(f"Publishing stopped ({error}); removed {len(created)} new file(s) and kept "
+                           f"the staged screenshots in {staged_folder}") from error
+    return created
 
 
 def main() -> int:

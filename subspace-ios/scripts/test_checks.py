@@ -138,7 +138,7 @@ class CaptureChecks(unittest.TestCase):
             device.assert_not_called()
             self.assertFalse(out.exists())
 
-    def test_publish_replaces_the_staged_screenshots_and_leaves_no_staging_folders(self):
+    def test_publish_adds_the_staged_screenshots_and_keeps_other_files(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             staged = root / "staged"
@@ -146,12 +146,31 @@ class CaptureChecks(unittest.TestCase):
             shot = staged / "iphone-launch.png"
             shot.write_bytes(b"png")
             out = root / "evidence"
+            out.mkdir()
+            (out / "review.json").write_text("{}")
             self.assertEqual(capture.publish([shot], out), [out / "iphone-launch.png"])
             self.assertEqual((out / "iphone-launch.png").read_bytes(), b"png")
-            self.assertEqual(sorted(path.name for path in out.iterdir()), ["iphone-launch.png"])
+            self.assertTrue(shot.exists())
+            self.assertEqual(sorted(path.name for path in out.iterdir()), ["iphone-launch.png", "review.json"])
 
-    def test_publish_restores_every_original_when_a_later_replacement_fails(self):
-        real_replace = os.replace
+    def test_capitalised_existing_screenshot_blocks_publishing_a_new_one(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            staged = root / "staged"
+            staged.mkdir()
+            shot = staged / "iphone-shot.png"
+            shot.write_bytes(b"new")
+            out = root / "evidence"
+            out.mkdir()
+            (out / "iPhone-shot.png").write_bytes(b"old")
+            with self.assertRaisesRegex(RuntimeError, "already holds device screenshots"):
+                capture.publish([shot], out)
+            self.assertEqual((out / "iPhone-shot.png").read_bytes(), b"old")
+            self.assertEqual(sorted(path.name for path in out.iterdir()), ["iPhone-shot.png"])
+            self.assertTrue(shot.exists())
+
+    def test_file_appearing_during_publishing_is_not_overwritten(self):
+        real_link = os.link
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             staged = root / "staged"
@@ -161,26 +180,23 @@ class CaptureChecks(unittest.TestCase):
                 path.write_bytes(b"new " + path.name.encode())
             out = root / "evidence"
             out.mkdir()
-            (out / "iphone-shot.png").write_bytes(b"old iphone")
-            (out / "ipad-shot.png").write_bytes(b"old ipad")
             calls = []
 
-            def failing_second_replace(source, destination):
+            def racing_link(source, destination):
                 calls.append(destination)
                 if len(calls) == 2:
-                    raise OSError("disk full")
-                return real_replace(source, destination)
+                    Path(destination).parent.joinpath("ipad-shot.png").write_bytes(b"raced")
+                return real_link(source, destination)
 
-            with patch.object(capture.os, "replace", side_effect=failing_second_replace):
-                with self.assertRaisesRegex(OSError, "disk full"):
+            with patch.object(capture.os, "link", side_effect=racing_link):
+                with self.assertRaisesRegex(RuntimeError, "removed 1 new file"):
                     capture.publish(new, out)
-            self.assertEqual((out / "iphone-shot.png").read_bytes(), b"old iphone")
-            self.assertEqual((out / "ipad-shot.png").read_bytes(), b"old ipad")
-            self.assertEqual(sorted(path.name for path in out.iterdir()),
-                             ["ipad-shot.png", "iphone-shot.png"])
+            self.assertEqual((out / "ipad-shot.png").read_bytes(), b"raced")
+            self.assertEqual(sorted(path.name for path in out.iterdir()), ["ipad-shot.png"])
+            self.assertTrue(all(path.exists() for path in new))
 
-    def test_publish_removes_a_new_file_it_already_replaced_when_a_later_step_fails(self):
-        real_replace = os.replace
+    def test_failure_on_the_second_file_removes_only_the_first_new_file(self):
+        real_link = os.link
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             staged = root / "staged"
@@ -190,38 +206,33 @@ class CaptureChecks(unittest.TestCase):
                 path.write_bytes(b"new")
             out = root / "evidence"
             out.mkdir()
+            (out / "review.json").write_text("{}")
             calls = []
 
-            def failing_second_replace(source, destination):
+            def failing_second_link(source, destination):
                 calls.append(destination)
                 if len(calls) == 2:
                     raise OSError("disk full")
-                return real_replace(source, destination)
+                return real_link(source, destination)
 
-            with patch.object(capture.os, "replace", side_effect=failing_second_replace):
-                with self.assertRaises(OSError):
+            with patch.object(capture.os, "link", side_effect=failing_second_link):
+                with self.assertRaisesRegex(RuntimeError, "removed 1 new file"):
                     capture.publish(new, out)
-            self.assertEqual(list(out.iterdir()), [])
+            self.assertEqual(sorted(path.name for path in out.iterdir()), ["review.json"])
+            self.assertTrue(all(path.exists() for path in new))
 
-    def test_publish_refuses_directories_and_symlinks_as_destinations(self):
+    def test_publish_refuses_a_symlink_named_like_a_screenshot(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             staged = root / "staged"
             staged.mkdir()
-            shot = staged / "iphone-shot.png"
+            shot = staged / "ipad-shot.png"
             shot.write_bytes(b"new")
             out = root / "evidence"
             out.mkdir()
-            (out / "iphone-shot.png").mkdir()
-            with self.assertRaisesRegex(RuntimeError, "non-regular file"):
+            (out / "IPAD-shot.PNG").symlink_to(root / "missing-target.png")
+            with self.assertRaisesRegex(RuntimeError, "already holds device screenshots"):
                 capture.publish([shot], out)
-            (out / "iphone-shot.png").rmdir()
-            target = root / "elsewhere.png"
-            target.write_bytes(b"keep")
-            (out / "iphone-shot.png").symlink_to(target)
-            with self.assertRaisesRegex(RuntimeError, "non-regular file"):
-                capture.publish([shot], out)
-            self.assertEqual(target.read_bytes(), b"keep")
 
     def test_capture_target_hands_options_to_the_script_literally(self):
         makefile = (SCRIPTS.parent / "Makefile").read_text()
