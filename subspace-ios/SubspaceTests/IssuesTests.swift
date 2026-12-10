@@ -703,7 +703,7 @@ final class IssuesTests: XCTestCase {
         XCTAssertEqual(detailVM.detail?.description, "Unsent local markdown body")
     }
 
-    func testCommentSubmissionPreservesUnsentCommentOnStaleVersionConflict() async {
+    func testCommentSubmissionIsNotVersionChecked() async {
         let service = FakeIssuesService.sample()
         let detailVM = IssueDetailViewModel(issueId: "issue-sub-102", service: service)
         await detailVM.load()
@@ -712,13 +712,7 @@ final class IssuesTests: XCTestCase {
         service.simulateServerEdit(issueId: "issue-sub-102", title: "Concurrent server change")
 
         let sent = await detailVM.submitComment()
-        XCTAssertFalse(sent)
-        XCTAssertEqual(detailVM.commentDraft, "My unsent comment text")
-        XCTAssertNotNil(detailVM.staleVersionNotice)
-        XCTAssertEqual(detailVM.detail?.fields.title, "Concurrent server change")
-
-        let sentOnRetry = await detailVM.submitComment()
-        XCTAssertTrue(sentOnRetry)
+        XCTAssertTrue(sent)
         XCTAssertEqual(detailVM.commentDraft, "")
         XCTAssertEqual(detailVM.detail?.comments.last?.body, "My unsent comment text")
     }

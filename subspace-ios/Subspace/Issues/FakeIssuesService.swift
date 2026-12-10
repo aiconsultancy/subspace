@@ -670,11 +670,6 @@ public final class FakeIssuesService: IssuesService, @unchecked Sendable {
             guard var detail = detailsById[request.issueId] else {
                 throw IssueServiceError.notFound(request.issueId)
             }
-            if let expectedVersion = request.expectedVersion,
-                detail.fields.version != expectedVersion
-            {
-                throw IssueServiceError.staleVersion(latest: detail)
-            }
             commentCounter += 1
             let comment = IssueComment(
                 id: "comment-\(commentCounter)",

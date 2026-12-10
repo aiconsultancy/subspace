@@ -142,26 +142,19 @@ public struct IssueUpdateRequest: Equatable, Sendable {
 }
 
 /// Request to post a comment via `POST /api/v1/issues/{reference}/comments`.
-///
-/// `expectedVersion` is optional: REST comment creation does not require it on the wire,
-/// while adapters or fakes that detect concurrent issue modifications may reject stale
-/// snapshots so the caller reloads the issue while retaining the unsent comment draft.
 public struct IssueCommentCreateRequest: Equatable, Sendable {
     public let issueId: String
     public let body: String
     public let parentCommentId: String?
-    public let expectedVersion: Int64?
 
     public init(
         issueId: String,
         body: String,
-        parentCommentId: String? = nil,
-        expectedVersion: Int64? = nil
+        parentCommentId: String? = nil
     ) {
         self.issueId = issueId
         self.body = body
         self.parentCommentId = parentCommentId
-        self.expectedVersion = expectedVersion
     }
 }
 

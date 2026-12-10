@@ -379,7 +379,6 @@ public final class IssueDetailViewModel {
 
     /// Submits a new comment on the issue.
     /// Clears `commentDraft` only after the service confirms the write.
-    /// On a stale-version conflict, reloads the issue while preserving `commentDraft`.
     @discardableResult
     public func submitComment() async -> Bool {
         guard let current = detail else { return false }
@@ -400,8 +399,7 @@ public final class IssueDetailViewModel {
 
         let request = IssueCommentCreateRequest(
             issueId: current.id,
-            body: validatedBody,
-            expectedVersion: current.fields.version
+            body: validatedBody
         )
         let submittedDraft = commentDraft
         do {
@@ -417,7 +415,11 @@ public final class IssueDetailViewModel {
         } catch is CancellationError {
             return false
         } catch let error as IssueServiceError {
-            await handleWriteError(error, issueId: current.id, syncNonEditingFields: true)
+            if case .failure(let failure) = error {
+                writeErrorMessage = failure.screenMessage
+            } else {
+                writeErrorMessage = "Couldn't send comment. Try again."
+            }
             return false
         } catch {
             writeErrorMessage = IssueFailure.unexpected(status: nil).screenMessage
