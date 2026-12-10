@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 from pathlib import Path
 from importlib.util import module_from_spec, spec_from_file_location
+import io
 import os
 import json
 import shutil
@@ -108,6 +109,15 @@ class CaptureChecks(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertEqual(sorted(path.name for path in out.iterdir()),
                              ["ipad-shot.png", "iphone-shot.png"])
+
+    def test_failure_names_the_staging_folder(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            out = Path(temporary) / "evidence"
+            error = io.StringIO()
+            with patch.object(capture.sys, "stderr", error):
+                code, _ = self.run_capture(out, failing_label="ipad")
+            self.assertEqual(code, 1)
+            self.assertIn("staged screenshots at", error.getvalue())
 
     def test_out_holding_device_screenshots_is_refused_before_capturing(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -438,7 +438,8 @@ def main() -> int:
             all_files.extend(files)
         published = publish(all_files, out_dir)
     except (RuntimeError, subprocess.CalledProcessError, OSError, ValueError) as error:
-        print(f"Capture failed: {error}. Results retained at {work_dir}", file=sys.stderr)
+        print(f"Capture failed: {error}. Results retained at {work_dir} "
+              f"and staged screenshots at {staged_dir}", file=sys.stderr)
         return 1
     shutil.rmtree(work_dir)
     shutil.rmtree(staged_dir, ignore_errors=False)
