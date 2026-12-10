@@ -23,6 +23,8 @@ public final class IssueDetailViewModel {
     public private(set) var isSendingComment: Bool = false
     public private(set) var staleVersionNotice: String?
     public private(set) var writeErrorMessage: String?
+    public private(set) var requiresConflictResolution = false
+    private var editBase: IssueDetail?
     public var onIssueUpdated: ((IssueDetail) -> Void)?
 
     public init(
@@ -153,6 +155,8 @@ public final class IssueDetailViewModel {
     public func beginEditing() {
         guard let detail, canEdit else { return }
         syncDraftsFromDetail(detail)
+        editBase = detail
+        requiresConflictResolution = false
         staleVersionNotice = nil
         writeErrorMessage = nil
         isEditing = true
@@ -165,6 +169,13 @@ public final class IssueDetailViewModel {
         staleVersionNotice = nil
         writeErrorMessage = nil
         isEditing = false
+        editBase = nil
+        requiresConflictResolution = false
+    }
+
+    public func keepMyConflictingChanges() {
+        requiresConflictResolution = false
+        staleVersionNotice = nil
     }
 
     public func dismissNotices() {
@@ -177,7 +188,8 @@ public final class IssueDetailViewModel {
     /// On a stale-version conflict, reloads the issue while keeping the user's unsent drafts.
     @discardableResult
     public func saveEdits() async -> Bool {
-        guard let current = detail, canEdit else { return false }
+        guard let current = detail, let base = editBase, canEdit else { return false }
+        guard !requiresConflictResolution else { return false }
 
         let validatedTitle: String
         switch IssueWriteValidation.validateTitle(draftTitle) {
@@ -194,9 +206,9 @@ public final class IssueDetailViewModel {
         }
 
         let titleChange: String? =
-            (validatedTitle != current.fields.title) ? validatedTitle : nil
+            (validatedTitle != base.fields.title) ? validatedTitle : nil
 
-        let currentDescription = current.description ?? ""
+        let currentDescription = base.description ?? ""
         let trimmedDraftDescription = draftDescription.trimmingCharacters(
             in: .whitespacesAndNewlines
         )
@@ -204,16 +216,16 @@ public final class IssueDetailViewModel {
         if draftDescription == currentDescription {
             descriptionChange = .unchanged
         } else if trimmedDraftDescription.isEmpty {
-            descriptionChange = current.description == nil ? .unchanged : .clear
+            descriptionChange = base.description == nil ? .unchanged : .clear
         } else {
             descriptionChange = .set(draftDescription)
         }
 
         let stateChange: String? =
-            (!draftStateId.isEmpty && draftStateId != current.fields.state.id) ? draftStateId : nil
+            (!draftStateId.isEmpty && draftStateId != base.fields.state.id) ? draftStateId : nil
 
         let assigneeChange: IssueAssigneeChange
-        if draftAssigneeId == current.fields.assignee?.userId {
+        if draftAssigneeId == base.fields.assignee?.userId {
             assigneeChange = .unchanged
         } else if let newAssigneeId = draftAssigneeId {
             assigneeChange = .assign(newAssigneeId)
@@ -238,7 +250,7 @@ public final class IssueDetailViewModel {
 
         let request = IssueUpdateRequest(
             issueId: current.id,
-            expectedVersion: current.fields.version,
+            expectedVersion: base.fields.version,
             title: titleChange,
             descriptionChange: descriptionChange,
             stateId: stateChange,
@@ -250,6 +262,7 @@ public final class IssueDetailViewModel {
             detail = updated
             syncDraftsFromDetail(updated)
             isEditing = false
+            editBase = nil
             staleVersionNotice = nil
             onIssueUpdated?(updated)
             return true
@@ -377,6 +390,25 @@ public final class IssueDetailViewModel {
     /// Applies a live update from `GET /api/v1/updates` without overwriting active unsent drafts.
     public func applyLiveUpdate(_ updated: IssueDetail) {
         guard updated.id == issueId else { return }
+        if isEditing, var base = editBase {
+            if draftTitle == base.fields.title {
+                draftTitle = updated.fields.title
+                base.fields.title = updated.fields.title
+            }
+            if draftDescription == (base.description ?? "") {
+                draftDescription = updated.description ?? ""
+                base.description = updated.description
+            }
+            if draftStateId == base.fields.state.id {
+                draftStateId = updated.fields.state.id
+                base.fields.state = updated.fields.state
+            }
+            if draftAssigneeId == base.fields.assignee?.userId {
+                draftAssigneeId = updated.fields.assignee?.userId
+                base.fields.assignee = updated.fields.assignee
+            }
+            editBase = base
+        }
         detail = updated
         if !isEditing {
             syncDraftsFromDetail(updated)
@@ -397,14 +429,22 @@ public final class IssueDetailViewModel {
                 reloaded = try? await service.readIssue(id: issueId)
             }
             if let reloaded {
+                if isEditing, let base = editBase {
+                    reconcileDrafts(base: base, latest: reloaded)
+                }
                 detail = reloaded
                 if syncNonEditingFields && !isEditing {
                     syncDraftsFromDetail(reloaded)
                 }
                 onIssueUpdated?(reloaded)
             }
-            staleVersionNotice =
-                "This issue was updated elsewhere. Reloaded the latest version while keeping your unsent text."
+            if reloaded != nil {
+                staleVersionNotice = requiresConflictResolution
+                    ? "The same fields changed elsewhere. Review them before keeping your changes."
+                    : "This issue was updated elsewhere. Reloaded the latest version while keeping your unsent text."
+            } else {
+                staleVersionNotice = "Couldn't reload the latest issue. Your unsent text is still here."
+            }
         case .failure(let failure):
             writeErrorMessage = failure.screenMessage
         case .notFound:
@@ -419,6 +459,23 @@ public final class IssueDetailViewModel {
         draftDescription = source.description ?? ""
         draftStateId = source.fields.state.id
         draftAssigneeId = source.fields.assignee?.userId
+    }
+
+    private func reconcileDrafts(base: IssueDetail, latest: IssueDetail) {
+        let titleChanged = draftTitle != base.fields.title
+        let descriptionChanged = draftDescription != (base.description ?? "")
+        let stateChanged = draftStateId != base.fields.state.id
+        let assigneeChanged = draftAssigneeId != base.fields.assignee?.userId
+        requiresConflictResolution =
+            (titleChanged && latest.fields.title != base.fields.title && draftTitle != latest.fields.title)
+            || (descriptionChanged && latest.description != base.description && draftDescription != (latest.description ?? ""))
+            || (stateChanged && latest.fields.state.id != base.fields.state.id && draftStateId != latest.fields.state.id)
+            || (assigneeChanged && latest.fields.assignee?.userId != base.fields.assignee?.userId && draftAssigneeId != latest.fields.assignee?.userId)
+        if !titleChanged { draftTitle = latest.fields.title }
+        if !descriptionChanged { draftDescription = latest.description ?? "" }
+        if !stateChanged { draftStateId = latest.fields.state.id }
+        if !assigneeChanged { draftAssigneeId = latest.fields.assignee?.userId }
+        editBase = latest
     }
 
     private func applyReadError(_ error: IssueServiceError) {

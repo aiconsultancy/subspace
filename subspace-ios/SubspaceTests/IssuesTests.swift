@@ -50,6 +50,50 @@ private final class DelayedListService: IssuesService, @unchecked Sendable {
 
 @MainActor
 final class IssuesTests: XCTestCase {
+    func testTitleOnlyEditDoesNotRevertConcurrentStateOnRetry() async {
+        let service = FakeIssuesService.sample()
+        let model = IssueDetailViewModel(issueId: "issue-sub-101", service: service)
+        await model.load()
+        model.beginEditing()
+        model.draftTitle = "A local title"
+        let remote = service.simulateServerEdit(
+            issueId: "issue-sub-101",
+            state: IssueStateSummary(id: "sub-done", name: "Done", kind: .completed)
+        )!
+        model.applyLiveUpdate(remote)
+        XCTAssertEqual(model.draftStateId, "sub-done", "Untouched state follows the live server value")
+        let first = await model.saveEdits()
+        XCTAssertFalse(first, "The first write must use the edit base version")
+        let retry = await model.saveEdits()
+        XCTAssertTrue(retry)
+        let saved = try? await service.readIssue(id: "issue-sub-101")
+        XCTAssertEqual(saved?.fields.title, "A local title")
+        XCTAssertEqual(saved?.fields.state.id, "sub-done")
+    }
+
+
+    func testConcurrentEditToSameFieldNeedsExplicitResolution() async {
+        let service = FakeIssuesService.sample()
+        let model = IssueDetailViewModel(issueId: "issue-sub-101", service: service)
+        await model.load()
+        model.beginEditing()
+        model.draftTitle = "My title"
+        let remote = service.simulateServerEdit(issueId: "issue-sub-101", title: "Their title")!
+        model.applyLiveUpdate(remote)
+        let first = await model.saveEdits()
+        XCTAssertFalse(first)
+        let retry = await model.saveEdits()
+        XCTAssertFalse(retry, "A conflicting field needs explicit resolution")
+        XCTAssertEqual(model.draftTitle, "My title")
+        let saved = try? await service.readIssue(id: "issue-sub-101")
+        XCTAssertEqual(saved?.fields.title, "Their title")
+        model.keepMyConflictingChanges()
+        let resolved = await model.saveEdits()
+        XCTAssertTrue(resolved)
+        let resolvedIssue = try? await service.readIssue(id: "issue-sub-101")
+        XCTAssertEqual(resolvedIssue?.fields.title, "My title")
+    }
+
     func testLatestFilterWinsWhenEarlierRequestCompletesLast() async throws {
         let service = DelayedListService()
         let model = IssuesListViewModel(service: service, tab: .all)
@@ -374,6 +418,7 @@ final class IssuesTests: XCTestCase {
         XCTAssertEqual(detailVM.draftTitle, "Unsent local title edit")
         XCTAssertEqual(detailVM.draftDescription, "Unsent local markdown body")
 
+        detailVM.keepMyConflictingChanges()
         // Saving again succeeds against the reloaded version.
         let savedSecondAttempt = await detailVM.saveEdits()
         XCTAssertTrue(savedSecondAttempt)
