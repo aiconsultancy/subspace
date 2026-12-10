@@ -56,7 +56,7 @@ struct RootView: View {
     private var pairedShell: some View {
         if sizeClass == .regular {
             NavigationSplitView {
-                List(AppSection.allCases, selection: $selection) { section in
+                List(AppSection.allCases, id: \.self, selection: $selection) { section in
                     Label(section.title, systemImage: section.symbol)
                         .tag(section as AppSection?)
                 }
