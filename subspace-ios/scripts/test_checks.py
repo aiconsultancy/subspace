@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import uuid
 import zlib
 from unittest.mock import patch
 
@@ -83,7 +84,15 @@ class CaptureChecks(unittest.TestCase):
             shot.write_bytes(b"png")
             return [shot]
 
+        work = out.parent / "work"
+
+        def make_work_dir(prefix):
+            path = work / f"{prefix}{uuid.uuid4().hex}"
+            path.mkdir(parents=True)
+            return str(path)
+
         with patch.dict(capture.os.environ, {"OUT": str(out)}), \
+                patch.object(capture.tempfile, "mkdtemp", side_effect=make_work_dir), \
                 patch.object(capture, "simctl_json", side_effect=[runtimes, devices]), \
                 patch.object(capture.subprocess, "check_output", return_value="26.5\n"), \
                 patch.object(capture, "capture_device", side_effect=capture_one or fake_capture) as device:

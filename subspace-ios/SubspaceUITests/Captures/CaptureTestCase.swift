@@ -58,7 +58,7 @@ class CaptureTestCase: XCTestCase {
     }
 
     override func tearDownWithError() throws {
-        // XCTest runs tearDown on the main thread; this states that isolation for the UI calls.
+        // XCTest calls teardown on the main thread, so this asserts the isolation the UI calls need.
         MainActor.assumeIsolated {
             XCUIDevice.shared.orientation = .portrait
         }
