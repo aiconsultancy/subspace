@@ -1,0 +1,12 @@
+{
+  "title": "Composer draft \u2014 before and after",
+  "layout": "stacked",
+  "panels": [
+    {
+      "image": "composer-draft-before-paired.png"
+    },
+    {
+      "image": "composer-draft-after-paired.png"
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "title": "Channel transcript \u2014 before and after",
+  "layout": "stacked",
+  "panels": [
+    {
+      "image": "channel-transcript-before-paired.png"
+    },
+    {
+      "image": "channel-transcript-after-paired.png"
+    }
+  ]
+}
