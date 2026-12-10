@@ -2,7 +2,7 @@ import XCTest
 
 /// Acceptance scenarios for Issues, Channels, and iPad keyboard shortcuts (A-06, A-07, A-08, A-12).
 ///
-/// Issues (task 11) and iPad (task 13) scenarios stay skipped until those PRs merge to `main`.
+/// Skipped until the real Issues and Channels integrations and the iPad layout land (tasks 11 to 13).
 final class WorkspaceAcceptanceTests: AcceptanceTestCase {
     func testA06IssuesCommentCreateAndStateChange() throws {
         launchFixtureApp()
@@ -34,6 +34,6 @@ final class WorkspaceAcceptanceTests: AcceptanceTestCase {
 
     func testA12iPadKeyboardShortcutsJumpAndSend() throws {
         launchFixtureApp()
-        throw XCTSkip("Awaiting iPad layout and shortcuts (task 13), with Issues (task 11) and Channels (task 12); wire its fakes into FixtureEnvironment.")
+        throw XCTSkip("Awaiting iPad layout and shortcuts (task 13), with Issues (task 11) and the real Channels integration (task 12); wire its fakes into FixtureEnvironment.")
     }
 }
