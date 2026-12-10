@@ -50,6 +50,24 @@ private final class DelayedListService: IssuesService, @unchecked Sendable {
 
 @MainActor
 final class IssuesTests: XCTestCase {
+    func testSwitchingIssuesRestoresEditAndCommentDrafts() async {
+        let service = FakeIssuesService.sample()
+        let list = IssuesListViewModel(service: service)
+        await list.load()
+        let first = list.detailViewModel(for: "issue-sub-101")
+        await first.load()
+        first.beginEditing()
+        first.draftTitle = "Unsent title"
+        first.commentDraft = "Unsent comment"
+        let second = list.detailViewModel(for: "issue-sub-102")
+        await second.load()
+        let restored = list.detailViewModel(for: "issue-sub-101")
+        XCTAssertTrue(restored.isEditing)
+        XCTAssertEqual(restored.draftTitle, "Unsent title")
+        XCTAssertEqual(restored.commentDraft, "Unsent comment")
+    }
+
+
     func testUnknownRefreshPreservesOpenDraft() async {
         let service = FakeIssuesService.sample()
         let list = IssuesListViewModel(service: service)

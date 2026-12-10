@@ -68,6 +68,7 @@ public final class IssuesListViewModel {
     private var quickJumpRemoteMatches: [IssueListItem]?
     private var cachedDetailsById: [String: IssueDetail] = [:]
     private var activeDetailViewModelStorage: IssueDetailViewModel?
+    private var detailViewModelsById: [String: IssueDetailViewModel] = [:]
     private var listRevision = 0
 
     public init(
@@ -133,9 +134,10 @@ public final class IssuesListViewModel {
     /// or Stage Manager preserves selection and unsaved drafts, and foreground live updates reach
     /// the open issue immediately.
     public func detailViewModel(for issueId: String) -> IssueDetailViewModel {
-        if let existing = activeDetailViewModelStorage, existing.issueId == issueId {
+        if let existing = detailViewModelsById[issueId] {
             existing.projects = projects
             existing.assignees = assignees
+            activeDetailViewModelStorage = existing
             return existing
         }
         let created = IssueDetailViewModel(
@@ -149,6 +151,7 @@ public final class IssuesListViewModel {
             }
         )
         activeDetailViewModelStorage = created
+        detailViewModelsById[issueId] = created
         return created
     }
 
@@ -564,6 +567,7 @@ public final class IssuesListViewModel {
             groups = []
             cachedDetailsById.removeAll()
             activeDetailViewModelStorage = nil
+            detailViewModelsById.removeAll()
             hasLoadedContent = false
             status = .failed(failure)
         }
