@@ -3,7 +3,7 @@ import XCTest
 final class ChannelsSmokeTests: XCTestCase {
     func testOpenChannelAndSendMessage() {
         let app = XCUIApplication()
-        app.launchArguments.append("-channels-ui-testing")
+        app.launchArguments += ["--uitesting-fixture", "--channels-fixture"]
         app.launch()
         let channel = app.buttons.matching(NSPredicate(format: "label CONTAINS '#general'")).firstMatch
         XCTAssertTrue(channel.waitForExistence(timeout: 10))
@@ -18,7 +18,7 @@ final class ChannelsSmokeTests: XCTestCase {
 
     func testReplyAtAccessibilityTextSizeAndLoadEarlierMessages() {
         let app = XCUIApplication()
-        app.launchArguments += ["-channels-ui-testing", "-channels-accessibility-testing"]
+        app.launchArguments += ["--uitesting-fixture", "--channels-fixture", "-channels-accessibility-testing"]
         app.launch()
         let channel = app.buttons.matching(NSPredicate(format: "label CONTAINS '#general'")).firstMatch
         XCTAssertTrue(channel.waitForExistence(timeout: 10))
@@ -34,7 +34,7 @@ final class ChannelsSmokeTests: XCTestCase {
         let composer = app.textFields["channel-composer"]
         XCTAssertTrue(composer.isHittable)
         XCTAssertTrue(app.buttons["channel-send"].exists)
-        XCTAssertTrue(app.staticTexts["Welcome to #general. See example.com for details."].exists)
+        XCTAssertTrue(app.staticTexts["Welcome to #general. See example.test for details."].exists)
         composer.tap()
         composer.typeText("Reply at a larger size")
         XCTAssertTrue(app.buttons["channel-send"].isHittable)
@@ -44,7 +44,9 @@ final class ChannelsSmokeTests: XCTestCase {
 
     func testIncomingMessagesRespectScrollPositionAndMarkReadAtBottom() throws {
         let app = XCUIApplication()
-        app.launchArguments += ["-channels-ui-testing", "-channels-scroll-testing"]
+        continueAfterFailure = false
+        defer { print("Channels accessibility tree:\n\(app.debugDescription)") }
+        app.launchArguments += ["--uitesting-fixture", "--channels-fixture", "-channels-scroll-testing"]
         app.launch()
         let channel = app.buttons.matching(NSPredicate(format: "label CONTAINS '#general'")).firstMatch
         XCTAssertTrue(channel.waitForExistence(timeout: 10))

@@ -39,9 +39,13 @@ enum FixtureEnvironment {
     // Feature services added to AppEnvironment must be replaced with in-memory
     // fakes here; fixture construction must never open a network or Keychain.
     @MainActor static func make() -> AppEnvironment {
-        AppEnvironment(
+        let arguments = ProcessInfo.processInfo.arguments
+        return AppEnvironment(
             isFixture: true,
-            channelsService: ProcessInfo.processInfo.arguments.contains("--channels-fixture") ? FakeChannelsService() : nil
+            channelsService: arguments.contains("--channels-fixture")
+                ? FakeChannelsService(snapshot: arguments.contains("-channels-scroll-testing")
+                    ? FakeChannelsService.scrollExample : FakeChannelsService.example)
+                : nil
         )
     }
 }

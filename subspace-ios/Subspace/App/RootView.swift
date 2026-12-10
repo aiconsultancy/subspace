@@ -3,6 +3,7 @@ import SwiftUI
 struct RootView: View {
     var channelsService: (any ChannelsService)?
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var selection: AppSection? = AppSection.defaultSelection
 
     var body: some View {
@@ -11,7 +12,7 @@ struct RootView: View {
             ChannelsView(service: channelsService)
             .dynamicTypeSize(
                 ProcessInfo.processInfo.arguments.contains("-channels-accessibility-testing")
-                    ? .accessibility3 : .large
+                    ? .accessibility3 : dynamicTypeSize
             )
         } else {
             navigation
