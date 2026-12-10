@@ -1,6 +1,6 @@
-# Deep, rotating-seed Tear exploration of the API's model tests. It runs
-# nightly and on demand, never on a pull request: `scripts/check-push.py` keeps
-# the fast seeded pass on the pre-push hook.
+# Deep, rotating-seed Tear exploration of the API's and the desktop's model
+# tests. It runs nightly and on demand, never on a pull request:
+# `scripts/check-push.py` keeps the fast seeded pass on the pre-push hook.
 #
 # A counterexample (exit code 1) is replayed with `--record`, the trace, JSON
 # report and issue body are uploaded, and a separate report job updates (or
@@ -196,3 +196,67 @@ jobs:
           else
             gh issue create -R "$GITHUB_REPOSITORY" --title "$title" --body-file "$body_file"
           fi
+
+  desktop:
+    name: Desktop models
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+    defaults:
+      run:
+        working-directory: subspace-desktop
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned tools
+        uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
+        with:
+          working_directory: subspace-desktop
+      # The models need no GUI, network or credentials: each trial reads an
+      # in-process loopback fixture.
+      - name: Build the pinned Tear CLI and both models
+        run: "mise run tear-cli ::: tear-build"
+      - name: Explore the models with a nightly seed
+        shell: bash
+        env:
+          PLANT_BUG: ${{ inputs.plant_bug }}
+        run: |
+          set -uo pipefail
+          seed="$(date -u +%Y%m%d)"
+          extra=()
+          if [ "$PLANT_BUG" = "true" ]; then extra+=(--plant-bug); fi
+          status=0
+          for model in tear_hub_listing tear_server_login; do
+            log="$RUNNER_TEMP/$model.log"
+            if ! .local/tear-cli/bin/tear test --host ".local/tear-models/$model" \
+              --seed "$seed" --runs 300 --max-steps 30 --record "tear-rec-$model" \
+              "${extra[@]}" 2>&1 | tee "$log"; then
+              status=1
+              replay="$(sed -n 's/^ *replay: //p' "$log" | head -n 1)"
+              {
+                echo "## Tear nightly: desktop ($model)"
+                echo
+                if [ -n "$replay" ]; then
+                  echo '```sh'
+                  echo "$replay --twice"
+                  echo '```'
+                else
+                  echo "No replay command; see the run log."
+                fi
+              } >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+          exit "$status"
+      - name: Upload the recordings
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: tear-desktop-${{ github.run_id }}
+          path: subspace-desktop/tear-rec-*
+          if-no-files-found: ignore
+          retention-days: 14

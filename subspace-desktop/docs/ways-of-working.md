@@ -125,10 +125,12 @@ it. The repository's pull request template
 
 ## Gates
 
-No CI tests the code. The GitHub workflows release and sign (see
-[Releases](#releases)); the only one that builds the app, **Release macOS**,
-publishes a release from its draft and never runs for a pull request. The
-prek hooks are the gate; install them with `make hooks`.
+No CI tests the code on a pull request. The GitHub workflows release and sign
+(see [Releases](#releases)); the only one that builds the app, **Release
+macOS**, publishes a release from its draft and never runs for a pull request,
+and [Tear nightly](../../.github/workflows/tear-nightly.yml) explores the
+desktop's model tests on new seeds each night. The prek hooks are the gate;
+install them with `make hooks`.
 
 | Hook | Runs |
 | --- | --- |
@@ -137,7 +139,9 @@ prek hooks are the gate; install them with `make hooks`.
 
 - Framework and desktop source or build input changes run `mise run check` in
   the affected project. Rust changes and changes to its quality configuration
-  also run `mise run quality`.
+  also run `mise run quality`. Desktop changes also run `mise run tear`, the
+  Tear model tests for the Issues hub's list paging and the shared IRC
+  server-login cache; see [Tear models](#tear-models).
 - Markdown changes run the Framework or desktop board guide and documentation
   index checks for the affected project. A Markdown-only push skips code tests
   and builds.
@@ -150,6 +154,44 @@ Do not bypass the hooks with `--no-verify`. If a hook fails, fix the cause.
 See [Commands](../AGENTS.md#commands) and
 [Code quality rules](../AGENTS.md#code-quality-rules) for what each check
 enforces.
+
+## Tear models
+
+[Tear](https://github.com/anomalyco/tear) runs stateful action sequences
+against real code, shrinks any failure, and replays it exactly from a token.
+Two model hosts cover the state that has broken before:
+
+- `spaces/issues/crates/core/examples/tear_hub_listing.rs` drives `Listing`
+  and the hub's list against a loopback Subspace API fixture: reloads, scope
+  changes, folded groups and the `Show more` page the hub declines while it
+  reads a replaced list.
+- `spaces/irc/crates/core/examples/tear_server_login.rs` drives `ServerLogin`
+  across accounts at a clock the model moves: a login is only ever offered to
+  the account it was issued for, a revoked device clears it, and requests keep
+  the minimum interval and the failure backoff.
+
+`mise run tear` builds the models and the CLI pinned to the crates' commit,
+then runs each with `--fixed --seed 1 --runs 50 --max-steps 20`; the pre-push
+hook runs it for desktop changes and
+[the nightly workflow](../../.github/workflows/tear-nightly.yml) explores a new
+seed every night. The hosts are `[[example]]` targets in UI-free crates and
+`tear-host` is a dev-dependency, so no app, release archive or iOS core links
+Tear. Load the [Tear skill](../../.agents/skills/tear/SKILL.md) before adding
+an action or an invariant.
+
+To prove a model catches the regression it guards, run its planted bug and
+keep the shrunk failure and the replay token in the pull request:
+
+```sh
+mise run tear-cli ::: tear-build
+.local/tear-cli/bin/tear test --host .local/tear-models/tear_hub_listing --plant-bug --seed 1 --runs 50 --max-steps 20
+.local/tear-cli/bin/tear test --host .local/tear-models/tear_hub_listing --test hub-listing --plant-bug --replay <token> --twice
+```
+
+`--fixed` runs the same models without the planted bug. Exit codes are `0`
+pass, `1` a counterexample, `2` inconclusive and `3` an infrastructure error;
+`--twice` must reproduce the same exchanges or the model still reads the wall
+clock or the file system.
 
 ## Versioning
 

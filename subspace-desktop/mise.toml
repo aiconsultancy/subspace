@@ -159,6 +159,57 @@ audit ../subspace-ios/core/Cargo.toml deny.toml
 exit "$status"
 '''
 
+[tasks.tear-cli]
+description = "Build the Tear CLI pinned to the crates' commit into .local/tear-cli"
+# The pin is the commit the workspace manifests pin `tear-host` to, so the CLI
+# and the hosts speak one protocol. It lives in .local, not target, which the
+# Mr Boxington cache prunes. The install runs the toolchain's own cargo without
+# this folder's IPHONEOS_DEPLOYMENT_TARGET, which otherwise makes the CLI's C
+# build script compile its macOS files for iOS.
+shell = "bash -c"
+run = '''
+set -euo pipefail
+rev=0ec1fd441f5b0ab795ccaf195c20804da3d31a1a
+root="$PWD/.local/tear-cli"
+if [ ! -x "$root/bin/tear" ]; then
+  # The toolchain's own cargo, so this folder's wrapper and iOS environment
+  # do not reach the CLI's C build script.
+  if command -v rustup >/dev/null 2>&1; then
+    cargo_bin="$(rustup which cargo)"
+  else
+    cargo_bin="cargo"
+  fi
+  unset IPHONEOS_DEPLOYMENT_TARGET
+  "$cargo_bin" install --locked --git https://github.com/anomalyco/tear --rev "$rev" --root "$root" tear-cli
+fi
+"$root/bin/tear" --version
+'''
+sources = ["mise.toml"]
+outputs = [".local/tear-cli/bin/tear"]
+
+[tasks.tear-build]
+description = "Build both Tear model hosts into .local/tear-models"
+# Each binary is copied out of target/ in the same command that builds it: the
+# Mr Boxington cache prunes target/, and can collect a binary between two
+# commands of this task.
+shell = "bash -c"
+run = '''
+set -euo pipefail
+mkdir -p .local/tear-models
+cargo build --locked -p subspace-issues-core --example tear_hub_listing
+cp target/debug/examples/tear_hub_listing .local/tear-models/
+cargo build --locked -p subspace-irc-core --features test-support --example tear_server_login
+cp target/debug/examples/tear_server_login .local/tear-models/
+'''
+
+[tasks.tear]
+description = "Run the Tear model tests for the hub's list paging and the shared IRC login cache"
+depends = ["tear-cli", "tear-build"]
+run = [
+    ".local/tear-cli/bin/tear test --host .local/tear-models/tear_hub_listing --fixed --seed 1 --runs 50 --max-steps 20",
+    ".local/tear-cli/bin/tear test --host .local/tear-models/tear_server_login --fixed --seed 1 --runs 50 --max-steps 20",
+]
+
 [tasks.check]
 description = "Architecture, format check, lint, Rust tests and script fixtures"
 depends = ["architecture", "board-docs", "docs-index", "fmt-check", "licence-check", "lint", "ios-check", "test", "script-test", "network-helper-test", "web-bridge-test", "weather-space-test", "component-gallery-space-test", "fleet-console-space-test", "tsx-space-test"]
