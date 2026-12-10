@@ -175,6 +175,19 @@ private final class DelayedWriteService: IssuesService, @unchecked Sendable {
 
 @MainActor
 final class IssuesTests: XCTestCase {
+    func testRevokedDuringOpenDetailReadClearsListAndDetail() async {
+        let service = FakeIssuesService.sample()
+        let list = IssuesListViewModel(service: service)
+        await list.load()
+        let detail = list.detailViewModel(for: "issue-sub-101")
+        await detail.load()
+        service.setNextReadFailure(.deviceRevoked)
+        await detail.refresh()
+        XCTAssertEqual(list.fullScreenFailure, .deviceRevoked)
+        XCTAssertNil(detail.detail)
+        XCTAssertNil(list.cachedDetail(for: "issue-sub-101"))
+    }
+
     func testConcurrentLiveHintsCoalesceIssueReads() async throws {
         let service = DelayedListService()
         let model = IssuesListViewModel(service: service, tab: .all)

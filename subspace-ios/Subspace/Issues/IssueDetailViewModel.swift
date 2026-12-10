@@ -27,6 +27,7 @@ public final class IssueDetailViewModel {
     private var editBase: IssueDetail?
     private var accessGeneration = 0
     public var onIssueUpdated: ((IssueDetail) -> Void)?
+    var onDeviceRevoked: (() -> Void)?
 
     public init(
         issueId: String,
@@ -144,6 +145,7 @@ public final class IssueDetailViewModel {
             guard generation == accessGeneration else { return }
             status = .idle
         } catch let error as IssueServiceError {
+            if routeRevocation(error) { return }
             guard generation == accessGeneration else { return }
             applyReadError(error)
         } catch {
@@ -189,6 +191,17 @@ public final class IssueDetailViewModel {
 
     func invalidateForRevocation() {
         invalidateAccess(failure: .deviceRevoked)
+    }
+
+    @discardableResult
+    private func routeRevocation(_ error: IssueServiceError) -> Bool {
+        guard error == .failure(.deviceRevoked) else { return false }
+        if let onDeviceRevoked {
+            onDeviceRevoked()
+        } else {
+            invalidateForRevocation()
+        }
+        return true
     }
 
     func invalidatePendingAccess() {
@@ -308,6 +321,7 @@ public final class IssueDetailViewModel {
         } catch is CancellationError {
             return false
         } catch let error as IssueServiceError {
+            if routeRevocation(error) { return false }
             guard generation == accessGeneration else { return false }
             await handleWriteError(error, issueId: current.id, syncNonEditingFields: false)
             return false
@@ -342,6 +356,7 @@ public final class IssueDetailViewModel {
         } catch is CancellationError {
             return false
         } catch let error as IssueServiceError {
+            if routeRevocation(error) { return false }
             guard generation == accessGeneration else { return false }
             await handleWriteError(error, issueId: current.id, syncNonEditingFields: true)
             return false
@@ -377,6 +392,7 @@ public final class IssueDetailViewModel {
         } catch is CancellationError {
             return false
         } catch let error as IssueServiceError {
+            if routeRevocation(error) { return false }
             guard generation == accessGeneration else { return false }
             await handleWriteError(error, issueId: current.id, syncNonEditingFields: true)
             return false
@@ -426,6 +442,7 @@ public final class IssueDetailViewModel {
         } catch is CancellationError {
             return false
         } catch let error as IssueServiceError {
+            if routeRevocation(error) { return false }
             guard generation == accessGeneration else { return false }
             if case .failure(let failure) = error {
                 writeErrorMessage = failure.screenMessage
@@ -479,7 +496,14 @@ public final class IssueDetailViewModel {
             if let providedLatest {
                 reloaded = providedLatest
             } else {
-                reloaded = try? await service.readIssue(id: issueId)
+                do {
+                    reloaded = try await service.readIssue(id: issueId)
+                } catch let error as IssueServiceError {
+                    if routeRevocation(error) { return }
+                    reloaded = nil
+                } catch {
+                    reloaded = nil
+                }
             }
             guard generation == accessGeneration else { return }
             if let reloaded {

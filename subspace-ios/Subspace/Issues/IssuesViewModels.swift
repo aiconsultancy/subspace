@@ -158,6 +158,7 @@ public final class IssuesListViewModel {
                 self?.recordUpdatedDetail(updated)
             }
         )
+        created.onDeviceRevoked = { [weak self] in self?.handleDeviceRevoked() }
         activeDetailViewModelStorage = created
         detailViewModelsById[issueId] = created
         return created
@@ -484,6 +485,8 @@ public final class IssuesListViewModel {
                 )
                 guard !Task.isCancelled, quickJumpQuery == query, generation == accessGeneration else { return }
                 quickJumpRemoteMatches = response.groups.flatMap(\.rows)
+            } catch IssueServiceError.failure(.deviceRevoked) {
+                handleDeviceRevoked()
             } catch {
                 if !Task.isCancelled, quickJumpQuery == query {
                     quickJumpRemoteMatches = nil
