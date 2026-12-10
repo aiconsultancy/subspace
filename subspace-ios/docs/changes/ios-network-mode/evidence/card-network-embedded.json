@@ -1,0 +1,9 @@
+{
+  "title": "Embedded selected, node joined",
+  "description": "Fixture screenshots: iPhone and iPad.",
+  "panels": [
+    {
+      "image": "pair-network-embedded.png"
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "title": "Network mode takes effect on connection",
+  "description": "Fixture screenshots: iPhone and iPad.",
+  "panels": [
+    {
+      "image": "pair-network-explanation.png"
+    }
+  ]
+}
