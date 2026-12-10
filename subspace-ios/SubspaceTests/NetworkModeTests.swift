@@ -315,6 +315,67 @@ final class NetworkModeTests: XCTestCase {
     }
 
     @MainActor
+    func testExistingNetworkPublishesDirectRoutesBeforeRefreshFinishes() async {
+        let store = UserDefaultsNetworkModeStore(defaults: defaults, key: "mode")
+        store.saveMode(.embedded)
+        let api = RouteTarget.api(URL(string: "https://api.example.com")!)
+        let node = GatedSnapshotNode()
+        let controller = NetworkController(
+            store: store,
+            embeddedNode: node,
+            prober: StubProber(outcomes: [:]),
+            pathMonitor: FakeNetworkPathMonitor(),
+            targetsProvider: { [api] }
+        )
+        await controller.refresh()
+        XCTAssertTrue(controller.routes[api].isEmbedded)
+
+        await node.holdNextSnapshot()
+        let select = Task { await controller.selectMode(.existingNetwork) }
+        await node.waitUntilHeld()
+        XCTAssertEqual(controller.requestedMode, .existingNetwork)
+        XCTAssertEqual(controller.routes[api], .existingNetwork)
+        XCTAssertEqual(controller.effectiveMode, .existingNetwork)
+
+        await node.releaseSnapshot()
+        await select.value
+        XCTAssertEqual(controller.routes[api], .existingNetwork)
+        controller.stopMonitoring()
+    }
+
+    @MainActor
+    func testLeaveTailnetDropsEmbeddedRoutesBeforeRefreshFinishes() async {
+        let api = RouteTarget.api(URL(string: "https://api.example.com")!)
+        for mode in [NetworkMode.embedded, .automatic] {
+            let store = UserDefaultsNetworkModeStore(defaults: defaults, key: "mode-\(mode.rawValue)")
+            store.saveMode(mode)
+            let node = GatedSnapshotNode()
+            let controller = NetworkController(
+                store: store,
+                embeddedNode: node,
+                prober: StubProber(outcomes: [api: .unreachable(.connect)]),
+                pathMonitor: FakeNetworkPathMonitor(),
+                targetsProvider: { [api] }
+            )
+            await controller.refresh()
+            XCTAssertTrue(controller.routes[api].isEmbedded, "\(mode)")
+
+            await node.holdNextSnapshot()
+            let leave = Task { await controller.leaveTailnet() }
+            await node.waitUntilHeld()
+            XCTAssertEqual(controller.requestedMode, .automatic, "\(mode)")
+            XCTAssertEqual(controller.routes[api], .existingNetwork, "\(mode)")
+            XCTAssertEqual(controller.effectiveMode, .automaticExisting, "\(mode)")
+
+            await node.releaseSnapshot()
+            await leave.value
+            XCTAssertEqual(controller.routes[api], .existingNetwork, "\(mode)")
+            XCTAssertFalse(controller.isNodeJoined, "\(mode)")
+            controller.stopMonitoring()
+        }
+    }
+
+    @MainActor
     func testStaleRecheckDoesNotOverrideSwitchToExistingNetwork() async throws {
         let store = UserDefaultsNetworkModeStore(defaults: defaults, key: "mode")
         let node = FakeEmbeddedNode(initialJoined: true)
@@ -706,6 +767,65 @@ private actor SuspendingProber: NetworkProbing {
             waitContinuation = nil
             waiter?.resume()
         }
+    }
+}
+
+private actor GatedSnapshotNode: EmbeddedNode {
+    private var joined = true
+    private var holdNext = false
+    private var held: CheckedContinuation<Void, Never>?
+    private var waiter: CheckedContinuation<Void, Never>?
+    private let endpoint = Socks5Endpoint(
+        host: "127.0.0.1",
+        port: 1080,
+        username: "subspace",
+        password: "fake-socks-password"
+    )
+
+    func holdNextSnapshot() {
+        holdNext = true
+    }
+
+    func waitUntilHeld() async {
+        if held != nil { return }
+        await withCheckedContinuation { waiter = $0 }
+    }
+
+    func releaseSnapshot() {
+        let pending = held
+        held = nil
+        pending?.resume()
+    }
+
+    func snapshot() async -> EmbeddedNodeSnapshot {
+        if holdNext {
+            holdNext = false
+            await withCheckedContinuation { cont in
+                held = cont
+                let pending = waiter
+                waiter = nil
+                pending?.resume()
+            }
+        }
+        return EmbeddedNodeSnapshot(
+            state: joined ? .joined : .notJoined,
+            membership: joined ? .joined : .notJoined,
+            endpoint: joined ? endpoint : nil
+        )
+    }
+
+    func changes() -> AsyncStream<EmbeddedNodeSnapshot> {
+        AsyncStream { $0.finish() }
+    }
+
+    func start() async throws {}
+
+    func join(controlURL: URL, preAuthKey: String) async throws {
+        joined = true
+    }
+
+    func leave() async {
+        joined = false
     }
 }
 

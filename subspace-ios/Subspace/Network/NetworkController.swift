@@ -132,18 +132,27 @@ final class NetworkController: NetworkServiceProtocol {
         intentGeneration &+= 1
         let currentIntent = intentGeneration
         generation &+= 1
-        let snapshot = await embeddedNode.snapshot()
-        guard intentGeneration == currentIntent else { return }
-        if mode == .embedded && (snapshot.state != .joined || snapshot.endpoint == nil) {
-            lastError = "Embedded mode is available only after joining the tailnet."
-            return
+        if mode == .embedded {
+            let snapshot = await embeddedNode.snapshot()
+            guard intentGeneration == currentIntent else { return }
+            if snapshot.state != .joined || snapshot.endpoint == nil {
+                lastError = "Embedded mode is available only after joining the tailnet."
+                return
+            }
         }
         lastError = nil
         requestedMode = mode
         store.saveMode(mode)
-        if mode == .embedded {
+        switch mode {
+        case .existingNetwork:
+            publishDirectRoutes()
+        case .embedded:
             routes = SelectedRoutes(mode: .embedded, values: [:])
             effectiveMode = .embeddedUnavailable
+        case .automatic:
+            // The node is unchanged, so current routes remain valid Automatic choices.
+            routes = SelectedRoutes(mode: .automatic, values: routes.values)
+            effectiveMode = Self.effectiveMode(for: .automatic, routes: routes.values)
         }
         await refresh()
     }
@@ -166,11 +175,22 @@ final class NetworkController: NetworkServiceProtocol {
             requestedMode = .automatic
             store.saveMode(.automatic)
         }
+        // With no embedded node, Automatic can only choose the existing network.
+        publishDirectRoutes()
         await refresh()
     }
 
     func handleForeground() async {
         await refresh()
+    }
+
+    private func publishDirectRoutes() {
+        var direct: [RouteTarget: SelectedRoute] = [:]
+        for target in targetsProvider() {
+            direct[target] = .existingNetwork
+        }
+        routes = SelectedRoutes(mode: requestedMode, values: direct)
+        effectiveMode = Self.effectiveMode(for: requestedMode, routes: direct)
     }
 
     private func handleNetworkPathChanged() async {
