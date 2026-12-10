@@ -867,6 +867,18 @@ final class PairingModelTests: XCTestCase {
         XCTAssertEqual(model.shellAttentionMessage, PairingModel.pendingAttentionMessage)
     }
 
+    func testAnInAppOpenThatStartsAnAttemptClearsTheLinkAwaitingApproval() async throws {
+        let model = pairingTestModel(service: FakePairingService(), store: InMemoryPairingIdentityStore())
+        await model.openLink(makeLink(), source: .external)
+        XCTAssertNotNil(model.linkAwaitingApproval)
+
+        await model.openLink(makeLink(), source: .inApp)
+
+        XCTAssertTrue(model.isPaired)
+        // Otherwise the stale link would ask to replace the identity just paired.
+        XCTAssertNil(model.linkAwaitingApproval)
+    }
+
     // MARK: - One attempt at a time (REQ-04)
 
     func testOverlappingOpensReserveOneAttemptAndRedeemOnlyItsOwnLink() async throws {

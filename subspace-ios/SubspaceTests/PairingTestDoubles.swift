@@ -119,6 +119,22 @@ struct TestPasteboard: PasteboardReading {
     @MainActor func readString() -> String? { value }
 }
 
+/// Counts reads, so a test can check that the clipboard was not touched.
+@MainActor
+final class CountingPasteboard: PasteboardReading {
+    let value: String?
+    private(set) var reads = 0
+
+    init(value: String?) {
+        self.value = value
+    }
+
+    func readString() -> String? {
+        reads += 1
+        return value
+    }
+}
+
 struct TestDeviceLabelProvider: DeviceLabelProviding {
     let label: String
     @MainActor func deviceLabel() -> String { label }
@@ -258,7 +274,8 @@ final class FailingPairingIdentityStore: PairingIdentityStore, @unchecked Sendab
 func pairingTestModel(
     service: FakePairingService,
     store: any PairingIdentityStore,
-    monotonicClock: TestMonotonicClock = TestMonotonicClock()
+    monotonicClock: TestMonotonicClock = TestMonotonicClock(),
+    pasteboard: any PasteboardReading = TestPasteboard(value: nil)
 ) -> PairingModel {
     PairingModel(
         service: service,
@@ -266,7 +283,7 @@ func pairingTestModel(
         wallClock: TestWallClock(now: pairingTestNow),
         monotonicClock: monotonicClock,
         sleeper: TestSleeper(monotonicClock: monotonicClock),
-        pasteboard: TestPasteboard(value: nil),
+        pasteboard: pasteboard,
         deviceLabelProvider: TestDeviceLabelProvider(label: "iPhone (Test Phone)")
     )
 }

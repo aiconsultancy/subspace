@@ -385,6 +385,8 @@ final class PairingModel {
             return
         }
 
+        // This link supersedes one still waiting for approval.
+        linkAwaitingApproval = nil
         await startAttempt { model, token in
             await model.startPairing(with: parsed, token: token)
         }.value
