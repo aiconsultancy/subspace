@@ -607,6 +607,63 @@ final class PairingModelTests: XCTestCase {
         XCTAssertEqual(service.deletedKeyReferences, ["previous-key"])
     }
 
+    func testConfirmedPairingWithAnUndeletablePendingRecordNeverResumesIt() async throws {
+        let store = FailingPairingIdentityStore()
+        store.failPendingDelete = true
+        let service = FakePairingService()
+        let model = pairingTestModel(service: service, store: store)
+
+        await model.openLink(makeLink())
+
+        guard case .cleanupFailed = model.state else {
+            return XCTFail("Expected cleanup state, got \(model.state)")
+        }
+        let confirmed = try XCTUnwrap(try store.loadConfirmedIdentity())
+        XCTAssertEqual(try store.loadPendingRecord()?.identity.concluded, true)
+
+        // A restart must not resume the concluded attempt.
+        let restartedService = FakePairingService()
+        let restarted = pairingTestModel(service: restartedService, store: store)
+        await restarted.restoreOnLaunch()
+        XCTAssertTrue(restartedService.redeemCalls.isEmpty)
+        XCTAssertTrue(restartedService.confirmCalls.isEmpty)
+        guard case .cleanupFailed = restarted.state else {
+            return XCTFail("Expected cleanup state, got \(restarted.state)")
+        }
+
+        store.failPendingDelete = false
+        await restarted.retryCleanup()
+        XCTAssertEqual(restarted.state, .paired(confirmed))
+        XCTAssertNil(try store.loadPendingRecord())
+        XCTAssertTrue(restartedService.deletedKeyReferences.isEmpty)
+    }
+
+    func testAbandonedPairingWithAnUndeletablePendingRecordKeepsARetryableCleanup() async throws {
+        let store = FailingPairingIdentityStore()
+        store.failPendingDelete = true
+        let service = FakePairingService(
+            redeemOutcomes: [.inviteUnusable(apiDate: baseNow)],
+            confirmOutcomes: [.unauthorisedWithCheckedToken(apiDate: baseNow)]
+        )
+        let model = pairingTestModel(service: service, store: store)
+
+        await model.openLink(makeLink())
+
+        guard case .cleanupFailed = model.state else {
+            return XCTFail("Expected cleanup state, got \(model.state)")
+        }
+        XCTAssertEqual(try store.loadPendingRecord()?.identity.concluded, true)
+        XCTAssertEqual(try store.loadAbandonedKeyReferences(), ["fake-key-1"])
+
+        store.failPendingDelete = false
+        await model.retryCleanup()
+        guard case .inviteUnusable = model.state else {
+            return XCTFail("Expected inviteUnusable state, got \(model.state)")
+        }
+        XCTAssertNil(try store.loadPendingRecord())
+        XCTAssertTrue(service.deletedKeyReferences.isEmpty)
+    }
+
     // MARK: - Device revocation & Unpair (A-11, A-16, A-19, REQ-09)
 
     func testDeviceRevokedWipesIdentityAndDeletesKey() async throws {

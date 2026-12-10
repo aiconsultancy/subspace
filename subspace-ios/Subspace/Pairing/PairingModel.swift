@@ -110,7 +110,7 @@ final class PairingModel {
     private struct PendingCleanup {
         let scope: CleanupScope
         var references: Set<String>
-        let notice: PairingNotice
+        let notice: PairingNotice?
         var inviteUnusable = false
         let advice: String
     }
@@ -310,7 +310,9 @@ final class PairingModel {
     /// Starts a fresh 15-minute monotonic budget and resumes reconciling the pending identity (REQ-04).
     func checkAgain() async {
         transientBanner = nil
-        guard activeAttempt == nil, !isUnpairing, let record = try? store.loadPendingRecord() else {
+        guard activeAttempt == nil, !isUnpairing, pendingCleanup == nil,
+              let record = try? store.loadPendingRecord(), !isConcluded(record)
+        else {
             return
         }
         await startAttempt { model, token in
@@ -493,12 +495,29 @@ final class PairingModel {
     // MARK: - Private pairing flow
 
     private func loadInitialStateSync() {
-        if let pending = try? store.loadPendingIdentity() {
-            state = .confirming(
-                pending: pending,
-                statusMessage: "Confirming pairing with \(pending.api)…"
-            )
-            return
+        if let record = try? store.loadPendingRecord() {
+            guard isConcluded(record) else {
+                state = .confirming(
+                    pending: record.identity,
+                    statusMessage: "Confirming pairing with \(record.identity.api)…"
+                )
+                return
+            }
+            // A concluded attempt is never resumed: finish removing its record instead.
+            do {
+                try store.deletePendingRecord()
+            } catch {
+                pendingCleanup = PendingCleanup(
+                    scope: .pendingRecord,
+                    references: [],
+                    notice: nil,
+                    advice: Self.concludedCleanupAdvice
+                )
+                state = .cleanupFailed(
+                    message: "\(Self.concludedCleanupAdvice) Some of this device's pairing data could not be removed. Try again."
+                )
+                return
+            }
         }
         if let confirmed = try? store.loadConfirmedIdentity() {
             state = .paired(confirmed)
@@ -715,6 +734,42 @@ final class PairingModel {
         }
     }
 
+    /// Marks a confirmed or abandoned attempt concluded, so no launch resumes it, then deletes its
+    /// record (and with it the raw invite). A failed deletion keeps a retryable cleanup state.
+    private func concludePendingRecord(
+        _ record: PendingPairingRecord,
+        notice: PairingNotice?,
+        inviteUnusable: Bool
+    ) async {
+        var concluded = record
+        concluded.identity.concluded = true
+        try? store.savePendingRecord(concluded)
+        await runCleanup(
+            PendingCleanup(
+                scope: .pendingRecord,
+                references: [],
+                notice: notice,
+                inviteUnusable: inviteUnusable,
+                advice: Self.concludedCleanupAdvice
+            )
+        )
+    }
+
+    private static let concludedCleanupAdvice = "Pairing has finished, but its pending record could not be removed from secure storage."
+
+    /// An attempt is over once it is marked so, or once its key is the confirmed key or listed as
+    /// abandoned, which covers a marker that could not be saved.
+    private func isConcluded(_ record: PendingPairingRecord) -> Bool {
+        if record.identity.concluded {
+            return true
+        }
+        let reference = record.identity.deviceKey.keyReference
+        if let confirmed = try? store.loadConfirmedIdentity(), confirmed.deviceKey.keyReference == reference {
+            return true
+        }
+        return ((try? store.loadAbandonedKeyReferences()) ?? []).contains(reference)
+    }
+
     private enum ConfirmStepResult {
         case done
         case continueRetrying
@@ -754,8 +809,6 @@ final class PairingModel {
                 )
                 return .done
             }
-            try? store.deletePendingRecord()
-
             // REQ-04: delete abandoned pending keys and the replaced key only once a later
             // pairing is confirmed. A key that cannot be deleted stays listed for the next try.
             var obsolete = (try? store.loadAbandonedKeyReferences()) ?? []
@@ -771,7 +824,11 @@ final class PairingModel {
                 }
             }
 
-            state = .paired(confirmed)
+            await concludePendingRecord(
+                PendingPairingRecord(identity: pending, rawLink: link.rawLink),
+                notice: nil,
+                inviteUnusable: false
+            )
             return .done
 
         case .deviceRevoked:
@@ -792,10 +849,10 @@ final class PairingModel {
                 )
                 return .done
             }
-            try? store.deletePendingRecord()
             // A replacement that fails returns to the identity still stored on this device.
-            restoreOrFailUnpaired(
-                PairingNotice(
+            await concludePendingRecord(
+                PendingPairingRecord(identity: pending, rawLink: link.rawLink),
+                notice: PairingNotice(
                     kind: .error,
                     message: "This invite can no longer be used. Request a new pairing link from Desktop and try again."
                 ),

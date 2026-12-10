@@ -11,6 +11,8 @@ struct PendingPairingIdentity: Codable, Equatable, Sendable {
     let deviceLabel: String
     var inviteRefusedAsUnusable: Bool
     var redemptionSettled: Bool
+    /// Set once the attempt has been confirmed or abandoned, so no launch ever resumes it.
+    var concluded = false
 
     var trustMode: PairingTrustMode {
         PairingTrustMode(caFingerprint: caFingerprint)

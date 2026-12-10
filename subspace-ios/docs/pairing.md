@@ -82,6 +82,11 @@ retry or manage the lifecycle budget; `PairingModel` does.
 - After `GET /api/v1/me` succeeds, the confirmed identity is saved before the
   pending record or any earlier key is deleted. If that save fails, the app
   keeps the pending identity, says so and offers **Check again**.
+- Once an attempt is confirmed or abandoned, its pending record is marked
+  concluded and then deleted, which discards the raw invite. If the deletion
+  fails, the app keeps the confirmed identity and a **Try again** cleanup state.
+  Launch never resumes a concluded record: one that is marked, or whose key is
+  the confirmed key or an abandoned key.
 - A replacement link is unlocked only after `pairing-invite-unusable` and a
   `GET /api/v1/me` 401 that the service reports as
   `unauthorisedWithCheckedToken`: the token used the profile's audience and the
