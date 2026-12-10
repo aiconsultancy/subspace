@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
 MAX_WIDTH_PX = 1600
@@ -318,14 +319,41 @@ def check_out_dir(out_dir: Path) -> None:
 
 
 def publish(staged: List[Path], out_dir: Path) -> List[Path]:
-    """Moves the staged screenshots into OUT. Called only after every device succeeded."""
+    """Replaces the device screenshots in OUT as one batch, restoring the originals if any step fails.
+
+    The copies and the originals sit in hidden folders inside OUT, so every os.replace stays on OUT's
+    filesystem and is atomic per file.
+    """
     out_dir.mkdir(parents=True, exist_ok=True)
-    published = []
-    for path in staged:
-        destination = out_dir / path.name
-        shutil.move(str(path), destination)
-        published.append(destination)
-    return published
+    destinations = [out_dir / path.name for path in staged]
+    for destination in destinations:
+        if destination.is_symlink() or (destination.exists() and not destination.is_file()):
+            raise RuntimeError(f"Refusing to replace a non-regular file: {destination}")
+    existing = {destination for destination in destinations if destination.exists()}
+    stage = out_dir / f".capture-stage-{uuid.uuid4().hex}"
+    backup = out_dir / f".capture-backup-{uuid.uuid4().hex}"
+    stage.mkdir()
+    backup.mkdir()
+    replaced: List[Path] = []
+    try:
+        for path in staged:
+            shutil.copy2(path, stage / path.name)
+        for destination in existing:
+            shutil.copy2(destination, backup / destination.name)
+        for path, destination in zip(staged, destinations):
+            os.replace(stage / path.name, destination)
+            replaced.append(destination)
+    except BaseException:
+        for destination in reversed(replaced):
+            if destination in existing:
+                os.replace(backup / destination.name, destination)
+            else:
+                destination.unlink()
+        raise
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+        shutil.rmtree(backup, ignore_errors=True)
+    return destinations
 
 
 def main() -> int:
@@ -392,10 +420,10 @@ def main() -> int:
                 work_dir=work_dir,
             )
             all_files.extend(files)
+        published = publish(all_files, out_dir)
     except (RuntimeError, subprocess.CalledProcessError, OSError, ValueError) as error:
         print(f"Capture failed: {error}. Results retained at {work_dir}", file=sys.stderr)
         return 1
-    published = publish(all_files, out_dir)
     shutil.rmtree(work_dir)
     for path in published:
         print(path)

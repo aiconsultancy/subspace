@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 from pathlib import Path
 from importlib.util import module_from_spec, spec_from_file_location
+import os
 import shutil
 import struct
 import sys
@@ -125,7 +126,7 @@ class CaptureChecks(unittest.TestCase):
             device.assert_not_called()
             self.assertFalse(out.exists())
 
-    def test_publish_moves_staged_files_and_creates_out_only_then(self):
+    def test_publish_replaces_the_staged_screenshots_and_leaves_no_staging_folders(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             staged = root / "staged"
@@ -134,8 +135,81 @@ class CaptureChecks(unittest.TestCase):
             shot.write_bytes(b"png")
             out = root / "evidence"
             self.assertEqual(capture.publish([shot], out), [out / "iphone-launch.png"])
-            self.assertFalse(shot.exists())
             self.assertEqual((out / "iphone-launch.png").read_bytes(), b"png")
+            self.assertEqual(sorted(path.name for path in out.iterdir()), ["iphone-launch.png"])
+
+    def test_publish_restores_every_original_when_a_later_replacement_fails(self):
+        real_replace = os.replace
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            staged = root / "staged"
+            staged.mkdir()
+            new = [staged / "iphone-shot.png", staged / "ipad-shot.png"]
+            for path in new:
+                path.write_bytes(b"new " + path.name.encode())
+            out = root / "evidence"
+            out.mkdir()
+            (out / "iphone-shot.png").write_bytes(b"old iphone")
+            (out / "ipad-shot.png").write_bytes(b"old ipad")
+            calls = []
+
+            def failing_second_replace(source, destination):
+                calls.append(destination)
+                if len(calls) == 2:
+                    raise OSError("disk full")
+                return real_replace(source, destination)
+
+            with patch.object(capture.os, "replace", side_effect=failing_second_replace):
+                with self.assertRaisesRegex(OSError, "disk full"):
+                    capture.publish(new, out)
+            self.assertEqual((out / "iphone-shot.png").read_bytes(), b"old iphone")
+            self.assertEqual((out / "ipad-shot.png").read_bytes(), b"old ipad")
+            self.assertEqual(sorted(path.name for path in out.iterdir()),
+                             ["ipad-shot.png", "iphone-shot.png"])
+
+    def test_publish_removes_a_new_file_it_already_replaced_when_a_later_step_fails(self):
+        real_replace = os.replace
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            staged = root / "staged"
+            staged.mkdir()
+            new = [staged / "iphone-shot.png", staged / "ipad-shot.png"]
+            for path in new:
+                path.write_bytes(b"new")
+            out = root / "evidence"
+            out.mkdir()
+            calls = []
+
+            def failing_second_replace(source, destination):
+                calls.append(destination)
+                if len(calls) == 2:
+                    raise OSError("disk full")
+                return real_replace(source, destination)
+
+            with patch.object(capture.os, "replace", side_effect=failing_second_replace):
+                with self.assertRaises(OSError):
+                    capture.publish(new, out)
+            self.assertEqual(list(out.iterdir()), [])
+
+    def test_publish_refuses_directories_and_symlinks_as_destinations(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            staged = root / "staged"
+            staged.mkdir()
+            shot = staged / "iphone-shot.png"
+            shot.write_bytes(b"new")
+            out = root / "evidence"
+            out.mkdir()
+            (out / "iphone-shot.png").mkdir()
+            with self.assertRaisesRegex(RuntimeError, "non-regular file"):
+                capture.publish([shot], out)
+            (out / "iphone-shot.png").rmdir()
+            target = root / "elsewhere.png"
+            target.write_bytes(b"keep")
+            (out / "iphone-shot.png").symlink_to(target)
+            with self.assertRaisesRegex(RuntimeError, "non-regular file"):
+                capture.publish([shot], out)
+            self.assertEqual(target.read_bytes(), b"keep")
 
     def test_malformed_simctl_output_fails_with_a_clear_error(self):
         with patch.object(capture.subprocess, "check_output", return_value="not json"):
