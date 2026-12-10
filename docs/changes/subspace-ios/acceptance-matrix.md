@@ -223,9 +223,11 @@ Both cases must restart the app while the identity is pending.
 
 1. Pair the iPhone over the embedded network, so an embedded route is available
    for fallback. Open Settings and select **Automatic**.
-2. Turn on the controlled 401 on the existing route, so the API answers HTTP 401
+2. Confirm the embedded node is stopped: Settings does not show the embedded
+   node as connected.
+3. Turn on the controlled 401 on the existing route, so the API answers HTTP 401
    over the existing network. Keep the embedded route available.
-3. Trigger an API request from the app.
+4. Trigger an API request from the app.
    - **Pass criteria:** the app reports a sign-in failure. It does not start the
      embedded node: Settings does not show the embedded node as connected, and
      Headscale shows no new connection from the phone during the attempt. The
