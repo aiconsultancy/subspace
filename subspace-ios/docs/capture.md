@@ -10,7 +10,14 @@ credentials).
 From `subspace-ios/`:
 
 ```sh
-make capture OUT=../docs/changes/<slug>/evidence
+make capture OUT=../docs/changes/<slug>/evidence/after
+```
+
+Keep the two states in separate folders beside their Capn specs and cards:
+
+```text
+docs/changes/<slug>/evidence/before/   captures from origin/main, review.json, review.png
+docs/changes/<slug>/evidence/after/    captures from this branch, review.json, review.png
 ```
 
 Options:
@@ -24,15 +31,19 @@ bar overrides (`9:41`, full battery, 4 cellular bars, 3 Wi-Fi bars), runs the
 names them `<device>-<shot>.png` (`iphone` or `ipad`), and downscales any image
 wider than 1600 px with `sips`. It creates or reuses the dedicated
 `Subspace Capture iPhone` and `Subspace Capture iPad` simulators and uninstalls
-the app before each run. `OUT` must be empty. Do not use these simulators for
-personal data. Each shot checks fixture mode and the iPad window's landscape
+the app before each run. Both devices' screenshots are staged in a temporary
+folder and copied into `OUT` only when both succeed, so a failed run leaves
+`OUT` as it was and a retry works. `OUT` may already hold other evidence, such
+as Capn specs and cards; a capture replaces only the PNGs with the same names.
+Do not use these simulators for personal data. Each shot checks fixture mode and the iPad window's landscape
 orientation. The exporter strips PNG EXIF metadata, corrects a portrait-buffer
 iPad image, and rejects images with the wrong dimensions for their device.
 
-For an existing UI, capture before and after in the same appearance. Obtain
-the before image from an `origin/main` build; if it predates the capture tool,
-use a suitable fixture-only capture setup in a separate authorised checkout.
-Keep both source images alongside the review card.
+For an existing UI, capture before and after in the same appearance into the
+`before/` and `after/` folders shown above. Obtain the before images from an
+`origin/main` build; if it predates the capture tool, use a suitable
+fixture-only capture setup in a separate authorised checkout. Keep both source
+images alongside the review card.
 
 ## Add a capture test
 
@@ -45,14 +56,14 @@ of the `Unit` and `Smoke` test plans.
 
 ## Prepare PR evidence with Capn
 
-From the repository root, render review cards from the PNGs under
-`docs/changes/<slug>/evidence/`:
+From the repository root, render a review card from the PNGs in one state's
+folder, `docs/changes/<slug>/evidence/before/` or `.../after/`:
 
 ```sh
-uv run tools/capn/capn.py docs/changes/<slug>/evidence/review.json docs/changes/<slug>/evidence/review.png
+uv run tools/capn/capn.py docs/changes/<slug>/evidence/after/review.json docs/changes/<slug>/evidence/after/review.png
 ```
 
-Keep the JSON spec beside the evidence so cards can be regenerated. Check each
+Keep each JSON spec beside its captures so cards can be regenerated. Check each
 card and source PNG at PR size before committing. Under **Screenshots**, embed
 the cards and link to their source captures with commit-pinned URLs (for example
 `https://github.com/aiconsultancy/subspace/blob/<sha>/docs/changes/<slug>/evidence/review.png?raw=true`).

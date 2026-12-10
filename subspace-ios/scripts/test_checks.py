@@ -83,6 +83,10 @@ class CaptureChecks(unittest.TestCase):
             self.assertEqual(run_main(None), 0)
             self.assertEqual(sorted(path.name for path in out.iterdir()),
                              ["ipad-shot.png", "iphone-shot.png"])
+            (out / "review.json").write_text("{}")
+            self.assertEqual(run_main(None), 0)
+            self.assertEqual(sorted(path.name for path in out.iterdir()),
+                             ["ipad-shot.png", "iphone-shot.png", "review.json"])
 
     def test_publish_moves_staged_files_and_creates_out_only_then(self):
         with tempfile.TemporaryDirectory() as temporary:

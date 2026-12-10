@@ -304,9 +304,6 @@ def main() -> int:
     out_dir = Path(out).expanduser()
     if not out_dir.is_absolute():
         out_dir = Path.cwd() / out_dir
-    if out_dir.is_dir() and any(out_dir.iterdir()):
-        print(f"OUT must be empty: {out_dir}", file=sys.stderr)
-        return 1
     work_dir = Path(tempfile.mkdtemp(prefix="subspace-ios-capture-"))
     staged_dir = work_dir / "staged"
     staged_dir.mkdir()
