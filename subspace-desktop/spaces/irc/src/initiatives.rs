@@ -17,7 +17,7 @@ use crate::hub::Hub;
 
 mod channels;
 mod picker;
-pub(crate) use channels::{ORG_HQ, channel_names};
+pub(crate) use channels::{ORG_HQ, channel_names, is_org_hq};
 
 pub(crate) use picker::{
     Picker, commands, dismiss_stale_picker, hint, navigator_controls, set_toolbar, units,

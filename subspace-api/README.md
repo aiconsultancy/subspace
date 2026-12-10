@@ -560,6 +560,7 @@ links.
 | `IRC_AUTH_HOOK_TOKEN`, `IRC_AUTH_HOOK_TOKEN_FILE`                                      | Bearer token of at least 32 printable bytes for Ergo's auth-script. Set one source.                                  |
 | `IRC_AUTH_ORGANISATION`                                                                | `<provider>:<organisation>` whose people the IRC server signs in, such as `entra:<tenant UUID>`.                     |
 | `IRC_AUTH_SERVERS`                                                                     | Comma-separated `host` or `host:port` of this IRC server, which credentials are bound to.                            |
+| `IRC_HQ_SERVER`                                                                       | Managed HQ endpoint from `IRC_AUTH_SERVERS`, with TLS port 6697 by default. Requires the IRC auth hook.           |
 | `WEB_DIR`                                                                              | Directory of the built [web app](#the-web-app), served at `/`. The image sets it; off when unset.                    |
 | `WEB_PUBLIC_ORIGIN`                                                                    | Browser app's HTTPS origin for Desktop pairing when it differs from the device token audience.                       |
 | `WEB_WORKOS_API_HOSTNAME`                                                              | Custom AuthKit domain for the [web app](#sign-in-settings-for-the-web-app). Needs `workos`.                          |
@@ -754,15 +755,16 @@ more than 660 seconds ahead, and its signature matches one of the hosts in
 ### Organisation headquarters
 
 The managed IRC server reads `GET /api/v1/irc/org-hq/roster` with its IRC hook
-token. The response carries the organisation's multi-fleet state and the
+token. The response carries the configured HQ server, the organisation's multi-fleet state and the
 IRC accounts eligible for the private room. It includes active administrators,
 fleet rear admirals and people named as owners, members or stakeholders of
 unarchived initiative branches.
 
 Signed-in members can read `GET /api/v1/me/irc-headquarters`. The API returns
-the first address in `IRC_AUTH_SERVERS` for eligible members of the hook's
-multi-fleet organisation, or a null server otherwise. It defaults to TLS
-port 6697 when that address has no port.
+the managed address configured in `IRC_HQ_SERVER` for eligible members of the
+hook's multi-fleet organisation, or a null server otherwise. Set it to the
+shared server's configured hostname and TLS port from `IRC_AUTH_SERVERS`.
+It defaults to port 6697 when the address has no port.
 
 ### `POST /api/v1/irc/authenticate`
 

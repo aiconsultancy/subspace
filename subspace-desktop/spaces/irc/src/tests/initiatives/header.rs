@@ -107,7 +107,9 @@ fn the_navigator_holds_the_picker_and_the_toolbar_keeps_its_actions(cx: &mut Tes
 
 #[gpui_kit::test]
 fn headquarters_is_a_destination_directly_below_comms(cx: &mut TestAppContext) {
-    let (board, hub, cx) = mount(cx, settings());
+    let mut saved = settings();
+    saved.networks[0].channels.push("#org-hq".into());
+    let (board, hub, cx) = mount(cx, saved);
     member_of_the_catalogue(&hub, cx);
     let room = crate::fixtures::channel("#org-hq");
     let row = crate::rows::row_key(&room);

@@ -11,7 +11,7 @@ Commands (as root, through `subspace-setup irc-server`):
   setup [options]   install or update the server (the default command)
   add FILE|-        add or update a fleet from its irc-bundle.json and restart Ergo
   remove SLUG       stop seeding a fleet's accounts (existing accounts remain)
-  refresh-hq        reconcile API administrator access to the private HQ
+  refresh-hq        reconcile the private HQ roster from the API
   ca                print the server's TLS certificate for fleets and desktops
   secret ACCOUNT    print a human account's password
   hq ACCOUNT        print the HQ channel if the account has access
@@ -270,13 +270,28 @@ def roster_accounts(roster):
 
 
 def hq_access(answers, fleet_count):
-    enabled = bool(answers.get("hqEnabled") or fleet_count > 1)
-    roster = read_api_roster(answers, "roster") if answers.get("authApiUrl") else None
+    existing = bool(answers.get("hqEnabled"))
+    enabled = existing or fleet_count > 1
+    try:
+        roster = read_api_roster(answers, "roster") if answers.get("authApiUrl") else None
+    except SetupError:
+        if enabled:
+            raise
+        say("HQ discovery is unavailable. The roster refresh will retry.")
+        return None
     if roster is not None:
         api_accounts = roster_accounts(roster)
         multiple = roster.get("multipleFleets")
         require(isinstance(multiple, bool), "The IRC auth API returned an invalid headquarters fleet count.")
-        enabled = enabled or multiple
+        server = roster.get("server")
+        if server is not None:
+            require(isinstance(server, dict) and isinstance(server.get("host"), str)
+                    and type(server.get("port")) is int and 1 <= server["port"] <= 65535,
+                    "The IRC auth API returned an invalid headquarters server.")
+            if (server["host"].lower(), server["port"]) != (
+                    answers["serverName"].strip("[]").lower(), answers["port"]):
+                return api_administrators(answers) if existing else None
+            enabled = enabled or multiple
     else:
         api_accounts = api_administrators(answers) if enabled else None
     if enabled:
@@ -291,11 +306,10 @@ def org_hq(answers, fleets, local_accounts, api_accounts):
     admiral = {bundle.get("rearAdmiral") or bundle["accounts"][0]["name"] for bundle in fleets.values()}
     admins = set(answers.get("hqAdmins", []))
     operators = set(answers["humans"]) if answers.get("hqAllOperators") else set()
-    assigned = {human for bundle in fleets.values() for human in bundle.get("humans", [])}
     # Existing local accounts are distinct identities from API-managed users.
     external = api_hq_accounts(api_accounts, local_accounts)
     return {"name": ORG_HQ, "topic": "Organisation headquarters",
-            "privateAccounts": sorted(admiral | admins | operators | assigned | external),
+            "privateAccounts": sorted(admiral | admins | operators | external),
             **({"apiAccounts": sorted(external)} if external else {})}
 
 
@@ -404,7 +418,8 @@ def replace_directory(path, *, copy_previous=False):
 @contextmanager
 def update_service(*state_files, install_source=False):
     previous_service = (ETC / "override.yaml").is_file()
-    previous = {path: path.read_text() if path.exists() else None for path in state_files}
+    receipt = STATE / "hq-applied.json"
+    previous = {path: path.read_text() if path.exists() else None for path in (*state_files, receipt)}
     starting = False
 
     def activate():
@@ -413,6 +428,7 @@ def update_service(*state_files, install_source=False):
             check_running_accounts()
         starting = True
         restart()
+        write_json(receipt, hq_seed())
 
     try:
         with ExitStack() as rollback:
@@ -471,15 +487,16 @@ def refresh_hq():
         return
     local = {row["name"] for row in read_json(ETC / "accounts.json")}
     seed = hq_seed()
+    applied = read_json(STATE / "hq-applied.json", None)
     current = set(seed.get("apiAccounts", []))
     desired = api_hq_accounts(api_accounts, local)
-    if seed and desired == current:
+    if seed and desired == current and applied == seed:
         return
     collisions = running_account_collisions(desired)
     if collisions:
         say(f"HQ skipped API members with local IRC credentials: {', '.join(sorted(collisions))}")
     safe = desired - collisions
-    if not seed or safe != current:
+    if not seed or safe != current or applied != seed:
         with update_service(STATE / "answers.json") as activate:
             render(answers, database(answers), safe)
             activate()
@@ -592,7 +609,7 @@ def add(source):
         answers["humans"] = sorted(set(answers["humans"]) | set(missing))
     with update_service(path, STATE / "answers.json") as activate:
         write_json(path, {**{key: bundle[key] for key in ("fleet", "accounts", "channels")},
-                          "rearAdmiral": rear, "humans": sorted(set(humans))})
+                          "rearAdmiral": rear})
         render(answers, database(answers), api_accounts)
         activate()
         write_json(STATE / "answers.json", answers)

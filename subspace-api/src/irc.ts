@@ -195,7 +195,7 @@ export function listedServer(
 }
 
 export const ircCredentialHandlers =
-  ({ credentialSecret: secret, servers, hook }: Config["irc"]) =>
+  ({ credentialSecret: secret, servers, headquartersServer, hook }: Config["irc"]) =>
   (
     handlers: import("effect/http-api/HttpApiBuilder").Handlers.FromGroup<
       typeof ircCredentialGroup
@@ -205,10 +205,9 @@ export const ircCredentialHandlers =
       .handle("ircHeadquarters", () =>
         Effect.gen(function* () {
           const member = yield* CurrentMember;
-          const server = servers[0];
           if (
             !hook ||
-            !server ||
+            !headquartersServer ||
             !member.username ||
             (member.keyCredential && !member.keyCredential.scopes.includes("irc"))
           ) {
@@ -221,7 +220,7 @@ export const ircCredentialHandlers =
             roster.organisationId === member.organisationId &&
             roster.multipleFleets &&
             roster.accounts.includes(member.username);
-          return { server: eligible ? { host: server.host, port: server.port ?? 6697 } : null };
+          return { server: eligible ? headquartersServer : null };
         }),
       )
       .handle("ircCredential", ({ payload }) =>
@@ -421,7 +420,7 @@ function headquarters(hook: Hook) {
   });
 }
 
-function orgHqRosterRoute(hook: Hook) {
+function orgHqRosterRoute(hook: Hook, server: Config["irc"]["headquartersServer"]) {
   return HttpRouter.add("GET", "/api/v1/irc/org-hq/roster", (request) =>
     Effect.gen(function* () {
       if (!hookAuthorized(request.headers.authorization, hook)) return hookUnauthorized();
@@ -436,7 +435,11 @@ function orgHqRosterRoute(hook: Hook) {
             },
           )
         : HttpServerResponse.jsonUnsafe(
-            { multipleFleets: roster.value.multipleFleets, accounts: roster.value.accounts },
+            {
+              server,
+              multipleFleets: roster.value.multipleFleets,
+              accounts: roster.value.accounts,
+            },
             { headers: noStore },
           );
     }),
@@ -494,6 +497,6 @@ export const ircAuthenticateLayer = (irc: Config["irc"]) =>
           irc.servers.map((server) => server.host),
         ),
         orgHqAdministratorsRoute(irc.hook),
-        orgHqRosterRoute(irc.hook),
+        orgHqRosterRoute(irc.hook, irc.headquartersServer),
       )
     : Layer.empty;

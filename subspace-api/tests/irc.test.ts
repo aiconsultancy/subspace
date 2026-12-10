@@ -171,7 +171,12 @@ describe("IRC configuration", () => {
   };
 
   test("nothing is on until configured, and the credential secret works alone", () => {
-    expect(config(base).irc).toEqual({ credentialSecret: null, servers: [], hook: null });
+    expect(config(base).irc).toEqual({
+      credentialSecret: null,
+      servers: [],
+      headquartersServer: null,
+      hook: null,
+    });
     const alone = config({
       ...base,
       ...servers,
@@ -186,6 +191,27 @@ describe("IRC configuration", () => {
     // Secrets stay out of logs and JSON.
     expect(JSON.stringify(full)).not.toContain(hookToken);
     expect(JSON.stringify(full)).not.toContain(Redacted.value(secret));
+  });
+
+  test("headquarters must be one configured IRC server with the organisation hook", () => {
+    expect(config(hook).irc.headquartersServer).toBeNull();
+    expect(config({ ...hook, IRC_HQ_SERVER: "IRC.EXAMPLE.COM" }).irc.headquartersServer).toEqual({
+      host: "irc.example.com",
+      port: 6697,
+    });
+    for (const address of [
+      "elsewhere.example.com",
+      "irc.example.com:6667",
+      "irc.example.com,irc.example.com",
+    ]) {
+      expect(() => config({ ...hook, IRC_HQ_SERVER: address })).toThrow(
+        "IRC_HQ_SERVER must name one",
+      );
+    }
+    const { IRC_AUTH_HOOK_TOKEN: _, IRC_AUTH_ORGANISATION: __, ...credentials } = hook;
+    expect(() => config({ ...credentials, IRC_HQ_SERVER: "irc.example.com" })).toThrow(
+      "IRC_HQ_SERVER must name one",
+    );
   });
 
   test("secrets can come from files, and short, empty or doubled secrets are refused", async () => {

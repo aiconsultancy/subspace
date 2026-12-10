@@ -128,6 +128,29 @@ fn the_account_joins_headquarters_on_its_own_server(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn headquarters_discovery_leaves_an_explicitly_saved_connection_alone(cx: &mut TestAppContext) {
+    let mut saved = settings();
+    let network = &mut saved.networks[0];
+    network.host = "127.0.0.2".into();
+    network.port = 6697;
+    network.tls = true;
+    network.nickname = "local-user".into();
+    let local = network.clone();
+    let (_board, hub, cx) = mount(cx, saved);
+    let api = Api::with_headquarters(&["127.0.0.1", "127.0.0.2"], Some("127.0.0.2"));
+    connect(&hub, &api, cx);
+    member_of(&hub, (Some(1), "user-ada"), fleets("127.0.0.1", None), cx);
+    settle(&hub, cx);
+    let networks = configured(&hub, cx);
+    assert!(api.asked().iter().any(|host| host == "127.0.0.2"));
+    let on_hq: Vec<_> = networks
+        .iter()
+        .filter(|network| network.host == "127.0.0.2")
+        .collect();
+    assert_eq!(on_hq, [&local]);
+}
+
+#[gpui_kit::test]
 fn saving_settings_keeps_the_account_s_network_running_as_it_was(cx: &mut TestAppContext) {
     let (_board, hub, cx) = mount(cx, settings());
     let api = Api::new(&["127.0.0.1"]);

@@ -157,16 +157,6 @@ impl Managed {
         self.headquarters.join_on(&mut self.networks);
     }
 
-    pub(crate) fn join_headquarters_on(&self, networks: &mut [NetworkConfig]) {
-        if self
-            .binding
-            .as_ref()
-            .is_some_and(|binding| binding.current())
-        {
-            self.headquarters.join_on(networks);
-        }
-    }
-
     /// What Settings shows, while the memberships read for `owner` are the
     /// verified person's. An account that is no longer the one signed in
     /// shows as nobody, at once, before the hub's next tick forgets it.

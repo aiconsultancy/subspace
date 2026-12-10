@@ -9,11 +9,12 @@ use subspace_api_client::{Error, HeadquartersServer};
 use subspace_client_irc::NetworkConfig;
 
 use crate::hub::Hub;
-use crate::initiatives::ORG_HQ;
+use crate::initiatives::{ORG_HQ, is_org_hq};
 use subspace_irc_core::endpoint::{Endpoint, comparable_host};
 use subspace_irc_core::managed::plan::{Server, same_endpoint};
 
 const REFRESH: Duration = Duration::from_secs(5 * 60);
+const RETRY: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 pub(super) struct Access {
@@ -41,12 +42,7 @@ impl Access {
             && let Some(network) = networks
                 .iter_mut()
                 .find(|network| endpoint.matches(network))
-            && !network.channels.iter().any(|entry| {
-                entry
-                    .split_whitespace()
-                    .next()
-                    .is_some_and(|name| name.eq_ignore_ascii_case(ORG_HQ))
-            })
+            && !network.channels.iter().any(|entry| is_org_hq(entry))
         {
             network.channels.push(ORG_HQ.into());
         }
@@ -64,6 +60,7 @@ impl Access {
     fn finish(&mut self, reply: Result<Option<HeadquartersServer>, Error>) -> bool {
         self.reading = false;
         let Ok(server) = reply else {
+            self.next = Some(Instant::now() + RETRY);
             return false;
         };
         let endpoint = server

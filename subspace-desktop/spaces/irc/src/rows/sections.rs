@@ -49,7 +49,7 @@ impl<'a> Sections<'a> {
         state: &'a IrcState,
         network: &Network,
         roster: &Roster,
-        fleet_network: bool,
+        (fleet_network, headquarters): (bool, bool),
     ) -> Self {
         let mut held: Vec<_> = state
             .buffers()
@@ -83,7 +83,14 @@ impl<'a> Sections<'a> {
             .collect();
         let channels = (&available, &joined, &joined_aliases);
         for (key, buffer) in held {
-            sections.place(Entry::Buffer(key, buffer), roster, fleet_network, channels);
+            let entry = Entry::Buffer(key, buffer);
+            if headquarters
+                && matches!(&key.target, Target::Channel(name) if name.eq_ignore_ascii_case(ORG_HQ))
+            {
+                sections.headquarters = Some(entry);
+            } else {
+                sections.place(entry, roster, fleet_network, channels);
+            }
         }
         for channel in listed {
             let key = BufferKey {
@@ -110,11 +117,6 @@ impl<'a> Sections<'a> {
         fleet_network: bool,
         (available, joined, joined_aliases): (&HashSet<String>, &HashSet<String>, &HashSet<&str>),
     ) {
-        if matches!(&entry.key().target, Target::Channel(name) if name.eq_ignore_ascii_case(ORG_HQ))
-        {
-            self.headquarters = Some(entry);
-            return;
-        }
         let fleets = roster.fleets();
         let section = match &entry.key().target {
             Target::Channel(name) => {

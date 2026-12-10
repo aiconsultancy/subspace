@@ -38,7 +38,7 @@ pub(super) fn apply(board: &mut Irc, hub: &Entity<Hub>, cx: &mut Context<Irc>) {
         .iter()
         .map(|network| (network.id.clone(), held.roster(&network.id, cx)))
         .collect();
-    let mut layout = rows::layout(state, &rosters, &held.fleets);
+    let mut layout = rows::layout(state, &rosters, &held.fleets, held.running_networks());
     if subspace_api_client::capabilities().initiative_channels
         && let Some(initiative) = held.initiatives.selected()
     {
@@ -66,17 +66,13 @@ pub(super) fn headquarters(board: &Irc, cx: &App) -> Vec<workspace::NavRow> {
         .headquarters
         .iter()
         .filter_map(|row| {
-            let buffer = board
-                .buffers
-                .get(&row.key)
-                .or_else(|| board.listed.get(&row.key))?;
+            let buffer = board.buffers.get(&row.key)?;
             let label = if board.headquarters.len() > 1 {
                 format!("HQ · {}", board.network_name(&buffer.network))
             } else {
                 "HQ".into()
             };
             let selected = !board.comms.active && board.dock.focused.as_ref() == Some(buffer);
-            let listed = board.listed.contains_key(&row.key);
             let (owner, buffer) = (board.me.clone(), buffer.clone());
             Some(
                 workspace::NavRow::new(row.key.clone(), label)
@@ -86,11 +82,7 @@ pub(super) fn headquarters(board: &Irc, cx: &App) -> Vec<workspace::NavRow> {
                     .trailing(trailing(board, row, cx))
                     .on_click(move |_, _, cx| {
                         _ = owner.update(cx, |board, cx| {
-                            if listed {
-                                crate::listing::join(board, &buffer, cx);
-                            } else {
-                                super::reveal(board, &buffer, cx);
-                            }
+                            super::reveal(board, &buffer, cx);
                         });
                     }),
             )

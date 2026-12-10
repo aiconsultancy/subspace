@@ -34,10 +34,11 @@ pub(super) fn network(
     state: &IrcState,
     network: &Network,
     (roster, lives): (&Roster, &Lives),
+    headquarters: bool,
     layout: &mut Layout,
 ) {
     let fleet_network = managed_network(roster, network);
-    let sections = Sections::of(state, network, roster, fleet_network);
+    let sections = Sections::of(state, network, roster, (fleet_network, headquarters));
     let mut groups = fleet_groups(network, (roster, lives), sections.fleets, layout);
     groups.extend(people_group(state, network, sections.people, layout));
     record_headquarters(layout, network, sections.headquarters);
@@ -73,7 +74,7 @@ fn extra_channels(
 ) -> Option<Group> {
     let (visible, hidden): (Vec<_>, Vec<_>) = rest.iter().partition(|entry| {
         !matches!(entry.key().target, subspace_client_irc::Target::Server)
-            && (!fleet_network || entry.joined())
+            && (!fleet_network || matches!(entry, Entry::Buffer(..)))
     });
     let rows: Vec<_> = visible
         .iter()

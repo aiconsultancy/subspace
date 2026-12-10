@@ -891,12 +891,13 @@ fleet restarts Ergo for a moment; agents reconnect on their own.
 
 Use one managed shared IRC server per organisation. The installer creates
 the private `#org-hq` room when that organisation adds its second fleet.
-The fleet bundles supply the rear admirals and their registered human IRC
-accounts. A configured Subspace IRC auth hook also grants access to active
+The fleet bundles supply the rear admirals' IRC accounts. A configured
+Subspace IRC auth hook also grants access to active
 organisation administrators, rear admirals and people named on unarchived
 initiative branches. It counts fleets across the organisation, including
-fleets on another server. Put the address of the shared server first in
-`IRC_AUTH_SERVERS`. The managed server checks the API roster every five
+fleets on another server. Set the API's `IRC_HQ_SERVER` to the managed shared
+server's hostname and TLS port, using an address in `IRC_AUTH_SERVERS`.
+The managed server checks the API roster every five
 minutes. Ergo restarts briefly when the grants change. After an API outage,
 the next successful check applies the current roster. To apply role changes sooner, run
 `sudo subspace-setup irc-server refresh-hq` on the shared server.
@@ -910,8 +911,9 @@ password or certificate credentials, resolve the name conflict before
 granting that account access. Run shared server setup with
 `--hq-all-operators` to also admit all human IRC accounts provisioned by
 the installer. Use `--no-hq-all-operators` to return to the default. Desktop
-shows **HQ** below **Comms** and autojoins it on the shared server for eligible
-signed-in accounts.
+shows **HQ** below **Comms**. It autojoins through the eligible signed-in
+account's connection to the nominated server. For a manually configured
+connection, add `#org-hq` to its autojoin list.
 
 An IRC server the installer does not manage works too, such as one in a
 container; see the next section.

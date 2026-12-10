@@ -5,7 +5,9 @@ use std::rc::Rc;
 
 use gpui_kit::SharedString;
 use subspace_api_client::model::MemberInitiative;
-use subspace_client_irc::{BufferKey, ConnectionStatus, ListedChannel, NetworkId, Target};
+use subspace_client_irc::{
+    BufferKey, ConnectionStatus, ListedChannel, NetworkConfig, NetworkId, Target,
+};
 use subspace_framework::dashboard::{Glyph, Group, ItemSearch, Row, SearchDoc, Tone};
 
 use crate::fleet::{NO_ROSTER, Roster};
@@ -69,9 +71,11 @@ impl Layout {
         self.groups = visible;
         for mut group in hidden {
             group.rows.retain(|row| {
-                self.buffers
-                    .get(&row.key)
-                    .is_some_and(|buffer| !state.is_retired(buffer))
+                self.listed.contains_key(&row.key)
+                    || self
+                        .buffers
+                        .get(&row.key)
+                        .is_some_and(|buffer| !state.is_retired(buffer))
             });
             self.hidden.push(group);
         }
@@ -96,11 +100,23 @@ impl Layout {
 }
 
 /// The fleet navigator and its destinations outside the fleet groups.
-pub(crate) fn layout(state: &IrcState, rosters: &Rosters, lives: &Lives) -> Layout {
+pub(crate) fn layout(
+    state: &IrcState,
+    rosters: &Rosters,
+    lives: &Lives,
+    configured: &[NetworkConfig],
+) -> Layout {
     let mut layout = Layout::default();
     for network in state.networks() {
         let roster = roster_of(rosters, &network.id);
-        groups::network(state, network, (roster, lives), &mut layout);
+        let headquarters = configured.iter().any(|config| {
+            config.id == network.id
+                && config
+                    .channels
+                    .iter()
+                    .any(|entry| crate::initiatives::is_org_hq(entry))
+        });
+        groups::network(state, network, (roster, lives), headquarters, &mut layout);
     }
     layout
 }

@@ -295,7 +295,8 @@ test("Entra registration, WorkOS membership and the IRC hook use the SQLite data
       IRC_CREDENTIAL_SECRET: "an example credential secret of at least 32 bytes",
       IRC_AUTH_HOOK_TOKEN: hookToken,
       IRC_AUTH_ORGANISATION: `entra:${entra.tenant}`,
-      IRC_AUTH_SERVERS: "irc.example.com:6697",
+      IRC_AUTH_SERVERS: "fleet.example.com:6697,irc.example.com:6697",
+      IRC_HQ_SERVER: "irc.example.com",
     });
     await Effect.runPromise(
       Layer.buildWithScope(
@@ -341,6 +342,7 @@ test("Entra registration, WorkOS membership and the IRC hook use the SQLite data
     expect(await administrators.json()).toEqual({ accounts: [] });
     expect((await call("/irc/org-hq/roster", token)).status).toBe(401);
     expect(await (await call("/irc/org-hq/roster", hookToken)).json()).toEqual({
+      server: { host: "irc.example.com", port: 6697 },
       multipleFleets: false,
       accounts: [],
     });
@@ -434,6 +436,7 @@ test("Entra registration, WorkOS membership and the IRC hook use the SQLite data
       ),
     );
     expect(await (await call("/irc/org-hq/roster", hookToken)).json()).toEqual({
+      server: { host: "irc.example.com", port: 6697 },
       multipleFleets: true,
       accounts: [member.username, "owner", "rear"],
     });
