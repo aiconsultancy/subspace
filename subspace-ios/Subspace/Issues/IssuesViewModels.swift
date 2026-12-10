@@ -75,6 +75,7 @@ public final class IssuesListViewModel {
     private var displayedFilters: IssueFilters?
     private var searchTask: Task<Void, Never>?
     private var quickJumpTask: Task<Void, Never>?
+    private var liveReads: [String: Task<IssueDetail, Error>] = [:]
 
     public init(
         service: any IssuesService,
@@ -362,6 +363,8 @@ public final class IssuesListViewModel {
         case .accessChanged:
             accessGeneration += 1
             let generation = accessGeneration
+            for task in liveReads.values { task.cancel() }
+            liveReads.removeAll()
             quickJumpRemoteMatches = nil
             for model in detailViewModelsById.values { model.invalidatePendingAccess() }
             await refresh()
@@ -397,8 +400,16 @@ public final class IssuesListViewModel {
             }
         case .issueChanged(let changed):
             let generation = accessGeneration
+            let existing = liveReads[changed.issueId]
+            let task = existing ?? Task { try await service.readIssue(id: changed.issueId) }
+            if existing == nil { liveReads[changed.issueId] = task }
+            defer {
+                if existing == nil, generation == accessGeneration {
+                    liveReads.removeValue(forKey: changed.issueId)
+                }
+            }
             do {
-                let latest = try await service.readIssue(id: changed.issueId)
+                let latest = try await task.value
                 guard generation == accessGeneration else { return }
                 recordUpdatedDetail(latest)
             } catch .notFound(let missingID) as IssueServiceError {

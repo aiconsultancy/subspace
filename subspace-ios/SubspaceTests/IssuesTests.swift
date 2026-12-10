@@ -16,6 +16,7 @@ private final class DelayedListService: IssuesService, @unchecked Sendable {
     private var shouldDelayRead = false
     private var pendingRead: CheckedContinuation<Void, Never>?
     private var listCalls = 0
+    private var readCalls = 0
     private var cancelList = false
     var isWaiting: Bool { lock.withLock { pending != nil } }
     func excludeProject(_ id: String) { lock.withLock { excludedProjectID = id } }
@@ -23,6 +24,7 @@ private final class DelayedListService: IssuesService, @unchecked Sendable {
     func cancelNextList() { lock.withLock { cancelList = true } }
     var isReadWaiting: Bool { lock.withLock { pendingRead != nil } }
     var listCallCount: Int { lock.withLock { listCalls } }
+    var readCallCount: Int { lock.withLock { readCalls } }
     func releaseRead() {
         let continuation = lock.withLock {
             let value = pendingRead
@@ -81,6 +83,7 @@ private final class DelayedListService: IssuesService, @unchecked Sendable {
         try await base.loadMoreIssues(request)
     }
     func readIssue(id: String) async throws -> IssueDetail {
+        lock.withLock { readCalls += 1 }
         let detail = try await base.readIssue(id: id)
         let delay = lock.withLock {
             let result = shouldDelayRead
@@ -172,6 +175,28 @@ private final class DelayedWriteService: IssuesService, @unchecked Sendable {
 
 @MainActor
 final class IssuesTests: XCTestCase {
+    func testConcurrentLiveHintsCoalesceIssueReads() async throws {
+        let service = DelayedListService()
+        let model = IssuesListViewModel(service: service, tab: .all)
+        await model.load()
+        let event = IssueLiveEvent.issueChanged(IssueChangedEvent(
+            projectKey: "SUB", issueId: "issue-sub-101", identifier: "SUB-101", version: 4
+        ))
+        service.delayNextRead()
+        let first = Task { await model.handleLiveEvent(event) }
+        for _ in 0..<100 where !service.isReadWaiting { try await Task.sleep(for: .milliseconds(10)) }
+        guard service.isReadWaiting else {
+            first.cancel()
+            return XCTFail("Timed out waiting for the live read")
+        }
+        let second = Task { await model.handleLiveEvent(event) }
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(service.readCallCount, 1)
+        service.releaseRead()
+        await first.value
+        await second.value
+    }
+
     func testQuickJumpDebouncesRapidQueries() async throws {
         let service = DelayedListService()
         let model = IssuesListViewModel(service: service, tab: .all)
