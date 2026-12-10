@@ -419,16 +419,18 @@ def update_service(*state_files, install_source=False):
     previous_service = (ETC / "override.yaml").is_file()
     answers_path = STATE / "answers.json"
     receipt = STATE / "hq-applied.json"
-    previous = {path: path.read_text() if path.exists() else None for path in (*state_files, answers_path)}
-    starting = False
+    previous_answers = read_json(answers_path)
+    previous = {path: path.read_text() if path.exists() else None for path in state_files}
+    attempted = None
+    first_start_error = None
 
     def activate(answers):
-        nonlocal starting
+        nonlocal attempted
         if previous_service:
             check_running_accounts()
         # A later refresh must know a room may hold grants as soon as Ergo can serve it.
         write_json(answers_path, answers)
-        starting = True
+        attempted = answers
         restart()
 
     # Invalidate the previous receipt before any change, including one whose
@@ -439,18 +441,33 @@ def update_service(*state_files, install_source=False):
             rollback.enter_context(replace_directory(ETC, copy_previous=True))
             if install_source:
                 rollback.enter_context(replace_directory(SOURCE))
-            yield activate
+            try:
+                yield activate
+            except BaseException as error:
+                if previous_service or attempted is None or not attempted.get("authApiUrl"):
+                    raise
+                # The new container may have started. Keep its configuration for the timer to reconcile.
+                first_start_error = error
     except BaseException:
         for path, saved in previous.items():
             if saved is not None:
                 write_private(path, saved)
             else:
                 path.unlink(missing_ok=True)
-        if previous_service and starting:
+        if attempted is not None:
+            if previous_answers is not None:
+                if attempted.get("hqEnabled"):
+                    previous_answers["hqEnabled"] = True
+                write_json(answers_path, previous_answers)
+            else:
+                answers_path.unlink(missing_ok=True)
+        if previous_service and attempted is not None:
             say("Restored the previous IRC configuration. Restarting Ergo with it.")
             restart()
         raise
-    if starting:
+    if first_start_error is not None:
+        raise first_start_error
+    if attempted is not None:
         write_json(receipt, hq_seed())
 
 
@@ -488,14 +505,14 @@ def check_running_accounts():
 
 def refresh_hq():
     answers = read_json(STATE / "answers.json", {})
-    if not answers.get("authApiUrl"):
+    seed = hq_seed()
+    applied = read_json(STATE / "hq-applied.json", None)
+    if not answers.get("authApiUrl") and (not answers.get("hqEnabled") or applied == seed):
         return
     api_accounts = hq_access(answers, len(list((STATE / "fleets").glob("*.json"))))
     if api_accounts is None:
         return
     local = {row["name"] for row in read_json(ETC / "accounts.json", [])}
-    seed = hq_seed()
-    applied = read_json(STATE / "hq-applied.json", None)
     current = set(seed.get("apiAccounts", []))
     desired = api_hq_accounts(api_accounts, local)
     if seed and desired == current and applied == seed:
@@ -547,13 +564,17 @@ def setup(args):
     check(answers)
     api_accounts = hq_access(answers, len(list((STATE / "fleets").glob("*.json"))))
     run(HERE / "docker.sh")
+    api_refresh = bool(answers.get("authApiUrl"))
+    if api_refresh:
+        configure_hq_refresh(True)
     with update_service(install_source=True) as activate:
         shutil.copytree(PAYLOAD / "subspace-irc", SOURCE, ignore=shutil.ignore_patterns(".env", "__pycache__"))
         # No agents run here, but keep everyone but root and the operator off cloud metadata from the start.
         run(HERE / "lockdown.sh", "isolate", "--operator", answers["operator"], "--protect-metadata")
         render(answers, database(answers), api_accounts)
         activate(answers)
-    configure_hq_refresh(bool(answers.get("authApiUrl")))
+    if not api_refresh:
+        configure_hq_refresh(False)
     lockdown_id = ""
     if answers["lockdown"]:
         command = [HERE / "lockdown.sh", "apply", "--operator", answers["operator"], "--allow-port", str(answers["port"]),

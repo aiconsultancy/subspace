@@ -5354,6 +5354,53 @@ class IrcServerTests(unittest.TestCase):
             self.assertIsNone(irc_server.hq_access(answers, 1))
             self.assertEqual(irc_server.hq_access(answers, 2), {"admin"})
 
+    def test_a_failed_restart_keeps_hq_marked_for_the_next_refresh(self):
+        import irc_server
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            etc = path / "etc"
+            etc.mkdir()
+            override = etc / "override.yaml"
+            override.write_text("Previous service")
+            saved = path / "answers.json"
+            answers = {"authApiUrl": "https://subspace.example.com"}
+            fleet_setup.write_json(saved, answers)
+            failure = fleet_setup.SetupError("Restart interrupted")
+            with patch.object(irc_server, "STATE", path), patch.object(irc_server, "ETC", etc), \
+                    patch.object(irc_server, "check_running_accounts"), \
+                    patch.object(irc_server, "restart", side_effect=[failure, failure]):
+                with self.assertRaisesRegex(fleet_setup.SetupError, "Restart interrupted"):
+                    with irc_server.update_service() as activate:
+                        override.write_text("New service may hold HQ grants")
+                        activate({**answers, "hqEnabled": True})
+            self.assertTrue(fleet_setup.read_json(saved)["hqEnabled"])
+            self.assertEqual(override.read_text(), "Previous service")
+            self.assertFalse((path / "hq-applied.json").exists())
+
+    def test_refresh_removes_api_grants_after_interrupted_api_disablement(self):
+        import irc_server
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            etc = path / "etc"
+            etc.mkdir()
+            answers = {"hqEnabled": True, "hqAdmins": ["admin"]}
+            fleet_setup.write_json(path / "answers.json", answers)
+            fleet_setup.write_json(etc / "channels.json", [{"name": "#org-hq", "apiAccounts": ["member"]}])
+
+            def render(answers, db, accounts):
+                self.assertEqual(accounts, set())
+                fleet_setup.write_json(etc / "channels.json", [{"name": "#org-hq", "privateAccounts": ["admin"]}])
+
+            with patch.object(irc_server, "STATE", path), patch.object(irc_server, "ETC", etc), \
+                    patch.object(irc_server, "database", return_value=None), \
+                    patch.object(irc_server, "render", side_effect=render), patch.object(irc_server, "restart") as restart:
+                irc_server.refresh_hq()
+                irc_server.refresh_hq()
+                restart.assert_called_once()
+            self.assertEqual(fleet_setup.read_json(path / "hq-applied.json")["privateAccounts"], ["admin"])
+
     def test_api_outage_does_not_block_installing_the_first_fleet(self):
         import irc_server
 
