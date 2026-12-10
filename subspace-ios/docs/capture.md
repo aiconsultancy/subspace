@@ -31,7 +31,9 @@ bar overrides (`9:41`, full battery, 4 cellular bars, 3 Wi-Fi bars), runs the
 names them `<device>-<shot>.png` (`iphone` or `ipad`), and downscales any image
 wider than 1600 px with `sips`. It creates or reuses the dedicated
 `Subspace Capture iPhone` and `Subspace Capture iPad` simulators and uninstalls
-the app before each run. Both devices' screenshots are staged in a temporary
+the app before each run. Because those two capture simulators are shared across
+all worktrees on the host, parallel lanes must serialise `make capture` (for
+example under `lockf -k`). Both devices' screenshots are staged in a temporary
 folder, then added to `OUT` only when both succeed. A capture never overwrites a
 file. It refuses to start when `OUT` already holds an `iphone-*.png` or
 `ipad-*.png` file, comparing names ignoring case, and checks again just before
@@ -69,8 +71,10 @@ folder, `docs/changes/<slug>/evidence/before/` or `.../after/`:
 uv run tools/capn/capn.py docs/changes/<slug>/evidence/after/review.json docs/changes/<slug>/evidence/after/review.png
 ```
 
-Keep each JSON spec beside its captures so cards can be regenerated. Check each
-card and source PNG at PR size before committing. Under **Screenshots**, embed
+Keep each JSON spec beside its captures so cards can be regenerated. Open and
+visually inspect every exported PNG and review card at PR size before committing
+(confirming upright orientation, dark appearance and layout — reporting
+dimensions or exit status alone is not verification). Under **Screenshots**, embed
 the cards and link to their source captures with commit-pinned URLs (for example
 `https://github.com/aiconsultancy/subspace/blob/<sha>/docs/changes/<slug>/evidence/review.png?raw=true`).
 See [the Capn guide](../../tools/capn/README.md) for layout and callout rules.

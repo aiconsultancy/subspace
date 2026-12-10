@@ -42,8 +42,16 @@ app through the UI test runner. Area ownership is recorded in
 These targets build the shared core first; use `make lint-checks` for checks
 that do not require Cargo or Xcode.
 
+When running parallel worktrees, give each worktree its own simulator via
+`SIMULATOR_ID` instead of sharing the default booted simulator. If a UI test
+reproduces an already-fixed symptom or ignores newly compiled code, uninstall
+`com.example.subspace` (or erase that dedicated simulator) and clear
+`DerivedData` before debugging the source.
+
 ## Docs
 
 Update the relevant area document in the same commit when behaviour changes.
 For UI changes, follow [the screenshot capture guide](docs/capture.md) and
-include iPhone and iPad Capn evidence in the pull request.
+include iPhone and iPad Capn evidence in the pull request. Open and inspect
+every rendered PNG and Capn card visually (checking orientation, dark
+appearance and layout); dimensions or exit codes alone do not verify an image.
