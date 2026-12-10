@@ -11,6 +11,7 @@ use gpui_kit::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
 };
+use subspace_api_client::initiatives::repositories;
 use subspace_framework::client_github::model::{SectionDef, short_login};
 use subspace_framework::dashboard::action::{Intent, icon_button, menu_button};
 use subspace_framework::dashboard::list;
@@ -22,6 +23,7 @@ use subspace_framework::dashboard::workspace::{
 };
 use subspace_framework::dashboard::{Dashboard as _, Tokens, prefs};
 
+use crate::initiative::RepositoryGroup;
 use crate::model::{section_by_id, sections_of};
 use crate::{
     Github, MenuRequest, MenuTarget, SectionStatus, SwitchAccount, favourites, github_section_icon,
@@ -185,14 +187,37 @@ impl Github {
     /// The navigator: the views with their counts, the view's repositories,
     /// then the account in the footer.
     fn navigator(&self, cx: &mut Context<Self>) -> Navigator {
-        let mut navigator = Navigator::new("Pull requests")
+        let picker = self
+            .initiative
+            .button(&self.menu_anchors, cx, Self::initiative_controls);
+        let mut navigator = repositories::navigator(Navigator::new("Pull requests"), picker, cx)
             .section("Views")
             .rows(self.view_rows(cx));
+        navigator = self.repository_navigator(navigator, cx);
+        navigator.footer(self.account_footer(cx))
+    }
+
+    fn repository_navigator(&self, mut navigator: Navigator, cx: &Context<Self>) -> Navigator {
+        if self.initiative.visible(cx) {
+            let groups = RepositoryGroup::ALL
+                .into_iter()
+                .zip(self.initiative_repository_entries());
+            for (group, entries) in groups {
+                if !entries.is_empty() {
+                    navigator = navigator.section(group.label()).rows(
+                        entries
+                            .into_iter()
+                            .map(|entry| self.repository_row(entry, true, cx)),
+                    );
+                }
+            }
+            return navigator;
+        }
         let repositories = self.repository_rows(cx);
         if !repositories.is_empty() {
             navigator = navigator.section("Repositories").rows(repositories);
         }
-        navigator.footer(self.account_footer(cx))
+        navigator
     }
 
     /// One row per view; the current one is selected.
@@ -273,10 +298,7 @@ impl Github {
     /// Trailing: Refresh. The dock switches are the status bar's.
     fn toolbar(&self, cx: &mut Context<Self>) -> Toolbar {
         let toolbar = Toolbar::new("github-list-toolbar");
-        let toolbar = match self.navigator_open {
-            true => toolbar,
-            false => toolbar.leading(self.view_button(cx)),
-        };
+        let toolbar = self.view_controls(toolbar, cx);
         let toolbar = toolbar.leading(self.repositories_button(cx));
         let toolbar = match self.repository_filter_button(cx) {
             Some(clear) => toolbar.leading(clear),
@@ -287,6 +309,20 @@ impl Github {
             false => toolbar,
         };
         toolbar.trailing(Self::refresh_button(cx))
+    }
+
+    fn view_controls(&self, toolbar: Toolbar, cx: &mut Context<Self>) -> Toolbar {
+        if self.navigator_open {
+            return toolbar;
+        }
+        let toolbar = toolbar.leading(self.view_button(cx));
+        match self
+            .initiative
+            .button(&self.menu_anchors, cx, Self::initiative_controls)
+        {
+            Some(button) => toolbar.leading(button),
+            None => toolbar,
+        }
     }
 
     /// Whether the account picker sits in the toolbar: while the navigator,

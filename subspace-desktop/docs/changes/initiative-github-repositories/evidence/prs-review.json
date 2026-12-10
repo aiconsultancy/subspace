@@ -1,0 +1,20 @@
+{
+  "title": "Initiative repositories in PRs",
+  "description": "The shared initiative groups repositories above favourites. Review requested still shows personal PRs from across GitHub.",
+  "background": "#212730",
+  "crop": [
+    0,
+    38,
+    240,
+    485
+  ],
+  "panels": [
+    {
+      "image": "prs-before.png"
+    },
+    {
+      "image": "prs-after.png"
+    }
+  ],
+  "layout": "side-by-side"
+}

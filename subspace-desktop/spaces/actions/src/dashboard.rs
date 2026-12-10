@@ -93,14 +93,14 @@ impl Dashboard for Actions {
             .unwrap_or_default();
         let filters = saved_filters(cx);
         let client = services(cx).map(|s| Arc::new(Client::new(s.credentials.clone())));
-        let repos = services(cx)
-            .map(|s| s.config.repos.clone())
-            .unwrap_or_default();
+        let initiative = crate::initiative::attach(cx);
+        let repos = crate::initiative::repos(&initiative, cx);
         let tokens = Tokens::current(cx);
         Self {
             focus: cx.focus_handle(),
             client,
             repos,
+            initiative,
             accounts: Vec::new(),
             login: None,
             preferred_account: crate::load::saved_account(cx),
@@ -140,8 +140,9 @@ impl Dashboard for Actions {
             _prefs: cx.observe_global::<subspace_framework::dashboard::prefs::Prefs>(
                 Self::follow_account,
             ),
-            _config: cx
-                .observe_global::<subspace_framework::dashboard::Services>(Self::follow_repos),
+            _config: cx.observe_global::<subspace_framework::dashboard::Services>(
+                crate::initiative::follow_repos,
+            ),
         }
     }
 
@@ -151,6 +152,7 @@ impl Dashboard for Actions {
 
     fn activate(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.visible = true;
+        self.initiative.activate(cx);
         if self.loaded_at.is_none() {
             self.refresh_all(cx);
         }
@@ -172,6 +174,7 @@ impl Dashboard for Actions {
     }
 
     fn reload(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.initiative.refresh(cx);
         self.refresh_all(cx);
     }
 
@@ -213,6 +216,11 @@ impl Dashboard for Actions {
     fn commands(&self, cx: &Context<Self>) -> Vec<PaletteCommand> {
         let mut commands = vec![PaletteCommand::new("Filter Actions…", keys::Status).shortcut("s")];
         commands.extend(keys::write_commands(self.write_target()));
+        commands.extend(self.initiative.command(
+            self.weak.clone(),
+            cx,
+            crate::initiative::controls,
+        ));
         if let Some(repo) = panel::selected_repository(self).filter(|_| self.login.is_some()) {
             let repo = repo.to_owned();
             let board = cx.weak_entity();
@@ -242,7 +250,7 @@ impl Dashboard for Actions {
     fn modal(&self, _cx: &App) -> Option<Modal> {
         if self.pending.is_some() {
             Some(Modal::Dialog)
-        } else if self.filter_popup.is_some() {
+        } else if self.filter_popup.is_some() || self.menu_anchors.view().is_some() {
             Some(Modal::Menu)
         } else {
             self.menu.as_ref().map(|_| Modal::Menu)

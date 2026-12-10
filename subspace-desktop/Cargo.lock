@@ -10159,6 +10159,7 @@ dependencies = [
  "gpui-kit",
  "serde",
  "serde_json",
+ "subspace-api-client",
  "subspace-framework",
  "tempfile",
 ]
@@ -10540,6 +10541,7 @@ dependencies = [
  "serde",
  "serde_json",
  "similar 3.2.1",
+ "subspace-api-client",
  "subspace-client-fleet",
  "subspace-framework",
  "tempfile",

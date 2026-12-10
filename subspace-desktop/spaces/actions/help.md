@@ -9,7 +9,7 @@ GitHub behavior was not tested while this guide was written. -->
 ## Overview
 
 The Actions Space shows GitHub Actions workflow runs, deployments and releases
-for the repositories that you configure. You can inspect jobs and steps, read
+for the selected initiative's repositories and your favourites. You can inspect jobs and steps, read
 the log of a failed job, view the job dependency graph, and trigger, re-run,
 cancel, approve or reject after you confirm.
 
@@ -25,7 +25,8 @@ guide and the keyboard shortcuts. Copilot can read the same guide through
 1. Enable the board. Open **Settings > Boards > Actions**, turn on
    **Enabled**, and save. The Settings page states that Save applies the board
    choice without a restart.
-2. Choose the repositories to read: star them with **Repositories…** in the
+2. Select an **Initiative** when Subspace API is connected. To add favourites,
+   star repositories with **Repositories…** in the
    PRs board, add them under **Favourite repositories** in Settings, or set
    `repos` in the product's `config.json`. The list is shared by PRs, Copilot
    Agents and Actions, and the board follows changes without a restart.
@@ -44,8 +45,8 @@ Token permissions:
 - Approve and Reject also need deployment write access and reviewer rights for
   the environment.
 
-If no repository is a favourite, the board shows **No favourite repositories**
-and makes no request.
+When the initiative and favourites supply no repositories, the board shows
+**No favourite repositories**. Add favourites to start loading GitHub activity.
 
 ## Main view
 
@@ -135,7 +136,10 @@ wrap onto a second line.
 
 - Choose a row under **Views** to change view. The current view is
   highlighted.
-- The section under **Views** lists the groups of the list: **Workflows** in
+- The **Initiative** picker follows the selection in Channels, Issues and PRs.
+  Choose a repository under **Initiative repositories** or **Favourites** to
+  jump to its group. A linked favourite appears once with its star.
+- Without an initiative repository catalogue, the section under **Views** lists **Workflows** in
   **Runs** (**Statuses** when grouping is by status) and **Repositories** in
   **Deployments** and **Releases**. Each row shows the group's count, and the
   repository owner is left out unless two owners share a name. Choose a row to
@@ -143,7 +147,7 @@ wrap onto a second line.
   has no such section.
 - When the navigator is hidden, a menu named after the current view appears
   at the start of the toolbar. Use it, or the keys `1` to `4`, to change
-  view.
+  view. The initiative picker also moves into the toolbar.
 
 ### Filters
 

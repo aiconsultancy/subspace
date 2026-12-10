@@ -7,6 +7,7 @@
 //! the view menu lists them too, and the toolbar shows a clear button while a
 //! filter is set.
 
+use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::{Context, IntoElement as _, SharedString};
 use subspace_framework::dashboard::action::{Intent, action_button};
 use subspace_framework::dashboard::list::Group;
@@ -15,8 +16,8 @@ use subspace_framework::dashboard::panel::IconName;
 use subspace_framework::dashboard::repositories::is_favourite;
 use subspace_framework::dashboard::workspace::NavRow;
 
-use crate::Github;
 use crate::model::{RepoGroup, group_by_repo, group_key};
+use crate::{Github, initiative::RepositoryGroup};
 
 /// A view menu value that names a repository, then `owner/name`.
 pub(crate) const MENU_PREFIX: &str = "repo-filter:";
@@ -80,11 +81,32 @@ pub(crate) fn with_note(line: String, filter: Option<&str>) -> String {
 impl Github {
     /// The view's repositories, before the filter applies.
     pub(crate) fn repo_entries(&self) -> Vec<RepoEntry> {
-        let favourites = self
-            .favourites
-            .only
+        let favourites = (self.section != "open" && self.favourites.only)
             .then_some(self.favourites.list.as_slice());
         entries(&group_by_repo(self.section_items()), favourites)
+    }
+
+    pub(crate) fn initiative_repository_entries(
+        &self,
+    ) -> [Vec<RepoEntry>; RepositoryGroup::ALL.len()] {
+        let entries = self.repo_entries();
+        let mut sections = <[Vec<RepoEntry>; RepositoryGroup::ALL.len()]>::default();
+        for repo in self.open_repositories_scope() {
+            if self.section != "open" && self.favourites.only && !self.favourites.contains(&repo) {
+                continue;
+            }
+            let count = entries
+                .iter()
+                .find(|entry| entry.name.eq_ignore_ascii_case(&repo))
+                .map_or(0, |entry| entry.count);
+            sections[self.repository_group(&repo) as usize].push(RepoEntry { name: repo, count });
+        }
+        sections[RepositoryGroup::Other as usize].extend(
+            entries
+                .into_iter()
+                .filter(|entry| self.repository_group(&entry.name) == RepositoryGroup::Other),
+        );
+        sections
     }
 
     /// Filters the list to `repo`, or clears the filter when it is `repo`.
@@ -104,18 +126,31 @@ impl Github {
     pub(crate) fn repository_rows(&self, cx: &Context<Self>) -> Vec<NavRow> {
         self.repo_entries()
             .into_iter()
-            .map(|entry| {
-                let selected = is_filtered(self.repo_filter.as_deref(), &entry.name);
-                let name = entry.name.clone();
-                NavRow::new(format!("gh-repo:{}", entry.name), entry.name)
-                    .icon(IconName::BookMarked)
-                    .count(entry.count.to_string())
-                    .selected(selected)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.pick_repository(&name, cx);
-                    }))
-            })
+            .map(|entry| self.repository_row(entry, false, cx))
             .collect()
+    }
+
+    pub(crate) fn repository_row(
+        &self,
+        entry: RepoEntry,
+        stars: bool,
+        cx: &Context<Self>,
+    ) -> NavRow {
+        let selected = is_filtered(self.repo_filter.as_deref(), &entry.name);
+        let favourite = stars && self.favourites.contains(&entry.name);
+        let name = entry.name.clone();
+        let row = NavRow::new(format!("gh-repo:{}", entry.name), entry.name)
+            .icon(IconName::BookMarked)
+            .count(entry.count.to_string())
+            .selected(selected)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.pick_repository(&name, cx);
+            }));
+        if favourite {
+            row.trailing(Icon::from(IconName::Star).xsmall())
+        } else {
+            row
+        }
     }
 
     /// The view menu's repository options, after the views.

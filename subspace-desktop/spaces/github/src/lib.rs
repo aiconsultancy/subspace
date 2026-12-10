@@ -8,6 +8,7 @@ mod close_pull_request;
 mod detail;
 mod diff;
 mod favourites;
+mod initiative;
 mod inspector;
 mod layout;
 mod merge_pull_request;
@@ -36,6 +37,10 @@ use gpui_kit::{
     Pixels, Render, SharedString, Stateful, Styled as _, Subscription, Task, TestSupportExt as _,
     WeakEntity, Window, actions, div,
 };
+use initiative::RepositoryGroup;
+use subspace_api_client::initiatives::repositories::{
+    self as initiative_repositories, Picker as InitiativePicker,
+};
 use subspace_client_fleet::navigation::OpenCrewDiff;
 use subspace_framework::client_github::model::{
     GhItem, GhItemDetail, GhUser, ItemKind, PrState, ReviewEvent, SECTIONS, SectionDef, short_login,
@@ -49,6 +54,7 @@ use subspace_framework::dashboard::list::{
 };
 use subspace_framework::dashboard::menu::{Menu, MenuAnchors, MenuContents, MenuEvent, MenuOption};
 use subspace_framework::dashboard::panel::IconName;
+use subspace_framework::dashboard::repositories::is_favourite;
 use subspace_framework::dashboard::row_menu::{MenuCommand, MenuGroup, RowMenu};
 use subspace_framework::dashboard::workspace::{SpaceDock, SpaceDocks};
 use subspace_framework::dashboard::{
@@ -215,6 +221,26 @@ enum SectionRefresh {
     Manual,
 }
 
+/// Read identity lives apart from cached data, which search may evict
+/// while a section is loading.
+#[derive(Default)]
+struct AccountReads {
+    generation: u64,
+    sections: HashMap<&'static str, u64>,
+}
+
+impl AccountReads {
+    fn begin_section(&mut self, section: &'static str) -> u64 {
+        let read = self.sections.entry(section).or_default();
+        *read = read.wrapping_add(1);
+        *read
+    }
+
+    fn accepts_section(&self, generation: u64, section: &'static str, read: u64) -> bool {
+        self.generation == generation && self.sections.get(section) == Some(&read)
+    }
+}
+
 #[derive(Default)]
 struct Account {
     sections: HashMap<&'static str, SectionData>,
@@ -328,13 +354,15 @@ pub struct Github {
     client: Option<Arc<Client>>,
     /// The favourite repositories, which All open lists.
     favourites: favourites::Favourites,
+    initiative: InitiativePicker,
+    initiative_repos: Vec<String>,
     started: bool,
     accounts: Vec<String>,
     accounts_error: Option<String>,
     account: Option<String>,
     data: HashMap<String, Account>,
     // Read fences outlive the in-memory Account that a verified scope can evict.
-    read_generations: HashMap<String, u64>,
+    reads: HashMap<String, AccountReads>,
     section: &'static str,
     selections: HashMap<&'static str, SharedString>,
     list: ListState,
@@ -413,9 +441,73 @@ impl Github {
         section_by_id(self.section).map_or(ItemKind::Pr, |section| section.kind)
     }
 
-    /// The repositories `section` searches: the favourites for All open,
-    /// and for the others while Favourites only is on.
+    pub(crate) fn open_repositories_scope(&self) -> Vec<String> {
+        initiative_repositories::ordered(&self.initiative_repos, &self.favourites.list)
+    }
+
+    fn follow_initiative_repositories(&mut self, cx: &mut Context<Self>) {
+        let names = self.initiative.names(cx);
+        if self.initiative_repos == names {
+            self.rebuild(cx);
+            return;
+        }
+        self.initiative_repos = names.to_vec();
+        self.restrict_cached_open();
+        if self.section == "open"
+            && self.repo_filter.as_deref().is_some_and(|repo| {
+                !is_favourite(&self.initiative_repos, repo) && !self.favourites.contains(repo)
+            })
+        {
+            self.repo_filter = None;
+        }
+        self.reload_sections(&["open"], cx);
+    }
+
+    /// Old account caches can contain results for an initiative the person
+    /// has left. Keep the current repositories visible while refreshing.
+    pub(crate) fn restrict_cached_open(&mut self) {
+        let repositories = self.open_repositories_scope();
+        for account in self.data.values_mut() {
+            if let Some(open) = account.sections.get_mut("open") {
+                let before = open.items.len();
+                open.items
+                    .retain(|item| is_favourite(&repositories, &item.repo));
+                if open.items.len() != before {
+                    open.total = u32::try_from(open.items.len()).unwrap_or(u32::MAX);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn prioritise_repositories(
+        &self,
+        groups: &mut [subspace_framework::dashboard::list::Group],
+        cx: &App,
+    ) {
+        if !self.initiative.visible(cx) {
+            return;
+        }
+        groups.sort_by_key(|group| self.repository_group(group.name.as_ref()));
+    }
+
+    pub(crate) fn repository_group(&self, repo: &str) -> RepositoryGroup {
+        match () {
+            () if is_favourite(&self.initiative_repos, repo) => RepositoryGroup::Initiative,
+            () if self.favourites.contains(repo) => RepositoryGroup::Favourite,
+            () => RepositoryGroup::Other,
+        }
+    }
+
+    pub(crate) fn initiative_controls(&self) -> (&InitiativePicker, &MenuAnchors) {
+        (&self.initiative, &self.menu_anchors)
+    }
+
+    /// All open uses the initiative's repositories and favourites. The
+    /// personal views only narrow when the person sets Favourites only.
     fn section_scope(&self, section: &str) -> Option<Vec<String>> {
+        if section == "open" {
+            return Some(self.open_repositories_scope());
+        }
         let (list, only) = (&self.favourites.list, self.favourites.only);
         section_by_id(section).and_then(|section| section_repos(section, list, only))
     }
@@ -460,7 +552,8 @@ impl Github {
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         self.now = model::now_seconds();
         let account = self.account.clone().unwrap_or_default();
-        let groups = rows::groups(self.section_items(), &account, self.now);
+        let mut groups = rows::groups(self.section_items(), &account, self.now);
+        self.prioritise_repositories(&mut groups, cx);
         let mut groups = repo_filter::apply(groups, self.repo_filter.as_deref());
         search_index::append_retained(self, &mut groups);
         navigation::append(self, &mut groups);
@@ -550,6 +643,7 @@ impl Github {
                 account.unconfirm();
             }
         }
+        self.restrict_cached_open();
         if self.account.is_some() {
             self.rebuild(cx);
         }
@@ -664,7 +758,9 @@ impl Github {
         let account_key = login.to_lowercase();
         let account = self.data.entry(account_key.clone()).or_default();
         account.status.insert(section, SectionStatus::Loading);
-        let generation = self.read_generation(&account_key);
+        let reads = self.reads.entry(account_key.clone()).or_default();
+        let generation = reads.generation;
+        let read = reads.begin_section(section);
         let repos = self.section_scope(section);
         let started = Instant::now();
         let since = references::since(self);
@@ -672,17 +768,19 @@ impl Github {
         cx.spawn(async move |this, cx| {
             let fetch_login = login.clone();
             // The section's tick is taken as its request starts.
-            let (tick, result) = cx
+            let (tick, result, repos) = cx
                 .background_spawn(async move {
                     let tick = clock.tick();
-                    (
-                        tick,
-                        client.section(&fetch_login, section, repos.as_deref()),
-                    )
+                    let result = client.section(&fetch_login, section, repos.as_deref());
+                    (tick, result, repos)
                 })
                 .await;
             _ = this.update(cx, |this, cx| {
-                if this.read_generation(&account_key) != generation {
+                let current = this
+                    .reads
+                    .get(&account_key)
+                    .is_some_and(|reads| reads.accepts_section(generation, section, read));
+                if !current || this.section_scope(section) != repos {
                     return;
                 }
                 let account = this.data.entry(account_key).or_default();
@@ -708,10 +806,9 @@ impl Github {
     }
 
     fn read_generation(&self, account_key: &str) -> u64 {
-        self.read_generations
+        self.reads
             .get(account_key)
-            .copied()
-            .unwrap_or_default()
+            .map_or(0, |reads| reads.generation)
     }
 
     fn invalidate_for_reload(&mut self, cx: &mut Context<Self>) {
@@ -730,8 +827,8 @@ impl Github {
     }
 
     fn advance_read_generation(&mut self, account_key: String) {
-        let generation = self.read_generations.entry(account_key).or_default();
-        *generation = generation.wrapping_add(1);
+        let reads = self.reads.entry(account_key).or_default();
+        reads.generation = reads.generation.wrapping_add(1);
     }
 
     fn save_cache(&self, cx: &mut Context<Self>) {
@@ -1589,25 +1686,24 @@ impl Dashboard for Github {
     }
 
     fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let section = prefs::get(cx, SECTION_KEY)
-            .filter(|id| is_pr_section(id))
-            .and_then(|id| section_by_id(&id))
-            .map_or(default_section(ItemKind::Pr), |section| section.id);
         let menu_anchors = MenuAnchors::default();
         let assignee_anchor = menu_anchors.anchor("gh-assign", cx);
         let assignee_bottom_anchor = menu_anchors.anchor("gh-assign-bottom", cx);
+        let (initiative, initiative_repos) = initiative::attach(cx);
         Self {
             focus: cx.focus_handle(),
             weak: cx.entity().downgrade(),
             client: configured_client(cx),
             favourites: favourites::Favourites::new(cx),
+            initiative,
+            initiative_repos,
             started: false,
             accounts: Vec::new(),
             accounts_error: None,
             account: prefs::get(cx, ACCOUNT_KEY),
             data: HashMap::new(),
-            read_generations: HashMap::new(),
-            section,
+            reads: HashMap::new(),
+            section: saved_section(cx),
             selections: HashMap::new(),
             list: ListState::default(),
             search: Rc::new(ItemSearch::new([])),
@@ -1676,6 +1772,7 @@ impl Dashboard for Github {
     }
 
     fn activate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.initiative.activate(cx);
         self.start_detail_poll(window, cx);
         if let Some(diff) = self.diff.view() {
             diff.update(cx, DiffView::follow_crew);
@@ -1826,7 +1923,8 @@ impl Dashboard for Github {
         {
             return Some(Modal::Dialog);
         }
-        (self.menu.is_some() || self.favourites.is_open()).then_some(Modal::Menu)
+        (self.menu.is_some() || self.favourites.is_open() || self.menu_anchors.view().is_some())
+            .then_some(Modal::Menu)
     }
 
     fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1856,6 +1954,7 @@ impl Dashboard for Github {
     }
 
     fn reload(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.initiative.refresh(cx);
         if let Some(diff) = self.diff.view()
             && diff.read(cx).item().is_none()
         {
@@ -1944,7 +2043,10 @@ impl ListDashboard for Github {
     }
 
     fn empty_message(&self) -> (SharedString, SharedString) {
-        let (title, hint) = model::empty_message(self.section, self.favourites.scope());
+        let (title, hint) = model::empty_message(
+            self.section,
+            self.favourites.scope(self.section, &self.initiative_repos),
+        );
         (title.into(), hint.into())
     }
 
@@ -1996,7 +2098,10 @@ impl ListDashboard for Github {
 
     /// All open, or Favourites only, without favourites: add some.
     fn empty_actions(&self, cx: &mut Context<Self>) -> Option<Vec<AnyElement>> {
-        if !model::needs_favourites(self.section, self.favourites.scope()) {
+        if !model::needs_favourites(
+            self.section,
+            self.favourites.scope(self.section, &self.initiative_repos),
+        ) {
             return None;
         }
         let add = subspace_framework::dashboard::action::action_button(
@@ -2204,6 +2309,13 @@ impl Render for Github {
     }
 }
 
+fn saved_section(cx: &App) -> &'static str {
+    prefs::get(cx, SECTION_KEY)
+        .filter(|id| is_pr_section(id))
+        .and_then(|id| section_by_id(&id))
+        .map_or(default_section(ItemKind::Pr), |section| section.id)
+}
+
 /// The glyph of a view, in the navigator and on the view menu.
 fn github_section_icon(section: &str) -> IconName {
     match section {
@@ -2251,7 +2363,7 @@ impl Github {
     fn place_commands(&self, cx: &Context<Self>) -> Vec<PaletteCommand> {
         match self.diff.is_some() {
             true => self.diff_commands(cx),
-            false => self.list_commands(),
+            false => self.list_commands(cx),
         }
     }
 
@@ -2295,7 +2407,7 @@ impl Github {
 
     /// One command per pull request section (REQ-02: PRs only), then the
     /// favourites.
-    fn list_commands(&self) -> Vec<PaletteCommand> {
+    fn list_commands(&self, cx: &App) -> Vec<PaletteCommand> {
         let mut commands: Vec<PaletteCommand> = SECTIONS
             .iter()
             .enumerate()
@@ -2303,6 +2415,10 @@ impl Github {
             .map(|(index, section)| self.section_command(index, section))
             .collect();
         commands.extend(self.favourite_commands());
+        commands.extend(
+            self.initiative
+                .command(self.weak.clone(), cx, Self::initiative_controls),
+        );
         commands
     }
 

@@ -16,6 +16,7 @@ mod outcome;
 mod picker;
 mod read;
 mod remembered;
+pub mod repositories;
 #[cfg(any(test, feature = "test-support"))]
 mod testing;
 

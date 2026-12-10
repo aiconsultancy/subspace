@@ -26,10 +26,10 @@ pub(crate) fn render(this: &Actions, cx: &mut Context<Actions>) -> workspace::To
         let reference = truncated::text("actions-page-reference", open.label.clone())
             .text_size(tokens.secondary_size())
             .text_color(tokens.fg_strong);
-        return workspace::Toolbar::new("actions-page-toolbar")
+        let toolbar = workspace::Toolbar::new("actions-page-toolbar")
             .leading(back)
-            .leading(reference)
-            .trailing(refresh(cx));
+            .leading(reference);
+        return with_initiative(this, toolbar, cx).trailing(refresh(cx));
     }
     let toolbar = workspace::Toolbar::new("actions-list-toolbar");
     // The navigator holds the views; hidden, they stay one menu away.
@@ -38,12 +38,30 @@ pub(crate) fn render(this: &Actions, cx: &mut Context<Actions>) -> workspace::To
     } else {
         toolbar.leading(picker(this, Picker::View, cx))
     };
+    let toolbar = with_initiative(this, toolbar, cx);
     toolbar
         .leading(filter_popup::button(this, cx))
         .leading(picker(this, Picker::Account, cx))
         .leading(picker(this, Picker::Log, cx))
         .trailing(refresh(cx))
         .trailing(trigger(this))
+}
+
+fn with_initiative(
+    this: &Actions,
+    toolbar: workspace::Toolbar,
+    cx: &mut Context<Actions>,
+) -> workspace::Toolbar {
+    if this.docks.navigator {
+        return toolbar;
+    }
+    match this
+        .initiative
+        .button(&this.menu_anchors, cx, crate::initiative::controls)
+    {
+        Some(button) => toolbar.leading(button),
+        None => toolbar,
+    }
 }
 
 fn refresh(cx: &Context<Actions>) -> IconButton {
@@ -53,7 +71,10 @@ fn refresh(cx: &Context<Actions>) -> IconButton {
         IconName::RefreshCw,
         "Refresh",
     )
-    .on_click(cx.listener(|this, _, _, cx| this.refresh_all(cx)))
+    .on_click(cx.listener(|this, _, _, cx| {
+        this.initiative.refresh(cx);
+        this.refresh_all(cx);
+    }))
 }
 
 /// A menu button that opens its picker from its own anchor.

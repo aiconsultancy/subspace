@@ -69,9 +69,13 @@ fn poll_active(this: &mut Actions, cx: &mut Context<Actions>) {
 /// when no discovery or full load runs.
 pub(crate) fn refresh_runs(
     board: &mut Actions,
-    targets: Vec<RunTarget>,
+    mut targets: Vec<RunTarget>,
     cx: &mut Context<Actions>,
 ) {
+    targets.retain(|target| board.repos.contains(&target.repo));
+    if targets.is_empty() {
+        return;
+    }
     let (Some(client), Some(login)) = (board.client.clone(), board.login.clone()) else {
         return;
     };

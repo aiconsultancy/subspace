@@ -3,8 +3,10 @@
 Actions is an experimental board in the Subspace App. It is disabled by
 default in debug and release builds. Enable **Settings > Actions > Enabled**,
 and save. Alternatively set `{"boards":{"actions":true}}` in the
-product's `config.json`. The board reads the favourite repositories (`repos`):
-star them with **Repositories…** in the PRs board or add them in Settings.
+product's `config.json`. The board loads the selected initiative's linked
+repositories first, followed by favourites (`repos`). Star favourites with
+**Repositories…** in PRs or add them in Settings. The GitHub-only build reads
+the favourites.
 
 ## Layout
 
@@ -14,7 +16,7 @@ Actions uses the shared workspace shell
 
 | Zone | Source | Holds |
 | --- | --- | --- |
-| Navigator | `navigator.rs` | The title **Actions**; **Views** (Runs, Deployments, Releases, Flow) as rows that call `set_view`; the groups of the list on show (**Workflows**, **Statuses** or **Repositories**) with their counts, where a click unfolds, selects and scrolls to the group; the signed-in account as the footer. |
+| Navigator | `navigator.rs` | The title **Actions**, shared **Initiative** picker, **Views** rows, and repository or workflow groups with counts. A click unfolds, selects and scrolls to the matching group. The signed-in account appears in the footer. |
 | Tab strip | `open::tab_bar` | A tab named after the current view, then, once an item is opened, a closable tab for it (`Run <id>`). |
 | Toolbar | `toolbar::render` | Leading: the view menu (only while the navigator is hidden), **Filters**, the account picker and **Failed job log**. Trailing: **Trigger…**. The dock switches are the status bar's (`Dashboard::docks`). Leading controls wrap in a narrow pane; there is no overflow menu. |
 | Content | `view.rs`, `lanes.rs`, `open.rs` | The shared list, drawn with `list::render_under` under `workspace::pane_head`, with run rows' lanes from `ListDashboard::row_leading` and `row_trailing` (`lanes.rs`); the Flow graph in a `workspace::Pane`; or, while its tab shows, the opened item's page (`open::page`) at `workspace::READING_WIDTH_PX`. |

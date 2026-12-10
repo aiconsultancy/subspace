@@ -1,0 +1,20 @@
+{
+  "title": "Initiative repositories in Actions",
+  "description": "The selected initiative adds its linked repositories to the Actions list. A starred repo appears once.",
+  "background": "#212730",
+  "crop": [
+    0,
+    38,
+    240,
+    485
+  ],
+  "panels": [
+    {
+      "image": "actions-before.png"
+    },
+    {
+      "image": "actions-after.png"
+    }
+  ],
+  "layout": "side-by-side"
+}
