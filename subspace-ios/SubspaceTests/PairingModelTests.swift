@@ -1188,6 +1188,7 @@ final class PairingModelTests: XCTestCase {
         let message = try XCTUnwrap(notice?.message)
         XCTAssertTrue(message.contains("Certificate Trust Settings"))
         XCTAssertTrue(message.contains("never from this failed connection"))
+        XCTAssertTrue(message.contains("check the server certificate chain first"))
     }
 
     // MARK: - Expiry dual-clock deadline & secret redaction (task 09, REQ-12)

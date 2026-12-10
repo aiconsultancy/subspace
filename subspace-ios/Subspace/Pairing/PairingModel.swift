@@ -95,7 +95,7 @@ enum PairingLinkSource: Equatable, Sendable {
 final class PairingModel {
     static let expirySkewAllowanceSeconds: TimeInterval = 5 * 60
     static let sharedBudgetDuration: Duration = .seconds(15 * 60)
-    static let systemTrustAdvice = "If the deployment uses a private root certificate, install it from your deployment's administrator, never from this failed connection. If you install it by hand, enable it under Settings › General › About › Certificate Trust Settings. A root installed by device management needs no separate trust step."
+    static let systemTrustAdvice = "Ask your deployment's administrator to check the server certificate chain first. If the deployment uses a private root certificate, install it from your deployment's administrator, never from this failed connection. If you install it by hand, enable it under Settings › General › About › Certificate Trust Settings. A root installed by device management needs no separate trust step."
     static func unixSeconds(_ date: Date) -> UInt64 {
         let seconds = date.timeIntervalSince1970
         guard !seconds.isNaN, seconds > 0 else { return 0 }
