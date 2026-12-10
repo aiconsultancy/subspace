@@ -397,7 +397,9 @@ final class PairingModel {
         guard activeAttempt != nil else { return }
         stopActiveAttempt()
         guard case .success(let stored) = readPendingRecord() else { return }
-        if let pending = stored?.identity {
+        // A concluded attempt (confirmed, abandoned or revoked) has nothing left to confirm.
+        if let stored, !isConcluded(stored) {
+            let pending = stored.identity
             state = .unresolved(
                 pending: pending,
                 message: "Stopped confirming pairing. Your pending device identity has been kept safely.",

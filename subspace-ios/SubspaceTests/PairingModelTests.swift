@@ -812,11 +812,17 @@ final class PairingModelTests: XCTestCase {
         let pairing = model.approveLink(try XCTUnwrap(model.linkAwaitingApproval))
         await gate.waitForArrival()
         model.cancel()
+        // The new identity is already confirmed, so cancelling shows it, not "unresolved".
+        guard case .paired(let shown) = model.state else {
+            return XCTFail("Expected the confirmed identity after cancel, got \(model.state)")
+        }
+        XCTAssertEqual(shown.deviceKey.keyReference, "fake-key-1")
         let stateAfterCancel = model.state
         await gate.open()
         await pairing?.value
 
         XCTAssertEqual(model.state, stateAfterCancel)
+        XCTAssertNil(try store.loadPendingRecord())
     }
 
     func testAStaleCleanupNeverTouchesANewerAttemptsRecord() async throws {
@@ -868,12 +874,14 @@ final class PairingModelTests: XCTestCase {
         let pairing = model.approveLink(try XCTUnwrap(model.linkAwaitingApproval))
         await gate.waitForArrival()
         model.cancel()
-        let stateAfterCancel = model.state
+        // The attempt is already revoked, so cancelling returns to the stored identity.
+        XCTAssertEqual(model.state, .paired(previous))
         await gate.open()
         await pairing?.value
 
-        XCTAssertEqual(model.state, stateAfterCancel)
+        XCTAssertEqual(model.state, .paired(previous))
         XCTAssertNil(model.transientBanner)
+        XCTAssertNil(try store.loadPendingRecord())
     }
 
     func testUnpairStopsAnInFlightRedemptionLoop() async throws {
