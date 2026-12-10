@@ -4,6 +4,14 @@ Release Please adds an entry for each release of the Subspace Framework, from
 the conventional commits that touch `subspace-framework/`. See
 [Publishing the Framework](docs/publishing.md).
 
+## [0.18.0](https://github.com/aiconsultancy/subspace/compare/subspace-framework-v0.17.0...subspace-framework-v0.18.0) (2026-12-10)
+
+
+### Features
+
+* **desktop:** add Subspace initiative settings ([065f438](https://github.com/aiconsultancy/subspace/commit/065f43818e42b083843d078a0c69dea8591533fb))
+* **framework:** support account-dependent settings groups ([dbc9900](https://github.com/aiconsultancy/subspace/commit/dbc9900f9b9ef5f63953ffaf93b9dab813a9fb43))
+
 ## [0.17.0](https://github.com/aiconsultancy/subspace/compare/subspace-framework-v0.16.0...subspace-framework-v0.17.0) (2026-12-09)
 
 
