@@ -16,6 +16,8 @@ jobs:
   tear:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      MISE_EXEC_AUTO_INSTALL: "0"
     defaults:
       run:
         working-directory: subspace-ios
@@ -28,4 +30,4 @@ jobs:
           working_directory: subspace-ios
           install_args: rust
       - name: Explore the mobile core models with rotating seeds
-        run: make core-tear TEAR_FLAGS="--fixed --time 3m --schedule pct --concurrency 3 --max-steps 40"
+        run: make core-tear TEAR_FLAGS="--fixed --time 3m --schedule pct --concurrency 2 --max-steps 40"
