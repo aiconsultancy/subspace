@@ -286,9 +286,11 @@ public final class IssueDetailViewModel {
         let submittedDescription = draftDescription
         let submittedState = draftStateId
         let submittedAssignee = draftAssigneeId
+        let generation = accessGeneration
 
         do {
             let updated = try await service.updateIssue(request)
+            guard generation == accessGeneration else { return false }
             detail = updated
             let editedDuringSave = draftTitle != submittedTitle
                 || draftDescription != submittedDescription
@@ -306,6 +308,7 @@ public final class IssueDetailViewModel {
         } catch is CancellationError {
             return false
         } catch let error as IssueServiceError {
+            guard generation == accessGeneration else { return false }
             await handleWriteError(error, issueId: current.id, syncNonEditingFields: false)
             return false
         } catch {
@@ -325,8 +328,10 @@ public final class IssueDetailViewModel {
             expectedVersion: current.fields.version,
             stateId: stateId
         )
+        let generation = accessGeneration
         do {
             let updated = try await service.updateIssue(request)
+            guard generation == accessGeneration else { return false }
             detail = updated
             if !isEditing {
                 draftStateId = updated.fields.state.id
@@ -337,6 +342,7 @@ public final class IssueDetailViewModel {
         } catch is CancellationError {
             return false
         } catch let error as IssueServiceError {
+            guard generation == accessGeneration else { return false }
             await handleWriteError(error, issueId: current.id, syncNonEditingFields: true)
             return false
         } catch {
@@ -357,8 +363,10 @@ public final class IssueDetailViewModel {
             expectedVersion: current.fields.version,
             assigneeChange: change
         )
+        let generation = accessGeneration
         do {
             let updated = try await service.updateIssue(request)
+            guard generation == accessGeneration else { return false }
             detail = updated
             if !isEditing {
                 draftAssigneeId = updated.fields.assignee?.userId
@@ -369,6 +377,7 @@ public final class IssueDetailViewModel {
         } catch is CancellationError {
             return false
         } catch let error as IssueServiceError {
+            guard generation == accessGeneration else { return false }
             await handleWriteError(error, issueId: current.id, syncNonEditingFields: true)
             return false
         } catch {
@@ -402,8 +411,10 @@ public final class IssueDetailViewModel {
             body: validatedBody
         )
         let submittedDraft = commentDraft
+        let generation = accessGeneration
         do {
             let updated = try await service.addComment(request)
+            guard generation == accessGeneration else { return false }
             detail = updated
             if !isEditing {
                 syncDraftsFromDetail(updated)
@@ -415,6 +426,7 @@ public final class IssueDetailViewModel {
         } catch is CancellationError {
             return false
         } catch let error as IssueServiceError {
+            guard generation == accessGeneration else { return false }
             if case .failure(let failure) = error {
                 writeErrorMessage = failure.screenMessage
             } else {
@@ -460,6 +472,7 @@ public final class IssueDetailViewModel {
         issueId: String,
         syncNonEditingFields: Bool
     ) async {
+        let generation = accessGeneration
         switch error {
         case .staleVersion(let providedLatest):
             let reloaded: IssueDetail?
@@ -468,6 +481,7 @@ public final class IssueDetailViewModel {
             } else {
                 reloaded = try? await service.readIssue(id: issueId)
             }
+            guard generation == accessGeneration else { return }
             if let reloaded {
                 if isEditing, let base = editBase {
                     reconcileDrafts(base: base, latest: reloaded)

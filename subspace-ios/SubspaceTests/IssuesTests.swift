@@ -108,7 +108,9 @@ private final class DelayedWriteService: IssuesService, @unchecked Sendable {
     let base = FakeIssuesService.sample()
     private let lock = NSLock()
     private var pending: CheckedContinuation<Void, Never>?
+    private var excludedProjectID: String?
     var isWaiting: Bool { lock.withLock { pending != nil } }
+    func excludeProject(_ id: String) { lock.withLock { excludedProjectID = id } }
 
     func release() {
         let continuation = lock.withLock {
@@ -123,9 +125,24 @@ private final class DelayedWriteService: IssuesService, @unchecked Sendable {
             lock.withLock { pending = continuation }
         }
     }
-    func catalogue() async throws -> IssueCatalogue { try await base.catalogue() }
+    func catalogue() async throws -> IssueCatalogue {
+        let catalogue = try await base.catalogue()
+        let excluded = lock.withLock { excludedProjectID }
+        return IssueCatalogue(
+            projects: catalogue.projects.filter { $0.id != excluded },
+            assignees: catalogue.assignees, currentUser: catalogue.currentUser
+        )
+    }
     func listIssues(tab: IssueListTab, filters: IssueFilters) async throws -> IssueListResponse {
-        try await base.listIssues(tab: tab, filters: filters)
+        let response = try await base.listIssues(tab: tab, filters: filters)
+        let excluded = lock.withLock { excludedProjectID }
+        let groups = response.groups.map { group in
+            var group = group
+            group.rows.removeAll { $0.projectId == excluded }
+            return group
+        }
+        return IssueListResponse(groups: groups, myIssuesCount: response.myIssuesCount,
+                                 hiddenSubissuesCount: response.hiddenSubissuesCount)
     }
     func loadMoreIssues(_ request: IssuePageRequest) async throws -> IssuePageResponse {
         try await base.loadMoreIssues(request)
@@ -151,6 +168,28 @@ private final class DelayedWriteService: IssuesService, @unchecked Sendable {
 
 @MainActor
 final class IssuesTests: XCTestCase {
+    func testAccessChangeDiscardsInFlightWriteResponse() async throws {
+        let service = DelayedWriteService()
+        let list = IssuesListViewModel(service: service, tab: .all)
+        await list.load()
+        let detail = list.detailViewModel(for: "issue-sub-101")
+        await detail.load()
+        detail.beginEditing()
+        detail.draftTitle = "Saved before access changed"
+        let task = Task { await detail.saveEdits() }
+        for _ in 0..<100 where !service.isWaiting { try await Task.sleep(for: .milliseconds(10)) }
+        guard service.isWaiting else {
+            task.cancel()
+            return XCTFail("Timed out waiting for the write")
+        }
+        service.excludeProject("project-sub")
+        await list.handleLiveEvent(.accessChanged)
+        service.release()
+        _ = await task.value
+        XCTAssertNil(detail.detail)
+        XCTAssertNil(list.cachedDetail(for: "issue-sub-101"))
+    }
+
     func testCatalogueLoadsEvenWhenIssueListFails() async {
         let service = FakeIssuesService.sample()
         service.setNextListFailure(.network)
