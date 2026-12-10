@@ -65,6 +65,14 @@ class CheckPush(unittest.TestCase):
                                      "subspace-framework/prek.toml", "subspace-desktop/prek.toml",
                                      "subspace-web/prek.toml", "subspace-ios/prek.toml"), [])
 
+    def test_ios_core_paths_run_tear_models(self):
+        self.assertEqual(self.checks("subspace-ios/core/examples/tear_channels.rs"), [
+            ("subspace-ios", ("make", "lint-checks")),
+            ("subspace-ios", ("make", "core-tear")),
+        ])
+        self.assertNotIn(("subspace-ios", ("make", "core-tear")),
+                         self.checks("subspace-ios/Subspace/App/RootView.swift"))
+
     def test_ios_paths_run_non_xcode_checks(self):
         result = self.checks("subspace-ios/Subspace/App/RootView.swift")
         self.assertEqual(result, [("subspace-ios", ("make", "lint-checks"))])

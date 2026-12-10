@@ -34,6 +34,8 @@ def project_checks(paths):
         for file in files
     ):
         yield "subspace-ios", ("make", "lint-checks")
+    if any(file.parts[:2] == ("subspace-ios", "core") for file in files):
+        yield "subspace-ios", ("make", "core-tear")
 
     for project in RUST_PROJECTS:
         changed = [file for file in files if file.parts[0] == project]
