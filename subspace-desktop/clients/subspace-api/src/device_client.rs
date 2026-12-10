@@ -186,99 +186,84 @@ mod tests {
         format!("http://{}", listener.local_addr().unwrap())
     }
 
-    #[test]
-    fn signing_failure_does_not_open_a_connection() {
+    fn me_url(origin: &str) -> String {
+        format!("{origin}/api/v1/me")
+    }
+
+    /// A loopback listener that must never be connected to.
+    fn idle_listener() -> (TcpListener, String) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let origin = listener_origin(&listener);
+        (listener, origin)
+    }
+
+    /// An agent whose device key cannot sign, for requests to `origin`.
+    fn unsigned_agent(origin: &str) -> ureq::Agent {
         let auth = Arc::new(DeviceAuth {
             signer: Arc::new(UnavailableKey),
             fingerprint: "a".repeat(64),
             audience: "https://api.example.test".into(),
-            origin: url::Url::parse(&origin).unwrap().origin(),
+            origin: url::Url::parse(origin).unwrap().origin(),
         });
-        let agent: ureq::Agent = ureq::Agent::config_builder()
+        ureq::Agent::config_builder()
             .proxy(None)
             .middleware(move |request: Request<SendBody>, next: MiddlewareNext| {
                 auth.send(request, next)
             })
             .build()
-            .into();
-        let error = agent.get(format!("{origin}/api/v1/me")).call().unwrap_err();
-        assert_eq!(crate::route::blocking_failure(&error), Error::SigningFailed);
+            .into()
+    }
+
+    fn refused_before_connecting(agent: &ureq::Agent, url: &str, listener: &TcpListener) -> Error {
+        let error = agent.get(url).call().unwrap_err();
         assert_eq!(
             listener.accept().unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock
+            std::io::ErrorKind::WouldBlock,
+            "{url}"
+        );
+        crate::route::blocking_failure(&error)
+    }
+
+    #[test]
+    fn signing_failure_does_not_open_a_connection() {
+        let (listener, origin) = idle_listener();
+        let agent = unsigned_agent(&origin);
+        let url = me_url(&origin);
+        assert_eq!(
+            refused_before_connecting(&agent, &url, &listener),
+            Error::SigningFailed
         );
     }
 
     #[test]
     fn refuses_requests_to_another_origin_before_connecting() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let origin = listener_origin(&listener);
-        let auth = Arc::new(DeviceAuth {
-            signer: Arc::new(UnavailableKey),
-            fingerprint: "a".repeat(64),
-            audience: "https://api.example.test".into(),
-            origin: url::Url::parse("https://api.example.test")
-                .unwrap()
-                .origin(),
-        });
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .proxy(None)
-            .middleware(move |request: Request<SendBody>, next: MiddlewareNext| {
-                auth.send(request, next)
-            })
-            .build()
-            .into();
-        let error = agent.get(&origin).call().unwrap_err();
+        let (listener, origin) = idle_listener();
+        let agent = unsigned_agent("https://api.example.test");
+        let url = me_url(&origin);
         assert_eq!(
-            crate::route::blocking_failure(&error),
+            refused_before_connecting(&agent, &url, &listener),
             Error::InvalidRequest
-        );
-        assert_eq!(
-            listener.accept().unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock
         );
     }
 
     #[test]
     fn refuses_credentials_and_paths_outside_the_api_before_connecting() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
+        let (listener, origin) = idle_listener();
+        let agent = unsigned_agent(&origin);
         let address = listener.local_addr().unwrap();
-        let origin = listener_origin(&listener);
-        let auth = Arc::new(DeviceAuth {
-            signer: Arc::new(UnavailableKey),
-            fingerprint: "a".repeat(64),
-            audience: "https://api.example.test".into(),
-            origin: url::Url::parse(&origin).unwrap().origin(),
-        });
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .proxy(None)
-            .middleware(move |request: Request<SendBody>, next: MiddlewareNext| {
-                auth.send(request, next)
-            })
-            .build()
-            .into();
         for url in [
             format!("http://ada@{address}/api/v1/me"),
             format!("{origin}/"),
             format!("{origin}/api/v2/me"),
             format!("{origin}/api/v1"),
         ] {
-            let error = agent.get(&url).call().unwrap_err();
             assert_eq!(
-                crate::route::blocking_failure(&error),
+                refused_before_connecting(&agent, &url, &listener),
                 Error::InvalidRequest,
                 "{url}"
             );
         }
-        assert_eq!(
-            listener.accept().unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock
-        );
     }
 
     #[test]
@@ -317,7 +302,7 @@ mod tests {
             .build()
             .into();
         for _ in 0..2 {
-            agent.get(format!("{origin}/api/v1/me")).call().unwrap();
+            agent.get(me_url(&origin)).call().unwrap();
         }
         let requests = server.join().unwrap();
         let jtis: Vec<_> = requests
@@ -396,18 +381,7 @@ mod tests {
         let reply = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"userId\":\"person-1\",\"kind\":\"member\",\"displayName\":\"Ada\"}";
         let server =
             subspace_proxy_fixture::tls_destination_with_root("127.0.0.1", Some(reply)).await;
-        let ca =
-            subspace_client_route::PrivateCa::from_fingerprint(&server.ca_fingerprint).unwrap();
-        let key = Arc::new(Key(SigningKey::from_slice(&[7; 32]).unwrap()));
-        let certificate = device_token::certificate(key.as_ref()).unwrap();
-        let client = Client::with_device(
-            &format!("https://{}", server.address),
-            key,
-            &certificate,
-            "https://api.example.test",
-            Route::DirectVerified { ca: Some(ca) },
-        )
-        .unwrap();
+        let client = pinned_device(&server);
         let me = tokio::task::spawn_blocking(move || client.me())
             .await
             .unwrap()
@@ -422,13 +396,7 @@ mod tests {
             (b"HTTP/1.1 401 Unauthorized\r\nContent-Type: application/problem+json\r\nConnection: close\r\n\r\n{\"type\":\"about:blank\"}".as_slice(), Error::SignInNeeded),
         ] {
             let server = subspace_proxy_fixture::tls_destination_with_root("127.0.0.1", Some(body)).await;
-            let ca = subspace_client_route::PrivateCa::from_fingerprint(&server.ca_fingerprint).unwrap();
-            let key = Arc::new(Key(SigningKey::from_slice(&[7; 32]).unwrap()));
-            let certificate = device_token::certificate(key.as_ref()).unwrap();
-            let client = Client::with_device(
-                &format!("https://{}", server.address), key, &certificate,
-                "https://api.example.test", Route::DirectVerified { ca: Some(ca) },
-            ).unwrap();
+            let client = pinned_device(&server);
             let result = tokio::task::spawn_blocking(move || client.me()).await.unwrap();
             assert!(matches!(result, Err(error) if error == expected));
         }
