@@ -19,7 +19,10 @@
     "typecheck": "tsc --noEmit",
     "db:migrate": "bun scripts/migrate.ts",
     "db:generate": "drizzle-kit generate",
-    "openapi": "bun scripts/openapi.ts"
+    "openapi": "bun scripts/openapi.ts",
+    "test:tear": "TEAR_BUN=\"${TEAR_BUN:-$npm_execpath}\" bunx --no-install tear test --fixed --seed 1 --runs 50 --max-steps 20",
+    "test:tear:deep": "TEAR_BUN=\"${TEAR_BUN:-$npm_execpath}\" bunx --no-install tear test --fixed --schedule pct --concurrency 3 --runs 500 --max-steps 30",
+    "test:tear:nightly": "TEAR_BUN=\"${TEAR_BUN:-$npm_execpath}\" bunx --no-install tear test --schedule pct --concurrency 3 --max-steps 40 --json --out report.json"
   },
   "dependencies": {
     "@effect/platform-bun": "4.1.4",
@@ -33,6 +36,7 @@
     "saxes": "6.0.0"
   },
   "devDependencies": {
+    "@anomaly/tear": "0.3.0",
     "@types/bun": "1.4.4",
     "@types/pg": "8.23.1",
     "drizzle-kit": "1.0.0-rc.5",
