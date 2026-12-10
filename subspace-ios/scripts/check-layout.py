@@ -2,7 +2,39 @@
 import argparse
 import json
 from pathlib import Path
+import re
 import sys
+
+
+def capture_classes(root: Path) -> set[str]:
+    folder = root / "SubspaceUITests" / "Captures"
+    if not folder.is_dir():
+        return set()
+    classes = set()
+    for path in folder.glob("*.swift"):
+        classes.update(re.findall(r"\bclass\s+(\w+CaptureTests)\b", path.read_text()))
+    return classes
+
+
+def plan_entries(plan: Path, key: str) -> set[str]:
+    data = json.loads(plan.read_text())
+    return {name for target in data["testTargets"] for name in target.get(key, [])}
+
+
+def check_capture_plans(root: Path) -> list[str]:
+    classes = capture_classes(root)
+    if not classes:
+        return []
+    try:
+        selected = plan_entries(root / "TestPlans" / "Capture.xctestplan", "selectedTests")
+        skipped = plan_entries(root / "TestPlans" / "Smoke.xctestplan", "skippedTests")
+    except (OSError, json.JSONDecodeError, KeyError, TypeError, AttributeError) as error:
+        return [f"Capture test plans are invalid: {error}"]
+    errors = [f"Capture class is missing from TestPlans/Capture.xctestplan: {name}"
+              for name in sorted(classes - selected)]
+    errors += [f"Capture class is not skipped in TestPlans/Smoke.xctestplan: {name}"
+               for name in sorted(classes - skipped)]
+    return errors
 
 
 def check_layout(root: Path) -> list[str]:
@@ -45,6 +77,7 @@ def check_layout(root: Path) -> list[str]:
                 errors.append(
                     f"Swift file has {lines} non-blank lines (limit 1,200): {path.relative_to(root)}"
                 )
+    errors.extend(check_capture_plans(root))
     return errors
 
 

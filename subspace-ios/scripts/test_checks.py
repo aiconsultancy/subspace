@@ -173,6 +173,31 @@ class ProjectChecks(unittest.TestCase):
                 for error in check_links(root)
             ))
 
+    def test_capture_classes_must_be_selected_and_skipped_in_their_plans(self):
+        plans = {
+            "Capture.xctestplan": '{"testTargets":[{"selectedTests":%s}]}',
+            "Smoke.xctestplan": '{"testTargets":[{"skippedTests":%s}]}',
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            make_tree(root)
+            captures = root / "SubspaceUITests" / "Captures"
+            captures.mkdir(parents=True)
+            (captures / "LaunchCaptureTests.swift").write_text(
+                "final class LaunchCaptureTests: CaptureTestCase {}\n")
+            (root / "TestPlans" / "Capture.xctestplan").write_text(plans["Capture.xctestplan"] % '[]')
+            (root / "TestPlans" / "Smoke.xctestplan").write_text(plans["Smoke.xctestplan"] % '[]')
+            errors = check_layout(root)
+            self.assertIn("Capture class is missing from TestPlans/Capture.xctestplan: LaunchCaptureTests",
+                          errors)
+            self.assertIn("Capture class is not skipped in TestPlans/Smoke.xctestplan: LaunchCaptureTests",
+                          errors)
+            (root / "TestPlans" / "Capture.xctestplan").write_text(
+                plans["Capture.xctestplan"] % '["LaunchCaptureTests"]')
+            (root / "TestPlans" / "Smoke.xctestplan").write_text(
+                plans["Smoke.xctestplan"] % '["LaunchCaptureTests"]')
+            self.assertEqual(check_layout(root), [])
+
     def test_tier_and_subsystem_must_match(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
