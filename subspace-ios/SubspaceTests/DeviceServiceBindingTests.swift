@@ -20,6 +20,14 @@ private final class StubDeviceServices: IssuesClientProtocol, @unchecked Sendabl
     func ircCredential(endpoint: String, cancellation: Cancellation) async throws -> ManagedIrcCredential {
         throw ServiceError.NotFound
     }
+
+    func forgetIrcLogin(endpoint: String) throws {
+        throw ServiceError.Unknown
+    }
+
+    func retryIrcLogin(endpoint: String) throws {
+        throw ServiceError.Unknown
+    }
 }
 
 final class DeviceServiceBindingTests: XCTestCase {

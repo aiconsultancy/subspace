@@ -30,6 +30,8 @@ pub enum ServiceError {
     RootMismatch,
     #[error("The request could not be completed")]
     Unknown,
+    #[error("Too soon to ask again; try later")]
+    RetryLater,
 }
 
 pub(crate) fn service_error(error: Error) -> ServiceError {
@@ -91,17 +93,9 @@ impl IssuesClient {
         endpoint: String,
         cancellation: Arc<Cancellation>,
     ) -> Result<Arc<ManagedIrcCredential>, ServiceError> {
-        let endpoint = Endpoint::parse(&endpoint)
-            .filter(Endpoint::sendable)
-            .ok_or(ServiceError::Unknown)?;
-        let server = (endpoint.host.clone(), endpoint.port);
         let login = self
-            .logins
-            .lock()
-            .map_err(|_| ServiceError::Unknown)?
-            .entry(server)
-            .or_insert_with(|| Arc::new(ServerLogin::new(&endpoint)))
-            .clone();
+            .server_login(&endpoint, true)?
+            .ok_or(ServiceError::Unknown)?;
         let client = Arc::clone(&self.client);
         run_blocking(cancellation, move || {
             Ok(login
@@ -114,11 +108,51 @@ impl IssuesClient {
                 })
                 .map_err(|error| match error {
                     Unavailable::Api(error) => service_error(error),
-                    Unavailable::Expired | Unavailable::Waiting => ServiceError::Unknown,
+                    Unavailable::Waiting => ServiceError::RetryLater,
+                    Unavailable::Expired => ServiceError::Unknown,
                 }))
         })
         .await
         .map_err(|_| ServiceError::Unknown)?
+    }
+
+    /// Drops the cached managed login for `endpoint`, for when SASL rejected it.
+    pub fn forget_irc_login(&self, endpoint: String) -> Result<(), ServiceError> {
+        if let Some(login) = self.server_login(&endpoint, false)? {
+            login.forget();
+        }
+        Ok(())
+    }
+
+    /// Lets the next `irc_credential` ask the server now, without waiting out the back-off.
+    pub fn retry_irc_login(&self, endpoint: String) -> Result<(), ServiceError> {
+        if let Some(login) = self.server_login(&endpoint, false)? {
+            login.retry_now();
+        }
+        Ok(())
+    }
+}
+
+impl IssuesClient {
+    fn server_login(
+        &self,
+        endpoint: &str,
+        create: bool,
+    ) -> Result<Option<Arc<ServerLogin>>, ServiceError> {
+        let endpoint = Endpoint::parse(endpoint)
+            .filter(Endpoint::sendable)
+            .ok_or(ServiceError::Unknown)?;
+        let server = (endpoint.host.clone(), endpoint.port);
+        let mut logins = self.logins.lock().map_err(|_| ServiceError::Unknown)?;
+        if !create {
+            return Ok(logins.get(&server).cloned());
+        }
+        Ok(Some(
+            logins
+                .entry(server)
+                .or_insert_with(|| Arc::new(ServerLogin::new(&endpoint)))
+                .clone(),
+        ))
     }
 }
 

@@ -273,3 +273,23 @@ async fn managed_credential_keeps_its_password_secret() {
     assert_eq!(again.username(), "ada");
     assert_eq!(captured.lock().unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn a_forgotten_irc_login_is_not_reused_and_retrying_keeps_the_minimum_gap() {
+    let response = b"HTTP/1.1 200 OK\r\nDate: Sat, 10 Oct 2026 10:00:00 GMT\r\nConnection: close\r\n\r\n{\"account\":\"ada\",\"password\":\"sirc1.fixture-secret\",\"expiresAt\":\"2026-10-10T10:05:00Z\"}";
+    let (client, captured) = client(response).await;
+    let endpoint = "ircs://irc.example.test:6697";
+    client
+        .irc_credential(endpoint.into(), Cancellation::new())
+        .await
+        .unwrap();
+    client.forget_irc_login(endpoint.into()).unwrap();
+    client.retry_irc_login(endpoint.into()).unwrap();
+    assert!(matches!(
+        client
+            .irc_credential(endpoint.into(), Cancellation::new())
+            .await,
+        Err(ServiceError::RetryLater)
+    ));
+    assert_eq!(captured.lock().unwrap().len(), 1);
+}
