@@ -11,9 +11,12 @@ screenshots with its shell anatomy image before asking for review.
 
 Before merge, obtain and record the two independent reviews described in
 [Pull request review clearance](AGENTS.md#pull-request-review-clearance).
-Use medium effort or higher for both. A fresh, isolated read-only subagent or
-restricted CLI reviewer counts when it runs an allowed model under the
-conditions there.
+Use medium effort or higher for both, and record one row per review run under
+**Reviews**, including any that is not clear. A fresh, isolated read-only
+subagent or restricted CLI reviewer counts when it runs an allowed model under
+the conditions there, and it starts outside the PR's checkout so that no
+`AGENTS.md`, `CLAUDE.md`, rules, skills, MCP configuration or settings from the
+change load.
 
 The repository's review script is optional. If its launcher cannot start a
 model, run that model or another allowed model under the pairing rules through

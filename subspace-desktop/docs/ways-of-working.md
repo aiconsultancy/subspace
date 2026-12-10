@@ -98,7 +98,8 @@ it. The repository's pull request template
   diff, leave the review box unticked and mark the outcome N/A.
 - [ ] Before merging, two independent reviews from two different allowed models
   clear the final head at medium effort or higher. Record each review's model,
-  method and actual effort under **Reviews**. Fresh, isolated read-only
+  method and actual effort under **Reviews**, one row per review run, including
+  any that is not clear. Fresh, isolated read-only
   subagents and restricted CLI reviewers count.
   See [Pull request review clearance](../../AGENTS.md#pull-request-review-clearance)
   for the requirements and exceptions.
