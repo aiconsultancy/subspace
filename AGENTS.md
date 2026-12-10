@@ -195,17 +195,20 @@ listed exceptions.
 
 ## Pull request review clearance
 
-Before merging, obtain two independent, read-only reviews of the PR changes,
-each at medium effort or higher:
+Before merging, obtain two read-only reviews of the PR changes by two different
+models, each at medium effort or higher:
 
-- **First review** from one of: Gemini 4 Neon, GPT-6.2 Sol or Claude Opus 5.5.
-- **Second review** from one of: Gemini 4 Neon, GPT-6.2 Sol, Claude Opus 5.5,
-  GPT-6.1 Terra, Claude Sonnet 5.5, Gemini 4 Hydrogen or DeepSeek V4.1 Flash.
-  DeepSeek V4.1 Flash has no "medium" effort, so it runs at "high".
+- **First review:** Gemini 4 Neon, GPT-6.2 Sol or Claude Opus 5.5, in no
+  particular order. Over many PRs, rotate so each takes an even share.
+- **Second review:** prefer another of Gemini 4 Neon, GPT-6.2 Sol or Claude
+  Opus 5.5, different from the first review's model. Use GPT-6.1 Terra, Claude
+  Sonnet 5.5, Gemini 4 Hydrogen or DeepSeek V4.1 Flash only when none of those
+  three is available. DeepSeek V4.1 Flash has no "medium" effort, so it runs at
+  "high".
 
-The two reviews may use the same model, and may come from the agent that
-implemented the change. Each must run in a fresh subagent session under the
-same conditions as a third-party reviewer:
+Either review may come from the agent that implemented the change. Each must
+run in a fresh subagent session under the same conditions as a third-party
+reviewer:
 
 - no context from the implementation or from the other review;
 - a clean checkout of the PR head, never the implementation worktree;
