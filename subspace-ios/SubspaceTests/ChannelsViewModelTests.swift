@@ -81,6 +81,70 @@ final class ChannelsViewModelTests: XCTestCase {
         XCTAssertEqual(service.snapshot.networks[0].buffers[0].lines.count, 1)
     }
 
+    func testRefusedSendKeepsDraftAndOffersRetry() async {
+        let service = FakeChannelsService()
+        service.sendOutcome = .failed
+        let model = ChannelsViewModel(service: service)
+        let observation = Task { await model.observe() }
+        defer { observation.cancel() }
+        await waitUntil { !model.snapshot.networks.isEmpty }
+        model.selection = general
+        model.drafts[general] = "Refused"
+
+        await model.send(general)
+
+        XCTAssertEqual(model.drafts[general], "Refused")
+        XCTAssertEqual(model.error, "Could not send the message. Try again.")
+        XCTAssertFalse(model.sendIsUncertain(general))
+        XCTAssertTrue(model.canSubmit(general))
+    }
+
+    func testUncertainSendKeepsDraftWithoutOfferingRetry() async {
+        let service = FakeChannelsService()
+        service.sendOutcome = .uncertain
+        let model = ChannelsViewModel(service: service)
+        let observation = Task { await model.observe() }
+        defer { observation.cancel() }
+        await waitUntil { !model.snapshot.networks.isEmpty }
+        model.selection = general
+        model.drafts[general] = "Maybe sent"
+
+        await model.send(general)
+
+        XCTAssertEqual(model.drafts[general], "Maybe sent")
+        XCTAssertNil(model.error)
+        XCTAssertTrue(model.sendIsUncertain(general))
+        XCTAssertFalse(model.canSubmit(general))
+        await model.send(general)
+        XCTAssertEqual(service.sendAttempts, 1, "the same draft is not sent again")
+
+        model.drafts[general] = "Maybe sent, edited"
+        XCTAssertTrue(model.canSubmit(general))
+        XCTAssertTrue(model.sendIsUncertain(general), "the notice stays until the next send")
+        service.sendOutcome = .sent
+        await model.send(general)
+        XCTAssertEqual(service.sendAttempts, 2)
+        XCTAssertNil(model.drafts[general])
+        XCTAssertFalse(model.sendIsUncertain(general))
+    }
+
+    func testUncertainSendStaysInItsConversation() async {
+        let service = FakeChannelsService()
+        service.sendOutcome = .uncertain
+        let model = ChannelsViewModel(service: service)
+        let observation = Task { await model.observe() }
+        defer { observation.cancel() }
+        await waitUntil { !model.snapshot.networks.isEmpty }
+        model.drafts[general] = "Maybe sent"
+        model.drafts[member] = "Another"
+
+        await model.send(general)
+
+        XCTAssertTrue(model.sendIsUncertain(general))
+        XCTAssertFalse(model.sendIsUncertain(member))
+        XCTAssertTrue(model.canSubmit(member))
+    }
+
     func testReplyUsesServerMessageIDAndKeepsContextOnFailure() async throws {
         let service = FakeChannelsService()
         let model = ChannelsViewModel(service: service)
@@ -442,10 +506,11 @@ private final class RecordingChannelsService: ChannelsService {
             continuation.finish()
         }
     }
-    func send(_ text: String, to bufferID: String, replyTo: String?) async throws {
+    func send(_ text: String, to bufferID: String, replyTo: String?) async throws -> ChannelSendOutcome {
         messages[bufferID] = text
         replies[bufferID] = .some(replyTo)
         await withCheckedContinuation { pending[bufferID] = $0 }
+        return .sent
     }
     func markRead(_ bufferID: String) async throws { readBuffers.append(bufferID) }
     func addReaction(_ emoji: String, messageID: String, in bufferID: String) async throws {}

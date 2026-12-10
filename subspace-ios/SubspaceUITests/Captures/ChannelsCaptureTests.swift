@@ -1,12 +1,13 @@
 import XCTest
 
 final class ChannelsCaptureTests: CaptureTestCase {
-    private func launch(scroll: Bool = false) -> XCUIApplication {
+    private func launch(scroll: Bool = false, sendUncertain: Bool = false) -> XCUIApplication {
         XCUIDevice.shared.orientation = ProcessInfo.processInfo.environment["SUBSPACE_CAPTURE_DEVICE"] == "ipad"
             ? .landscapeLeft : .portrait
         let app = XCUIApplication()
         app.launchArguments = ["--uitesting-fixture", "--channels-fixture"]
         if scroll { app.launchArguments.append("-channels-scroll-testing") }
+        if sendUncertain { app.launchArguments.append("-channels-send-uncertain") }
         app.launch()
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS '#general'")).firstMatch.waitForExistence(timeout: 10))
         return app
@@ -66,6 +67,17 @@ final class ChannelsCaptureTests: CaptureTestCase {
         app.buttons["channel-send"].tap()
         XCTAssertTrue(app.staticTexts["Reply to Member"].waitForExistence(timeout: 5))
         shot("threaded-reply", app: app)
+    }
+
+    func test_capture_send_uncertain() {
+        let app = launch(sendUncertain: true)
+        open("#general", in: app)
+        let composer = app.textFields["channel-composer"]
+        composer.tap()
+        composer.typeText("Deploy finished on staging")
+        app.buttons["channel-send"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["channel-send-uncertain"].waitForExistence(timeout: 5))
+        shot("send-uncertain", app: app)
     }
 
     func test_capture_new_direct_message() {

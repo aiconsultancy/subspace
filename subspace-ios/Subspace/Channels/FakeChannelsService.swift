@@ -7,6 +7,8 @@ final class FakeChannelsService: ChannelsService {
 
     private(set) var snapshot: ChannelSnapshot
     var failSend = false
+    var sendOutcome = ChannelSendOutcome.sent
+    private(set) var sendAttempts = 0
     private var observers: [UUID: AsyncStream<ChannelSnapshot>.Continuation] = [:]
 
     init(snapshot: ChannelSnapshot = FakeChannelsService.example) {
@@ -29,12 +31,15 @@ final class FakeChannelsService: ChannelsService {
         for observer in observers.values { observer.yield(snapshot) }
     }
 
-    func send(_ text: String, to bufferID: String, replyTo: String?) async throws {
+    func send(_ text: String, to bufferID: String, replyTo: String?) async throws -> ChannelSendOutcome {
+        sendAttempts += 1
         if failSend { throw Failure.send }
+        guard sendOutcome == .sent else { return sendOutcome }
         update(bufferID) { buffer in
             let id = UUID().uuidString
             buffer.lines.append(ChannelLine(id: id, author: "You", runs: [ChannelRun(text: text)], messageID: id, replyTo: replyTo))
         }
+        return .sent
     }
 
     func addReaction(_ emoji: String, messageID: String, in bufferID: String) async throws {

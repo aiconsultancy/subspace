@@ -103,6 +103,13 @@ unknown. A successful write does not prove the server delivered the message.
 When the outcome arrives, the visible `lines()` window already holds the
 send's local echo or error line.
 
+`ChannelsService.send` returns the matching `ChannelSendOutcome`, and the
+screen treats a thrown error as `failed`. A sent draft is cleared. A
+failed send keeps the draft and asks the reader to try again. An uncertain send
+keeps the draft without offering a retry: the conversation shows that delivery
+is uncertain, and Send stays disabled for that draft until it is edited. The
+notice stays until the next send from that conversation.
+
 The FFI rejects channel and nick names that are empty, start with `:` or
 contain whitespace, control characters or commas. A channel key or username is
 one IRC parameter: no whitespace, no control character, no leading `:` and not
