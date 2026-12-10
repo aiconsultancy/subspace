@@ -216,7 +216,7 @@ struct PairingView: View {
         }
         .padding(24)
         .frame(maxWidth: .infinity)
-        .background(.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 16))
+        .background(PairingPalette.cardBackground, in: RoundedRectangle(cornerRadius: 16))
     }
 
     private func fetchingProfileCard(api: String) -> some View {
@@ -248,7 +248,7 @@ struct PairingView: View {
         }
         .padding(24)
         .frame(maxWidth: .infinity)
-        .background(.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 16))
+        .background(PairingPalette.cardBackground, in: RoundedRectangle(cornerRadius: 16))
     }
 
     private func expiryText(remaining: TimeInterval) -> String {
@@ -285,7 +285,7 @@ struct PairingView: View {
         }
         .padding(24)
         .frame(maxWidth: .infinity)
-        .background(.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 16))
+        .background(PairingPalette.cardBackground, in: RoundedRectangle(cornerRadius: 16))
     }
 
     private func unresolvedCard(
@@ -342,7 +342,7 @@ struct PairingView: View {
         }
         .padding(24)
         .frame(maxWidth: .infinity)
-        .background(.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 16))
+        .background(PairingPalette.cardBackground, in: RoundedRectangle(cornerRadius: 16))
     }
 
     private func cleanupCard(message: String) -> some View {
@@ -376,7 +376,7 @@ struct PairingView: View {
         }
         .padding(24)
         .frame(maxWidth: .infinity)
-        .background(.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 16))
+        .background(PairingPalette.cardBackground, in: RoundedRectangle(cornerRadius: 16))
     }
 
     private func storageErrorCard(message: String) -> some View {
@@ -410,7 +410,7 @@ struct PairingView: View {
         }
         .padding(24)
         .frame(maxWidth: .infinity)
-        .background(.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 16))
+        .background(PairingPalette.cardBackground, in: RoundedRectangle(cornerRadius: 16))
     }
 
     private func pairedSummaryCard(identity: ConfirmedPairingIdentity) -> some View {
@@ -431,7 +431,7 @@ struct PairingView: View {
         }
         .padding(24)
         .frame(maxWidth: .infinity)
-        .background(.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 16))
+        .background(PairingPalette.cardBackground, in: RoundedRectangle(cornerRadius: 16))
     }
 
     private func noticeCard(_ notice: PairingNotice) -> some View {
