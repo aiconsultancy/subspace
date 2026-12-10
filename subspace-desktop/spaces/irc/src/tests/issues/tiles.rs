@@ -150,7 +150,7 @@ fn an_issue_tile_shows_its_tracker_facts_and_progress(cx: &mut TestAppContext) {
         IssueState::new("Todo", StateType::Unstarted),
     )
     .with_markers(true, false)
-    .with_assignee(Some("aurora-lyra"))
+    .with_assignee(Some("aurora-lark"))
     .with_assignee_kind(Some("agent"))
     .with_assignee_rank(Some("captain"))
     .with_progress(Some(IssueProgress::new(1, 2)))
@@ -175,7 +175,7 @@ fn an_issue_tile_shows_its_tracker_facts_and_progress(cx: &mut TestAppContext) {
         for fact in [
             "ready for agents",
             "Tracker",
-            "assigned to captain aurora-lyra",
+            "assigned to captain aurora-lark",
             "1 of 2 done",
         ] {
             assert!(label.contains(fact), "{fact} in {label}");

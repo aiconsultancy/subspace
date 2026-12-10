@@ -39,7 +39,7 @@ pub(super) fn set_snapshot(
     settle(cx);
 }
 
-/// `#aurora-lyra` open as [`ship`] opens it, with its inspector's People
+/// `#aurora-lark` open as [`ship`] opens it, with its inspector's People
 /// tab, where the member list is.
 pub(super) fn ship_people(
     cx: &mut TestAppContext,
@@ -65,7 +65,7 @@ fn a_live_ship_channel_s_inspector_has_ship_thread_and_people_tabs(cx: &mut Test
     cx.update(|window, cx| {
         window.render_frame(cx);
         let tabs = window.find("workspace-inspector-tabs");
-        assert_eq!(tabs.label(), Some("#aurora-lyra details"));
+        assert_eq!(tabs.label(), Some("#aurora-lark details"));
         let tabs = window.within("workspace-inspector-tabs");
         assert!(tabs.try_find_by_label("Ship").is_some());
         assert!(tabs.try_find_by_label("Thread").is_some());
@@ -73,7 +73,7 @@ fn a_live_ship_channel_s_inspector_has_ship_thread_and_people_tabs(cx: &mut Test
         assert!(window.find("irc-inspector-ship").visible());
         assert_eq!(
             window.find("irc-inspector-captain").label(),
-            Some("aurora-lyra, captain, 3 of 4 crew busy"),
+            Some("aurora-lark, captain, 3 of 4 crew busy"),
             "the captain's icon carries the crew ring"
         );
     });
@@ -185,14 +185,14 @@ fn the_header_pill_and_the_ship_s_dot_follow_the_live_crew(cx: &mut TestAppConte
     cx.update(|window, _| {
         assert_eq!(
             window.find("irc-header-live").label(),
-            Some("Captain aurora-lyra: Lyra is working · 3 of 4 crew busy")
+            Some("Captain aurora-lark: Lark is working · 3 of 4 crew busy")
         );
     });
-    let dot = format!("irc-row-dot:{}", rows::row_key(&channel("#aurora-lyra")));
+    let dot = format!("irc-row-dot:{}", rows::row_key(&channel("#aurora-lark")));
     cx.update(|window, _| {
         assert_eq!(
             window.find(dot.clone()).label(),
-            Some("aurora-lyra: 3 crew working")
+            Some("aurora-lark: 3 crew working")
         );
     });
 }

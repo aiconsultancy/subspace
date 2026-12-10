@@ -49,7 +49,7 @@ mod tests {
             "target": Target::Channel(channel.into()),
             "msgid": null,
             "time": chrono::Utc::now(),
-            "from": "lyra",
+            "from": "lark",
         });
         Document {
             id: format!("msgid:{network}:{channel}"),

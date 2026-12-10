@@ -35,7 +35,7 @@ fn request_target(stream: &TcpStream) -> String {
 
 /// A loopback stream server that keeps every stream open, records each
 /// request target and sends one `agent-activity` event on a stream that
-/// subscribed to `example-lyra`.
+/// subscribed to `example-lark`.
 fn hold_streams() -> (FleetAddress, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
     let (listener, address) = loopback();
     let targets = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -49,10 +49,10 @@ fn hold_streams() -> (FleetAddress, std::sync::Arc<std::sync::Mutex<Vec<String>>
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
                  event: heartbeat\ndata: {\"at\":1}\n\n",
             );
-            if target.contains("agent=example-lyra") {
+            if target.contains("agent=example-lark") {
                 reply.push_str(concat!(
                     "event: agent-activity\ndata: ",
-                    r#"{"agentId":"example-lyra","turnId":"t1","generation":"g1","seq":7,"at":1,"change":{"type":"item","item":{"id":"i1","seq":7,"startedAt":1,"updatedAt":1,"kind":"text","status":"streaming","text":"hi"}}}"#,
+                    r#"{"agentId":"example-lark","turnId":"t1","generation":"g1","seq":7,"at":1,"change":{"type":"item","item":{"id":"i1","seq":7,"startedAt":1,"updatedAt":1,"kind":"text","status":"streaming","text":"hi"}}}"#,
                     "\n\n"
                 ));
             }
@@ -69,13 +69,13 @@ fn the_one_stream_reopens_with_the_watched_officer_and_without_it_after() {
     let (address, targets) = hold_streams();
     let feed = Feed::start_with(FleetClient::new(address, Secret::new(TOKEN)), quick());
     assert!(eventually(|| feed.link() == Link::Live));
-    assert!(feed.activity_news("example-lyra", 0).is_none());
-    feed.set_agents(["example-lyra".to_owned()].into());
+    assert!(feed.activity_news("example-lark", 0).is_none());
+    feed.set_agents(["example-lark".to_owned()].into());
     assert!(eventually(|| {
-        feed.activity_news("example-lyra", 0)
+        feed.activity_news("example-lark", 0)
             .is_some_and(|news| news.connection.is_some() && news.events.len() == 1)
     }));
-    let news = feed.activity_news("example-lyra", 0).unwrap();
+    let news = feed.activity_news("example-lark", 0).unwrap();
     assert_eq!(news.events[0].seq, 7);
     feed.set_agents(std::collections::BTreeSet::new());
     assert!(eventually(|| targets.lock().unwrap().len() == 3));
@@ -83,11 +83,11 @@ fn the_one_stream_reopens_with_the_watched_officer_and_without_it_after() {
         *targets.lock().unwrap(),
         [
             "/api/v1/events",
-            "/api/v1/events?agent=example-lyra",
+            "/api/v1/events?agent=example-lark",
             "/api/v1/events"
         ]
     );
-    assert!(feed.activity_news("example-lyra", 0).is_none());
+    assert!(feed.activity_news("example-lark", 0).is_none());
 }
 
 #[test]
@@ -198,7 +198,7 @@ fn slow_officer_streams() -> (FleetAddress, std::sync::Arc<std::sync::Mutex<Vec<
                                event: heartbeat\ndata: {\"at\":1}\n\n";
                 if target.starts_with("/api/v1/agents/") {
                     seen.lock().unwrap().push("snapshot".to_owned());
-                    let body = r#"{"agent":{"id":"example-lyra","role":"captain","backend":"opencode","collected":true},"turns":[],"cursor":{"generation":"g1","seq":0}}"#;
+                    let body = r#"{"agent":{"id":"example-lark","role":"captain","backend":"opencode","collected":true},"turns":[],"cursor":{"generation":"g1","seq":0}}"#;
                     let _ = stream.write_all(
                         format!(
                             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -229,19 +229,19 @@ fn the_snapshot_waits_for_the_officer_streams_headers_at_first_and_on_reconnect(
     let (address, log) = slow_officer_streams();
     let client = FleetClient::new(address, Secret::new(TOKEN));
     let feed = Feed::start_with(client.clone(), quick());
-    feed.set_agents(["example-lyra".to_owned()].into());
+    feed.set_agents(["example-lark".to_owned()].into());
     let mut join = ActivityJoin::new();
     let mut fetches = 0;
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
     // The view's loop: the fleet's state and news, then any wanted fetch.
     while fetches < 2 && std::time::Instant::now() < deadline {
         join.set_fleet_state(&FleetState::Followed(feed.link()));
-        if let Some(news) = feed.activity_news("example-lyra", join.next()) {
+        if let Some(news) = feed.activity_news("example-lark", join.next()) {
             join.absorb(news);
         }
         if join.start_fetch() {
             fetches += 1;
-            join.finish_fetch(client.activity("example-lyra", None));
+            join.finish_fetch(client.activity("example-lark", None));
         }
         std::thread::sleep(Duration::from_millis(10));
     }

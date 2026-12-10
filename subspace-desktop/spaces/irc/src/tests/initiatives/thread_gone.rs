@@ -62,7 +62,7 @@ fn open_reply<'a>(
 }
 
 fn evict_root(hub: &Entity<Hub>, cx: &mut VisualTestContext) {
-    let room = channel("#aurora-lyra");
+    let room = channel("#aurora-lark");
     inject(
         hub,
         (0..crate::state::LINE_CAP)

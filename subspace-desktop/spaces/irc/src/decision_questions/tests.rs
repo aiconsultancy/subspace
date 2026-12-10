@@ -9,9 +9,9 @@ fn only_an_authenticated_captain_can_open_a_decision_card() {
     let fleet = aurora();
     let roster = Roster::new([&fleet]);
     let mut line: Line = serde_json::from_value(json!({
-        "buffer": {"network": "fixture", "target": {"Channel": "#aurora-lyra"}},
+        "buffer": {"network": "fixture", "target": {"Channel": "#aurora-lark"}},
         "id": "message-id", "time": "2026-01-01T10:00:00Z",
-        "kind": "Privmsg", "from": "aurora-lyra", "account": "aurora-lyra",
+        "kind": "Privmsg", "from": "aurora-lark", "account": "aurora-lark",
         "text": "Decision requested: D-00003-SUB",
         "highlight": false, "own": false
     }))

@@ -53,7 +53,7 @@ pub(super) fn populated(cx: &mut TestAppContext) -> (Entity<Irc>, &mut VisualTes
                 buffer: query("mira"),
             },
             Event::Joined {
-                buffer: query("aurora-lyra"),
+                buffer: query("aurora-lark"),
             },
             Event::Line(line),
         ],
@@ -72,16 +72,16 @@ fn the_navigator_draws_a_fleet_s_channels_and_people_apart(cx: &mut TestAppConte
     assert_eq!(
         outline(&board, cx),
         [
-            ("Aurora".to_owned(), titles(&["starbase", "lyra"])),
-            ("People".to_owned(), titles(&["aurora-lyra", "mira"])),
+            ("Aurora".to_owned(), titles(&["starbase", "lark"])),
+            ("People".to_owned(), titles(&["aurora-lark", "mira"])),
         ]
     );
-    let lyra = rows::row_key(&channel("#aurora-lyra"));
+    let lark = rows::row_key(&channel("#aurora-lark"));
     let starbase = rows::row_key(&channel(STARBASE));
     cx.update(|window, _| {
         assert_eq!(
-            window.find(format!("irc-row-avatar:{lyra}")).label(),
-            Some("aurora-lyra, captain"),
+            window.find(format!("irc-row-avatar:{lark}")).label(),
+            Some("aurora-lark, captain"),
             "by default a ship leads with its captain's small icon"
         );
         assert!(window.find(format!("irc-row:{starbase}")).visible());
@@ -97,10 +97,10 @@ fn the_navigator_draws_a_fleet_s_channels_and_people_apart(cx: &mut TestAppConte
     settle(cx);
     cx.update(|window, _| {
         assert!(
-            window.try_find(format!("irc-row-avatar:{lyra}")).is_none(),
+            window.try_find(format!("irc-row-avatar:{lark}")).is_none(),
             "with Icons off a ship leads with the # too"
         );
-        assert!(window.find(format!("irc-row:{lyra}")).visible());
+        assert!(window.find(format!("irc-row:{lark}")).visible());
     });
     board.read_with(cx, |board, cx| {
         let mira = rows::row_key(&query("mira"));
@@ -109,7 +109,7 @@ fn the_navigator_draws_a_fleet_s_channels_and_people_apart(cx: &mut TestAppConte
         assert_eq!(
             label.as_deref(),
             Some("mira, here"),
-            "mira shares #aurora-lyra"
+            "mira shares #aurora-lark"
         );
     });
 }
@@ -140,10 +140,10 @@ fn an_unread_row_is_emphasised_with_its_mention_mark_and_count(cx: &mut TestAppC
 }
 
 /// The ship row's dot's accessible name.
-fn dot(lyra: &str, cx: &mut VisualTestContext) -> Option<String> {
+fn dot(lark: &str, cx: &mut VisualTestContext) -> Option<String> {
     cx.update(|window, _| {
         window
-            .find(format!("irc-row-dot:{lyra}"))
+            .find(format!("irc-row-dot:{lark}"))
             .label()
             .map(str::to_owned)
     })
@@ -152,26 +152,26 @@ fn dot(lyra: &str, cx: &mut VisualTestContext) -> Option<String> {
 #[gpui_kit::test]
 fn a_ship_s_one_dot_says_working_while_its_captain_has_a_status(cx: &mut TestAppContext) {
     let (board, hub, cx) = ship(cx);
-    let lyra = rows::row_key(&channel("#aurora-lyra"));
-    assert_eq!(dot(&lyra, cx).as_deref(), Some("aurora-lyra: idle"));
+    let lark = rows::row_key(&channel("#aurora-lark"));
+    assert_eq!(dot(&lark, cx).as_deref(), Some("aurora-lark: idle"));
     inject(
         &hub,
         vec![Event::NickStatus {
             network: network_id(),
-            nick: "aurora-lyra".into(),
+            nick: "aurora-lark".into(),
             status: Some("Reviewing NAV-7".into()),
         }],
         cx,
     );
     settle(cx);
-    assert_eq!(dot(&lyra, cx).as_deref(), Some("aurora-lyra: working"));
+    assert_eq!(dot(&lark, cx).as_deref(), Some("aurora-lark: working"));
     board.read_with(cx, |board, cx| {
-        let row = board.list.rows().find(|row| row.key == lyra).cloned();
+        let row = board.list.rows().find(|row| row.key == lark).cloned();
         let row = row.expect("the ship row");
         assert!(row.trailing.is_empty(), "no working text");
         assert_eq!(
             board.row_accessible_label(&row, cx).as_ref(),
-            "lyra, aurora-lyra: working"
+            "lark, aurora-lark: working"
         );
     });
 }

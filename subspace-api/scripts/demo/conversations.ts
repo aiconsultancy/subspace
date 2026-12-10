@@ -31,31 +31,31 @@ export function conversations(
       ["developer", "Flight operations has a 20-minute window for the pilot handover on Thursday."],
       [
         "aurora-admiral",
-        `Navigation first, relay second. I have asked aurora-orion to hold the relay rollout at 25% until ${ref("RELAY", 3)} is reviewed.`,
+        `Navigation first, relay second. I have asked aurora-ouzel to hold the relay rollout at 25% until ${ref("RELAY", 3)} is reviewed.`,
       ],
     ],
     "#aurora-command": [
       [
         "aurora-admiral",
-        `Navigation first, relay second. @aurora-orion Hold the rollout at 25% until ${ref("RELAY", 3)} is reviewed.`,
+        `Navigation first, relay second. @aurora-ouzel Hold the rollout at 25% until ${ref("RELAY", 3)} is reviewed.`,
       ],
       [
-        "aurora-orion",
+        "aurora-ouzel",
         `Understood. The checklist is on ${ref("RELAY", 10)} and the rehearsal guide is https://example.com/fallow-reach/relay.`,
       ],
     ],
-    "#aurora-lyra": [
+    "#aurora-lark": [
       [
         "developer",
-        `@aurora-lyra Can you rerun ${ref("NAV")} with a cold tile cache before the pilot review?`,
+        `@aurora-lark Can you rerun ${ref("NAV")} with a cold tile cache before the pilot review?`,
       ],
       [
-        "aurora-lyra",
+        "aurora-lark",
         "Yes. Run `atlas replay --route fallow-reach --cache cold`. The first frame is the only slow one.",
       ],
-      ["aurora-lyra", `Here is the route and the decode trace from ${ref("NAV")}: ${screenshot}`],
+      ["aurora-lark", `Here is the route and the decode trace from ${ref("NAV")}: ${screenshot}`],
       [
-        "aurora-orion",
+        "aurora-ouzel",
         `That still leaves the eastern label collision in ${ref("MAP", 2)}. I will bring the regional zoom mock-up.`,
       ],
       [
@@ -67,14 +67,14 @@ export function conversations(
         `Use ${navigationChecklist} to check the evidence for the pilot handover.`,
       ],
     ],
-    "#aurora-orion": [
+    "#aurora-ouzel": [
       [
-        "aurora-orion",
+        "aurora-ouzel",
         `${ref("RELAY")}: 25% of rehearsal traffic switched to the backup relay. All 240 frames were accounted for.`,
       ],
       ["developer", "Was the single replay a lost frame or a late acknowledgement?"],
       [
-        "aurora-orion",
+        "aurora-ouzel",
         "Late acknowledgement. `relay rehearse --traffic 25 --scenario late-ack` reproduces it without dropping a frame.",
       ],
       [

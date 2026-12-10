@@ -60,14 +60,14 @@ PY
 mode=${STACK_LIVE_MODE:-empty}
 if [ "$mode" = empty ]; then
     verify empty
-    test "$(irc_counts)" = '{"#aurora-castor": 0, "#aurora-command": 0, "#aurora-lyra": 0, "#aurora-orion": 0, "#aurora-starbase": 0, "#aurora-vega": 0, "#borealis-command": 0, "#borealis-rigel": 0, "#borealis-starbase": 0, "#subspace": 0}'
+    test "$(irc_counts)" = '{"#aurora-castor": 0, "#aurora-command": 0, "#aurora-lark": 0, "#aurora-ouzel": 0, "#aurora-starbase": 0, "#aurora-vireo": 0, "#borealis-command": 0, "#borealis-rigel": 0, "#borealis-starbase": 0, "#subspace": 0}'
     make -s stack-demo
 fi
 initial=$(verify demo)
 echo "$initial"
 history=$(irc_counts)
 echo "$history"
-test "$history" = '{"#aurora-castor": 0, "#aurora-command": 2, "#aurora-lyra": 5, "#aurora-orion": 4, "#aurora-starbase": 2, "#aurora-vega": 0, "#borealis-command": 2, "#borealis-rigel": 4, "#borealis-starbase": 2, "#subspace": 3}'
+test "$history" = '{"#aurora-castor": 0, "#aurora-command": 2, "#aurora-lark": 5, "#aurora-ouzel": 4, "#aurora-starbase": 2, "#aurora-vireo": 0, "#borealis-command": 2, "#borealis-rigel": 4, "#borealis-starbase": 2, "#subspace": 3}'
 make -s stack-demo | grep -Fx 'Demo IRC history ready: 0 new messages.'
 test "$(verify demo)" = "$initial"
 test "$(irc_counts)" = "$history"

@@ -13,7 +13,7 @@ PORT, MODE = sys.argv[1:3]
 ROOT = f"http://127.0.0.1:{int(PORT)}/api/v1"
 # The channels Ergo registers, and each demo fleet's captain IDs.
 CHANNELS = {row["name"] for row in json.loads(Path(__file__).with_name("irc-channels.json").read_text())}
-CAPTAINS = {"aurora": ["lyra", "orion", "vega", "castor"], "borealis": ["rigel"]}
+CAPTAINS = {"aurora": ["lark", "ouzel", "vireo", "castor"], "borealis": ["rigel"]}
 
 
 def fetch(path, *, headers=None, data=None):

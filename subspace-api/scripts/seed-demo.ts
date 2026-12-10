@@ -47,9 +47,9 @@ const fleets = [
     commandChannel: "#aurora-command",
     agents: [
       { handle: "aurora-admiral", name: "aurora-admiral", rank: "rearAdmiral", ship: null },
-      { handle: "aurora-lyra", name: "aurora-lyra", rank: "captain", ship: "Lyra" },
-      { handle: "aurora-orion", name: "aurora-orion", rank: "captain", ship: "Orion" },
-      { handle: "aurora-vega", name: "aurora-vega", rank: "captain", ship: "Vega" },
+      { handle: "aurora-lark", name: "aurora-lark", rank: "captain", ship: "Lark" },
+      { handle: "aurora-ouzel", name: "aurora-ouzel", rank: "captain", ship: "Ouzel" },
+      { handle: "aurora-vireo", name: "aurora-vireo", rank: "captain", ship: "Vireo" },
       { handle: "aurora-castor", name: "aurora-castor", rank: "captain", ship: "Castor" },
     ],
   },

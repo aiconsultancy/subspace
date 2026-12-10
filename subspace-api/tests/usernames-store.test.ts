@@ -464,13 +464,13 @@ function usernameStoreScenarios(label: string, open: () => Promise<Harness>) {
       });
       expect(await h.allocate(org, { givenName: "Bryony", familyName: "Lisle" })).toBe("bryonyl");
       await h.agent(org, {
-        subject: "vega-agent",
-        name: "Vega",
-        nick: "vega-one",
+        subject: "vireo-agent",
+        name: "Vireo",
+        nick: "vireo-one",
         registeredBy: owner,
       });
-      // "vega" is the agent's name, which an agent holds as well as its nick.
-      expect(await h.allocate(org, { givenName: "Vega", familyName: "Lyra" })).toBe("vegal");
+      // "vireo" is the agent's name, which an agent holds as well as its nick.
+      expect(await h.allocate(org, { givenName: "Vireo", familyName: "Lark" })).toBe("vireol");
     }, 30_000);
 
     test("a person and an agent never take each other's name, whatever the case", async () => {

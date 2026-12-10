@@ -712,36 +712,36 @@ class PowerShellArgumentTests(unittest.TestCase):
             probe = Path(directory) / "arguments.ps1"
             probe.write_text(line + "\n$list | ForEach-Object { [string]$_ }\n")
             result = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-Command",
-                                     f"& '{probe}' --toolchains node@24,pnpm@9.12.3 --captains 'Orion,Vega' "
+                                     f"& '{probe}' --toolchains node@24,pnpm@9.12.3 --captains 'Ouzel,Vireo' "
                                      "--name 'Example Fleet'"], capture_output=True, text=True, check=True)
         self.assertEqual(result.stdout.splitlines(), ["--toolchains", "node@24,pnpm@9.12.3", "--captains",
-                                                      "Orion,Vega", "--name", "Example Fleet"])
+                                                      "Ouzel,Vireo", "--name", "Example Fleet"])
 
 
 class EnvironmentTests(unittest.TestCase):
     def test_an_officers_tool_environment(self):
         tools = toolchains.toolchain_config({"dotnet": "8.0.404"})
-        home = Path("/var/lib/subspace-fleet/agents/orion")
-        environment = toolchains.officer_environment(tools, "ss-orion", home, [home / "workspace", home / "worktrees"])
+        home = Path("/var/lib/subspace-fleet/agents/ouzel")
+        environment = toolchains.officer_environment(tools, "ss-ouzel", home, [home / "workspace", home / "worktrees"])
         self.assertEqual(environment, {
-            "PATH": "/var/lib/subspace-fleet/agents/orion/.local/share/mise/shims:/opt/subspace-fleet/toolchains/shims:"
+            "PATH": "/var/lib/subspace-fleet/agents/ouzel/.local/share/mise/shims:/opt/subspace-fleet/toolchains/shims:"
                     "/opt/subspace-fleet/bin:/usr/local/bin:/usr/bin:/bin",
-            "MISE_DATA_DIR": "/var/lib/subspace-fleet/agents/orion/.local/share/mise",
+            "MISE_DATA_DIR": "/var/lib/subspace-fleet/agents/ouzel/.local/share/mise",
             "MISE_SYSTEM_DATA_DIR": "/opt/subspace-fleet/toolchains",
             "MISE_SYSTEM_CONFIG_DIR": "/opt/subspace-fleet/toolchains/system-config",
             "MISE_SYSTEM_CONFIG_FILE": "/etc/subspace-fleet/toolchains.toml",
-            "MISE_TRUSTED_CONFIG_PATHS": "/var/lib/subspace-fleet/agents/orion/workspace:"
-                                         "/var/lib/subspace-fleet/agents/orion/worktrees",
-            "TMPDIR": "/tmp/ss-orion",
+            "MISE_TRUSTED_CONFIG_PATHS": "/var/lib/subspace-fleet/agents/ouzel/workspace:"
+                                         "/var/lib/subspace-fleet/agents/ouzel/worktrees",
+            "TMPDIR": "/tmp/ss-ouzel",
             # .NET is per user by default: an SDK a repository's global.json pins installs into the officer's
             # own root on first use, which a read-only shared root would refuse.
-            "DOTNET_ROOT": "/var/lib/subspace-fleet/agents/orion/.local/share/mise/dotnet-root"})
+            "DOTNET_ROOT": "/var/lib/subspace-fleet/agents/ouzel/.local/share/mise/dotnet-root"})
         self.assertEqual(tools["dotnet"]["install"], "user")
         # Without .NET, no DOTNET_ROOT; a .NET the operator marks shared uses the shared store's root.
-        self.assertNotIn("DOTNET_ROOT", toolchains.officer_environment(toolchains.toolchain_config({}), "ss-orion",
+        self.assertNotIn("DOTNET_ROOT", toolchains.officer_environment(toolchains.toolchain_config({}), "ss-ouzel",
                                                                        home, []))
         shared = toolchains.toolchain_config({"dotnet": {"version": "8.0.404", "install": "shared"}})
-        self.assertEqual(toolchains.officer_environment(shared, "ss-orion", home, [])["DOTNET_ROOT"],
+        self.assertEqual(toolchains.officer_environment(shared, "ss-ouzel", home, [])["DOTNET_ROOT"],
                          "/opt/subspace-fleet/toolchains/dotnet-root")
         # Root's installs use the shared store and the fleet's configuration only, and set DOTNET_ROOT only for a
         # shared .NET, which root installs.
@@ -753,13 +753,13 @@ class EnvironmentTests(unittest.TestCase):
 
     def test_the_private_temporary_directory(self):
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "ss-orion"
+            path = Path(directory) / "ss-ouzel"
             toolchains.private_tmp(path)
             self.assertEqual(path.stat().st_mode & 0o777, 0o700)
             path.chmod(0o755)
             toolchains.private_tmp(path)
             self.assertEqual(path.stat().st_mode & 0o777, 0o700)
-            planted = Path(directory) / "ss-vega"
+            planted = Path(directory) / "ss-vireo"
             planted.symlink_to(directory)
             with self.assertRaisesRegex(Invalid, "not a directory of this user"):
                 toolchains.private_tmp(planted)
@@ -778,14 +778,14 @@ class EnvironmentTests(unittest.TestCase):
         self.assertEqual(calls[0].kwargs["cwd"], runtime.APP)
         self.assertEqual(calls[0].kwargs["env"]["MISE_DATA_DIR"], "/opt/subspace-fleet/toolchains")
         users = [call.args[0][2] for call in calls[1:3]]
-        self.assertEqual(users, ["ss-atlas", "ss-orion"])
-        orion = calls[2].args[0]
+        self.assertEqual(users, ["ss-atlas", "ss-ouzel"])
+        ouzel = calls[2].args[0]
         # Only the officer's tool environment: nothing of root's.
-        self.assertEqual(orion[:6], ["runuser", "-u", "ss-orion", "--", "/usr/bin/env", "-i"])
-        self.assertEqual(orion[-3:], ["/opt/subspace-fleet/bin/mise", "install", "rust@1.99.0"])
-        self.assertIn("MISE_DATA_DIR=/var/lib/subspace-fleet/agents/orion/.local/share/mise", orion)
-        self.assertFalse(any(part.startswith("TMPDIR=") for part in orion))
-        self.assertEqual(calls[2].kwargs["cwd"], homes["orion"])
+        self.assertEqual(ouzel[:6], ["runuser", "-u", "ss-ouzel", "--", "/usr/bin/env", "-i"])
+        self.assertEqual(ouzel[-3:], ["/opt/subspace-fleet/bin/mise", "install", "rust@1.99.0"])
+        self.assertIn("MISE_DATA_DIR=/var/lib/subspace-fleet/agents/ouzel/.local/share/mise", ouzel)
+        self.assertFalse(any(part.startswith("TMPDIR=") for part in ouzel))
+        self.assertEqual(calls[2].kwargs["cwd"], homes["ouzel"])
         # The weekly update keeps each tool within its configured versions.
         self.assertEqual(calls[3].args[0], ["/opt/subspace-fleet/bin/mise", "upgrade", "--no-prune", "node", "pnpm"])
         self.assertEqual(calls[5].args[0][-4:], ["/opt/subspace-fleet/bin/mise", "upgrade", "--no-prune", "rust"])
@@ -796,15 +796,15 @@ class EngineTests(unittest.TestCase):
     settings, and make its private TMPDIR; the attached TUI and a configuration check leave it alone."""
 
     def settings(self, directory, environment):
-        path = Path(directory) / "engine-orion.json"
+        path = Path(directory) / "engine-ouzel.json"
         path.write_text(json.dumps({"environment": environment, "port": 4097, "directory": directory,
                                     "slug": "example-fleet", "config": "/dev/null", "entrypoint": "main.ts"}))
         return path
 
     def test_the_engine_and_gateway_environment(self):
         with tempfile.TemporaryDirectory() as directory:
-            tmp = Path(directory) / "ss-orion"
-            environment = toolchains.officer_environment(toolchains.toolchain_config({}), "ss-orion",
+            tmp = Path(directory) / "ss-ouzel"
+            environment = toolchains.officer_environment(toolchains.toolchain_config({}), "ss-ouzel",
                                                          Path(directory), [Path(directory) / "workspace"])
             environment["TMPDIR"] = str(tmp)
             path = self.settings(directory, {**environment, "OPENCODE_PASSWORD": "x"})
@@ -851,14 +851,14 @@ class VerificationTests(unittest.TestCase):
         def run(command, **kwargs):
             results.append((command, kwargs))
             if command[-3:-1] == ["mktemp", "-d"]:
-                return subprocess_result(0, "/tmp/ss-orion-verify.abc123\n")
+                return subprocess_result(0, "/tmp/ss-ouzel-verify.abc123\n")
             return next((outputs[word] for word in command if word in outputs), subprocess_result(0, ""))
         results = []
-        environment = {"PATH": "/p", "TMPDIR": "/tmp/ss-orion"}
-        home = Path("/var/lib/subspace-fleet/agents/orion")
+        environment = {"PATH": "/p", "TMPDIR": "/tmp/ss-ouzel"}
+        home = Path("/var/lib/subspace-fleet/agents/ouzel")
         with tempfile.TemporaryDirectory() as worktree, patch.object(toolchains.subprocess, "run", side_effect=run):
             (Path(worktree) / "web").mkdir()
-            passed, report = toolchains.verify_repository("ss-orion", home, worktree, environment, checks, 60)
+            passed, report = toolchains.verify_repository("ss-ouzel", home, worktree, environment, checks, 60)
             return passed, report.replace(worktree, "<worktree>"), results, worktree
 
     def test_it_runs_as_the_captain_and_compares_what_each_tool_resolves_to(self):
@@ -870,11 +870,11 @@ class VerificationTests(unittest.TestCase):
         self.assertFalse(passed)
         self.assertEqual(report, "make check failed (2): b / c / d")
         command, options = results[1]
-        self.assertEqual(command[:6], ["runuser", "-u", "ss-orion", "--", "/usr/bin/env", "-i"])
-        self.assertIn("TMPDIR=/tmp/ss-orion-verify.abc123", command)
+        self.assertEqual(command[:6], ["runuser", "-u", "ss-ouzel", "--", "/usr/bin/env", "-i"])
+        self.assertIn("TMPDIR=/tmp/ss-ouzel-verify.abc123", command)
         self.assertEqual(options["cwd"], Path(worktree) / "web")
         # The private temporary directory is removed afterwards.
-        self.assertEqual(results[-1][0][-4:], ["rm", "-rf", "--", "/tmp/ss-orion-verify.abc123"])
+        self.assertEqual(results[-1][0][-4:], ["rm", "-rf", "--", "/tmp/ss-ouzel-verify.abc123"])
         # A tool that runs but resolves to another version than the repository asks for fails.
         outputs = {"node": subprocess_result(0, "v24.11.1\n")}
         passed, report, _, _ = self.run_checks(outputs, [(["node", "--version"], "web", node)])
@@ -928,18 +928,18 @@ def subprocess_result(code, stdout, stderr=""):
 class PlanTests(unittest.TestCase):
     def test_the_dry_run_says_what_installs_where(self):
         with tempfile.TemporaryDirectory() as directory:
-            shared, home = Path(directory) / "shared", Path(directory) / "orion"
+            shared, home = Path(directory) / "shared", Path(directory) / "ouzel"
             (shared / "installs/node/24").mkdir(parents=True)
             (home / ".local/share/mise/installs/rust/1.99.0").mkdir(parents=True)
             tools = toolchains.toolchain_config({"pnpm": "9.12.3", "rust": "1.99.0", "dotnet": "8.0.404"})
             previous = (toolchains.toolchain_config({"go": "1.26"}), ["zsh", "nano"])
             with patch.object(toolchains, "SHARED", shared):
-                lines = toolchains.plan_lines(tools, ["zsh", "clang", "libmissing-dev"], {"ss-orion": home}, previous,
+                lines = toolchains.plan_lines(tools, ["zsh", "clang", "libmissing-dev"], {"ss-ouzel": home}, previous,
                                               {"zsh": "installed", "clang": "available", "libmissing-dev": "missing"})
         text = "\n".join(lines)
         self.assertIn(f"shared, installed by root into {shared}: node 24 [installed]; pnpm 9.12.3 [not installed].",
                       text)
-        self.assertIn("per officer, installed as each officer's user into ~/.local/share/mise (ss-orion); crew use "
+        self.assertIn("per officer, installed as each officer's user into ~/.local/share/mise (ss-ouzel); crew use "
                       "their captain's: rust 1.99.0 [installed]; dotnet 8.0.404 [not installed].", text)
         self.assertIn("system packages, installed by apt as root: zsh [installed]; clang [available]; "
                       "libmissing-dev [missing].", text)
@@ -1186,14 +1186,14 @@ class ScreenshotTests(unittest.TestCase):
                 Path(command[-1]).write_bytes(screenshots.PNG + b"\x00\x00\x00\rIHDR" + (800).to_bytes(4, "big")
                                               + (600).to_bytes(4, "big") + b"\x08\x02")
             return subprocess_result(0, "")
-        home = Path("/var/lib/subspace-fleet/agents/orion")
-        environment = {"PATH": "/p", "TMPDIR": "/tmp/ss-orion"}
+        home = Path("/var/lib/subspace-fleet/agents/ouzel")
+        environment = {"PATH": "/p", "TMPDIR": "/tmp/ss-ouzel"}
         with patch.object(screenshots.subprocess, "run", side_effect=run):
-            passed, report = screenshots.check("ss-orion", home, environment)
+            passed, report = screenshots.check("ss-ouzel", home, environment)
         self.assertEqual((passed, report),
                          (True, "a 800x600 PNG of a local page under Xvfb and a 800x600 Mermaid PNG and a 800x600 Flint PNG"))
         command, options = calls[1]
-        self.assertEqual(command[:6], ["runuser", "-u", "ss-orion", "--", "/usr/bin/env", "-i"])
+        self.assertEqual(command[:6], ["runuser", "-u", "ss-ouzel", "--", "/usr/bin/env", "-i"])
         self.assertIn(f"TMPDIR={shot}", command)
         tail = command[command.index("xvfb-run"):]
         self.assertEqual(tail[:4], ["xvfb-run", "--auto-servernum", "--server-args=-screen 0 1280x800x24",
@@ -1213,13 +1213,13 @@ class ScreenshotTests(unittest.TestCase):
             return failing["xvfb-run"] if "xvfb-run" in command else subprocess_result(0, "")
         (shot / "check.png").unlink()
         with patch.object(screenshots.subprocess, "run", side_effect=run_failing):
-            passed, report = screenshots.check("ss-orion", home, environment)
+            passed, report = screenshots.check("ss-ouzel", home, environment)
         self.assertFalse(passed)
         self.assertIn("Xvfb failed to start", report)
         self.assertIn("a 800x600 Mermaid PNG", report)
         failing["xvfb-run"] = subprocess_result(0, "")
         with patch.object(screenshots.subprocess, "run", side_effect=run_failing):
-            self.assertEqual(screenshots.check("ss-orion", home, environment),
+            self.assertEqual(screenshots.check("ss-ouzel", home, environment),
                              (False, "Playwright wrote no valid PNG and a 800x600 Mermaid PNG and a 800x600 Flint PNG"))
 
 
@@ -1245,7 +1245,7 @@ class SetupRecordTests(unittest.TestCase):
         patcher = patch.object(toolchains, "package_state", return_value="available")
         patcher.start()
         self.addCleanup(patcher.stop)
-        self.config = {"slug": "example-fleet", "rearAdmiral": {"id": "atlas"}, "captains": [{"id": "orion"}],
+        self.config = {"slug": "example-fleet", "rearAdmiral": {"id": "atlas"}, "captains": [{"id": "ouzel"}],
                        "repositories": [{"id": "harbour-api", "url": "https://github.com/example/harbour-api.git"}],
                        "toolchains": {"node": "24", "go": "1.26"}}
         (self.inputs / "fleet.json").write_text(json.dumps(self.config))
@@ -1475,7 +1475,7 @@ class SetupRecordTests(unittest.TestCase):
         self.clone("harbour-api")
         (self.inputs / "fleet.json").unlink()
         argv = ["--non-interactive", "--operator", "operator", "--name", "Example Fleet", "--rear-admiral", "Atlas",
-                "--captains", "Orion", "--crew-claude", "0", "--crew-codex", "0", "--inputs", str(self.inputs),
+                "--captains", "Ouzel", "--crew-claude", "0", "--crew-codex", "0", "--inputs", str(self.inputs),
                 "--stargate-ref", runtime.STARGATE_REF, "--no-demo", "--no-api", "--repositories",
                 "harbour-api=https://github.com/example/harbour-api.git", "--toolchains", "derive",
                 "--system-packages", "zsh", "--dry-run"]
@@ -1505,7 +1505,7 @@ class SetupRecordTests(unittest.TestCase):
         self.clone("harbour-api")
         (self.inputs / "fleet.json").unlink()
         argv = ["--non-interactive", "--operator", "operator", "--name", "Example Fleet", "--rear-admiral", "Atlas",
-                "--captains", "Orion", "--crew-claude", "0", "--crew-codex", "0", "--inputs", str(self.inputs),
+                "--captains", "Ouzel", "--crew-claude", "0", "--crew-codex", "0", "--inputs", str(self.inputs),
                 "--stargate-ref", runtime.STARGATE_REF, "--no-demo", "--no-api", "--irc-auth", "password", "--repositories",
                 "harbour-api=https://github.com/example/harbour-api.git", "--toolchains", "derive"]
         order, said = [], []
@@ -1531,22 +1531,22 @@ class SetupRecordTests(unittest.TestCase):
         self.assertLess(order.index("install"), order.index("lockdown.sh apply"))
 
     def test_the_question_and_its_answers(self):
-        args = setup_args("--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion",
+        args = setup_args("--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel",
                           "--operator", "operator")
         with patch.object(fleet_setup.pwd, "getpwnam"):
             self.assertEqual(fleet_setup.gather(args, {})["toolchains"], "none")
             for value, mode in (("derive", "derive"), ("none", "none"), ("node@24,pnpm@9.12.3", "list")):
-                args = setup_args("--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion",
+                args = setup_args("--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel",
                                   "--operator", "operator", "--toolchains", value)
                 self.assertEqual(fleet_setup.gather(args, {})["toolchains"], mode)
             # A fleet that derives keeps deriving when tools are confirmed by name.
             args = setup_args("--toolchains", "pnpm@9.12.3")
-            saved = {"name": "Example Fleet", "slug": "example-fleet", "rearAdmiral": "Atlas", "captains": ["Orion"],
+            saved = {"name": "Example Fleet", "slug": "example-fleet", "rearAdmiral": "Atlas", "captains": ["Ouzel"],
                      "toolchains": "derive", "crew": {"claude": 0, "codex": 0}, "operator": "operator",
                      "officerModels": {}}
             self.assertEqual(fleet_setup.gather(args, saved)["toolchains"], "derive")
             # Asked interactively, pressing Enter gives the documented default, none.
-            args = fleet_setup.parse_args(["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Orion",
+            args = fleet_setup.parse_args(["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel",
                                            "--operator", "operator", "--repositories",
                                            "https://github.com/example/project.git"])
             asked = []

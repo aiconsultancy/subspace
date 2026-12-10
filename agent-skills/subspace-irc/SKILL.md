@@ -57,11 +57,11 @@ there when it is set up for a different deployment.
 ```sh
 python3 ~/.subspace/bin/subspace_irc.py channels
 python3 ~/.subspace/bin/subspace_irc.py history '#example-fleet-starbase' --limit 30
-python3 ~/.subspace/bin/subspace_irc.py say '#example-fleet-orion' --as 'Claude Opus 5.5' \
-  --wait 180 'Orion, please pick up NAV-12 next and tell me what blocks it.'
-python3 ~/.subspace/bin/subspace_irc.py say '#example-fleet-orion' --as 'Claude Opus 5.5' \
+python3 ~/.subspace/bin/subspace_irc.py say '#example-fleet-ouzel' --as 'Claude Opus 5.5' \
+  --wait 180 'Ouzel, please pick up NAV-12 next and tell me what blocks it.'
+python3 ~/.subspace/bin/subspace_irc.py say '#example-fleet-ouzel' --as 'Claude Opus 5.5' \
   --reply-to <id> 'Thanks. Start with the API side.'
-python3 ~/.subspace/bin/subspace_irc.py wait '#example-fleet-orion' --thread <id> --after <last id> --timeout 180
+python3 ~/.subspace/bin/subspace_irc.py wait '#example-fleet-ouzel' --thread <id> --after <last id> --timeout 180
 ```
 
 - `channels` says who you are signed in as and lists your fleets' channels

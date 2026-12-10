@@ -365,7 +365,7 @@ mod tests {
     fn a_fleet_agent_s_note_says_its_rank() {
         let own = Some("mira");
         assert_eq!(
-            note(&member("aurora-lyra", ""), own, Some(Rank::Captain)).as_deref(),
+            note(&member("aurora-lark", ""), own, Some(Rank::Captain)).as_deref(),
             Some("captain")
         );
         assert_eq!(
@@ -386,8 +386,8 @@ mod tests {
     #[test]
     fn an_agent_s_row_offers_where_it_talks_not_private_messages() {
         assert_eq!(
-            spoken(&member("aurora-lyra", ""), None, true),
-            "Show where to talk with aurora-lyra"
+            spoken(&member("aurora-lark", ""), None, true),
+            "Show where to talk with aurora-lark"
         );
     }
 

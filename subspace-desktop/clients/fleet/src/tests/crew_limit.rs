@@ -29,7 +29,7 @@ fn a_stable_one_context_partial_roster_can_read_four_full_contexts() {
         })
         .collect();
     let json =
-        json!({"ship":"lyra", "taskText":"full", "member":{"id":"wren", "contexts": contexts}})
+        json!({"ship":"lark", "taskText":"full", "member":{"id":"wren", "contexts": contexts}})
             .to_string();
     assert!((json.len() as u64) > crew_detail_json_limit(count));
 
@@ -38,7 +38,7 @@ fn a_stable_one_context_partial_roster_can_read_four_full_contexts() {
         // The client can close the first connection when it reaches its cap.
         let _ = stream.write_all(json.as_bytes());
     });
-    let reply = client.crew("lyra", "wren", count, roster.ship.crew.unwrap().partial);
+    let reply = client.crew("lark", "wren", count, roster.ship.crew.unwrap().partial);
     drop(stop);
     assert_eq!(server.join().unwrap(), 2);
     let reply = reply.unwrap();
@@ -56,7 +56,7 @@ fn a_stable_one_context_partial_roster_can_read_four_full_contexts() {
 fn a_body_beyond_the_nine_context_cap_stops_after_one_retry() {
     let bytes = (128 << 20) + 1;
     let (client, stop, server) = serve(move |stream| padding(stream, bytes));
-    let reply = client.crew("lyra", "wren", 1, true);
+    let reply = client.crew("lark", "wren", 1, true);
     drop(stop);
     assert_eq!(server.join().unwrap(), 2);
     assert_eq!(reply, Err(Error::CrewDetailTooLarge));
@@ -67,7 +67,7 @@ fn a_read_already_at_the_nine_context_cap_never_retries() {
     let bytes = (128 << 20) + 1;
     for partial in [true, false] {
         let (client, stop, server) = serve(move |stream| padding(stream, bytes));
-        let reply = client.crew("lyra", "wren", 9, partial);
+        let reply = client.crew("lark", "wren", 9, partial);
         drop(stop);
         assert_eq!(server.join().unwrap(), 1, "partial roster: {partial}");
         assert_eq!(reply, Err(Error::CrewDetailTooLarge));
@@ -78,7 +78,7 @@ fn a_read_already_at_the_nine_context_cap_never_retries() {
 fn complete_rosters_do_not_retry_an_over_limit_read() {
     let bytes = crew_detail_json_limit(1) + 1;
     let (client, stop, server) = serve(move |stream| padding(stream, bytes));
-    let reply = client.crew("lyra", "wren", 1, false);
+    let reply = client.crew("lark", "wren", 1, false);
     drop(stop);
     assert_eq!(server.join().unwrap(), 1);
     assert_eq!(reply, Err(Error::CrewDetailOverRosterLimit));
@@ -94,7 +94,7 @@ fn partial_rosters_do_not_retry_malformed_json_or_a_missing_route() {
             headers(stream, status, bytes.len() as u64);
             stream.write_all(bytes.as_bytes()).unwrap();
         });
-        let reply = client.crew("lyra", "wren", 1, true);
+        let reply = client.crew("lark", "wren", 1, true);
         drop(stop);
         assert_eq!(server.join().unwrap(), 1);
         assert_eq!(reply, Err(error));
@@ -164,7 +164,7 @@ fn read_request(stream: &mut TcpStream) {
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
     reader.read_line(&mut line).unwrap();
-    assert_eq!(line.trim_end(), "GET /api/v1/ships/lyra/crew/wren HTTP/1.1");
+    assert_eq!(line.trim_end(), "GET /api/v1/ships/lark/crew/wren HTTP/1.1");
     loop {
         line.clear();
         assert_ne!(reader.read_line(&mut line).unwrap(), 0, "truncated request");

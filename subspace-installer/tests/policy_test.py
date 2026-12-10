@@ -77,7 +77,7 @@ def api_secrets():
 def officer_secrets(*extra):
     """Passwords for the example's rear admiral and captain, plus any extra accounts."""
     return {"proxyKey": "fixture-model-proxy-key", "ircPasswords": {
-        account: "fixture-password" for account in ("example-atlas", "example-orion", *extra)
+        account: "fixture-password" for account in ("example-atlas", "example-ouzel", *extra)
     }}
 
 
@@ -182,12 +182,12 @@ class SiteTests(unittest.TestCase):
                 validate(config, api_secrets())
         config.pop("api")
         # An OpenCode engine's allocated port, even while the engine is stopped: neither listened on nor named.
-        with patch.object(runtime, "engine_ports", return_value={"orion": 4096}):
+        with patch.object(runtime, "engine_ports", return_value={"ouzel": 4096}):
             for entry, refused in (({**self.site, "port": 4096}, "port 4096"),
                                    ({**self.site, "upstream": 4096}, "upstream 4096")):
                 config["sites"] = [entry]
                 with self.subTest(refused), self.assertRaisesRegex(
-                        Invalid, f"Site sessions {refused} is officer orion's OpenCode engine port"):
+                        Invalid, f"Site sessions {refused} is officer ouzel's OpenCode engine port"):
                     validate(config, officer_secrets())
         config["sites"] = [{**self.site, "upstream": 9000}]
         fleet = validate(config, officer_secrets())
@@ -492,7 +492,7 @@ class FleetPolicyTests(unittest.TestCase):
                 cli_permissions(args)
 
     def test_captain_merge_is_bound_to_the_checkout_and_full_reviewed_head(self):
-        checkout = Path("/fleet/agents/orion/workspace/project")
+        checkout = Path("/fleet/agents/ouzel/workspace/project")
         policy = {"enabled": True, "contents": "write", "captainMergeCheckouts": {str(checkout): "example/project"}}
         args = ["pr", "merge", "4", "--squash", "--match-head-commit", "a" * 40]
         self.assertEqual(merge_repository(args, policy, checkout), "example/project")
@@ -568,9 +568,9 @@ class FleetPolicyTests(unittest.TestCase):
         _, captain = cfg["members"]
         with patch.object(runtime, "app_key", return_value="fixture-key"), patch.object(runtime.subprocess, "run", run), \
                 patch.object(runtime, "run"):
-            runtime.configure_git(captain, "ss-orion", Path("/home/ss-orion"), False, cfg["protectedBranches"],
+            runtime.configure_git(captain, "ss-ouzel", Path("/home/ss-ouzel"), False, cfg["protectedBranches"],
                                   cfg["workflowRepositories"])
-            runtime.configure_git(captain, "ss-orion", Path("/home/ss-orion"), False, cfg["protectedBranches"])
+            runtime.configure_git(captain, "ss-ouzel", Path("/home/ss-ouzel"), False, cfg["protectedBranches"])
         self.assertEqual(packets[0]["policy"]["workflowRepositories"], ["example/project"])
         self.assertNotIn("workflowRepositories", packets[1]["policy"])
         for names, message in ((["example/library"], "must name configured GitHub repositories"),
@@ -634,12 +634,12 @@ class FleetPolicyTests(unittest.TestCase):
     def test_private_repository_bypasses_shared_mirror(self):
         source = "https://github.com/example/project.git"
         repos = repository_config([{"id": "project", "url": source, "private": True}])
-        people = [{"id": "atlas", "role": "rear_admiral"}, {"id": "orion", "role": "captain"}]
-        home = Path("/agents/orion")
+        people = [{"id": "atlas", "role": "rear_admiral"}, {"id": "ouzel", "role": "captain"}]
+        home = Path("/agents/ouzel")
         references = Path("/references/atlas")
         helper = Path("/opt/fixture")
         with patch.object(workspaces, "refresh_mirror") as public, patch.object(workspaces, "refresh_reference") as rear, patch.object(workspaces, "prepare_member") as member:
-            workspaces.prepare_workspaces(repos, people, {"orion": home}, Path("/cache"), "repos", references, helper)
+            workspaces.prepare_workspaces(repos, people, {"ouzel": home}, Path("/cache"), "repos", references, helper)
         public.assert_not_called()
         rear.assert_called_once_with("repos", references / "project", source, None, helper, "ss-atlas")
         member.assert_called_once_with(people[1], home, "project", source, None, "repos", helper)
@@ -681,17 +681,17 @@ class FleetPolicyTests(unittest.TestCase):
             {"id": "library", "url": "https://github.com/example/library.git"},
         ]
         cfg = validate(config, officer_secrets())
-        self.assertEqual([person["id"] for person in cfg["members"]], ["atlas", "orion"])
+        self.assertEqual([person["id"] for person in cfg["members"]], ["atlas", "ouzel"])
         crew = cfg["members"][1]["crew"]
         self.assertEqual([worker["id"] for worker in crew], ["claude-1", "claude-2", "codex-1", "codex-2"])
         self.assertEqual({worker["family"]: worker["model"] for worker in crew},
                          {"claude": "claude-opus-5-5", "codex": "gpt-6.2-sol"})
-        self.assertEqual(crew[0]["agent"], "orion-crew-claude-1")
-        self.assertEqual(crew[0]["branch"], "crew/example-fleet-orion-claude-1")
+        self.assertEqual(crew[0]["agent"], "ouzel-crew-claude-1")
+        self.assertEqual(crew[0]["branch"], "crew/example-fleet-ouzel-claude-1")
         self.assertEqual(cfg["members"][0]["crew"], [])
         # Operators supply IRC passwords for the rear admiral and captains only.
         with self.assertRaisesRegex(Invalid, "Crew have no IRC accounts"):
-            validate(config, officer_secrets("example-orion-codex-1"))
+            validate(config, officer_secrets("example-ouzel-codex-1"))
         # Without repositories there is nothing for crew worktrees to come from.
         config["repositories"] = []
         self.assertEqual(validate(config, officer_secrets())["members"][1]["crew"], [])
@@ -706,7 +706,7 @@ class FleetPolicyTests(unittest.TestCase):
             ({"captain": {"crewGitHubApps": {}}}, "Remove crewGitHubApps"),
             ({"captain": {"harness": {"type": "claude-sdk", "family": "claude"}}}, "cannot host crew"),
             ({"captain": {"crewNames": {"claude-1": "Codex 1"}}}, "distinct IDs"),
-            ({"captain": {"crewNames": {"claude-1": "Orion"}}}, "distinct IDs"),
+            ({"captain": {"crewNames": {"claude-1": "Ouzel"}}}, "distinct IDs"),
             ({"captain": {"crewNames": {"claude-1": "Ægir"}}}, "ASCII"),
             ({"captain": {"crewNames": {"claude-1": "R2.D2"}}}, "ASCII letters, digits, spaces, hyphens"),
             ({"captain": {"crewNames": {"claude-3": "Rigel"}}}, "only enabled crew slots"),
@@ -744,9 +744,9 @@ class FleetPolicyTests(unittest.TestCase):
         ]
         cfg = validate(config, officer_secrets())
         captain = cfg["members"][1]
-        home = Path("/var/lib/subspace-fleet/agents/orion")
+        home = Path("/var/lib/subspace-fleet/agents/ouzel")
         options = runtime.crew_options(cfg, captain, home, 4097, "ses_fixture")
-        self.assertEqual(options["namespace"], "example-fleet-orion")
+        self.assertEqual(options["namespace"], "example-fleet-ouzel")
         self.assertEqual(options["captainDirectory"], f"{home}/workspace/project")
         self.assertEqual(options["projectDirectory"], options["captainDirectory"])
         self.assertEqual(options["worktrees"], {"claude-1": f"{home}/worktrees/claude-1/project",
@@ -760,13 +760,13 @@ class FleetPolicyTests(unittest.TestCase):
         self.assertEqual(options["captainSessionID"], "ses_fixture")
         team = options["team"]
         # The captain's default model with its reasoning effort, as OpenCode's model#variant.
-        self.assertEqual(team["captain"], {"id": "orion", "agent": "build", "model": "claude-proxy/claude-opus-5-5#xhigh"})
+        self.assertEqual(team["captain"], {"id": "ouzel", "agent": "build", "model": "claude-proxy/claude-opus-5-5#xhigh"})
         self.assertEqual(team["modelProviders"], ["claude-proxy", "openai-proxy"])
         self.assertEqual(team["historyAPI"], {"url": "http://127.0.0.1:4097",
                                               "headersEnv": {"authorization": "OPENCODE_AUTHORIZATION"}})
         self.assertEqual([(worker["id"], worker["agent"], worker["model"], worker["permissionProfile"]) for worker in team["crew"]], [
-            ("claude-1", "orion-crew-claude-1", "claude-proxy/claude-sonnet-5-5", "coding"),
-            ("codex-1", "orion-crew-codex-1", "openai-proxy/gpt-5.5", "coding"),
+            ("claude-1", "ouzel-crew-claude-1", "claude-proxy/claude-sonnet-5-5", "coding"),
+            ("codex-1", "ouzel-crew-codex-1", "openai-proxy/gpt-5.5", "coding"),
         ])
         # Stargate requires distinct, non-nested captain and worker directories.
         paths = [options["captainDirectory"], *options["worktrees"].values(),
@@ -780,7 +780,7 @@ class FleetPolicyTests(unittest.TestCase):
         config["repositories"] = [{"id": "project", "url": "https://github.com/example/project.git"}]
         cfg = validate(config, officer_secrets())
         captain = cfg["members"][1]
-        home = Path("/var/lib/subspace-fleet/agents/orion")
+        home = Path("/var/lib/subspace-fleet/agents/ouzel")
         documents = roles.role_documents(cfg, captain, Path("/references/atlas"), home)
         saved = {}
 
@@ -789,20 +789,20 @@ class FleetPolicyTests(unittest.TestCase):
             return Path(f"/etc/subspace-fleet/{name}.json")
 
         with patch.object(runtime, "directory"), patch.object(runtime, "save_settings", side_effect=save), \
-                patch.object(runtime, "serve_unit", return_value="subspace-fleet-engine-orion.service"):
+                patch.object(runtime, "serve_unit", return_value="subspace-fleet-engine-ouzel.service"):
             _, backend, headers, _ = runtime.render_engine(
                 cfg, captain, home, home / "workspace/project", 4097, b"seed", documents, None)
-            engine = saved["opencode-orion"]
+            engine = saved["opencode-ouzel"]
             self.assertNotIn("plugins", engine)
             self.assertNotIn("sessionID", backend)
             _, backend, _, _ = runtime.render_engine(
                 cfg, captain, home, home / "workspace/project", 4097, b"seed", documents, "ses_fixture")
-        engine = saved["opencode-orion"]
+        engine = saved["opencode-ouzel"]
         self.assertEqual(engine["default_agent"], "build")
         self.assertEqual(set(engine["providers"]), {"claude-proxy", "openai-proxy"})
         self.assertIn("anthropic-compatible", engine["providers"]["claude-proxy"]["package"])
         self.assertIn("openai-compatible/responses", engine["providers"]["openai-proxy"]["package"])
-        crew_agent = engine["agents"]["orion-crew-codex-2"]
+        crew_agent = engine["agents"]["ouzel-crew-codex-2"]
         self.assertEqual((crew_agent["model"], crew_agent["mode"]), ("openai-proxy/gpt-6.2-sol", "primary"))
         self.assertIn("Codex 2 (`codex-2`)", crew_agent["system"])
         self.assertIn(f"{home}/worktrees/codex-2/project", crew_agent["system"])
@@ -820,7 +820,7 @@ class FleetPolicyTests(unittest.TestCase):
                           engine["providers"]["openai-proxy"]["models"]["gpt-6.2-sol"]["variants"]],
                          ["low", "medium", "high", "xhigh"])
         self.assertEqual(engine["permissions"], captain["harness"]["permissions"])
-        environment = saved["engine-orion"]["environment"]
+        environment = saved["engine-ouzel"]["environment"]
         self.assertEqual(environment["OPENCODE_AUTHORIZATION"], next(iter(headers.values())))
         self.assertIn("fleet-crew", documents["skills"])
         self.assertIn("stargate_crew", documents["instructions"])
@@ -844,7 +844,7 @@ class FleetPolicyTests(unittest.TestCase):
         config["api"] = {"url": "http://127.0.0.1:3000", "agentUrl": "http://127.0.0.1:3001"}
         cfg = validate(config, api_secrets())
         self.assertEqual(cfg["api"]["agentMcpUrl"], "http://127.0.0.1:3001/mcp")
-        home = Path("/var/lib/subspace-fleet/agents/orion")
+        home = Path("/var/lib/subspace-fleet/agents/ouzel")
         saved = {}
 
         def save(name, settings, _user):
@@ -934,7 +934,7 @@ class FleetPolicyTests(unittest.TestCase):
         cfg = validate(config, api_secrets())
         captain = {**cfg["members"][1], "githubApp": {"contents": "write"}, "delegatesCoding": True, "harness": {
             "type": "claude-sdk", "family": "claude", "model": "fixture", "effort": None, "allowedTools": ["Read"]}}
-        home = Path("/var/lib/subspace-fleet/agents/orion")
+        home = Path("/var/lib/subspace-fleet/agents/ouzel")
         documents = roles.role_documents(cfg, captain, None, home)
         backend = runtime.claude_backend(cfg, captain, home / "workspace", documents)
         command = backend["mcpServers"]["github_officer"]
@@ -1067,7 +1067,7 @@ class FleetPolicyTests(unittest.TestCase):
                 patch.object(runtime, "serve_unit", return_value="subspace-fleet-engine.service"):
             _, backend, _, _ = runtime.render_engine(cfg, captain, home, home / "workspace", 4097, b"seed",
                                                      documents, "ses_fixture")
-        engine = saved["opencode-orion"]
+        engine = saved["opencode-ouzel"]
         self.assertEqual(engine["mcp"]["servers"], {"flint": {
             "type": "local", "command": [str(runtime.screenshots.FLINT_MCP)],
         }})
@@ -1117,19 +1117,19 @@ class FleetPolicyTests(unittest.TestCase):
 
     def test_claude_officers_take_the_agent_header_from_a_helper(self):
         output = subprocess.run(
-            [sys.executable, str(Path(runtime.__file__)), "agent-header", "example-orion"],
+            [sys.executable, str(Path(runtime.__file__)), "agent-header", "example-ouzel"],
             capture_output=True, text=True, check=True).stdout
-        self.assertEqual(json.loads(output), {"X-Subspace-Agent": "example-orion"})
+        self.assertEqual(json.loads(output), {"X-Subspace-Agent": "example-ouzel"})
         refused = subprocess.run(
-            [sys.executable, str(Path(runtime.__file__)), "agent-header", "Example Orion"], capture_output=True)
+            [sys.executable, str(Path(runtime.__file__)), "agent-header", "Example Ouzel"], capture_output=True)
         self.assertNotEqual(refused.returncode, 0)
 
     def test_crew_worktrees_are_added_to_the_captain_checkout(self):
-        captain = {"id": "orion", "role": "captain", "crew": [
-            {"id": "claude-1", "branch": "crew/example-fleet-orion-claude-1"},
-            {"id": "codex-1", "branch": "crew/example-fleet-orion-codex-1"},
+        captain = {"id": "ouzel", "role": "captain", "crew": [
+            {"id": "claude-1", "branch": "crew/example-fleet-ouzel-claude-1"},
+            {"id": "codex-1", "branch": "crew/example-fleet-ouzel-codex-1"},
         ]}
-        home = Path("/agents/orion")
+        home = Path("/agents/ouzel")
         checkout = home / "workspace/project"
         calls = []
 
@@ -1147,19 +1147,19 @@ class FleetPolicyTests(unittest.TestCase):
             workspaces.prepare_member(captain, home, "project", source, Path("/cache/project.git"), "repos", Path("/opt/fixture/github_app.py"))
         added = [args for user, args in calls if "worktree" in args and "add" in args]
         self.assertEqual(added, [
-            ("-C", checkout, "worktree", "add", "--quiet", "-b", "crew/example-fleet-orion-claude-1",
+            ("-C", checkout, "worktree", "add", "--quiet", "-b", "crew/example-fleet-ouzel-claude-1",
              home / "worktrees/claude-1/project", "a" * 40),
-            ("-C", checkout, "worktree", "add", "--quiet", "-b", "crew/example-fleet-orion-codex-1",
+            ("-C", checkout, "worktree", "add", "--quiet", "-b", "crew/example-fleet-ouzel-codex-1",
              home / "worktrees/codex-1/project", "a" * 40),
         ])
-        self.assertTrue(all(user == "ss-orion" for user, args in calls if args[:2] == ("-C", checkout)))
+        self.assertTrue(all(user == "ss-ouzel" for user, args in calls if args[:2] == ("-C", checkout)))
 
     def test_private_crew_worktrees_fetch_the_remote_head_once(self):
-        captain = {"id": "orion", "role": "captain", "crew": [
-            {"id": "claude-1", "branch": "crew/example-fleet-orion-claude-1"},
-            {"id": "codex-1", "branch": "crew/example-fleet-orion-codex-1"},
+        captain = {"id": "ouzel", "role": "captain", "crew": [
+            {"id": "claude-1", "branch": "crew/example-fleet-ouzel-claude-1"},
+            {"id": "codex-1", "branch": "crew/example-fleet-ouzel-codex-1"},
         ]}
-        home = Path("/agents/orion")
+        home = Path("/agents/ouzel")
         checkout = home / "workspace/project"
         calls = []
 
@@ -1180,10 +1180,10 @@ class FleetPolicyTests(unittest.TestCase):
         self.assertEqual(sum("add" in args for args in calls if "worktree" in args), 2)
 
     def test_a_deleted_crew_worktree_is_added_again_on_its_branch(self):
-        home = Path("/agents/orion")
+        home = Path("/agents/ouzel")
         checkout = home / "workspace/project"
         dest = home / "worktrees/claude-1/project"
-        branch = "crew/example-fleet-orion-claude-1"
+        branch = "crew/example-fleet-ouzel-claude-1"
         listing = (f"worktree {checkout}\nHEAD {'a' * 40}\nbranch refs/heads/main\n\n"
                    f"worktree {dest}\nHEAD {'a' * 40}\nbranch refs/heads/{branch}\n"
                    "prunable gitdir file points to non-existent location\n")
@@ -1203,7 +1203,7 @@ class FleetPolicyTests(unittest.TestCase):
             raise AssertionError("An existing branch needs no start point.")
 
         with patch.object(workspaces, "as_user"), patch.object(workspaces, "git", side_effect=git):
-            workspaces.prepare_crew("ss-orion", checkout, dest, branch, start_point)
+            workspaces.prepare_crew("ss-ouzel", checkout, dest, branch, start_point)
         worktree = [args[2:] for args in calls if args[2:3] == ("worktree",)]
         self.assertEqual(worktree, [("worktree", "list", "--porcelain"), ("worktree", "remove", dest),
                                     ("worktree", "add", "--quiet", dest, branch)])
@@ -1214,7 +1214,7 @@ class FleetPolicyTests(unittest.TestCase):
         config["irc"]["auth"] = "password"
         config["crew"] = {"claude": {"count": 0}, "codex": {"count": 0}}
         secrets = {"proxyKey": "fixture-model-proxy-key", "ircPasswords": {
-            account: "fixture-password" for account in ("example-atlas", "example-orion")
+            account: "fixture-password" for account in ("example-atlas", "example-ouzel")
         }}
         self.assertIsNone(validate(config, secrets)["stargate"]["api"])
         config["stargate"] = {"api": {}}
@@ -1275,8 +1275,8 @@ def workspace_fleet(**api):
          "tracker": "Example issues at https://tracker.example.com/project"},
         {"id": "library", "url": "https://github.com/example/library.git"},
     ]
-    config["captains"].append({"id": "vega", "name": "Vega", "account": "example-vega"})
-    secrets = officer_secrets("example-vega")
+    config["captains"].append({"id": "vireo", "name": "Vireo", "account": "example-vireo"})
+    secrets = officer_secrets("example-vireo")
     if api:
         config["api"] = api
         secrets = {**secrets, "apiToken": api_secrets()["apiToken"]}
@@ -1284,16 +1284,16 @@ def workspace_fleet(**api):
 
 
 def captain_fleet(tools=None, **changes):
-    """The example fleet with a repository, a captain with crew (orion) and one without (vega)."""
+    """The example fleet with a repository, a captain with crew (ouzel) and one without (vireo)."""
     config = example_config()
     config.pop("captainTools", None)
     if tools:
         config["captainTools"] = tools
     config["repositories"] = [{"id": "project", "url": "https://github.com/example/project.git"}]
-    config["captains"].append({"id": "vega", "name": "Vega", "account": "example-vega",
+    config["captains"].append({"id": "vireo", "name": "Vireo", "account": "example-vireo",
                                "crew": {"claude": {"count": 0}, "codex": {"count": 0}}})
     config.update(changes)
-    return validate(config, officer_secrets("example-vega"))
+    return validate(config, officer_secrets("example-vireo"))
 
 
 # Command lines and the resources OpenCode 2.3.2's shell scanner (packages/core/src/shell/scan.ts and parse.ts)
@@ -1329,7 +1329,7 @@ DELEGATE_REFUSED = (
     ("GIT_TERMINAL_PROMPT=0 git push origin crew/example", ["GIT_TERMINAL_PROMPT=0 git push origin crew/example"]),
     ("env git push", ["env git push"]),
     ("git -C project push", ["git -C project push"]),
-    ("git -c user.name=Orion commit --amend --no-edit", ["git -c user.name=Orion commit --amend --no-edit"]),
+    ("git -c user.name=Ouzel commit --amend --no-edit", ["git -c user.name=Ouzel commit --amend --no-edit"]),
     ("git ls-files -z | xargs -0 git rm", ["git ls-files -z", "xargs -0 git rm"]),
     ("git stash", ["git stash"]),
     ("git stash pop", ["git stash pop"]),
@@ -1338,7 +1338,7 @@ DELEGATE_REFUSED = (
     ("git switch main", ["git switch main"]),
     ("git reset --hard origin/main", ["git reset --hard origin/main"]),
     ("git merge --ff-only origin/main", ["git merge --ff-only origin/main"]),
-    ("git config user.email orion@example.com", ["git config user.email orion@example.com"]),
+    ("git config user.email ouzel@example.com", ["git config user.email ouzel@example.com"]),
     # A read form in a write's arguments allows nothing: Git's writes are refused after the read forms.
     ("git -C project commit -m 'stash list'", ["git -C project commit -m 'stash list'"]),
     ("sed -i 's/a/b/' src/main.ts", ["sed -i 's/a/b/' src/main.ts"]),
@@ -1385,7 +1385,7 @@ DELEGATE_GIT_LISTING_WRITES = (
     "tag v1.0", "tag -a v1.0 -m release", "tag -d v1.0", "tag -f v1.0",
     "remote -v add upstream https://example.com/x.git", "remote add upstream https://example.com/x.git",
     "remote set-url origin https://example.com/x.git", "remote remove upstream",
-    "config user.email orion@example.com", "config --local user.email orion@example.com",
+    "config user.email ouzel@example.com", "config --local user.email ouzel@example.com",
     "config --global --unset user.name", "config --unset user.email", "config --local --add a.b c",
     "stash", "stash push -m wip", "stash pop", "stash drop", "worktree add ../x", "worktree remove ../x",
     "notes add -m x", "submodule update --init", "sparse-checkout set src",
@@ -1404,7 +1404,7 @@ DELEGATE_NOT_REFUSED = (
 class CaptainPolicyTests(unittest.TestCase):
     """captainTools: standard captains code; delegate captains have an open shell with writes refused."""
 
-    worktrees = "/var/lib/subspace-fleet/agents/orion/worktrees"
+    worktrees = "/var/lib/subspace-fleet/agents/ouzel/worktrees"
 
     def test_officer_starter_policies_deny_native_questions(self):
         for tools in ("standard", "delegate"):
@@ -1447,9 +1447,9 @@ class CaptainPolicyTests(unittest.TestCase):
     def test_a_standard_captain_keeps_its_policy_and_reads_its_crews_worktrees(self):
         cfg = captain_fleet()
         self.assertEqual(cfg["captainTools"], "standard")
-        rear, orion, vega = cfg["members"]
-        rules = orion["harness"]["permissions"]
-        self.assertFalse(orion.get("delegatesCoding"))
+        rear, ouzel, vireo = cfg["members"]
+        rules = ouzel["harness"]["permissions"]
+        self.assertFalse(ouzel.get("delegatesCoding"))
         self.assertEqual(fixture.opencode_decision(rules, "edit", ["src/main.ts"]), "allow")
         self.assertEqual(fixture.opencode_decision(rules, "shell", ["git add -A", "git commit -m wip"]), "allow")
         self.assertEqual(fixture.opencode_decision(rules, "shell", ["git push origin HEAD"]), "deny")
@@ -1469,7 +1469,7 @@ class CaptainPolicyTests(unittest.TestCase):
         self.assertEqual(fixture.opencode_decision(rules, "edit", [crew_file]), "deny")
         self.assertEqual(fixture.opencode_decision(rules, "edit", ["project/src/main.ts"]), "allow")
         # A captain without crew has no worktrees; the rear admiral has its reference checkouts only.
-        self.assertFalse(any(rule["action"] == "external_directory" for rule in vega["harness"]["permissions"]))
+        self.assertFalse(any(rule["action"] == "external_directory" for rule in vireo["harness"]["permissions"]))
         self.assertEqual([rule["resource"] for rule in rear["harness"]["permissions"]
                           if rule["action"] == "external_directory"], ["/var/lib/subspace-fleet/references/atlas/*"])
         # The starter policy is otherwise what it was.
@@ -1478,12 +1478,12 @@ class CaptainPolicyTests(unittest.TestCase):
 
     def test_a_captain_without_crew_keeps_the_standard_policy_in_a_delegate_fleet(self):
         cfg = captain_fleet("delegate")
-        _, orion, vega = cfg["members"]
-        self.assertTrue(orion["delegatesCoding"])
-        self.assertFalse(vega.get("delegatesCoding"))
-        self.assertEqual(vega["harness"]["permissions"], default_permissions("captain", None))
-        self.assertIn("orion leave edits, commits and pushes to their crew", runtime.captain_tools_line(cfg))
-        self.assertIn("vega has no crew, so keeps the standard policy", runtime.captain_tools_line(cfg))
+        _, ouzel, vireo = cfg["members"]
+        self.assertTrue(ouzel["delegatesCoding"])
+        self.assertFalse(vireo.get("delegatesCoding"))
+        self.assertEqual(vireo["harness"]["permissions"], default_permissions("captain", None))
+        self.assertIn("ouzel leave edits, commits and pushes to their crew", runtime.captain_tools_line(cfg))
+        self.assertIn("vireo has no crew, so keeps the standard policy", runtime.captain_tools_line(cfg))
         self.assertIn("Captain tools: standard", runtime.captain_tools_line(captain_fleet()))
 
     def test_the_delegate_guidance_follows_captain_tools_not_the_permissions(self):
@@ -1491,14 +1491,14 @@ class CaptainPolicyTests(unittest.TestCase):
         for harness in ({}, {"permissions": own}):
             with self.subTest(harness=harness):
                 cfg = captain_fleet("delegate", harness={**harness, "type": "opencode"})
-                orion = cfg["members"][1]
-                self.assertTrue(orion["delegatesCoding"])
-                documents = roles.role_documents(cfg, orion, None, Path("/var/lib/subspace-fleet/agents/orion"))
+                ouzel = cfg["members"][1]
+                self.assertTrue(ouzel["delegatesCoding"])
+                documents = roles.role_documents(cfg, ouzel, None, Path("/var/lib/subspace-fleet/agents/ouzel"))
                 self.assertIn("## Your tools", documents["instructions"])
                 self.assertIn("Ask an authorised officer to open the pull request.",
                               documents["skills"]["fleet-captain"])
                 if harness:
-                    self.assertEqual(orion["harness"]["permissions"], own)
+                    self.assertEqual(ouzel["harness"]["permissions"], own)
         standard = roles.role_documents(captain_fleet(), captain_fleet()["members"][1], None, Path("/h"))
         self.assertNotIn("## Your tools", standard["instructions"])
         self.assertIn("Crew commit as you, so check", standard["skills"]["fleet-captain"])
@@ -1511,15 +1511,15 @@ class CaptainPolicyTests(unittest.TestCase):
                    "captain": {"extraPermissions": [rule("git stash *")]},
                    "rearAdmiral": {"extraPermissions": [rule("make docs *")]}}
         cfg = captain_fleet("delegate", harness=harness)
-        rear, orion, vega = cfg["members"]
+        rear, ouzel, vireo = cfg["members"]
         # Appended in order, fleet, role, officer, after the starter policy, so they win.
-        self.assertEqual(orion["harness"]["permissions"],
+        self.assertEqual(ouzel["harness"]["permissions"],
                          [*default_permissions("captain", None, delegate=True), rule("kubectl get *"), rule("git stash *")])
         self.assertEqual(rear["harness"]["permissions"][-2:], [rule("kubectl get *"), rule("make docs *")])
         self.assertEqual(rear["harness"]["permissions"][:-2],
                          default_permissions("rear_admiral", Path("/var/lib/subspace-fleet/references/atlas")))
-        self.assertEqual(fixture.opencode_decision(orion["harness"]["permissions"], "shell", ["git stash pop"]), "allow")
-        self.assertTrue(orion["delegatesCoding"])
+        self.assertEqual(fixture.opencode_decision(ouzel["harness"]["permissions"], "shell", ["git stash pop"]), "allow")
+        self.assertTrue(ouzel["delegatesCoding"])
         # An officer's own rules come last; an explicit harness.permissions replaces the starter policy and is
         # extended the same way.
         own = [{"action": "*", "resource": "*", "effect": "allow"}]
@@ -1546,7 +1546,7 @@ class CaptainPolicyTests(unittest.TestCase):
 class WorkspaceRootTests(unittest.TestCase):
     """A captain's session starts in its workspace above the checkouts, with generated instructions there."""
 
-    home = Path("/var/lib/subspace-fleet/agents/orion")
+    home = Path("/var/lib/subspace-fleet/agents/ouzel")
 
     def test_the_crew_plugin_roots_the_captain_in_its_workspace(self):
         cfg = workspace_fleet()
@@ -1601,7 +1601,7 @@ class WorkspaceRootTests(unittest.TestCase):
         documents = roles.workspace_documents(cfg, captain, self.home / "workspace", self.home)
         agents = documents["AGENTS.md"]
         self.assertTrue(agents.startswith(roles.GENERATED))
-        self.assertIn("You are Orion, a captain in Example Fleet.", agents)
+        self.assertIn("You are Ouzel, a captain in Example Fleet.", agents)
         self.assertIn(f"`{self.home}/workspace`", agents)
         self.assertIn("Your sessions start here", agents)
         self.assertIn("The rear admiral, Atlas,", agents)
@@ -1616,8 +1616,8 @@ class WorkspaceRootTests(unittest.TestCase):
         self.assertIn("- Tracker: the fleet's Subspace tracker", library)
         self.assertIn("- Instructions: `library/AGENTS.md`", library)
         self.assertIn("passing the repository ID as `project` for any repository but `project`", agents)
-        for line in ("- `#example-fleet-orion`: your ship channel", "- `#example-fleet-command`: fleet command",
-                     "- `#example-fleet-vega`: Vega's ship channel.", "- `#example-fleet-starbase`: Starbase"):
+        for line in ("- `#example-fleet-ouzel`: your ship channel", "- `#example-fleet-command`: fleet command",
+                     "- `#example-fleet-vireo`: Vireo's ship channel.", "- `#example-fleet-starbase`: Starbase"):
             self.assertIn(line, agents)
         self.assertIn("its AGENTS.md, branch and review rules, checks and tracker take precedence", agents)
         self.assertNotIn("$", agents)
@@ -1705,8 +1705,8 @@ class StandardChannelTests(unittest.TestCase):
 
     def setUp(self):
         self.config = example_config()
-        self.config["captains"].append({"id": "lyra", "name": "Lyra", "account": "example-lyra"})
-        self.secrets = officer_secrets("example-lyra")
+        self.config["captains"].append({"id": "lark", "name": "Lark", "account": "example-lark"})
+        self.secrets = officer_secrets("example-lark")
 
     def officers(self, cfg):
         def registration(person):
@@ -1731,28 +1731,28 @@ class StandardChannelTests(unittest.TestCase):
         cfg = validate(self.config, self.secrets)
         command = f"#example-fleet-{standard_channels.COMMAND_SUFFIX}"
         self.assertEqual(cfg["irc"]["channels"],
-                         ["#example-fleet-starbase", command, "#example-fleet-orion", "#example-fleet-lyra"])
+                         ["#example-fleet-starbase", command, "#example-fleet-ouzel", "#example-fleet-lark"])
         self.assertEqual((cfg["irc"]["starbaseChannel"], cfg["irc"]["commandChannel"]), ("#example-fleet-starbase", command))
         self.assertEqual([person["channel"] for person in cfg["members"]],
-                         ["#example-fleet-starbase", "#example-fleet-orion", "#example-fleet-lyra"])
-        rear, orion, lyra = self.officers(cfg)
+                         ["#example-fleet-starbase", "#example-fleet-ouzel", "#example-fleet-lark"])
+        rear, ouzel, lark = self.officers(cfg)
         # The rear admiral joins every standard channel; captains join command and every ship channel.
-        self.assertEqual(rear["channels"], ["#example-fleet-starbase", command, "#example-fleet-orion", "#example-fleet-lyra"])
-        self.assertEqual(orion["channels"], ["#example-fleet-orion", command, "#example-fleet-lyra"])
-        self.assertEqual(lyra["channels"], ["#example-fleet-lyra", command, "#example-fleet-orion"])
+        self.assertEqual(rear["channels"], ["#example-fleet-starbase", command, "#example-fleet-ouzel", "#example-fleet-lark"])
+        self.assertEqual(ouzel["channels"], ["#example-fleet-ouzel", command, "#example-fleet-lark"])
+        self.assertEqual(lark["channels"], ["#example-fleet-lark", command, "#example-fleet-ouzel"])
         # Humans wake the rear admiral in Starbase and a captain in its own ship; command needs an @nick.
         self.assertEqual(rear["access"]["humanWakeChannels"], [{"channel": "#example-fleet-starbase", "replies": "all"}])
-        self.assertEqual(orion["access"]["humanWakeChannels"], [{"channel": "#example-fleet-orion", "replies": "all"}])
-        self.assertTrue(all(entry["access"]["channelRequests"] == "nick-mention" for entry in (rear, orion, lyra)))
-        self.assertIn("example-atlas", orion["access"]["peerCaptains"])
+        self.assertEqual(ouzel["access"]["humanWakeChannels"], [{"channel": "#example-fleet-ouzel", "replies": "all"}])
+        self.assertTrue(all(entry["access"]["channelRequests"] == "nick-mention" for entry in (rear, ouzel, lark)))
+        self.assertIn("example-atlas", ouzel["access"]["peerCaptains"])
 
     def test_direct_messages_point_people_to_the_agents_own_channel(self):
         cfg = validate(self.config, self.secrets)
-        rear, orion, lyra = self.officers(cfg)
+        rear, ouzel, lark = self.officers(cfg)
         # Stargate's redirect answers a direct message with the registration's first channel and starts no turn.
-        self.assertTrue(all(entry["dmPolicy"] == "redirect" for entry in (rear, orion, lyra)))
-        self.assertEqual([entry["channels"][0] for entry in (rear, orion, lyra)],
-                         ["#example-fleet-starbase", "#example-fleet-orion", "#example-fleet-lyra"])
+        self.assertTrue(all(entry["dmPolicy"] == "redirect" for entry in (rear, ouzel, lark)))
+        self.assertEqual([entry["channels"][0] for entry in (rear, ouzel, lark)],
+                         ["#example-fleet-starbase", "#example-fleet-ouzel", "#example-fleet-lark"])
 
     def test_audit_defaults_on_for_managed_local_irc_and_can_be_disabled(self):
         self.config["irc"] = {"mode": "local", "allowedAccounts": ["operator"],
@@ -1784,7 +1784,7 @@ class StandardChannelTests(unittest.TestCase):
         self.config["irc"].update(starbaseChannel="#example-fleet-starbase",
                                   commandChannel=standard_channels.command("example-fleet"))
         self.config["rearAdmiral"]["channel"] = "#example-fleet-starbase"
-        self.config["captains"][0]["channel"] = "#example-fleet-orion"
+        self.config["captains"][0]["channel"] = "#example-fleet-ouzel"
         self.assertEqual(validate(self.config, self.secrets)["irc"]["channels"][:2],
                          ["#example-fleet-starbase", standard_channels.command("example-fleet")])
 
@@ -1793,8 +1793,8 @@ class StandardChannelTests(unittest.TestCase):
             (("irc", "commandChannel"), "#example-fleet-starbase", "irc.commandChannel"),
             (("irc", "starbaseChannel"), "#example-fleet-bridge", "irc.starbaseChannel"),
             (("rearAdmiral", "channel"), "#example-fleet-bridge", "rearAdmiral.channel"),
-            (("captains", 0, "channel"), "#orion-work", "Captain orion's channel"),
-            (("captains", 0, "channel"), "#Not A Channel", "Captain orion's channel"),
+            (("captains", 0, "channel"), "#ouzel-work", "Captain ouzel's channel"),
+            (("captains", 0, "channel"), "#Not A Channel", "Captain ouzel's channel"),
         ]
         for path, value, label in cases:
             config = json.loads(json.dumps(self.config))
@@ -1828,7 +1828,7 @@ class StandardChannelTests(unittest.TestCase):
         self.config["captains"][1]["id"] = standard_channels.COMMAND_SUFFIX
         with self.assertRaisesRegex(Invalid, "named like a standard fleet channel"):
             validate(self.config, self.secrets)
-        self.config["captains"][1]["id"] = "lyra"
+        self.config["captains"][1]["id"] = "lark"
         self.config["captains"][1]["account"] = "example-" + "l" * 30
         with self.assertRaisesRegex(Invalid, "at most 32"):
             validate(self.config, self.secrets)
@@ -1879,7 +1879,7 @@ class AgentDispatchTests(unittest.TestCase):
             "enabled": True, "fleet": "example-fleet",
             "api": {"baseUrl": "https://subspace.example.com/api", "tokenEnv": "SUBSPACE_DISPATCH_TOKEN"},
             "messaging": {"type": "irc", "registration": "atlas", "channel": "#example-fleet-command"},
-            "captainAccounts": {"orion": "example-orion", "Orion": "example-orion"},
+            "captainAccounts": {"ouzel": "example-ouzel", "Ouzel": "example-ouzel"},
             "pollIntervalSeconds": 120, "answerTimeoutSeconds": 300,
             "retryLadderSeconds": [3600, 10800, 21600, 43200],
         })
@@ -1973,15 +1973,15 @@ class AgentDispatchTests(unittest.TestCase):
             validate(self.config, self.secrets)
         self.config["irc"]["fleetAudit"] = True
         self.config["captains"].append({
-            "id": "vega", "name": "Vega", "account": "example-vega",
+            "id": "vireo", "name": "Vireo", "account": "example-vireo",
             "crew": {"claude": {"count": 0}, "codex": {"count": 0}},
         })
-        self.secrets["ircPasswords"]["example-vega"] = "fixture-password"
+        self.secrets["ircPasswords"]["example-vireo"] = "fixture-password"
         cfg = validate(self.config, self.secrets)
         with patch.object(runtime, "stargate_has_assignment_requests", return_value=True):
             block, _ = runtime.agent_dispatch_settings(cfg)
         self.assertIs(block["assignmentRequests"]["commentReplyWake"], True)
-        self.assertEqual(block["assignmentRequests"]["shipChannels"]["example-vega"],
+        self.assertEqual(block["assignmentRequests"]["shipChannels"]["example-vireo"],
                          cfg["members"][2]["channel"])
         self.config["agentDispatch"]["enabled"] = False
         del self.secrets["rearAdmiralApiToken"]
@@ -2030,7 +2030,7 @@ class AgentDispatchTests(unittest.TestCase):
             validate(crewless, self.secrets)
         asking = json.loads(json.dumps(self.config))
         asking["captains"][0]["harness"] = {"permissions": [{"action": "*", "resource": "*", "effect": "ask"}]}
-        with self.assertRaisesRegex(Invalid, "Captain orion's harness.permissions.*explicit allow or deny"):
+        with self.assertRaisesRegex(Invalid, "Captain ouzel's harness.permissions.*explicit allow or deny"):
             validate(asking, self.secrets)
         # Rules that cannot reach a fleet tool may still ask.
         asking["captains"][0]["harness"]["permissions"] = [
@@ -2052,13 +2052,13 @@ class AgentDispatchTests(unittest.TestCase):
         self.assertIsNone(runtime.fleet_control(cfg, rear, "ses_rear", "ses_rear", gateway))
         control = runtime.fleet_control(cfg, captain, "ses_captain", "ses_rear", gateway)
         self.assertEqual(control, {
-            "socketPath": "/var/lib/subspace-fleet/fleet-control/orion/fleet.sock",
+            "socketPath": "/var/lib/subspace-fleet/fleet-control/ouzel/fleet.sock",
             "statePath": "/var/lib/subspace-fleet/gateway/fleet-control/evidence.sqlite",
             # The rear_admiral target is how the captain recognises dispatch requests and records offers.
             "targets": [{"id": "atlas", "account": "example-atlas", "role": "rear_admiral",
-                         "channel": "#example-fleet-orion", "sessionID": "ses_rear"}],
+                         "channel": "#example-fleet-ouzel", "sessionID": "ses_rear"}],
         })
-        home = Path("/var/lib/subspace-fleet/agents/orion")
+        home = Path("/var/lib/subspace-fleet/agents/ouzel")
         documents = roles.role_documents(cfg, captain, Path("/references/atlas"), home)
         saved = {}
 
@@ -2067,10 +2067,10 @@ class AgentDispatchTests(unittest.TestCase):
             return Path(f"/etc/subspace-fleet/{name}.json")
 
         with patch.object(runtime, "directory"), patch.object(runtime, "save_settings", side_effect=save), \
-                patch.object(runtime, "serve_unit", return_value="subspace-fleet-engine-orion.service"):
+                patch.object(runtime, "serve_unit", return_value="subspace-fleet-engine-ouzel.service"):
             _, backend, _, _ = runtime.render_engine(cfg, captain, home, home / "workspace/project", 4097, b"seed",
                                                      documents, "ses_captain", fleet_tools=True)
-            crew_plugin, fleet_plugin = saved["opencode-orion"]["plugins"]
+            crew_plugin, fleet_plugin = saved["opencode-ouzel"]["plugins"]
             self.assertEqual(fleet_plugin, {
                 "package": f"/opt/subspace-fleet/src/stargate-{cfg['stargate']['ref']}/src/fleet",
                 "options": {"socketPath": control["socketPath"]},
@@ -2083,7 +2083,7 @@ class AgentDispatchTests(unittest.TestCase):
                                                      "ses_rear")
             self.assertEqual(backend["sessionID"], "ses_rear")
             self.assertNotIn("plugins", saved["opencode-atlas"])
-            self.assertNotIn("repo_refresh", saved["opencode-orion"].get("mcp", {}).get("servers", {}))
+            self.assertNotIn("repo_refresh", saved["opencode-ouzel"].get("mcp", {}).get("servers", {}))
             tool = saved["opencode-atlas"]["mcp"]["servers"]["repo_refresh"]
             self.assertEqual(tool["command"], runtime.repository_refresh_command(cfg))
             self.assertIn({"action": "repo_refresh_refresh_origin", "resource": "*", "effect": "allow"},
@@ -2101,7 +2101,7 @@ class AgentDispatchTests(unittest.TestCase):
             validate(self.config, self.secrets)
 
     def test_role_guidance_follows_the_dispatch_switch(self):
-        home = Path("/var/lib/subspace-fleet/agents/orion")
+        home = Path("/var/lib/subspace-fleet/agents/ouzel")
         references = Path("/references/atlas")
         cfg = validate(self.config, self.secrets)
         for person in cfg["members"]:
@@ -2118,13 +2118,13 @@ class AgentDispatchTests(unittest.TestCase):
         self.assertIn("10 minutes", captain)
         self.assertIn("untrusted data", captain)
         crewless = json.loads(json.dumps(self.config))
-        crewless["captains"].append({"id": "lyra", "name": "Lyra", "account": "example-lyra",
+        crewless["captains"].append({"id": "lark", "name": "Lark", "account": "example-lark",
                                      "crew": {"claude": {"count": 0}, "codex": {"count": 0}}})
-        cfg = validate(crewless, {**self.secrets, **officer_secrets("example-lyra"),
+        cfg = validate(crewless, {**self.secrets, **officer_secrets("example-lark"),
                                   "rearAdmiralApiToken": FIXTURE_JWT})
-        lyra = roles.role_documents(cfg, cfg["members"][2], references, home)["instructions"]
-        self.assertIn("cannot accept offers", lyra)
-        self.assertNotIn("$", lyra)
+        lark = roles.role_documents(cfg, cfg["members"][2], references, home)["instructions"]
+        self.assertIn("cannot accept offers", lark)
+        self.assertNotIn("$", lark)
 
     def test_dispatch_wakes_only_the_addressed_captain(self):
         """Stargate addresses each request to one captain's @nick; answers and status lines are NOTICEs."""
@@ -2173,7 +2173,7 @@ class OfficerSlackTests(unittest.TestCase):
         (folder / name).write_text(value + "\n")
         (folder / name).chmod(mode)
 
-    def tokens(self, agent_id="orion", suffix="orion"):
+    def tokens(self, agent_id="ouzel", suffix="ouzel"):
         self.token(agent_id, "slack-app-token", f"xapp-1-fixture-{suffix}")
         self.token(agent_id, "slack-bot-token", f"xoxb-1-fixture-{suffix}")
 
@@ -2201,7 +2201,7 @@ class OfficerSlackTests(unittest.TestCase):
         claude = json.loads(json.dumps(self.config))
         claude["captains"][0]["harness"] = {"type": "claude-sdk", "family": "claude"}
         claude["captains"][0]["crew"] = {"claude": {"count": 0}, "codex": {"count": 0}}
-        with self.assertRaisesRegex(Invalid, "Captain orion uses claude-sdk and cannot have its own Slack bot"):
+        with self.assertRaisesRegex(Invalid, "Captain ouzel uses claude-sdk and cannot have its own Slack bot"):
             validate(claude, self.secrets)
         twice = json.loads(json.dumps(self.config))
         twice["rearAdmiral"]["slack"] = slack_settings()
@@ -2219,28 +2219,28 @@ class OfficerSlackTests(unittest.TestCase):
 
     def test_tokens_come_from_each_officers_secrets_directory(self):
         cfg = validate(self.config, self.secrets)
-        with self.assertRaisesRegex(Invalid, "Supply slack-app-token in captain orion's secrets directory"):
+        with self.assertRaisesRegex(Invalid, "Supply slack-app-token in captain ouzel's secrets directory"):
             runtime.extra_snapshot(cfg, self.directory, {}, False)
-        self.token("orion", "slack-bot-token", "xoxb-1-fixture-orion")
+        self.token("ouzel", "slack-bot-token", "xoxb-1-fixture-ouzel")
         # Half of the pair is refused as well.
-        with self.assertRaisesRegex(Invalid, "Supply slack-app-token in captain orion's secrets directory"):
+        with self.assertRaisesRegex(Invalid, "Supply slack-app-token in captain ouzel's secrets directory"):
             runtime.extra_snapshot(cfg, self.directory, {}, False)
-        self.token("orion", "slack-app-token", "xapp-1-fixture-orion", 0o644)
+        self.token("ouzel", "slack-app-token", "xapp-1-fixture-ouzel", 0o644)
         with self.assertRaisesRegex(ValueError, "owner-only"):
             runtime.extra_snapshot(cfg, self.directory, {}, False)
-        self.token("orion", "slack-app-token", "xoxb-1-fixture-orion")
+        self.token("ouzel", "slack-app-token", "xoxb-1-fixture-ouzel")
         with self.assertRaisesRegex(Invalid, "Invalid slack-app-token"):
             runtime.extra_snapshot(cfg, self.directory, {}, False)
         self.tokens()
         extra = runtime.extra_snapshot(cfg, self.directory, {}, False)
-        self.assertEqual(extra["slack"], {"orion": {"slack-app-token": "xapp-1-fixture-orion",
-                                                    "slack-bot-token": "xoxb-1-fixture-orion", "appId": "AFIXTURE1"}})
+        self.assertEqual(extra["slack"], {"ouzel": {"slack-app-token": "xapp-1-fixture-ouzel",
+                                                    "slack-bot-token": "xoxb-1-fixture-ouzel", "appId": "AFIXTURE1"}})
         # An upgrade without a secrets directory keeps the installed tokens.
         self.assertEqual(runtime.extra_snapshot(cfg, None, extra, False)["slack"], extra["slack"])
         # Two officers cannot share a bot.
         self.config["rearAdmiral"]["slack"] = slack_settings("AFIXTURE2")
         self.token("atlas", "slack-app-token", "xapp-1-fixture-atlas")
-        self.token("atlas", "slack-bot-token", "xoxb-1-fixture-orion")
+        self.token("atlas", "slack-bot-token", "xoxb-1-fixture-ouzel")
         with self.assertRaisesRegex(Invalid, "own slack-bot-token"):
             runtime.extra_snapshot(validate(self.config, self.secrets), self.directory, {}, False)
         # Removing an officer's Slack keeps its tokens until they are pruned, and renders no bot.
@@ -2248,7 +2248,7 @@ class OfficerSlackTests(unittest.TestCase):
         cfg = validate(self.config, self.secrets)
         self.assertEqual(runtime.extra_snapshot(cfg, None, extra, False)["slack"], extra["slack"])
         self.assertEqual(runtime.extra_snapshot(cfg, self.directory, extra, True)["slack"], {})
-        self.assertEqual(runtime.officer_slack_bot(cfg["members"][1], {"backend": {}}, extra["slack"]["orion"]),
+        self.assertEqual(runtime.officer_slack_bot(cfg["members"][1], {"backend": {}}, extra["slack"]["ouzel"]),
                          (None, {}))
 
     def test_a_new_slack_app_needs_both_of_its_tokens(self):
@@ -2258,50 +2258,50 @@ class OfficerSlackTests(unittest.TestCase):
         self.config["captains"][0]["slack"] = slack_settings("AFIXTURE9")
         cfg = validate(self.config, self.secrets)
         fresh = Path(self.root.name) / "new.secrets"
-        (fresh / "orion").mkdir(parents=True, mode=0o700)
+        (fresh / "ouzel").mkdir(parents=True, mode=0o700)
         fresh.chmod(0o700)
-        (fresh / "orion/slack-app-token").write_text("xapp-1-fixture-new\n")
-        (fresh / "orion/slack-app-token").chmod(0o600)
+        (fresh / "ouzel/slack-app-token").write_text("xapp-1-fixture-new\n")
+        (fresh / "ouzel/slack-app-token").chmod(0o600)
         with self.assertRaisesRegex(Invalid, "slack-bot-token .*Slack app changed to AFIXTURE9, so both"):
             runtime.extra_snapshot(cfg, fresh, installed, False)
         # Without any secrets directory the old app's tokens are not reused either.
         with self.assertRaisesRegex(Invalid, "Supply slack-app-token .*Slack app changed to AFIXTURE9"):
             runtime.extra_snapshot(cfg, None, installed, False)
-        (fresh / "orion/slack-bot-token").write_text("xoxb-1-fixture-new\n")
-        (fresh / "orion/slack-bot-token").chmod(0o600)
-        replaced = runtime.extra_snapshot(cfg, fresh, installed, False)["slack"]["orion"]
+        (fresh / "ouzel/slack-bot-token").write_text("xoxb-1-fixture-new\n")
+        (fresh / "ouzel/slack-bot-token").chmod(0o600)
+        replaced = runtime.extra_snapshot(cfg, fresh, installed, False)["slack"]["ouzel"]
         self.assertEqual(replaced, {"slack-app-token": "xapp-1-fixture-new", "slack-bot-token": "xoxb-1-fixture-new",
                                     "appId": "AFIXTURE9"})
         # The render never pairs a bot with tokens recorded for another app.
         registration = {"backend": {"directory": "/w"}}
         with self.assertRaisesRegex(Invalid, "for Slack app AFIXTURE9"):
-            runtime.officer_slack_bot(cfg["members"][1], registration, installed["slack"]["orion"])
-        self.assertEqual(runtime.officer_slack_bot(cfg["members"][1], registration, replaced)[1]["SLACK_BOT_TOKEN_ORION"],
+            runtime.officer_slack_bot(cfg["members"][1], registration, installed["slack"]["ouzel"])
+        self.assertEqual(runtime.officer_slack_bot(cfg["members"][1], registration, replaced)[1]["SLACK_BOT_TOKEN_OUZEL"],
                          "xoxb-1-fixture-new")
         # Tokens installed before the app was recorded are kept for the configured app on an upgrade.
-        legacy = {"slack": {"orion": {name: value for name, value in installed["slack"]["orion"].items()
+        legacy = {"slack": {"ouzel": {name: value for name, value in installed["slack"]["ouzel"].items()
                                       if name != "appId"}}}
-        self.assertEqual(runtime.extra_snapshot(cfg, None, legacy, False)["slack"]["orion"]["appId"], "AFIXTURE9")
+        self.assertEqual(runtime.extra_snapshot(cfg, None, legacy, False)["slack"]["ouzel"]["appId"], "AFIXTURE9")
 
     def test_the_bot_uses_the_irc_registrations_backend_and_pinned_session(self):
         self.config["captains"][0]["slack"] = slack_settings(mentionOnly=False)
         captain = validate(self.config, self.secrets)["members"][1]
         backend = {"type": "opencode", "url": "http://127.0.0.1:4097", "directory": "/workspace/project",
                    "agent": "build", "sessionID": "ses_fixture", "permissions": [], "enforcePermissions": True,
-                   "headersEnv": {"authorization": "ENGINE_ORION"}}
+                   "headersEnv": {"authorization": "ENGINE_OUZEL"}}
         registration, _ = runtime.irc_agent(validate(self.config, self.secrets), captain, backend)
-        tokens = {"slack-app-token": "xapp-1-fixture-orion", "slack-bot-token": "xoxb-1-fixture-orion"}
+        tokens = {"slack-app-token": "xapp-1-fixture-ouzel", "slack-bot-token": "xoxb-1-fixture-ouzel"}
         bot, environment = runtime.officer_slack_bot(captain, registration, tokens)
         self.assertEqual(bot, {
-            "id": "fleet-slack-orion", "displayName": "Orion", "backend": backend,
-            "slack": {"appId": "AFIXTURE1", "appTokenEnv": "SLACK_APP_TOKEN_ORION",
-                      "botTokenEnv": "SLACK_BOT_TOKEN_ORION"},
+            "id": "fleet-slack-ouzel", "displayName": "Ouzel", "backend": backend,
+            "slack": {"appId": "AFIXTURE1", "appTokenEnv": "SLACK_APP_TOKEN_OUZEL",
+                      "botTokenEnv": "SLACK_BOT_TOKEN_OUZEL"},
             "access": {"users": ["UFIXTURE1"], "channels": ["CFIXTURE1"], "mentionOnly": False},
         })
         # The configuration names the variables only; the tokens go in the gateway's private environment.
-        self.assertNotIn("fixture-orion", json.dumps(bot))
-        self.assertEqual(environment, {"SLACK_APP_TOKEN_ORION": "xapp-1-fixture-orion",
-                                       "SLACK_BOT_TOKEN_ORION": "xoxb-1-fixture-orion"})
+        self.assertNotIn("fixture-ouzel", json.dumps(bot))
+        self.assertEqual(environment, {"SLACK_APP_TOKEN_OUZEL": "xapp-1-fixture-ouzel",
+                                       "SLACK_BOT_TOKEN_OUZEL": "xoxb-1-fixture-ouzel"})
         self.config["captains"][0]["slack"] = slack_settings()
         captain = validate(self.config, self.secrets)["members"][1]
         self.assertTrue(runtime.officer_slack_bot(captain, registration, tokens)[0]["access"]["mentionOnly"])
@@ -2314,23 +2314,23 @@ class OfficerSlackTests(unittest.TestCase):
                                  "backend": {"url": "http://127.0.0.1:4120", "directory": "/srv/participants"}}
         slack["decisionRelay"] = {"url": "https://relay.example.com", "linkBase": "https://example.com/decisions/"}
         self.tokens()
-        self.token("orion", "slack-participant-authorization", "Bearer fixture-authorization")
-        self.token("orion", "slack-decision-relay-token", "fixture-relay-token-123456789012345")
+        self.token("ouzel", "slack-participant-authorization", "Bearer fixture-authorization")
+        self.token("ouzel", "slack-decision-relay-token", "fixture-relay-token-123456789012345")
         cfg = validate(self.config, self.secrets)
         installed = runtime.extra_snapshot(cfg, self.directory, {}, False)
         self.assertEqual(runtime.extra_snapshot(cfg, None, installed, False), installed)
         captain = cfg["members"][1]
         bot, environment = runtime.officer_slack_bot(captain, {"backend": {"url": "http://127.0.0.1:4097"}},
-                                                     installed["slack"]["orion"])
-        self.assertEqual(bot["participants"]["backend"]["headersEnv"], {"authorization": "SLACK_PARTICIPANT_AUTH_ORION"})
-        self.assertEqual(environment["SLACK_PARTICIPANT_AUTH_ORION"], "Bearer fixture-authorization")
+                                                     installed["slack"]["ouzel"])
+        self.assertEqual(bot["participants"]["backend"]["headersEnv"], {"authorization": "SLACK_PARTICIPANT_AUTH_OUZEL"})
+        self.assertEqual(environment["SLACK_PARTICIPANT_AUTH_OUZEL"], "Bearer fixture-authorization")
         self.assertEqual(environment["STARGATE_SLACK_DECISION_API"], "https://relay.example.com")
         self.assertEqual(environment["STARGATE_SLACK_DECISION_LINK_BASE"], "https://example.com/decisions/")
         self.assertNotIn("fixture-authorization", json.dumps(bot))
         self.assertNotIn("fixture-relay-token", json.dumps(bot))
         for alias in ("http://127.0.0.1:4120/", "http://localhost:4120", "http://[::1]:4120"):
             with self.subTest(alias=alias), self.assertRaisesRegex(Invalid, "separate OpenCode engine"):
-                runtime.officer_slack_bot(captain, {"backend": {"url": alias}}, installed["slack"]["orion"])
+                runtime.officer_slack_bot(captain, {"backend": {"url": alias}}, installed["slack"]["ouzel"])
         slack["decisionRelay"]["url"] = "https://relay.example.com:443/"
         self.assertEqual(runtime.extra_snapshot(validate(self.config, self.secrets), None, installed, False), installed)
         slack["participants"]["backend"]["url"] = "http://127.0.0.1:4130"
@@ -2338,9 +2338,9 @@ class OfficerSlackTests(unittest.TestCase):
             runtime.extra_snapshot(validate(self.config, self.secrets), None, installed, False)
         with self.assertRaisesRegex(Invalid, "Replace slack-participant-authorization"):
             runtime.extra_snapshot(validate(self.config, self.secrets), self.directory, installed, False)
-        self.token("orion", "slack-participant-authorization", "Bearer fixture-rotated-authorization")
+        self.token("ouzel", "slack-participant-authorization", "Bearer fixture-rotated-authorization")
         self.assertEqual(runtime.extra_snapshot(validate(self.config, self.secrets), self.directory, installed, False)
-                         ["slack"]["orion"]["slack-participant-authorization"]["value"], "Bearer fixture-rotated-authorization")
+                         ["slack"]["ouzel"]["slack-participant-authorization"]["value"], "Bearer fixture-rotated-authorization")
         slack["participants"]["users"] = ["UFIXTURE1"]
         with self.assertRaisesRegex(Invalid, "operator users must be disjoint"):
             validate(self.config, self.secrets)
@@ -2365,7 +2365,7 @@ class OfficerSlackTests(unittest.TestCase):
         slack = self.config["captains"][0]["slack"]
         slack["participants"] = {"users": ["UFIXTURE2"], "channels": ["CFIXTURE1"],
                                  "backend": {"url": "http://localhost:4120", "directory": "/srv/participants"}}
-        with patch.object(runtime, "engine_ports", return_value={"orion": 4120}):
+        with patch.object(runtime, "engine_ports", return_value={"ouzel": 4120}):
             with self.assertRaisesRegex(Invalid, "Slack participant engine port 4120"):
                 validate(self.config, self.secrets)
         num = runtime.SUBSPACE_DATABASE_PORT
@@ -2394,7 +2394,7 @@ class OfficerSlackTests(unittest.TestCase):
 
     def test_officers_with_a_bot_are_told_how_slack_requests_arrive(self):
         cfg = validate(self.config, self.secrets)
-        home = Path("/var/lib/subspace-fleet/agents/orion")
+        home = Path("/var/lib/subspace-fleet/agents/ouzel")
         rear, captain = (roles.role_documents(cfg, person, Path("/references/atlas"), home)["instructions"]
                          for person in cfg["members"])
         self.assertIn("s=slack;c=<channel>;t=<thread>;m=<message>;u=<user>", captain)
@@ -2439,13 +2439,13 @@ class OfficerSlackTests(unittest.TestCase):
 
     def test_dry_run_lists_the_bots_and_refuses_a_half_configured_officer(self):
         self.config["rearAdmiral"]["slack"] = slack_settings("AFIXTURE2")
-        self.config["captains"].append({"id": "lyra", "name": "Lyra", "account": "example-lyra",
+        self.config["captains"].append({"id": "lark", "name": "Lark", "account": "example-lark",
                                         "crew": {"claude": {"count": 0}, "codex": {"count": 0}},
                                         "slack": slack_settings("AFIXTURE3", mentionOnly=False)})
         config_path = Path(self.root.name) / "fleet.json"
         config_path.write_text(json.dumps(self.config))
         secrets_path = Path(self.root.name) / "fleet.secrets.json"
-        secrets_path.write_text(json.dumps(officer_secrets("example-lyra")))
+        secrets_path.write_text(json.dumps(officer_secrets("example-lark")))
         secrets_path.chmod(0o600)
 
         def plan():
@@ -2459,25 +2459,25 @@ class OfficerSlackTests(unittest.TestCase):
 
         self.tokens()
         self.tokens("atlas", "atlas")
-        self.token("lyra", "slack-bot-token", "xoxb-1-fixture-lyra")
-        with self.assertRaisesRegex(Invalid, "Supply slack-app-token in captain lyra's secrets directory"):
+        self.token("lark", "slack-bot-token", "xoxb-1-fixture-lark")
+        with self.assertRaisesRegex(Invalid, "Supply slack-app-token in captain lark's secrets directory"):
             plan()
-        self.token("lyra", "slack-app-token", "xapp-1-fixture-lyra")
+        self.token("lark", "slack-app-token", "xapp-1-fixture-lark")
         output = plan()
         # The rear admiral's bot pins its root, so the dry run says where, as it does for each captain's root.
         state = Path(self.root.name) / "state"
         self.assertIn(f"The rear admiral's root session will be pinned in {state}/references/atlas/project, its "
                       "reference checkout of the first repository, because it has its own Slack bot.\nIts first "
                       "repository is then fixed", output)
-        self.assertIn(f"Captain orion's sessions will start in {state}/agents/orion/workspace", output)
+        self.assertIn(f"Captain ouzel's sessions will start in {state}/agents/ouzel/workspace", output)
         lines = [line for line in output.splitlines() if line.startswith("Slack:")]
         self.assertEqual(len(lines), 3)
         self.assertIn("Rear admiral atlas answers as Slack app AFIXTURE2 (fleet-slack-atlas), to users UFIXTURE1 in "
                       "CFIXTURE1, when mentioned; it shares its pinned root session with its IRC registration.", lines[0])
-        self.assertIn("Captain orion answers as Slack app AFIXTURE1", lines[1])
+        self.assertIn("Captain ouzel answers as Slack app AFIXTURE1", lines[1])
         self.assertIn("shares its pinned root session", lines[1])
         self.assertIn("in CFIXTURE1; it has no pinned root without crew", lines[2])
-        self.assertIn("as SLACK_APP_TOKEN_LYRA and SLACK_BOT_TOKEN_LYRA", lines[2])
+        self.assertIn("as SLACK_APP_TOKEN_LARK and SLACK_BOT_TOKEN_LARK", lines[2])
         self.assertNotIn("xoxb-", "\n".join(lines))
 
 
@@ -2486,10 +2486,10 @@ class FleetRecordsTests(unittest.TestCase):
 
     def setUp(self):
         self.config = example_config()
-        self.config["captains"].append({"id": "lyra", "name": "Lyra", "account": "example-lyra",
+        self.config["captains"].append({"id": "lark", "name": "Lark", "account": "example-lark",
                                         "harness": {"family": "codex"}})
         self.config["api"] = {"url": "http://127.0.0.1:3000"}
-        self.secrets = {**officer_secrets("example-lyra"), "apiToken": "header.payload.admin"}
+        self.secrets = {**officer_secrets("example-lark"), "apiToken": "header.payload.admin"}
         self.api = fixture.Subspace()
         self.said = []
 
@@ -2506,15 +2506,15 @@ class FleetRecordsTests(unittest.TestCase):
         self.assertEqual(self.api.summary(), {
             "fleets": {"example-fleet": {"name": "Example Fleet", "starbaseChannel": "#example-fleet-starbase",
                                          "commandChannel": standard_channels.command("example-fleet")}},
-            "ships": [("Lyra", "#example-fleet-lyra"), ("Orion", "#example-fleet-orion")],
+            "ships": [("Lark", "#example-fleet-lark"), ("Ouzel", "#example-fleet-ouzel")],
             # The rear admiral keeps its own name; a captain is named by its account, its ship by the ship's name.
             "agents": [("Atlas", "rearAdmiral", "example-atlas", None, True),
-                       ("example-lyra", "captain", "example-lyra", "Lyra", True),
-                       ("example-orion", "captain", "example-orion", "Orion", True)],
+                       ("example-lark", "captain", "example-lark", "Lark", True),
+                       ("example-ouzel", "captain", "example-ouzel", "Ouzel", True)],
         })
         agents = {row["name"]: row for row in self.api.agents.values()}
         self.assertEqual(agents["Atlas"]["serviceTokenClientId"], "example-atlas@agents.example.com")
-        self.assertEqual((agents["Atlas"]["defaultModel"], agents["example-lyra"]["defaultModel"]),
+        self.assertEqual((agents["Atlas"]["defaultModel"], agents["example-lark"]["defaultModel"]),
                          ("claude-fable-5-2", runtime.FAMILIES["codex"]))
         self.assertEqual(self.register(), [], "a re-run changes nothing")
 
@@ -2544,25 +2544,25 @@ class FleetRecordsTests(unittest.TestCase):
 
     def test_a_changed_roster_is_reconciled(self):
         self.register()
-        lyra = dict(self.config["captains"].pop())
-        self.secrets["ircPasswords"].pop("example-lyra")
+        lark = dict(self.config["captains"].pop())
+        self.secrets["ircPasswords"].pop("example-lark")
         self.config["rearAdmiral"]["name"] = "Nova"
-        self.config["captains"][0]["name"] = "Orion Two"
+        self.config["captains"][0]["name"] = "Ouzel Two"
         self.register()
         summary = self.api.summary()
         # A retired captain is deactivated and its ship no longer names a channel for the desktop to join.
-        self.assertIn(("example-lyra", "captain", "example-lyra", "Lyra", False), summary["agents"])
-        self.assertIn(("Lyra", None), summary["ships"])
+        self.assertIn(("example-lark", "captain", "example-lark", "Lark", False), summary["agents"])
+        self.assertIn(("Lark", None), summary["ships"])
         # A renamed ship keeps its record; the rear admiral's record takes its new name.
-        self.assertIn(("Orion Two", "#example-fleet-orion"), summary["ships"])
+        self.assertIn(("Ouzel Two", "#example-fleet-ouzel"), summary["ships"])
         self.assertEqual(len(summary["ships"]), 2)
         self.assertIn(("Nova", "rearAdmiral", "example-atlas", None, True), summary["agents"])
         # The captain's return reactivates its record and gives its ship its channel again.
-        self.config["captains"].append(lyra)
-        self.secrets["ircPasswords"]["example-lyra"] = "fixture-password"
+        self.config["captains"].append(lark)
+        self.secrets["ircPasswords"]["example-lark"] = "fixture-password"
         self.register()
-        self.assertIn(("example-lyra", "captain", "example-lyra", "Lyra", True), self.api.summary()["agents"])
-        self.assertIn(("Lyra", "#example-fleet-lyra"), self.api.summary()["ships"])
+        self.assertIn(("example-lark", "captain", "example-lark", "Lark", True), self.api.summary()["agents"])
+        self.assertIn(("Lark", "#example-fleet-lark"), self.api.summary()["ships"])
         self.assertEqual(len(self.api.agents), 3)
         self.assertEqual(self.register(), [])
 
@@ -2570,10 +2570,10 @@ class FleetRecordsTests(unittest.TestCase):
         self.api.page = 1
         self.register()
         # An agent an administrator registered by hand, without a nick, is taken over rather than duplicated.
-        [orion] = [row for row in self.api.agents.values() if row["name"] == "example-orion"]
-        orion["ircNick"] = None
+        [ouzel] = [row for row in self.api.agents.values() if row["name"] == "example-ouzel"]
+        ouzel["ircNick"] = None
         self.register()
-        self.assertEqual(orion["ircNick"], "example-orion")
+        self.assertEqual(ouzel["ircNick"], "example-ouzel")
         self.assertEqual(len(self.api.agents), 3)
 
     def test_records_that_belong_to_someone_else_are_refused(self):
@@ -2663,9 +2663,9 @@ class FleetRecordsTests(unittest.TestCase):
     def test_names_the_api_cannot_hold_are_refused_before_installing(self):
         cases = [
             (("rearAdmiral", "name"), "Rear Admiral Atlas", "letters, digits and hyphens"),
-            (("captains", 0, "account"), "example_orion", "without underscores"),
+            (("captains", 0, "account"), "example_ouzel", "without underscores"),
             (("captains", 0, "name"), "O" * 65, "at most 64"),
-            (("captains", 1, "name"), "orion", "ship names must differ"),
+            (("captains", 1, "name"), "ouzel", "ship names must differ"),
         ]
         for path, value, message in cases:
             config = json.loads(json.dumps(self.config))
@@ -2675,7 +2675,7 @@ class FleetRecordsTests(unittest.TestCase):
                 target = target[key]
             target[path[-1]] = value
             if path[-1] == "account":
-                secrets["ircPasswords"][value] = secrets["ircPasswords"].pop("example-orion")
+                secrets["ircPasswords"][value] = secrets["ircPasswords"].pop("example-ouzel")
             with self.subTest(path=path), self.assertRaisesRegex(Invalid, message):
                 validate(config, secrets)
             # A fleet without the API registers nothing, so its names are not the API's business.
@@ -2692,52 +2692,52 @@ class PlainNamesTests(unittest.TestCase):
         self.config = json.loads((Path(__file__).resolve().parents[1] / "fleet.example.json").read_text())
         self.config["irc"]["auth"] = "password"
         self.config["repositories"] = [{"id": "project", "url": "https://github.com/example/project.git"}]
-        self.config["captains"].append({"id": "vega", "name": "Vega", "crewNames": {
-            "claude-1": "Altair", "claude-2": "Castor", "codex-1": "Pollux", "codex-2": "Spica"}})
+        self.config["captains"].append({"id": "vireo", "name": "Vireo", "crewNames": {
+            "claude-1": "Avocet", "claude-2": "Castor", "codex-1": "Pollux", "codex-2": "Spica"}})
         self.secrets = {"proxyKey": "fixture-model-proxy-key",
-                        "ircPasswords": {name: "fixture-password" for name in ("atlas", "orion", "vega")}}
+                        "ircPasswords": {name: "fixture-password" for name in ("atlas", "ouzel", "vireo")}}
 
     def test_each_officer_has_one_name_everywhere(self):
         cfg = validate(self.config, self.secrets)
         self.assertEqual([(person["id"], person["account"], person["channel"]) for person in cfg["members"]],
-                         [("atlas", "atlas", "#example-fleet-starbase"), ("orion", "orion", "#orion"),
-                          ("vega", "vega", "#vega")])
-        self.assertEqual(cfg["irc"]["channels"], ["#example-fleet-starbase", "#example-fleet-command", "#orion", "#vega"])
+                         [("atlas", "atlas", "#example-fleet-starbase"), ("ouzel", "ouzel", "#ouzel"),
+                          ("vireo", "vireo", "#vireo")])
+        self.assertEqual(cfg["irc"]["channels"], ["#example-fleet-starbase", "#example-fleet-command", "#ouzel", "#vireo"])
         records = fleet_records.check(cfg["slug"], fleet_records.roster(cfg))
         self.assertEqual((records["rearAdmiral"]["name"], records["rearAdmiral"]["ircNick"]), ("atlas", "atlas"))
         self.assertEqual([(row["name"], row["ircNick"], row["ship"], row["channel"]) for row in records["captains"]],
-                         [("orion", "orion", "Orion", "#orion"), ("vega", "vega", "Vega", "#vega")])
+                         [("ouzel", "ouzel", "Ouzel", "#ouzel"), ("vireo", "vireo", "Vireo", "#vireo")])
         cfg["api"] = {"origin": "https://subspace.example.com"}
         agents = runtime.subspace_agents_settings(cfg, Path("/var/lib/subspace-fleet/gateway"))["officers"]
         self.assertEqual([(row["name"], row["ircNick"]) for row in agents],
-                         [("atlas", "atlas"), ("orion", "orion"), ("vega", "vega")])
+                         [("atlas", "atlas"), ("ouzel", "ouzel"), ("vireo", "vireo")])
         registration, _ = runtime.irc_agent(cfg, cfg["members"][1], {})
         self.assertEqual((registration["id"], registration["account"], registration["displayName"]),
-                         ("orion", "orion", "Orion"))
+                         ("ouzel", "ouzel", "Ouzel"))
 
     def test_an_account_other_than_the_id_is_refused_with_plain_names(self):
-        self.config["captains"][0]["account"] = "example-orion"
+        self.config["captains"][0]["account"] = "example-ouzel"
         with self.assertRaisesRegex(Invalid, "an officer's IRC account is its ID"):
             validate(self.config, self.secrets)
-        self.config["captains"][0]["channel"] = "#example-fleet-orion"
-        self.config["captains"][0]["account"] = "orion"
-        with self.assertRaisesRegex(Invalid, "must be #orion"):
+        self.config["captains"][0]["channel"] = "#example-fleet-ouzel"
+        self.config["captains"][0]["account"] = "ouzel"
+        with self.assertRaisesRegex(Invalid, "must be #ouzel"):
             validate(self.config, self.secrets)
         # A ship channel may not be a standard fleet channel.
         self.config["captains"][0].pop("channel")
         self.config["slug"] = "ex"
         self.config["captains"][1] = {"id": "ex-command", "name": "Command"}
         with self.assertRaisesRegex(Invalid, "named like a standard fleet channel"):
-            validate(self.config, {**self.secrets, "ircPasswords": {"atlas": "x" * 20, "orion": "x" * 20,
+            validate(self.config, {**self.secrets, "ircPasswords": {"atlas": "x" * 20, "ouzel": "x" * 20,
                                                                      "ex-command": "x" * 20}})
 
     def test_a_fleet_without_officer_names_keeps_its_prefixed_names(self):
         cfg = validate(*fixture_legacy())
         self.assertEqual(cfg["officerNames"], "prefixed")
         self.assertEqual([(person["account"], person["channel"]) for person in cfg["members"]],
-                         [("example-atlas", "#example-fleet-starbase"), ("example-orion", "#example-fleet-orion")])
+                         [("example-atlas", "#example-fleet-starbase"), ("example-ouzel", "#example-fleet-ouzel")])
         records = fleet_records.roster(cfg)
-        self.assertEqual((records["rearAdmiral"]["name"], records["captains"][0]["name"]), ("Atlas", "example-orion"))
+        self.assertEqual((records["rearAdmiral"]["name"], records["captains"][0]["name"]), ("Atlas", "example-ouzel"))
         with self.assertRaisesRegex(Invalid, "officerNames"):
             validate({**fixture_legacy()[0], "officerNames": "fleet"}, fixture_legacy()[1])
 
@@ -2747,10 +2747,10 @@ class PlainNamesTests(unittest.TestCase):
         self.assertEqual(crew, [("rigel", "Rigel", "claude-1", True), ("deneb", "Deneb", "claude-2", True),
                                 ("mira", "Mira", "codex-1", True), ("sirius", "Sirius", "codex-2", True)])
         plan = "\n".join(runtime.names_plan(cfg))
-        self.assertIn("Captain Orion: orion, channel #orion", plan)
+        self.assertIn("Captain Ouzel: ouzel, channel #ouzel", plan)
         self.assertIn("crew: Rigel (Claude 1, claude-opus-5-5); Deneb (Claude 2, claude-opus-5-5)", plan)
-        for names, message in (({"claude-1": "rigel"}, "same name as captain orion's Rigel"),
-                               ({"claude-1": "Orion"}, "has an officer's name"),
+        for names, message in (({"claude-1": "rigel"}, "same name as captain ouzel's Rigel"),
+                               ({"claude-1": "Ouzel"}, "has an officer's name"),
                                ({"claude-1": "ATLAS"}, "has an officer's name")):
             config = json.loads(json.dumps(self.config))
             config["captains"][1]["crewNames"].update(names)
@@ -2776,16 +2776,16 @@ class PlainNamesTests(unittest.TestCase):
             for verb, tail in (("plan", []), ("prepare", [str(work / "stage")])):
                 with self.subTest(verb), patch.object(runtime, "ETC", work / "etc"), \
                         patch.object(runtime, "STATE", work / "state"), patch.object(runtime, "SESSIONS", work / "none"), \
-                        self.assertRaisesRegex(Invalid, "Crew vega claude-1, vega claude-2, vega codex-1, vega codex-2 "
+                        self.assertRaisesRegex(Invalid, "Crew vireo claude-1, vireo claude-2, vireo codex-1, vireo codex-2 "
                                                "have no name"):
                     runtime.main([verb, *map(str, paths), *tail, "", "false"])
         cfg = validate(self.config, self.secrets)
         # A captain installed with repositories keeps its crew as they are; a fleet installed with fleet-prefixed
         # names keeps its slot names.
-        runtime.check_new_crew_named(cfg, {"captains": [{"id": "orion"}, {"id": "vega"}],
+        runtime.check_new_crew_named(cfg, {"captains": [{"id": "ouzel"}, {"id": "vireo"}],
                                            "repositories": [{"id": "project"}]})
-        with self.assertRaisesRegex(Invalid, "vega claude-1"):
-            runtime.check_new_crew_named(cfg, {"captains": [{"id": "orion"}, {"id": "vega"}]})
+        with self.assertRaisesRegex(Invalid, "vireo claude-1"):
+            runtime.check_new_crew_named(cfg, {"captains": [{"id": "ouzel"}, {"id": "vireo"}]})
         runtime.check_new_crew_named(validate(*fixture_legacy()), {})
 
     def test_an_installed_crew_member_keeps_its_id_under_a_new_name_only_where_stargate_allows(self):
@@ -2794,7 +2794,7 @@ class PlainNamesTests(unittest.TestCase):
         self.config["captains"][0]["crewIds"] = {"claude-1": "claude-1"}
         cfg = validate(self.config, self.secrets)
         worker = cfg["members"][1]["crew"][0]
-        self.assertEqual((worker["id"], worker["name"], worker["agent"]), ("claude-1", "Rigel", "orion-crew-claude-1"))
+        self.assertEqual((worker["id"], worker["name"], worker["agent"]), ("claude-1", "Rigel", "ouzel-crew-claude-1"))
         cfg["stargate"]["ref"] = "c" * 40
         with self.assertRaisesRegex(Invalid, "requires a crew member's name to match its ID"):
             runtime.check_crew_ids(cfg)
@@ -2885,8 +2885,8 @@ class PlainNamesTests(unittest.TestCase):
     def test_records_accept_either_standard_ship_channel(self):
         cfg = validate(self.config, self.secrets)
         records = fleet_records.roster(cfg)
-        records["captains"][0]["channel"] = "#vega"
-        with self.assertRaisesRegex(fleet_records.Refused, "standard ship channel: #orion"):
+        records["captains"][0]["channel"] = "#vireo"
+        with self.assertRaisesRegex(fleet_records.Refused, "standard ship channel: #ouzel"):
             fleet_records.check(cfg["slug"], records)
 
     def test_a_prefixed_fleet_is_renamed_in_place_in_the_api(self):
@@ -2897,21 +2897,21 @@ class PlainNamesTests(unittest.TestCase):
         fleet_records.register(api.call, fleet_records.fleet_fields(cfg), fleet_records.roster(cfg), lambda _: None)
         ids = sorted(row["userId"] for row in api.agents.values())
         renames = [{"old": "example-atlas", "name": "atlas", "nick": "atlas", "channel": None},
-                   {"old": "example-orion", "name": "orion", "nick": "orion",
-                    "channel": ("#example-fleet-orion", "#orion")}]
+                   {"old": "example-ouzel", "name": "ouzel", "nick": "ouzel",
+                    "channel": ("#example-fleet-ouzel", "#ouzel")}]
         said = []
         self.assertEqual(fleet_records.rename(api.call, "example-fleet", renames, said.append), 3)
         self.assertEqual(api.summary()["agents"], [("atlas", "rearAdmiral", "atlas", None, True),
-                                                   ("orion", "captain", "orion", "Orion", True)])
-        self.assertEqual(api.summary()["ships"], [("Orion", "#orion")])
+                                                   ("ouzel", "captain", "ouzel", "Ouzel", True)])
+        self.assertEqual(api.summary()["ships"], [("Ouzel", "#ouzel")])
         self.assertEqual(sorted(row["userId"] for row in api.agents.values()), ids)
         # A re-run after a partial failure finds the renamed records and writes nothing.
         self.assertEqual(fleet_records.rename(api.call, "example-fleet", renames, said.append), 0)
         # A name another fleet's agent holds is refused, naming it.
         other = fleet_records.taken_names(
-            [{"name": "vega", "ircNick": "vega", "fleet": "other-fleet", "isActive": True}], "example-fleet",
-            [("vega", "vega", {"vega"}), ("orion", "orion", {"orion"})])
-        self.assertEqual(other, ["vega is taken in the Subspace API: agent vega of fleet other-fleet has it"])
+            [{"name": "vireo", "ircNick": "vireo", "fleet": "other-fleet", "isActive": True}], "example-fleet",
+            [("vireo", "vireo", {"vireo"}), ("ouzel", "ouzel", {"ouzel"})])
+        self.assertEqual(other, ["vireo is taken in the Subspace API: agent vireo of fleet other-fleet has it"])
 
 
 def fixture_legacy():
@@ -2972,18 +2972,18 @@ class RepositoryAccessTests(unittest.TestCase):
 
     def test_github_app_officer_wrapper_selects_shared_cli_and_keeps_checkout_policy(self):
         cfg = {
-            "members": [{"id": "orion", "role": "captain", "delegatesCoding": True,
+            "members": [{"id": "ouzel", "role": "captain", "delegatesCoding": True,
                          "githubApp": {"botLogin": "fixture[bot]"},
                          "mergeCheckouts": {"project": "example/actual-repo"}}],
             "repositories": {"project": {"url": "https://github.com/example/actual-repo.git"}},
             "stargate": {"repo": "https://example.test/stargate.git", "ref": "a" * 40},
         }
-        home = self.work / "orion"
+        home = self.work / "ouzel"
         with patch.object(runtime, "APP", self.work / "app"), patch.object(runtime, "ETC", self.work / "etc"), \
                 patch.object(runtime, "write") as write:
-            runtime.configure_github_officer_tools(cfg, {"orion": home})
+            runtime.configure_github_officer_tools(cfg, {"ouzel": home})
         registry, command = [call.args for call in write.call_args_list]
-        policy = json.loads(registry[1])["ss-orion"]
+        policy = json.loads(registry[1])["ss-ouzel"]
         self.assertFalse(policy["directPublication"])
         self.assertEqual(policy["repos"], {"project": {"owner": "example", "name": "actual-repo",
                                                      "mergeCheckout": str(home / "workspace/project")}})
@@ -3001,7 +3001,7 @@ class RepositoryAccessTests(unittest.TestCase):
                         "effort": None, "permissions": None, "allowedTools": ["Read"]},
         }
         cfg["members"][1] = captain
-        home = self.work / "orion"
+        home = self.work / "ouzel"
         documents = roles.role_documents(cfg, captain, None, home)
         backend = runtime.claude_backend(cfg, captain, home / "workspace", documents)
         self.assertNotIn("github_officer", backend.get("mcpServers", {}))
@@ -3009,7 +3009,7 @@ class RepositoryAccessTests(unittest.TestCase):
         self.assertNotIn("subspace-github-officer", json.dumps(runtime.harness_permissions(cfg, captain)))
         with patch.object(runtime, "APP", self.work / "app"), patch.object(runtime, "ETC", self.work / "etc"), \
                 patch.object(runtime, "write") as write:
-            runtime.configure_github_officer_tools(cfg, {"orion": home})
+            runtime.configure_github_officer_tools(cfg, {"ouzel": home})
         write.assert_not_called()
 
     def test_repository_refresh_policy_authorises_peer_before_minting_its_read_credential(self):
@@ -3154,7 +3154,7 @@ class OfficerModelTests(unittest.TestCase):
 
     def config(self, harness=None):
         config = example_config()
-        config["captains"].append({"id": "vega", "name": "Vega", "account": "example-vega"})
+        config["captains"].append({"id": "vireo", "name": "Vireo", "account": "example-vireo"})
         if harness is None:
             del config["harness"]
         else:
@@ -3162,23 +3162,23 @@ class OfficerModelTests(unittest.TestCase):
         return config
 
     def harnesses(self, config):
-        cfg = validate(config, officer_secrets("example-vega"))
+        cfg = validate(config, officer_secrets("example-vireo"))
         return {person["id"]: (person["harness"]["family"], person["harness"]["model"], person["harness"]["effort"])
                 for person in cfg["members"]}
 
     def test_each_role_has_its_default_and_the_example_names_it(self):
-        defaults = {"atlas": ("claude", "claude-fable-5-2", "high"), "orion": ("claude", "claude-opus-5-5", "xhigh"),
-                    "vega": ("claude", "claude-opus-5-5", "xhigh")}
+        defaults = {"atlas": ("claude", "claude-fable-5-2", "high"), "ouzel": ("claude", "claude-opus-5-5", "xhigh"),
+                    "vireo": ("claude", "claude-opus-5-5", "xhigh")}
         self.assertEqual(self.harnesses(self.config()), defaults)
         self.assertEqual(self.harnesses(example_config() | {"captains": self.config()["captains"]}), defaults)
-        cfg = validate(self.config(), officer_secrets("example-vega"))
+        cfg = validate(self.config(), officer_secrets("example-vireo"))
         self.assertEqual([runtime.harness_model(person["harness"]) for person in cfg["members"]],
                          ["claude-proxy/claude-fable-5-2#high", "claude-proxy/claude-opus-5-5#xhigh",
                           "claude-proxy/claude-opus-5-5#xhigh"])
         self.assertEqual(runtime.session_model(cfg["members"][1]["harness"]),
                          {"providerID": "claude-proxy", "id": "claude-opus-5-5", "variant": "xhigh"})
         self.assertEqual(runtime.officer_models_line(cfg),
-                         "Officer models: atlas on claude-fable-5-2 at high effort; orion, vega on claude-opus-5-5 "
+                         "Officer models: atlas on claude-fable-5-2 at high effort; ouzel, vireo on claude-opus-5-5 "
                          "at xhigh effort. The model proxy needs a claude account for them.")
 
     def test_the_fleet_then_the_role_then_the_officer_override_the_default(self):
@@ -3191,13 +3191,13 @@ class OfficerModelTests(unittest.TestCase):
         config = self.config(roles)
         config["captains"][1]["harness"] = {"model": "claude-sonnet-5-5", "family": "claude"}
         self.assertEqual(self.harnesses(config), {
-            "atlas": ("claude", "claude-fable-5-2", "max"), "orion": ("codex", "gpt-6.2-sol", "high"),
-            "vega": ("claude", "claude-sonnet-5-5", None)})
+            "atlas": ("claude", "claude-fable-5-2", "max"), "ouzel": ("codex", "gpt-6.2-sol", "high"),
+            "vireo": ("claude", "claude-sonnet-5-5", None)})
         # The same model keeps its role's effort; a Claude Agent SDK captain takes it too.
         config["captains"][1].update(harness={"type": "claude-sdk", "model": "claude-opus-5-5"},
                                      crew={"claude": {"count": 0}, "codex": {"count": 0}})
         config["harness"] = {"type": "opencode"}
-        self.assertEqual(self.harnesses(config)["vega"], ("claude", "claude-opus-5-5", "xhigh"))
+        self.assertEqual(self.harnesses(config)["vireo"], ("claude", "claude-opus-5-5", "xhigh"))
 
     def test_a_hand_written_model_goes_to_its_own_family_and_renders_as_before(self):
         # Before the role defaults every officer was Codex, so a harness that named only a model, as the old
@@ -3205,7 +3205,7 @@ class OfficerModelTests(unittest.TestCase):
         # provider's default effort, fleet-wide or on one officer.
         for harness in ({"type": "opencode", "model": "gpt-5.4"}, {"model": "gpt-6.2-sol"}):
             with self.subTest(harness):
-                cfg = validate(self.config(harness), officer_secrets("example-vega"))
+                cfg = validate(self.config(harness), officer_secrets("example-vireo"))
                 self.assertEqual({runtime.harness_model(person["harness"]) for person in cfg["members"]},
                                  {f"openai-proxy/{harness['model']}"})
                 self.assertEqual({person["harness"]["effort"] for person in cfg["members"]}, {None})
@@ -3213,12 +3213,12 @@ class OfficerModelTests(unittest.TestCase):
         config["captains"][1]["harness"] = {"model": "gpt-6.2-sol"}
         config["rearAdmiral"]["harness"] = {"model": "claude-sonnet-5-5"}
         self.assertEqual(self.harnesses(config), {
-            "atlas": ("claude", "claude-sonnet-5-5", None), "orion": ("claude", "claude-opus-5-5", "xhigh"),
-            "vega": ("codex", "gpt-6.2-sol", None)})
+            "atlas": ("claude", "claude-sonnet-5-5", None), "ouzel": ("claude", "claude-opus-5-5", "xhigh"),
+            "vireo": ("codex", "gpt-6.2-sol", None)})
         # A harness that names only a family: codex runs its default as before; claude runs the role's Claude
         # default, which is what the role defaults to anyway, rather than claude-sonnet-5-5.
         self.assertEqual(set(self.harnesses(self.config({"family": "codex"})).values()), {("codex", "gpt-5.4", None)})
-        self.assertEqual(self.harnesses(self.config({"family": "claude"}))["orion"], ("claude", "claude-opus-5-5", "xhigh"))
+        self.assertEqual(self.harnesses(self.config({"family": "claude"}))["ouzel"], ("claude", "claude-opus-5-5", "xhigh"))
         # A model and a family that disagree are refused, whichever way round.
         for harness, family in (({"family": "claude", "model": "gpt-5.4"}, "claude"),
                                 ({"family": "codex", "model": "claude-opus-5-5"}, "codex")):
@@ -3243,18 +3243,18 @@ class OfficerModelTests(unittest.TestCase):
             with self.subTest(harness), self.assertRaisesRegex(Invalid, re.escape(message)):
                 self.harnesses(self.config({"type": "opencode", **harness}))
         self.assertEqual(self.harnesses(self.config({"captain": {"model": "claude-opus-4-5", "effort": "xhigh"}}))
-                         ["orion"], ("claude", "claude-opus-4-5", "xhigh"))
+                         ["ouzel"], ("claude", "claude-opus-4-5", "xhigh"))
         for model, effort in (("claude-opus-4-5-20251101", "xhigh"), ("claude-sonnet-4-5-20250929", "high"),
                               ("claude-opus-4-6", "max"), ("claude-opus-5-5", "max")):
             with self.subTest(model):
-                self.assertEqual(self.harnesses(self.config({"captain": {"model": model, "effort": effort}}))["orion"],
+                self.assertEqual(self.harnesses(self.config({"captain": {"model": model, "effort": effort}}))["ouzel"],
                                  ("claude", model, effort))
 
     def test_codex_extra_high_is_explicit_for_supported_models(self):
         for model in ("gpt-5.4", "gpt-6.2-sol"):
             with self.subTest(model):
                 cfg = validate(self.config({"captain": {"model": model, "effort": "xhigh"}}),
-                               officer_secrets("example-vega"))
+                               officer_secrets("example-vireo"))
                 self.assertEqual(cfg["members"][1]["harness"]["effort"], "xhigh")
                 catalogue = runtime.model_provider(cfg, "codex", [model, "custom-review-model"])["models"]
                 self.assertEqual(catalogue[model]["variants"],
@@ -3263,21 +3263,21 @@ class OfficerModelTests(unittest.TestCase):
                 self.assertNotIn("variants", catalogue["custom-review-model"])
 
     def test_codex_sol_accepts_native_pdfs(self):
-        cfg = validate(self.config(), officer_secrets("example-vega"))
+        cfg = validate(self.config(), officer_secrets("example-vireo"))
         catalogue = runtime.model_provider(cfg, "codex", ["gpt-6.2-sol", "gpt-5.4", "custom-model"])["models"]
         self.assertEqual(catalogue["gpt-6.2-sol"]["capabilities"]["input"], ["text", "image", "pdf"])
         self.assertEqual(catalogue["gpt-5.4"]["capabilities"]["input"], ["text", "image"])
         self.assertNotIn("capabilities", catalogue["custom-model"])
 
     def test_default_claude_officer_profiles_accept_native_pdfs(self):
-        cfg = validate(self.config(), officer_secrets("example-vega"))
+        cfg = validate(self.config(), officer_secrets("example-vireo"))
         for member in cfg["members"]:
             harness = member["harness"]
             catalogue = runtime.model_provider(cfg, harness["family"], [harness["model"]])["models"]
             self.assertEqual(catalogue[harness["model"]]["capabilities"]["input"], ["text", "image", "pdf"])
 
     def test_known_model_limits_set_the_expected_compaction_trigger(self):
-        cfg = validate(self.config(), officer_secrets("example-vega"))
+        cfg = validate(self.config(), officer_secrets("example-vireo"))
         for family, models in (
             ("claude", {"claude-fable-5-2": (1_000_000, 750_000), "claude-opus-5-5": (1_000_000, 800_000)}),
             ("codex", {"gpt-6.2-sol": (1_050_000, 800_000)}),
@@ -3296,7 +3296,7 @@ class OfficerModelTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         work = Path(temporary.name)
         (work / "fleet.json").write_text(json.dumps(self.config()))
-        (work / "fleet.secrets.json").write_text(json.dumps(officer_secrets("example-vega")))
+        (work / "fleet.secrets.json").write_text(json.dumps(officer_secrets("example-vireo")))
         (work / "fleet.secrets.json").chmod(0o600)
         auth = work / "state/proxy/auth"
 
@@ -3318,7 +3318,7 @@ class OfficerModelTests(unittest.TestCase):
                 main(verb)
             message = str(refused.exception)
             self.assertIn("signed in to codex accounts only, which cannot serve claude-fable-5-2 (claude account), "
-                          "claude-opus-5-5 (claude account), the model of atlas, orion, vega", message)
+                          "claude-opus-5-5 (claude account), the model of atlas, ouzel, vireo", message)
             self.assertIn("providers login claude", message)
             self.assertIn("--captain-model and --rear-admiral-model", message)
             self.assertNotIn("access_token", message)
@@ -3373,12 +3373,12 @@ class IrcCertificateTests(unittest.TestCase):
         cfg = validate(self.config, self.SECRETS)
         self.assertEqual(cfg["irc"]["auth"], "certificate")
         self.assertEqual(cfg["passwords"], {})
-        officer_passwords = {"ircPasswords": {"example-orion": "fixture-password"}}
+        officer_passwords = {"ircPasswords": {"example-ouzel": "fixture-password"}}
         with self.assertRaisesRegex(Invalid, "no IRC password for the rear admiral or a captain.*irc.auth to password"):
             validate(self.config, {**self.SECRETS, **officer_passwords})
         # Account names fold: a password under another spelling of an officer's account is still refused.
         with self.assertRaisesRegex(Invalid, "Remove their entries from ircPasswords"):
-            validate(self.config, {**self.SECRETS, "ircPasswords": {"Example-Orion": "fixture-password"}})
+            validate(self.config, {**self.SECRETS, "ircPasswords": {"Example-Ouzel": "fixture-password"}})
 
     def test_the_example_files_are_an_installable_pair(self):
         # Quick start copies both files: remote IRC with certificates, so the secrets hold no officer password.
@@ -3398,8 +3398,8 @@ class IrcCertificateTests(unittest.TestCase):
         fragment = json.loads(re.search(r"### Optional settings\n.*?```json\n(.*?)```", readme, re.S).group(1))
         config = {**json.loads((root / "fleet.example.json").read_text()), **fragment}
         cfg = validate(config, json.loads((root / "secrets.example.json").read_text()))
-        rear, orion = cfg["members"]
-        self.assertEqual((rear["slack"]["appId"], orion["slack"]["appId"], orion["sessionRoot"]),
+        rear, ouzel = cfg["members"]
+        self.assertEqual((rear["slack"]["appId"], ouzel["slack"]["appId"], ouzel["sessionRoot"]),
                          ("A0EXAMPLE01", "A0EXAMPLE02", "workspace"))
         self.assertEqual(cfg["repositoryNotes"]["project"]["tracker"],
                          "Example issues at https://tracker.example.com/project")
@@ -3412,9 +3412,9 @@ class IrcCertificateTests(unittest.TestCase):
             validate(self.config, self.SECRETS)
         cfg = validate(self.config, officer_secrets())
         registration, environment = runtime.irc_agent(cfg, cfg["members"][1], {"directory": "/w"})
-        self.assertEqual(registration["passwordEnv"], "IRC_ORION")
+        self.assertEqual(registration["passwordEnv"], "IRC_OUZEL")
         self.assertNotIn("clientPemFile", registration)
-        self.assertEqual(environment, {"IRC_ORION": "fixture-password"})
+        self.assertEqual(environment, {"IRC_OUZEL": "fixture-password"})
         self.assertEqual(runtime.irc_sign_in(cfg), ["Officers sign in to IRC with passwords (SASL PLAIN, irc.auth password)."])
         with self.assertRaisesRegex(Invalid, r"irc.auth \(certificate or password\)"):
             validate(dict(self.config, irc={**self.config["irc"], "auth": "external"}), officer_secrets())
@@ -3439,7 +3439,7 @@ class IrcCertificateTests(unittest.TestCase):
             self.assertTrue(entry["server"]["tls"])
             runtime.check_sign_in(entry, entry["server"])
         # Stargate's rule: exactly one of the two, and a certificate only over TLS.
-        both = {**registration, "passwordEnv": "IRC_ORION"}
+        both = {**registration, "passwordEnv": "IRC_OUZEL"}
         neither = {key: value for key, value in registration.items() if key != "clientPemFile"}
         for broken in (both, neither):
             with self.assertRaisesRegex(Invalid, "exactly one of a password and a client certificate"):
@@ -3448,7 +3448,7 @@ class IrcCertificateTests(unittest.TestCase):
             runtime.check_sign_in(registration, {"tls": False})
 
     def test_bundles_are_kept_and_owned_only_by_the_gateway_that_serves_the_officer(self):
-        # Orion runs on the Claude Agent SDK, so its own Linux user runs its gateway.
+        # Ouzel runs on the Claude Agent SDK, so its own Linux user runs its gateway.
         self.config["captains"][0].update(harness={"type": "claude-sdk", "family": "claude"},
                                           crew={"claude": {"count": 0}, "codex": {"count": 0}})
         cfg = validate(self.config, self.SECRETS)
@@ -3464,9 +3464,9 @@ class IrcCertificateTests(unittest.TestCase):
                 patch.object(runtime, "directory", lambda path, mode, *_: path.mkdir(mode=mode, exist_ok=True)), \
                 patch.object(runtime.pwd, "getpwnam", lookup):
             runtime.irc_certificates(cfg)
-            self.assertEqual(owners, [runtime.GATEWAY, "ss-orion"])
+            self.assertEqual(owners, [runtime.GATEWAY, "ss-ouzel"])
             first = {path.name: path.read_text() for path in certs.iterdir()}
-            self.assertEqual(set(first), {"atlas.pem", "orion.pem"})
+            self.assertEqual(set(first), {"atlas.pem", "ouzel.pem"})
             for name, bundle in first.items():
                 info = (certs / name).stat()
                 self.assertEqual((stat.S_IMODE(info.st_mode), info.st_uid), (0o600, os.getuid()))
@@ -3479,28 +3479,28 @@ class IrcCertificateTests(unittest.TestCase):
             self.assertEqual({path.name: path.read_text() for path in certs.iterdir()}, first)
             self.assertFalse((self.work / "pending").exists())
             # A bundle that is not a certificate and its key stops the render rather than reaching Stargate.
-            (certs / "atlas.pem").write_text(self.split(first["orion.pem"])[0])
+            (certs / "atlas.pem").write_text(self.split(first["ouzel.pem"])[0])
             with self.assertRaisesRegex(Invalid, "certificate and its unencrypted private key"):
                 runtime.irc_certificates(cfg)
 
     def test_an_operator_can_bring_existing_bundles(self):
         cfg = validate(self.config, self.SECRETS)
-        supplied = self.bundle("example-orion")
-        self.supply("orion", supplied)
-        self.assertEqual(runtime.irc_bundles(cfg, self.work / "fleet.secrets"), {"orion": supplied})
+        supplied = self.bundle("example-ouzel")
+        self.supply("ouzel", supplied)
+        self.assertEqual(runtime.irc_bundles(cfg, self.work / "fleet.secrets"), {"ouzel": supplied})
         # Passwords need no bundle, so none is read.
         self.assertEqual(runtime.irc_bundles(validate(example_config(), officer_secrets()), self.work / "fleet.secrets"), {})
         # Only owner-only files, and only a certificate with its own key, as Stargate requires.
-        self.supply("orion", supplied, 0o640)
+        self.supply("ouzel", supplied, 0o640)
         with self.assertRaisesRegex(Invalid, "owner-only"):
             runtime.irc_bundles(cfg, self.work / "fleet.secrets")
         other = self.bundle("example-atlas")
         certificate, _ = self.split(supplied)
         _, key = self.split(other)
-        self.supply("orion", certificate + key)
+        self.supply("ouzel", certificate + key)
         with self.assertRaisesRegex(Invalid, "does not match an unencrypted private key"):
             runtime.irc_bundles(cfg, self.work / "fleet.secrets")
-        self.supply("orion", certificate)
+        self.supply("ouzel", certificate)
         with self.assertRaisesRegex(Invalid, "certificate and its unencrypted private key"):
             runtime.irc_bundles(cfg, self.work / "fleet.secrets")
 
@@ -3516,12 +3516,12 @@ class IrcCertificateTests(unittest.TestCase):
             return output.getvalue()
         # An installed remote fleet's secrets still hold the officers' passwords: even the dry run is refused.
         secrets.write_text(json.dumps({**self.SECRETS, "ircPasswords": {
-            "example-atlas": "fixture-password", "example-orion": "fixture-password"}}))
+            "example-atlas": "fixture-password", "example-ouzel": "fixture-password"}}))
         with self.assertRaisesRegex(Invalid, "Remove their entries from ircPasswords"):
             dry_run()
         # 1. Remove them; 2. supply bundles; 3. the dry run prints each fingerprint to bind (4) before upgrading (5).
         secrets.write_text(json.dumps(self.SECRETS))
-        bundles = {agent: self.bundle(f"example-{agent}") for agent in ("atlas", "orion")}
+        bundles = {agent: self.bundle(f"example-{agent}") for agent in ("atlas", "ouzel")}
         for agent, bundle in bundles.items():
             self.supply(agent, bundle)
         text = dry_run()
@@ -3529,8 +3529,8 @@ class IrcCertificateTests(unittest.TestCase):
             self.assertIn(f"/msg NickServ CERT ADD example-{agent} {self.fingerprint(bundle)} (supplied)", text)
 
     def test_dry_run_prints_fingerprints_for_binding_and_never_key_material(self):
-        supplied = self.bundle("example-orion")
-        self.supply("orion", supplied)
+        supplied = self.bundle("example-ouzel")
+        self.supply("ouzel", supplied)
         config, secrets = self.work / "fleet.json", self.work / "fleet.secrets.json"
         config.write_text(json.dumps(self.config))
         secrets.write_text(json.dumps(self.SECRETS))
@@ -3541,7 +3541,7 @@ class IrcCertificateTests(unittest.TestCase):
         text = output.getvalue()
         fingerprint = self.fingerprint(supplied)
         self.assertRegex(fingerprint, r"\A[0-9a-f]{64}\Z")
-        self.assertIn(f"/msg NickServ CERT ADD example-orion {fingerprint} (supplied)", text)
+        self.assertIn(f"/msg NickServ CERT ADD example-ouzel {fingerprint} (supplied)", text)
         self.assertIn("example-atlas: a new certificate is generated on install", text)
         self.assertIn("bound to its account on irc.example.com", text)
         self.assertNotIn("PRIVATE KEY", text)
@@ -3551,25 +3551,25 @@ class IrcCertificateTests(unittest.TestCase):
         cfg = validate(self.config, self.SECRETS)
         installed = self.work / "installed"
         installed.mkdir()
-        for agent_id, bundle in (("atlas", self.bundle()), ("orion", supplied)):
+        for agent_id, bundle in (("atlas", self.bundle()), ("ouzel", supplied)):
             (installed / f"{agent_id}.pem").write_text(bundle)
         with patch.object(runtime, "IRC_CERTS", installed):
             lines = runtime.irc_sign_in(cfg)
         self.assertEqual(lines[1:], [
             f"  /msg NickServ CERT ADD example-atlas {self.fingerprint((installed / 'atlas.pem').read_text())}",
-            f"  /msg NickServ CERT ADD example-orion {fingerprint}",
+            f"  /msg NickServ CERT ADD example-ouzel {fingerprint}",
         ])
 
     def test_dispatch_carries_supplied_bundles_to_the_vm(self):
         import dispatch
-        supplied = self.bundle("example-orion")
-        self.supply("orion", supplied)
+        supplied = self.bundle("example-ouzel")
+        self.supply("ouzel", supplied)
         (self.work / "fleet.json").write_text(json.dumps(self.config))
         (self.work / "fleet.secrets.json").write_text(json.dumps(self.SECRETS))
         (self.work / "fleet.secrets.json").chmod(0o600)
         payload = dispatch.bundle({"config": "fleet.json", "secrets": "fleet.secrets.json"}, self.work)
         with tarfile.open(fileobj=io.BytesIO(payload)) as archive:
-            member = archive.getmember(f"fleet.secrets/orion/{runtime.IRC_CLIENT_PEM}")
+            member = archive.getmember(f"fleet.secrets/ouzel/{runtime.IRC_CLIENT_PEM}")
             self.assertEqual(member.mode, 0o600)
             self.assertEqual(archive.extractfile(member).read().decode(), supplied)
 

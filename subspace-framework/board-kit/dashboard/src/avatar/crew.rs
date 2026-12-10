@@ -104,10 +104,10 @@ mod tests {
 
     #[test]
     fn busy_members_lead_and_the_meter_says_how_many() {
-        let meter = crew_meter("lyra", 3, 4);
+        let meter = crew_meter("lark", 3, 4);
         assert_eq!(meter.dots(), [true, true, true, false]);
         assert_eq!(meter.spoken(), "3 of 4 crew busy");
-        assert_eq!(crew_meter("vega", 0, 4).dots(), [false; 4]);
+        assert_eq!(crew_meter("vireo", 0, 4).dots(), [false; 4]);
         assert!(crew_meter("none", 0, 0).dots().is_empty());
     }
 

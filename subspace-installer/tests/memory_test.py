@@ -24,8 +24,8 @@ runtime.readable_without_credentials = lambda url: True
 # MemTotal of VMs sold as 16, 32, 64 and 128 GB, as /proc/meminfo reports them (in MiB).
 VMS = {16: 16036, 32: 32082, 64: 64154, 128: 128307}
 EXAMPLE = Path(__file__).resolve().parents[1] / "fleet.example.json"
-# Fictional captains, after the example's orion.
-CAPTAINS = ["orion", "rigel", "deneb", "mira", "sirius", "castor", "pollux", "spica", "hadar", "naos", "nashira",
+# Fictional captains, after the example's ouzel.
+CAPTAINS = ["ouzel", "rigel", "deneb", "mira", "sirius", "castor", "pollux", "spica", "hadar", "naos", "nashira",
             "alcor", "mizar", "alnair", "ankaa", "atria", "avior", "merak"]
 
 
@@ -93,12 +93,12 @@ class SizingTests(unittest.TestCase):
         # Every hard cap is well below the machine, and leaves the OS, the services and the rear admiral room.
         for size, total in VMS.items():
             for captains in (1, 2, 3, 4, 8):
-                cap = sized(total, captains)["limits"]["orion"]["max"]
+                cap = sized(total, captains)["limits"]["ouzel"]["max"]
                 self.assertLessEqual(cap, total - memory.RESERVE - memory.rear_cap(total))
 
     def test_the_owners_model_is_what_a_64_gb_vm_with_four_captains_gets(self):
         result = sized(VMS[64], 4)
-        self.assertEqual(memory.unit_options(result["limits"]["orion"]),
+        self.assertEqual(memory.unit_options(result["limits"]["ouzel"]),
                          ["OOMPolicy=continue", "MemoryHigh=18G", "MemoryMax=20G", "MemorySwapMax=4G", "TasksMax=4096"])
         self.assertEqual(memory.unit_options(result["limits"]["atlas"]),
                          ["OOMPolicy=continue", "MemoryHigh=3G", "MemoryMax=4G", "MemorySwapMax=1G", "TasksMax=4096"])
@@ -110,15 +110,15 @@ class SizingTests(unittest.TestCase):
     def test_services_on_the_vm_leave_less_room_on_a_small_one(self):
         self.assertEqual(memory.reserve(), 2 * GIB)
         self.assertEqual(memory.reserve(api_here=True, irc_here=True), 3 * GIB + 512)
-        self.assertEqual(shape(sized(VMS[16], 1, local=True)["limits"]["orion"]), ("10G", "9G", "2G"))
-        self.assertEqual(shape(sized(VMS[32], 1, local=True)["limits"]["orion"]), ("23G", "20G", "5G"))
+        self.assertEqual(shape(sized(VMS[16], 1, local=True)["limits"]["ouzel"]), ("10G", "9G", "2G"))
+        self.assertEqual(shape(sized(VMS[32], 1, local=True)["limits"]["ouzel"]), ("23G", "20G", "5G"))
         # On a big VM the share decides, wherever the services run.
-        self.assertEqual(sized(VMS[64], 4, local=True)["limits"]["orion"], sized(VMS[64], 4)["limits"]["orion"])
+        self.assertEqual(sized(VMS[64], 4, local=True)["limits"]["ouzel"], sized(VMS[64], 4)["limits"]["ouzel"])
 
     def test_a_small_vm_gets_sane_values_and_a_plain_warning(self):
         # The local VM's default size with the example's two captains, the API and Ergo on it.
         result = sized(7936, 2, local=True)
-        self.assertEqual(shape(result["limits"]["orion"]), ("2304M", "2G", "512M"))
+        self.assertEqual(shape(result["limits"]["ouzel"]), ("2304M", "2G", "512M"))
         self.assertEqual(shape(result["limits"]["atlas"]), ("1G", "768M", "512M"))
         small = next(text for text in result["warnings"] if "is small for" in text)
         self.assertIn("this VM's 7.8 GiB is small for 2 captains: the sizing gives each captain a hard cap of "
@@ -127,7 +127,7 @@ class SizingTests(unittest.TestCase):
         self.assertEqual(memory.captain_cap(10 * GIB, 2, memory.reserve(True, True))[0], 4 * GIB)
         # Too small even for the fleet at rest: the floor, and the warning says so; still not refused.
         result = sized(3900, 2, local=True)
-        self.assertEqual((result["limits"]["orion"]["max"], result["basis"]), (2 * GIB, "floor"))
+        self.assertEqual((result["limits"]["ouzel"]["max"], result["basis"]), (2 * GIB, "floor"))
         self.assertIn("The fleet at rest alone needs about 6 GiB.", result["warnings"][0])
         self.assertIn("the VM is too small for more than the 2 GiB floor", memory.why(result))
 
@@ -138,14 +138,14 @@ class SizingTests(unittest.TestCase):
         self.assertIn("the hard caps add up to 364 GiB", result["warnings"][-1])
         # On a smaller VM, eighteen captains at rest leave one ship less room than its share.
         result = sized(VMS[32], 18, local=True)
-        self.assertEqual((shape(result["limits"]["orion"]), result["basis"]), (("6G", "5G", "1G"), "room"))
+        self.assertEqual((shape(result["limits"]["ouzel"]), result["basis"]), (("6G", "5G", "1G"), "room"))
         self.assertIn("what is left for one ship decides", memory.why(result))
 
     def test_unknown_memory_renders_only_what_fleet_json_sets(self):
         result = sized(None, 1)
-        self.assertEqual(memory.unit_options(result["limits"]["orion"]), ["OOMPolicy=continue", "TasksMax=4096"])
+        self.assertEqual(memory.unit_options(result["limits"]["ouzel"]), ["OOMPolicy=continue", "TasksMax=4096"])
         result = sized(None, 1, {"captain": {"max": "8G"}})
-        self.assertEqual(shape(result["limits"]["orion"]), ("8G", "7G", "2G"))
+        self.assertEqual(shape(result["limits"]["ouzel"]), ("8G", "7G", "2G"))
         self.assertEqual(result["warnings"], [])
         self.assertIn("cannot read this VM's memory", memory.plan_lines(result)[0])
         with patch.object(memory, "MEMINFO", Path("/nonexistent/meminfo")):
@@ -162,9 +162,9 @@ class OverrideTests(unittest.TestCase):
         settings = {"max": "16G", "tasksMax": 2048, "captain": {"max": "24G", "swapMax": "2G"}}
         own = {"rigel": {"max": "40G", "high": "30G"}}
         result = sized(VMS[64], 2, settings, own=own)
-        self.assertEqual(result["limits"]["orion"], {"max": 24 * GIB, "high": 21 * GIB, "swapMax": 2 * GIB,
+        self.assertEqual(result["limits"]["ouzel"], {"max": 24 * GIB, "high": 21 * GIB, "swapMax": 2 * GIB,
                                                      "tasksMax": 2048})
-        self.assertEqual(result["sources"]["orion"], {"max": "memory.captain.max", "swapMax": "memory.captain.swapMax",
+        self.assertEqual(result["sources"]["ouzel"], {"max": "memory.captain.max", "swapMax": "memory.captain.swapMax",
                                                       "tasksMax": "memory.tasksMax"})
         self.assertEqual(result["limits"]["rigel"], {"max": 40 * GIB, "high": 30 * GIB, "swapMax": 2 * GIB,
                                                      "tasksMax": 2048})
@@ -172,7 +172,7 @@ class OverrideTests(unittest.TestCase):
         # The fleet-wide max reaches the rear admiral, whose role sets nothing.
         self.assertEqual(shape(result["limits"]["atlas"]), ("16G", "14G", "3G"))
         lines = memory.plan_lines(result)
-        self.assertIn("  captain orion, crew included: hard cap 24 GiB (memory.captain.max), soft limit 21 GiB, swap "
+        self.assertIn("  captain ouzel, crew included: hard cap 24 GiB (memory.captain.max), soft limit 21 GiB, swap "
                       "2 GiB (memory.captain.swapMax), at most 2048 tasks (memory.tasksMax).", lines)
 
     def test_auto_is_the_sizing_over_a_less_specific_setting(self):
@@ -180,21 +180,21 @@ class OverrideTests(unittest.TestCase):
         # subspace-setup --captain-memory auto on a fleet with a fleet-wide cap: captains get the VM-sized cap, the
         # rear admiral, whose role sets nothing, the fleet-wide one, and an officer's own cap stays.
         result = sized(VMS[64], 4, {"max": "16G", "captain": {"max": "auto"}}, own={"rigel": {"max": "24G"}})
-        self.assertEqual(result["limits"]["orion"], sizing["orion"])
-        self.assertEqual(result["sources"]["orion"], {})
+        self.assertEqual(result["limits"]["ouzel"], sizing["ouzel"])
+        self.assertEqual(result["sources"]["ouzel"], {})
         self.assertEqual(shape(result["limits"]["rigel"]), ("24G", "21G", "5G"))
         self.assertEqual(shape(result["limits"]["atlas"]), ("16G", "14G", "3G"))
-        self.assertIn("  captains orion, deneb and mira, crew included: hard cap 20 GiB, soft limit 18 GiB, swap 4 GiB, at "
+        self.assertIn("  captains ouzel, deneb and mira, crew included: hard cap 20 GiB, soft limit 18 GiB, swap 4 GiB, at "
                       "most 4096 tasks.", memory.plan_lines(result))
         # auto in an officer's own memory beats its role's, for any limit.
         result = sized(VMS[64], 4, {"captain": {"max": "12G", "high": "10G", "tasksMax": 1024}},
-                       own={"orion": {"max": "auto", "high": "Auto", "tasksMax": "auto"}})
-        self.assertEqual(result["limits"]["orion"], sizing["orion"])
+                       own={"ouzel": {"max": "auto", "high": "Auto", "tasksMax": "auto"}})
+        self.assertEqual(result["limits"]["ouzel"], sizing["ouzel"])
         self.assertEqual(shape(result["limits"]["rigel"]), ("12G", "10G", "2G"))
 
     def test_none_or_zero_turns_a_limit_off_and_a_zero_swap_allowance_means_no_swap(self):
         result = sized(VMS[64], 1, {"captain": {"max": "none", "tasksMax": 0}, "rearAdmiral": {"swapMax": 0}})
-        self.assertEqual(memory.unit_options(result["limits"]["orion"]), ["OOMPolicy=continue"])
+        self.assertEqual(memory.unit_options(result["limits"]["ouzel"]), ["OOMPolicy=continue"])
         self.assertEqual(memory.unit_options(result["limits"]["atlas"]),
                          ["OOMPolicy=continue", "MemoryHigh=3G", "MemoryMax=4G", "MemorySwapMax=0", "TasksMax=4096"])
         result = sized(VMS[64], 1, {"max": 0, "high": "none", "swapMax": "none", "tasksMax": "none"})
@@ -204,7 +204,7 @@ class OverrideTests(unittest.TestCase):
                       "(memory.swapMax), no task limit (memory.tasksMax).", memory.plan_lines(result))
         # A soft limit alone, with no hard cap.
         result = sized(VMS[64], 1, {"captain": {"max": "none", "high": "12G"}})
-        self.assertEqual(memory.unit_options(result["limits"]["orion"]),
+        self.assertEqual(memory.unit_options(result["limits"]["ouzel"]),
                          ["OOMPolicy=continue", "MemoryHigh=12G", "TasksMax=4096"])
 
     def test_sizes_are_read_as_systemd_reads_them(self):
@@ -230,7 +230,7 @@ class OverrideTests(unittest.TestCase):
                     runtime.validate(fleet(memory=value), {"proxyKey": "fixture-model-proxy-key"})
         config = fleet()
         config["captains"][0]["memory"] = {"max": "tiny"}
-        with self.assertRaisesRegex(runtime.Invalid, "orion's memory.max must be a size"):
+        with self.assertRaisesRegex(runtime.Invalid, "ouzel's memory.max must be a size"):
             runtime.validate(config, {"proxyKey": "fixture-model-proxy-key"})
         config["captains"][0]["memory"] = {"max": "24G"}
         cfg = runtime.validate(config, {"proxyKey": "fixture-model-proxy-key"})
@@ -241,9 +241,9 @@ class OverrideTests(unittest.TestCase):
 
     def test_overrides_that_cannot_work_are_warned_about_not_refused(self):
         result = sized(VMS[16], 2, {"captain": {"max": "40G", "high": "48G"}})
-        self.assertIn("the hard cap of orion and rigel, 40 GiB, is more than the VM's 15.7 GiB, so the whole VM runs "
+        self.assertIn("the hard cap of ouzel and rigel, 40 GiB, is more than the VM's 15.7 GiB, so the whole VM runs "
                       "out of memory before the cap takes effect.", result["warnings"])
-        self.assertIn("the soft limit of orion and rigel, 48 GiB, is not below the hard cap, 40 GiB, so it has no "
+        self.assertIn("the soft limit of ouzel and rigel, 48 GiB, is not below the hard cap, 40 GiB, so it has no "
                       "effect.", result["warnings"])
 
 
@@ -254,7 +254,7 @@ class ReportTests(unittest.TestCase):
                                    "that and the fleet's 4 captains (installer README, 'Memory limits and swap'):")
         self.assertEqual(lines[1], "  rear admiral atlas: hard cap 4 GiB, soft limit 3 GiB, swap 1 GiB, at most 4096 "
                                    "tasks.")
-        self.assertEqual(lines[2], "  captains orion, rigel, deneb and mira, crew included: hard cap 20 GiB, soft limit "
+        self.assertEqual(lines[2], "  captains ouzel, rigel, deneb and mira, crew included: hard cap 20 GiB, soft limit "
                                    "18 GiB, swap 4 GiB, at most 4096 tasks.")
         self.assertIn("OOMPolicy=continue: when a process in it is killed for memory, the engine", lines[3])
         self.assertIn("its share of the VM if up to three ships build at full stretch at once, between 2 GiB and 32 "
@@ -283,7 +283,7 @@ class ReportTests(unittest.TestCase):
                 patch.object(memory, "DROPIN_DIRS", (root / "control",)), contextlib.redirect_stdout(output):
             runtime.main(["plan", str(root / "fleet.json"), str(root / "fleet.secrets.json"), "", "false"])
         lines = [line for line in output.getvalue().splitlines() if line.startswith(("Memory", "Swap", "  "))]
-        self.assertIn("  captains orion, rigel, deneb and mira, crew included: hard cap 20 GiB, soft limit 18 GiB, swap "
+        self.assertIn("  captains ouzel, rigel, deneb and mira, crew included: hard cap 20 GiB, soft limit 18 GiB, swap "
                       "4 GiB, at most 4096 tasks.", lines)
         swap = next(line for line in lines if line.startswith("Swap:"))
         self.assertIn("The installer will create a swap file of 8 GiB, /subspace-fleet.swap (memory.swap)", swap)
@@ -381,7 +381,7 @@ class ReportTests(unittest.TestCase):
         config["captains"][1]["crew"] = {"claude": {"count": 0}, "codex": {"count": 0}}
         cfg = runtime.validate(config, {"proxyKey": "fixture-model-proxy-key"})
         self.assertEqual([runtime.officer_unit(cfg, person) for person in cfg["members"]],
-                         ["subspace-fleet-engine-atlas.service", "subspace-fleet-engine-orion.service",
+                         ["subspace-fleet-engine-atlas.service", "subspace-fleet-engine-ouzel.service",
                           "subspace-fleet-gateway-agent-rigel.service"])
         config["rearAdmiral"]["harness"] = {"type": "claude-sdk", "family": "claude"}
         cfg = runtime.validate(config, {"proxyKey": "fixture-model-proxy-key"})
@@ -391,7 +391,7 @@ class ReportTests(unittest.TestCase):
                                                                      "compose": {"ref": "a" * 40, "operator": "ircop"}})
         cfg = runtime.validate(local, {"proxyKey": "fixture-model-proxy-key", "apiToken": "aaa.bbb.admin",
                                        "ircOperatorPassword": "fixture-operator-password",
-                                       "ircPasswords": {"atlas": "fixture-password", "orion": "fixture-password"}},
+                                       "ircPasswords": {"atlas": "fixture-password", "ouzel": "fixture-password"}},
                                check_files=False)
         self.assertEqual(runtime.memory_plan(cfg, VMS[16])["reserve"], memory.reserve(True, True))
         self.assertEqual(runtime.memory_plan(runtime.validate(fleet(1), {"proxyKey": "fixture-model-proxy-key"}),
@@ -400,7 +400,7 @@ class ReportTests(unittest.TestCase):
         cfg = runtime.validate(fleet(1, memory={"localApi": True}), {"proxyKey": "fixture-model-proxy-key"})
         self.assertIsNone(cfg["api"])
         self.assertEqual(runtime.memory_plan(cfg, VMS[16])["reserve"], memory.reserve(api_here=True))
-        self.assertEqual(shape(runtime.memory_plan(cfg, VMS[16])["limits"]["orion"]), ("10G", "9G", "2G"))
+        self.assertEqual(shape(runtime.memory_plan(cfg, VMS[16])["limits"]["ouzel"]), ("10G", "9G", "2G"))
         with self.assertRaisesRegex(runtime.Invalid, "memory.localApi must be true or false"):
             runtime.validate(fleet(1, memory={"localApi": "yes"}), {"proxyKey": "fixture-model-proxy-key"})
 
@@ -445,7 +445,7 @@ class HandMadeTests(unittest.TestCase):
         files = self.by_hand(4)
         result = sized(VMS[64], 4)
         units = {name: f"subspace-fleet-engine-{name}.service" for name in ["atlas", *CAPTAINS[:4]]}
-        found = memory.hand_made(units["orion"], VMS[64])
+        found = memory.hand_made(units["ouzel"], VMS[64])
         self.assertEqual({key: value[0] for key, value in found.items()},
                          {"MemoryHigh": 18 * GIB, "MemoryMax": 20 * GIB, "MemorySwapMax": 4 * GIB, "TasksMax": 4096,
                           "OOMPolicy": "continue"})
@@ -453,10 +453,10 @@ class HandMadeTests(unittest.TestCase):
         self.assertEqual(lines[0], "Memory: limits set by hand on this VM win over the installer's, because systemd "
                                    "applies drop-ins after the unit file. The installer leaves them as they are:")
         # Every one of them is what the installer would set now, so each officer's line says so.
-        folder = self.control / "subspace-fleet-engine-orion.service.d"
-        self.assertEqual(lines[2], f"  orion: MemoryHigh=18G, MemoryMax=20G, MemorySwapMax=4G, TasksMax=4096 in "
+        folder = self.control / "subspace-fleet-engine-ouzel.service.d"
+        self.assertEqual(lines[2], f"  ouzel: MemoryHigh=18G, MemoryMax=20G, MemorySwapMax=4G, TasksMax=4096 in "
                                    f"{folder}; OOMPolicy=continue in "
-                                   f"{self.system / 'subspace-fleet-engine-orion.service.d/60-oom-policy.conf'}; the "
+                                   f"{self.system / 'subspace-fleet-engine-ouzel.service.d/60-oom-policy.conf'}; the "
                                    "same as the installer's.")
         self.assertTrue(all(line.endswith("the same as the installer's.") for line in lines[1:6]))
         # One command per officer removes exactly the files that hold nothing but limits.
@@ -466,15 +466,15 @@ class HandMadeTests(unittest.TestCase):
         self.assertEqual(lines[12:], ["  sudo systemctl daemon-reload"])
 
     def test_a_tighter_hand_made_limit_is_kept_and_reported_never_loosened(self):
-        self.dropin(self.control, "subspace-fleet-engine-orion.service", "50-MemoryMax.conf",
+        self.dropin(self.control, "subspace-fleet-engine-ouzel.service", "50-MemoryMax.conf",
                     f"{SET_PROPERTY}MemoryMax={10 * GIB * memory.MIB}\n")
         result = sized(VMS[64], 4)
-        line = memory.hand_made_lines({"orion": "subspace-fleet-engine-orion.service"}, result)[1]
-        self.assertTrue(line.startswith("  orion: MemoryMax=10G (the installer's: 20G) in "), line)
+        line = memory.hand_made_lines({"ouzel": "subspace-fleet-engine-ouzel.service"}, result)[1]
+        self.assertTrue(line.startswith("  ouzel: MemoryMax=10G (the installer's: 20G) in "), line)
         self.assertNotIn("the same as", line)
 
     def test_systemd_order_decides_which_hand_made_value_applies(self):
-        unit = "subspace-fleet-engine-orion.service"
+        unit = "subspace-fleet-engine-ouzel.service"
         # A runtime set-property (until the next reboot) and a persistent one of the same name: /etc wins.
         self.dropin(self.runtime_control, unit, "50-MemoryMax.conf", f"{SET_PROPERTY}MemoryMax=8G\n")
         self.dropin(self.control, unit, "50-MemoryMax.conf", f"{SET_PROPERTY}MemoryMax=12G\n")
@@ -486,7 +486,7 @@ class HandMadeTests(unittest.TestCase):
         self.assertEqual(found["MemoryHigh"][0], OFF)
         self.assertEqual(found["TasksMax"][0], "50%")
         self.assertFalse(memory.only_limits(mixed))
-        lines = memory.hand_made_lines({"orion": unit}, sized(VMS[64], 1))
+        lines = memory.hand_made_lines({"ouzel": unit}, sized(VMS[64], 1))
         self.assertEqual(lines[3:], [f"  edit {mixed}: remove its MemoryHigh line",
                                      f"  edit {mixed}: remove its TasksMax line",
                                      f"  sudo rm -- {self.control / (unit + '.d') / '50-MemoryMax.conf'}",
@@ -736,7 +736,7 @@ class LiveTests(unittest.TestCase):
     LOG = "\n".join([
         "2026-01-02T03:04:05+0000 example-vm kernel: node invoked oom-killer: gfp_mask=0x140cca(GFP_HIGHUSER_MOVABLE)",
         "2026-01-02T03:04:05+0000 example-vm kernel: oom-kill:constraint=CONSTRAINT_NONE,nodemask=(null),cpuset=/,"
-        "mems_allowed=0,global_oom,task_memcg=/system.slice/subspace-fleet-engine-orion.service,task=MainThread,"
+        "mems_allowed=0,global_oom,task_memcg=/system.slice/subspace-fleet-engine-ouzel.service,task=MainThread,"
         "pid=4242,uid=990",
         "2026-01-02T03:04:05+0000 example-vm kernel: Out of memory: Killed process 4242 (MainThread) "
         "total-vm:70000000kB, anon-rss:60000000kB, file-rss:0kB, shmem-rss:0kB, UID:990 pgtables:120000kB "
@@ -758,7 +758,7 @@ class LiveTests(unittest.TestCase):
                                                     "MemoryHigh": str(3 * GIB * memory.MIB),
                                                     "MemoryMax": str(4 * GIB * memory.MIB),
                                                     "MemorySwapMax": str(GIB * memory.MIB), "TasksMax": "4096"},
-            "subspace-fleet-engine-orion.service": {**common, "Id": "subspace-fleet-engine-orion.service",
+            "subspace-fleet-engine-ouzel.service": {**common, "Id": "subspace-fleet-engine-ouzel.service",
                                                     "MemoryHigh": "infinity", "MemoryMax": "infinity",
                                                     "MemorySwapMax": "infinity", "TasksMax": "71012",
                                                     "OOMPolicy": "stop", "NRestarts": "1", "Result": "oom-kill"},
@@ -767,7 +767,7 @@ class LiveTests(unittest.TestCase):
     def test_kills_since_boot_are_read_from_the_kernel_log(self):
         found = memory.kills(self.LOG)
         self.assertEqual(found, [
-            {"time": "2026-01-02T03:04:05+0000", "unit": "subspace-fleet-engine-orion.service", "task": "MainThread",
+            {"time": "2026-01-02T03:04:05+0000", "unit": "subspace-fleet-engine-ouzel.service", "task": "MainThread",
              "pid": "4242", "rss": 58593, "whole": True, "limit": None},
             {"time": "2026-01-02T05:06:07+0000", "unit": "subspace-fleet-engine-rigel.service", "task": "cargo",
              "pid": "5151", "rss": 20410, "whole": False, "limit": "/system.slice/subspace-fleet-engine-rigel.service"},
@@ -775,7 +775,7 @@ class LiveTests(unittest.TestCase):
 
     def test_the_live_view_shows_limits_use_differences_and_kills(self):
         result = sized(VMS[64], 1)
-        units = {"atlas": "subspace-fleet-engine-atlas.service", "orion": "subspace-fleet-engine-orion.service"}
+        units = {"atlas": "subspace-fleet-engine-atlas.service", "ouzel": "subspace-fleet-engine-ouzel.service"}
         lines = memory.live_lines(units, result, state(), show=self.show(), log=self.LOG)
         self.assertEqual(lines[0], "Memory: this VM has 62.7 GiB of memory. Each officer's engine as systemd runs it "
                                    "now:")
@@ -784,10 +784,10 @@ class LiveTests(unittest.TestCase):
                                    "OOMPolicy=continue, restarts 0, last result success.")
         self.assertIn("hard cap none, soft limit none, swap none, tasks 42 of 71012, OOMPolicy=stop, restarts 1, last "
                       "result oom-kill", lines[2])
-        self.assertIn("orion's hard cap is none, the installer's 32 GiB", lines[3])
+        self.assertIn("ouzel's hard cap is none, the installer's 32 GiB", lines[3])
         self.assertEqual(lines[4], "Swap: this VM has no swap. vm.swappiness is 60.")
         self.assertEqual(lines[5], "Memory: the kernel killed 2 fleet processes for memory since boot:")
-        self.assertIn("subspace-fleet-engine-orion.service: MainThread (pid 4242), 57.2 GiB resident; the whole VM had "
+        self.assertIn("subspace-fleet-engine-ouzel.service: MainThread (pid 4242), 57.2 GiB resident; the whole VM had "
                       "run out of memory", lines[6])
         self.assertIn("cargo (pid 5151), 19.9 GiB resident; it reached its engine's hard cap", lines[7])
         quiet = memory.live_lines(units, result, state(), show=self.show(), log="")
@@ -842,12 +842,12 @@ class LiveTests(unittest.TestCase):
 
     def test_systemctl_show_is_read_per_unit(self):
         output = ("Id=subspace-fleet-engine-atlas.service\nMemoryMax=4294967296\nTasksMax=4096\n\n"
-                  "Id=subspace-fleet-engine-orion.service\nMemoryMax=infinity\nMemoryPeak=[not set]\n")
+                  "Id=subspace-fleet-engine-ouzel.service\nMemoryMax=infinity\nMemoryPeak=[not set]\n")
         run = lambda command, **_options: subprocess.CompletedProcess(command, 0, output, "")  # noqa: E731
-        shown = memory.show_units(["subspace-fleet-engine-atlas.service", "subspace-fleet-engine-orion.service"], run)
+        shown = memory.show_units(["subspace-fleet-engine-atlas.service", "subspace-fleet-engine-ouzel.service"], run)
         self.assertEqual(shown["subspace-fleet-engine-atlas.service"]["MemoryMax"], "4294967296")
-        self.assertEqual(memory.live_size(shown["subspace-fleet-engine-orion.service"]["MemoryMax"]), OFF)
-        self.assertIsNone(memory.live_size(shown["subspace-fleet-engine-orion.service"]["MemoryPeak"]))
+        self.assertEqual(memory.live_size(shown["subspace-fleet-engine-ouzel.service"]["MemoryMax"]), OFF)
+        self.assertIsNone(memory.live_size(shown["subspace-fleet-engine-ouzel.service"]["MemoryPeak"]))
 
 
 if __name__ == "__main__":

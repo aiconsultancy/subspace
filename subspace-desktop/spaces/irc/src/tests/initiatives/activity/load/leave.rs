@@ -61,7 +61,7 @@ fn fleet_gateway(gateway: &Arc<Gateway>) -> String {
                 } else {
                     let bytes = gateway.item.lock().unwrap().1.len();
                     json!({
-                        "agent": {"id": "aurora-lyra", "role": "captain",
+                        "agent": {"id": "aurora-lark", "role": "captain",
                                   "backend": "opencode", "collected": true},
                         "turns": [super::super::turn("t-now", "running", 0, paged(6, bytes))],
                         "cursor": {"generation": "g1", "seq": 5}
@@ -101,7 +101,7 @@ fn streams(served: &Gateway) -> Vec<String> {
     asked
 }
 
-/// `#aurora-lyra` open with the fleet's service on `served`, signed in,
+/// `#aurora-lark` open with the fleet's service on `served`, signed in,
 /// followed by another holder as the fleet's other views would be, and
 /// the ship as live as the fixture's whatever the loopback stream says
 /// of the fleet (this share is the last the hub reads).
@@ -144,7 +144,7 @@ fn leaving_channels_closes_the_turns_their_reads_and_their_watch(cx: &mut TestAp
     let (board, service, _follow, cx) = followed_ship(&served, cx);
     cx.update(|window, cx| window.click("irc-inspector-activity", cx));
     settle(cx);
-    let watched = "/api/v1/events?agent=aurora-lyra";
+    let watched = "/api/v1/events?agent=aurora-lark";
     assert!(
         until(cx, |_| served.asked().iter().any(|t| t == watched)),
         "{:?}",
@@ -193,6 +193,6 @@ fn leaving_channels_closes_the_turns_their_reads_and_their_watch(cx: &mut TestAp
             ),
             "the other holder's follow remains"
         );
-        assert!(service.activity_news("aurora", "aurora-lyra", 0).is_none());
+        assert!(service.activity_news("aurora", "aurora-lark", 0).is_none());
     });
 }

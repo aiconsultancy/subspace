@@ -26,12 +26,12 @@ fn closed_old_query(
     hub: &Entity<Hub>,
     cx: &mut VisualTestContext,
 ) -> BufferKey {
-    let old = query("aurora-lyra");
+    let old = query("aurora-lark");
     inject(
         hub,
         vec![Event::Line(super::fleet::signed(message(
             &old,
-            "aurora-lyra",
+            "aurora-lark",
             "From before the rule.",
             9,
         )))],
@@ -55,12 +55,12 @@ fn elsewhere_in_front(board: &Entity<Irc>, cx: &mut VisualTestContext) {
 #[gpui_kit::test]
 fn an_attachment_to_an_agent_starts_no_upload(cx: &mut TestAppContext) {
     let (board, hub, cx) = ship(cx);
-    let old = query("aurora-lyra");
+    let old = query("aurora-lark");
     inject(
         &hub,
         vec![Event::Line(super::fleet::signed(message(
             &old,
-            "aurora-lyra",
+            "aurora-lark",
             "From before the rule.",
             9,
         )))],
@@ -100,16 +100,16 @@ fn a_target_list_or_a_raw_line_to_an_agent_keeps_the_draft(cx: &mut TestAppConte
     let (board, hub, cx) = ship(cx);
     let conversation = front(&board, &channel(SHIP), cx);
     for text in [
-        "/msg mira,aurora-lyra are you free?",
-        "/notice #aurora-lyra,Aurora-Lyra heads up",
-        "/raw PRIVMSG aurora-lyra :hello",
-        "/quote NOTICE aurora-lyra :hello",
-        "/privmsg aurora-lyra hello",
+        "/msg mira,aurora-lark are you free?",
+        "/notice #aurora-lark,Aurora-Lark heads up",
+        "/raw PRIVMSG aurora-lark :hello",
+        "/quote NOTICE aurora-lark :hello",
+        "/privmsg aurora-lark hello",
     ] {
         submit(&conversation, text, cx);
         assert!(!sent_input(&hub, cx), "{text} is not sent");
         assert!(
-            notice(cx).is_some_and(|said| said.contains("ask in #aurora-lyra")),
+            notice(cx).is_some_and(|said| said.contains("ask in #aurora-lark")),
             "{text}"
         );
         cx.update(|window, cx| window.click("irc-agent-notice-dismiss", cx));
@@ -117,7 +117,7 @@ fn a_target_list_or_a_raw_line_to_an_agent_keeps_the_draft(cx: &mut TestAppConte
     }
     submit(
         &conversation,
-        "/raw PRIVMSG #aurora-lyra :to the channel",
+        "/raw PRIVMSG #aurora-lark :to the channel",
         cx,
     );
     assert!(sent_input(&hub, cx), "a channel is never refused");
@@ -132,7 +132,7 @@ fn a_notification_while_another_network_shows_reveals_the_agent_s_channel_with_t
     elsewhere_in_front(&board, cx);
     board.update(cx, |board, cx| view::show_notified(board, &old, cx));
     settle(cx);
-    no_query(&hub, "aurora-lyra", cx);
+    no_query(&hub, "aurora-lark", cx);
     board.read_with(cx, |board, _| {
         assert_eq!(board.dock.focused.as_ref(), Some(&channel(SHIP)));
     });
@@ -153,7 +153,7 @@ fn without_the_agent_s_channel_the_notice_shows_in_the_server_buffer_without_go_
     elsewhere_in_front(&board, cx);
     board.update(cx, |board, cx| view::show_notified(board, &old, cx));
     settle(cx);
-    no_query(&hub, "aurora-lyra", cx);
+    no_query(&hub, "aurora-lark", cx);
     let server = BufferKey {
         network: crate::fixtures::network_id(),
         target: Target::Server,
@@ -164,6 +164,6 @@ fn without_the_agent_s_channel_the_notice_shows_in_the_server_buffer_without_go_
     assert_eq!(notice(cx).as_deref(), Some(NOTICE));
     assert!(
         !go_offered(cx),
-        "#aurora-lyra is a guessed name the list does not hold: joining it would create it"
+        "#aurora-lark is a guessed name the list does not hold: joining it would create it"
     );
 }

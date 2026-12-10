@@ -26,7 +26,7 @@ FIXTURE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(FIXTURE)
 
 TOKEN = 'fixture-fleet'
-WREN_DIFF = '/api/v1/ships/aurora-lyra/crew/wren/diff'
+WREN_DIFF = '/api/v1/ships/aurora-lark/crew/wren/diff'
 FLEET_FIELDS = set('apiVersion generatedAt name host gateway admiral ships longestIdle'.split())
 SHIP_FIELDS = set('id name captain repository available crew features'.split())
 MEMBER_FIELDS = set('id name role model backend activity since idleSince contexts subagents'.split())
@@ -63,10 +63,10 @@ class FleetFixtureTests(unittest.TestCase):
         return self.get(route + '?' + urlencode(params))[:2]
 
     def test_officer_activity_snapshot_and_tool_pages(self):
-        path = '/api/v1/agents/aurora-lyra/activity'
+        path = '/api/v1/agents/aurora-lark/activity'
         status, snapshot, _ = self.get(path)
         self.assertEqual(status, 200)
-        self.assertEqual(snapshot['agent']['id'], 'aurora-lyra')
+        self.assertEqual(snapshot['agent']['id'], 'aurora-lark')
         self.assertTrue(snapshot['agent']['collected'])
         turn = snapshot['turns'][0]
         item = next(entry for entry in turn['items'] if entry.get('paged'))
@@ -95,7 +95,7 @@ class FleetFixtureTests(unittest.TestCase):
         self.assertEqual((first['additions'], first['deletions']), (7, 2))
         self.assertNotIn('nextPage', second)
         self.assertEqual(first['fingerprint'], second['fingerprint'])
-        self.assertEqual((first['ship'], first['member'], first['project']), ('aurora-lyra', 'wren', project))
+        self.assertEqual((first['ship'], first['member'], first['project']), ('aurora-lark', 'wren', project))
         self.assertEqual(len(first['head']), 40)
         for mode, count in [('working', 4), ('committed', 2)]:
             status, page = self.diff(mode=mode)
@@ -178,7 +178,7 @@ class FleetFixtureTests(unittest.TestCase):
         self.fail('Binary continuation never ended')
 
     def test_crew_diff_empty_unavailable_and_invalid_requests(self):
-        status, clean = self.diff('/api/v1/ships/aurora-lyra/crew/talon/diff')
+        status, clean = self.diff('/api/v1/ships/aurora-lark/crew/talon/diff')
         self.assertEqual((status, clean['total'], clean['files']), (200, 0, []))
         self.assertEqual(self.diff('/api/v1/ships/aurora-castor/crew/corvin/diff'), (404, None))
         self.assertEqual(self.diff(project='missing'), (404, None))
@@ -207,14 +207,14 @@ class FleetFixtureTests(unittest.TestCase):
             self.assertEqual(response.readline(), b'event: ship\n')
             ship = json.loads(response.readline()[6:])
         self.assertEqual(wren_git(ship)['fingerprint'], fingerprint)
-        self.assertNotIn('fingerprint', wren_git(self.get('/api/v1/ships/aurora-lyra')[1]))
-        self.assertNotIn('fingerprint', self.get('/api/v1/ships/aurora-lyra/crew/wren')[1]['member']['contexts'][0]['git'])
+        self.assertNotIn('fingerprint', wren_git(self.get('/api/v1/ships/aurora-lark')[1]))
+        self.assertNotIn('fingerprint', self.get('/api/v1/ships/aurora-lark/crew/wren')[1]['member']['contexts'][0]['git'])
         with self.server.lock:
             snapshot = self.server.fleet.snapshot()
             detail = self.server.fleet.ships[0]
             wren_git(detail)['head'] = 'b15cafe'
             changed = self.server.fleet.changed(detail, detail['crewMembers'][0])[0][1]
-        self.assertNotIn('fingerprint', wren_git(snapshot['ships']['aurora-lyra']))
+        self.assertNotIn('fingerprint', wren_git(snapshot['ships']['aurora-lark']))
         self.assertNotEqual(wren_git(changed)['fingerprint'], fingerprint)
         self.assertEqual(wren_git(changed)['fingerprint'], self.diff()[1]['fingerprint'])
 
@@ -296,7 +296,7 @@ class FleetFixtureTests(unittest.TestCase):
         self.assertEqual(headers['Cache-Control'], 'no-store')
         self.assertEqual(self.get('/api/v1/nothing')[0], 404)
         self.assertEqual(self.get('/api/v1/ships/missing')[0], 404)
-        self.assertEqual(self.get('/api/v1/ships/aurora-lyra/crew/missing')[0], 404)
+        self.assertEqual(self.get('/api/v1/ships/aurora-lark/crew/missing')[0], 404)
         with self.open('/api/v1/fleet', method='HEAD') as response:
             self.assertEqual((response.status, response.read()), (200, b''))
 
@@ -308,7 +308,7 @@ class FleetFixtureTests(unittest.TestCase):
         self.assertEqual(len(fleet['host']['disks']), 2)
         self.assertEqual(set(fleet['gateway']), {'version', 'opencodeVersion', 'bunVersion', 'startedAt', 'features'})
         ships = fleet['ships']
-        self.assertEqual([ship['id'] for ship in ships], ['aurora-lyra', 'aurora-orion', 'aurora-vega', 'aurora-castor'])
+        self.assertEqual([ship['id'] for ship in ships], ['aurora-lark', 'aurora-ouzel', 'aurora-vireo', 'aurora-castor'])
         for ship in ships:
             self.assertEqual(set(ship), SHIP_FIELDS)
             self.assertTrue(ship['available'])
@@ -320,7 +320,7 @@ class FleetFixtureTests(unittest.TestCase):
                                                          for f in ship['features'])), 2)
 
     def test_ship_and_crew_detail_match_the_overview(self):
-        detail = self.get('/api/v1/ships/aurora-orion')[1]
+        detail = self.get('/api/v1/ships/aurora-ouzel')[1]
         self.assertNotIn('detailUpdatedAt', detail)
         activities = {member['id']: member['activity'] for member in detail['crewMembers']}
         self.assertEqual(activities, dict(marlow='running', pike='uncertain', ines='running', sable='running'))
@@ -328,15 +328,15 @@ class FleetFixtureTests(unittest.TestCase):
             self.assertEqual(set(member), MEMBER_FIELDS)
             for context in member['contexts']:
                 self.assertLessEqual(CONTEXT_FIELDS, set(context))
-        ines = self.get('/api/v1/ships/aurora-orion/crew/ines')[1]
-        self.assertEqual(ines['ship'], 'aurora-orion')
+        ines = self.get('/api/v1/ships/aurora-ouzel/crew/ines')[1]
+        self.assertEqual(ines['ship'], 'aurora-ouzel')
         self.assertEqual(ines['taskText'], 'full')
         self.assertEqual([context['project'] for context in ines['member']['contexts']], ['sector-atlas', 'relay-handover'])
 
     def test_quills_paged_progress_is_only_full_on_the_crew_route(self):
-        lyra = self.get('/api/v1/ships/aurora-lyra')[1]
-        preview = next(member for member in lyra['crewMembers'] if member['id'] == 'quill')
-        full = self.get('/api/v1/ships/aurora-lyra/crew/quill')[1]['member']
+        lark = self.get('/api/v1/ships/aurora-lark')[1]
+        preview = next(member for member in lark['crewMembers'] if member['id'] == 'quill')
+        full = self.get('/api/v1/ships/aurora-lark/crew/quill')[1]['member']
         progress = full['contexts'][0]['current']['progress']
         self.assertGreater(len(progress), 512)
         self.assertEqual(preview['contexts'][0]['current']['progress'], progress[-400:])
@@ -345,7 +345,7 @@ class FleetFixtureTests(unittest.TestCase):
         with self.server.lock:
             self.server.tick = 0
             self.server.fleet = FIXTURE.Fleet(crew_detail_mode='old-200')
-        status, detail, _ = self.get('/api/v1/ships/aurora-lyra/crew/quill')
+        status, detail, _ = self.get('/api/v1/ships/aurora-lark/crew/quill')
         self.assertEqual(status, 200)
         self.assertNotIn('taskText', detail)
         self.assertEqual(detail['member']['contexts'][0]['current']['progress'], FIXTURE.QUILL_PREVIEW)
@@ -353,28 +353,28 @@ class FleetFixtureTests(unittest.TestCase):
     def test_missing_crew_detail_route_keeps_the_ship_available(self):
         with self.server.lock:
             self.server.fleet = FIXTURE.Fleet(crew_detail_mode='not-found')
-        self.assertEqual(self.get('/api/v1/ships/aurora-lyra/crew/quill')[0], 404)
-        self.assertTrue(self.get('/api/v1/ships/aurora-lyra')[1]['available'])
+        self.assertEqual(self.get('/api/v1/ships/aurora-lark/crew/quill')[0], 404)
+        self.assertTrue(self.get('/api/v1/ships/aurora-lark')[1]['available'])
 
     def test_over_cap_mode_delivers_twenty_members_and_pads_only_quills_reply(self):
         with self.server.lock:
             self.server.tick = 0
             self.server.fleet = FIXTURE.Fleet(crew_detail_mode='over-cap')
-        path = '/api/v1/ships/aurora-lyra'
-        lyra = self.get(path)[1]
-        self.assertTrue(lyra['crew']['partial'])
-        self.assertEqual((lyra['crew']['people'], len(lyra['crewMembers'])), (20, 20))
+        path = '/api/v1/ships/aurora-lark'
+        lark = self.get(path)[1]
+        self.assertTrue(lark['crew']['partial'])
+        self.assertEqual((lark['crew']['people'], len(lark['crewMembers'])), (20, 20))
         self.assertEqual(self.get(path + '/crew/wren')[1]['taskText'], 'full')
         with self.open(path + '/crew/quill') as response:
             self.assertEqual(response.status, 200)
             self.assertEqual(int(response.headers['Content-Length']), (128 << 20) + 1)
-            self.assertEqual(json.loads(response.read(256)), {'ship': 'aurora-lyra', 'member': {'id': 'quill'}})
+            self.assertEqual(json.loads(response.read(256)), {'ship': 'aurora-lark', 'member': {'id': 'quill'}})
 
     def test_checkout_mode_reveals_maps_once_and_rejects_the_refresh(self):
         with self.server.lock:
             self.server.tick = 0
             self.server.fleet = FIXTURE.Fleet(crew_detail_mode='checkout-update')
-        path = '/api/v1/ships/aurora-lyra'
+        path = '/api/v1/ships/aurora-lark'
         before = self.get(path)[1]
         quill = next(who for who in before['crewMembers'] if who['id'] == 'quill')
         self.assertTrue(before['crew']['partial'])
@@ -384,7 +384,7 @@ class FleetFixtureTests(unittest.TestCase):
         self.assertEqual(self.get(path + '/crew/quill', method='HEAD')[:2], (200, None))
         status, held, _ = self.get(path + '/crew/quill')
         old = held['member']['contexts'][1]
-        self.assertEqual((status, held['ship'], held['taskText']), (200, 'aurora-lyra', 'full'))
+        self.assertEqual((status, held['ship'], held['taskText']), (200, 'aurora-lark', 'full'))
         self.assertEqual((old['project'], old['git']['branch'], old['pullRequest']['number']),
                          ('maps', 'old-soundings', 41))
 

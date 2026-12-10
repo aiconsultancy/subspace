@@ -348,7 +348,7 @@ mod tests {
     /// this checks the captain's icon in each mode of the Icons setting.
     #[test]
     fn a_ship_s_captain_icon_follows_the_icons_setting() {
-        let side = |icons| captain_icon("row", "aurora-lyra", icons).map(|icon| icon.side());
+        let side = |icons| captain_icon("row", "aurora-lark", icons).map(|icon| icon.side());
         assert_eq!(side(AgentIcons::Large), Some(gpui_kit::px(MEMBER_SIZE_PX)));
         assert_eq!(side(AgentIcons::Small), Some(gpui_kit::px(MARK_SIZE_PX)));
         assert_eq!(side(AgentIcons::Off), None, "the # leads instead");
@@ -361,11 +361,11 @@ mod tests {
     fn each_row_mark_builds(cx: &mut TestAppContext) {
         let (_, _, cx) = crate::tests::mount(cx, crate::tests::settings());
         let ship = Activity {
-            captain: "aurora-lyra".into(),
+            captain: "aurora-lark".into(),
             working: vec!["Reviewing NAV-7".into()],
             crew: None,
         };
-        let target = Target::Channel("#aurora-lyra".into());
+        let target = Target::Channel("#aurora-lark".into());
         let key = "row".into();
         let marks = |ship, presence| Marks {
             key: &key,
@@ -414,11 +414,11 @@ mod tests {
     #[test]
     fn the_group_holding_the_selection_is_found() {
         let groups = [
-            group("fleet-a", &["lyra", "orion"]),
-            group("fleet-b", &["vega"]),
+            group("fleet-a", &["lark", "ouzel"]),
+            group("fleet-b", &["vireo"]),
         ];
-        let vega = gpui_kit::SharedString::from("vega");
-        let found = super::holding_group(&groups, Some(&vega));
+        let vireo = gpui_kit::SharedString::from("vireo");
+        let found = super::holding_group(&groups, Some(&vireo));
         assert_eq!(found.map(|key| key.as_ref()), Some("fleet-b"));
         assert_eq!(super::holding_group(&groups, None), None);
         let gone = gpui_kit::SharedString::from("castor");

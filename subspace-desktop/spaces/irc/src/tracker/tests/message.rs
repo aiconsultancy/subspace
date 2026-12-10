@@ -10,7 +10,7 @@ fn quoted(text: &str) -> Quoted {
         time: at(13),
         text: text.into(),
         msgid: Some("fixture-msg-1".into()),
-        place: "#aurora-lyra on Acme IRC".into(),
+        place: "#aurora-lark on Acme IRC".into(),
     }
 }
 
@@ -25,7 +25,7 @@ fn a_message_becomes_an_issue_quoted_as_text() {
         draft.description.starts_with("````text\n"),
         "a fence longer than any in the text"
     );
-    assert!(draft.description.contains("\n````\n\nFrom `IRC message fixture-msg-1 by mira in #aurora-lyra on Acme IRC, 2026-11-13 09:13 UTC`."));
+    assert!(draft.description.contains("\n````\n\nFrom `IRC message fixture-msg-1 by mira in #aurora-lark on Acme IRC, 2026-11-13 09:13 UTC`."));
     assert!(draft.summary.chars().count() <= write::SUMMARY_CHARS);
     assert!(message::issue_draft(&message, "NAV", "   ").is_err());
     assert!(message::issue_draft(&message, "NAV", &"x".repeat(201)).is_err());
@@ -37,7 +37,7 @@ fn a_message_s_decision_keeps_a_reference_back_to_it() {
         &quoted("Decode tiles on a worker pool."),
         "NAV-2",
         "Decode on a worker pool",
-        "Recorded in Channels from #aurora-lyra on Acme IRC.".into(),
+        "Recorded in Channels from #aurora-lark on Acme IRC.".into(),
     )
     .unwrap();
     assert!(
@@ -48,7 +48,7 @@ fn a_message_s_decision_keeps_a_reference_back_to_it() {
         draft.text
     );
     let (reference, excerpt) = draft.message.unwrap();
-    assert!(reference.contains("fixture-msg-1") && reference.contains("#aurora-lyra"));
+    assert!(reference.contains("fixture-msg-1") && reference.contains("#aurora-lark"));
     assert_eq!(excerpt, "mira: Decode tiles on a worker pool.");
 }
 

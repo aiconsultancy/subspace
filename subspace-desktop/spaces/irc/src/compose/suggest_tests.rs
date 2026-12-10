@@ -97,18 +97,18 @@ fn a_fleet_agent_s_row_notes_its_rank_as_the_member_list_does() {
     let aurora: subspace_api_client::model::Fleet = serde_json::from_value(serde_json::json!({
         "id": "aurora", "slug": "aurora", "agents": [
             {"name": "Vance", "rank": "rearAdmiral", "ircNick": "aurora-admiral", "available": true},
-            {"name": "Lyra", "rank": "captain", "ircNick": "aurora-lyra", "available": true},
-            {"name": "Orion", "rank": "captain", "ircNick": "aurora-orion", "available": true}
+            {"name": "Lark", "rank": "captain", "ircNick": "aurora-lark", "available": true},
+            {"name": "Ouzel", "rank": "captain", "ircNick": "aurora-ouzel", "available": true}
         ]
     }))
     .unwrap();
     let roster = crate::fleet::Roster::new([&aurora]);
     let facts = Facts {
         people: vec![
-            signed("aurora-lyra", Some('@')),
+            signed("aurora-lark", Some('@')),
             signed("aurora-admiral", None),
-            person("aurora-orion", None),
-            person("lyra", None),
+            person("aurora-ouzel", None),
+            person("lark", None),
         ],
         ..Facts::default()
     }
@@ -119,16 +119,16 @@ fn a_fleet_agent_s_row_notes_its_rank_as_the_member_list_does() {
     };
     assert_eq!(
         spoken("@aurora-l").as_deref(),
-        Some("aurora-lyra, operator, captain")
+        Some("aurora-lark, operator, captain")
     );
     assert_eq!(
         spoken("@aurora-a").as_deref(),
         Some("aurora-admiral, rear admiral")
     );
-    assert_eq!(spoken("@lyra").as_deref(), Some("lyra"), "a person");
+    assert_eq!(spoken("@lark").as_deref(), Some("lark"), "a person");
     assert_eq!(
         spoken("@aurora-o").as_deref(),
-        Some("aurora-orion"),
+        Some("aurora-ouzel"),
         "no account, no rank"
     );
 }
@@ -259,7 +259,7 @@ fn a_private_conversation_offers_the_other_person() {
 
 #[test]
 fn a_fleet_channel_offers_ask_before_the_irc_client_s_commands() {
-    let facts = facts().asking(Some("aurora-lyra"));
+    let facts = facts().asking(Some("aurora-lark"));
     let offer = suggest("/", 1, &facts).unwrap_or_else(|| panic!("an offer"));
     let labels: Vec<String> = offer
         .choices
@@ -272,7 +272,7 @@ fn a_fleet_channel_offers_ask_before_the_irc_client_s_commands() {
     assert_eq!(ask.insert, "/ask ");
     assert_eq!(
         ask.item.spoken_label().as_ref(),
-        "/ask <text>, Ask aurora-lyra and track the answer, a command of this channel"
+        "/ask <text>, Ask aurora-lark and track the answer, a command of this channel"
     );
     assert_eq!(
         inserts(suggest("/as", 3, &facts))

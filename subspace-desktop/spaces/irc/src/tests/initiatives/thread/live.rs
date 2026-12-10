@@ -11,7 +11,7 @@ use crate::thread::MESSAGE_TAGS;
 fn inline_request_progress_and_final_answer_refresh_both_views(cx: &mut TestAppContext) {
     let (_, hub, cx) = ship(cx);
     let mut request = asked();
-    request.text = "Thanks, @aurora-lyra. Could you check the baseline?".into();
+    request.text = "Thanks, @aurora-lark. Could you check the baseline?".into();
     inject(
         &hub,
         vec![Event::Line(request), Event::Line(progress("tool", 5))],
@@ -21,14 +21,14 @@ fn inline_request_progress_and_final_answer_refresh_both_views(cx: &mut TestAppC
     cx.update(|window, cx| {
         assert_eq!(
             window.find("irc-status:ask1").label(),
-            Some("aurora-lyra: Using a tool. Opens the thread")
+            Some("aurora-lark: Using a tool. Opens the thread")
         );
         window.click("irc-status:ask1", cx);
     });
     settle(cx);
     inject(
         &hub,
-        vec![Event::Line(reply("aurora-lyra", "result", "ask1", 7))],
+        vec![Event::Line(reply("aurora-lark", "result", "ask1", 7))],
         cx,
     );
     assert_answer(cx, "Using a tool");
@@ -49,7 +49,7 @@ fn assert_answer(cx: &mut VisualTestContext, stage: &str) {
         let replies = window.within("irc-thread-replies");
         assert!(
             replies
-                .try_find_by_label("aurora-lyra: Reply result.")
+                .try_find_by_label("aurora-lark: Reply result.")
                 .is_some()
         );
     });
@@ -61,7 +61,7 @@ fn activity_above_reply_follows_the_thread_s_requests(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.click("irc-status:ask1", cx));
     settle(cx);
     let mut follow_up = reply("mira", "ask2", "ask1", 49);
-    follow_up.text = "Thanks, @aurora-lyra. Could you check the baseline?".into();
+    follow_up.text = "Thanks, @aurora-lark. Could you check the baseline?".into();
     let mut tool = progress("tool", 50);
     tool.reply_to = Some("ask2".into());
     let mut separate = asked();

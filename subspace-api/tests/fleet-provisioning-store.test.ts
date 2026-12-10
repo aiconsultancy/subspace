@@ -80,11 +80,11 @@ function specFor(organisation: string, slug = "example"): FleetProvisionInput {
     rearAdmiral: { name: `${slug}-atlas`, ircNick: `${slug}-atlas`, model: "example-model" },
     captains: [
       {
-        name: `${slug}-vega`,
-        ircNick: `${slug}-vega`,
+        name: `${slug}-vireo`,
+        ircNick: `${slug}-vireo`,
         model: "example-model",
-        ship: "Vega",
-        channel: `#${slug}-vega`,
+        ship: "Vireo",
+        channel: `#${slug}-vireo`,
       },
     ],
   };
@@ -376,7 +376,7 @@ const scenarios: Array<[string, (a: Adapter) => Effect.Effect<void, unknown>]> =
           ...spec,
           owner: undefined,
           fleet: { ...spec.fleet, ircHost: "new-irc.example.com" },
-          captains: [{ ...captain, model: "new-example-model", channel: "#example-vega-2" }],
+          captains: [{ ...captain, model: "new-example-model", channel: "#example-vireo-2" }],
         });
         expect(changed).toMatchObject({
           fleetId: first.fleetId,
@@ -392,7 +392,7 @@ const scenarios: Array<[string, (a: Adapter) => Effect.Effect<void, unknown>]> =
           }),
         ]);
         expect(state.ships).toEqual([
-          expect.objectContaining({ name: "Vega", channel: "#example-vega-2", version: 2 }),
+          expect.objectContaining({ name: "Vireo", channel: "#example-vireo-2", version: 2 }),
         ]);
         expect(state.agents.find((agent) => agent.id === first.officers[1]!.id)).toMatchObject({
           agentModel: "new-example-model",

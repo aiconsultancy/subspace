@@ -10,7 +10,7 @@ fn text<'a>(decision: &'a str, message: Option<IrcEvidence<'a>>) -> DecisionText
     DecisionText {
         title: "Decode tiles on a worker pool",
         decision,
-        context: Some("From #aurora-lyra."),
+        context: Some("From #aurora-lark."),
         decided_on: "2026-11-22",
         message,
     }
@@ -20,7 +20,7 @@ fn text<'a>(decision: &'a str, message: Option<IrcEvidence<'a>>) -> DecisionText
 fn a_decision_posts_once_as_the_signed_in_account_with_its_irc_evidence() {
     let mock = Mock::new(|_| (201, detail().to_string()));
     let evidence = IrcEvidence {
-        reference: "irc://acme/#aurora-lyra msgid=fixture-1",
+        reference: "irc://acme/#aurora-lark msgid=fixture-1",
         excerpt: "mira: decode tiles on a worker pool",
     };
     let decision = NewDecision::new(
@@ -42,10 +42,10 @@ fn a_decision_posts_once_as_the_signed_in_account_with_its_irc_evidence() {
             "title": "Decode tiles on a worker pool",
             "decidedOn": "2026-11-22",
             "decision": "Decode tiles on a worker pool.",
-            "context": "From #aurora-lyra.",
+            "context": "From #aurora-lark.",
             "issueIds": ["issue-2"],
             "evidenceKind": "ircMessage",
-            "evidenceReference": "irc://acme/#aurora-lyra msgid=fixture-1",
+            "evidenceReference": "irc://acme/#aurora-lark msgid=fixture-1",
             "evidenceExcerpt": "mira: decode tiles on a worker pool"
         }),
         "no maker provenance: the server records the signed-in account"

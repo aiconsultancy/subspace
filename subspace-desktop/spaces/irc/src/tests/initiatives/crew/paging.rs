@@ -19,7 +19,7 @@ fn a_successful_crew_read_warns_until_stargate_confirms_full_text(cx: &mut TestA
     install_fleet_api(cx);
     let note = plain_note("irc-crew-unconfirmed-task-text");
     let progress = "x ".repeat(256) + "The supplied ending.";
-    let mut reply = json!({"ship":"aurora-lyra", "member": {
+    let mut reply = json!({"ship":"aurora-lark", "member": {
         "id":"wren", "name":"Wren", "contexts":[{"project":"nav", "current":{
             "id":"task-1", "summary":"Chart a coast", "progress":progress,
         }}],
@@ -76,7 +76,7 @@ fn crew_task_progress_pages_fit_and_work_at_the_minimum_width(cx: &mut TestAppCo
     let mut snapshot = crate::live::tests::snapshot();
     let mut member = snapshot
         .ships
-        .remove("aurora-lyra")
+        .remove("aurora-lark")
         .unwrap()
         .crew_members
         .into_iter()

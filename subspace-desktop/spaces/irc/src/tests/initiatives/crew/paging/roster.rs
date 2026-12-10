@@ -14,7 +14,7 @@ fn a_missing_crew_route_shows_neutral_capped_roster_notes(cx: &mut TestAppContex
     use subspace_client_fleet::Error;
 
     let (board, hub, cx) = ship(cx);
-    let mut member = crate::live::tests::snapshot().ships["aurora-lyra"]
+    let mut member = crate::live::tests::snapshot().ships["aurora-lark"]
         .crew_members
         .iter()
         .find(|member| member.id == "wren")
@@ -86,7 +86,7 @@ fn a_changed_roster_tail_marks_its_cut_until_full_text_returns(cx: &mut TestAppC
     let old = "The original full progress";
     let updated = format!("New full text: {tail}");
     let reply = |at: i64, progress: &str| {
-        json!({"ship":"aurora-lyra", "taskText":"full", "member": {
+        json!({"ship":"aurora-lark", "taskText":"full", "member": {
             "id":"wren", "name":"Wren", "contexts":[{"project":"nav", "current":{
                 "id":"task-1", "summary":"Chart a coast", "progress":progress, "updatedAt":at,
             }}],

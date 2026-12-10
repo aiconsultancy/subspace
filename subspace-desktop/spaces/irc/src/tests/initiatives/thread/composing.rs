@@ -38,7 +38,7 @@ fn reply_in_thread_sends_to_the_channel_with_the_reply_tag(cx: &mut TestAppConte
                 .visible()
         );
         channel_input.update(cx, |input, cx| input.set_text("Channel draft", window, cx));
-        input.update(cx, |input, cx| input.set_text("Thanks, Lyra.", window, cx));
+        input.update(cx, |input, cx| input.set_text("Thanks, Lark.", window, cx));
     });
     settle(cx);
     cx.update(|window, cx| window.within("irc-reply-editor").click("message-send", cx));
@@ -49,7 +49,7 @@ fn reply_in_thread_sends_to_the_channel_with_the_reply_tag(cx: &mut TestAppConte
             Some(&Command::Reply {
                 buffer: channel(SHIP),
                 msgid: "ask1".into(),
-                text: "Thanks, Lyra.".into(),
+                text: "Thanks, Lark.".into(),
             })
         );
     });

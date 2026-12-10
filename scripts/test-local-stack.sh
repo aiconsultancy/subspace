@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 
 root = Path(sys.argv[1])
-fleets = {"aurora": ("Aurora fleet", ["lyra", "orion", "vega", "castor"]),
+fleets = {"aurora": ("Aurora fleet", ["lark", "ouzel", "vireo", "castor"]),
           "borealis": ("Borealis fleet", ["rigel"])}
 channels = json.loads((root / "scripts/local-stack/irc-channels.json").read_text())
 expected = [{"name": "#subspace", "topic": "Local workspace"}]

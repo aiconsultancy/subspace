@@ -255,7 +255,7 @@ mod tests {
     use crate::state::Entry;
 
     fn entry(kind: LineKind, text: &str, id: Option<&str>) -> Entry {
-        let room = channel("#aurora-lyra");
+        let room = channel("#aurora-lark");
         let mut line = match kind {
             LineKind::Privmsg => message(&room, "mira", text, 1),
             other => line(&room, other, "mira", text, 1),

@@ -17,8 +17,8 @@ use crate::hub::Hub;
 use crate::markup::Ref;
 use crate::{Irc, view};
 
-pub(super) const SHIP: &str = "#aurora-lyra";
-pub(super) const NOTICE: &str = "aurora-lyra is a fleet agent. Agents talk in channels, where everyone can see: ask in #aurora-lyra.";
+pub(super) const SHIP: &str = "#aurora-lark";
+pub(super) const NOTICE: &str = "aurora-lark is a fleet agent. Agents talk in channels, where everyone can see: ask in #aurora-lark.";
 
 pub(super) fn front(
     board: &Entity<Irc>,
@@ -76,15 +76,15 @@ fn choosing_an_agent_in_the_member_list_shows_where_it_talks(cx: &mut TestAppCon
     let (_, hub, cx) = super::live::ship_people(cx);
     assert_eq!(
         cx.update(|window, _| window
-            .find("irc-member:aurora-lyra")
+            .find("irc-member:aurora-lark")
             .label()
             .map(str::to_owned))
             .as_deref(),
-        Some("Show where to talk with aurora-lyra")
+        Some("Show where to talk with aurora-lark")
     );
-    cx.update(|window, cx| window.click("irc-member:aurora-lyra", cx));
+    cx.update(|window, cx| window.click("irc-member:aurora-lark", cx));
     settle(cx);
-    no_query(&hub, "aurora-lyra", cx);
+    no_query(&hub, "aurora-lark", cx);
     assert_eq!(notice(cx).as_deref(), Some(NOTICE));
     // A person still opens a private conversation.
     cx.update(|window, cx| window.click("irc-member:mira", cx));
@@ -118,10 +118,10 @@ fn a_nick_reference_to_an_agent_opens_no_private_conversation(cx: &mut TestAppCo
 fn msg_and_query_to_an_agent_keep_the_draft_and_show_where_it_talks(cx: &mut TestAppContext) {
     let (board, hub, cx) = ship(cx);
     let conversation = front(&board, &channel(SHIP), cx);
-    for text in ["/msg aurora-lyra are you free?", "/query Aurora-Lyra"] {
+    for text in ["/msg aurora-lark are you free?", "/query Aurora-Lark"] {
         submit(&conversation, text, cx);
         assert!(!sent_input(&hub, cx), "{text} is not sent");
-        assert!(notice(cx).is_some_and(|said| said.contains("ask in #aurora-lyra")));
+        assert!(notice(cx).is_some_and(|said| said.contains("ask in #aurora-lark")));
         cx.update(|window, cx| window.click("irc-agent-notice-dismiss", cx));
         settle(cx);
         assert_eq!(notice(cx), None, "dismissed");
@@ -144,13 +144,13 @@ fn go_to_the_agent_s_channel_from_the_notice(cx: &mut TestAppContext) {
     board.update(cx, |board, cx| view::reveal(board, &starbase, cx));
     settle(cx);
     let conversation = front(&board, &starbase, cx);
-    submit(&conversation, "/query aurora-lyra", cx);
+    submit(&conversation, "/query aurora-lark", cx);
     cx.update(|window, cx| window.click("irc-agent-notice-go", cx));
     settle(cx);
     board.read_with(cx, |board, _| {
         assert_eq!(board.dock.focused.as_ref(), Some(&channel(SHIP)));
     });
-    no_query(&hub, "aurora-lyra", cx);
+    no_query(&hub, "aurora-lark", cx);
 }
 
 #[gpui_kit::test]
@@ -158,12 +158,12 @@ fn an_old_private_conversation_with_an_agent_stays_readable_but_sends_nothing(
     cx: &mut TestAppContext,
 ) {
     let (board, hub, cx) = ship(cx);
-    let old = query("aurora-lyra");
+    let old = query("aurora-lark");
     inject(
         &hub,
         vec![Event::Line(super::fleet::signed(message(
             &old,
-            "aurora-lyra",
+            "aurora-lark",
             "From before the rule.",
             9,
         )))],

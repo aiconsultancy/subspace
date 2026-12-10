@@ -134,7 +134,7 @@ fn a_turn_id_with_a_colon_keeps_the_part_shown(cx: &mut TestAppContext) {
         let items = json!([{"id": "i1", "seq": 4, "startedAt": 1, "updatedAt": 2,
                             "kind": "text", "status": "completed", "text": long}]);
         serde_json::from_value(json!({
-            "agent": {"id": "aurora-lyra", "role": "captain", "backend": "opencode",
+            "agent": {"id": "aurora-lark", "role": "captain", "backend": "opencode",
                       "collected": true},
             "turns": [turn("t:1", "running", 0, items)],
             "cursor": {"generation": "g1", "seq": 5}

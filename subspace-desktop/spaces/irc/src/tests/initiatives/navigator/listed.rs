@@ -18,7 +18,12 @@ fn listed_channels_regroup_when_fleet_details_arrive(cx: &mut TestAppContext) {
     list_channels(&hub, cx);
     assert_titles(
         &board,
-        ["#aurora-lyra", "#aurora-starbase", "#aurora-vega", "#lobby"],
+        [
+            "#aurora-lark",
+            "#aurora-starbase",
+            "#aurora-vireo",
+            "#lobby",
+        ],
         cx,
     );
 
@@ -28,7 +33,7 @@ fn listed_channels_regroup_when_fleet_details_arrive(cx: &mut TestAppContext) {
     let mut changed = with_two_ships();
     changed[0].fleet.as_mut().unwrap().ships[1].channel = Some("#lobby".into());
     publish_fleet(&hub, changed, cx);
-    assert_titles(&board, ["starbase", "lobby", "lyra"], cx);
+    assert_titles(&board, ["starbase", "lark", "lobby"], cx);
 }
 
 #[gpui_kit::test]
@@ -45,13 +50,13 @@ fn with_two_ships() -> Vec<MemberInitiative> {
     let fleet = memberships[0].fleet.as_mut().unwrap();
     fleet.agents.push(
         serde_json::from_value(json!(
-            {"rank": "captain", "ircNick": "captain-vega", "shipId": "vega", "available": true}
+            {"rank": "captain", "ircNick": "captain-vireo", "shipId": "vireo", "available": true}
         ))
         .unwrap(),
     );
     fleet.ships.push(
         serde_json::from_value(json!(
-            {"id": "vega", "channel": "#aurora-vega"}
+            {"id": "vireo", "channel": "#aurora-vireo"}
         ))
         .unwrap(),
     );
@@ -71,12 +76,17 @@ fn publish_fleet(
 }
 
 fn list_channels(hub: &Entity<Hub>, cx: &mut VisualTestContext) {
-    let channels =
-        ["#aurora-vega", "#lobby", "#aurora-starbase", "#aurora-lyra"].map(|name| ListedChannel {
-            name: name.into(),
-            users: 7,
-            topic: String::new(),
-        });
+    let channels = [
+        "#aurora-vireo",
+        "#lobby",
+        "#aurora-starbase",
+        "#aurora-lark",
+    ]
+    .map(|name| ListedChannel {
+        name: name.into(),
+        users: 7,
+        topic: String::new(),
+    });
     inject(
         hub,
         vec![Event::ChannelList {
@@ -105,24 +115,24 @@ fn assert_titles<const N: usize>(
 }
 
 fn assert_grouped(board: &Entity<Irc>, hub: &Entity<Hub>, cx: &mut VisualTestContext) {
-    assert_titles(board, ["starbase", "lyra", "vega"], cx);
+    assert_titles(board, ["starbase", "lark", "vireo"], cx);
     let listed_key = |name: &str| rows::listed_key(&channel(name));
     board.read_with(cx, |board, cx| {
         let group = &board.list().groups()[0];
         assert_eq!(
             board.group_captions(group, cx),
-            [GroupCaption::new(listed_key("#aurora-lyra"), "Ships")]
+            [GroupCaption::new(listed_key("#aurora-lark"), "Ships")]
         );
-        let vega = &group.rows[2];
-        assert_eq!(vega.key, listed_key("#aurora-vega"));
-        assert!(vega.done, "the ship is still unjoined");
+        let vireo = &group.rows[2];
+        assert_eq!(vireo.key, listed_key("#aurora-vireo"));
+        assert!(vireo.done, "the ship is still unjoined");
         assert_eq!(
-            board.row_accessible_label(vega, cx).as_ref(),
-            "vega, not joined, 7 users"
+            board.row_accessible_label(vireo, cx).as_ref(),
+            "vireo, not joined, 7 users"
         );
-        let found = board.search.search("#aurora-vega", 5);
+        let found = board.search.search("#aurora-vireo", 5);
         assert_eq!(
-            found[0].1.key, vega.key,
+            found[0].1.key, vireo.key,
             "search keeps the full channel name"
         );
         assert_eq!(board.search.search("#lobby", 5)[0].1.title, "#lobby");

@@ -488,16 +488,16 @@ describe.skipIf(!testDatabase)("IRC sign-in over HTTP", () => {
       );
       return tenant.sign(oid);
     };
-    const orion = await credential(await agent("Orion", "Orion-1"));
-    expect(orion.status).toBe(200);
-    expect(orion.body.account).toBe("Orion-1");
-    expect(await hook({ accountName: "orion-1@vm", passphrase: orion.body.password })).toEqual(
-      yes("Orion-1"),
+    const ouzel = await credential(await agent("Ouzel", "Ouzel-1"));
+    expect(ouzel.status).toBe(200);
+    expect(ouzel.body.account).toBe("Ouzel-1");
+    expect(await hook({ accountName: "ouzel-1@vm", passphrase: ouzel.body.password })).toEqual(
+      yes("Ouzel-1"),
     );
-    const nickless = await credential(await agent("Vega", null));
+    const nickless = await credential(await agent("Vireo", null));
     expect(nickless.status).toBe(409);
     expect(nickless.body.detail).toBe(
-      "Agent 'Vega' has no IRC nick. Ask an administrator to set one.",
+      "Agent 'Vireo' has no IRC nick. Ask an administrator to set one.",
     );
   });
 
@@ -535,14 +535,14 @@ describe.skipIf(!testDatabase)("IRC sign-in over HTTP", () => {
       ).rows;
       return { id: id as string, certfp: key.fingerprint };
     };
-    const lyra = await agent("Lyra", "Lyra-7");
-    const good = await credential(lyra, "{api,irc}");
+    const lark = await agent("Lark", "Lark-7");
+    const good = await credential(lark, "{api,irc}");
     // Ergo reports the fingerprint in lower-case hex; any case is the same fingerprint.
-    expect(await hook({ certfp: good.certfp })).toEqual(yes("Lyra-7"));
+    expect(await hook({ certfp: good.certfp })).toEqual(yes("Lark-7"));
     expect(await hook({ certfp: good.certfp.toUpperCase(), accountName: "" })).toEqual(
-      yes("Lyra-7"),
+      yes("Lark-7"),
     );
-    expect(await hook({ certfp: good.certfp, passphrase: "" })).toEqual(yes("Lyra-7"));
+    expect(await hook({ certfp: good.certfp, passphrase: "" })).toEqual(yes("Lark-7"));
     const used = await database.client.query(
       "SELECT last_used_at FROM agent_credentials WHERE id = $1",
       [good.id],
@@ -552,10 +552,10 @@ describe.skipIf(!testDatabase)("IRC sign-in over HTTP", () => {
     expect(await hook({ certfp: good.certfp, passphrase: "a local password" })).toEqual(no);
 
     // A credential without the irc scope, a revoked one, an unknown or malformed fingerprint.
-    const apiOnly = await credential(lyra, "{api}");
+    const apiOnly = await credential(lark, "{api}");
     expect(await hook({ certfp: apiOnly.certfp })).toEqual(no);
-    const revoked = await credential(lyra, "{irc}");
-    expect(await hook({ certfp: revoked.certfp })).toEqual(yes("Lyra-7"));
+    const revoked = await credential(lark, "{irc}");
+    expect(await hook({ certfp: revoked.certfp })).toEqual(yes("Lark-7"));
     await database.client.query("UPDATE agent_credentials SET revoked_at = now() WHERE id = $1", [
       revoked.id,
     ]);
@@ -569,14 +569,14 @@ describe.skipIf(!testDatabase)("IRC sign-in over HTTP", () => {
       expect(await hook({ certfp })).toEqual(no);
 
     // An agent without a nick, a deactivated agent, and another organisation's agent.
-    const vega = await agent("Vega-Nickless", null);
-    expect(await hook({ certfp: (await credential(vega, "{irc}")).certfp })).toEqual(no);
-    const deactivated = await credential(lyra, "{irc}");
-    await database.client.query("UPDATE users SET active = false WHERE id = $1", [lyra]);
+    const vireo = await agent("Vireo-Nickless", null);
+    expect(await hook({ certfp: (await credential(vireo, "{irc}")).certfp })).toEqual(no);
+    const deactivated = await credential(lark, "{irc}");
+    await database.client.query("UPDATE users SET active = false WHERE id = $1", [lark]);
     expect(await hook({ certfp: deactivated.certfp })).toEqual(no);
     expect(await hook({ certfp: good.certfp })).toEqual(no);
-    await database.client.query("UPDATE users SET active = true WHERE id = $1", [lyra]);
-    expect(await hook({ certfp: good.certfp })).toEqual(yes("Lyra-7"));
+    await database.client.query("UPDATE users SET active = true WHERE id = $1", [lark]);
+    expect(await hook({ certfp: good.certfp })).toEqual(yes("Lark-7"));
     const [{ id: elsewhere }] = (
       await database.client.query(
         "INSERT INTO organisations (provider, external_id) VALUES ('dev', 'elsewhere-irc') RETURNING id",
@@ -605,10 +605,10 @@ describe.skipIf(!testDatabase)("IRC sign-in over HTTP", () => {
     const [{ organisation_id: org }] = (
       await database.client.query("SELECT organisation_id FROM users WHERE id = $1", [owner.userId])
     ).rows;
-    const [{ id: lyra }] = (
+    const [{ id: lark }] = (
       await database.client.query(
         `INSERT INTO users (organisation_id, subject, display_name, agent_rank, agent_fleet, agent_model, registered_by_id, agent_irc_nick)
-         VALUES ($1, $2, 'Lyra Bound', 'captain', 'alpha', 'example-model', $3, 'Lyra-9') RETURNING id`,
+         VALUES ($1, $2, 'Lark Bound', 'captain', 'alpha', 'example-model', $3, 'Lark-9') RETURNING id`,
         [org, crypto.randomUUID(), owner.userId],
       )
     ).rows;
@@ -633,11 +633,11 @@ describe.skipIf(!testDatabase)("IRC sign-in over HTTP", () => {
       ).rows;
       return id as string;
     };
-    const bound = (credentialId: string, user = lyra) =>
+    const bound = (credentialId: string, user = lark) =>
       mintIrcCredential(secret, user, host, Date.now(), credentialId).password;
-    const key = await credential(lyra, "{api,irc}");
+    const key = await credential(lark, "{api,irc}");
     const password = bound(key);
-    expect(await hook({ accountName: "Lyra-9", passphrase: password })).toEqual(yes("Lyra-9"));
+    expect(await hook({ accountName: "Lark-9", passphrase: password })).toEqual(yes("Lark-9"));
     const used = await database.client.query(
       "SELECT last_used_at FROM agent_credentials WHERE id = $1",
       [key],
@@ -646,21 +646,21 @@ describe.skipIf(!testDatabase)("IRC sign-in over HTTP", () => {
     // Another user's credential, an unknown one and one without the irc scope.
     expect(
       await hook({
-        accountName: "Lyra-9",
+        accountName: "Lark-9",
         passphrase: bound(await credential(owner.userId, "{api,irc}")),
       }),
     ).toEqual(no);
-    expect(await hook({ accountName: "Lyra-9", passphrase: bound(crypto.randomUUID()) })).toEqual(
+    expect(await hook({ accountName: "Lark-9", passphrase: bound(crypto.randomUUID()) })).toEqual(
       no,
     );
     expect(
-      await hook({ accountName: "Lyra-9", passphrase: bound(await credential(lyra, "{api}")) }),
+      await hook({ accountName: "Lark-9", passphrase: bound(await credential(lark, "{api}")) }),
     ).toEqual(no);
     // Once revoked, a password it already holds is refused at the next sign-in.
     await database.client.query("UPDATE agent_credentials SET revoked_at = now() WHERE id = $1", [
       key,
     ]);
-    expect(await hook({ accountName: "Lyra-9", passphrase: password })).toEqual(no);
+    expect(await hook({ accountName: "Lark-9", passphrase: password })).toEqual(no);
   });
 
   test("anything but a good credential answers success false with 200", async () => {

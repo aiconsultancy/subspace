@@ -7,9 +7,9 @@ use crate::fixtures::{channel, network_id};
 #[test]
 fn a_fleet_group_captions_its_ships_and_the_channels_after_them() {
     let state = joined([
-        channel("#aurora-orion"),
+        channel("#aurora-ouzel"),
         channel("#aurora-nav"),
-        channel("#aurora-lyra"),
+        channel("#aurora-lark"),
         channel("#aurora-starbase"),
     ]);
     let layout = super::super::layout(&state, &aurora(), &Default::default(), &[]);
@@ -17,7 +17,7 @@ fn a_fleet_group_captions_its_ships_and_the_channels_after_them() {
     assert_eq!(
         layout.captions.get(&fleet),
         Some(&vec![
-            (row_key(&channel("#aurora-lyra")), "Ships"),
+            (row_key(&channel("#aurora-lark")), "Ships"),
             (row_key(&channel("#aurora-nav")), "Channels"),
         ])
     );
@@ -42,8 +42,8 @@ fn names_that_differ_only_in_case_still_read_as_their_full_channels() {
         done: false,
         indent: 0,
     };
-    let mut rows = vec![row("Lyra"), row("lyra"), row("nav")];
-    super::super::groups::unclash(&mut rows, &["#Lyra", "#aurora-lyra", "#aurora-nav"]);
+    let mut rows = vec![row("Lark"), row("lark"), row("nav")];
+    super::super::groups::unclash(&mut rows, &["#Lark", "#aurora-lark", "#aurora-nav"]);
     let titles: Vec<&str> = rows.iter().map(|row| row.title.as_ref()).collect();
-    assert_eq!(titles, ["#Lyra", "#aurora-lyra", "nav"]);
+    assert_eq!(titles, ["#Lark", "#aurora-lark", "nav"]);
 }

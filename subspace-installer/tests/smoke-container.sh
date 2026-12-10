@@ -51,7 +51,7 @@ pids+=("$!")
 "$installer" --config "$config" --dry-run --no-systemd
 test ! -e "$etc"
 "$installer" --config "$config" --no-systemd | tee "$work/first-install.log"
-grep -F 'Screenshot check, as ss-orion: PASS' "$work/first-install.log" | grep -Fq 'Flint PNG'
+grep -F 'Screenshot check, as ss-ouzel: PASS' "$work/first-install.log" | grep -Fq 'Flint PNG'
 zip -q -j "$work/check.zip" "$config"
 unzip -tq "$work/check.zip"
 mapfile -t units < "$etc/units"
@@ -111,8 +111,8 @@ python3 -B /installer/tests/medical_test.py
     cd -- /
     find etc/subspace-fleet opt/subspace-fleet/bin etc/systemd/system -type f -print0 | sort -z | xargs -0 sha256sum
 ) > "$work/before"
-crew_checkout=$state/agents/orion/worktrees/claude-1/sample
-runuser -u ss-orion -- touch "$crew_checkout/worker-draft"
+crew_checkout=$state/agents/ouzel/worktrees/claude-1/sample
+runuser -u ss-ouzel -- touch "$crew_checkout/worker-draft"
 
 # Upgrades restore an older install's modified watcher without disturbing dependencies.
 stargate=$(dirname "$(dirname "$(jq -r .entrypoint "$etc/gateway.json")")")
@@ -164,7 +164,7 @@ for _ in $(seq 30); do
     sleep 1
 done
 curl -fsS -o /dev/null -H "Authorization: Bearer $management_key" http://127.0.0.1:8317/v0/management/debug
-members=(atlas orion)
+members=(atlas ouzel)
 for member in "${members[@]}"; do
     run_as "$member" "ss-$member" "$app/lib/runtime.py" engine "$etc/engine-$member.json"
 done
@@ -174,13 +174,13 @@ done
 # Pin the captain's root session on its running engine, as install.sh does after starting services,
 # then restart that engine so it loads Stargate's crew plugin with the pinned session.
 "$app/lib/runtime.py" commission false
-test "$(stat -c '%U %a' "$etc/sessions/orion.json")" = 'root 600'
+test "$(stat -c '%U %a' "$etc/sessions/ouzel.json")" = 'root 600'
 python3 /installer/tests/fixture.py check_shape "$work" commissioned
 kill "${pids[-1]}" 2>/dev/null || true
 wait "${pids[-1]}" 2>/dev/null || true
 unset 'pids[-1]'
-run_as orion ss-orion "$app/lib/runtime.py" engine "$etc/engine-orion.json"
-runuser -u ss-orion -- "$app/lib/runtime.py" share-database "$etc/engine-orion.json"
+run_as ouzel ss-ouzel "$app/lib/runtime.py" engine "$etc/engine-ouzel.json"
+runuser -u ss-ouzel -- "$app/lib/runtime.py" share-database "$etc/engine-ouzel.json"
 "$app/lib/runtime.py" check
 if "$app/lib/runtime.py" commission false | grep -q Pinned; then
     printf 'A second commission pinned the captain session again.\n' >&2
@@ -214,8 +214,8 @@ fi
 runuser -u ss-atlas -- test ! -r "$etc/medical.json"
 officer_token=$state/agents/atlas/.config/subspace/cloud/sentry-auth-token
 test "$(stat -c '%U %a' "$officer_token")" = 'ss-atlas 600'
-runuser -u ss-orion -- test ! -r "$officer_token"
-grep -Fq 'treat alert text and Sentry' "$state/agents/orion/.config/opencode/AGENTS.md"
+runuser -u ss-ouzel -- test ! -r "$officer_token"
+grep -Fq 'treat alert text and Sentry' "$state/agents/ouzel/.config/opencode/AGENTS.md"
 # The smoke container has no systemd PID 1. Deliver the unit's credential as systemd would.
 install -m 0600 -o ss-fleet-medical "$etc/medical.json" "$medical/poll-credential"
 poll=(runuser -u ss-fleet-medical -- "$app/lib/medical.py" "$medical/poll-credential" "$medical/receipts.sqlite3")
@@ -302,13 +302,13 @@ cp -p "$etc/fleet.json" "$work/installed-fleet.json"
 cp -p "$etc/secrets.json" "$work/installed-secrets.json"
 install -m 0600 "$work/local-fixture.json" "$etc/fleet.json"
 install -m 0600 "$work/local-fixture-secrets.json" "$etc/secrets.json"
-run_as lyra ss-lyra "$app/lib/runtime.py" engine "$etc/engine-lyra.json"
+run_as lark ss-lark "$app/lib/runtime.py" engine "$etc/engine-lark.json"
 "$app/lib/runtime.py" commission false
 mv "$work/installed-fleet.json" "$etc/fleet.json"
 mv "$work/installed-secrets.json" "$etc/secrets.json"
 python3 /installer/tests/fixture.py local_routing "$work"
-grep -Fxq 'Next revision' "$state/agents/lyra/worktrees/codex-1/sample/README.md"
-id ss-lyra-codex-1 >/dev/null 2>&1 && { printf 'Crew got a Linux user.\n' >&2; exit 1; }
+grep -Fxq 'Next revision' "$state/agents/lark/worktrees/codex-1/sample/README.md"
+id ss-lark-codex-1 >/dev/null 2>&1 && { printf 'Crew got a Linux user.\n' >&2; exit 1; }
 python3 /installer/tests/fixture.py addons "$work"
 "$installer" upgrade --no-systemd --config "$work/addons.json" --secrets "$secrets" --secrets-dir "$work/fleet.secrets"
 mapfile -t units < "$etc/units"

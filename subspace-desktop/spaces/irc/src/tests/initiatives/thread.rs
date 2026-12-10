@@ -27,7 +27,7 @@ mod live;
 mod selection;
 pub(super) use composing::reply_input;
 
-const SHIP: &str = "#aurora-lyra";
+const SHIP: &str = "#aurora-lark";
 
 pub(super) fn seq(hub: &Entity<Hub>, id: &str, cx: &mut VisualTestContext) -> i64 {
     hub.read_with(cx, |hub, _| {
@@ -45,7 +45,7 @@ pub(super) fn seq(hub: &Entity<Hub>, id: &str, cx: &mut VisualTestContext) -> i6
 
 /// mira's request `ask1` to the captain at minute 4.
 pub(super) fn asked() -> Line {
-    let mut line = message(&channel(SHIP), "mira", "aurora-lyra: capture a baseline", 4);
+    let mut line = message(&channel(SHIP), "mira", "aurora-lark: capture a baseline", 4);
     line.id = Some("ask1".into());
     line
 }
@@ -55,7 +55,7 @@ pub(super) fn progress(value: &str, minute: i64) -> Line {
     let mut line = signed(line(
         &channel(SHIP),
         LineKind::Notice,
-        "aurora-lyra",
+        "aurora-lark",
         "Prose never read.",
         minute,
     ));
@@ -92,7 +92,7 @@ pub(super) fn finished<'a>(
             Event::Line(progress("accepted", 5)),
             Event::Line(progress("tool", 7)),
             Event::Line(progress("completed", 46)),
-            Event::Line(reply("aurora-lyra", "r1", "ask1", 46)),
+            Event::Line(reply("aurora-lark", "r1", "ask1", 46)),
             Event::Line(reply("mira", "r2", "r1", 48)),
         ],
         cx,
@@ -171,7 +171,7 @@ fn the_settled_line_carries_the_reply_count_and_opens_the_thread(cx: &mut TestAp
         let replies = window.within("irc-thread-replies");
         assert!(
             replies
-                .try_find_by_label("aurora-lyra: Reply r1.")
+                .try_find_by_label("aurora-lark: Reply r1.")
                 .is_some()
         );
         assert!(
@@ -222,7 +222,7 @@ fn a_reply_count_opens_a_message_s_thread_and_new_replies_arrive_live(cx: &mut T
     });
     inject(
         &hub,
-        vec![Event::Line(reply("aurora-lyra", "m2", "m1", 6))],
+        vec![Event::Line(reply("aurora-lark", "m2", "m1", 6))],
         cx,
     );
     cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -237,7 +237,7 @@ fn a_reply_count_opens_a_message_s_thread_and_new_replies_arrive_live(cx: &mut T
         let replies = window.within("irc-thread-replies");
         assert!(
             replies
-                .try_find_by_label("aurora-lyra: Reply m2.")
+                .try_find_by_label("aurora-lark: Reply m2.")
                 .is_some(),
             "live"
         );

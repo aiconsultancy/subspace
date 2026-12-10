@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Opens the aurora fleet's channels on a loopback IRC test server and posts a
-fictional Fallow Reach conversation in the Lyra ship's channel.
+fictional Fallow Reach conversation in the Lark ship's channel.
 
 For Channels screenshots: start `scripts/irc-test-server.sh`, run this, then
 capture with `CAPTURE_IRC_CONFIG` naming that server and `CAPTURE_FLEET=1`, so
@@ -14,10 +14,10 @@ that Channels needs before it marks a rank; people stay signed out.
 
   python3 scripts/irc-history-fixture.py --server 127.0.0.1:16667
 
-With --late-after <s>, three more lines reach `#aurora-lyra` that many seconds
+With --late-after <s>, three more lines reach `#aurora-lark` that many seconds
 after the capture build's nick (--nick, default `subspace`) joins it, so a
 capture that has another channel in front meanwhile shows them as new. With
---status, `aurora-lyra` sets its nick-wide status through `draft/metadata-2`,
+--status, `aurora-lark` sets its nick-wide status through `draft/metadata-2`,
 as an agent does while it works. With --reactions, people react to some of
 the lines (IRCv3 `+draft/react` on a `TAGMSG`), and with --thread as well,
 sela reacts with a stop reaction to the running request.
@@ -30,38 +30,38 @@ import threading
 import time
 
 # The aurora fleet's channels, as the Fleet API fixture names its ships: the
-# Starbase, the command channel and one channel per ship (captain). Only the Lyra
+# Starbase, the command channel and one channel per ship (captain). Only the Lark
 # ship's channel has a conversation.
-CHANNEL = '#aurora-lyra'
+CHANNEL = '#aurora-lark'
 TOPICS = {
     '#aurora-starbase': 'Aurora Starbase: people, the rear admiral and every captain',
     '#aurora-command': 'Aurora command: the rear admiral and its captains',
-    '#aurora-lyra': 'Lyra: navigation console, Fallow Reach pilot review on Thursday',
-    '#aurora-orion': 'Orion: sector atlas and relay handover',
-    '#aurora-vega': 'Vega: Fallow Reach rehearsal scripts and runbooks',
+    '#aurora-lark': 'Lark: navigation console, Fallow Reach pilot review on Thursday',
+    '#aurora-ouzel': 'Ouzel: sector atlas and relay handover',
+    '#aurora-vireo': 'Vireo: Fallow Reach rehearsal scripts and runbooks',
     '#aurora-castor': 'Castor: chart performance and relay status panel',
 }
 LINES = (
-    ('mira', 'Morning, aurora-lyra. The pilot review is on Thursday and NAV-1 is the release gate, so the cold-cache pan has to hold.'),
-    ('aurora-lyra', 'Wren has NAV-7 up for review: https://github.com/acme/web/pull/492 Decode jobs now carry the viewport epoch.'),
+    ('mira', 'Morning, aurora-lark. The pilot review is on Thursday and NAV-1 is the release gate, so the cold-cache pan has to hold.'),
+    ('aurora-lark', 'Wren has NAV-7 up for review: https://github.com/acme/web/pull/492 Decode jobs now carry the viewport epoch.'),
     ('tavi', 'The baseline from NAV-6 still stands: 41 ms warm, 87 ms on the first seam crossing.'),
-    ('aurora-lyra', 'Castor re-ran the cold pass on the pilot laptop with the worker pool from NAV-1. The trace is on the issue.'),
+    ('aurora-lark', 'Castor re-ran the cold pass on the pilot laptop with the worker pool from NAV-1. The trace is on the issue.'),
     ('sela', 'Focus order for NAV-11 looks right in the preview. Approved https://github.com/acme/web/pull/489'),
     ('mira', 'Thanks. NAV-2 is next once NAV-7 merges; the preview still ignores relay drift.'),
-    ('aurora-lyra', 'Queued NAV-2 for Juniper behind NAV-8. Both will follow the drift overlay decision.'),
+    ('aurora-lark', 'Queued NAV-2 for Juniper behind NAV-8. Both will follow the drift overlay decision.'),
     ('aurora-admiral', 'Noted for the Thursday review. Raise NAV-1 in the Starbase if the cold pass slips.'),
 )
 # With --late-after: what arrives after the capture build has joined.
 LATE = (
     ('sela', 'Focus order for NAV-11 still looks right after the rebase.'),
-    ('mira', '@aurora-lyra can you take NAV-2 next, once NAV-7 merges?'),
-    ('aurora-lyra', 'Accepted. Handing NAV-2 to Juniper now.'),
+    ('mira', '@aurora-lark can you take NAV-2 next, once NAV-7 merges?'),
+    ('aurora-lark', 'Accepted. Handing NAV-2 to Juniper now.'),
 )
 # With --comms: activity for the signed-in capture nick.
 COMMS = (
     ('mira', '@{nick} Can you confirm the relay rehearsal window?'),
     ('tavi', '@{nick} The cold-cache pilot passed on the review laptop.'),
-    ('aurora-lyra', '@{nick} The navigation runbook is ready for sign-off.'),
+    ('aurora-lark', '@{nick} The navigation runbook is ready for sign-off.'),
 )
 # With --repeats: NAV-1 and pull request 492 named again, and two references
 # that cannot be resolved.
@@ -72,28 +72,28 @@ REPEATS = (
 )
 # With --repeats and --late-after: a late pull request, whose tile loads in place.
 LATE_REPEATS = (
-    ('aurora-lyra', 'Juniper opened https://github.com/acme/web/pull/491 for the worker pool.'),
+    ('aurora-lark', 'Juniper opened https://github.com/acme/web/pull/491 for the worker pool.'),
 )
-STATUS = 'Lyra is delegating NAV-2 to Juniper'
+STATUS = 'Lark is delegating NAV-2 to Juniper'
 # With --thread: two requests to the captain, the steps it reports on each
 # (seconds before each), and the replies in each thread. A reply to `reply`
 # answers the earlier reply of that index instead of the request.
 PROGRESS = '+stargate/progress'
 THREADS = (
     {
-        'ask': 'aurora-lyra: capture a chart-pan baseline on the pilot laptop before the review.',
+        'ask': 'aurora-lark: capture a chart-pan baseline on the pilot laptop before the review.',
         'steps': (('accepted', 1), ('reasoning', 2), ('tool', 3), ('reply', 3), ('completed', 2)),
         'replies': (
-            ('aurora-lyra', 'Baseline captured: 41 ms warm, 87 ms on the first seam crossing. Wren closed NAV-6.', None),
+            ('aurora-lark', 'Baseline captured: 41 ms warm, 87 ms on the first seam crossing. Wren closed NAV-6.', None),
             ('tavi', 'Matches what I saw on the pilot laptop this morning.', None),
             ('mira', 'Thanks. Then NAV-6 is settled for the review.', 0),
         ),
     },
     {
-        'ask': 'aurora-lyra: can you take NAV-2 next, once NAV-7 merges? The preview still ignores relay drift.',
+        'ask': 'aurora-lark: can you take NAV-2 next, once NAV-7 merges? The preview still ignores relay drift.',
         'steps': (('accepted', 1), ('model', 2), ('tool', 3)),
         'replies': (
-            ('aurora-lyra', 'Accepted. Juniper starts on NAV-2 once the drift overlay lands.', None),
+            ('aurora-lark', 'Accepted. Juniper starts on NAV-2 once the drift overlay lands.', None),
         ),
     },
 )
@@ -112,12 +112,12 @@ REACTIONS = (
 # (the last thread's), from a person.
 STOP_REACTION = ('sela', '\N{RAISED HAND}')
 
-SPEAKERS = ('mira', 'tavi', 'sela', 'aurora-lyra', 'aurora-admiral', 'aurora-orion', 'aurora-vega', 'aurora-castor')
+SPEAKERS = ('mira', 'tavi', 'sela', 'aurora-lark', 'aurora-admiral', 'aurora-ouzel', 'aurora-vireo', 'aurora-castor')
 
 
 def channels_for(nick):
     """The channels each fixture nick sits in."""
-    ship = f'#{nick}' if nick in ('aurora-lyra', 'aurora-orion', 'aurora-vega', 'aurora-castor') else None
+    ship = f'#{nick}' if nick in ('aurora-lark', 'aurora-ouzel', 'aurora-vireo', 'aurora-castor') else None
     command = nick.startswith('aurora-')
     return [name for name in TOPICS if name == '#aurora-starbase' or (command and name == '#aurora-command')
             or name == ship or (name == CHANNEL and nick in dict(LINES))]
@@ -281,7 +281,7 @@ def play_threads(socks):
         for stage, wait in thread['steps']:
             time.sleep(wait)
             tags = f'@{PROGRESS}={stage};+draft/reply={request}'
-            socks['aurora-lyra'].sendall(f'{tags} NOTICE {CHANNEL} :Progress: {stage}\r\n'.encode())
+            socks['aurora-lark'].sendall(f'{tags} NOTICE {CHANNEL} :Progress: {stage}\r\n'.encode())
         replies = []
         for speaker, text, parent in thread['replies']:
             time.sleep(1.2)
@@ -298,7 +298,7 @@ def main():
     parser.add_argument('--nick', default='subspace', help="the capture build's nick")
     parser.add_argument('--late-after', type=float, help='seconds after the capture build joins')
     parser.add_argument('--comms', action='store_true', help='send mentions to the capture nick')
-    parser.add_argument('--status', action='store_true', help="set aurora-lyra's status")
+    parser.add_argument('--status', action='store_true', help="set aurora-lark's status")
     parser.add_argument('--repeats', action='store_true', help='name NAV-1 and pull request 492 again')
     parser.add_argument('--thread', action='store_true', help='play two requests with progress and replies')
     parser.add_argument('--reactions', action='store_true', help='react to some lines, and to the running request')
@@ -306,16 +306,16 @@ def main():
     options = parser.parse_args()
     if not options.server.startswith('127.0.0.1:'):
         raise SystemExit('Use a loopback server, 127.0.0.1:<port>.')
-    caps = {'aurora-lyra': ('draft/metadata-2',)} if options.status else {}
+    caps = {'aurora-lark': ('draft/metadata-2',)} if options.status else {}
     tagged = ('message-tags', 'echo-message')
-    taggers = SPEAKERS if options.reactions else ('mira', 'tavi', 'aurora-lyra') if options.thread else ()
-    if options.decision and 'aurora-lyra' not in taggers:
-        taggers += ('aurora-lyra',)
+    taggers = SPEAKERS if options.reactions else ('mira', 'tavi', 'aurora-lark') if options.thread else ()
+    if options.decision and 'aurora-lark' not in taggers:
+        taggers += ('aurora-lark',)
     for nick in taggers:
         caps[nick] = tuple(caps.get(nick, ())) + tagged
     socks = {nick: connect(options.server, nick, caps.get(nick, ())) for nick in SPEAKERS}
     if options.status:
-        socks['aurora-lyra'].sendall(f'METADATA * SET status :{STATUS}\r\n'.encode())
+        socks['aurora-lark'].sendall(f'METADATA * SET status :{STATUS}\r\n'.encode())
     time.sleep(1)
     for name, topic in TOPICS.items():
         # The first to join holds the channel's operator status, which +t needs.
@@ -327,7 +327,7 @@ def main():
         ids.append(await_msgid(socks[nick], text) if options.reactions else None)
         time.sleep(1.2)
     if options.decision:
-        socks['aurora-lyra'].sendall(
+        socks['aurora-lark'].sendall(
             f'@+stargate/decision-question=D-00003-SUB PRIVMSG {CHANNEL} :Decision requested: D-00003-SUB\r\n'.encode(),
         )
     print(f'posted the lines to {CHANNEL}', flush=True)

@@ -63,10 +63,10 @@ const agentFields = (rank: Member["agentRank"]) => ({
 });
 const captain = person("00000000-0000-4000-8000-000000000011", {
   ...agentFields("captain"),
-  displayName: "Orion",
-  agentIrcNick: "orion-irc",
+  displayName: "Ouzel",
+  agentIrcNick: "ouzel-irc",
   agentShip: "Example ship",
-  subject: "orion@agents.example.com",
+  subject: "ouzel@agents.example.com",
 });
 const crewAgent = person("00000000-0000-4000-8000-000000000012", {
   ...agentFields("crew"),
@@ -159,7 +159,7 @@ test("the legacy listener cannot revise documents when signed officer writes are
   );
   const web = HttpRouter.toWebHandler(signedWrites, { disableLogger: true });
   try {
-    for (const agent of ["Orion", "Admiral"]) {
+    for (const agent of ["Ouzel", "Admiral"]) {
       const request = new Request("http://127.0.0.1:3001/api/v1/documents/EXA-DOC-1", {
         method: "PUT",
         headers: {
@@ -276,7 +276,7 @@ describe("resolving the agent a header names", () => {
     Effect.runPromise(Effect.result(chooseAgent(candidates, reference)));
 
   test("resolves one active agent record", async () => {
-    expect(await choose([captain], "Orion")).toMatchObject({ success: captain });
+    expect(await choose([captain], "Ouzel")).toMatchObject({ success: captain });
   });
 
   test("refuses a missing header, an unknown name, a human, an inactive or an ambiguous agent", async () => {
@@ -306,9 +306,9 @@ describe("resolving the agent a header names", () => {
 
 test("the agent lookup puts active records first, before its limit", () => {
   const db = drizzle.mock();
-  const { sql: text, params } = agentLookup(db as never, listener, "Orion").toSQL();
+  const { sql: text, params } = agentLookup(db as never, listener, "Ouzel").toSQL();
   expect(text).toMatch(/order by "users"\."active" desc, "users"\."id" asc limit \$\d+$/u);
-  expect(params).toContain("orion");
+  expect(params).toContain("ouzel");
   // Names compare in ASCII, as usernames and Ergo do, whatever the database locale.
   expect(text).toContain('lower("users"."agent_irc_nick" COLLATE "C")');
 });
@@ -323,24 +323,24 @@ test("one active agent resolves however many deactivated records share its name 
     [...retiredCopies, captain],
     [captain, ...retiredCopies],
   ])
-    expect(await Effect.runPromise(Effect.result(chooseAgent(order, "Orion")))).toMatchObject({
+    expect(await Effect.runPromise(Effect.result(chooseAgent(order, "Ouzel")))).toMatchObject({
       success: captain,
     });
 });
 
 describe("requests on the agent listener", () => {
   test("act as the named agent, by name or IRC nick, never as an administrator", async () => {
-    for (const reference of ["Orion", "orion", "ORION-IRC"]) {
+    for (const reference of ["Ouzel", "ouzel", "OUZEL-IRC"]) {
       const response = await send("/api/v1/me", reference);
       expect(response.status).toBe(200);
       expect(response.headers.get("cache-control")).toBe("private, no-store");
       expect(await response.json()).toEqual({
         userId: captain.id,
         kind: "agent",
-        displayName: "Orion",
+        displayName: "Ouzel",
         email: null,
-        username: "orion-irc",
-        agentName: "Orion",
+        username: "ouzel-irc",
+        agentName: "Ouzel",
         agentRank: "captain",
         fleet: "alpha",
         ship: "Example ship",
@@ -367,7 +367,7 @@ describe("requests on the agent listener", () => {
     await refused(await send("/api/v1/me", "Nobody"), 401);
     await refused(await send("/api/v1/me", "Operator"), 401);
     await refused(await send("/api/v1/me", "operator@example.com"), 401);
-    await refused(await send("/api/v1/me", "orion@agents.example.com"), 401);
+    await refused(await send("/api/v1/me", "ouzel@agents.example.com"), 401);
     await refused(await send("/api/v1/me", "Retired"), 403, "deactivated");
     await refused(await send("/api/v1/me", "Twin"), 401, "more than one agent");
     await refused(await send("/api/v1/fleets"), 401);
@@ -385,13 +385,13 @@ describe("requests on the agent listener", () => {
   });
 
   test("cannot reach development sign-in", async () => {
-    for (const agent of [undefined, "Orion"]) {
+    for (const agent of [undefined, "Ouzel"]) {
       const response = await send("/api/v1/auth/dev/token", agent, "POST", {
         email: "operator@example.com",
       });
       expect(response.status).toBe(404);
     }
-    expect((await send("/openapi.json", "Orion")).status).toBe(404);
+    expect((await send("/openapi.json", "Ouzel")).status).toBe(404);
   });
 
   test("cannot reach an administrator route, with or without an agent", async () => {
@@ -399,7 +399,7 @@ describe("requests on the agent listener", () => {
     expect(routes.length).toBe(Object.values(adminOnlyEndpoints).flat().length);
     for (const route of routes) {
       const path = route.path.replace(/:[A-Za-z]+/gu, "00000000-0000-4000-8000-000000000099");
-      for (const agent of [undefined, "Orion"]) {
+      for (const agent of [undefined, "Ouzel"]) {
         const response = await send(
           path,
           agent,
@@ -415,7 +415,7 @@ describe("requests on the agent listener", () => {
       for (const spelling of [`/${path}`, path.replace("/api/v1/", "/api//v1//"), encoded]) {
         const response = await send(
           spelling,
-          "Orion",
+          "Ouzel",
           route.method,
           route.method === "GET" ? undefined : {},
         );
@@ -423,7 +423,7 @@ describe("requests on the agent listener", () => {
       }
     }
     // The same paths with other methods are member routes and still served.
-    expect((await send("/api/v1/fleets", "Orion")).status).not.toBe(404);
+    expect((await send("/api/v1/fleets", "Ouzel")).status).not.toBe(404);
   });
 
   test("refuse a browser Origin and a host that is not loopback", async () => {
@@ -431,23 +431,23 @@ describe("requests on the agent listener", () => {
       const method = path === "/mcp" ? "POST" : "GET";
       const body = path === "/mcp" ? { jsonrpc: "2.0", id: 1, method: "tools/list" } : undefined;
       await refused(
-        await send(path, "Orion", method, body, { Origin: "http://127.0.0.1:3001" }),
+        await send(path, "Ouzel", method, body, { Origin: "http://127.0.0.1:3001" }),
         403,
         "Origin",
       );
       for (const host of ["attacker.example", "attacker.example:3001", "127.0.0.1.example", ""])
-        await refused(await send(path, "Orion", method, body, { Host: host }), 403, "127.0.0.1");
+        await refused(await send(path, "Ouzel", method, body, { Host: host }), 403, "127.0.0.1");
       for (const host of ["127.0.0.1", "127.0.0.1:3001", "localhost:3001", "[::1]:3001"]) {
-        const response = await send(path, "Orion", method, body, { Host: host });
+        const response = await send(path, "Ouzel", method, body, { Host: host });
         expect([host, response.status]).toEqual([host, 200]);
       }
     }
     // Refused before routing: an unknown path from a browser gets the same answer.
-    await refused(await send("/nowhere", "Orion", "GET", undefined, { Origin: "null" }), 403);
+    await refused(await send("/nowhere", "Ouzel", "GET", undefined, { Origin: "null" }), 403);
   });
 
   test("lists and calls MCP tools as the agent, without administrator tools", async () => {
-    const list = await rpc("Orion", "tools/list");
+    const list = await rpc("Ouzel", "tools/list");
     expect(list.status).toBe(200);
     const names = (
       (await list.json()) as { result: { tools: { name: string }[] } }
@@ -456,10 +456,10 @@ describe("requests on the agent listener", () => {
     for (const name of adminOnlyTools) {
       expect(Object.hasOwn(mcpTools, name)).toBe(true);
       expect(names).not.toContain(name);
-      const call = await rpc("Orion", "tools/call", { name, arguments: {} });
+      const call = await rpc("Ouzel", "tools/call", { name, arguments: {} });
       expect(((await call.json()) as { error: { code: number } }).error.code).toBe(-32602);
     }
-    const whoami = await rpc("orion-irc", "tools/call", { name: "subspace_whoami", arguments: {} });
+    const whoami = await rpc("ouzel-irc", "tools/call", { name: "subspace_whoami", arguments: {} });
     expect(
       ((await whoami.json()) as { result: { structuredContent: unknown } }).result
         .structuredContent,
@@ -467,7 +467,7 @@ describe("requests on the agent listener", () => {
   });
 
   test("gives the rules for filing work in the MCP server instructions", async () => {
-    const init = await rpc("Orion", "initialize", { protocolVersion: "2025-11-25" });
+    const init = await rpc("Ouzel", "initialize", { protocolVersion: "2025-11-25" });
     expect(init.status).toBe(200);
     expect(
       ((await init.json()) as { result: { protocolVersion: string; instructions: string } }).result,
@@ -480,7 +480,7 @@ describe("requests on the agent listener", () => {
     const crew = { name: "Example crew member", model: "example-model" };
     const body = { body: "Done.", relayedCrew: crew };
     // The captain's relay passes the crew check and reaches the data layer.
-    const relayed = await send("/api/v1/issues/EXA-1/comments", "Orion", "POST", body);
+    const relayed = await send("/api/v1/issues/EXA-1/comments", "Ouzel", "POST", body);
     expect(relayed.status).toBe(500);
     await refused(
       await send("/api/v1/issues/EXA-1/comments", "Deckhand", "POST", body),

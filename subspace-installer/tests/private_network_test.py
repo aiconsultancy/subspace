@@ -36,7 +36,7 @@ SSO = {"NODE_ENV": "production", "ENABLE_DEV_AUTH": "false", "AUTH_PROVIDERS": "
 class SetupTests(unittest.TestCase):
     def test_network_is_opt_in_and_kept_until_replaced_or_disabled(self):
         args = fleet_setup.parse_args(["--non-interactive", "--name", "Example Fleet",
-                                       "--rear-admiral", "Atlas", "--captains", "Orion", "--access", "cloudflare"])
+                                       "--rear-admiral", "Atlas", "--captains", "Ouzel", "--access", "cloudflare"])
         with tempfile.TemporaryDirectory() as inputs, patch.object(fleet_setup, "INPUTS", Path(inputs)):
             answers = fleet_setup.gather(args, {})
             self.assertIsNone(Network.parse(answers.get("privateNetwork")))
@@ -189,7 +189,7 @@ class SetupTests(unittest.TestCase):
 
                 def summary(*_):
                     order.append("summary")
-                    return {"SUBSPACE_CHANNELS": "#starbase #command #orion", "SUBSPACE_FLEET_NAME": "Example Fleet",
+                    return {"SUBSPACE_CHANNELS": "#starbase #command #ouzel", "SUBSPACE_FLEET_NAME": "Example Fleet",
                             "SUBSPACE_FLEET_SLUG": "example-fleet", "SUBSPACE_PORTS": "6667"}
                 for target, attribute, value in (
                         (fleet_setup.pwd, "getpwnam", {}), (fleet_setup.os, "geteuid", {"return_value": 0}),
@@ -201,7 +201,7 @@ class SetupTests(unittest.TestCase):
                         (fleet_setup, "summary", {"side_effect": summary})):
                     stack.enter_context(patch.object(target, attribute, **value))
                 argv = ["--non-interactive", "--operator", "operator", "--name", "Example Fleet", "--rear-admiral",
-                        "Atlas", "--captains", "Orion", "--crew-claude", "0", "--crew-codex", "0", "--inputs",
+                        "Atlas", "--captains", "Ouzel", "--crew-claude", "0", "--crew-codex", "0", "--inputs",
                         str(root / "inputs"), "--stargate-ref", fleet_setup.runtime.STARGATE_REF, "--no-demo",
                         "--no-api", "--irc-auth", "password"]
                 args = fleet_setup.parse_args(argv)

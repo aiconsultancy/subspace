@@ -40,7 +40,7 @@ impl FleetPlace {
 }
 
 /// `channel` as its fleet's group shows it: without the leading `#` and
-/// without the fleet's `<slug>-` prefix, so `#aurora-lyra` reads `lyra`. A
+/// without the fleet's `<slug>-` prefix, so `#aurora-lark` reads `lark`. A
 /// name that would be left empty keeps its prefix.
 pub(crate) fn short_name<'a>(slug: Option<&str>, channel: &'a str) -> &'a str {
     let bare = channel.strip_prefix('#').unwrap_or(channel);

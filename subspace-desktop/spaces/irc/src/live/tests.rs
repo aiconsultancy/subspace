@@ -13,19 +13,19 @@ use super::{FleetLive, ShipLive};
 pub(crate) const NOW: i64 = 1_800_000_000_000;
 const MINUTE: i64 = 60_000;
 
-/// The aurora fleet's overview: Lyra with 3 of 4 crew busy, Orion with 1
+/// The aurora fleet's overview: Lark with 3 of 4 crew busy, Ouzel with 1
 /// of 3, and a ship no roster names.
 fn overview() -> FleetOverview {
     serde_json::from_value(json!({
         "apiVersion": 1, "name": "Aurora",
         "ships": [
-            {"id": "aurora-lyra", "name": "Lyra", "available": true,
-             "captain": {"id": "aurora-lyra", "name": "aurora-lyra", "role": "captain",
+            {"id": "aurora-lark", "name": "Lark", "available": true,
+             "captain": {"id": "aurora-lark", "name": "aurora-lark", "role": "captain",
                          "model": "claude-opus-5-5", "reasoningEffort": "high", "activity": "running",
                          "queue": {"queued": 2, "running": 3, "done": 128}},
              "crew": {"people": 4, "busy": 3, "queued": 2}},
-            {"id": "aurora-orion", "name": "Orion", "available": true,
-             "captain": {"id": "aurora-orion", "activity": "idle", "queue": {}},
+            {"id": "aurora-ouzel", "name": "Ouzel", "available": true,
+             "captain": {"id": "aurora-ouzel", "activity": "idle", "queue": {}},
              "crew": {"people": 3, "busy": 1, "queued": 0}},
             {"id": "elsewhere-ghost", "name": "Ghost", "available": true,
              "captain": {"id": "elsewhere-ghost", "activity": "idle"}, "crew": null}
@@ -42,11 +42,11 @@ fn running(name: &str, summary: &str, phase: &str, minutes: i64) -> serde_json::
     ]})
 }
 
-/// Lyra's crew: Talon idle (listed first by the API), then Wren, Quill and
+/// Lark's crew: Talon idle (listed first by the API), then Wren, Quill and
 /// Juniper at work.
-fn lyra_detail() -> ShipDetail {
+fn lark_detail() -> ShipDetail {
     serde_json::from_value(json!({
-        "id": "aurora-lyra", "name": "Lyra", "available": true,
+        "id": "aurora-lark", "name": "Lark", "available": true,
         "crewMembers": [
             {"id": "talon", "name": "Talon", "activity": "idle", "idleSince": NOW - 180 * MINUTE,
              "contexts": [{"project": "nav", "activity": "idle", "current": null}]},
@@ -58,12 +58,12 @@ fn lyra_detail() -> ShipDetail {
     .unwrap()
 }
 
-/// The aurora fleet's snapshot with Lyra's detail.
+/// The aurora fleet's snapshot with Lark's detail.
 pub(crate) fn snapshot() -> FleetSnapshot {
     let mut snapshot = FleetSnapshot::default();
     snapshot.link = Link::Live;
     snapshot.overview = Some(overview());
-    snapshot.ships.insert("aurora-lyra".into(), lyra_detail());
+    snapshot.ships.insert("aurora-lark".into(), lark_detail());
     snapshot
 }
 
@@ -77,17 +77,17 @@ pub(crate) fn live() -> FleetLive {
     aurora(FleetState::Followed(Link::Live))
 }
 
-/// Lyra, as the live fleet reports it.
-pub(crate) fn lyra() -> ShipLive {
-    live().ship("aurora-lyra").unwrap()
+/// Lark, as the live fleet reports it.
+pub(crate) fn lark() -> ShipLive {
+    live().ship("aurora-lark").unwrap()
 }
 
 #[test]
 fn a_ship_is_its_captain_s_registration_and_carries_the_api_s_figures() {
-    let ship = live().ship("Aurora-Lyra").expect("matched ignoring case");
+    let ship = live().ship("Aurora-Lark").expect("matched ignoring case");
     assert_eq!(
         (ship.name.as_str(), ship.model.as_deref(), ship.activity),
-        ("Lyra", Some("claude-opus-5-5"), Activity::Running)
+        ("Lark", Some("claude-opus-5-5"), Activity::Running)
     );
     assert_eq!(ship.crew, Some((3, 4)), "counted from the crew's detail");
     assert_eq!((ship.queued, ship.done), (Some(2), Some(128)));
@@ -105,18 +105,18 @@ fn a_ship_is_its_captain_s_registration_and_carries_the_api_s_figures() {
     let talon = &ship.members[3];
     assert_eq!((talon.working, talon.task.as_deref()), (false, None));
     assert_eq!(talon.since, Some(NOW - 180 * MINUTE), "idle since");
-    assert!(live().ship("aurora-vega").is_none(), "not in the API");
-    assert!(live().ship("lyra").is_none(), "a name is no registration");
+    assert!(live().ship("aurora-vireo").is_none(), "not in the API");
+    assert!(live().ship("lark").is_none(), "a name is no registration");
 }
 
 #[test]
 fn without_the_crew_s_detail_the_overview_s_totals_count() {
-    let orion = live().ship("aurora-orion").unwrap();
+    let ouzel = live().ship("aurora-ouzel").unwrap();
     assert_eq!(
-        (orion.crew, orion.queued, orion.done),
+        (ouzel.crew, ouzel.queued, ouzel.done),
         (Some((1, 3)), Some(0), None)
     );
-    assert!(orion.members.is_empty());
+    assert!(ouzel.members.is_empty());
     let ghost = ship::of(&snapshot(), "elsewhere-ghost").unwrap();
     assert_eq!(
         (ghost.crew, ghost.queued),
@@ -142,17 +142,17 @@ fn nothing_shows_while_the_fleet_is_not_live() {
         FleetState::Followed(Link::Unreachable),
     ] {
         let fleet = aurora(state.clone());
-        assert!(fleet.ship("aurora-lyra").is_none(), "{state:?}");
+        assert!(fleet.ship("aurora-lark").is_none(), "{state:?}");
         assert!(!fleet.listed(), "{state:?}");
     }
     assert!(
         aurora(FleetState::Followed(Link::Polling))
-            .ship("aurora-lyra")
+            .ship("aurora-lark")
             .is_some()
     );
     let empty = FleetLive::new(FleetState::Followed(Link::Live), None);
     assert!(
-        empty.ship("aurora-lyra").is_none(),
+        empty.ship("aurora-lark").is_none(),
         "before the first event"
     );
 }
@@ -163,7 +163,7 @@ fn the_ships_list_keeps_the_roster_s_captains_in_the_api_s_order() {
         .starbase_ships(|id| id.starts_with("aurora-"))
         .unwrap();
     let names: Vec<&str> = ships.iter().map(|ship| ship.name.as_str()).collect();
-    assert_eq!(names, ["Lyra", "Orion"]);
+    assert_eq!(names, ["Lark", "Ouzel"]);
 }
 
 #[test]
@@ -176,15 +176,15 @@ fn untrusted_names_and_tasks_are_bounded_one_line_text() {
     let cut = bounded(&long, MAX_NAME_CHARS);
     assert_eq!(cut.chars().count(), MAX_NAME_CHARS);
     assert!(cut.ends_with('…'));
-    let mut detail = lyra_detail();
+    let mut detail = lark_detail();
     detail.crew_members[1].name = format!("<b>{}</b>\u{1b}[31m", "Wren".repeat(20));
     let crowd: Vec<_> = (0..MAX_CREW + 5)
         .map(|_| detail.crew_members[2].clone())
         .collect();
     let mut snapshot = snapshot();
     detail.crew_members.extend(crowd);
-    snapshot.ships.insert("aurora-lyra".into(), detail);
-    let ship = ship::of(&snapshot, "aurora-lyra").unwrap();
+    snapshot.ships.insert("aurora-lark".into(), detail);
+    let ship = ship::of(&snapshot, "aurora-lark").unwrap();
     assert_eq!(
         ship.members.len(),
         MAX_CREW + 9,
@@ -208,10 +208,10 @@ fn a_ship_whose_crew_cannot_be_read_says_so_and_counts_nothing() {
     overview.ships[1].error = Some("Crew status unavailable.".into());
     let mut snapshot = snapshot();
     snapshot.overview = Some(overview);
-    let orion = ship::of(&snapshot, "aurora-orion").unwrap();
-    assert_eq!((orion.crew, orion.queued), (None, None));
+    let ouzel = ship::of(&snapshot, "aurora-ouzel").unwrap();
+    assert_eq!((ouzel.crew, ouzel.queued), (None, None));
     assert_eq!(
-        orion.unavailable.as_deref(),
+        ouzel.unavailable.as_deref(),
         Some("Crew status unavailable.")
     );
     assert_eq!(ship::state_word(Activity::Running), Some("Working"));
@@ -225,17 +225,17 @@ fn news_channels_does_not_draw_leaves_the_fleet_equal() {
     let before = snapshot();
     let mut after = snapshot();
     after.activity.push_back(
-        serde_json::from_value(json!({"ship": "aurora-lyra", "member": "wren",
+        serde_json::from_value(json!({"ship": "aurora-lark", "member": "wren",
             "kind": "phase", "text": "Wren started reviewing", "at": NOW}))
         .unwrap(),
     );
     after
         .ships
-        .get_mut("aurora-lyra")
+        .get_mut("aurora-lark")
         .unwrap()
         .detail_updated_at = Some(NOW);
-    let lyra = &mut after.overview.as_mut().unwrap().ships[0];
-    lyra.repository = Some("acme/nav".into());
+    let lark = &mut after.overview.as_mut().unwrap().ships[0];
+    lark.repository = Some("acme/nav".into());
     let state = FleetState::Followed(Link::Live);
     assert_eq!(
         FleetLive::new(state.clone(), Some(&before)),
@@ -248,7 +248,7 @@ fn news_channels_does_not_draw_leaves_the_fleet_equal() {
         .as_mut()
         .unwrap()
         .busy = 2;
-    idle.ships.remove("aurora-lyra");
+    idle.ships.remove("aurora-lark");
     assert_ne!(
         FleetLive::new(state.clone(), Some(&before)),
         FleetLive::new(state, Some(&idle))
@@ -260,28 +260,28 @@ fn a_kept_or_unavailable_crew_detail_never_shows_as_live() {
     // Stargate keeps the last good detail after a failed read: no crew
     // member shows on the task they were last seen on.
     let mut kept = snapshot();
-    kept.ships.get_mut("aurora-lyra").unwrap().detail_stale = true;
-    let lyra = ship::of(&kept, "aurora-lyra").unwrap();
-    assert!(lyra.members.is_empty(), "no crew lines from a kept detail");
-    assert_eq!(lyra.crew, Some((3, 4)), "the overview's totals stand in");
+    kept.ships.get_mut("aurora-lark").unwrap().detail_stale = true;
+    let lark = ship::of(&kept, "aurora-lark").unwrap();
+    assert!(lark.members.is_empty(), "no crew lines from a kept detail");
+    assert_eq!(lark.crew, Some((3, 4)), "the overview's totals stand in");
     // The overview says the ship is unavailable while its detail stays.
     let mut down = snapshot();
     let overview = down.overview.as_mut().unwrap();
     overview.ships[0].available = false;
-    let lyra = ship::of(&down, "aurora-lyra").unwrap();
-    assert!(lyra.members.is_empty());
-    assert_eq!(lyra.crew, None);
-    assert!(lyra.unavailable.is_some());
+    let lark = ship::of(&down, "aurora-lark").unwrap();
+    assert!(lark.members.is_empty());
+    assert_eq!(lark.crew, None);
+    assert!(lark.unavailable.is_some());
     // The detail itself says the ship is unavailable.
     let mut detail_down = snapshot();
     detail_down
         .ships
-        .get_mut("aurora-lyra")
+        .get_mut("aurora-lark")
         .unwrap()
         .ship
         .available = false;
     assert!(
-        ship::of(&detail_down, "aurora-lyra")
+        ship::of(&detail_down, "aurora-lark")
             .unwrap()
             .members
             .is_empty()
@@ -290,7 +290,7 @@ fn a_kept_or_unavailable_crew_detail_never_shows_as_live() {
     let mut kept_overview = snapshot();
     kept_overview.overview.as_mut().unwrap().overview_stale = true;
     let fleet = FleetLive::new(FleetState::Followed(Link::Live), Some(&kept_overview));
-    assert!(fleet.ship("aurora-lyra").is_none());
+    assert!(fleet.ship("aurora-lark").is_none());
     assert!(!fleet.listed());
     assert!(fleet.starbase_ships(|_| true).is_some());
 }
@@ -299,11 +299,11 @@ fn a_kept_or_unavailable_crew_detail_never_shows_as_live() {
 fn bidirectional_controls_are_stripped_from_untrusted_text() {
     let name = "Ly\u{202E}ar\u{202C} \u{2067}x\u{2069}\u{200F}";
     assert_eq!(bounded(name, MAX_NAME_CHARS), "Lyar x");
-    let mut detail = lyra_detail();
+    let mut detail = lark_detail();
     detail.crew_members[1].name = "\u{202E}nerW".into();
     let mut snapshot = snapshot();
-    snapshot.ships.insert("aurora-lyra".into(), detail);
-    let ship = ship::of(&snapshot, "aurora-lyra").unwrap();
+    snapshot.ships.insert("aurora-lark".into(), detail);
+    let ship = ship::of(&snapshot, "aurora-lark").unwrap();
     assert_eq!(ship.members[0].name, "nerW");
 }
 

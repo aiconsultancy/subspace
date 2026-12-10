@@ -18,23 +18,23 @@ pub(crate) fn agents(
     vec![
         sample(
             "Captain",
-            avatar::agent("gallery-sample:agent-captain", AgentRank::Captain, "Lyra"),
+            avatar::agent("gallery-sample:agent-captain", AgentRank::Captain, "Lark"),
         ),
         sample(
             "Rear admiral",
             avatar::agent(
                 "gallery-sample:agent-admiral",
                 AgentRank::RearAdmiral,
-                "Vega",
+                "Vireo",
             ),
         ),
         sample(
             "Small, for list rows",
-            avatar::agent("gallery-sample:agent-small", AgentRank::Captain, "Lyra").small(),
+            avatar::agent("gallery-sample:agent-small", AgentRank::Captain, "Lark").small(),
         ),
         sample(
             "Crew ring: 3 of 4 busy",
-            avatar::agent("gallery-sample:agent-crew", AgentRank::Captain, "Lyra").crew(3, 4),
+            avatar::agent("gallery-sample:agent-crew", AgentRank::Captain, "Lark").crew(3, 4),
         ),
     ]
     .into_iter()
@@ -45,8 +45,8 @@ pub(crate) fn agents(
 /// The small icon `avatar::agent_icon` gives under the Icons setting's
 /// Small, the size of a row's leading glyph.
 fn icons_small() -> Option<Sample> {
-    let lyra = avatar::agent("gallery-sample:agent-mark", AgentRank::Captain, "Lyra").small();
-    avatar::agent_icon(lyra, AgentIcons::Small)
+    let lark = avatar::agent("gallery-sample:agent-mark", AgentRank::Captain, "Lark").small();
+    avatar::agent_icon(lark, AgentIcons::Small)
         .map(|icon| sample("Icons: Small, where a row's # sits", icon))
 }
 

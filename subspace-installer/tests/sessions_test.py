@@ -34,10 +34,10 @@ GOLDEN = Path(__file__).resolve().parent / "golden" / "default-render.json"
 # Tests never reach the network (policy_test.py checks the anonymous repository check itself).
 runtime.readable_without_credentials = lambda url: True
 
-DIRECTORY = "/var/lib/subspace-fleet/agents/orion/workspace/project"
+DIRECTORY = "/var/lib/subspace-fleet/agents/ouzel/workspace/project"
 PERMISSIONS = [{"action": "*", "resource": "*", "effect": "deny"},
                {"action": "stargate_crew", "resource": "*", "effect": "allow"}]
-EXPECTED = {"directory": DIRECTORY, "title": "example-fleet/orion", "crew": ["claude-1", "codex-1"],
+EXPECTED = {"directory": DIRECTORY, "title": "example-fleet/ouzel", "crew": ["claude-1", "codex-1"],
             "model": {"providerID": "openai-proxy", "id": "gpt-5.4"}, "permissions": PERMISSIONS}
 
 
@@ -86,7 +86,7 @@ def ready(client, session_id):
 class CaptainSessionTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
-        self.record = sessions.SessionRecord(self.directory.name, "orion")
+        self.record = sessions.SessionRecord(self.directory.name, "ouzel")
         self.server = FakeOpenCode()
 
     def tearDown(self):
@@ -100,7 +100,7 @@ class CaptainSessionTests(unittest.TestCase):
         self.assertTrue(new)
         self.assertRegex(session_id, r"^ses_[0-9a-f]{32}$")
         [body] = self.server.creates
-        self.assertEqual(body, {"id": session_id, "title": "example-fleet/orion", "agent": "build",
+        self.assertEqual(body, {"id": session_id, "title": "example-fleet/ouzel", "agent": "build",
                                 "model": EXPECTED["model"], "location": {"directory": DIRECTORY},
                                 "permissions": PERMISSIONS})
         record = json.loads(self.record.confirmed.read_text())
@@ -216,8 +216,8 @@ class CaptainSessionTests(unittest.TestCase):
         with patch.object(sessions.os, "fsync", side_effect=fsync), patch.object(sessions.os, "replace", side_effect=replace):
             self.ensure()
         # The reservation and the confirmed record each reach the disk, then the pending file's removal does.
-        self.assertEqual(events, ["fsync file", "replace orion.pending.json", "fsync directory",
-                                  "fsync file", "replace orion.json", "fsync directory", "fsync directory"])
+        self.assertEqual(events, ["fsync file", "replace ouzel.pending.json", "fsync directory",
+                                  "fsync file", "replace ouzel.json", "fsync directory", "fsync directory"])
 
     def test_changed_permissions_are_updated_on_the_same_root(self):
         session_id, _ = self.ensure()
@@ -236,10 +236,10 @@ class CaptainSessionTests(unittest.TestCase):
         # The root does not work in the first repository, but Stargate's crew state still names it.
         with self.assertRaisesRegex(sessions.SessionError, "first repository is fixed"):
             self.ensure({**expected, "project": DIRECTORY.replace("project", "library")})
-        person = {"id": "orion", "crew": [{"id": "claude-1"}, {"id": "codex-1"}]}
+        person = {"id": "ouzel", "crew": [{"id": "claude-1"}, {"id": "codex-1"}]}
         with patch.object(runtime, "SESSIONS", Path(self.directory.name)):
             self.assertEqual(runtime.pinned_session(person, Path(workspace), Path(DIRECTORY)), session_id)
-            with self.assertRaisesRegex(runtime.Invalid, "Captain orion: .*first repository is fixed"):
+            with self.assertRaisesRegex(runtime.Invalid, "Captain ouzel: .*first repository is fixed"):
                 runtime.pinned_session(person, Path(workspace), Path(DIRECTORY.replace("project", "library")))
 
     def test_a_record_from_before_the_workspace_root_is_its_own_project(self):
@@ -250,7 +250,7 @@ class CaptainSessionTests(unittest.TestCase):
             self.ensure({**EXPECTED, "project": DIRECTORY.replace("project", "library")})
 
     def test_render_reads_only_confirmed_records_that_still_fit(self):
-        person = {"id": "orion", "crew": [{"id": "claude-1"}, {"id": "codex-1"}]}
+        person = {"id": "ouzel", "crew": [{"id": "claude-1"}, {"id": "codex-1"}]}
         with patch.object(runtime, "SESSIONS", Path(self.directory.name)):
             self.server.fail_create = "before"
             with self.assertRaises(sessions.SessionError):
@@ -260,11 +260,11 @@ class CaptainSessionTests(unittest.TestCase):
             session_id, _ = self.ensure()
             self.assertEqual(runtime.pinned_session(person, Path(DIRECTORY)), session_id)
             # Zero crew or no repositories would drop the pin: refused, naming the recorded crew.
-            with self.assertRaisesRegex(runtime.Invalid, r"Captain orion: .*crew are fixed .*configured: none"):
+            with self.assertRaisesRegex(runtime.Invalid, r"Captain ouzel: .*crew are fixed .*configured: none"):
                 runtime.pinned_session({**person, "crew": []}, Path(DIRECTORY))
-            with self.assertRaisesRegex(runtime.Invalid, "Captain orion: .*crew are fixed"):
+            with self.assertRaisesRegex(runtime.Invalid, "Captain ouzel: .*crew are fixed"):
                 runtime.pinned_session({**person, "crew": [{"id": "claude-1"}]}, Path(DIRECTORY))
-            with self.assertRaisesRegex(runtime.Invalid, "Captain orion: .*first repository is fixed"):
+            with self.assertRaisesRegex(runtime.Invalid, "Captain ouzel: .*first repository is fixed"):
                 runtime.pinned_session(person, Path(DIRECTORY.replace("project", "library")))
 
 
@@ -372,7 +372,7 @@ class InstalledFleet(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         # Real IRC certificate bundles, made with openssl before setUp replaces subprocess.run.
-        cls.bundles = {account: runtime.new_irc_bundle(account) for account in ("example-atlas", "example-orion")}
+        cls.bundles = {account: runtime.new_irc_bundle(account) for account in ("example-atlas", "example-ouzel")}
 
     def setUp(self):
         self.root = tempfile.TemporaryDirectory()
@@ -422,8 +422,8 @@ class InstalledFleet(unittest.TestCase):
         self.start(patch.object(sys, "stdout", io.StringIO()))
         # The engines' limits are sized from the VM's memory: a 64 GB VM, as /proc/meminfo reports one.
         self.start(patch.object(runtime.memory, "total_memory", return_value=64154))
-        self.store = sessions.SessionRecord(self.etc / "sessions", "orion")
-        self.workspace = str(self.state / "agents/orion/workspace/project")
+        self.store = sessions.SessionRecord(self.etc / "sessions", "ouzel")
+        self.workspace = str(self.state / "agents/ouzel/workspace/project")
 
     def start(self, patcher):
         value = patcher.start()
@@ -435,7 +435,7 @@ class InstalledFleet(unittest.TestCase):
         runtime.render(runtime.validate(config, secrets), {"tokens": MANAGEMENT_KEY, "cloud": {}})
 
     def test_one_web_server_serves_previews_officer_code_and_sites(self):
-        config, secrets = crew_fleet("orion")
+        config, secrets = crew_fleet("ouzel")
         config.pop("mockupPreviews")
         crt, key = self.etc / "officer.crt", self.etc / "officer.key"
         crt.write_text("officer certificate\n")
@@ -487,7 +487,7 @@ class InstalledFleet(unittest.TestCase):
         self.assertNotIn("subspace-fleet-officer-code.service", units)
         caddyfile = (self.etc / "web/Caddyfile").read_text()
         self.assertEqual(caddyfile.count("admin off"), 1)
-        for text in ("http://:8090 {", "https://orion.code.fleet.example.com {", "https://sessions.fleet.example.com {",
+        for text in ("http://:8090 {", "https://ouzel.code.fleet.example.com {", "https://sessions.fleet.example.com {",
                      "https://cpa.fleet.example.com:8443 {",
                      f'Authorization "Bearer {{file.{self.etc}/web/tokens/view-token}}"',
                      f'Authorization "Bearer {{file.{self.etc}/web/keys/management-key}}"',
@@ -531,7 +531,7 @@ class InstalledFleet(unittest.TestCase):
         self.assertIn("subspace-fleet-web.service", (self.etc / "retired-units").read_text().splitlines())
 
     def test_default_mockups_and_impeccable_are_wired_and_retire_independently(self):
-        config, secrets = crew_fleet("orion")
+        config, secrets = crew_fleet("ouzel")
         config.pop("mockupPreviews")
         config.pop("impeccable")
         self.render(config, secrets)
@@ -544,7 +544,7 @@ class InstalledFleet(unittest.TestCase):
         self.assertIn("http://:8090 {\n    bind 127.0.0.1", (self.etc / "web/Caddyfile").read_text())
         self.assertIn("UMask=0027", (self.systemd / broker_unit).read_text())
         self.assertIn("http://127.0.0.1:8090/", (self.systemd / broker_unit).read_text())
-        engine = json.loads((self.etc / "opencode-orion.json").read_text())
+        engine = json.loads((self.etc / "opencode-ouzel.json").read_text())
         self.assertIn("officer-previews.ts", json.dumps(engine))
         self.assertIn("stargate_serve", json.dumps(engine))
         self.assertIn("impeccable", json.dumps(engine))
@@ -555,7 +555,7 @@ class InstalledFleet(unittest.TestCase):
         config["impeccable"] = False
         self.render(config, secrets)
         self.assertIn("https://previews.example.com/", (self.systemd / broker_unit).read_text())
-        self.assertNotIn("impeccable", (self.etc / "opencode-orion.json").read_text())
+        self.assertNotIn("impeccable", (self.etc / "opencode-ouzel.json").read_text())
 
         config["mockupPreviews"]["url"] = "HTTP://PREVIEWS.EXAMPLE.COM:8080/"
         self.render(config, secrets)
@@ -567,10 +567,10 @@ class InstalledFleet(unittest.TestCase):
         self.render(config, secrets)
         retired = (self.etc / "retired-units").read_text().splitlines()
         self.assertCountEqual(retired, [preview_unit, broker_unit])
-        self.assertNotIn("stargate_serve", (self.etc / "opencode-orion.json").read_text())
-        self.assertIn("impeccable", (self.etc / "opencode-orion.json").read_text())
+        self.assertNotIn("stargate_serve", (self.etc / "opencode-ouzel.json").read_text())
+        self.assertIn("impeccable", (self.etc / "opencode-ouzel.json").read_text())
 
-    def pin(self, captain="orion"):
+    def pin(self, captain="ouzel"):
         server = FakeOpenCode()
         expected = {**EXPECTED, "directory": str(self.state / f"agents/{captain}/workspace/project"),
                     "crew": ["claude-1", "claude-2", "codex-1", "codex-2"]}
@@ -584,7 +584,7 @@ class InstalledFleet(unittest.TestCase):
         return {entry["id"]: entry["backend"] for entry in config["irc"]}, unit
 
     def test_disabling_agentsview_retires_only_its_service(self):
-        config, secrets = crew_fleet("orion")
+        config, secrets = crew_fleet("ouzel")
         unit = "subspace-fleet-view.service"
         current = self.etc / "units"
         retired = self.etc / "retired-units"
@@ -605,11 +605,11 @@ class InstalledFleet(unittest.TestCase):
         self.assertFalse(retired.exists())
 
     def test_postgres_history_is_installed_for_both_officers_and_removed_when_disabled(self):
-        config, secrets = crew_fleet("orion")
+        config, secrets = crew_fleet("ouzel")
         secrets.update(agentsviewDatabaseUrl=runtime.agentsview.managed_url("a" * 48),
                        agentsviewReaderUrl=runtime.agentsview.managed_url("b" * 48, reader=True))
         self.render(config, secrets)
-        for officer in ("atlas", "orion"):
+        for officer in ("atlas", "ouzel"):
             settings = json.loads((self.etc / f"opencode-{officer}.json").read_text())
             self.assertEqual(settings["mcp"]["servers"]["session_history"]["command"][-2:],
                              ["--server", "http://127.0.0.1:8086"])
@@ -619,19 +619,19 @@ class InstalledFleet(unittest.TestCase):
 
         config["agentsview"] = {"enabled": False}
         self.render(config, secrets)
-        for officer in ("atlas", "orion"):
+        for officer in ("atlas", "ouzel"):
             settings = json.loads((self.etc / f"opencode-{officer}.json").read_text())
             self.assertNotIn("session_history", json.dumps(settings))
 
     def test_the_gateway_waits_for_a_rendered_pin_not_just_a_confirmed_record(self):
-        config, secrets = crew_fleet("orion")
-        marker = self.etc / "sessions/orion.ready"
+        config, secrets = crew_fleet("ouzel")
+        marker = self.etc / "sessions/ouzel.ready"
         self.render(config, secrets)
         served, unit = self.gateway()
         # Unpinned, the captain is left out of the shared gateway, which still serves the rear admiral.
         self.assertEqual(list(served), ["atlas"])
         self.assertNotIn("ConditionPathExists", unit)
-        self.assertNotIn("plugins", json.loads((self.etc / "opencode-orion.json").read_text()))
+        self.assertNotIn("plugins", json.loads((self.etc / "opencode-ouzel.json").read_text()))
         self.assertFalse(marker.exists())
 
         session_id = self.pin()
@@ -641,16 +641,16 @@ class InstalledFleet(unittest.TestCase):
 
         self.render(config, secrets)
         served, unit = self.gateway()
-        self.assertEqual(served["orion"]["sessionID"], session_id)
+        self.assertEqual(served["ouzel"]["sessionID"], session_id)
         self.assertIn(f"ConditionPathExists={marker}", unit.splitlines())
-        engine = json.loads((self.etc / "opencode-orion.json").read_text())
+        engine = json.loads((self.etc / "opencode-ouzel.json").read_text())
         self.assertEqual(engine["plugins"][0]["options"]["captainSessionID"], session_id)
         self.assertEqual(marker.read_text(), f"{session_id}\n")
         self.assertEqual(marker.stat().st_mode & 0o777, 0o600)
         # The marker follows every configuration that changed to name the pin.
         written = [name for kind, name in self.events if kind == "write"]
-        self.assertEqual(self.events[-1], ("ready", "orion.ready"))
-        for name in ("opencode-orion.json", "stargate.json", "gateway.json", "subspace-fleet-gateway.service"):
+        self.assertEqual(self.events[-1], ("ready", "ouzel.ready"))
+        for name in ("opencode-ouzel.json", "stargate.json", "gateway.json", "subspace-fleet-gateway.service"):
             self.assertIn(name, written)
 
         # A re-run with nothing changed rewrites nothing, the marker included.
@@ -659,21 +659,21 @@ class InstalledFleet(unittest.TestCase):
         self.assertEqual(marker.read_text(), f"{session_id}\n")
 
     def test_the_dry_run_prints_each_officers_policy_changes_against_the_installed_one(self):
-        config, secrets = crew_fleet("orion")
+        config, secrets = crew_fleet("ouzel")
         with patch.object(runtime.screenshots, "flint_ready", return_value=True):
             self.render(config, secrets)
         self.assertEqual(runtime.policy_lines(runtime.validate(config, secrets)),
-                         ["Tool policy unchanged: atlas, orion."])
+                         ["Tool policy unchanged: atlas, ouzel."])
         # Delegate captains, a new captain and an extra rule for every officer.
         config["captainTools"] = "delegate"
         config["harness"] = {**config["harness"],
                              "extraPermissions": [{"action": "shell", "resource": "kubectl get *", "effect": "allow"}]}
-        config["captains"].append({"id": "lyra", "name": "Lyra", "account": "example-lyra"})
+        config["captains"].append({"id": "lark", "name": "Lark", "account": "example-lark"})
         cfg = runtime.validate(config, {**secrets, "ircPasswords": {**secrets["ircPasswords"],
-                                                                    "example-lyra": "fixture-password"}})
+                                                                    "example-lark": "fixture-password"}})
         lines = runtime.policy_lines(cfg)
-        orion = lines.index(next(line for line in lines if line.startswith("Tool policy of orion changes:")))
-        changes = lines[orion + 1:lines.index(next(line for line in lines[orion + 1:] if not line.startswith("  ")))]
+        ouzel = lines.index(next(line for line in lines if line.startswith("Tool policy of ouzel changes:")))
+        changes = lines[ouzel + 1:lines.index(next(line for line in lines[ouzel + 1:] if not line.startswith("  ")))]
         self.assertIn('  - edit "*" allow', changes)
         self.assertIn('  - shell "git commit *" allow', changes)
         self.assertIn('  + external_directory "*" allow', changes)
@@ -681,21 +681,21 @@ class InstalledFleet(unittest.TestCase):
         self.assertIn('  + shell "*git push *" deny', changes)
         self.assertEqual(changes[-1], '  + shell "kubectl get *" allow')
         added = sum(line.startswith("  +") for line in changes)
-        self.assertEqual(lines[orion], f"Tool policy of orion changes: {added} rules added and {len(changes) - added} "
+        self.assertEqual(lines[ouzel], f"Tool policy of ouzel changes: {added} rules added and {len(changes) - added} "
                          "removed (OpenCode permissions; the last matching rule wins):")
         self.assertIn("Tool policy of atlas changes: 1 rules added and 0 removed (OpenCode permissions; the last "
                       "matching rule wins):", lines)
         self.assertIn('  + shell "kubectl get *" allow', lines[lines.index(next(
             line for line in lines if line.startswith("Tool policy of atlas"))) + 1])
-        lyra = len(runtime.harness_permissions(cfg, cfg["members"][2], flint=True))
-        self.assertEqual(lines[-1], f"Tool policy of officers with none installed yet: lyra ({lyra} rules).")
+        lark = len(runtime.harness_permissions(cfg, cfg["members"][2], flint=True))
+        self.assertEqual(lines[-1], f"Tool policy of officers with none installed yet: lark ({lark} rules).")
         # One whose installed policy this user cannot read is named.
-        with patch.object(runtime.os, "access", side_effect=lambda path, mode: not str(path).endswith("orion.json")):
+        with patch.object(runtime.os, "access", side_effect=lambda path, mode: not str(path).endswith("ouzel.json")):
             lines = runtime.policy_lines(cfg)
-        self.assertEqual(lines[-1], "Run the dry run as root to compare the tool policy of orion with the installed one.")
+        self.assertEqual(lines[-1], "Run the dry run as root to compare the tool policy of ouzel with the installed one.")
 
     def test_the_fleet_api_looks_up_pull_requests_for_each_crew_worktree_of_a_github_repository(self):
-        config, secrets = crew_fleet("orion", "vega")
+        config, secrets = crew_fleet("ouzel", "vireo")
         config["captains"][1]["crew"] = {"claude": {"count": 1}, "codex": {"count": 0}}
         config["repositories"] += [{"id": "tool", "url": "https://git.example.com/team/tool.git"},
                                    {"id": "library", "url": "https://github.com/example/library"}]
@@ -721,18 +721,18 @@ class InstalledFleet(unittest.TestCase):
         self.assertTrue(runtime.stargate_has_pull_request_repositories(cfg))
         self.render(config, secrets)
         api = json.loads((self.etc / "stargate.json").read_text())["api"]
-        worktrees = {captain: self.state / "agents" / captain / "worktrees" for captain in ("orion", "vega")}
+        worktrees = {captain: self.state / "agents" / captain / "worktrees" for captain in ("ouzel", "vireo")}
         self.assertEqual(api["pullRequestRepositories"], {
-            **{str(worktrees["orion"] / crew / "project"): "example/project" for crew in fixture.CREW},
-            **{str(worktrees["orion"] / crew / "library"): "example/library" for crew in fixture.CREW},
-            str(worktrees["vega"] / "claude-1/project"): "example/project",
-            str(worktrees["vega"] / "claude-1/library"): "example/library",
+            **{str(worktrees["ouzel"] / crew / "project"): "example/project" for crew in fixture.CREW},
+            **{str(worktrees["ouzel"] / crew / "library"): "example/library" for crew in fixture.CREW},
+            str(worktrees["vireo"] / "claude-1/project"): "example/project",
+            str(worktrees["vireo"] / "claude-1/library"): "example/library",
         })
         # Keyed by the worktree paths the crew plugin is given.
         cfg = runtime.validate(config, secrets)
-        options = runtime.crew_options(cfg, cfg["members"][1], self.state / "agents/orion", 4097, "ses_fixture")
+        options = runtime.crew_options(cfg, cfg["members"][1], self.state / "agents/ouzel", 4097, "ses_fixture")
         self.assertEqual(options["projects"]["library"]["worktrees"]["claude-1"],
-                         str(worktrees["orion"] / "claude-1/library"))
+                         str(worktrees["ouzel"] / "claude-1/library"))
         self.assertEqual([runtime.github_repository(url) for url in (
             "https://github.com/example/project.git", "https://GitHub.com/example/project/", "http://github.com/a/b",
             "https://github.com/example", "https://github.com/example/..", "https://gitlab.com/example/project")],
@@ -743,10 +743,10 @@ class InstalledFleet(unittest.TestCase):
         self.assertNotIn("api", json.loads((self.etc / "stargate.json").read_text()))
 
     def test_a_marker_without_a_confirmed_record_is_withdrawn_before_anything_is_written(self):
-        config, secrets = crew_fleet("orion")
+        config, secrets = crew_fleet("ouzel")
         self.pin()
         self.render(config, secrets)
-        marker = self.etc / "sessions/orion.ready"
+        marker = self.etc / "sessions/ouzel.ready"
         self.assertTrue(marker.exists())
         self.store.confirmed.unlink()
         real_unlink = Path.unlink
@@ -758,20 +758,20 @@ class InstalledFleet(unittest.TestCase):
         with patch.object(Path, "unlink", unlink):
             self.render(config, secrets)
         self.assertFalse(marker.exists())
-        self.assertEqual(self.events[0], ("unlink", "orion.ready"))
+        self.assertEqual(self.events[0], ("unlink", "ouzel.ready"))
         self.assertEqual(list(self.gateway()[0]), ["atlas"])
 
     def test_zero_crew_or_no_repositories_cannot_drop_a_pin(self):
-        config, secrets = crew_fleet("orion")
+        config, secrets = crew_fleet("ouzel")
         self.pin()
         self.render(config, secrets)
         for change in ({"crew": {"claude": {"count": 0}, "codex": {"count": 0}}}, {"repositories": []}):
             with self.subTest(change=change):
                 self.events.clear()
-                with self.assertRaisesRegex(runtime.Invalid, "Captain orion: .*crew are fixed .*configured: none"):
+                with self.assertRaisesRegex(runtime.Invalid, "Captain ouzel: .*crew are fixed .*configured: none"):
                     runtime.render(runtime.validate({**config, **change}, secrets), {"tokens": MANAGEMENT_KEY, "cloud": {}})
                 self.assertEqual(self.events, [])
-        self.assertTrue((self.etc / "sessions/orion.ready").exists())
+        self.assertTrue((self.etc / "sessions/ouzel.ready").exists())
 
     def installed(self, config, secrets):
         """The installed inputs commission reads, and a fake engine per officer on its allocated port."""
@@ -787,91 +787,91 @@ class InstalledFleet(unittest.TestCase):
     def roots_record(self):
         return json.loads((self.etc / "session-roots.json").read_text())
 
-    def engine_directory(self, captain="orion"):
+    def engine_directory(self, captain="ouzel"):
         return json.loads((self.etc / f"engine-{captain}.json").read_text())["directory"]
 
     def test_a_new_captain_pins_its_root_in_the_workspace_above_its_checkouts(self):
-        config, secrets = crew_fleet("orion")
+        config, secrets = crew_fleet("ouzel")
         servers = self.installed(config, secrets)
-        workspace = self.state / "agents/orion/workspace"
+        workspace = self.state / "agents/ouzel/workspace"
         self.render(config, secrets)
-        self.assertEqual(self.roots_record(), {"orion": "workspace"})
+        self.assertEqual(self.roots_record(), {"ouzel": "workspace"})
         self.assertEqual(self.engine_directory(), str(workspace))
         # The workspace instructions are written as the captain, which owns the workspace.
         calls = [call for call in runtime.subprocess.run.call_args_list if "workspace-instructions" in call.args[0]]
-        self.assertEqual(calls[-1].args[0][:3], ["runuser", "-u", "ss-orion"])
+        self.assertEqual(calls[-1].args[0][:3], ["runuser", "-u", "ss-ouzel"])
         self.assertIn(f"`{workspace}`", json.loads(calls[-1].kwargs["input"])["AGENTS.md"])
 
         runtime.commission(False)
         record = json.loads(self.store.confirmed.read_text())
         self.assertEqual((record["directory"], record["project"]), (str(workspace), str(workspace / "project")))
         self.assertEqual(servers[4097].sessions[record["sessionID"]]["location"], {"directory": str(workspace)})
-        options = json.loads((self.etc / "opencode-orion.json").read_text())["plugins"][0]["options"]
+        options = json.loads((self.etc / "opencode-ouzel.json").read_text())["plugins"][0]["options"]
         self.assertEqual((options["captainDirectory"], options["projectDirectory"], options["captainSessionID"]),
                          (str(workspace), str(workspace / "project"), record["sessionID"]))
         served, _ = self.gateway()
-        self.assertEqual((served["orion"]["directory"], served["orion"]["sessionID"]), (str(workspace), record["sessionID"]))
-        orion = next(entry for entry in json.loads((self.etc / "stargate.json").read_text())["irc"] if entry["id"] == "orion")
-        self.assertEqual(orion["fleetPolicy"]["assignedCheckout"], str(workspace))
+        self.assertEqual((served["ouzel"]["directory"], served["ouzel"]["sessionID"]), (str(workspace), record["sessionID"]))
+        ouzel = next(entry for entry in json.loads((self.etc / "stargate.json").read_text())["irc"] if entry["id"] == "ouzel")
+        self.assertEqual(ouzel["fleetPolicy"]["assignedCheckout"], str(workspace))
         # The rear admiral keeps its read-only reference checkout of the first repository.
         self.assertEqual(served["atlas"]["directory"], str(self.state / "references/atlas/project"))
         self.render(config, secrets)
         self.assertEqual(self.events, [])
         # The first repository stays fixed: Stargate's crew state names it as the default project.
         config["repositories"].insert(0, {"id": "library", "url": "https://github.com/example/library.git"})
-        with self.assertRaisesRegex(runtime.Invalid, "Captain orion: .*first repository is fixed"):
+        with self.assertRaisesRegex(runtime.Invalid, "Captain ouzel: .*first repository is fixed"):
             self.render(config, secrets)
         self.assertEqual(self.events, [])
 
     def test_an_upgrade_never_moves_a_session_pinned_in_the_first_repository(self):
-        config, secrets = crew_fleet("orion")
+        config, secrets = crew_fleet("ouzel")
         self.pin()  # pinned before the workspace root: in the first repository's checkout
-        root = runtime.captain_roots(runtime.validate(config, secrets))["orion"]
+        root = runtime.captain_roots(runtime.validate(config, secrets))["ouzel"]
         self.assertEqual((root["path"], root["mode"], root["pinned"]), (Path(self.workspace), "repository", True))
         self.assertIn("stays there: the installer never moves a pinned session", root["notice"])
         self.render(config, secrets)
         self.assertEqual(self.engine_directory(), self.workspace)
-        options = json.loads((self.etc / "opencode-orion.json").read_text())["plugins"][0]["options"]
+        options = json.loads((self.etc / "opencode-ouzel.json").read_text())["plugins"][0]["options"]
         self.assertEqual(options["captainDirectory"], self.workspace)
-        self.assertEqual(self.roots_record(), {"orion": "repository"})
+        self.assertEqual(self.roots_record(), {"ouzel": "repository"})
         # Asking for the workspace is refused before anything is written; asking to stay silences the notice.
         config["captains"][0]["sessionRoot"] = "workspace"
         with self.assertRaisesRegex(runtime.Invalid, "pinned in .*but its sessionRoot is workspace.*never moves"):
             self.render(config, secrets)
         self.assertEqual(self.events, [])
         config["captains"][0]["sessionRoot"] = "repository"
-        self.assertIsNone(runtime.captain_roots(runtime.validate(config, secrets))["orion"]["notice"])
+        self.assertIsNone(runtime.captain_roots(runtime.validate(config, secrets))["ouzel"]["notice"])
         self.render(config, secrets)
         self.assertEqual(self.events, [])
 
     def test_an_installed_captain_keeps_its_root_until_its_session_root_moves_it(self):
-        config, secrets = crew_fleet("orion")
+        config, secrets = crew_fleet("ouzel")
         config["captains"][0]["crew"] = {"claude": {"count": 0}, "codex": {"count": 0}}
-        checkout = self.state / "agents/orion/workspace/project"
+        checkout = self.state / "agents/ouzel/workspace/project"
         checkout.mkdir(parents=True)  # installed by an installer without the workspace root
-        root = runtime.captain_roots(runtime.validate(config, secrets))["orion"]
+        root = runtime.captain_roots(runtime.validate(config, secrets))["ouzel"]
         self.assertIn("keeps starting its sessions in", root["notice"])
         self.render(config, secrets)
-        self.assertEqual((self.engine_directory(), self.roots_record()), (str(checkout), {"orion": "repository"}))
+        self.assertEqual((self.engine_directory(), self.roots_record()), (str(checkout), {"ouzel": "repository"}))
         # Recorded, it stays there even though its checkout no longer tells.
         checkout.rmdir()
-        self.assertEqual(runtime.captain_roots(runtime.validate(config, secrets))["orion"]["path"], checkout)
+        self.assertEqual(runtime.captain_roots(runtime.validate(config, secrets))["ouzel"]["path"], checkout)
         # Moving it is an explicit setting, which says what happens to its conversations.
         config["captains"][0]["sessionRoot"] = "workspace"
-        root = runtime.captain_roots(runtime.validate(config, secrets))["orion"]
+        root = runtime.captain_roots(runtime.validate(config, secrets))["ouzel"]
         self.assertIn("moves from", root["notice"])
         self.assertIn("start new sessions there", root["notice"])
         self.render(config, secrets)
-        self.assertEqual((self.engine_directory(), self.roots_record()), (str(checkout.parent), {"orion": "workspace"}))
+        self.assertEqual((self.engine_directory(), self.roots_record()), (str(checkout.parent), {"ouzel": "workspace"}))
         del config["captains"][0]["sessionRoot"]
-        root = runtime.captain_roots(runtime.validate(config, secrets))["orion"]
+        root = runtime.captain_roots(runtime.validate(config, secrets))["ouzel"]
         self.assertEqual((root["path"], root["notice"]), (checkout.parent, None))
         self.render(config, secrets)
         self.assertEqual(self.events, [])
 
     def test_the_dry_run_shows_each_captains_root_and_a_pinned_one_that_differs(self):
-        config, secrets = crew_fleet("orion", "vega")
-        self.pin("orion")
+        config, secrets = crew_fleet("ouzel", "vireo")
+        self.pin("ouzel")
         self.events.clear()
         paths = []
         for name, value in (("fleet.json", config), ("fleet.secrets.json", secrets)):
@@ -881,10 +881,10 @@ class InstalledFleet(unittest.TestCase):
         with patch.object(runtime, "require_officer_tool_sources"), patch.object(sys, "stdout", io.StringIO()) as output:
             runtime.main(["plan", *map(str, paths), "", "false"])
         text = output.getvalue()
-        self.assertIn(f"Captain orion's root session is pinned in {self.workspace}, its checkout of the first "
+        self.assertIn(f"Captain ouzel's root session is pinned in {self.workspace}, its checkout of the first "
                       "repository.", text)
         self.assertIn("stays there: the installer never moves a pinned session", text)
-        self.assertIn(f"Captain vega's sessions will start in {self.state}/agents/vega/workspace, the workspace above "
+        self.assertIn(f"Captain vireo's sessions will start in {self.state}/agents/vireo/workspace, the workspace above "
                       "its repositories.", text)
         self.assertEqual(self.events, [])
         self.assertFalse((self.etc / "session-roots.json").exists())
@@ -906,44 +906,44 @@ class InstalledFleet(unittest.TestCase):
         return servers
 
     def test_one_failing_captain_does_not_hold_back_the_others(self):
-        servers = self.commission_setup("orion", "vega")
+        servers = self.commission_setup("ouzel", "vireo")
         servers[4098].fail_create = "before"
         with patch.object(runtime, "render") as render, \
-                self.assertRaisesRegex(runtime.Invalid, r"^Captain vega: .*HTTP 503.*keeps serving the rest"):
+                self.assertRaisesRegex(runtime.Invalid, r"^Captain vireo: .*HTTP 503.*keeps serving the rest"):
             runtime.commission(False)
         render.assert_called_once()
         self.assertTrue(self.store.confirmed.exists())
-        self.assertFalse(sessions.SessionRecord(self.etc / "sessions", "vega").confirmed.exists())
+        self.assertFalse(sessions.SessionRecord(self.etc / "sessions", "vireo").confirmed.exists())
 
     def test_a_failed_re_render_asks_for_no_restart(self):
-        self.commission_setup("orion")
+        self.commission_setup("ouzel")
         pending = self.state / "pending"
         with patch.object(runtime, "render", side_effect=lambda *_args: pending.touch() or 1 / 0), \
                 self.assertRaises(ZeroDivisionError):
             runtime.commission(False)
         self.assertFalse(pending.exists())
         self.assertTrue(self.store.confirmed.exists())
-        self.assertFalse((self.etc / "sessions/orion.ready").exists())
+        self.assertFalse((self.etc / "sessions/ouzel.ready").exists())
 
     def test_the_pre_restart_pass_only_updates_pinned_roots_that_answer(self):
-        servers = self.commission_setup("orion", "vega")
+        servers = self.commission_setup("ouzel", "vireo")
         with patch.object(runtime, "render"):
             runtime.commission(False)
         session_id = json.loads(self.store.confirmed.read_text())["sessionID"]
         servers[4097].sessions[session_id]["permissions"] = PERMISSIONS
-        vega = sessions.SessionRecord(self.etc / "sessions", "vega")
-        vega.confirmed.unlink()
+        vireo = sessions.SessionRecord(self.etc / "sessions", "vireo")
+        vireo.confirmed.unlink()
         with patch.object(runtime, "render") as render:
             runtime.commission(False, existing=True)
         render.assert_not_called()
         self.assertEqual(servers[4097].sessions[session_id]["permissions"],
-                         runtime.captain_permissions(cfg := runtime.validate(*crew_fleet("orion", "vega")),
+                         runtime.captain_permissions(cfg := runtime.validate(*crew_fleet("ouzel", "vireo")),
                                                      cfg["members"][1]))
         # Unconfirmed captains are left to the full commission after the restart.
         self.assertEqual(len(servers[4098].creates), 1)
 
     def test_agent_dispatch_pins_the_rear_admiral_and_lets_captains_answer(self):
-        config, secrets = crew_fleet("orion")
+        config, secrets = crew_fleet("ouzel")
         config["api"] = {"url": "https://subspace.example.com"}
         config["agentDispatch"] = {"enabled": True, "pollIntervalSeconds": 60}
         secrets.update(apiToken="aaa.bbb.admin", rearAdmiralApiToken="aaa.bbb.rear")
@@ -953,7 +953,7 @@ class InstalledFleet(unittest.TestCase):
             (self.etc / name).chmod(0o600)
         servers = {4096: FakeOpenCode(), 4097: FakeOpenCode()}
         for port, member, directory in ((4096, "atlas", "references/atlas/project"),
-                                        (4097, "orion", "agents/orion/workspace/project")):
+                                        (4097, "ouzel", "agents/ouzel/workspace/project")):
             (self.etc / f"engine-{member}.json").write_text(json.dumps({
                 "port": port, "directory": str(self.state / directory),
                 "environment": {"OPENCODE_PASSWORD": "fixture-password"}}))
@@ -980,35 +980,35 @@ class InstalledFleet(unittest.TestCase):
                          runtime.harness_permissions(validated, validated["members"][0]))
         self.assertIn(runtime.DISPATCH_GRANT, servers[4097].sessions[captain_session]["permissions"])
         stargate = json.loads((self.etc / "stargate.json").read_text())
-        rear, orion = stargate["irc"]
+        rear, ouzel = stargate["irc"]
         self.assertEqual(rear["backend"]["sessionID"], rear_session)
-        self.assertEqual(orion["fleetControl"]["targets"],
+        self.assertEqual(ouzel["fleetControl"]["targets"],
                          [{"id": "atlas", "account": "example-atlas", "role": "rear_admiral",
-                           "channel": "#example-fleet-orion", "sessionID": rear_session}])
-        self.assertEqual(orion["fleetChannels"], {"home": "#example-fleet-orion", "command": "#example-fleet-command"})
+                           "channel": "#example-fleet-ouzel", "sessionID": rear_session}])
+        self.assertEqual(ouzel["fleetChannels"], {"home": "#example-fleet-ouzel", "command": "#example-fleet-command"})
         self.assertNotIn("fleetControl", rear)
-        engine = json.loads((self.etc / "opencode-orion.json").read_text())
-        self.assertEqual(engine["plugins"][1]["options"]["socketPath"], orion["fleetControl"]["socketPath"])
+        engine = json.loads((self.etc / "opencode-ouzel.json").read_text())
+        self.assertEqual(engine["plugins"][1]["options"]["socketPath"], ouzel["fleetControl"]["socketPath"])
         unit = (self.systemd / "subspace-fleet-gateway.service").read_text()
-        self.assertIn(f"ReadWritePaths={self.state}/fleet-control/orion", unit.splitlines())
-        directories.assert_any_call(self.state / "fleet-control/orion", 0o2750, runtime.GATEWAY, "ss-orion")
+        self.assertIn(f"ReadWritePaths={self.state}/fleet-control/ouzel", unit.splitlines())
+        directories.assert_any_call(self.state / "fleet-control/ouzel", 0o2750, runtime.GATEWAY, "ss-ouzel")
         # A clean re-run changes nothing.
         self.render(config, secrets)
         self.assertEqual(self.events, [])
 
     def test_officers_slack_bots_reach_the_same_root_as_their_irc(self):
-        config, secrets = crew_fleet("orion")
+        config, secrets = crew_fleet("ouzel")
         for person, app in ((config["rearAdmiral"], "AFIXTURE1"), (config["captains"][0], "AFIXTURE2")):
             person["slack"] = {"appId": app, "users": ["UFIXTURE1"], "channels": ["CFIXTURE1"]}
         extra = {"tokens": MANAGEMENT_KEY, "cloud": {}, "slack": {
             agent: {"slack-app-token": f"xapp-1-fixture-{agent}", "slack-bot-token": f"xoxb-1-fixture-{agent}"}
-            for agent in ("atlas", "orion")}}
+            for agent in ("atlas", "ouzel")}}
         for name, value in (("fleet.json", config), ("secrets.json", secrets), ("extra-secrets.json", extra)):
             (self.etc / name).write_text(json.dumps(value))
             (self.etc / name).chmod(0o600)
         servers = {4096: FakeOpenCode(), 4097: FakeOpenCode()}
         for port, member, directory in ((4096, "atlas", "references/atlas/project"),
-                                        (4097, "orion", "agents/orion/workspace/project")):
+                                        (4097, "ouzel", "agents/ouzel/workspace/project")):
             (self.etc / f"engine-{member}.json").write_text(json.dumps({
                 "port": port, "directory": str(self.state / directory),
                 "environment": {"OPENCODE_PASSWORD": "fixture-password"}}))
@@ -1031,17 +1031,17 @@ class InstalledFleet(unittest.TestCase):
         rear_session = json.loads((self.etc / "sessions/atlas.json").read_text())["sessionID"]
         captain_session = json.loads(self.store.confirmed.read_text())["sessionID"]
         irc, slack = bots()
-        self.assertEqual(list(slack), ["fleet-slack-atlas", "fleet-slack-orion"])
-        for agent, session_id in (("atlas", rear_session), ("orion", captain_session)):
+        self.assertEqual(list(slack), ["fleet-slack-atlas", "fleet-slack-ouzel"])
+        for agent, session_id in (("atlas", rear_session), ("ouzel", captain_session)):
             bot = slack[f"fleet-slack-{agent}"]
             self.assertEqual(bot["backend"]["sessionID"], session_id)
             self.assertEqual(bot["backend"], irc[agent])
             self.assertEqual(bot["slack"]["appTokenEnv"], f"SLACK_APP_TOKEN_{agent.upper()}")
             self.assertTrue(bot["access"]["mentionOnly"])
-        self.assertEqual(slack["fleet-slack-orion"]["backend"]["agent"], "build")
+        self.assertEqual(slack["fleet-slack-ouzel"]["backend"]["agent"], "build")
         self.assertNotIn("xoxb-", (self.etc / "stargate.json").read_text())
         environment = json.loads((self.etc / "gateway.json").read_text())["environment"]
-        self.assertEqual(environment["SLACK_BOT_TOKEN_ORION"], "xoxb-1-fixture-orion")
+        self.assertEqual(environment["SLACK_BOT_TOKEN_OUZEL"], "xoxb-1-fixture-ouzel")
         self.assertEqual(environment["SLACK_APP_TOKEN_ATLAS"], "xapp-1-fixture-atlas")
 
         # Removing the captain's Slack settings removes its bot and its tokens from the gateway; IRC keeps its root.
@@ -1049,9 +1049,9 @@ class InstalledFleet(unittest.TestCase):
         runtime.render(runtime.validate(config, secrets), extra)
         irc, slack = bots()
         self.assertEqual(list(slack), ["fleet-slack-atlas"])
-        self.assertEqual(irc["orion"]["sessionID"], captain_session)
+        self.assertEqual(irc["ouzel"]["sessionID"], captain_session)
         environment = json.loads((self.etc / "gateway.json").read_text())["environment"]
-        self.assertFalse({"SLACK_APP_TOKEN_ORION", "SLACK_BOT_TOKEN_ORION"} & environment.keys())
+        self.assertFalse({"SLACK_APP_TOKEN_OUZEL", "SLACK_BOT_TOKEN_OUZEL"} & environment.keys())
         del config["rearAdmiral"]["slack"]
         runtime.render(runtime.validate(config, secrets), extra)
         irc, slack = bots()
@@ -1062,7 +1062,7 @@ class InstalledFleet(unittest.TestCase):
     def test_a_rear_admiral_pinned_by_its_slack_bot_before_any_repository_keeps_its_root(self):
         # Agent dispatch needs a captain with crew, so it never pinned a rear admiral without repositories; the
         # rear admiral's own Slack bot does. Adding repositories later must neither move that root nor be refused.
-        config, secrets = crew_fleet("orion")
+        config, secrets = crew_fleet("ouzel")
         config["repositories"] = []
         config["rearAdmiral"]["slack"] = {"appId": "AFIXTURE1", "users": ["UFIXTURE1"], "channels": ["CFIXTURE1"]}
         extra = {"tokens": MANAGEMENT_KEY, "cloud": {}, "slack": {"atlas": {
@@ -1118,7 +1118,7 @@ class InstalledFleet(unittest.TestCase):
         """A fleet with the API on this VM and its agent listener, as subspace-setup writes it (with its own
         PostgreSQL or an existing one), with an OpenCode captain with crew and a Claude Agent SDK captain; and the
         same fleet with no API."""
-        config, secrets = crew_fleet("orion", "vega")
+        config, secrets = crew_fleet("ouzel", "vireo")
         config["captains"][1].update(harness={"type": "claude-sdk", "family": "claude"},
                                      crew={"claude": {"count": 0}, "codex": {"count": 0}})
         api = {"url": "http://127.0.0.1:3000", "initiatives": ["00000000-0000-4000-8000-000000000001"],
@@ -1127,12 +1127,12 @@ class InstalledFleet(unittest.TestCase):
         plain = json.loads((Path(__file__).resolve().parents[1] / "fleet.example.json").read_text())
         plain.update(repositories=config["repositories"], irc={**plain["irc"], "auth": "password"},
                      mockupPreviews={"enabled": False}, impeccable=False,
-                     captains=[plain["captains"][0], {"id": "vega", "name": "Vega", **{
+                     captains=[plain["captains"][0], {"id": "vireo", "name": "Vireo", **{
                          key: config["captains"][1][key] for key in ("harness", "crew")}}])
         return {"local-api": ({**config, "api": api}, {**secrets, "apiToken": "aaa.bbb.admin"}),
                 "no-api": (config, secrets),
                 "plain-names": ({**plain, "api": api},
-                                {**secrets_for("atlas", "orion", "vega"), "apiToken": "aaa.bbb.admin"})}
+                                {**secrets_for("atlas", "ouzel", "vireo"), "apiToken": "aaa.bbb.admin"})}
 
     def render_mode(self, config, secrets):
         servers = {4096 + index: FakeOpenCode() for index in range(3)}
@@ -1151,7 +1151,7 @@ class InstalledFleet(unittest.TestCase):
     def hosted(self):
         """A fleet on a hosted API (api.enrolment) with an OpenCode captain with crew and a Claude Agent SDK captain,
         on a Stargate that has subspaceAgents."""
-        config, secrets = crew_fleet("orion", "vega")
+        config, secrets = crew_fleet("ouzel", "vireo")
         config["captains"][1].update(harness={"type": "claude-sdk", "family": "claude"},
                                      crew={"claude": {"count": 0}, "codex": {"count": 0}})
         config["api"] = {"url": "https://subspace.example.com", "enrolment": True}
@@ -1213,38 +1213,38 @@ class InstalledFleet(unittest.TestCase):
             "officers": [
                 {"name": "Atlas", "rank": "rearAdmiral", "model": "claude-fable-5-2", "ircNick": "example-atlas",
                  "socketPath": str(sockets / "atlas/api.sock")},
-                {"name": "example-orion", "rank": "captain", "ship": "Orion", "model": "claude-opus-5-5",
-                 "ircNick": "example-orion", "socketPath": str(sockets / "orion/api.sock")},
-                {"name": "example-vega", "rank": "captain", "ship": "Vega", "model": "claude-opus-5-5",
-                 "ircNick": "example-vega", "socketPath": str(sockets / "vega/api.sock")},
+                {"name": "example-ouzel", "rank": "captain", "ship": "Ouzel", "model": "claude-opus-5-5",
+                 "ircNick": "example-ouzel", "socketPath": str(sockets / "ouzel/api.sock")},
+                {"name": "example-vireo", "rank": "captain", "ship": "Vireo", "model": "claude-opus-5-5",
+                 "ircNick": "example-vireo", "socketPath": str(sockets / "vireo/api.sock")},
             ]})
         # The token is the gateway user's alone; the sockets' directories admit each officer's engine group.
         self.assertEqual((gateway_home / runtime.ENROLMENT_TOKEN).read_text(), token + "\n")
         self.assertEqual(stat.S_IMODE((gateway_home / runtime.ENROLMENT_TOKEN).stat().st_mode), 0o600)
-        self.assertIn(f"d {sockets / 'orion'} 2750 {runtime.GATEWAY} ss-orion -", tmpfiles.read_text().splitlines())
+        self.assertIn(f"d {sockets / 'ouzel'} 2750 {runtime.GATEWAY} ss-ouzel -", tmpfiles.read_text().splitlines())
         self.assertIn(f"d {sockets} 0711 root root -", tmpfiles.read_text().splitlines())
-        runtime.directory.assert_any_call(sockets / "vega", 0o2750, runtime.GATEWAY, "ss-vega")
+        runtime.directory.assert_any_call(sockets / "vireo", 0o2750, runtime.GATEWAY, "ss-vireo")
         unit = (self.systemd / "subspace-fleet-gateway.service").read_text().splitlines()
-        self.assertIn(f"ReadWritePaths={sockets / 'orion'}", unit)
+        self.assertIn(f"ReadWritePaths={sockets / 'ouzel'}", unit)
         # OpenCode engines and the Claude officer's own gateway run Stargate's bridge to their own socket.
-        engine = json.loads((self.etc / "opencode-orion.json").read_text())
+        engine = json.loads((self.etc / "opencode-ouzel.json").read_text())
         publish = engine["mcp"]["servers"]["subspace_publish"]["command"]
         self.assertIn("--exports", publish)
         self.assertNotIn("--legacy-upload", publish)
-        self.assertIn(str(sockets / "orion/api.sock"), publish)
-        self.assertEqual(engine["mcp"]["servers"]["subspace_files"]["command"][-3:], ["/tmp", "--socket", str(sockets / "orion/api.sock")])
+        self.assertIn(str(sockets / "ouzel/api.sock"), publish)
+        self.assertEqual(engine["mcp"]["servers"]["subspace_files"]["command"][-3:], ["/tmp", "--socket", str(sockets / "ouzel/api.sock")])
         self.assertEqual(engine["mcp"]["servers"]["subspace"], {
-            "type": "local", "command": [*bridge, "--socket", str(sockets / "orion/api.sock")]})
+            "type": "local", "command": [*bridge, "--socket", str(sockets / "ouzel/api.sock")]})
         self.assertIn(runtime.SUBSPACE_MCP_GRANT, engine["permissions"])
-        vega = json.loads((self.etc / "stargate-gateway-agent-vega.json").read_text())["irc"][0]["backend"]
-        publish = vega["mcpServers"]["subspace_publish"]["args"]
+        vireo = json.loads((self.etc / "stargate-gateway-agent-vireo.json").read_text())["irc"][0]["backend"]
+        publish = vireo["mcpServers"]["subspace_publish"]["args"]
         self.assertIn("--exports", publish)
         self.assertNotIn("--legacy-upload", publish)
-        self.assertIn(str(sockets / "vega/api.sock"), publish)
-        self.assertEqual(vega["mcpServers"]["subspace_files"]["args"][-3:], ["/tmp", "--socket", str(sockets / "vega/api.sock")])
-        self.assertEqual(vega["mcpServers"]["subspace"], {
-            "type": "stdio", "command": bridge[0], "args": [*bridge[1:], "--socket", str(sockets / "vega/api.sock")]})
-        self.assertNotIn("subspaceAgents", json.loads((self.etc / "stargate-gateway-agent-vega.json").read_text()))
+        self.assertIn(str(sockets / "vireo/api.sock"), publish)
+        self.assertEqual(vireo["mcpServers"]["subspace_files"]["args"][-3:], ["/tmp", "--socket", str(sockets / "vireo/api.sock")])
+        self.assertEqual(vireo["mcpServers"]["subspace"], {
+            "type": "stdio", "command": bridge[0], "args": [*bridge[1:], "--socket", str(sockets / "vireo/api.sock")]})
+        self.assertNotIn("subspaceAgents", json.loads((self.etc / "stargate-gateway-agent-vireo.json").read_text()))
         # No configuration names an agent by a header or reaches an agent listener, and only the gateway's file
         # holds the token. (The skill's text still describes the listener; the instructions say it is replaced.)
         def walk(value):
@@ -1271,7 +1271,7 @@ class InstalledFleet(unittest.TestCase):
         for document in roles_input:
             self.assertIn("subspace-request /api/v1/me\nsubspace-request --method POST", document["instructions"])
             self.assertNotIn("--socket", document["instructions"])
-        for officer in ("atlas", "orion"):
+        for officer in ("atlas", "ouzel"):
             rules = json.loads((self.etc / f"opencode-{officer}.json").read_text())["permissions"]
             self.assertEqual(rules[-2:], [runtime.SUBSPACE_REQUEST_GRANT, runtime.SUBSPACE_MCP_GRANT])
             self.assertEqual(fixture.opencode_decision(rules, "shell", ["subspace-request /api/v1/me"]), "allow")
@@ -1303,7 +1303,7 @@ class InstalledFleet(unittest.TestCase):
                 ({"api": {"url": "https://subspace.example.com", "enrolment": True,
                           "agentUrl": "http://127.0.0.1:3001"}}, secrets, "exclude each other"),
                 ({}, {**secrets, "apiToken": "aaa.bbb.admin"}, "keeps no administrator token"),
-                (claude_only, secrets_for("example-atlas", "example-vega"), "needs an OpenCode officer")):
+                (claude_only, secrets_for("example-atlas", "example-vireo"), "needs an OpenCode officer")):
             with self.subTest(message), self.assertRaisesRegex(runtime.Invalid, message):
                 runtime.validate({**config, **change}, private)
         with patch.object(runtime, "STARGATE_RELEASE", "v0.43.0"), \
@@ -1320,7 +1320,7 @@ class InstalledFleet(unittest.TestCase):
         self.assertFalse((self.etc / "stargate.json").exists())
 
     def test_usage_guard_rejects_an_unchecked_incompatible_stargate_pin(self):
-        config, private = crew_fleet("orion")
+        config, private = crew_fleet("ouzel")
         config["stargate"] = {"ref": "a" * 40}
         cfg = runtime.validate(config, private)
         runtime.subprocess.run.return_value.returncode = 1
@@ -1332,7 +1332,7 @@ class InstalledFleet(unittest.TestCase):
         runtime.require_usage_guard_source(cfg)
 
     def test_usage_guard_allows_the_published_pin_to_repair_its_checkout(self):
-        cfg = runtime.validate(*crew_fleet("orion"))
+        cfg = runtime.validate(*crew_fleet("ouzel"))
         with tempfile.TemporaryDirectory() as root, patch.object(runtime, "APP", Path(root)):
             (Path(root) / "src" / f"stargate-{runtime.STARGATE_REF}").mkdir(parents=True)
             runtime.require_usage_guard_source(cfg)
@@ -1340,7 +1340,7 @@ class InstalledFleet(unittest.TestCase):
                 runtime.require_usage_guard_source(cfg, installed_only=True)
 
     def test_peer_messages_check_the_requested_pin_before_repair_and_the_installed_plugin_after(self):
-        cfg = runtime.validate(*crew_fleet("orion", "vega"))
+        cfg = runtime.validate(*crew_fleet("ouzel", "vireo"))
         cfg["captainPeerMessages"] = True
         with tempfile.TemporaryDirectory() as root, patch.object(runtime, "APP", Path(root)):
             plugin = Path(root) / "src" / f"stargate-{runtime.STARGATE_REF}" / "plugins/opencode/fleet/plugin.ts"
@@ -1356,28 +1356,28 @@ class InstalledFleet(unittest.TestCase):
             runtime.require_peer_message_source(cfg, installed_only=True)
 
     def test_peer_messages_render_for_pinned_crew_captains_without_dispatch(self):
-        config, private = crew_fleet("orion", "vega")
+        config, private = crew_fleet("ouzel", "vireo")
         config["captainPeerMessages"] = True
         cfg = runtime.validate(config, private)
         rear, captain, peer = cfg["members"]
-        pins = {captain["id"]: "ses_orion", peer["id"]: "ses_vega"}
+        pins = {captain["id"]: "ses_ouzel", peer["id"]: "ses_vireo"}
         gateway = Path("/gateway")
-        control = runtime.fleet_control(cfg, captain, "ses_orion", None, gateway, pins)
+        control = runtime.fleet_control(cfg, captain, "ses_ouzel", None, gateway, pins)
         self.assertEqual(control["targets"], [{"id": peer["id"], "account": peer["account"],
-                                               "role": "captain", "channel": peer["channel"], "sessionID": "ses_vega"}])
+                                               "role": "captain", "channel": peer["channel"], "sessionID": "ses_vireo"}])
         self.assertIsNone(runtime.fleet_control(cfg, rear, "ses_rear", None, gateway, pins))
-        self.assertIsNone(runtime.fleet_control(cfg, captain, "ses_orion", None, gateway, {}))
+        self.assertIsNone(runtime.fleet_control(cfg, captain, "ses_ouzel", None, gateway, {}))
         grants = [rule for rule in runtime.captain_permissions(cfg, captain) if rule["action"] == "fleet_peer_message"]
         self.assertEqual(grants, [{"action": "fleet_peer_message", "resource": peer["id"], "effect": "allow"}])
 
     def test_usage_guard_defaults_route_all_captains_and_all_crew_engines_read_one_file(self):
-        config, private = crew_fleet("orion", "vega")
+        config, private = crew_fleet("ouzel", "vireo")
         self.render(config, private)
         settings = json.loads((self.etc / "stargate.json").read_text())
         guard = settings["usageGuard"]
         self.assertEqual(guard["sender"], "atlas")
         self.assertEqual(guard["proxy"]["managementKeyFile"], str(self.state / "gateway/quota-management-key"))
-        self.assertEqual({target["account"] for target in guard["captains"]}, {"example-orion", "example-vega"})
+        self.assertEqual({target["account"] for target in guard["captains"]}, {"example-ouzel", "example-vireo"})
         self.assertEqual(guard["providers"]["claude"]["limits"], [
             {"remainingPercent": 20, "action": "warn"}, {"remainingPercent": 10, "action": "pause"},
         ])
@@ -1400,7 +1400,7 @@ class InstalledFleet(unittest.TestCase):
                          runtime.crew_options(cfg, cfg["members"][1], self.state, 4097, "ses_fixture"))
 
     def test_usage_guard_keeps_the_management_key_away_from_a_native_rear_admirals_tools(self):
-        config, private = crew_fleet("orion")
+        config, private = crew_fleet("ouzel")
         config["rearAdmiral"]["harness"] = {"type": "claude-sdk", "family": "claude"}
         cfg = runtime.validate(config, private)
         self.assertFalse(cfg["usageGuard"]["enabled"])
@@ -1408,7 +1408,7 @@ class InstalledFleet(unittest.TestCase):
         self.assertNotIn("proxy-management-key", runtime.extra_snapshot(cfg, None, {}, False)["tokens"])
 
     def test_usage_guard_mints_a_management_key_once_and_keeps_it_on_upgrade(self):
-        config, private = crew_fleet("orion")
+        config, private = crew_fleet("ouzel")
         cfg = runtime.validate(config, private)
         first = runtime.extra_snapshot(cfg, None, {}, False)
         key = first["tokens"]["proxy-management-key"]
@@ -1418,7 +1418,7 @@ class InstalledFleet(unittest.TestCase):
         self.assertNotEqual(runtime.extra_snapshot(cfg, None, first, True)["tokens"]["proxy-management-key"], key)
 
     def test_memory_limits_reach_every_unit_and_hand_made_ones_stay_and_are_reported(self):
-        config, secrets = crew_fleet("orion", "vega")
+        config, secrets = crew_fleet("ouzel", "vireo")
         config["captains"][1].update(harness={"type": "claude-sdk", "family": "claude"},
                                      crew={"claude": {"count": 0}, "codex": {"count": 0}})
         config["memory"] = {"captain": {"max": "24G"}, "rearAdmiral": {"tasksMax": 1024}}
@@ -1426,11 +1426,11 @@ class InstalledFleet(unittest.TestCase):
         # Limits set by hand before this installer had its own: systemctl set-property, and a drop-in file.
         root = Path(self.root.name)
         control, system = root / "system.control", root / "system"
-        orion = "subspace-fleet-engine-orion.service"
+        ouzel = "subspace-fleet-engine-ouzel.service"
         hand = {
-            control / f"{orion}.d/50-MemoryMax.conf": f"[Service]\nMemoryMax={20 * 1024 ** 3}\n",
-            control / f"{orion}.d/50-TasksMax.conf": "[Service]\nTasksMax=4096\n",
-            system / f"{orion}.d/60-oom.conf": "[Service]\nOOMPolicy=continue\n",
+            control / f"{ouzel}.d/50-MemoryMax.conf": f"[Service]\nMemoryMax={20 * 1024 ** 3}\n",
+            control / f"{ouzel}.d/50-TasksMax.conf": "[Service]\nTasksMax=4096\n",
+            system / f"{ouzel}.d/60-oom.conf": "[Service]\nOOMPolicy=continue\n",
         }
         for path, text in hand.items():
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -1442,11 +1442,11 @@ class InstalledFleet(unittest.TestCase):
             return (self.systemd / unit).read_text().splitlines()
 
         # The officer's own setting, its role's, the sizing: each unit has its officer's limits.
-        self.assertEqual(service(orion)[-8:-3], ["OOMPolicy=continue", "MemoryHigh=25G", "MemoryMax=28G",
+        self.assertEqual(service(ouzel)[-8:-3], ["OOMPolicy=continue", "MemoryHigh=25G", "MemoryMax=28G",
                                                   "MemorySwapMax=0", "TasksMax=4096"])
         # A Claude Agent SDK captain's work runs in its own gateway, which takes the captain's limits.
-        self.assertIn("MemoryMax=24G", service("subspace-fleet-gateway-agent-vega.service"))
-        self.assertIn("MemoryHigh=21G", service("subspace-fleet-gateway-agent-vega.service"))
+        self.assertIn("MemoryMax=24G", service("subspace-fleet-gateway-agent-vireo.service"))
+        self.assertIn("MemoryHigh=21G", service("subspace-fleet-gateway-agent-vireo.service"))
         self.assertIn("TasksMax=1024", service("subspace-fleet-engine-atlas.service"))
         self.assertIn("MemoryMax=4G", service("subspace-fleet-engine-atlas.service"))
         # The shared gateway has no cap and a lowered OOM score.
@@ -1463,11 +1463,11 @@ class InstalledFleet(unittest.TestCase):
                 "filesystem": "ext4", "mount": "/", "free": 102400, "swappiness": 10,
                 "swappinessFiles": [(Path("/etc/sysctl.d/99-swap.conf"), "10")], "own": False, "ownSettings": False}):
             lines = runtime.memory_lines(runtime.validate(config, secrets))
-        [entry] = [line for line in lines if line.startswith("  orion: ")]
-        self.assertEqual(entry, f"  orion: MemoryMax=20G (the installer's: 28G), TasksMax=4096 in {control / orion}.d; "
-                                f"OOMPolicy=continue in {system / orion}.d/60-oom.conf.")
-        self.assertEqual(lines[-3:-1], [f"  sudo rm -- {control / orion}.d/50-MemoryMax.conf "
-                                        f"{control / orion}.d/50-TasksMax.conf {system / orion}.d/60-oom.conf",
+        [entry] = [line for line in lines if line.startswith("  ouzel: ")]
+        self.assertEqual(entry, f"  ouzel: MemoryMax=20G (the installer's: 28G), TasksMax=4096 in {control / ouzel}.d; "
+                                f"OOMPolicy=continue in {system / ouzel}.d/60-oom.conf.")
+        self.assertEqual(lines[-3:-1], [f"  sudo rm -- {control / ouzel}.d/50-MemoryMax.conf "
+                                        f"{control / ouzel}.d/50-TasksMax.conf {system / ouzel}.d/60-oom.conf",
                                         "  sudo systemctl daemon-reload"])
         self.assertEqual(lines[-1], "Swap: this VM already has swap: /swapfile (8 GiB). The kernel's vm.swappiness is "
                                     "10, set to 10 in /etc/sysctl.d/99-swap.conf, which the installer leaves.")
@@ -1482,7 +1482,7 @@ class InstalledFleet(unittest.TestCase):
                                       "(/etc/sysctl.d/60-subspace-fleet-swap.conf), so it swaps only under pressure.")
 
     def test_a_claude_agent_sdk_rear_admirals_gateway_takes_its_limits_as_the_dry_run_says(self):
-        config, secrets = crew_fleet("orion")
+        config, secrets = crew_fleet("ouzel")
         config["crew"] = {"claude": {"count": 0}, "codex": {"count": 0}}
         config["rearAdmiral"]["harness"] = {"type": "claude-sdk", "family": "claude"}
         self.render(config, secrets)
@@ -1548,7 +1548,7 @@ class InstalledFleet(unittest.TestCase):
         secrets = {"proxyKey": "fixture-model-proxy-key", "apiToken": "aaa.bbb.admin"}
         extra = {"tokens": MANAGEMENT_KEY, "cloud": {}, "slack": {
             agent: {"slack-app-token": f"xapp-1-fixture-{agent}", "slack-bot-token": f"xoxb-1-fixture-{agent}"}
-            for agent in ("atlas", "orion")}}
+            for agent in ("atlas", "ouzel")}}
         for name, value in (("fleet.json", config), ("secrets.json", secrets), ("extra-secrets.json", extra)):
             (self.etc / name).write_text(json.dumps(value))
             (self.etc / name).chmod(0o600)
@@ -1567,21 +1567,21 @@ class InstalledFleet(unittest.TestCase):
         return ({entry["id"]: entry for entry in stargate["irc"]}, {bot["id"]: bot for bot in stargate.get("bots", [])},
                 json.loads((self.etc / "gateway.json").read_text())["environment"])
 
-    def provisioned(self, verb, user="ss-orion"):
+    def provisioned(self, verb, user="ss-ouzel"):
         """The last documents render handed to a runtime.py verb run as an officer."""
         calls = [call for call in runtime.subprocess.run.call_args_list
                  if verb in call.args[0] and call.args[0][:3] == ["runuser", "-u", user]]
         return json.loads(calls[-1].kwargs["input"])
 
     def test_certificates_slack_a_workspace_root_and_the_vms_api_render_one_coherent_fleet(self):
-        config, _ = crew_fleet("orion")
+        config, _ = crew_fleet("ouzel")
         secrets, extra, servers = self.combined(config)
         cfg = runtime.validate(config, secrets)
         self.assertEqual((cfg["irc"]["auth"], cfg["passwords"]), ("certificate", {}))
         runtime.render(cfg, extra)
         runtime.commission(False)
 
-        workspace = self.state / "agents/orion/workspace"
+        workspace = self.state / "agents/ouzel/workspace"
         reference = self.state / "references/atlas/project"
         record = json.loads(self.store.confirmed.read_text())
         rear_record = json.loads((self.etc / "sessions/atlas.json").read_text())
@@ -1590,7 +1590,7 @@ class InstalledFleet(unittest.TestCase):
         self.assertEqual((record["directory"], record["project"]), (str(workspace), str(workspace / "project")))
         self.assertEqual(servers[4097].sessions[record["sessionID"]]["location"], {"directory": str(workspace)})
         self.assertEqual(rear_record["directory"], str(reference))
-        for agent, session, directory in (("atlas", rear_record, reference), ("orion", record, workspace)):
+        for agent, session, directory in (("atlas", rear_record, reference), ("ouzel", record, workspace)):
             backend = irc[agent]["backend"]
             self.assertEqual((backend["directory"], backend["sessionID"]), (str(directory), session["sessionID"]))
             self.assertEqual(bots[f"fleet-slack-{agent}"]["backend"], backend)
@@ -1599,10 +1599,10 @@ class InstalledFleet(unittest.TestCase):
             self.assertEqual(irc[agent]["clientPemFile"], str(self.etc / f"irc-certs/{agent}.pem"))
             self.assertNotIn("passwordEnv", irc[agent])
             self.assertEqual(stat.S_IMODE((self.etc / f"irc-certs/{agent}.pem").stat().st_mode), 0o600)
-        self.assertFalse({"IRC_ATLAS", "IRC_ORION"} & environment.keys())
-        self.assertEqual((environment["SLACK_BOT_TOKEN_ATLAS"], environment["SLACK_BOT_TOKEN_ORION"]),
-                         ("xoxb-1-fixture-atlas", "xoxb-1-fixture-orion"))
-        options = json.loads((self.etc / "opencode-orion.json").read_text())
+        self.assertFalse({"IRC_ATLAS", "IRC_OUZEL"} & environment.keys())
+        self.assertEqual((environment["SLACK_BOT_TOKEN_ATLAS"], environment["SLACK_BOT_TOKEN_OUZEL"]),
+                         ("xoxb-1-fixture-atlas", "xoxb-1-fixture-ouzel"))
+        options = json.loads((self.etc / "opencode-ouzel.json").read_text())
         self.assertEqual(options["plugins"][0]["options"]["captainDirectory"], str(workspace))
         self.assertEqual(options["mcp"]["servers"][runtime.SUBSPACE_MCP]["url"], "http://127.0.0.1:3001/mcp")
 
@@ -1614,7 +1614,7 @@ class InstalledFleet(unittest.TestCase):
         self.assertIn("- Tracker: Example issues at https://tracker.example.com/project", agents)
         self.assertIn("- Tracker: the fleet's Subspace tracker, through your `subspace` tools", agents)
         self.assertIn("- Slack: people can also reach you through your own Slack bot", agents)
-        self.assertIn(f"`{self.state}/agents/orion/worktrees/<crew ID>/library`", agents)
+        self.assertIn(f"`{self.state}/agents/ouzel/worktrees/<crew ID>/library`", agents)
         # A clean re-run changes nothing, the certificates included.
         bundles = {path.name: path.read_text() for path in (self.etc / "irc-certs").iterdir()}
         self.events.clear()
@@ -1625,7 +1625,7 @@ class InstalledFleet(unittest.TestCase):
     def test_an_upgrade_that_brings_several_new_settings_at_once(self):
         # Installed by an earlier installer: remote IRC with officer passwords, the captain pinned in its first
         # repository's checkout.
-        config, old_secrets = crew_fleet("orion")
+        config, old_secrets = crew_fleet("ouzel")
         del config["irc"]["auth"]
         with self.assertRaisesRegex(runtime.Invalid, "Remove their entries from ircPasswords, or set irc.auth to "
                                     "password"):
@@ -1648,17 +1648,17 @@ class InstalledFleet(unittest.TestCase):
         # Without the move, everything else applies, and every part names the root where the session is pinned.
         del config["captains"][0]["sessionRoot"]
         cfg = runtime.validate(config, secrets)
-        self.assertIn("stays there", runtime.captain_roots(cfg)["orion"]["notice"])
+        self.assertIn("stays there", runtime.captain_roots(cfg)["ouzel"]["notice"])
         runtime.render(cfg, extra)
         runtime.commission(False)
         irc, bots, _ = self.stargate()
-        self.assertEqual((irc["orion"]["backend"]["directory"], irc["orion"]["backend"]["sessionID"]),
+        self.assertEqual((irc["ouzel"]["backend"]["directory"], irc["ouzel"]["backend"]["sessionID"]),
                          (self.workspace, session_id))
-        self.assertEqual(bots["fleet-slack-orion"]["backend"], irc["orion"]["backend"])
-        self.assertEqual(irc["orion"]["clientPemFile"], str(self.etc / "irc-certs/orion.pem"))
+        self.assertEqual(bots["fleet-slack-ouzel"]["backend"], irc["ouzel"]["backend"])
+        self.assertEqual(irc["ouzel"]["clientPemFile"], str(self.etc / "irc-certs/ouzel.pem"))
         self.assertIn("Your sessions start in `project/`, your checkout of the first repository",
                       self.provisioned("workspace-instructions")["AGENTS.md"])
-        self.assertEqual(self.roots_record(), {"orion": "repository"})
+        self.assertEqual(self.roots_record(), {"ouzel": "repository"})
         # The rear admiral's new Slack bot pinned its root, in its reference checkout.
         self.assertEqual(irc["atlas"]["backend"]["sessionID"],
                          json.loads((self.etc / "sessions/atlas.json").read_text())["sessionID"])

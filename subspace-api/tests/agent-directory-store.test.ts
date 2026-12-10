@@ -52,8 +52,8 @@ function fixture() {
     fleet,
     ship,
     agents: [
-      { ...agent("Orion", "ascender"), agentFleetId: fleet.id, agentShipId: ship.id },
-      agent("Sleep", "orion", false),
+      { ...agent("Ouzel", "ascender"), agentFleetId: fleet.id, agentShipId: ship.id },
+      agent("Sleep", "ouzel", false),
       agent("Ascender", "second"),
       agent("İbis", "seabird"),
       { ...agent("Foreign", "elsewhere"), organisationId: other, registeredById: otherOwner },
@@ -63,10 +63,10 @@ function fixture() {
 
 function verify<R>(find: (name: string) => Effect.Effect<readonly Member[], unknown, R>) {
   return Effect.gen(function* () {
-    const candidates = yield* find("ORION");
-    expect(candidates.map(({ displayName }) => displayName)).toEqual(["Orion", "Sleep"]);
-    expect(yield* chooseAgent(candidates, "ORION")).toMatchObject({
-      displayName: "Orion",
+    const candidates = yield* find("OUZEL");
+    expect(candidates.map(({ displayName }) => displayName)).toEqual(["Ouzel", "Sleep"]);
+    expect(yield* chooseAgent(candidates, "OUZEL")).toMatchObject({
+      displayName: "Ouzel",
       agentFleet: "new",
       agentShip: "New ship",
     });

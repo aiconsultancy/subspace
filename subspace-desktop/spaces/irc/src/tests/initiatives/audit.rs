@@ -16,7 +16,7 @@ fn audit_mirrors_remain_readable_without_attention_for_both_names(cx: &mut TestA
             catalog.set_memberships_for_test(Some("fixture-user".into()), Ok(memberships), cx);
         });
     });
-    let rooms = ["#aurora-audit", "#aurora-fleet-audit", "#aurora-lyra"].map(channel);
+    let rooms = ["#aurora-audit", "#aurora-fleet-audit", "#aurora-lark"].map(channel);
     let events = rooms
         .iter()
         .enumerate()

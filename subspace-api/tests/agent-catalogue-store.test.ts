@@ -95,8 +95,8 @@ function fixture() {
     agents: [
       ada,
       agent({
-        name: "Orion",
-        nick: "orion",
+        name: "Ouzel",
+        nick: "ouzel",
         fleet: beta,
         registeredById: owner.id,
         organisationId,
@@ -442,12 +442,12 @@ function catalogueTests(open: Open) {
             edits,
             officerFleet(data.alpha),
             data.bridge,
-            { name: "Vega", rank: "captain", model: "example-model", ircNick: "vega" },
+            { name: "Vireo", rank: "captain", model: "example-model", ircNick: "vireo" },
             data.owner.id,
           ),
         );
-        expect(yield* engine.agent(data.organisationId, "Vega")).toMatchObject({
-          displayName: "Vega",
+        expect(yield* engine.agent(data.organisationId, "Vireo")).toMatchObject({
+          displayName: "Vireo",
           version: 1,
           fleetId: data.alpha.id,
           shipId: data.bridge.id,
@@ -463,10 +463,10 @@ function catalogueTests(open: Open) {
         const data = fixture();
         yield* engine.seed(data);
         const request = {
-          name: "Lyra",
+          name: "Lark",
           rank: "captain" as const,
           model: "example-model",
-          ircNick: "lyra",
+          ircNick: "lark",
         };
         const reconcile = (
           body: { name: string; rank: "rearAdmiral" | "captain"; model: string; ircNick: string },
@@ -488,12 +488,12 @@ function catalogueTests(open: Open) {
         expect(created).toMatchObject({ outcome: "created", shipId: data.bridge.id });
         const unchanged = yield* reconcile(request);
         expect(unchanged).toMatchObject({ outcome: "unchanged", id: created.id });
-        expect(yield* engine.agent(data.organisationId, "Lyra")).toMatchObject({ version: 1 });
+        expect(yield* engine.agent(data.organisationId, "Lark")).toMatchObject({ version: 1 });
 
-        const revised = { ...request, ircNick: "lyra-irc", model: "example-model-two" };
+        const revised = { ...request, ircNick: "lark-irc", model: "example-model-two" };
         const changed = yield* reconcile(revised);
         expect(changed).toMatchObject({ outcome: "changed", id: created.id });
-        expect(yield* engine.agent(data.organisationId, "Lyra")).toMatchObject({
+        expect(yield* engine.agent(data.organisationId, "Lark")).toMatchObject({
           version: 2,
           model: "example-model-two",
         });
@@ -501,11 +501,11 @@ function catalogueTests(open: Open) {
           yield* engine.run((edits) =>
             edits.retiredHolder(data.organisationId, request.ircNick, undefined),
           ),
-        ).toMatchObject({ displayName: "Lyra" });
+        ).toMatchObject({ displayName: "Lark" });
 
         const unplaced = yield* reconcile(revised, Effect.succeed(undefined));
         expect(unplaced).toMatchObject({ outcome: "changed", shipId: null });
-        expect(yield* engine.agent(data.organisationId, "Lyra")).toMatchObject({
+        expect(yield* engine.agent(data.organisationId, "Lark")).toMatchObject({
           version: 3,
           shipId: null,
         });

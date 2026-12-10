@@ -96,17 +96,17 @@ mod tests {
         let aurora = fleet(
             "aurora",
             vec![agent(
-                "aurora-lyra",
+                "aurora-lark",
                 "captain",
-                Some("aurora-lyra"),
-                Some("Lyra"),
+                Some("aurora-lark"),
+                Some("Lark"),
             )],
         );
         Roster::new([&aurora])
     }
 
     fn room() -> Target {
-        Target::Channel("#aurora-lyra".into())
+        Target::Channel("#aurora-lark".into())
     }
 
     #[test]
@@ -148,7 +148,7 @@ mod tests {
     #[test]
     fn nothing_goes_to_an_agent_in_private_and_people_may_react() {
         let roster = roster();
-        let agent = Target::Query("Aurora-Lyra".into());
+        let agent = Target::Query("Aurora-Lark".into());
         for (reaction, add) in [
             ("\u{1F44D}", true),
             ("\u{1F44D}", false),
@@ -170,7 +170,7 @@ mod tests {
     #[test]
     fn nothing_goes_in_private_before_the_roster_loads() {
         let loading = Roster::for_catalogue(&[], false);
-        let unknown = Target::Query("aurora-lyra".into());
+        let unknown = Target::Query("aurora-lark".into());
         assert_eq!(
             gate((&unknown, &loading), "\u{1F44D}", true, Via::Ordinary),
             Gate::Refuse(ROSTER_LOADING.to_owned()),

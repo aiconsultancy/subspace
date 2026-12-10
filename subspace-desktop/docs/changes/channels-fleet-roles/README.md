@@ -23,12 +23,12 @@ decision.
 - Fleet IRC servers tie each nick to the account of the same name (an owner
   decision), and the installer names an agent's account `<slug>-<id>`, the id
   being the name in lower case with each other run of characters a hyphen:
-  captain *Lyra* of fleet `aurora` is `aurora-lyra`. A name already written as
+  captain *Lark* of fleet `aurora` is `aurora-lark`. A name already written as
   `<slug>-<id>` is the nick itself. Channels are the installer's defaults:
   `#<slug>-starbase`, `#<slug>-command` and `#<slug>-<id>` for each captain's
   ship.
 - Nothing is guessed. A nick or channel that two roles claim, a fleet that
-  uses other names, a person whose nick is only the agent's name (`lyra`) and
+  uses other names, a person whose nick is only the agent's name (`lark`) and
   every nick on a network that serves no fleet are unknown, and draw as a
   plain person or channel.
 - The transcript header draws the agent's name in its rank's tone (captains
@@ -104,7 +104,7 @@ decision.
 - `transcript.rs`: the divider.
 - Fixtures: `scripts/subspace_api_test_server.py --fleet` adds the aurora
   fleet's initiative, never selected; `scripts/irc-history-fixture.py` adds a
-  rear admiral line, `--status` for Lyra's status and `--late-after` for three
+  rear admiral line, `--status` for Lark's status and `--late-after` for three
   lines that arrive after the capture build joins.
 - Tests: unit tests in `fleet.rs`, `members.rs`, `compose/suggest_tests.rs`,
   `conversation/header.rs`, `initiatives.rs`, `text/look.rs` and
@@ -124,7 +124,7 @@ Captured on macOS with `make capture` in Twilight Two at 1440 x 900, with
 and `scripts/irc-history-fixture.py --late-after 7 --status`, restarted for
 each build, and a Channels config naming `127.0.0.1:16667` with the aurora
 channels. The steps wait 13 s with the server buffer in front, so the three
-late lines arrive as new, then click `#aurora-lyra`
+late lines arrive as new, then click `#aurora-lark`
 (`wait:13000;click:95,219;wait:3000;shot:…`), then open **More**. The before
 build is this branch's base, `b18eea2` (pull request 48, with the earlier
 API fixture, whose difference is not visible); the after build is this
@@ -132,7 +132,7 @@ branch. Every name and issue is fictional.
 
 ![Before: the ship channel with Disconnect and Join… inline and a New divider](evidence/before-ship-channel.png)
 
-![After: CAPTAIN and REAR ADMIRAL marks, the ship glyph and Lyra's live status in the heading, state dots on references, the find button and NEW SINCE YOU LEFT · 3](evidence/after-ship-channel.png)
+![After: CAPTAIN and REAR ADMIRAL marks, the ship glyph and Lark's live status in the heading, state dots on references, the find button and NEW SINCE YOU LEFT · 3](evidence/after-ship-channel.png)
 
 ![Before: More holds only the removal entries](evidence/before-more-menu.png)
 

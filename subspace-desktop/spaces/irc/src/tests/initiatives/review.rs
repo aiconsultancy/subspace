@@ -50,7 +50,7 @@ fn choosing_the_ship_tab_asks_for_what_in_play_lists(cx: &mut TestAppContext) {
     settle(cx);
     // A tile whose message is out of view: kept, but no row asked for it.
     hub.update(cx, |hub, _| {
-        let room = channel("#aurora-lyra");
+        let room = channel("#aurora-lark");
         let seq = hub
             .state
             .buffer(&room)
@@ -135,7 +135,7 @@ fn an_inactive_view_never_asks_for_what_is_in_play(cx: &mut TestAppContext) {
         board.inspector_tab = InspectorTab::Subject;
         board.active = false;
     });
-    tile_out_of_view((&board, &hub), &channel("#aurora-lyra"), cx);
+    tile_out_of_view((&board, &hub), &channel("#aurora-lark"), cx);
     assert!(!asked(&hub, cx), "nothing shows it");
     board.update(cx, |board, cx| {
         board.active = true;
@@ -152,7 +152,7 @@ fn refreshing_a_pull_request_keeps_its_ship_inspector_row(cx: &mut TestAppContex
     };
     const ROW: &str = "irc-inspector-play:acme/web#492";
     let (board, hub, cx) = ship(cx);
-    tile_out_of_view((&board, &hub), &channel("#aurora-lyra"), cx);
+    tile_out_of_view((&board, &hub), &channel("#aurora-lark"), cx);
     let summary = PullRequestDetails::new(
         IN_PLAY,
         "Keep viewport updates stable",
@@ -261,7 +261,7 @@ fn in_play_rows_open_issues_and_pull_requests_from_the_ship_channel(cx: &mut Tes
     const PRS: BoardContracts =
         BoardContracts::new(&[Declaration::responds::<github::OpenPullRequest>()]);
     let (board, hub, cx) = ship(cx);
-    let room = channel("#aurora-lyra");
+    let room = channel("#aurora-lark");
     let events = Rc::new(RefCell::new(Vec::new()));
     let _subscription = cx.update(|_, cx| {
         contracts::install(

@@ -151,7 +151,7 @@ pub(crate) fn unjoined<'a>(state: &'a IrcState, network: &NetworkId) -> Vec<&'a 
 
 /// What `/` and the palette search: every buffer by its full name, under
 /// its group and its network, with its kind, so `#rust`, `libera carol` or
-/// `aurora lyra` finds it, also once it moved into a fleet's group or
+/// `aurora lark` finds it, also once it moved into a fleet's group or
 /// `People`.
 pub(crate) fn search(layout: &Layout) -> ItemSearch {
     let networks = &layout.network_names;

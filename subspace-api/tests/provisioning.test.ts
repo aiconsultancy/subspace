@@ -29,11 +29,11 @@ function spec(organisation: string, slug = "example") {
     rearAdmiral: { name: `${slug}-atlas`, ircNick: `${slug}-atlas`, model: "example-model" },
     captains: [
       {
-        name: `${slug}-vega`,
-        ircNick: `${slug}-vega`,
+        name: `${slug}-vireo`,
+        ircNick: `${slug}-vireo`,
         model: "example-model",
-        ship: "Vega",
-        channel: `#${slug}-vega`,
+        ship: "Vireo",
+        channel: `#${slug}-vireo`,
       },
     ],
   } satisfies typeof FleetProvisionSpec.Type;
@@ -163,7 +163,7 @@ describe.skipIf(!testDatabase)("fleet provisioning on PostgreSQL", () => {
           first.fleetId,
         ])
       ).rows,
-    ).toEqual([{ name: "Vega", channel: "#example-vega" }]);
+    ).toEqual([{ name: "Vireo", channel: "#example-vireo" }]);
 
     const [rearKey, captainKey, extraKey] = await Promise.all([agentKey(), agentKey(), agentKey()]);
     const [rear, captain] = [input.rearAdmiral, input.captains[0]!];
@@ -269,7 +269,7 @@ describe.skipIf(!testDatabase)("fleet provisioning on PostgreSQL", () => {
     const changed = await provision({
       ...input,
       fleet: { ...input.fleet, ircHost: "new-irc.example.com" },
-      captains: [{ ...captain, ircNick: "new-vega", model: "new-example-model", ship: "Altair" }],
+      captains: [{ ...captain, ircNick: "new-vireo", model: "new-example-model", ship: "Avocet" }],
       initiative: { id: first.initiativeId },
     });
     expect(changed.fleetId).toBe(first.fleetId);
@@ -279,7 +279,7 @@ describe.skipIf(!testDatabase)("fleet provisioning on PostgreSQL", () => {
         .rows,
     ).toEqual([{ irc_host: "new-irc.example.com" }]);
     const movedShip = (
-      await database.client.query("SELECT id FROM ships WHERE fleet_id = $1 AND name = 'Altair'", [
+      await database.client.query("SELECT id FROM ships WHERE fleet_id = $1 AND name = 'Avocet'", [
         first.fleetId,
       ])
     ).rows[0];
@@ -288,13 +288,13 @@ describe.skipIf(!testDatabase)("fleet provisioning on PostgreSQL", () => {
       version: originalProfile.version + 1,
       updated_at: expect.any(Date),
       agent_model: "new-example-model",
-      agent_ship: "Altair",
+      agent_ship: "Avocet",
       agent_ship_id: movedShip.id,
-      agent_irc_nick: "new-vega",
-      username: "new-vega",
+      agent_irc_nick: "new-vireo",
+      username: "new-vireo",
     };
     expect(await captainProfile()).toEqual(updatedProfile);
-    const captainReplay = await enrol(changed.grant.token, captain.name, captainKey, "Altair");
+    const captainReplay = await enrol(changed.grant.token, captain.name, captainKey, "Avocet");
     expect(captainReplay.status).toBe(200);
     expect(await captainReplay.json()).toMatchObject(captainRegistration);
     expect(await captainProfile()).toEqual(updatedProfile);

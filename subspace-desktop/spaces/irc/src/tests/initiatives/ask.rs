@@ -13,7 +13,7 @@ use crate::conversation::Conversation;
 use crate::fixtures::channel;
 use crate::{Irc, hub::Hub};
 
-const SHIP: &str = "#aurora-lyra";
+const SHIP: &str = "#aurora-lark";
 
 fn front(board: &Entity<Irc>, cx: &mut VisualTestContext) -> Entity<Conversation> {
     board.read_with(cx, |board, _| {
@@ -69,7 +69,7 @@ fn ask_in_a_ship_channel_is_offered_and_sent_to_its_captain(cx: &mut TestAppCont
         cx.emit(ChatInputEvent::Submit("/ask capture a baseline".into()))
     });
     settle(cx);
-    assert!(says(&hub, "aurora-lyra: capture a baseline", cx));
+    assert!(says(&hub, "aurora-lark: capture a baseline", cx));
     let kept = input.read_with(cx, |input, cx| input.text(cx));
     assert!(kept.is_empty(), "sent, so the draft clears: {kept:?}");
 }

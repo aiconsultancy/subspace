@@ -447,18 +447,18 @@ describe("partial uniqueness", () => {
       fleet_id: fleet,
       ...shipName(name),
     });
-    insert(client, "ships", ship(fleetId, "Vega"));
+    insert(client, "ships", ship(fleetId, "Vireo"));
     insert(client, "ships", ship(fleetId, "Ärger"));
     insert(client, "ships", ship(fleetId, "İZMİR"));
     insert(client, "ships", ship(fleetId, "Straße"));
 
-    for (const name of ["vega", "ÄRGER", "izmir", "STRAẞE"])
+    for (const name of ["vireo", "ÄRGER", "izmir", "STRAẞE"])
       expect(failure(() => insert(client, "ships", ship(fleetId, name)))).toContain(
         "UNIQUE constraint failed: ships.fleet_id, ships.name_key",
       );
     insert(client, "ships", ship(fleetId, "ς"));
     insert(client, "ships", ship(fleetId, "Σ"));
-    insert(client, "ships", ship(otherFleetId, "vega"));
+    insert(client, "ships", ship(otherFleetId, "vireo"));
     expect(
       client
         .query("SELECT name, name_key FROM ships WHERE fleet_id = ? AND name_key = 'σ'")

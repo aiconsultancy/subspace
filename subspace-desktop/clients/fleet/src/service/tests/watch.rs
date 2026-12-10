@@ -12,12 +12,12 @@ fn the_last_activity_watch_going_unsubscribes_the_officer(cx: &mut TestAppContex
     save(&service, "fixture-throwaway", cx).unwrap();
     let _follow = service.update(cx, |service, cx| service.follow("aurora", cx));
     let watch = service.update(cx, |service, cx| {
-        service.watch_activity("aurora", "aurora-lyra", cx)
+        service.watch_activity("aurora", "aurora-lark", cx)
     });
     cx.run_until_parked();
     let watched = |cx: &mut TestAppContext| {
         service.read_with(cx, |service, _| {
-            service.activity_news("aurora", "aurora-lyra", 0).is_some()
+            service.activity_news("aurora", "aurora-lark", 0).is_some()
         })
     };
     assert!(watched(cx), "the feed carries the officer");

@@ -56,7 +56,7 @@ pub(crate) struct Facts {
     pub answers: HashMap<String, Answer>,
     /// The ship's captain in a ship's channel: `/assign`'s default.
     pub captain: Option<AgentChoice>,
-    /// The ship's name, such as `Lyra`, for the command's description.
+    /// The ship's name, such as `Lark`, for the command's description.
     pub ship: Option<String>,
     /// Every fleet agent of the network, by nick.
     pub agents: Vec<AgentChoice>,

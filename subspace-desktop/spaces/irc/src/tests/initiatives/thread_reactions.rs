@@ -14,7 +14,7 @@ use crate::fixtures::{at, channel, network_id};
 use crate::hub::Hub;
 use crate::thread::MESSAGE_TAGS;
 
-const SHIP: &str = "#aurora-lyra";
+const SHIP: &str = "#aurora-lark";
 
 fn reaction(msgid: &str, value: &str, nick: &str) -> Update {
     let mut reaction =
@@ -42,7 +42,7 @@ fn reacted(cx: &mut TestAppContext) -> (Entity<crate::Irc>, Entity<Hub>, &mut Vi
             },
             reaction("ask1", "👍", "mira"),
             reaction("r1", "👀", "mira"),
-            reaction("r2", "🎉", "aurora-lyra"),
+            reaction("r2", "🎉", "aurora-lark"),
         ],
         cx,
     );
@@ -139,8 +139,8 @@ fn reacting_keeps_the_independent_reply_draft(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn stop_on_a_hidden_reply_targets_the_verified_running_agent(cx: &mut TestAppContext) {
     let (_, hub, cx) = ship(cx);
-    let verified = reply("aurora-lyra", "r1", "ask1", 6);
-    let mut unsigned = reply("aurora-lyra", "r2", "ask1", 7);
+    let verified = reply("aurora-lark", "r1", "ask1", 6);
+    let mut unsigned = reply("aurora-lark", "r2", "ask1", 7);
     unsigned.account = None;
     inject(
         &hub,
@@ -182,7 +182,7 @@ fn stop_on_a_hidden_reply_targets_the_verified_running_agent(cx: &mut TestAppCon
                 .is_none()
         );
         let button = window.find(stop.clone());
-        assert_eq!(button.label(), Some("Stop aurora-lyra"));
+        assert_eq!(button.label(), Some("Stop aurora-lark"));
         let add = window.find(format!("irc-line:{verified}:add-reaction"));
         assert_eq!(button.bounds().center().y, add.bounds().center().y);
         assert!(button.bounds().left() >= add.bounds().right());
@@ -208,10 +208,10 @@ fn a_settled_request_and_its_reply_keep_stop_disabled(cx: &mut TestAppContext) {
     settle(cx);
     let before = hub.read_with(cx, |hub, _| hub.sent().len());
     cx.update(|window, cx| {
-        assert_eq!(window.find(stop.clone()).label(), Some("Stop aurora-lyra"));
+        assert_eq!(window.find(stop.clone()).label(), Some("Stop aurora-lark"));
         assert_eq!(
             window.find(toolbar_stop.clone()).label(),
-            Some("Stop aurora-lyra")
+            Some("Stop aurora-lark")
         );
         window.click(toolbar_stop, cx);
         window.click(stop, cx);

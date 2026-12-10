@@ -161,23 +161,23 @@ mod tests {
     #[test]
     fn a_starbase_lists_only_its_own_fleet_s_captains() {
         let initiatives: Vec<MemberInitiative> = serde_json::from_value(json!([
-            initiative("aurora", &[("lyra", "aurora-lyra")]),
-            initiative("borealis", &[("vega", "borealis-vega")]),
+            initiative("aurora", &[("lark", "aurora-lark")]),
+            initiative("borealis", &[("vireo", "borealis-vireo")]),
         ]))
         .unwrap();
         let held: Vec<&MemberInitiative> = initiatives.iter().collect();
         let roster = Roster::for_initiatives(&held);
         let aurora = crate::live::fleet_id(&roster, "#aurora-starbase");
         assert_eq!(aurora, Some("aurora"));
-        assert!(captain(&roster, aurora, "aurora-lyra"));
-        assert!(captain(&roster, aurora, "AURORA-LYRA"), "any case");
+        assert!(captain(&roster, aurora, "aurora-lark"));
+        assert!(captain(&roster, aurora, "AURORA-LARK"), "any case");
         // Aurora's Fleet API may list a ship whose id is Borealis's captain.
         assert!(
-            !captain(&roster, aurora, "borealis-vega"),
+            !captain(&roster, aurora, "borealis-vireo"),
             "another fleet's"
         );
-        assert!(captain(&roster, Some("borealis"), "borealis-vega"));
-        assert!(!captain(&roster, None, "aurora-lyra"), "no fleet, no ships");
+        assert!(captain(&roster, Some("borealis"), "borealis-vireo"));
+        assert!(!captain(&roster, None, "aurora-lark"), "no fleet, no ships");
         assert!(
             !captain(&roster, aurora, "aurora-ghost"),
             "not in the roster"

@@ -375,7 +375,7 @@ describe.skipIf(!testDatabase)("usernames on registration", () => {
       ircTls: true,
     });
     expect(fleet.status).toBe(201);
-    const register = (ircNick: string | null, name = "Vega") =>
+    const register = (ircNick: string | null, name = "Vireo") =>
       api.call("/api/v1/agents", admin, "POST", {
         name,
         rank: "rearAdmiral",
@@ -392,34 +392,34 @@ describe.skipIf(!testDatabase)("usernames on registration", () => {
       ircNick: ["This IRC nick is reserved. Choose another."],
     });
     expect((await register("Guest-7")).status).toBe(400);
-    const created = await register("Vega-1");
+    const created = await register("Vireo-1");
     expect(created.status).toBe(201);
     const agent = await created.json();
-    expect(await stored(agent.userId)).toBe("Vega-1");
-    // A person now registering as Vega is given neither the agent's nick nor its name.
-    expect((await signIn({ given_name: "Vega", family_name: "Lyra" })).username).toBe("vegal");
-    expect((await signIn({ given_name: "Vega1" })).username).toBe("vega1");
+    expect(await stored(agent.userId)).toBe("Vireo-1");
+    // A person now registering as Vireo is given neither the agent's nick nor its name.
+    expect((await signIn({ given_name: "Vireo", family_name: "Lark" })).username).toBe("vireol");
+    expect((await signIn({ given_name: "Vireo1" })).username).toBe("vireo1");
 
     const edit = await api.call(`/api/v1/agents/${agent.userId}`, admin, "PUT", {
-      name: "Vega",
+      name: "Vireo",
       rank: "rearAdmiral",
       fleet: "username-fleet",
       defaultModel: "example-model",
       serviceTokenClientId: agent.serviceTokenClientId,
-      ircNick: "vega-two",
+      ircNick: "vireo-two",
       version: agent.version,
     });
     expect(edit.status).toBe(200);
-    expect(await stored(agent.userId)).toBe("vega-two");
+    expect(await stored(agent.userId)).toBe("vireo-two");
     // The trigger keeps the two in step even for a writer that sets only one of them.
-    await database.client.query("UPDATE users SET agent_irc_nick = 'Vega-3' WHERE id = $1", [
+    await database.client.query("UPDATE users SET agent_irc_nick = 'Vireo-3' WHERE id = $1", [
       agent.userId,
     ]);
-    expect(await stored(agent.userId)).toBe("Vega-3");
+    expect(await stored(agent.userId)).toBe("Vireo-3");
     await database.client.query("UPDATE users SET username = 'someone' WHERE id = $1", [
       agent.userId,
     ]);
-    expect(await stored(agent.userId)).toBe("Vega-3");
+    expect(await stored(agent.userId)).toBe("Vireo-3");
     await database.client.query("UPDATE users SET agent_irc_nick = NULL WHERE id = $1", [
       agent.userId,
     ]);

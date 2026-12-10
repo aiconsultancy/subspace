@@ -32,7 +32,7 @@ fn the_peek_holds_the_facts_the_list_read_gives() {
     assert_eq!(fact(&peek.facts, "Decided on"), Some("19 November 2026"));
     assert_eq!(
         fact(&peek.facts, "Made by"),
-        Some("aurora-lyra · captain · fixture-model (agent)")
+        Some("aurora-lark · captain · fixture-model (agent)")
     );
     assert_eq!(fact(&peek.facts, "Recorded by"), Some("local-operator"));
     assert_eq!(fact(&peek.facts, "Project"), Some("NAV · Navigation"));

@@ -19,18 +19,18 @@ fn the_tab_is_offered_in_verified_fleet_channels_only() {
         "aurora",
         vec![
             agent("admiral-vance", "rearAdmiral", Some("aurora-admiral"), None),
-            agent("aurora-lyra", "captain", Some("aurora-lyra"), Some("Lyra")),
+            agent("aurora-lark", "captain", Some("aurora-lark"), Some("Lark")),
         ],
         serde_json::json!({"starbaseChannel": "#aurora-starbase", "commandChannel": "#aurora-command"}),
     );
     let roster = Roster::new([&aurora]);
-    assert!(has_tab(&roster, &channel("#aurora-lyra")));
+    assert!(has_tab(&roster, &channel("#aurora-lark")));
     assert!(has_tab(&roster, &channel("#aurora-starbase")));
     assert!(has_tab(&roster, &channel("#aurora-command")));
     assert!(has_tab(&roster, &channel("#aurora-audit")));
     assert!(!has_tab(&roster, &channel("#lounge")));
     assert!(
-        !has_tab(&roster, &query("aurora-lyra")),
+        !has_tab(&roster, &query("aurora-lark")),
         "never a private conversation"
     );
 }

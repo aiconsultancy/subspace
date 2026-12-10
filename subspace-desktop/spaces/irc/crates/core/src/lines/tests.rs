@@ -141,15 +141,15 @@ fn a_sender_s_messages_within_five_minutes_share_one_header() {
 
 #[test]
 fn a_change_of_server_account_starts_a_new_group() {
-    let room = channel("#aurora-lyra");
+    let room = channel("#aurora-lark");
     let signed = |text: &str, minute: i64, account: Option<&str>| {
-        let mut line = message(&room, "aurora-lyra", text, minute);
+        let mut line = message(&room, "aurora-lark", text, minute);
         line.account = account.map(str::to_owned);
         line
     };
     let held = entries(vec![
-        signed("one", 0, Some("aurora-lyra")),
-        signed("two", 1, Some("Aurora-Lyra")),
+        signed("one", 0, Some("aurora-lark")),
+        signed("two", 1, Some("Aurora-Lark")),
         signed("three", 2, Some("mira")),
         signed("four", 3, None),
         signed("five", 4, None),

@@ -434,7 +434,7 @@ fixture on `IRC_TEST_LISTEN=127.0.0.1:16961`, a config that also joins
 of the roster's ships, and the steps
 `resize:1440,900;wait:9000;click:70,247;wait:5000;shot:status-replies`.
 
-![The ship's channel: mira's finished request reads "Done in 11 s · 3 replies ›" and her running one "aurora-lyra · Using a tool … working"; Ships lists castor, lyra, orion and vega; the inspector's tabs read Ship, Thread, People 6, and the Ship tab's card, Crew, In play here (each row with its title and state) and Here now start at the inspector body's text edge, as the other tabs do](evidence/status-replies.png)
+![The ship's channel: mira's finished request reads "Done in 11 s · 3 replies ›" and her running one "aurora-lark · Using a tool … working"; Ships lists castor, lark, ouzel and vireo; the inspector's tabs read Ship, Thread, People 6, and the Ship tab's card, Crew, In play here (each row with its title and state) and Here now start at the inspector body's text edge, as the other tabs do](evidence/status-replies.png)
 
 ![The Thread tab before a thread is chosen: one line saying to choose a message's replies or a request's status line](evidence/thread-prompt.png)
 

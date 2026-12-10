@@ -33,7 +33,7 @@ impl Name {
     }
 
     /// The one-line description beside it. `captain` names the ship whose
-    /// captain `/assign` assigns to by default, such as `Lyra`.
+    /// captain `/assign` assigns to by default, such as `Lark`.
     pub(crate) fn description(self, captain: Option<&str>) -> String {
         match (self, captain) {
             (Self::Assign, Some(ship)) => format!("Assign an issue to {ship}"),

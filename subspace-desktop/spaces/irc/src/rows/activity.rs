@@ -39,8 +39,8 @@ impl Activity {
         self.crew.map_or(!self.working.is_empty(), |busy| busy > 0)
     }
 
-    /// The dot's accessible name, such as `aurora-lyra: working` or, with
-    /// live data, `aurora-lyra: 3 crew working`.
+    /// The dot's accessible name, such as `aurora-lark: working` or, with
+    /// live data, `aurora-lark: 3 crew working`.
     pub(crate) fn label(&self) -> String {
         format!("{}: {}", self.captain, self.state())
     }
@@ -185,7 +185,7 @@ pub(crate) fn presence(presences: &HashMap<String, Presence>, nick: &str) -> Pre
 }
 
 /// A row's spoken name followed by what its mark says, if it has one, such
-/// as `lyra, 1 unread, aurora-lyra: working`.
+/// as `lark, 1 unread, aurora-lark: working`.
 pub(crate) fn spoken(base: &str, mark: Option<&str>) -> String {
     match mark {
         Some(mark) => format!("{base}, {mark}"),

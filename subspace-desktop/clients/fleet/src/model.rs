@@ -382,7 +382,7 @@ mod tests {
             "apiVersion": 1, "generatedAt": 5, "name": "Example", "future": {"x": 1},
             "admiral": {"id": "a", "name": "Admiral", "role": "rear_admiral",
                         "queue": {"queued": 2, "teleporting": 1}, "activity": "warping"},
-            "ships": [{"id": "s", "name": "Lyra", "available": true,
+            "ships": [{"id": "s", "name": "Lark", "available": true,
                        "captain": {"id": "s", "role": "navigator", "activity": "running"},
                        "crew": {"people": 3, "busy": 1, "queued": 2, "partial": true,
                                 "robots": 9}}]
@@ -405,7 +405,7 @@ mod tests {
     #[test]
     fn a_ship_detail_carries_its_ship_and_crew_work() {
         let detail: ShipDetail = serde_json::from_value(serde_json::json!({
-            "id": "s", "name": "Lyra", "available": true, "detailUpdatedAt": 9,
+            "id": "s", "name": "Lark", "available": true, "detailUpdatedAt": 9,
             "crewMembers": [{"id": "m", "name": "Wren", "activity": "running", "contexts": [
                 {"project": null, "activity": "idle", "current": null},
                 {"project": "nav", "activity": "running",
@@ -415,7 +415,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             (detail.ship.name.as_str(), detail.detail_updated_at),
-            ("Lyra", Some(9))
+            ("Lark", Some(9))
         );
         let task = detail.crew_members[0].current_task().unwrap();
         assert_eq!(
