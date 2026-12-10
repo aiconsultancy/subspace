@@ -599,6 +599,7 @@ impl ChannelsClient {
             let Ok(mut model) = self.inner.model.lock() else {
                 return Err(ChannelsError::RuntimeStopped);
             };
+            self.ensure_running()?;
             let marker = model.irc_state.mark_read(&key);
             model.snapshot_needed |= marker.is_some();
             marker
@@ -615,6 +616,7 @@ impl ChannelsClient {
             let Ok(mut model) = self.inner.model.lock() else {
                 return Err(ChannelsError::RuntimeStopped);
             };
+            self.ensure_running()?;
             let command = model.irc_state.older_history(&key, limit);
             model.snapshot_needed |= command.is_some();
             command
@@ -638,6 +640,18 @@ impl ChannelsClient {
 }
 
 impl ChannelsClient {
+    /// Checked before a change to the model that a command must follow, so
+    /// a stopped runtime leaves the model as it was.
+    fn ensure_running(&self) -> Result<(), ChannelsError> {
+        let running = !self.inner.stop.load(Ordering::SeqCst)
+            && self
+                .inner
+                .runtime
+                .lock()
+                .is_ok_and(|runtime| runtime.is_some());
+        running.then_some(()).ok_or(ChannelsError::RuntimeStopped)
+    }
+
     fn send_command(&self, command: Command) -> Result<(), ChannelsError> {
         let sent = {
             let Ok(guard) = self.inner.runtime.lock() else {
@@ -1606,6 +1620,59 @@ mod tests {
             .iter()
             .find(|buffer| buffer.key == bob())
             .map(|buffer| buffer.history_state)
+    }
+
+    #[test]
+    fn a_stopped_runtime_leaves_history_and_read_state_unchanged() {
+        let client = ChannelsClient::new();
+        let mut config = local_network_config(1);
+        config.auto_connect = false;
+        client.configure_networks(vec![config], vec![]).unwrap();
+        client
+            .open_query("local".to_owned(), "bob".to_owned())
+            .unwrap();
+        let deadline = Instant::now() + WAIT;
+        while history_state(&client.snapshot()).is_none() {
+            assert!(Instant::now() < deadline, "no query buffer");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let line: subspace_client_irc::Line = serde_json::from_value(serde_json::json!({
+            "buffer": {"network": "local", "target": {"Query": "bob"}},
+            "id": "m1",
+            "time": "2026-12-09T12:00:00Z",
+            "kind": "Privmsg",
+            "from": "bob",
+            "account": null,
+            "text": "hello",
+            "highlight": false,
+            "own": false,
+        }))
+        .unwrap();
+        {
+            let mut model = client.inner.model.lock().unwrap();
+            let generation = model.configs.values().next().unwrap().generation;
+            super::apply_updates(
+                &mut model,
+                vec![(
+                    Some(generation),
+                    subspace_client_irc::Update::Event(subspace_client_irc::Event::Line(line)),
+                )],
+                chrono::Utc::now(),
+            );
+        }
+        client.shutdown();
+        let before = client.snapshot();
+        assert!(matches!(
+            client.load_history(bob(), 50),
+            Err(ChannelsError::RuntimeStopped)
+        ));
+        assert!(matches!(
+            client.mark_read(bob()),
+            Err(ChannelsError::RuntimeStopped)
+        ));
+        assert_eq!(client.snapshot(), before);
+        let buffer = before.buffers.iter().find(|buffer| buffer.key == bob());
+        assert_eq!(buffer.map(|buffer| buffer.unread_count), Some(1));
     }
 
     #[test]
