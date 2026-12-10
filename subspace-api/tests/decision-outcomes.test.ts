@@ -162,23 +162,30 @@ test.skipIf(!testDatabase)(
         chatAnswerSource: evidence,
       };
       expect((await api.call(choiceStatus, captain.token, "PUT", answer)).status).toBe(403);
-      const agentAnswer = await api.call(
-        "/mcp",
-        ownerToken,
-        "POST",
-        {
-          jsonrpc: "2.0",
-          id: 1,
-          method: "tools/call",
-          params: {
-            name: "subspace_set_decision_status",
-            arguments: { decisionId: choice.id, ...answer },
+      const mcpAnswer = (token: string, args: Record<string, unknown>) =>
+        api!.call(
+          "/mcp",
+          token,
+          "POST",
+          {
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: { name: "subspace_set_decision_status", arguments: args },
           },
-        },
-        { Accept: "application/json, text/event-stream" },
-      );
-      expect(agentAnswer.status).toBe(200);
-      expect((await agentAnswer.json()).result).toMatchObject({ isError: true });
+          { Accept: "application/json, text/event-stream" },
+        );
+      for (const [token, version, status] of [
+        [captain.token, 1, 403],
+        [ownerToken, 42, 409],
+      ] as const) {
+        const refusal = await mcpAnswer(token, { decisionId: choice.id, ...answer, version });
+        expect(refusal.status).toBe(200);
+        expect((await refusal.json()).result).toMatchObject({
+          isError: true,
+          structuredContent: { status },
+        });
+      }
       expect(
         await (await api.call(`/api/v1/decisions/${choice.id}`, ownerToken)).json(),
       ).toMatchObject({ status: "proposed", version: 1 });

@@ -135,8 +135,12 @@ describe("canAnswerDecisionWith without an initiative policy", () => {
     expect(await canAnswer(captain, proposed({ recordedById: "captain", choices }))).toBe(false);
   });
 
-  test("refuses MCP answers to a decision with options", async () => {
-    expect(await canAnswer({ ...person, source: "mcp" }, proposed({ choices }))).toBe(false);
+  test("lets a person answer through their agent's MCP session, but not a fleet agent", async () => {
+    expect(await canAnswer({ ...person, source: "mcp" }, proposed({ choices }))).toBe(true);
+    expect(await canAnswer({ ...person, source: "mcp" }, proposed())).toBe(true);
+    const mcpCaptain = { ...captain, source: "mcp" as const };
+    expect(await canAnswer(mcpCaptain, proposed({ recordedById: "captain", choices }))).toBe(false);
+    expect(await canAnswer(mcpCaptain, proposed({ choices }))).toBe(false);
   });
 
   test("refuses decisions that are not proposed or sit on an archived project", async () => {

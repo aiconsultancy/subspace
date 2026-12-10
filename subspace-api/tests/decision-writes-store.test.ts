@@ -1243,6 +1243,69 @@ function contract(harness: Harness) {
       }),
     ));
 
+  test("a person answers through their agent's MCP session under the same rules, a fleet agent does not", () =>
+    harness((b) =>
+      Effect.gen(function* () {
+        const owner = yield* b.member(ids.owner, "mcp");
+        const captain = yield* b.member(ids.captain);
+        const mcpCaptain = yield* b.member(ids.captain, "mcp");
+        const choice = yield* b.create(captain, notesProposal);
+        expect(
+          yield* Effect.flip(
+            b.change(mcpCaptain, choice.id, {
+              status: "accepted",
+              selectedOptionId: "pilot",
+              version: 1,
+            }),
+          ),
+        ).toMatchObject({ status: 403, detail: "A person must resolve this decision." });
+        expect(
+          yield* Effect.flip(
+            b.change(owner, choice.id, { status: "accepted", selectedOptionId: "all", version: 9 }),
+          ),
+        ).toMatchObject({
+          status: 409,
+          detail: "The decision version is stale.",
+          currentVersion: 1,
+        });
+        expect(
+          yield* Effect.flip(
+            b.change(owner, choice.id, { status: "accepted", selectedOptionId: "all", version: 1 }),
+          ),
+        ).toMatchObject({ status: 400, detail: "Add notes for this option." });
+        expect(yield* b.decision(choice.id)).toMatchObject({ status: "proposed", version: 1 });
+        const accepted = yield* b.change(owner, choice.id, {
+          status: "accepted",
+          selectedOptionId: "all",
+          answerNotes: "Run every route.",
+          version: 1,
+        });
+        expect(accepted).toMatchObject({
+          status: "accepted",
+          selectedOptionId: "all",
+          answerNotes: "Run every route.",
+          acceptedByUserId: ids.owner,
+          madeBy: { userId: ids.owner, kind: "human" },
+          version: 2,
+        });
+        expect(
+          yield* Effect.flip(b.change(owner, choice.id, { status: "rejected", version: 1 })),
+        ).toMatchObject({
+          status: 409,
+          detail: "The decision version is stale.",
+          currentVersion: 2,
+        });
+        const plain = yield* b.create(captain, proposal({ title: "Keep the kiosk" }));
+        expect(
+          yield* Effect.flip(b.change(mcpCaptain, plain.id, { status: "accepted", version: 1 })),
+        ).toMatchObject({ status: 403 });
+        expect(yield* b.change(owner, plain.id, { status: "rejected", version: 1 })).toMatchObject({
+          status: "rejected",
+          rejectedByUserId: ids.owner,
+        });
+      }),
+    ));
+
   test("routes issue proposals to humans, records rejection comments and isolates withdrawal", () =>
     harness((b) =>
       Effect.gen(function* () {
