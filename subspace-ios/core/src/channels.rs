@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -61,6 +61,8 @@ pub enum ChannelsError {
     UnsupportedCommand,
     #[error("Conversation does not exist")]
     BufferNotFound,
+    #[error("Anchor line is no longer held")]
+    AnchorNotFound,
     #[error("Conversation is not a channel")]
     BufferNotAChannel,
 }
@@ -279,8 +281,9 @@ pub struct IrcBufferState {
     pub unread_count: u64,
     pub mention_count: u64,
     pub members: Vec<IrcMember>,
-    /// The newest line sequence held by the buffer, or 0 when it is empty.
-    pub newest_seq: i64,
+    /// The newest line sequence held by the buffer, or `None` when empty.
+    /// Treat it as an opaque line identity, not a position.
+    pub newest_seq: Option<i64>,
     pub history_state: IrcHistoryState,
 }
 
@@ -302,15 +305,19 @@ pub struct ChannelsSnapshot {
     pub buffers: Vec<IrcBufferState>,
 }
 
-/// Which lines a [`ChannelsClient::lines`] window returns, relative to a
-/// sequence the caller already holds.
+/// Which lines a [`ChannelsClient::lines`] window returns. `seq` is a line
+/// identity, not a position: windows are sliced from the entry the anchor
+/// names and come back in display order. An anchor that is no longer held
+/// returns [`ChannelsError::AnchorNotFound`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum IrcLineAnchor {
-    /// The most recent `limit` lines.
+    /// The most recent `limit` lines, in display order.
     Newest,
-    /// Up to `limit` lines immediately before `seq`, oldest first.
+    /// Up to `limit` lines displayed immediately before `seq`, in display
+    /// order.
     Before { seq: i64 },
-    /// Up to `limit` lines immediately after `seq`, oldest first.
+    /// Up to `limit` lines displayed immediately after `seq`, in display
+    /// order.
     After { seq: i64 },
 }
 
@@ -318,9 +325,13 @@ pub enum IrcLineAnchor {
 pub struct IrcBufferChange {
     /// The opaque buffer identity from [`IrcBufferState::id`].
     pub buffer_id: u64,
-    /// The buffer's newest line sequence after the change, or 0 when it is
-    /// empty. Fetch lines after the sequence the caller already holds.
-    pub newest_seq: i64,
+    /// The newest line sequence after the change, or `None` when empty.
+    /// Treat it as an identity, not a position.
+    pub newest_seq: Option<i64>,
+    /// Lines were inserted before the end (history, backfill or a replay), so
+    /// the app must refetch its visible window rather than catch up with
+    /// [`IrcLineAnchor::After`].
+    pub reset: bool,
 }
 
 /// What changed since the previous callback.
@@ -399,8 +410,14 @@ impl BufferIds {
 struct PendingChanges {
     reload: bool,
     state_changed: bool,
-    buffers: BTreeMap<u64, i64>,
+    buffers: BTreeMap<u64, PendingBuffer>,
     limit: usize,
+}
+
+#[derive(Clone, Copy, Default)]
+struct PendingBuffer {
+    newest_seq: Option<i64>,
+    reset: bool,
 }
 
 impl Default for PendingChanges {
@@ -425,7 +442,7 @@ impl PendingChanges {
         }
     }
 
-    fn buffer(&mut self, buffer_id: u64, newest_seq: i64) {
+    fn buffer(&mut self, buffer_id: u64, newest_seq: Option<i64>, reset: bool) {
         if self.reload {
             return;
         }
@@ -433,7 +450,9 @@ impl PendingChanges {
             self.reload();
             return;
         }
-        self.buffers.insert(buffer_id, newest_seq);
+        let pending = self.buffers.entry(buffer_id).or_default();
+        pending.newest_seq = newest_of(pending.newest_seq, newest_seq);
+        pending.reset |= reset;
     }
 
     fn reload(&mut self) {
@@ -450,9 +469,10 @@ impl PendingChanges {
         let state_changed = std::mem::take(&mut self.state_changed) || reload;
         let buffers = std::mem::take(&mut self.buffers)
             .into_iter()
-            .map(|(buffer_id, newest_seq)| IrcBufferChange {
+            .map(|(buffer_id, pending)| IrcBufferChange {
                 buffer_id,
-                newest_seq,
+                newest_seq: pending.newest_seq,
+                reset: pending.reset,
             })
             .collect();
         Some(ChannelsChange {
@@ -460,6 +480,15 @@ impl PendingChanges {
             state_changed,
             buffers,
         })
+    }
+}
+
+/// The larger of two optional line identities.
+fn newest_of(left: Option<i64>, right: Option<i64>) -> Option<i64> {
+    match (left, right) {
+        (Some(left), Some(right)) => Some(left.max(right)),
+        (Some(left), None) => Some(left),
+        (None, right) => right,
     }
 }
 
@@ -765,11 +794,7 @@ impl ChannelsClient {
             };
             self.ensure_running()?;
             let marker = model.irc_state.mark_read(&key);
-            let newest_seq = model
-                .irc_state
-                .buffer(&key)
-                .map(newest_seq)
-                .unwrap_or_default();
+            let newest_seq = model.irc_state.buffer(&key).and_then(newest_seq);
             (marker, newest_seq)
         };
         if let Some(time) = marker {
@@ -779,7 +804,7 @@ impl ChannelsClient {
             })?;
         }
         if marker.is_some() {
-            record_buffer(&self.inner, buffer, newest_seq);
+            record_buffer(&self.inner, buffer, newest_seq, false);
             record_state(&self.inner);
         }
         Ok(())
@@ -825,14 +850,14 @@ impl ChannelsClient {
         let Some(buffer) = model.irc_state.buffer(&key) else {
             return Err(ChannelsError::BufferNotFound);
         };
-        Ok(convert_window(
+        convert_window(
             &model.irc_state,
             &model.reactions,
             &key,
             buffer,
             anchor,
             limit,
-        ))
+        )
     }
 
     pub fn snapshot(&self) -> ChannelsSnapshot {
@@ -1004,9 +1029,9 @@ fn record_state(inner: &ClientInner) {
     wake_delivery(inner);
 }
 
-fn record_buffer(inner: &ClientInner, buffer_id: u64, newest_seq: i64) {
+fn record_buffer(inner: &ClientInner, buffer_id: u64, newest_seq: Option<i64>, reset: bool) {
     if let Ok(mut pending) = inner.pending.lock() {
-        pending.buffer(buffer_id, newest_seq);
+        pending.buffer(buffer_id, newest_seq, reset);
     }
     wake_delivery(inner);
 }
@@ -1126,9 +1151,9 @@ fn process_updates(inner: &ClientInner, updates: Vec<(Option<u64>, Update)>) {
             changed
                 .buffers
                 .iter()
-                .map(|key| {
-                    let newest_seq = irc_state.buffer(key).map(newest_seq).unwrap_or_default();
-                    (ids.id(key), newest_seq)
+                .map(|(key, reset)| {
+                    let newest_seq = irc_state.buffer(key).and_then(newest_seq);
+                    (ids.id(key), newest_seq, *reset)
                 })
                 .collect::<Vec<_>>()
         };
@@ -1143,8 +1168,8 @@ fn process_updates(inner: &ClientInner, updates: Vec<(Option<u64>, Update)>) {
     if changed {
         record_state(inner);
     }
-    for (key, newest_seq) in buffers {
-        record_buffer(inner, key, newest_seq);
+    for (key, newest_seq, reset) in buffers {
+        record_buffer(inner, key, newest_seq, reset);
     }
 }
 
@@ -1216,7 +1241,9 @@ fn notify_observer(inner: &ClientInner, change: ChannelsChange) {
 #[derive(Default)]
 struct Changed {
     changed: bool,
-    buffers: Vec<BufferKey>,
+    /// Changed buffers by key, with whether lines were inserted before the
+    /// end. Unique keys also keep a batch from scanning a buffer twice.
+    buffers: BTreeMap<BufferKey, bool>,
 }
 
 fn apply_updates(
@@ -1250,6 +1277,12 @@ fn apply_updates(
         // Typing lives in the model but not in the snapshot or line windows,
         // so its changes are not reported.
         let typing = matches!(&update, Update::Event(Event::Typing { .. }));
+        // History, backfill and a replay insert lines before the end, so an
+        // existing window can no longer catch up with `After`.
+        let reset = matches!(
+            &update,
+            Update::Event(Event::History { .. } | Event::Backfill { .. } | Event::Around { .. })
+        );
         let reactions = model.reactions.entry(network).or_default();
         let applied = match update {
             Update::Event(event) => {
@@ -1267,7 +1300,7 @@ fn apply_updates(
         }
         changed.changed = true;
         if let Some(buffer) = buffer {
-            changed.buffers.push(buffer);
+            *changed.buffers.entry(buffer).or_insert(false) |= reset;
         }
     }
     changed
@@ -1478,14 +1511,10 @@ fn convert_buffer_key(buffer: IrcBufferKey) -> Result<BufferKey, ChannelsError> 
     })
 }
 
-/// The newest line sequence in `buffer`, or 0 when it holds no lines.
-fn newest_seq(buffer: &Buffer) -> i64 {
-    buffer
-        .entries
-        .iter()
-        .map(|entry| entry.seq)
-        .max()
-        .unwrap_or_default()
+/// The newest line identity in `buffer`, in display order, or `None` when
+/// it holds no lines.
+fn newest_seq(buffer: &Buffer) -> Option<i64> {
+    buffer.entries.back().map(|entry| entry.seq)
 }
 
 fn build_snapshot(model: &mut ChannelsModel) -> ChannelsSnapshot {
@@ -1543,8 +1572,10 @@ fn convert_buffer(id: u64, key: &BufferKey, buffer: &Buffer) -> IrcBufferState {
     }
 }
 
-/// A window of visible lines, ascending by sequence. Folded lines are
-/// skipped, as are the reactions of the buffered entries they hide.
+/// A window of visible lines in display order. Folded lines are skipped, as
+/// are the reactions of the buffered entries they hide. The anchor is a line
+/// identity; its position in the buffer decides the slice, so an insertion in
+/// the middle cannot shift the page.
 fn convert_window(
     state: &IrcState,
     reactions: &BTreeMap<NetworkId, Reactions>,
@@ -1552,41 +1583,43 @@ fn convert_window(
     buffer: &Buffer,
     anchor: IrcLineAnchor,
     limit: usize,
-) -> Vec<IrcTranscriptLine> {
+) -> Result<Vec<IrcTranscriptLine>, ChannelsError> {
     let shown = reactions
         .get(&key.network)
         .map(|reactions| reactions.shown(key, buffer))
         .unwrap_or_default();
     let unread = buffer.shown_unread();
     let mentions = buffer_mentions(state, key, buffer);
-    let visible = buffer
+    let visible: Vec<&Entry> = buffer
         .entries
         .iter()
-        .filter(|entry| !buffer.folded.contains(&entry.seq));
-    let selected: Vec<&Entry> = match anchor {
-        IrcLineAnchor::Newest => tail(visible, limit),
-        IrcLineAnchor::Before { seq } => tail(visible.filter(|entry| entry.seq < seq), limit),
-        IrcLineAnchor::After { seq } => visible
-            .filter(|entry| entry.seq > seq)
-            .take(limit)
-            .collect(),
+        .filter(|entry| !buffer.folded.contains(&entry.seq))
+        .collect();
+    let selected: &[&Entry] = match anchor {
+        IrcLineAnchor::Newest => &visible[visible.len().saturating_sub(limit)..],
+        IrcLineAnchor::Before { seq } => {
+            let at = position(&visible, seq)?;
+            &visible[at.saturating_sub(limit)..at]
+        }
+        IrcLineAnchor::After { seq } => {
+            let at = position(&visible, seq)?;
+            let start = at + 1;
+            &visible[start..(start + limit).min(visible.len())]
+        }
     };
-    selected
-        .into_iter()
+    Ok(selected
+        .iter()
         .map(|entry| convert_entry(entry, unread.contains(&entry.seq), &mentions, &shown))
-        .collect()
+        .collect())
 }
 
-/// The last `limit` entries, keeping their ascending order.
-fn tail<'a>(entries: impl IntoIterator<Item = &'a Entry>, limit: usize) -> Vec<&'a Entry> {
-    let mut kept = VecDeque::new();
-    for entry in entries {
-        if kept.len() == limit {
-            kept.pop_front();
-        }
-        kept.push_back(entry);
-    }
-    kept.into()
+/// The display position of the line identity `seq`, or an error when that
+/// line is no longer held.
+fn position(visible: &[&Entry], seq: i64) -> Result<usize, ChannelsError> {
+    visible
+        .iter()
+        .position(|entry| entry.seq == seq)
+        .ok_or(ChannelsError::AnchorNotFound)
 }
 
 fn buffer_mentions(state: &IrcState, key: &BufferKey, buffer: &Buffer) -> Mentions {
@@ -2537,7 +2570,7 @@ mod tests {
             IrcTarget::Channel {
                 name: "#general".to_owned(),
             },
-            |buffer| buffer.newest_seq >= 1,
+            |buffer| buffer.newest_seq.is_some_and(|seq| seq >= 1),
         );
         observer.wait_for(1);
 
@@ -2602,15 +2635,14 @@ mod tests {
             IrcTarget::Channel {
                 name: "#general".to_owned(),
             },
-            |buffer| buffer.newest_seq >= 6,
+            |buffer| buffer.newest_seq.is_some_and(|seq| seq >= 6),
         );
 
         release_tx.send(()).unwrap();
         observer.wait_until(|change| {
-            change
-                .buffers
-                .iter()
-                .any(|buffer| buffer.buffer_id == channel && buffer.newest_seq >= 6)
+            change.buffers.iter().any(|buffer| {
+                buffer.buffer_id == channel && buffer.newest_seq.is_some_and(|seq| seq >= 6)
+            })
         });
 
         client.shutdown();
@@ -2681,7 +2713,7 @@ mod tests {
                 .cloned()
         };
         let joined = observer.wait_for_snapshot(&client, |snap| {
-            channel(snap).is_some_and(|buffer| buffer.newest_seq >= 1)
+            channel(snap).is_some_and(|buffer| buffer.newest_seq.is_some_and(|seq| seq >= 1))
         });
         let id = channel(&joined).unwrap().id;
 
@@ -2692,7 +2724,7 @@ mod tests {
             )
             .unwrap();
         let after = observer.wait_for_snapshot(&client, |snap| {
-            channel(snap).is_some_and(|buffer| buffer.newest_seq >= 2)
+            channel(snap).is_some_and(|buffer| buffer.newest_seq.is_some_and(|seq| seq >= 2))
         });
         let buffer = channel(&after).unwrap();
         assert_eq!(buffer.id, id, "a case-only echo must keep the buffer id");
@@ -2804,21 +2836,163 @@ mod tests {
     }
 
     #[test]
+    fn backfilled_windows_keep_display_order() {
+        let observer = Arc::new(TestObserver::new());
+        let client = ChannelsClient::new().unwrap();
+        client.set_observer(Some(Box::new(SharedObserver(Arc::clone(&observer)))));
+        let mut config = local_network_config(1);
+        config.auto_connect = false;
+        client.configure_networks(vec![config], vec![]).unwrap();
+        client
+            .open_query("local".to_owned(), "bob".to_owned())
+            .unwrap();
+        let target = IrcTarget::Query {
+            nick: "bob".to_owned(),
+        };
+        let id = wait_for_buffer_id(&client, target.clone(), |_| true);
+        assert_eq!(
+            client
+                .snapshot()
+                .buffers
+                .into_iter()
+                .find(|buffer| buffer.id == id)
+                .unwrap()
+                .newest_seq,
+            None,
+            "an empty buffer has no newest line"
+        );
+
+        let generation = client
+            .inner
+            .model
+            .lock()
+            .unwrap()
+            .configs
+            .values()
+            .next()
+            .unwrap()
+            .generation;
+        let key = super::convert_buffer_key(IrcBufferKey {
+            network_id: "local".to_owned(),
+            target: target.clone(),
+        })
+        .unwrap();
+        let line = |msgid: &str, time: &str, text: &str| -> subspace_client_irc::Line {
+            serde_json::from_value(serde_json::json!({
+                "buffer": {"network": "local", "target": {"Query": "bob"}},
+                "id": msgid,
+                "time": time,
+                "kind": "Privmsg",
+                "from": "bob",
+                "account": null,
+                "text": text,
+                "highlight": false,
+                "own": false,
+            }))
+            .unwrap()
+        };
+        for n in 1..=5 {
+            super::process_updates(
+                &client.inner,
+                vec![(
+                    Some(generation),
+                    subspace_client_irc::Update::Event(subspace_client_irc::Event::Line(line(
+                        &format!("live-{n}"),
+                        &format!("2026-12-09T10:00:0{n}.000Z"),
+                        &format!("live-{n}"),
+                    ))),
+                )],
+            );
+        }
+        super::process_updates(
+            &client.inner,
+            vec![(
+                Some(generation),
+                subspace_client_irc::Update::Event(subspace_client_irc::Event::Backfill {
+                    buffer: key,
+                    lines: vec![
+                        line("back-0", "2026-12-09T09:59:00.000Z", "back-0"),
+                        line("back-2", "2026-12-09T10:00:02.500Z", "back-2"),
+                    ],
+                }),
+            )],
+        );
+        observer.wait_until(|change| {
+            change
+                .buffers
+                .iter()
+                .any(|buffer| buffer.buffer_id == id && buffer.reset)
+        });
+
+        let full = client.lines(id, IrcLineAnchor::Newest, 100).unwrap();
+        let texts: Vec<&str> = full.iter().map(|line| line.plain_text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "back-0", "live-1", "live-2", "back-2", "live-3", "live-4", "live-5"
+            ],
+            "lines come back in display order"
+        );
+        assert!(
+            full.windows(2)
+                .all(|pair| pair[0].timestamp_epoch_secs <= pair[1].timestamp_epoch_secs)
+        );
+
+        // Page backwards with a limit smaller than the buffer, then forwards.
+        let mut before = Vec::new();
+        let mut anchor = full.last().unwrap().seq;
+        loop {
+            let page = client
+                .lines(id, IrcLineAnchor::Before { seq: anchor }, 2)
+                .unwrap();
+            if page.is_empty() {
+                break;
+            }
+            anchor = page[0].seq;
+            for line in page.into_iter().rev() {
+                before.insert(0, line);
+            }
+        }
+        before.push(full.last().unwrap().clone());
+        assert_eq!(before, full, "Before paging must return every line once");
+
+        let mut after = Vec::new();
+        let mut anchor = full[0].seq;
+        loop {
+            let page = client
+                .lines(id, IrcLineAnchor::After { seq: anchor }, 2)
+                .unwrap();
+            if page.is_empty() {
+                break;
+            }
+            anchor = page.last().unwrap().seq;
+            after.extend(page);
+        }
+        assert_eq!(after, full[1..], "After paging must return every line once");
+
+        assert!(matches!(
+            client.lines(id, IrcLineAnchor::Before { seq: i64::MIN }, 2),
+            Err(ChannelsError::AnchorNotFound)
+        ));
+        client.shutdown();
+    }
+
+    #[test]
     fn pending_changes_coalesce_and_reload_on_overflow() {
         let mut pending = super::PendingChanges {
             limit: 1,
             ..super::PendingChanges::default()
         };
-        pending.buffer(1, 1);
-        pending.buffer(1, 5);
+        pending.buffer(1, Some(1), false);
+        pending.buffer(1, Some(5), false);
         let coalesced = pending.take().unwrap();
         assert!(!coalesced.reload);
         assert_eq!(coalesced.buffers.len(), 1);
         assert_eq!(coalesced.buffers[0].buffer_id, 1);
-        assert_eq!(coalesced.buffers[0].newest_seq, 5);
+        assert_eq!(coalesced.buffers[0].newest_seq, Some(5));
 
-        pending.buffer(2, 1);
-        pending.buffer(3, 1);
+        pending.buffer(2, Some(1), false);
+        pending.buffer(3, Some(1), false);
         let overflow = pending.take().unwrap();
         assert!(overflow.reload, "overflow must ask the observer to reload");
         assert!(overflow.state_changed);
@@ -2954,7 +3128,7 @@ mod tests {
             chrono::Utc::now(),
         );
         assert!(current.changed);
-        assert!(current.buffers.iter().any(|buffer| buffer == &key));
+        assert!(current.buffers.contains_key(&key));
         assert!(model.irc_state.buffer(&key).unwrap().joined);
     }
 
@@ -3352,7 +3526,7 @@ mod tests {
         );
 
         let channel = wait_for_buffer_id(&client, channel_key.target.clone(), |buffer| {
-            buffer.newest_seq >= 2
+            buffer.newest_seq.is_some_and(|seq| seq >= 2)
         });
         observer.wait_for_lines(&client, channel, |lines| {
             lines
@@ -3372,7 +3546,7 @@ mod tests {
             .unwrap();
         assert_eq!(buffer.id, channel);
         assert!(buffer.joined);
-        assert!(buffer.newest_seq >= 2);
+        assert!(buffer.newest_seq.is_some_and(|seq| seq >= 2));
 
         let window = client.lines(channel, IrcLineAnchor::Newest, 50).unwrap();
         let line = window

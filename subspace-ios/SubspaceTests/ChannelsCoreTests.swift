@@ -149,7 +149,7 @@ final class ChannelsCoreTests: XCTestCase {
         XCTAssertTrue(state.joined)
         XCTAssertEqual(state.unreadCount, 1)
         XCTAssertEqual(state.mentionCount, 1)
-        XCTAssertGreaterThanOrEqual(state.newestSeq, line.seq)
+        XCTAssertEqual(state.newestSeq, line.seq)
 
         let outcome = try await client.sendMessage(
             buffer: channel.id,
