@@ -100,7 +100,10 @@ retry or manage the lifecycle budget; `PairingModel` does.
   later pairing is confirmed.
 - A `device-revoked` answer while pairing concerns only the pending key: the
   app deletes that key and the pending record, and never the confirmed
-  identity, even when the confirmed record cannot be read. With a confirmed
+  identity, even when the confirmed record cannot be read. The key is listed
+  as abandoned before the record goes and unlisted once its deletion succeeds,
+  so a failed deletion keeps a reference on disk across restarts; the next
+  confirmed pairing or **Unpair** deletes it. With a confirmed
   identity it stays paired. The unsigned profile call never wipes anything. **Unpair** in
   Settings asks the API to revoke the device when reachable and removes local
   data either way.

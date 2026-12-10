@@ -77,6 +77,7 @@ protocol PairingIdentityStore: Sendable {
 
     func loadAbandonedKeyReferences() throws -> [String]
     func addAbandonedKeyReference(_ reference: String) throws
+    func removeAbandonedKeyReference(_ reference: String) throws
     func clearAbandonedKeyReferences() throws
 
     func wipeAll() throws
@@ -211,6 +212,13 @@ final class KeychainPairingIdentityStore: PairingIdentityStore, @unchecked Senda
         }
     }
 
+    func removeAbandonedKeyReference(_ reference: String) throws {
+        let existing = try loadAbandonedKeyReferences()
+        if existing.contains(reference) {
+            try saveJSON(existing.filter { $0 != reference }, account: Account.abandonedKeyRefs)
+        }
+    }
+
     func clearAbandonedKeyReferences() throws {
         try deleteItem(account: Account.abandonedKeyRefs)
     }
@@ -321,6 +329,10 @@ final class InMemoryPairingIdentityStore: PairingIdentityStore, @unchecked Senda
                 abandonedKeyReferences.append(reference)
             }
         }
+    }
+
+    func removeAbandonedKeyReference(_ reference: String) throws {
+        lock.withLock { abandonedKeyReferences.removeAll { $0 == reference } }
     }
 
     func clearAbandonedKeyReferences() throws {

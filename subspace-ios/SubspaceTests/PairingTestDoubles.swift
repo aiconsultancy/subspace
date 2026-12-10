@@ -217,6 +217,7 @@ final class FailingPairingIdentityStore: PairingIdentityStore, @unchecked Sendab
     }
     func loadAbandonedKeyReferences() throws -> [String] { try inner.loadAbandonedKeyReferences() }
     func addAbandonedKeyReference(_ reference: String) throws { try inner.addAbandonedKeyReference(reference) }
+    func removeAbandonedKeyReference(_ reference: String) throws { try inner.removeAbandonedKeyReference(reference) }
     func clearAbandonedKeyReferences() throws { try inner.clearAbandonedKeyReferences() }
 
     func wipeAll() throws {

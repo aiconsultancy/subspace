@@ -108,12 +108,25 @@ extension PairingModel {
             } catch {
                 recordsReadable = false
             }
+        } else {
+            // The pending record is these keys' only other reference: list them durably first,
+            // so a failed deletion still leaves a reference on disk after the record goes.
+            for reference in references {
+                do {
+                    try store.addAbandonedKeyReference(reference)
+                } catch {
+                    recordsReadable = false
+                }
+            }
         }
 
         var remaining = Set<String>()
         for reference in references {
             do {
                 try await service.deleteDeviceKey(reference: reference)
+                if cleanup.scope == .pendingRecord {
+                    try? store.removeAbandonedKeyReference(reference)
+                }
             } catch {
                 remaining.insert(reference)
             }

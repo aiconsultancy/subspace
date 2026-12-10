@@ -37,6 +37,7 @@ final class FakePairingService: PairingService, @unchecked Sendable {
     var onFetchProfile: (@Sendable () async -> Void)?
     var onRedeemInvite: (@Sendable () async -> Void)?
     var onDeleteDeviceKey: (@Sendable (String) async -> Void)?
+    var keyPrefix = "fake-key"
     /// Key references whose deletion the Keychain does not confirm.
     var failingKeyDeletions: Set<String> = []
 
@@ -84,7 +85,7 @@ final class FakePairingService: PairingService, @unchecked Sendable {
         lock.withLock {
             keyCounter += 1
             return DeviceKeyMaterial(
-                keyReference: "fake-key-\(keyCounter)",
+                keyReference: "\(keyPrefix)-\(keyCounter)",
                 certificate: "fake-certificate-\(keyCounter)",
                 storedInSecureEnclave: false
             )

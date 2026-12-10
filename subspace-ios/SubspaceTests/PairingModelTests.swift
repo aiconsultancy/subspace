@@ -757,6 +757,54 @@ final class PairingModelTests: XCTestCase {
         XCTAssertEqual(service.deletedKeyReferences, ["fake-key-1"])
     }
 
+    func testRevokedReplacementKeyStaysReferencedAcrossARestart() async throws {
+        let previous = pairingTestConfirmed(keyReference: "previous-key")
+        let store = InMemoryPairingIdentityStore(confirmedIdentity: previous)
+        let service = FakePairingService(confirmOutcomes: [.deviceRevoked(apiDate: baseNow)])
+        service.failingKeyDeletions = ["fake-key-1"]
+        let model = pairingTestModel(service: service, store: store)
+
+        await model.openLink(makeLink())
+        await model.approveLink(try XCTUnwrap(model.linkAwaitingApproval))?.value
+
+        guard case .cleanupFailed = model.state else {
+            return XCTFail("Expected cleanup state, got \(model.state)")
+        }
+        XCTAssertNil(try store.loadPendingRecord())
+        XCTAssertEqual(try store.loadAbandonedKeyReferences(), ["fake-key-1"])
+
+        // Restart: the in-memory cleanup is gone, but the key is still referenced on disk and is
+        // deleted with the other abandoned keys once a later pairing is confirmed.
+        let restartedService = FakePairingService()
+        restartedService.keyPrefix = "restarted-key"
+        let restarted = pairingTestModel(service: restartedService, store: store)
+        await restarted.restoreOnLaunch()
+        XCTAssertEqual(restarted.state, .paired(previous))
+        XCTAssertEqual(try store.loadAbandonedKeyReferences(), ["fake-key-1"])
+
+        await restarted.openLink(makeLink())
+        await restarted.approveLink(try XCTUnwrap(restarted.linkAwaitingApproval))?.value
+        XCTAssertTrue(restartedService.deletedKeyReferences.contains("fake-key-1"))
+        XCTAssertTrue(try store.loadAbandonedKeyReferences().isEmpty)
+    }
+
+    func testTryAgainDeletesTheRevokedKeyAndItsDurableReference() async throws {
+        let previous = pairingTestConfirmed(keyReference: "previous-key")
+        let store = InMemoryPairingIdentityStore(confirmedIdentity: previous)
+        let service = FakePairingService(confirmOutcomes: [.deviceRevoked(apiDate: baseNow)])
+        service.failingKeyDeletions = ["fake-key-1"]
+        let model = pairingTestModel(service: service, store: store)
+
+        await model.openLink(makeLink())
+        await model.approveLink(try XCTUnwrap(model.linkAwaitingApproval))?.value
+        service.failingKeyDeletions = []
+        await model.retryCleanup()
+
+        XCTAssertEqual(model.state, .paired(previous))
+        XCTAssertEqual(service.deletedKeyReferences, ["fake-key-1"])
+        XCTAssertTrue(try store.loadAbandonedKeyReferences().isEmpty)
+    }
+
     func testUnsignedProfileRevocationNeverWipes() async throws {
         let previous = pairingTestConfirmed(keyReference: "previous-key")
         let service = FakePairingService(profileOutcomes: [.deviceRevoked(apiDate: baseNow)])
