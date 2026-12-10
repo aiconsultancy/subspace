@@ -45,6 +45,23 @@ final class ChannelsViewModel {
         return buffer.kind == .directMessage || (buffer.kind == .channel && buffer.joined)
     }
 
+    // The draft whose send may or may not have been delivered, per
+    // conversation. The same draft is not offered for sending again, and the
+    // notice stays until the next send from that conversation.
+    private var uncertainDrafts: [String: String] = [:]
+
+    func sendIsUncertain(_ bufferID: String) -> Bool {
+        uncertainDrafts[bufferID] != nil
+    }
+
+    func canSubmit(_ bufferID: String) -> Bool {
+        let draft = drafts[bufferID, default: ""]
+        return canSend(bufferID)
+            && !sendingBuffers.contains(bufferID)
+            && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && uncertainDrafts[bufferID] != draft
+    }
+
     func observe() async {
         for await snapshot in service.snapshots() {
             if Task.isCancelled { break }
@@ -64,23 +81,34 @@ final class ChannelsViewModel {
     func send(_ bufferID: String) async {
         let draft = drafts[bufferID, default: ""]
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !sendingBuffers.contains(bufferID), canSend(bufferID) else { return }
+        guard canSubmit(bufferID) else { return }
         sendingBuffers.insert(bufferID)
+        uncertainDrafts.removeValue(forKey: bufferID)
         defer { sendingBuffers.remove(bufferID) }
+        // A reply target from another conversation is never sent.
+        let reply = replyingTo.flatMap { target in
+            buffer(bufferID)?.lines.contains { $0.id == target.id } == true ? target : nil
+        }
+        let outcome: ChannelSendOutcome
         do {
-            // A reply target from another conversation is never sent.
-            let reply = replyingTo.flatMap { target in
-                buffer(bufferID)?.lines.contains { $0.id == target.id } == true ? target : nil
-            }
-            let replyID = reply?.messageID
-            try await service.send(text, to: bufferID, replyTo: replyID)
+            outcome = try await service.send(text, to: bufferID, replyTo: reply?.messageID)
+        } catch {
+            outcome = .failed
+        }
+        switch outcome {
+        case .sent:
             if drafts[bufferID] == draft {
                 drafts.removeValue(forKey: bufferID)
                 if let reply, replyingTo?.id == reply.id { replyingTo = nil }
             }
             error = nil
-        } catch {
-            self.error = "Could not send the message. Try again."
+        case .failed:
+            error = "Could not send the message. Try again."
+        case .uncertain:
+            // It may have been delivered: keep the draft, but never resend it
+            // as if it had failed.
+            uncertainDrafts[bufferID] = draft
+            error = nil
         }
     }
 

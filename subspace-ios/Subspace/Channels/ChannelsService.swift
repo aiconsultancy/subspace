@@ -68,6 +68,11 @@ struct ChannelBufferKey: Hashable, Sendable {
 enum ChannelHistoryState: Sendable, Equatable { case idle, loading, complete }
 enum ChannelConnectionStatus: Sendable, Equatable { case disconnected, connecting, registering, connected, reconnecting, failed }
 
+// How a send ended. `uncertain` means the connection failed before the result
+// was known: the message may have been delivered, so it must not be retried
+// as if it had failed.
+enum ChannelSendOutcome: Sendable, Equatable { case sent, failed, uncertain }
+
 struct ChannelBuffer: Identifiable, Sendable, Equatable {
     typealias Kind = ChannelBufferKey.Kind
     var key: ChannelBufferKey
@@ -99,7 +104,7 @@ protocol ChannelsService: AnyObject {
     // The consumer needs the latest complete state, not an event backlog.
     // Adapters and fakes use bufferingNewest(1).
     func snapshots() -> AsyncStream<ChannelSnapshot>
-    func send(_ text: String, to bufferID: String, replyTo: String?) async throws
+    func send(_ text: String, to bufferID: String, replyTo: String?) async throws -> ChannelSendOutcome
     func addReaction(_ emoji: String, messageID: String, in bufferID: String) async throws
     func removeReaction(_ emoji: String, messageID: String, in bufferID: String) async throws
     func join(_ name: String, on networkID: String) async throws

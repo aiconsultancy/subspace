@@ -17,6 +17,12 @@ use subspace_irc_core::reactions::{Reactions, react};
 use subspace_irc_core::state::{Buffer, Entry, HistoryState, IrcState, Network};
 use subspace_irc_core::styled::{self, Colour, RunStyle, Styled};
 
+mod sign_in;
+#[cfg(test)]
+mod sign_in_tests;
+
+pub use sign_in::{IrcCredentialError, IrcCredentialProvider, IrcIssuedLogin};
+
 const PUMP_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
@@ -88,24 +94,6 @@ pub enum NetworkPath {
     Embedded { socks_host: String, socks_port: u16 },
 }
 
-/// Secret-bearing SASL PLAIN credentials for one IRC network.
-///
-/// Never log or persist this record outside Keychain-backed storage.
-#[derive(Clone, PartialEq, Eq, uniffi::Record)]
-pub struct IrcSaslCredentials {
-    pub username: String,
-    pub password: String,
-}
-
-impl std::fmt::Debug for IrcSaslCredentials {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("IrcSaslCredentials")
-            .field("username", &self.username)
-            .field("password", &"***")
-            .finish()
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct IrcNetworkConfig {
     pub id: String,
@@ -117,7 +105,10 @@ pub struct IrcNetworkConfig {
     pub alt_nicks: Vec<String>,
     pub username: String,
     pub realname: String,
-    pub sasl: Option<IrcSaslCredentials>,
+    /// Sign in with SASL PLAIN, using a login the client's
+    /// [`IrcCredentialProvider`] issues for each dial. The server must
+    /// accept it before the network registers.
+    pub sasl: bool,
     pub channels: Vec<String>,
     pub auto_connect: bool,
     pub highlights: Vec<String>,
@@ -150,6 +141,13 @@ pub enum IrcConnectionStatus {
         attempt: u32,
         delay_secs: u64,
         error: String,
+    },
+    /// The server refused the issued sign-in. The network left before
+    /// registering, told the provider, and redials with a fresh login
+    /// after `delay_secs`.
+    SignInRefused {
+        attempt: u32,
+        delay_secs: u64,
     },
     Failed {
         error: String,
@@ -541,6 +539,7 @@ struct ClientInner {
     model: Mutex<ChannelsModel>,
     pending_sends: Mutex<BTreeMap<u64, PendingSend>>,
     next_send: AtomicU64,
+    credentials: sign_in::ProviderSlot,
     delivery: Mutex<DeliveryState>,
     stop: AtomicBool,
     wake: (Mutex<bool>, Condvar),
@@ -620,6 +619,24 @@ impl ChannelsClient {
         wake_delivery(&self.inner);
     }
 
+    /// Sets or clears the provider of SASL logins for networks configured
+    /// with `sasl`. A network that dials without one retries later. The
+    /// provider is released on shutdown.
+    pub fn set_credential_provider(&self, provider: Option<Box<dyn IrcCredentialProvider>>) {
+        let provider: Option<Arc<dyn IrcCredentialProvider>> = provider.map(Arc::from);
+        let replaced = {
+            let Ok(mut slot) = self.inner.credentials.lock() else {
+                return;
+            };
+            if self.inner.stop.load(Ordering::SeqCst) {
+                provider
+            } else {
+                std::mem::replace(&mut *slot, provider)
+            }
+        };
+        drop(replaced);
+    }
+
     pub fn configure_networks(
         &self,
         configs: Vec<IrcNetworkConfig>,
@@ -628,7 +645,7 @@ impl ChannelsClient {
         self.ensure_running()?;
         let mut converted: Vec<NetworkConfig> = configs
             .into_iter()
-            .map(convert_network_config)
+            .map(|config| convert_network_config(config, &self.inner.credentials))
             .collect::<Result<Vec<_>, _>>()?;
         let mut ids = std::collections::BTreeSet::new();
         if !converted.iter().all(|config| ids.insert(config.id.clone())) {
@@ -975,6 +992,7 @@ impl ChannelsClient {
                 model: Mutex::new(ChannelsModel::default()),
                 pending_sends: Mutex::new(BTreeMap::new()),
                 next_send: AtomicU64::new(0),
+                credentials: sign_in::ProviderSlot::default(),
                 delivery: Mutex::new(DeliveryState::default()),
                 stop: AtomicBool::new(false),
                 wake: (Mutex::new(false), Condvar::new()),
@@ -1108,6 +1126,12 @@ fn shutdown_inner(inner: &ClientInner) {
         .ok()
         .and_then(|mut state| state.observer.take());
     drop(observer);
+    let provider = inner
+        .credentials
+        .lock()
+        .ok()
+        .and_then(|mut provider| provider.take());
+    drop(provider);
 }
 
 fn join_thread(slot: &Mutex<Option<JoinHandle<()>>>, current: std::thread::ThreadId) {
@@ -1563,7 +1587,10 @@ fn event_network(event: &Event) -> &NetworkId {
     }
 }
 
-fn convert_network_config(config: IrcNetworkConfig) -> Result<NetworkConfig, ChannelsError> {
+fn convert_network_config(
+    config: IrcNetworkConfig,
+    credentials: &sign_in::ProviderSlot,
+) -> Result<NetworkConfig, ChannelsError> {
     let IrcNetworkConfig {
         id,
         name,
@@ -1602,7 +1629,7 @@ fn convert_network_config(config: IrcNetworkConfig) -> Result<NetworkConfig, Cha
     for entry in &channels {
         validate_autojoin(entry)?;
     }
-    if sasl.is_some() && !tls {
+    if sasl && !tls {
         return Err(ChannelsError::SaslRequiresTls);
     }
     if ca_fingerprint.is_some() && !tls {
@@ -1628,6 +1655,13 @@ fn convert_network_config(config: IrcNetworkConfig) -> Result<NetworkConfig, Cha
         NetworkPath::ExistingNetwork => {}
         NetworkPath::Embedded { .. } => return Err(ChannelsError::UnsupportedNetworkPath),
     }
+    let sasl = sasl.then(|| Sasl {
+        username: String::new(),
+        password: String::new(),
+        password_file: None,
+        external: false,
+        credential: Some(sign_in::source(credentials, &id)),
+    });
     Ok(NetworkConfig {
         id: NetworkId(id),
         name,
@@ -1640,13 +1674,7 @@ fn convert_network_config(config: IrcNetworkConfig) -> Result<NetworkConfig, Cha
         username,
         realname,
         password: String::new(),
-        sasl: sasl.map(|creds| Sasl {
-            username: creds.username,
-            password: creds.password,
-            password_file: None,
-            external: false,
-            credential: None,
-        }),
+        sasl,
         channels,
         auto_connect,
         highlights,
@@ -2097,6 +2125,14 @@ fn convert_status(status: &ConnectionStatus) -> IrcConnectionStatus {
             attempt,
             delay_secs,
             error,
+        } if sign_in::is_refusal(error) => IrcConnectionStatus::SignInRefused {
+            attempt: *attempt,
+            delay_secs: *delay_secs,
+        },
+        ConnectionStatus::Reconnecting {
+            attempt,
+            delay_secs,
+            error,
         } => IrcConnectionStatus::Reconnecting {
             attempt: *attempt,
             delay_secs: *delay_secs,
@@ -2146,8 +2182,8 @@ mod tests {
 
     use super::{
         ChannelsClient, ChannelsError, ChannelsObserver, ChannelsSnapshot, IrcBufferKey, IrcColour,
-        IrcConnectionStatus, IrcLineAnchor, IrcNetworkConfig, IrcReference, IrcSaslCredentials,
-        IrcTarget, IrcTranscriptLine, NetworkPath,
+        IrcConnectionStatus, IrcLineAnchor, IrcNetworkConfig, IrcReference, IrcTarget,
+        IrcTranscriptLine, NetworkPath,
     };
 
     const WAIT: Duration = Duration::from_secs(15);
@@ -2603,11 +2639,14 @@ mod tests {
         let mut config = local_network_config(6697);
         config.tls = true;
         config.ca_fingerprint = Some("ab".repeat(32));
-        let first = super::convert_network_config(config.clone()).unwrap();
-        let second = super::convert_network_config(config.clone()).unwrap();
+        let first = super::convert_network_config(config.clone(), &Default::default()).unwrap();
+        let second = super::convert_network_config(config.clone(), &Default::default()).unwrap();
         assert_eq!(first, second);
         config.ca_fingerprint = Some("cd".repeat(32));
-        assert_ne!(first, super::convert_network_config(config).unwrap());
+        assert_ne!(
+            first,
+            super::convert_network_config(config, &Default::default()).unwrap()
+        );
     }
 
     #[test]
@@ -3337,18 +3376,6 @@ mod tests {
         assert!(state.state_changed);
         assert!(!state.reload);
         assert!(pending.take().is_none());
-    }
-
-    #[test]
-    fn sasl_credentials_redact_password_in_debug() {
-        let creds = IrcSaslCredentials {
-            username: "ada@mobile".to_owned(),
-            password: "super-secret-password".to_owned(),
-        };
-        let debug = format!("{creds:?}");
-        assert!(debug.contains("ada@mobile"), "{debug}");
-        assert!(!debug.contains("super-secret-password"), "{debug}");
-        assert!(debug.contains("***"), "{debug}");
     }
 
     #[tokio::test]
@@ -4531,20 +4558,26 @@ mod tests {
 
         let mut config = local_network_config(6697);
         assert_eq!(
-            super::convert_network_config(config.clone()).unwrap().route,
+            super::convert_network_config(config.clone(), &Default::default())
+                .unwrap()
+                .route,
             Route::Direct,
             "plain text has no TLS trust to evaluate"
         );
         config.tls = true;
         assert_eq!(
-            super::convert_network_config(config.clone()).unwrap().route,
+            super::convert_network_config(config.clone(), &Default::default())
+                .unwrap()
+                .route,
             Route::DirectVerified { ca: None },
             "system trust is evaluated offline"
         );
         let pin = "AB".repeat(32);
         config.ca_fingerprint = Some(pin.clone());
         assert_eq!(
-            super::convert_network_config(config).unwrap().route,
+            super::convert_network_config(config, &Default::default())
+                .unwrap()
+                .route,
             Route::DirectVerified {
                 ca: Some(PrivateCa::from_fingerprint(&pin).unwrap())
             }
@@ -4566,7 +4599,7 @@ mod tests {
                     alt_nicks: vec![],
                     username: "ada".to_owned(),
                     realname: "Ada".to_owned(),
-                    sasl: None,
+                    sasl: false,
                     channels: vec!["#general".to_owned()],
                     auto_connect: false,
                     highlights: vec![],
@@ -4658,7 +4691,7 @@ mod tests {
                     alt_nicks: vec![],
                     username: "ada".to_owned(),
                     realname: "Ada".to_owned(),
-                    sasl: None,
+                    sasl: false,
                     channels: vec![],
                     auto_connect: true,
                     highlights: vec![],
@@ -5081,7 +5114,7 @@ mod tests {
             alt_nicks: vec![],
             username: "ada".to_owned(),
             realname: "Ada".to_owned(),
-            sasl: None,
+            sasl: false,
             channels: vec![],
             auto_connect: true,
             highlights: vec![],
@@ -5191,10 +5224,7 @@ mod tests {
         let client = ChannelsClient::new().unwrap();
         let mut config = local_network_config(port);
         config.tls = false;
-        config.sasl = Some(IrcSaslCredentials {
-            username: "ada".to_owned(),
-            password: "secret".to_owned(),
-        });
+        config.sasl = true;
 
         let err = client.configure_networks(vec![config], vec![]).unwrap_err();
         assert!(matches!(err, ChannelsError::SaslRequiresTls));
@@ -5482,10 +5512,23 @@ mod tests {
         let mut config = local_network_config(port);
         config.tls = true;
         config.ca_fingerprint = Some(fingerprint);
-        config.sasl = Some(IrcSaslCredentials {
-            username: "ada".to_owned(),
-            password: "super-secret-password".to_owned(),
-        });
+        config.sasl = true;
+        struct Issuer;
+        impl super::IrcCredentialProvider for Issuer {
+            fn issue_login(
+                &self,
+                _network_id: String,
+            ) -> Result<super::IrcIssuedLogin, super::IrcCredentialError> {
+                Ok(super::IrcIssuedLogin {
+                    nickname: String::new(),
+                    username: "ada".to_owned(),
+                    password: "super-secret-password".to_owned(),
+                })
+            }
+
+            fn login_refused(&self, _network_id: String) {}
+        }
+        client.set_credential_provider(Some(Box::new(Issuer)));
         client.configure_networks(vec![config], vec![]).unwrap();
 
         let server = wait_for_buffer_id(&client, IrcTarget::Server, |_| true);

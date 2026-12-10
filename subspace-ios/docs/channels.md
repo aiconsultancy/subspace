@@ -103,6 +103,13 @@ unknown. A successful write does not prove the server delivered the message.
 When the outcome arrives, the visible `lines()` window already holds the
 send's local echo or error line.
 
+`ChannelsService.send` returns the matching `ChannelSendOutcome`, and the
+screen treats a thrown error as `failed`. A sent draft is cleared. A
+failed send keeps the draft and asks the reader to try again. An uncertain send
+keeps the draft without offering a retry: the conversation shows that delivery
+is uncertain, and Send stays disabled for that draft until it is edited. The
+notice stays until the next send from that conversation.
+
 The FFI rejects channel and nick names that are empty, start with `:` or
 contain whitespace, control characters or commas. A channel key or username is
 one IRC parameter: no whitespace, no control character, no leading `:` and not
@@ -127,3 +134,16 @@ after a SASL failure, call `forgetIrcLogin` so the next request asks the API.
 `retryIrcLogin` lets a reload skip a failure's back-off.
 `RetryLater` means it is too soon to ask again, and `DeviceRevoked` is never
 replaced by a kept login.
+
+A network configured with `sasl: true` signs in as Desktop's managed networks
+do. Before every dial, `ChannelsClient` asks the `IrcCredentialProvider` set
+with `setCredentialProvider` for an `IrcIssuedLogin`, on a background thread.
+The password never enters the network's configuration, so a new login does not
+reconfigure or restart the network. The server must accept the login. On a
+SASL failure (902, 904, 905 or 906) the connection quits before `CAP END`; a
+server that registers it without accepting the login is left before anything
+is joined. The provider then receives
+`loginRefused`, where it should call `forgetIrcLogin`, and the network reports
+`SignInRefused` until it redials with a fresh login after its back-off. A
+provider error or a missing provider is retried with the same back-off.
+Shutdown releases the provider.

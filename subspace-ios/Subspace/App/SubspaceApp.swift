@@ -60,12 +60,15 @@ enum FixtureEnvironment {
     @MainActor
     static func make() -> AppEnvironment {
         let arguments = ProcessInfo.processInfo.arguments
+        var channels: FakeChannelsService?
+        if arguments.contains("--channels-fixture") {
+            channels = FakeChannelsService(snapshot: arguments.contains("-channels-scroll-testing")
+                ? FakeChannelsService.scrollExample : FakeChannelsService.example)
+            if arguments.contains("-channels-send-uncertain") { channels?.sendOutcome = .uncertain }
+        }
         return AppEnvironment(
             isFixture: true,
-            channelsService: arguments.contains("--channels-fixture")
-                ? FakeChannelsService(snapshot: arguments.contains("-channels-scroll-testing")
-                    ? FakeChannelsService.scrollExample : FakeChannelsService.example)
-                : nil,
+            channelsService: channels,
             pairingModel: PairingFixture.model(environment: ProcessInfo.processInfo.environment)
         )
     }

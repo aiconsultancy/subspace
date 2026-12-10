@@ -1,11 +1,11 @@
 import Foundation
 
-extension IrcSaslCredentials: CustomStringConvertible,
+extension IrcIssuedLogin: CustomStringConvertible,
     CustomDebugStringConvertible,
     CustomReflectable
 {
     public var description: String {
-        "IrcSaslCredentials(username: \(String(reflecting: username)), password: \"***\")"
+        "IrcIssuedLogin(nickname: \(String(reflecting: nickname)), username: \(String(reflecting: username)), password: \"***\")"
     }
 
     public var debugDescription: String {
@@ -16,6 +16,7 @@ extension IrcSaslCredentials: CustomStringConvertible,
         Mirror(
             self,
             children: [
+                ("nickname", nickname),
                 ("username", username),
                 ("password", "***"),
             ],

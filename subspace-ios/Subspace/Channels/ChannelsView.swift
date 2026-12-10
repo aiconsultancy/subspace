@@ -140,6 +140,8 @@ private struct TranscriptView: View {
     @State private var position = ScrollPosition(edge: .bottom)
     @State private var phase: ScrollPhase = .idle
     @State private var tracker = ScrollTracker()
+    private static let uncertainSend =
+        "Delivery is uncertain because the connection dropped. Check the conversation before sending this again."
 
     private struct Metrics: Equatable {
         var bottomVisible = false
@@ -268,6 +270,13 @@ private struct TranscriptView: View {
                     .accessibilityAddTraits(.isStaticText)
                     .accessibilityLabel("Error: \(error)")
             }
+            if model.sendIsUncertain(buffer.id) {
+                Label(Self.uncertainSend, systemImage: "exclamationmark.triangle")
+                    .font(.footnote).foregroundStyle(.orange)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal)
+                    .accessibilityIdentifier("channel-send-uncertain")
+                    .onAppear { UIAccessibility.post(notification: .announcement, argument: Self.uncertainSend) }
+            }
             HStack(alignment: .bottom) {
                 TextField("Message \(buffer.name)", text: Binding(
                     get: { model.drafts[buffer.id, default: ""] },
@@ -280,7 +289,7 @@ private struct TranscriptView: View {
                     .disabled(!model.canSend(buffer.id))
                 Button("Send") { Task { await model.send(buffer.id) } }
                     .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(!model.canSend(buffer.id) || model.sendingBuffers.contains(buffer.id) || model.drafts[buffer.id, default: ""].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(!model.canSubmit(buffer.id))
                     .accessibilityIdentifier("channel-send")
             }
             .padding()

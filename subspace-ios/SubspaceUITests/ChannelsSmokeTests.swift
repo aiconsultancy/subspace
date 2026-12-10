@@ -144,4 +144,22 @@ final class ChannelsSmokeTests: XCTestCase {
         let read = app.buttons["Channel #general, 0 unread, 0 mentions"]
         XCTAssertTrue(read.waitForExistence(timeout: 5))
     }
+
+    func testUncertainSendKeepsDraftAndOffersNoRetry() {
+        let app = XCUIApplication()
+        app.launchArguments += ["--uitesting-fixture", "--channels-fixture", "-channels-send-uncertain"]
+        app.launch()
+        let channel = app.buttons.matching(NSPredicate(format: "label CONTAINS '#general'")).firstMatch
+        XCTAssertTrue(channel.waitForExistence(timeout: 10))
+        channel.tap()
+        let composer = app.textFields["channel-composer"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 5))
+        composer.tap()
+        composer.typeText("Maybe sent")
+        app.buttons["channel-send"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["channel-send-uncertain"].waitForExistence(timeout: 5))
+        XCTAssertEqual(composer.value as? String, "Maybe sent")
+        XCTAssertFalse(app.buttons["channel-send"].isEnabled)
+        XCTAssertFalse(app.staticTexts["Could not send the message. Try again."].exists)
+    }
 }

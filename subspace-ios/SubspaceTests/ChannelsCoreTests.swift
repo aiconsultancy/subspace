@@ -18,7 +18,7 @@ final class ChannelsCoreTests: XCTestCase {
             altNicks: [],
             username: "ada",
             realname: "Ada",
-            sasl: nil,
+            sasl: false,
             channels: ["#general"],
             autoConnect: false,
             highlights: [],
@@ -51,7 +51,7 @@ final class ChannelsCoreTests: XCTestCase {
             altNicks: [],
             username: "ada",
             realname: "Ada",
-            sasl: IrcSaslCredentials(username: "ada", password: "secret-fixture-value"),
+            sasl: true,
             channels: [],
             autoConnect: false,
             highlights: [],
@@ -70,9 +70,9 @@ final class ChannelsCoreTests: XCTestCase {
         }
     }
 
-    func testSaslCredentialsRedactPasswordInSwiftRepresentations() {
+    func testIssuedLoginRedactsPasswordInSwiftRepresentations() {
         let secret = "super-secret-sasl-password"
-        let creds = IrcSaslCredentials(username: "ada@ios", password: secret)
+        let creds = IrcIssuedLogin(nickname: "ada", username: "ada@ios", password: secret)
 
         let described = String(describing: creds)
         let reflected = String(reflecting: creds)
@@ -84,6 +84,19 @@ final class ChannelsCoreTests: XCTestCase {
             XCTAssertFalse(output.contains(secret), output)
             XCTAssertTrue(output.contains("***"), output)
         }
+    }
+
+    func testCredentialProviderIsReleasedOnShutdown() throws {
+        let client = try ChannelsClient()
+        weak var released: LoginProvider?
+        do {
+            let provider = LoginProvider()
+            released = provider
+            client.setCredentialProvider(provider: provider)
+        }
+        XCTAssertNotNil(released)
+        client.shutdown()
+        XCTAssertNil(released)
     }
 
     func testConnectsJoinsAndObservesFormattedMessageAndReaction() async throws {
@@ -112,7 +125,7 @@ final class ChannelsCoreTests: XCTestCase {
             altNicks: [],
             username: "ada",
             realname: "Ada",
-            sasl: nil,
+            sasl: false,
             channels: ["#general"],
             autoConnect: true,
             highlights: [],
@@ -187,7 +200,7 @@ final class ChannelsCoreTests: XCTestCase {
             altNicks: [],
             username: "ada",
             realname: "Ada",
-            sasl: nil,
+            sasl: false,
             channels: [],
             autoConnect: true,
             highlights: [],
@@ -238,7 +251,7 @@ final class ChannelsCoreTests: XCTestCase {
             altNicks: [],
             username: "ada",
             realname: "Ada",
-            sasl: nil,
+            sasl: false,
             channels: [],
             autoConnect: true,
             highlights: [],
@@ -337,6 +350,14 @@ private final class RecordingObserver: ChannelsObserver, @unchecked Sendable {
             onMatch()
         }
     }
+}
+
+private final class LoginProvider: IrcCredentialProvider, @unchecked Sendable {
+    func issueLogin(networkId: String) throws -> IrcIssuedLogin {
+        throw IrcCredentialError.Unavailable
+    }
+
+    func loginRefused(networkId: String) {}
 }
 
 private final class FakeIrcServer: @unchecked Sendable {
