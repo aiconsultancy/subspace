@@ -504,8 +504,8 @@ mod tests {
                 )
             });
             begun.recv().unwrap();
-            // The task cannot return while this thread holds the cache lock, so
-            // it is waiting on the lock; std does not expose a blocked state.
+            // The task has started and has not returned while this thread holds
+            // the cache lock; std does not expose a blocked state.
             for _ in 0..10_000 {
                 assert!(!task.is_finished(), "the task returned under the lock");
                 std::thread::yield_now();
