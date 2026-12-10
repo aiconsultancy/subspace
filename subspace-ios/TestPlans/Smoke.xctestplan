@@ -9,15 +9,11 @@
   "defaultOptions" : { },
   "testTargets" : [
     {
-      "skippedTests" : [
-        "LaunchCaptureTests",
-        "ChannelsCaptureTests",
-        "NetworkAcceptanceTests",
-        "PairingAcceptanceTests",
-        "ShellAcceptanceTests",
-        "WorkspaceAcceptanceTests",
-        "PairingCaptureTests",
-        "NetworkCaptureTests"
+      "selectedTests" : [
+        "LaunchTests",
+        "ChannelsSmokeTests",
+        "PairingSmokeTests",
+        "SettingsSmokeTests"
       ],
       "target" : {
         "containerPath" : "container:Subspace.xcodeproj",

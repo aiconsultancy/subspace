@@ -31,13 +31,16 @@ def check_capture_plans(root: Path) -> list[str]:
         return []
     try:
         selected = plan_entries(root / "TestPlans" / "Capture.xctestplan", "selectedTests")
-        skipped = plan_entries(root / "TestPlans" / "Smoke.xctestplan", "skippedTests")
+        smoke_selected = plan_entries(root / "TestPlans" / "Smoke.xctestplan", "selectedTests")
+        smoke_skipped = plan_entries(root / "TestPlans" / "Smoke.xctestplan", "skippedTests")
     except (OSError, json.JSONDecodeError, KeyError, TypeError, AttributeError) as error:
         return [f"Capture test plans are invalid: {error}"]
     errors = [f"Capture class is missing from TestPlans/Capture.xctestplan: {name}"
               for name in sorted(classes - selected)]
-    errors += [f"Capture class is not skipped in TestPlans/Smoke.xctestplan: {name}"
-               for name in sorted(classes - skipped)]
+    errors += [f"Capture class is selected in TestPlans/Smoke.xctestplan: {name}"
+               for name in sorted(classes & smoke_selected)]
+    if smoke_skipped or not smoke_selected:
+        errors.append("TestPlans/Smoke.xctestplan must list smoke classes in selectedTests")
     return errors
 
 

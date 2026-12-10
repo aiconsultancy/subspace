@@ -81,7 +81,8 @@ Owners are the tasks in `docs/changes/subspace-ios/`: 09 pairing, 10 network,
   `FixtureEnvironment`). Feature lanes wire their in-memory fakes into that
   seam. A scenario that waits for an unmerged feature still launches in fixture
   mode, then `XCTSkip`s with the owning task, so a broken seam fails the suite.
-  The Smoke plan skips these classes, so `make smoke` never runs them.
+  The Smoke plan selects only its own smoke classes, so `make smoke` never runs
+  an acceptance or capture class.
 - **Device (task 14):** behaviour that needs physical Apple hardware: the
   Secure Enclave, a Keychain that persists across reboots, cellular and Wi-Fi
   radios, iOS lock and background suspension, third-party Tailscale

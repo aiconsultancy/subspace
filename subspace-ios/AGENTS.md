@@ -36,9 +36,11 @@ folder. `make check` enforces this and requires subsystem guidance files.
 ## Testing
 
 `Unit` covers feature and service logic on a simulator. `Smoke` launches the
-app through the UI test runner. Area ownership is recorded in
-`TestPlans/tiers.json`. Add or update a test with every behaviour change; run
-`make check`, `make test` and, for launch or presentation changes, `make smoke`.
+app through the UI test runner. `Acceptance` runs the end-to-end acceptance
+scenarios in `TestPlans/Acceptance.xctestplan` on an iPhone simulator. Area
+ownership is recorded in `TestPlans/tiers.json`. Add or update a test with
+every behaviour change; run `make check`, `make test` and, for launch,
+presentation or acceptance changes, `make smoke` and `make acceptance`.
 These targets build the shared core first; use `make lint-checks` for checks
 that do not require Cargo or Xcode.
 
