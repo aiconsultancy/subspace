@@ -493,18 +493,34 @@ export function queueDocumentApprovalWith(
 /** The routes a caller of `changeDecisionWith` states. The Slack relay has its own entry point. */
 export type CallerAnswerRoute = Exclude<AnswerRoute, { readonly channel: "slack" }>;
 
+type Withdrawal = typeof StatusChange.Type & { readonly status: "withdrawn" };
+
 /**
- * Edits, answers or withdraws a decision. An answer needs `route`, the way it arrived, which the
- * server code serving that route states. Never pass a value decoded from a request body.
+ * A decision change and how it arrived: an edit or a withdrawal alone, or a status change with the
+ * route its answer came by. The server code serving that route states it; never pass a value
+ * decoded from a request body.
  */
+export type DecisionChangeArgs =
+  | readonly [input: typeof DecisionEdit.Type | Withdrawal]
+  | readonly [input: typeof StatusChange.Type, route: CallerAnswerRoute];
+
+type RoutedChange =
+  | { readonly input: typeof DecisionEdit.Type | Withdrawal; readonly route?: undefined }
+  | { readonly input: typeof StatusChange.Type; readonly route: AnswerRoute };
+
+/** Edits, answers or withdraws a decision. */
 export function changeDecisionWith(
   store: DecisionWriteStore,
   member: Member,
   reference: string,
-  input: DecisionChange,
-  route?: CallerAnswerRoute,
+  ...change: DecisionChangeArgs
 ) {
-  return changeDecisionAs(store, member, reference, input, route, false);
+  return changeDecisionAs(
+    store,
+    member,
+    reference,
+    change.length === 2 ? { input: change[0], route: change[1] } : { input: change[0] },
+  );
 }
 
 /**
@@ -516,19 +532,20 @@ export function relaySlackAnswerWith(
   store: DecisionWriteStore,
   member: Member,
   reference: string,
-  change: DecisionChange,
+  answer: typeof StatusChange.Type,
 ) {
-  return changeDecisionAs(store, member, reference, change, { channel: "slack" }, true);
+  return changeDecisionAs(store, member, reference, { input: answer, route: { channel: "slack" } });
 }
 
 function changeDecisionAs(
   store: DecisionWriteStore,
   member: Member,
   reference: string,
-  input: DecisionChange,
-  route: AnswerRoute | undefined,
-  slackRelay: boolean,
+  change: RoutedChange,
 ) {
+  const { input } = change;
+  // Only relaySlackAnswerWith states the slack route: callers state a CallerAnswerRoute.
+  const slackRelay = change.route?.channel === "slack";
   return Effect.gen(function* () {
     yield* store.lockIssues();
     const joined = yield* store.decision(reference);
@@ -628,9 +645,11 @@ function changeDecisionAs(
         },
       );
     }
-    const answering = "status" in input && input.status !== "withdrawn";
-    if (answering && !route) return yield* Effect.die("An answer needs the route it came by.");
-    const provenance = answering && route ? yield* resolveAnswerProvenance(actor, route) : null;
+    // Only a status change comes with a route, so every answer has one. A withdrawal is no answer.
+    const provenance =
+      change.route && "status" in input && input.status !== "withdrawn"
+        ? yield* resolveAnswerProvenance(actor, change.route)
+        : null;
     let resolution: Partial<
       Pick<DecisionRecord, "selectedOptionId" | "chatAnswerSource" | "answerNotes" | "choices">
     > =

@@ -36,6 +36,7 @@ import {
   type CallerAnswerRoute,
   changeDecisionWith,
   createDecisionWith,
+  type DecisionChangeArgs,
   queueDocumentApprovalWith,
   supersedePendingApprovalsWith,
 } from "./stores/decision-writes/policy";
@@ -378,22 +379,17 @@ export function supersedePendingApprovals(
 }
 
 /**
- * Edits, answers or withdraws a decision. An answer needs `route`, the way it arrived, which the
- * server code serving that route states: the REST handler, an MCP tool or the MCP App view. Never
- * pass a value decoded from a client's request body.
+ * Edits, answers or withdraws a decision. A status change comes with the route its answer came by,
+ * which the server code serving that route states: the REST handler, an MCP tool or the MCP App
+ * view. Never pass a value decoded from a client's request body.
  */
-export function changeDecision(
-  member: Member,
-  reference: string,
-  input: typeof DecisionEdit.Type | typeof StatusChange.Type,
-  route?: CallerAnswerRoute,
-) {
+export function changeDecision(member: Member, reference: string, ...change: DecisionChangeArgs) {
   return onBackend({
     postgres: (db) =>
       db.transaction((tx) =>
-        changeDecisionWith(decisionWritesPostgres(tx, member), member, reference, input, route),
+        changeDecisionWith(decisionWritesPostgres(tx, member), member, reference, ...change),
       ),
-    sqlite: (activity) => changeDecisionSqlite(activity, member, reference, input, route),
+    sqlite: (activity) => changeDecisionSqlite(activity, member, reference, ...change),
   });
 }
 

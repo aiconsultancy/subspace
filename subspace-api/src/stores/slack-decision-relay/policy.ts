@@ -1,9 +1,9 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { Effect } from "effect";
+import type { StatusChange } from "../../decisions";
 import { signedInAs } from "../../identity";
 import { problem } from "../../problems";
 import type { DecisionDto } from "../decision-reads/contract";
-import type { DecisionChange } from "../decision-writes/policy";
 import type { SlackActor, SlackAnswer, SlackDecisionStore, SlackRelay } from "./contract";
 
 export const secretDigest = (value: string) => createHash("sha256").update(value).digest();
@@ -74,7 +74,7 @@ export function questionCard(decision: DecisionDto) {
 }
 
 /** The trusted change a Slack answer makes: its status, option and the Slack message as evidence. */
-export function slackAnswerChange(answer: SlackAnswer): DecisionChange {
+export function slackAnswerChange(answer: SlackAnswer): typeof StatusChange.Type {
   return {
     status: answer.status,
     version: answer.version,

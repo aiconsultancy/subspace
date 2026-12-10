@@ -29,10 +29,9 @@ import type {
   RevisionInsert,
 } from "./contract";
 import {
-  type CallerAnswerRoute,
-  type DecisionChange,
   changeDecisionWith,
   createDecisionWith,
+  type DecisionChangeArgs,
   type NewDecisionInput,
   queueDocumentApprovalWith,
   supersedePendingApprovalsWith,
@@ -348,11 +347,10 @@ export function changeDecisionSqlite(
   activity: SqliteIssueActivity,
   member: Member,
   reference: string,
-  input: DecisionChange,
-  route?: CallerAnswerRoute,
+  ...change: DecisionChangeArgs
 ) {
   return activity.withIssueActivity((tx, append) =>
-    changeDecisionWith(decisionWritesSqlite(tx, member, append), member, reference, input, route),
+    changeDecisionWith(decisionWritesSqlite(tx, member, append), member, reference, ...change),
   );
 }
 

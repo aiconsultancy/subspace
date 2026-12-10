@@ -1,5 +1,4 @@
-import { changeDecision } from "../src/decisions";
-import type { DecisionChange } from "../src/stores/decision-writes/policy";
+import { changeDecision, type StatusChange } from "../src/decisions";
 import { editProjectWith } from "../src/stores/project-writes/policy";
 import { projectWritesPostgres } from "../src/stores/project-writes/postgres";
 import { editProjectSqlite } from "../src/stores/project-writes/sqlite";
@@ -101,7 +100,7 @@ type Backend = {
   readonly answer: (
     id: string,
     voter: string,
-    answer: DecisionChange,
+    answer: typeof StatusChange.Type,
   ) => Effect.Effect<import("../src/stores/decision-reads/contract").DecisionDto, unknown>;
   readonly ready: (issueId: string, ready: boolean) => Effect.Effect<void, unknown>;
   readonly require: (issueId: string) => Effect.Effect<void, unknown>;

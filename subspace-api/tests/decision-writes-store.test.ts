@@ -23,6 +23,7 @@ import type { DecisionWriteStore } from "../src/stores/decision-writes/contract"
 import {
   type CallerAnswerRoute,
   type DecisionChange,
+  type DecisionChangeArgs,
   changeDecisionWith,
   createDecisionWith,
   type NewDecisionInput,
@@ -117,6 +118,11 @@ type Backend = {
   readonly setRevision: (documentId: string, revision: number) => Effect.Effect<void, unknown>;
 };
 const throughDecisions = { channel: "decisions" } as const;
+/** A status change goes with its route; an edit goes alone. */
+const routed = (
+  input: DecisionChange,
+  route: CallerAnswerRoute = throughDecisions,
+): DecisionChangeArgs => ("status" in input ? [input, route] : [input]);
 type Harness = (
   use: (backend: Backend, published: string[]) => Effect.Effect<void, unknown>,
 ) => Promise<void>;
@@ -479,8 +485,8 @@ function sqliteBackend(db: SqliteDatabase, published: string[]): Backend {
     member: (userId, source = "rest") => load(userId, source),
     create: (member, input) =>
       createDecision(member, input).pipe(Effect.provideService(SelectedDatabase, selected)),
-    change: (member, reference, input, route = throughDecisions) =>
-      changeDecision(member, reference, input, route).pipe(
+    change: (member, reference, input, route) =>
+      changeDecision(member, reference, ...routed(input, route)).pipe(
         Effect.provideService(SelectedDatabase, selected),
       ),
     queue: (member, projectId, document) =>
@@ -504,8 +510,7 @@ function sqliteBackend(db: SqliteDatabase, published: string[]): Backend {
             decisionWritesSqlite(tx, member, append),
             member,
             reference,
-            input,
-            throughDecisions,
+            ...routed(input),
           ).pipe(Effect.andThen(Effect.fail(forcedError()))),
         ),
       queue: (member, projectId, document) =>
@@ -650,8 +655,8 @@ function postgresBackend(db: PgDb): Backend {
     member: (userId, source = "rest") => load(userId, source),
     create: (member, input) =>
       createDecision(member, input).pipe(Effect.provideService(SelectedDatabase, selected)),
-    change: (member, reference, input, route = throughDecisions) =>
-      changeDecision(member, reference, input, route).pipe(
+    change: (member, reference, input, route) =>
+      changeDecision(member, reference, ...routed(input, route)).pipe(
         Effect.provideService(SelectedDatabase, selected),
       ),
     queue: (member, projectId, document) =>
@@ -675,8 +680,7 @@ function postgresBackend(db: PgDb): Backend {
             decisionWritesPostgres(tx, member),
             member,
             reference,
-            input,
-            throughDecisions,
+            ...routed(input),
           ).pipe(Effect.andThen(Effect.fail(forcedError()))),
         ),
       queue: (member, projectId, document) =>
