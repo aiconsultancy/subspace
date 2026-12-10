@@ -96,6 +96,9 @@ rules in brief.
   together. Add small items to the open issue that owns the work as comments
   or to-dos. If that issue is already complete and the work still matters,
   use an existing open issue for the area or file one grouped follow-up.
+- **Keep review requests in IRC.** Never ask for a review or re-review in an
+  issue comment. Use issue comments for progress, blockers, decisions and
+  completed review outcomes.
 - **Let an issue span PRs when review or merge order calls for it.** Use
   `Refs NAV-12` in intermediate PR descriptions. Use `Closes NAV-12` only in
   the PR that completes the issue, once the prerequisite PRs have merged.
@@ -293,13 +296,22 @@ the tracker when the choice applies to the whole work stream.
 When a choice needs human approval, use `subspace_list_decisions` to search
 for an existing decision first. A registered officer uses
 `subspace_log_decision` to record its recommendation under its own identity
-as a `proposed` decision. Link the work issue. If there are several linked
-issues, set `primaryIssueId` to the issue that needs the decision. Subspace
-assigns an ordinary issue proposal to that issue's human owner. Leave a
-project-wide proposal open when any eligible human can answer. Use the
-decision's assignment to identify the person to ask. Document approvals use
-the configured document approver. Put these three short paragraphs at the top of
-the Decision field, before the details:
+as a `proposed` decision. Write a title that states the question or expected
+outcome. Keep names and usernames out of titles, and use topic tags.
+
+Link the work issue. A registered officer sets `primaryIssueId` when linking
+several issues, so Subspace assigns an ordinary proposal to the primary
+issue's eligible human owner. With a delegated human identity, set
+`assigneeId` when the person you act for wants a named assignee. Leave a
+project-wide proposal open when any eligible human can answer. Read back the
+saved assignment on an ordinary proposal before notifying anyone. An empty
+assignee on an ordinary proposal means it is open to eligible people. An
+authorised person can use **Change assignment** to route it to another eligible
+person. Use an IRC mention to draw attention to the saved decision.
+
+For document or design approvals, check the saved `requiredApprover` for the
+document revision before notifying anyone. Put these three short paragraphs
+at the top of the Decision field, before the details:
 
 - **Summary** Explain what needs deciding and why it matters now. Use plain
   language a bright 13-year-old could follow.
@@ -370,6 +382,13 @@ there. Also acknowledge receipt when the outcome needs no follow-up work.
   Ask a person to archive a document that requires human approval.
 - **Reviews**: `subspace_get_review_requirements`, `subspace_record_review`,
   `subspace_list_reviews` and `subspace_get_review_status`.
+  Use the `subspace-irc` skill to request or repeat a review with an officer.
+  Include the PR URL and exact head SHA, or the document reference and
+  revision, with the review focus and completed checks. Follow up in the
+  same IRC thread when the target changes. For a local review, use an
+  independent, read-only reviewer through a configured Claude Code, Codex or
+  OpenCode launcher as permitted by the repository. Record the completed
+  review against the exact target.
 - **Chat files**: use `subspace_read_chat_upload` when advertised with the
   visible `UPL-…` reference. It returns short text or a base64 chunk and the
   next byte offset. For the whole file, use its authenticated content URL.
