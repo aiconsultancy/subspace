@@ -233,7 +233,7 @@ fn setup_names_each_invalid_part_of_the_identity() {
 }
 
 #[tokio::test]
-async fn an_unreachable_api_is_offline_without_losing_the_identity() {
+async fn an_unreachable_api_reports_offline() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     drop(listener);
