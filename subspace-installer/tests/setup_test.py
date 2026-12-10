@@ -5288,13 +5288,21 @@ class IrcServerTests(unittest.TestCase):
             answers = {"authApiUrl": "https://subspace.example.com", "serverName": primary, "port": 6697}
             fleet_setup.write_json(path / "answers.json", answers)
             fleet_setup.write_json(path / "accounts.json", [])
+
+            def restart():
+                saved = fleet_setup.read_json(path / "answers.json")
+                self.assertTrue(saved["hqEnabled"])
+                with patch.object(irc_server, "read_api_roster", return_value={"server": None}), \
+                        patch.object(irc_server, "api_administrators", return_value={"admin"}):
+                    self.assertEqual(irc_server.hq_access(saved, 1), {"admin"})
+
             with patch.object(irc_server, "STATE", path), patch.object(irc_server, "ETC", path), \
                     patch.object(irc_server, "read_api_roster",
                                  return_value={"server": {"host": primary, "port": 6697},
                                                "multipleFleets": True, "accounts": ["initiative-member"]}), \
                     patch.object(irc_server, "running_account_collisions", return_value=set()), \
                     patch.object(irc_server, "database", return_value=None), \
-                    patch.object(irc_server, "render") as render, patch.object(irc_server, "restart"):
+                    patch.object(irc_server, "render") as render, patch.object(irc_server, "restart", side_effect=restart):
                 self.assertIsNone(irc_server.hq_access({**answers, "serverName": "fleet.example.com"}, 2))
                 self.assertIsNone(irc_server.hq_access({**answers, "port": 6700}, 2))
                 irc_server.refresh_hq()

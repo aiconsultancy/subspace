@@ -417,14 +417,17 @@ def replace_directory(path, *, copy_previous=False):
 @contextmanager
 def update_service(*state_files, install_source=False):
     previous_service = (ETC / "override.yaml").is_file()
+    answers_path = STATE / "answers.json"
     receipt = STATE / "hq-applied.json"
-    previous = {path: path.read_text() if path.exists() else None for path in state_files}
+    previous = {path: path.read_text() if path.exists() else None for path in (*state_files, answers_path)}
     starting = False
 
-    def activate():
+    def activate(answers):
         nonlocal starting
         if previous_service:
             check_running_accounts()
+        # A later refresh must know a room may hold grants as soon as Ergo can serve it.
+        write_json(answers_path, answers)
         starting = True
         restart()
 
@@ -502,10 +505,9 @@ def refresh_hq():
         say(f"HQ skipped API members with local IRC credentials: {', '.join(sorted(collisions))}")
     safe = desired - collisions
     if not seed or safe != current or applied != seed:
-        with update_service(STATE / "answers.json") as activate:
+        with update_service() as activate:
             render(answers, database(answers), safe)
-            activate()
-            write_json(STATE / "answers.json", answers)
+            activate(answers)
 
 
 def configure_hq_refresh(enabled):
@@ -545,13 +547,12 @@ def setup(args):
     check(answers)
     api_accounts = hq_access(answers, len(list((STATE / "fleets").glob("*.json"))))
     run(HERE / "docker.sh")
-    with update_service(STATE / "answers.json", install_source=True) as activate:
+    with update_service(install_source=True) as activate:
         shutil.copytree(PAYLOAD / "subspace-irc", SOURCE, ignore=shutil.ignore_patterns(".env", "__pycache__"))
         # No agents run here, but keep everyone but root and the operator off cloud metadata from the start.
         run(HERE / "lockdown.sh", "isolate", "--operator", answers["operator"], "--protect-metadata")
         render(answers, database(answers), api_accounts)
-        activate()
-        write_json(STATE / "answers.json", answers)
+        activate(answers)
     configure_hq_refresh(bool(answers.get("authApiUrl")))
     lockdown_id = ""
     if answers["lockdown"]:
@@ -612,12 +613,11 @@ def add(source):
     api_accounts = hq_access(answers, fleet_count + (not path.is_file()))
     if missing:
         answers["humans"] = sorted(set(answers["humans"]) | set(missing))
-    with update_service(path, STATE / "answers.json") as activate:
+    with update_service(path) as activate:
         write_json(path, {**{key: bundle[key] for key in ("fleet", "accounts", "channels")},
                           "rearAdmiral": rear})
         render(answers, database(answers), api_accounts)
-        activate()
-        write_json(STATE / "answers.json", answers)
+        activate(answers)
     if missing:
         say(f"added human account(s) {', '.join(missing)}; read a password with 'subspace-setup irc-server secret <account>'")
     say(f"fleet {slug} added: {len(bundle['accounts'])} accounts, {len(bundle['channels'])} channels.")
@@ -649,11 +649,10 @@ def remove(slug):
     answers = read_json(STATE / "answers.json")
     fleet_count = len(list((STATE / "fleets").glob("*.json"))) - 1
     api_accounts = hq_access(answers, fleet_count)
-    with update_service(path, STATE / "answers.json") as activate:
+    with update_service(path) as activate:
         render(answers, database(answers), api_accounts, omit_fleet=slug)
-        activate()
         path.unlink()
-        write_json(STATE / "answers.json", answers)
+        activate(answers)
     say(f"fleet {slug} removed from the seed list. Its accounts remain in Ergo until you drop them with NickServ.")
 
 
