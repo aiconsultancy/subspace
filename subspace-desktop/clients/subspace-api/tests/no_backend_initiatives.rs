@@ -4,9 +4,10 @@
 //! also stay disabled. This runs in its own process because the backend
 //! is chosen once.
 
-use gpui_kit::TestAppContext;
+use gpui_kit::{AppContext as _, TestAppContext};
 use subspace_api_client::documents::{linked_markdown, supports_references};
 use subspace_api_client::initiatives::Catalog;
+use subspace_api_client::initiatives::repositories::Picker;
 use subspace_framework::dashboard::prefs;
 
 #[test]
@@ -35,5 +36,13 @@ fn a_build_without_a_backend_selects_and_remembers_no_initiative(cx: &mut TestAp
         catalog.pick("local", cx);
         assert!(catalog.selected().is_none());
     });
-    cx.update(|cx| assert_eq!(prefs::get(cx, "initiatives.selected"), None));
+    let picker = cx.new(|cx| Picker::new("test-picker", |_, _| {}, cx));
+    picker.update(cx, |picker, cx| {
+        picker.activate(cx);
+        assert!(picker.names(cx).is_empty());
+        assert!(!picker.visible(cx));
+    });
+    cx.update(|cx| {
+        assert_eq!(prefs::get(cx, "initiatives.selected"), None);
+    });
 }

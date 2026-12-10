@@ -1545,6 +1545,35 @@ class FixtureServer(ThreadingHTTPServer):
         self.initiatives_delay = initiatives_delay
         super().__init__(('127.0.0.1', port), Handler)
 
+    def member_initiatives(self):
+        if not self.memberships:
+            return []
+        if self.managed_irc:
+            return [self.fleet_initiative]
+        items = [
+            dict(id='ca2aabe7-68bd-4e82-9b76-d577ddf987ac', name='Design Studio', channels='#design, #releases'),
+            dict(id='47d093d1-2498-4943-b0fd-b816d3b83425', name='Observatory', channels='#data, #forecast'),
+        ]
+        if self.secondary_fleet:
+            items.insert(0, self.fleet_initiative)
+        elif self.fixture.fleet:
+            items.append(self.fleet_initiative)
+        return items
+
+    def initiative_repositories(self, initiative_id):
+        item = next((item for item in self.member_initiatives() if item['id'] == initiative_id), None)
+        if item is None:
+            raise Problem(404, 'Initiative not found.')
+        if initiative_id == self.fleet_initiative['id']:
+            repositories = ['acme/api', 'acme/web']
+        elif item['name'] == 'Design Studio':
+            repositories = ['acme/design-system']
+        else:
+            repositories = []
+        return dict(version=1, items=[
+            dict(repository=repository, fleetCheckoutEnabled=False) for repository in repositories
+        ])
+
     def seed_named_approval_group(self):
         project = next(project for project in self.fixture.projects if project['key'] == 'SUB')
         rule = dict(mode='all', approvers=[ADA['userId'], GRACE['userId']],
@@ -1780,20 +1809,11 @@ class Handler(AttachmentHandler, BaseHTTPRequestHandler):
             return self.irc_credential()
         if method == 'GET' and path == '/api/v1/me/initiatives' and self.server.initiatives_delay:
             time.sleep(self.server.initiatives_delay)
-        if method == 'GET' and path == '/api/v1/me/initiatives' and not self.server.memberships:
-            return 200, dict(items=[])
         if method == 'GET' and path == '/api/v1/me/initiatives':
-            if self.server.managed_irc:
-                return 200, dict(items=[self.server.fleet_initiative])
-            items = [
-                dict(id='ca2aabe7-68bd-4e82-9b76-d577ddf987ac', name='Design Studio', channels='#design, #releases'),
-                dict(id='47d093d1-2498-4943-b0fd-b816d3b83425', name='Observatory', channels='#data, #forecast'),
-            ]
-            if self.server.secondary_fleet:
-                items.insert(0, self.server.fleet_initiative)
-            elif fixture.fleet:
-                items.append(self.server.fleet_initiative)
-            return 200, dict(items=items)
+            return 200, dict(items=self.server.member_initiatives())
+        catalogue = re.fullmatch(r'/api/v1/initiatives/([^/]+)/repositories', path)
+        if method == 'GET' and catalogue:
+            return 200, self.server.initiative_repositories(catalogue[1])
         if method == 'GET' and path == '/api/v1/fleets/borealis' and self.server.secondary_fleet:
             return 200, self.server.secondary_fleet
         if method == 'GET' and path == '/api/v1/projects':

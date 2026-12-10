@@ -198,6 +198,45 @@ fn a_late_repository_from_another_account_is_ignored(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_late_result_cannot_restore_an_initiative_repository_that_left_scope(cx: &mut TestAppContext) {
+    let visibility = search_visibility();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        prefs::init_file(None, cx);
+    });
+    let window = cx.add_window(|window, cx| board(&visibility, window, cx));
+    window
+        .update(cx, |board, _, cx| {
+            board.apply_repo(
+                board.generation,
+                result("ann/app", vec![run("ann/app")]),
+                cx,
+            );
+            board.repos = vec!["ann/lib".into()];
+            crate::initiative::prune_repositories(board);
+            board.apply_repo(
+                board.generation,
+                result("ann/app", vec![run("ann/app")]),
+                cx,
+            );
+            board.apply_repo(
+                board.generation,
+                result("ann/lib", vec![run("ann/lib")]),
+                cx,
+            );
+            assert_eq!(
+                board
+                    .runs()
+                    .iter()
+                    .map(|run| run.repo.as_str())
+                    .collect::<Vec<_>>(),
+                ["ann/lib"]
+            );
+        })
+        .unwrap();
+}
+
+#[gpui_kit::test]
 fn a_failed_repository_shows_the_banner_while_others_still_load(cx: &mut TestAppContext) {
     let _visibility = search_visibility();
     cx.update(|cx| {

@@ -3,11 +3,13 @@
 
 use std::collections::HashMap;
 
+use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::{
     ClickEvent, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div,
 };
 use subspace_framework::dashboard::list::{self, Group};
+use subspace_framework::dashboard::repositories::{favourites, is_favourite};
 use subspace_framework::dashboard::{Dashboard as _, workspace};
 use subspace_framework::lucide::IconName;
 
@@ -102,10 +104,20 @@ pub(crate) fn group_rows(groups: &[Group], selected: Option<&SharedString>) -> V
         .collect()
 }
 
-pub(crate) fn render(this: &Actions, cx: &Context<Actions>) -> workspace::Navigator {
-    let navigator = workspace::Navigator::new(Actions::TITLE)
-        .section("Views")
-        .rows(View::ALL.map(|view| view_row(this, view, cx)));
+pub(crate) fn render(this: &Actions, cx: &mut Context<Actions>) -> workspace::Navigator {
+    let picker = this
+        .initiative
+        .button(&this.menu_anchors, cx, crate::initiative::controls);
+    let navigator = subspace_api_client::initiatives::repositories::navigator(
+        workspace::Navigator::new(Actions::TITLE),
+        picker,
+        cx,
+    )
+    .section("Views")
+    .rows(View::ALL.map(|view| view_row(this, view, cx)));
+    if this.initiative.visible(cx) && this.view != View::Flow {
+        return scoped_repositories(this, navigator, cx).footer(account_line(this));
+    }
     let groups = this.list.groups();
     let navigator = match groups_title(this.view, this.filters.by_status) {
         Some(title) if !groups.is_empty() => navigator.section(title).rows(
@@ -116,6 +128,61 @@ pub(crate) fn render(this: &Actions, cx: &Context<Actions>) -> workspace::Naviga
         _ => navigator,
     };
     navigator.footer(account_line(this))
+}
+
+fn scoped_repositories(
+    this: &Actions,
+    mut navigator: workspace::Navigator,
+    cx: &Context<Actions>,
+) -> workspace::Navigator {
+    let linked = this.initiative.names(cx);
+    let favourites = favourites(cx);
+    let (initiative, personal): (Vec<_>, Vec<_>) = this
+        .repos
+        .iter()
+        .partition(|repo| is_favourite(linked, repo));
+    for (label, repos) in [
+        ("Initiative repositories", initiative),
+        ("Favourites", personal),
+    ] {
+        if !repos.is_empty() {
+            navigator = navigator.section(label).rows(
+                repos
+                    .into_iter()
+                    .map(|repo| repository_row(this, repo, is_favourite(&favourites, repo), cx)),
+            );
+        }
+    }
+    navigator
+}
+
+fn repository_row(
+    this: &Actions,
+    repo: &str,
+    favourite: bool,
+    cx: &Context<Actions>,
+) -> workspace::NavRow {
+    let groups = this
+        .list
+        .groups()
+        .iter()
+        .filter(|group| model::group_repo(&group.name).eq_ignore_ascii_case(repo));
+    let count: usize = groups.clone().map(|group| group.rows.len()).sum();
+    let selected = groups
+        .clone()
+        .any(|group| holds(group, this.list.selected()));
+    let mut row = workspace::NavRow::new(format!("actions-repo:{repo}"), repo.to_owned())
+        .icon(IconName::BookMarked)
+        .count(count.to_string())
+        .quiet(count == 0)
+        .selected(selected);
+    if favourite {
+        row = row.trailing(Icon::from(IconName::Star).xsmall());
+    }
+    if let Some(key) = groups.map(|group| group.key.clone()).next() {
+        row = row.on_click(cx.listener(move |this, _, _, cx| reveal_group(this, key.clone(), cx)));
+    }
+    row
 }
 
 /// A view as a row: the current one is selected, and a click changes view.

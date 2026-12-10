@@ -9,7 +9,7 @@ PRs. Live GitHub behavior was not tested while this guide was written. -->
 
 The PRs board (board ID `github`, also called the GitHub board) lists the open
 pull requests that involve your GitHub account, and every open pull request in
-your favourite repositories. It groups them by repository in four sections:
+the selected initiative's repositories and your favourites. It groups them by repository in four sections:
 **Mine**, **Review requested**, **Involved** and **All open**. You can read
 details, checks, reviewers and comments, view the changed files, and comment,
 review, close a pull request or change assignees without leaving Subspace.
@@ -33,7 +33,7 @@ guide and the keyboard shortcuts. Copilot can read the same guide through
 3. Optional: star favourite repositories with **Repositories…** in the
    toolbar (see [Favourite repositories](#favourite-repositories)), in
    **Settings > Boards > PRs**, or in `repos` in `config.json`. **All open**
-   lists their open pull requests, and they limit the agent tools. The other
+   includes their open pull requests, and they limit the agent tools. The other
    sections search everything the account can see unless **Favourites only**
    is on.
 
@@ -61,9 +61,13 @@ account picker instead. The status bar at the bottom of the window shows
 
 ### Filter to one repository
 
-Under **Repositories**, the navigator lists the repositories that have pull
-requests in the current section, each with its count, in the list's order.
-With **Favourites only** on, it lists only favourite repositories. Choose one
+With a connected Subspace API, the **Initiative** picker follows the selection
+in Channels, Issues and Actions. The navigator lists **Initiative repositories**
+first and **Favourites** next, each with its count. A repository in both appears
+once with its star. Personal views can also show **Other repositories**.
+Without an initiative repository catalogue, the **Repositories** section lists
+repositories with results in the current view.
+In personal views, **Favourites only** limits that list to favourites. Choose one
 to show only its pull requests; the row stays selected, the others stay
 listed so you can switch, and the status bar ends with `<owner/name> only`.
 Its counts stay those of the whole section. Choose the selected row again to show every repository.
@@ -81,15 +85,15 @@ the section you switch to, the list is empty until you clear the filter.
 | `1` | **Mine** | `is:pr is:open author:@me archived:false` |
 | `2` | **Review requested** | `is:pr is:open review-requested:@me archived:false` |
 | `3` | **Involved** | `is:pr is:open involves:@me -author:@me archived:false` |
-| `4` | **All open** | `is:pr is:open archived:false repo:<owner/name> …`, one `repo:` for each favourite repository |
+| `4` | **All open** | `is:pr is:open archived:false repo:<owner/name> …`, for repositories linked to the initiative and favourites |
 
-**All open** is empty until a repository is a favourite; its empty state reads
+**All open** needs an initiative repository or a favourite. Its empty state reads
 **No favourite repositories** and offers **Add repositories…**, which opens
 the Repositories search. With many repositories, Subspace splits the `repo:`
 qualifiers over several searches so each stays within GitHub's 256-character
 query limit, then merges them: the newest 50 pull requests show, and the count
 adds up every search. With **Favourites only** on, Mine, Review requested and
-Involved add the same `repo:` qualifiers to their searches.
+Involved add the favourite repositories' `repo:` qualifiers to their searches.
 
 ### Favourite repositories
 
@@ -503,7 +507,7 @@ Open **Settings > Boards > PRs**.
 | **Background updates** | On | Save applies without a restart. Off pauses automatic reads. Manual reload and opening the board still load data. |
 | **Update interval** | **Default** | **Default**, 30 seconds, 1, 2, 5, 10, 15 and 30 minutes, or 1 hour. **Default** keeps the 5 minute refresh age. |
 | **GitHub account** | The active account | One line: the account chosen in **Settings > Application > Account**, where its token comes from, and **Go to Account**, which opens that page. GitHub is signed in there once for every Space: the accounts, **Sign in with GitHub**, the **Active account** and, under **Advanced**, the **GitHub token**. |
-| **Favourite repositories** | Empty | The repositories of **All open**. Shared with Actions, Copilot Agents and the agent tools. **Remove** takes one out; **Add repository…** opens the same search as **Repositories…**. Save applies the list without a restart. |
+| **Favourite repositories** | Empty | Repositories you add to **All open**. Shared with Actions, Copilot Agents and the agent tools. **Remove** takes one out. **Add repository…** opens the same search as **Repositories…**. Save applies the list without a restart. |
 
 Background updates also need the global **Load and refresh boards
 automatically** switch in **Settings > General**. Tokens are stored in the
@@ -533,8 +537,8 @@ A successful local check does not prove that GitHub will accept a write.
   from the board source and its tests.
 - The lists come from GitHub searches for the selected account. **Mine**,
   **Review requested** and **Involved** are not limited by the favourites
-  unless **Favourites only** is on; **All open** searches only the
-  favourites, which also limit the agent tools.
+  unless **Favourites only** is on. **All open** searches the initiative
+  repositories and favourites. The favourites also limit the agent tools.
 - The repository search shows at most 30 repositories.
 - Each section loads at most 50 pull requests. A section's count can be larger.
 - A diff lists at most 3000 files. Expanding a hunk reads a file of up to 1 MB.

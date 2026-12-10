@@ -8,6 +8,7 @@ mod fetch;
 mod filter_popup;
 pub mod graph;
 mod index;
+mod initiative;
 mod inspector;
 mod keys;
 mod lanes;
@@ -34,9 +35,11 @@ use std::time::Instant;
 
 use fetch::Fetch;
 use gpui_kit::{Context, Entity, FocusHandle, Pixels, Task, WeakEntity};
+use subspace_api_client::initiatives::repositories::Picker as InitiativePicker;
 use subspace_framework::client_github::Client;
 use subspace_framework::core::task_state::PollBackoff;
 use subspace_framework::dashboard::list::{GroupNote, ListState, LoadStatus};
+use subspace_framework::dashboard::menu::MenuAnchors;
 use subspace_framework::dashboard::{DashboardEvent, ItemSearch, SearchDoc, Toast, Tokens, prefs};
 
 use index::RecordIndex;
@@ -46,6 +49,7 @@ pub struct Actions {
     focus: FocusHandle,
     client: Option<Arc<Client>>,
     repos: Vec<String>,
+    initiative: InitiativePicker,
     accounts: Vec<String>,
     login: Option<String>,
     preferred_account: Option<String>,
@@ -92,7 +96,7 @@ pub struct Actions {
     reading: Option<u64>,
     pending: Option<dialogs::Confirmation>,
     menu: Option<Entity<subspace_framework::dashboard::menu::Menu>>,
-    menu_anchors: subspace_framework::dashboard::menu::MenuAnchors,
+    menu_anchors: MenuAnchors,
     /// Follows the favourite repositories in the running config.
     _config: gpui_kit::Subscription,
     _sign_in: Option<gpui_kit::Subscription>,

@@ -1,10 +1,21 @@
 //! Request scheduling through the board lifecycle, without running network tasks.
-use crate::{Account, Github, SectionStatus};
+use crate::{Account, AccountReads, Github, SectionStatus};
 use gpui_kit::{TestAppContext, Window};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use subspace_framework::client_github::Client;
 use subspace_framework::dashboard::Dashboard as _;
+
+#[test]
+fn returning_to_a_repository_scope_retires_its_previous_read() {
+    let mut reads = AccountReads::default();
+    let first = reads.begin_section("open");
+    let other = reads.begin_section("open");
+    let latest = reads.begin_section("open");
+    assert!(!reads.accepts_section(0, "open", first));
+    assert!(!reads.accepts_section(0, "open", other));
+    assert!(reads.accepts_section(0, "open", latest));
+}
 
 fn board(window: &mut Window, cx: &mut gpui_kit::Context<Github>) -> Github {
     let mut board = Github::new(window, cx);

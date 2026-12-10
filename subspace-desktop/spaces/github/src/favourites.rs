@@ -56,9 +56,9 @@ impl Favourites {
         }
     }
 
-    pub(crate) fn scope(&self) -> Scope {
+    pub(crate) fn scope(&self, section: &str, initiative: &[String]) -> Scope {
         Scope {
-            has_favourites: !self.list.is_empty(),
+            has_favourites: !self.list.is_empty() || (section == "open" && !initiative.is_empty()),
             favourites_only: self.only,
         }
     }
@@ -214,7 +214,7 @@ impl Github {
     }
 
     /// Loads `sections` again for the account, with the current scope.
-    fn reload_sections(&mut self, sections: &[&'static str], cx: &mut Context<Self>) {
+    pub(crate) fn reload_sections(&mut self, sections: &[&'static str], cx: &mut Context<Self>) {
         if let (Some(client), Some(login)) = (self.client.clone(), self.account.clone()) {
             crate::references::refreshing(self);
             for section in sections {

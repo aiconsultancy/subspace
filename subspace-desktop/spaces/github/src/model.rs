@@ -88,7 +88,7 @@ pub fn empty_message(section: &str, scope: Scope) -> (&'static str, &'static str
     match section {
         "open" => (
             "No open pull requests",
-            "Open pull requests in your favourite repositories show here.",
+            "Open pull requests from the repositories in this view show here.",
         ),
         "mine" => ("No open pull requests", "Pull requests you open show here."),
         "review" => (

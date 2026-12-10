@@ -80,26 +80,6 @@ impl Actions {
         self.rebuild(cx);
     }
 
-    /// The favourite repositories changed without a restart: a star in the
-    /// PRs board or a Settings Save. Shown, the board loads them now.
-    pub(crate) fn follow_repos(&mut self, cx: &mut Context<Self>) {
-        let repos = subspace_framework::dashboard::repositories::favourites(cx);
-        if repos == self.repos {
-            return;
-        }
-        self.repos = repos;
-        search_cache::reset(&self.repos);
-        self.search_pending = None;
-        self.loaded_at = None;
-        self.last_full_load_started_at = None;
-        self.queued_repos.retain(|repo| self.repos.contains(repo));
-        match (self.visible, self.login.is_some()) {
-            (true, true) => self.load_all(cx),
-            (true, false) => self.discover(cx),
-            (false, _) => self.rebuild(cx),
-        }
-    }
-
     pub(crate) fn load_all(&mut self, cx: &mut Context<Self>) {
         let started_at = Instant::now();
         if self.load_repos(self.repos.clone(), cx) {
@@ -180,7 +160,7 @@ impl Actions {
         result: RepoResult,
         cx: &mut Context<Self>,
     ) {
-        if generation != self.generation {
+        if generation != self.generation || !self.repos.contains(&result.repo) {
             return;
         }
         self.fetch.delivered(&result.repo);
@@ -239,7 +219,10 @@ impl Actions {
             return false;
         };
         let snapshot = self.data.entry(login.to_lowercase()).or_default();
-        for result in results {
+        for result in results
+            .into_iter()
+            .filter(|result| self.repos.contains(&result.repo))
+        {
             merge(snapshot, result);
         }
         let errors = snapshot.errors.values().cloned().collect::<Vec<_>>();

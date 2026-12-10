@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 image.workspace = true
+subspace-api-client = { workspace = true, features = ["gpui"] }
 subspace-client-fleet.workspace = true
 subspace-framework = { workspace = true, features = ["space"] }
 chrono.workspace = true
