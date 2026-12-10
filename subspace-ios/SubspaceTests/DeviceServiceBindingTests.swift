@@ -1,5 +1,13 @@
+import CryptoKit
 import XCTest
 @testable import Subspace
+
+private final class ServiceTestSigner: DeviceKeySigner, @unchecked Sendable {
+    private let key = P256.Signing.PrivateKey()
+
+    func publicKey() throws -> Data { key.publicKey.x963Representation }
+    func sign(message: Data) throws -> Data { try key.signature(for: message).rawRepresentation }
+}
 
 private final class StubDeviceServices: IssuesClientProtocol, @unchecked Sendable {
     func listIssues(filters: CoreIssueFilters, cancellation: Cancellation) async throws -> [CoreIssueGroup] {
@@ -63,5 +71,26 @@ final class DeviceServiceBindingTests: XCTestCase {
         } catch {
             XCTFail("Unexpected error type")
         }
+    }
+
+    func testSetupNamesEachInvalidPartOfTheIdentity() async throws {
+        let signer = ServiceTestSigner()
+        let certificate = try await deviceCertificate(signer: signer)
+        func attempt(_ origin: String, _ caFingerprint: String?) -> IssuesSetupError? {
+            do {
+                _ = try IssuesClient(
+                    origin: origin, caFingerprint: caFingerprint, signer: signer,
+                    certificate: certificate, audience: "https://api.example.com"
+                )
+                return nil
+            } catch {
+                return error as? IssuesSetupError
+            }
+        }
+        XCTAssertEqual(attempt("http://example.com", nil), .InsecureOrigin)
+        XCTAssertEqual(attempt("https://example.com/api", nil), .InvalidOrigin)
+        XCTAssertEqual(attempt("https://user@example.com", nil), .InvalidOrigin)
+        XCTAssertEqual(attempt("https://example.com", "not-hex"), .InvalidFingerprint)
+        XCTAssertNil(attempt("https://example.com", String(repeating: "A", count: 64)))
     }
 }

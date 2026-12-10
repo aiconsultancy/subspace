@@ -8,7 +8,7 @@ use p256::ecdsa::{Signature, SigningKey, signature::Signer as _};
 use subspace_client_route::{PrivateCa, Route};
 use subspace_proxy_fixture::tls_destination_with_root;
 
-use super::{Client, IssuesClient, ServiceError, service_error};
+use super::{Client, IssuesClient, IssuesSetupError, ServiceError, service_error};
 use crate::{
     Cancellation, DeviceKeyError, DeviceKeySigner, SignerAdapter,
     issues::{CoreIssueFilters, CoreIssueTab},
@@ -68,22 +68,16 @@ fn filters() -> CoreIssueFilters {
 }
 
 #[tokio::test]
-async fn constructs_from_link_and_calls_with_the_device_signer() {
+async fn constructs_from_an_origin_and_calls_with_the_device_signer() {
     let response =
         b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"groupBy\":\"stateType\",\"groups\":[]}";
     let server = tls_destination_with_root("127.0.0.1", Some(response)).await;
-    let link = format!(
-        "subspace://pair#v=1&api=https%3A%2F%2F127.0.0.1%3A{}&invite=spair1.{}&exp=1800000600&ca={}",
-        server.address.port(),
-        "A".repeat(64),
-        server.ca_fingerprint,
-    );
-    let link = crate::parse_pairing_link(link).unwrap();
     let key = Key(SigningKey::from_slice(&[7; 32]).unwrap());
     let signing = SignerAdapter(Box::new(Key(SigningKey::from_slice(&[7; 32]).unwrap())));
     let certificate = subspace_api_client::device_token::certificate(&signing).unwrap();
     let client = IssuesClient::new(
-        link,
+        format!("https://127.0.0.1:{}", server.address.port()),
+        Some(server.ca_fingerprint.clone()),
         Box::new(key),
         certificate,
         "https://api.example.test".into(),
@@ -194,6 +188,47 @@ async fn revocation_is_distinct_from_an_ordinary_refusal() {
     assert!(matches!(
         client.list_issues(filters(), Cancellation::new()).await,
         Err(ServiceError::DeviceRevoked)
+    ));
+}
+
+#[test]
+fn setup_names_each_invalid_part_of_the_identity() {
+    let signer =
+        || -> Box<dyn DeviceKeySigner> { Box::new(Key(SigningKey::from_slice(&[7; 32]).unwrap())) };
+    let certificate = || {
+        let signing = SignerAdapter(signer());
+        subspace_api_client::device_token::certificate(&signing).unwrap()
+    };
+    let fingerprint = "A".repeat(64);
+    let attempt = |origin: &str, ca: Option<String>| {
+        IssuesClient::new(
+            origin.into(),
+            ca,
+            signer(),
+            certificate(),
+            "https://api.example.test".into(),
+        )
+        .map(|_| ())
+    };
+    assert!(matches!(
+        attempt("http://127.0.0.1:9", None),
+        Err(IssuesSetupError::InsecureOrigin)
+    ));
+    assert!(matches!(
+        attempt("https://api.example.test/api", None),
+        Err(IssuesSetupError::InvalidOrigin)
+    ));
+    assert!(matches!(
+        attempt("https://user@api.example.test", None),
+        Err(IssuesSetupError::InvalidOrigin)
+    ));
+    assert!(matches!(
+        attempt("https://api.example.test", Some("not-hex".into())),
+        Err(IssuesSetupError::InvalidFingerprint)
+    ));
+    assert!(matches!(
+        attempt("https://api.example.test", Some(fingerprint.clone())),
+        Ok(())
     ));
 }
 

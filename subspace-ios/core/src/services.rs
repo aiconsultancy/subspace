@@ -12,7 +12,7 @@ use subspace_irc_core::{
     managed::login::{Login, ServerLogin, Unavailable},
 };
 
-use crate::{Cancellation, DeviceKeySigner, PairingLink, SignerAdapter, run_blocking};
+use crate::{Cancellation, DeviceKeySigner, SignerAdapter, run_blocking};
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum ServiceError {
@@ -51,6 +51,38 @@ pub(crate) fn service_error(error: Error) -> ServiceError {
     }
 }
 
+/// Why a confirmed identity could not be set up. Nothing from the pairing invite is kept.
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+pub enum IssuesSetupError {
+    #[error("The API address is not a valid origin")]
+    InvalidOrigin,
+    #[error("The API address must use HTTPS")]
+    InsecureOrigin,
+    #[error("The private root fingerprint is not valid")]
+    InvalidFingerprint,
+    #[error("The device client could not be created")]
+    ClientRejected,
+}
+
+/// Accepts only an HTTPS origin with no path, query, fragment or credentials.
+fn api_origin(origin: &str) -> Result<String, IssuesSetupError> {
+    let url = url::Url::parse(origin).map_err(|_| IssuesSetupError::InvalidOrigin)?;
+    if url.scheme() == "http" {
+        return Err(IssuesSetupError::InsecureOrigin);
+    }
+    if url.scheme() != "https"
+        || url.host().is_none()
+        || !matches!(url.path(), "" | "/")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(IssuesSetupError::InvalidOrigin);
+    }
+    Ok(url.origin().ascii_serialization())
+}
+
 /// One paired identity; it never owns the pairing invite.
 #[derive(uniffi::Object)]
 pub struct IssuesClient {
@@ -62,25 +94,25 @@ pub struct IssuesClient {
 impl IssuesClient {
     #[uniffi::constructor]
     pub fn new(
-        link: Arc<PairingLink>,
+        origin: String,
+        ca_fingerprint: Option<String>,
         signer: Box<dyn DeviceKeySigner>,
         certificate: String,
         audience: String,
-    ) -> Result<Arc<Self>, ServiceError> {
-        let ca = link
-            .shared
-            .ca_fingerprint()
-            .map(PrivateCa::from_fingerprint)
+    ) -> Result<Arc<Self>, IssuesSetupError> {
+        let origin = api_origin(&origin)?;
+        let ca = ca_fingerprint
+            .map(|fingerprint| PrivateCa::from_fingerprint(&fingerprint))
             .transpose()
-            .map_err(|_| ServiceError::Unknown)?;
+            .map_err(|_| IssuesSetupError::InvalidFingerprint)?;
         let client = Client::with_device(
-            link.shared.api().as_str(),
+            &origin,
             Arc::new(SignerAdapter(signer)),
             &certificate,
             &audience,
             Route::DirectVerified { ca },
         )
-        .map_err(service_error)?;
+        .map_err(|_| IssuesSetupError::ClientRejected)?;
         Ok(Arc::new(Self {
             client: Arc::new(client),
             logins: Mutex::new(HashMap::new()),

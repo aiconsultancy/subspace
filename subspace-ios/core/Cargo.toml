@@ -24,6 +24,7 @@ subspace-irc-core = { path = "../../subspace-desktop/spaces/irc/crates/core" }
 subspace-issues-core = { path = "../../subspace-desktop/spaces/issues/crates/core" }
 uniffi = "=0.29.4"
 thiserror = "2"
+url = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros"] }
 # Trace logging is compiled out of every crate in the app: ureq-proto dumps
 # raw requests, bearer tokens included, at trace level (REQ-12).
