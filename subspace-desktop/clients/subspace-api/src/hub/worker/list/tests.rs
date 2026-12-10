@@ -107,23 +107,51 @@ fn a_read_that_no_longer_covers_the_shown_rows_is_read_again() {
     assert!(state.live_reads.list.land(key), "a trailing read is owed");
 }
 
+fn page_requests(mock: &Mock) -> usize {
+    mock.requests()
+        .iter()
+        .filter(|r| r.path.starts_with("/api/v1/issues?"))
+        .count()
+}
+
+fn settle(hub: &Hub) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !hub.idle() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the hub did not settle"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 #[test]
 fn a_page_requested_for_a_replaced_list_is_ignored() {
     let served = Served::new();
-    let (_mock, hub, query) = listed(&served);
+    let (mock, hub, query) = listed(&served);
     let initial = hub.snapshot().list_id();
     served.moved.store(true, Ordering::SeqCst);
     reread(&hub, &query);
-    let version = hub.version();
+    settle(&hub);
     assert_ne!(hub.snapshot().list_id(), initial, "a new installation");
+    let before = page_requests(&mock);
 
     hub.load_more(0, initial).unwrap();
+    settle(&hub);
 
     assert_eq!(
-        hub.version(),
-        version,
+        page_requests(&mock),
+        before,
         "the replaced list's request pages nothing"
     );
+    hub.load_more(0, hub.snapshot().list_id()).unwrap();
+    settle(&hub);
+    assert_eq!(
+        page_requests(&mock),
+        before + 1,
+        "the current list's request reads a page"
+    );
+    hub.stop();
 }
 
 /// The list the loopback API serves: rows 1–2 first, then 3–4 behind
