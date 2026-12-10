@@ -18,6 +18,7 @@ pub struct DecisionQuery {
     pub status: Vec<crate::model::DecisionStatus>,
     pub made_by_type: Option<crate::model::DecisionMakerType>,
     pub assigned_to_me: bool,
+    pub assignee_id: Option<String>,
     pub tag: Option<String>,
     pub q: Option<String>,
 }
@@ -54,6 +55,8 @@ impl DecisionQuery {
         }
         if self.assigned_to_me {
             query.push(("assignedToMe".into(), "true".into()));
+        } else if let Some(id) = &self.assignee_id {
+            query.push(("assigneeId".into(), id.clone()));
         }
         for status in &self.status {
             query.push(("status".into(), decision_status(*status)?.into()));

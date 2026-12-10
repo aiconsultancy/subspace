@@ -33,18 +33,26 @@ pub(crate) struct Plan {
 
 impl Plan {
     fn for_lifecycle(&self, lifecycle_supported: bool) -> Self {
-        use crate::model::View;
+        use crate::model::{Assignee, View};
         use subspace_api_client::model::DecisionStatus;
 
         let mut plan = self.clone();
-        if !lifecycle_supported
-            && (plan.query.assigned_to_me || plan.query.status.contains(&DecisionStatus::Withdrawn))
-        {
+        if !lifecycle_supported {
+            if plan.query.assigned_to_me || plan.query.assignee_id.is_some() {
+                plan.next = None;
+            }
             plan.query.assigned_to_me = false;
-            plan.query.status.clear();
-            plan.next = None;
+            plan.query.assignee_id = None;
+            let withdrawn = plan.query.status.contains(&DecisionStatus::Withdrawn);
+            if withdrawn {
+                plan.query.status.clear();
+                plan.next = None;
+            }
             if let Some(choice) = &mut plan.probe {
-                choice.view = View::All;
+                choice.assignee = Assignee::All;
+                if withdrawn {
+                    choice.view = View::All;
+                }
             }
         }
         plan
@@ -363,11 +371,12 @@ mod tests {
 
     #[test]
     fn restoring_a_lifecycle_view_on_an_older_server_reads_all_decisions() {
-        use crate::model::{Choice, View, query};
+        use crate::model::{Assignee, Choice, View, query};
 
-        for view in [View::Withdrawn, View::AssignedToMe] {
+        for view in [View::Withdrawn, View::Proposed] {
             let choice = Choice {
                 view,
+                assignee: Assignee::Me,
                 ..Choice::default()
             };
             let plan = super::Plan {
@@ -382,10 +391,20 @@ mod tests {
             let supported = plan.for_lifecycle(true);
             assert_eq!(supported.probe.unwrap().view, view);
             let restored = plan.for_lifecycle(false);
-            assert!(restored.query.status.is_empty());
+            let expected = if view == View::Withdrawn {
+                View::All
+            } else {
+                view
+            };
+            assert_eq!(
+                restored.query.status,
+                expected.status().into_iter().collect::<Vec<_>>()
+            );
             assert!(!restored.query.assigned_to_me);
             assert_eq!(restored.query.q.as_deref(), Some("keep this search"));
-            assert_eq!(restored.probe.unwrap().view, View::All);
+            let choice = restored.probe.unwrap();
+            assert_eq!(choice.view, expected);
+            assert_eq!(choice.assignee, Assignee::All);
         }
     }
 

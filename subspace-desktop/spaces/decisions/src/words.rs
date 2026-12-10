@@ -247,6 +247,19 @@ pub(crate) fn project_of(item: &DecisionListItem, projects: &[Project]) -> Strin
     }
 }
 
+pub(crate) fn assignment(item: &DecisionListItem) -> Option<String> {
+    if let Some(approver) = &item.required_approver {
+        return Some(format!("Required approver: {}", approver.display_name));
+    }
+    if let Some(person) = &item.assignee {
+        return Some(format!("Assigned to {}", person.display_name));
+    }
+    (item.status == DecisionStatus::Proposed
+        && item.can_reassign.is_some()
+        && item.assignee_id.is_none())
+    .then(|| "Open to eligible people".to_owned())
+}
+
 /// A row's spoken name: the title, then the facts its lanes show.
 pub(crate) fn row_label(
     item: &DecisionListItem,
@@ -262,6 +275,7 @@ pub(crate) fn row_label(
             .clone(),
         format!("made by {}", maker_short(item, people, universe)),
     ];
+    parts.extend(assignment(item));
     parts.extend(
         item.decided_on()
             .map(|date| date.format("decided %-d %B %Y").to_string()),
@@ -282,7 +296,7 @@ pub(crate) fn empty(choice: &Choice, query: &str) -> (&'static str, &'static str
     if choice.narrows() {
         return (
             "No decisions match these choices",
-            "Try another view, maker, project or tag.",
+            "Try another view, maker, project, tag or assignee.",
         );
     }
     (

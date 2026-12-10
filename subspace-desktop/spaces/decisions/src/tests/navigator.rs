@@ -32,7 +32,6 @@ fn every_view_counts_its_status_while_all_decisions_is_shown() {
             "Rejected",
             "Superseded",
             "Withdrawn",
-            "Assigned to me",
         ]
     );
     assert_eq!(
@@ -44,7 +43,6 @@ fn every_view_counts_its_status_while_all_decisions_is_shown() {
             Some("1"),
             Some("2"),
             Some("0"),
-            None
         ]
     );
     assert_eq!(selected(&entries), [View::All]);
@@ -61,14 +59,11 @@ fn a_status_view_counts_only_itself() {
         more: true,
     });
     let entries = views(View::Superseded, loaded, true);
-    assert_eq!(
-        counts(&entries),
-        [None, None, None, None, Some("2+"), None, None]
-    );
+    assert_eq!(counts(&entries), [None, None, None, None, Some("2+"), None]);
     assert_eq!(selected(&entries), [View::Superseded]);
     assert_eq!(
         counts(&views(View::All, None, true)),
-        [None; 7],
+        [None; View::ALL.len()],
         "nothing read yet"
     );
 }
@@ -121,9 +116,5 @@ fn projects_list_every_project_then_each_active_one() {
 #[test]
 fn older_servers_hide_lifecycle_views_in_the_navigator() {
     let offered = views(View::All, None, false);
-    assert!(
-        !offered
-            .iter()
-            .any(|entry| matches!(entry.value, View::AssignedToMe | View::Withdrawn))
-    );
+    assert!(!offered.iter().any(|entry| entry.value == View::Withdrawn));
 }

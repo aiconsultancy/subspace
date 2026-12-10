@@ -1,0 +1,10 @@
+{
+  "title": "Decisions assignee filter",
+  "description": "Choose an assignee from the same toolbar row as search and tags.",
+  "background": "#181817",
+  "crop": [278, 45, 1128, 262],
+  "panels": [
+    { "image": "assignee-before.png" },
+    { "image": "assignee-after.png" }
+  ]
+}

@@ -3,7 +3,7 @@
 //! glyph of a group header. The lanes have fixed widths so their columns
 //! line up down the list.
 
-use chrono::{Local, NaiveDate};
+use chrono::Local;
 use gpui_kit::component::{Icon, Sizable as _, h_flex};
 use gpui_kit::{
     AnyElement, App, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
@@ -17,9 +17,10 @@ use subspace_framework::lucide::IconName;
 use crate::words::{self, People};
 use crate::{Decisions, listing};
 
-const ISSUES_LANE_PX: f32 = 36.;
-const MAKER_LANE_PX: f32 = 168.;
-const DATE_LANE_PX: f32 = 84.;
+const ISSUES_LANE_PX: f32 = 32.;
+const MAKER_LANE_PX: f32 = 132.;
+const ASSIGNEE_LANE_PX: f32 = 140.;
+const DATE_LANE_PX: f32 = 72.;
 
 /// The id of a decision row's lanes, which the tests find a row by.
 pub(crate) fn lanes_id(key: &str) -> SharedString {
@@ -30,40 +31,40 @@ pub(crate) fn trailing(decisions: &Decisions, row: &Row, cx: &App) -> Option<Any
     let item = decisions.item(listing::decision_id(&row.key)?)?;
     let tokens = Tokens::current(cx);
     let today = Local::now().date_naive();
-    Some(lanes(
-        &row.key,
-        item,
-        (&decisions.session.people, today),
-        FleetUniverse::current(cx),
-        &tokens,
-    ))
-}
-
-fn lanes(
-    key: &str,
-    item: &DecisionListItem,
-    (people, today): (&People, NaiveDate),
-    universe: FleetUniverse,
-    tokens: &Tokens,
-) -> AnyElement {
-    h_flex()
-        .id(lanes_id(key))
+    let lanes = h_flex()
+        .id(lanes_id(&row.key))
         .test_support()
         .flex_shrink_0()
         .gap_3()
         .text_size(tokens.secondary_size())
         .text_color(tokens.muted)
         .children(words::supersession(item))
-        .child(issues_lane(item, tokens))
-        .child(maker_lane(item, people, universe, tokens))
+        .child(issues_lane(item, &tokens))
+        .child(maker_lane(
+            item,
+            &decisions.session.people,
+            FleetUniverse::current(cx),
+            &tokens,
+        ))
+        .children(decisions.session.supports_lifecycle().then(|| {
+            div()
+                .w(px(ASSIGNEE_LANE_PX))
+                .flex_shrink_0()
+                .children(words::assignment(item).map(|name| {
+                    truncated::text(
+                        SharedString::from(format!("decision-assignee:{}", item.id)),
+                        name,
+                    )
+                }))
+        }))
         .child(
             h_flex()
                 .flex_shrink_0()
                 .w(px(DATE_LANE_PX))
                 .justify_end()
                 .child(words::decided_short(item, today)),
-        )
-        .into_any_element()
+        );
+    Some(lanes.into_any_element())
 }
 
 /// The linked issue count beside an issue glyph.

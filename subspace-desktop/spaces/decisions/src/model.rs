@@ -25,31 +25,28 @@ pub(crate) enum View {
     Rejected,
     Superseded,
     Withdrawn,
-    AssignedToMe,
 }
 
 impl View {
     /// The navigator's order, which is also the keys `1`–`5`.
-    pub(crate) const ALL: [View; 7] = [
+    pub(crate) const ALL: [View; 6] = [
         View::All,
         View::Proposed,
         View::Accepted,
         View::Rejected,
         View::Superseded,
         View::Withdrawn,
-        View::AssignedToMe,
     ];
 
     /// Each view's stored value and the status it reads, in the order the
     /// variants are declared, so a view's discriminant is its entry.
-    const READS: [(&'static str, Option<DecisionStatus>); 7] = [
+    const READS: [(&'static str, Option<DecisionStatus>); 6] = [
         ("all", None),
         ("proposed", Some(DecisionStatus::Proposed)),
         ("accepted", Some(DecisionStatus::Accepted)),
         ("rejected", Some(DecisionStatus::Rejected)),
         ("superseded", Some(DecisionStatus::Superseded)),
         ("withdrawn", Some(DecisionStatus::Withdrawn)),
-        ("assigned-to-me", Some(DecisionStatus::Proposed)),
     ];
 
     /// The view's stored value and the end of its navigator row's id.
@@ -58,6 +55,9 @@ impl View {
     }
 
     pub(crate) fn from_key(key: &str) -> Option<View> {
+        if key == "assigned-to-me" {
+            return Some(View::Proposed);
+        }
         View::ALL.into_iter().find(|view| view.key() == key)
     }
 
@@ -67,15 +67,11 @@ impl View {
     }
 
     pub(crate) fn available(self, lifecycle_supported: bool) -> bool {
-        lifecycle_supported || !matches!(self, Self::Withdrawn | Self::AssignedToMe)
+        lifecycle_supported || self != Self::Withdrawn
     }
 
     pub(crate) fn label(self) -> &'static str {
-        if self == Self::AssignedToMe {
-            "Assigned to me"
-        } else {
-            self.status().map_or("All decisions", words::status)
-        }
+        self.status().map_or("All decisions", words::status)
     }
 
     pub(crate) fn icon(self) -> SvgIcon {
@@ -169,6 +165,14 @@ impl ProjectChoice {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) enum Assignee {
+    Me,
+    #[default]
+    All,
+    Person(String),
+}
+
 /// Everything the navigator and the toolbar choose, apart from the search.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct Choice {
@@ -176,6 +180,7 @@ pub(crate) struct Choice {
     pub(crate) maker: Maker,
     pub(crate) project: ProjectChoice,
     pub(crate) tag: Option<String>,
+    pub(crate) assignee: Assignee,
 }
 
 impl Choice {
@@ -210,6 +215,11 @@ impl Choice {
         {
             choice.tag = None;
         }
+        if self.assignee == Assignee::Me
+            || matches!(&self.assignee, Assignee::Person(id) if Some(id.as_str()) != item.assignee_id.as_deref())
+        {
+            choice.assignee = Assignee::All;
+        }
         choice
     }
 
@@ -219,6 +229,7 @@ impl Choice {
             || self.maker != Maker::Anyone
             || self.project != ProjectChoice::All
             || self.tag.is_some()
+            || self.assignee != Assignee::All
     }
 }
 
@@ -226,7 +237,11 @@ impl Choice {
 pub(crate) fn query(choice: &Choice, search: &str) -> DecisionQuery {
     let mut query = DecisionQuery::default();
     query.status = choice.view.status().into_iter().collect();
-    query.assigned_to_me = choice.view == View::AssignedToMe;
+    match &choice.assignee {
+        Assignee::Me => query.assigned_to_me = true,
+        Assignee::Person(id) => query.assignee_id = Some(id.clone()),
+        Assignee::All => (),
+    }
     query.made_by_type = choice.maker.kind();
     query.project = choice.project.project_key().map(str::to_owned);
     query.tag = choice.tag.clone();
@@ -244,7 +259,7 @@ pub(crate) fn search_text(text: &str) -> String {
 mod tests {
     use subspace_api_client::model::{DecisionMakerType, DecisionStatus};
 
-    use super::{Choice, Maker, ProjectChoice, View, query, search_text};
+    use super::{Assignee, Choice, Maker, ProjectChoice, View, query, search_text};
 
     #[test]
     fn every_choice_reads_back_from_its_stored_value() {
@@ -259,6 +274,7 @@ mod tests {
         assert_eq!(ProjectChoice::from_key("all"), ProjectChoice::All);
         assert_eq!(ProjectChoice::from_key("project:"), ProjectChoice::All);
         assert_eq!(ProjectChoice::from_key("unknown"), ProjectChoice::All);
+        assert_eq!(View::from_key("assigned-to-me"), Some(View::Proposed));
         assert_eq!(View::from_key("archived"), None);
     }
 
@@ -274,7 +290,6 @@ mod tests {
                 "Rejected",
                 "Superseded",
                 "Withdrawn",
-                "Assigned to me",
             ]
         );
         assert_eq!(View::All.status(), None);
@@ -288,12 +303,15 @@ mod tests {
             maker: Maker::Agents,
             project: ProjectChoice::Project("WARP".into()),
             tag: Some("telemetry".into()),
+            assignee: Assignee::Person("user-id".into()),
         };
         let read = query(&choice, "relay");
         assert_eq!(read.status, vec![DecisionStatus::Accepted]);
         assert_eq!(read.made_by_type, Some(DecisionMakerType::Agent));
         assert_eq!(read.project.as_deref(), Some("WARP"));
         assert_eq!(read.tag.as_deref(), Some("telemetry"));
+        assert_eq!(read.assignee_id.as_deref(), Some("user-id"));
+        assert!(!read.assigned_to_me);
         assert_eq!(read.q.as_deref(), Some("relay"));
         assert!(read.issue.is_none());
         assert!(choice.narrows());

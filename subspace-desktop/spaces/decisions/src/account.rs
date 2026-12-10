@@ -100,6 +100,7 @@ impl Decisions {
         self.arrival = None;
         self.showing_page = false;
         self.choice.tag = None;
+        self.choice.assignee = crate::model::Assignee::Me;
         self.query.clear();
         self.list = ListState::default();
         self.folds = Folds::default();
