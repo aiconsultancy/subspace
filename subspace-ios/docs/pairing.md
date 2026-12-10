@@ -36,12 +36,14 @@ retry or manage the lifecycle budget; `PairingModel` does.
 - Until the service is wired to the core, the app uses
   `UnwiredPairingService`, which reports itself unavailable: the app then shows
   its shell without a pairing screen and ignores pairing links. The fake
-  service, the in-memory store, the smoke-test pasteboard and the
-  `-subspace-fake-pairing` launch argument exist only in Debug builds.
+  service, the in-memory store and the fixture pasteboard exist only in Debug
+  builds; `FixtureEnvironment` (`--uitesting-fixture`) wires them for smoke and
+  capture tests.
 - `PairingIdentityStore` (`Subspace/Pairing/PairingIdentityStore.swift`) wraps
   device-only Keychain storage (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`)
   for the confirmed identity, the pending record (the pending identity and its
-  raw pairing link in one item) and abandoned key references, with `InMemoryPairingIdentityStore` for tests and previews.
+  raw pairing link in one item) and abandoned key references, with
+  `InMemoryPairingIdentityStore` for tests and previews.
 - `PairingModel` (`Subspace/Pairing/PairingModel.swift`) owns the `@Observable`
   pairing state machine with injected wall and monotonic clocks.
 - `PairingView` and `PairingQRScannerView` present adaptive iPhone and iPad
