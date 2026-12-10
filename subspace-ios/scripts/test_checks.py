@@ -62,7 +62,7 @@ class CaptureChecks(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 capture.resolve_only_filter(root, "test_capture_missing")
 
-    def test_failed_device_leaves_out_untouched_and_a_retry_publishes_both(self):
+    def run_capture(self, out: Path, failing_label=None, capture_one=None):
         runtime = "com.apple.CoreSimulator.SimRuntime.iOS-26-5"
         devices = {"devices": {runtime: [
             {"name": "Subspace Capture iPhone", "udid": "phone", "isAvailable": True, "state": "Shutdown",
@@ -72,33 +72,58 @@ class CaptureChecks(unittest.TestCase):
         ]}}
         runtimes = {"runtimes": [{"identifier": runtime, "isAvailable": True}]}
 
-        def fake_capture(failing_label):
-            def capture_one(out_dir, device_label, **_):
-                if device_label == failing_label:
-                    raise RuntimeError(f"{device_label} failed")
-                shot = out_dir / f"{device_label}-shot.png"
-                shot.write_bytes(b"png")
-                return [shot]
-            return capture_one
+        def fake_capture(out_dir, device_label, **_):
+            if device_label == failing_label:
+                raise RuntimeError(f"{device_label} failed")
+            shot = out_dir / f"{device_label}-shot.png"
+            shot.write_bytes(b"png")
+            return [shot]
 
-        def run_main(failing_label):
-            with patch.dict(capture.os.environ, {"OUT": str(out)}), \
-                    patch.object(capture, "simctl_json", side_effect=[runtimes, devices]), \
-                    patch.object(capture.subprocess, "check_output", return_value="26.5\n"), \
-                    patch.object(capture, "capture_device", side_effect=fake_capture(failing_label)):
-                return capture.main()
+        with patch.dict(capture.os.environ, {"OUT": str(out)}), \
+                patch.object(capture, "simctl_json", side_effect=[runtimes, devices]), \
+                patch.object(capture.subprocess, "check_output", return_value="26.5\n"), \
+                patch.object(capture, "capture_device", side_effect=capture_one or fake_capture) as device:
+            return capture.main(), device
 
+    def test_failed_device_leaves_out_untouched_and_a_retry_publishes_both(self):
         with tempfile.TemporaryDirectory() as temporary:
             out = Path(temporary) / "evidence"
-            self.assertEqual(run_main("ipad"), 1)
+            code, _ = self.run_capture(out, failing_label="ipad")
+            self.assertEqual(code, 1)
             self.assertFalse(out.exists())
-            self.assertEqual(run_main(None), 0)
+            code, _ = self.run_capture(out)
+            self.assertEqual(code, 0)
             self.assertEqual(sorted(path.name for path in out.iterdir()),
                              ["ipad-shot.png", "iphone-shot.png"])
+
+    def test_out_holding_device_screenshots_is_refused_before_capturing(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            out = Path(temporary) / "evidence"
+            out.mkdir()
+            (out / "iphone-launch-shell.png").write_bytes(b"old")
+            code, device = self.run_capture(out)
+            self.assertEqual(code, 1)
+            device.assert_not_called()
+            self.assertEqual((out / "iphone-launch-shell.png").read_bytes(), b"old")
+
+    def test_capn_specs_beside_the_captures_do_not_block_a_capture(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            out = Path(temporary) / "after"
+            out.mkdir()
             (out / "review.json").write_text("{}")
-            self.assertEqual(run_main(None), 0)
+            code, _ = self.run_capture(out)
+            self.assertEqual(code, 0)
             self.assertEqual(sorted(path.name for path in out.iterdir()),
                              ["ipad-shot.png", "iphone-shot.png", "review.json"])
+
+    def test_unwritable_out_is_refused_before_capturing(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            out = Path(temporary) / "missing" / "evidence"
+            with patch.object(capture.os, "access", return_value=False):
+                code, device = self.run_capture(out)
+            self.assertEqual(code, 1)
+            device.assert_not_called()
+            self.assertFalse(out.exists())
 
     def test_publish_moves_staged_files_and_creates_out_only_then(self):
         with tempfile.TemporaryDirectory() as temporary:

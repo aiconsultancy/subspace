@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 MAX_WIDTH_PX = 1600
 ORIENTATION_ATTACHMENT = "capture-orientation"
+DEVICE_PREFIXES = ("iphone-", "ipad-")
 CAPTURE_ORIENTATION = {"iphone": "portrait", "ipad": "landscapeLeft"}
 # The iPad's simulator screenshot buffer is portrait; `sips --rotate` turns it to landscapeLeft.
 ROTATION_DEGREES = {"portrait": None, "landscapeLeft": 270}
@@ -297,6 +298,25 @@ def capture_device(
             subprocess.run(["xcrun", "simctl", "shutdown", udid], check=False)
 
 
+def check_out_dir(out_dir: Path) -> None:
+    """Refuses before any capture work: device screenshots already in OUT, or no writable place for it."""
+    if out_dir.exists() and not out_dir.is_dir():
+        raise RuntimeError(f"OUT is not a folder: {out_dir}")
+    if out_dir.is_dir():
+        held = sorted(path.name for path in out_dir.glob("*.png") if path.name.startswith(DEVICE_PREFIXES))
+        if held:
+            raise RuntimeError(f"OUT already holds device screenshots ({', '.join(held)}); "
+                               "choose another folder or move them away")
+        if not os.access(out_dir, os.W_OK):
+            raise RuntimeError(f"OUT is not writable: {out_dir}")
+        return
+    ancestor = out_dir.parent
+    while not ancestor.exists():
+        ancestor = ancestor.parent
+    if not ancestor.is_dir() or not os.access(ancestor, os.W_OK):
+        raise RuntimeError(f"OUT cannot be created: {out_dir}")
+
+
 def publish(staged: List[Path], out_dir: Path) -> List[Path]:
     """Moves the staged screenshots into OUT. Called only after every device succeeded."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -322,6 +342,11 @@ def main() -> int:
     out_dir = Path(out).expanduser()
     if not out_dir.is_absolute():
         out_dir = Path.cwd() / out_dir
+    try:
+        check_out_dir(out_dir)
+    except RuntimeError as error:
+        print(f"Capture refused: {error}", file=sys.stderr)
+        return 1
     work_dir = Path(tempfile.mkdtemp(prefix="subspace-ios-capture-"))
     staged_dir = work_dir / "staged"
     staged_dir.mkdir()
