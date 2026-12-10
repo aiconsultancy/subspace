@@ -82,7 +82,8 @@ final class IssuesSmokeTests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["issueDetail.writeErrorBanner"].firstMatch.waitForExistence(timeout: 5))
 
         keepButton.tap()
-        saveButton.tap()
-        XCTAssertTrue(editButton.waitForExistence(timeout: 5))
+        XCTAssertFalse(keepButton.exists)
+        XCTAssertFalse(app.descendants(matching: .any)["issueDetail.writeErrorBanner"].exists)
+        XCTAssertTrue(saveButton.isEnabled)
     }
 }
