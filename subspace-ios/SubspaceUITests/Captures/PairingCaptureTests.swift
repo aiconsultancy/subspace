@@ -85,6 +85,26 @@ final class PairingCaptureTests: CaptureTestCase {
         shot("shell-replacement-banner", app: app)
     }
 
+    func test_capture_shell_pending_replacement() {
+        let app = launch(scenario: "paired-pending")
+        XCTAssertTrue(app.staticTexts["Signed in as Corin Tarrowmere"].firstMatch.waitForExistence(timeout: 10))
+        let expiry = Int(Date().timeIntervalSince1970) + 300
+        let invite = "spair1.ZYXWVUTSRQPONMLKJIHGFEDCBAzyxwvutsrqponmlkjihgfedcba9876543210-_"
+        let link = "subspace://pair#v=1&api=https%3A%2F%2Freplacement.example.test&invite=\(invite)&exp=\(expiry)"
+        XCUIDevice.shared.system.open(URL(string: link)!)
+        let systemOpen = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
+        if systemOpen.waitForExistence(timeout: 3) {
+            systemOpen.tap()
+        }
+        let replaceButton = app.alerts.buttons["Replace"]
+        XCTAssertTrue(replaceButton.waitForExistence(timeout: 10))
+        replaceButton.tap()
+        XCTAssertTrue(app.buttons["pairing.abandonButton"].waitForExistence(timeout: 15))
+        app.buttons["pairing.returnToAppButton"].tap()
+        XCTAssertTrue(app.buttons["pairing.viewPendingButton"].waitForExistence(timeout: 10))
+        shot("shell-pending-replacement", app: app)
+    }
+
     private func launch(scenario: String? = nil) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["--uitesting-fixture"]
