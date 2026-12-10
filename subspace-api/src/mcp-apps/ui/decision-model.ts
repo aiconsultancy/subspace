@@ -7,10 +7,10 @@ import { type AnswerArguments, answerChannelLabels } from "../contract";
 import {
   approveDesign,
   approveDocument,
+  isAnswerChannel,
   notesLimit,
   requestDesignChanges,
 } from "../../decision-constants";
-import { isAnswerChannel } from "./envelope";
 import type { ApprovalTarget, Decision, DecisionOption, IssueReference } from "./types";
 import { type Clock, excerpt, formatTime, humanise, joinParts, truncate } from "./text";
 

@@ -3,7 +3,6 @@
  * receives: anything that does not look like a current envelope becomes the calm "Open this in
  * Subspace" state, and an error result becomes a problem the view can explain.
  */
-import { type AnswerChannel, answerChannels } from "../../decision-constants";
 import { webOrigin } from "../../web-origin";
 import { isViewName, schemaVersion } from "../contract";
 import type { Decision, Envelope, Issue, Page, ShowQuery, ToolResult, Viewer } from "./types";
@@ -25,11 +24,6 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 const isString = (value: unknown): value is string => typeof value === "string";
-
-/** Whether a provenance channel is one this view names, rather than one a later API added. */
-export function isAnswerChannel(channel: string): channel is AnswerChannel {
-  return (answerChannels as readonly string[]).includes(channel);
-}
 
 /** The `subspace_show` arguments in a tool input, so a failed show can be retried. */
 export function showQueryFrom(args: unknown): ShowQuery | null {

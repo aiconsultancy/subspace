@@ -30,13 +30,13 @@ import {
 } from "../src/mcp-apps/ui/decision-model";
 import {
   firstPageQuery,
-  isAnswerChannel,
   nextPageQuery,
   parseEnvelope,
   parseToolResult,
   problemFrom,
   showQueryFrom,
 } from "../src/mcp-apps/ui/envelope";
+import { isAnswerChannel } from "../src/decision-constants";
 import {
   askPrompt,
   assigneeLabel,
