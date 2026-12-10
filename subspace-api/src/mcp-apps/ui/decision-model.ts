@@ -3,14 +3,18 @@
  * decision panel and the Teams design approval card. The API decides; these rules only choose
  * what to show and what to send, and the server checks every answer again.
  */
+import {
+  answerChannelLabels,
+  approveDesign,
+  approveDocument,
+  notesLimit,
+  requestDesignChanges,
+} from "../contract";
 import type { ApprovalTarget, Decision, DecisionOption, IssueReference } from "./types";
 import { type Clock, excerpt, formatTime, humanise, joinParts, truncate } from "./text";
 
 export type Tone = "neutral" | "info" | "success" | "warning" | "danger";
 
-/** The longest notes the API takes, in UTF-16 code units. */
-export const notesLimit = 2000;
-export const requestChanges = "request-changes";
 export const notesRequiredMessage = "Enter the changes you want before sending.";
 export const notesTooLongMessage = `Keep the notes to ${notesLimit.toLocaleString("en-GB")} characters.`;
 
@@ -23,9 +27,9 @@ export type Approval = {
 export function approvalOf(decision: Pick<Decision, "choices">): Approval | null {
   const choices = decision.choices;
   if (choices?.designApproval)
-    return { kind: "design", target: choices.designApproval, approveId: "approve-design" };
+    return { kind: "design", target: choices.designApproval, approveId: approveDesign };
   if (choices?.documentApproval)
-    return { kind: "document", target: choices.documentApproval, approveId: "approve-document" };
+    return { kind: "document", target: choices.documentApproval, approveId: approveDocument };
   return null;
 }
 
@@ -89,11 +93,11 @@ export function decisionActions(decision: Decision): AnswerAction[] {
         sendLabel: "Approve",
       },
       {
-        key: `option:${requestChanges}`,
+        key: `option:${requestDesignChanges}`,
         label: "Request changes",
         primary: false,
         status: "rejected",
-        optionId: requestChanges,
+        optionId: requestDesignChanges,
         notes: "required",
         notesLabel: "What should change?",
         sendLabel: "Send changes",
@@ -200,7 +204,7 @@ export function statusLine(decision: Decision, clock: Clock): StatusLine {
       return { text: joinParts(["Accepted", option?.label]), tone: "success" };
     }
     case "rejected":
-      return approval && decision.selectedOptionId === requestChanges
+      return approval && decision.selectedOptionId === requestDesignChanges
         ? { text: "Changes requested", tone: "warning" }
         : { text: "Rejected", tone: "neutral" };
     case "superseded":
@@ -222,7 +226,11 @@ export function statusLine(decision: Decision, clock: Clock): StatusLine {
 export function statusLabel(decision: Pick<Decision, "status" | "choices" | "selectedOptionId">) {
   const approval = approvalOf(decision);
   if (decision.status === "accepted" && approval) return "Approved";
-  if (decision.status === "rejected" && approval && decision.selectedOptionId === requestChanges)
+  if (
+    decision.status === "rejected" &&
+    approval &&
+    decision.selectedOptionId === requestDesignChanges
+  )
     return "Changes requested";
   return humanise(decision.status);
 }
@@ -300,13 +308,10 @@ export function answerNotes(decision: Decision): { label: string; text: string }
   return null;
 }
 
-const channelLabels: Record<string, string> = {
-  decisions: "Decisions",
-  slack: "Slack",
-  irc: "IRC",
-  mcpApp: "an MCP app",
-  mcpAgent: "an MCP client",
-};
+const channelLabel = (channel: string) =>
+  Object.hasOwn(answerChannelLabels, channel)
+    ? answerChannelLabels[channel as keyof typeof answerChannelLabels]
+    : humanise(channel);
 
 /** "Answered through Claude Opus 5.5 for George", with the quoted evidence if any. */
 export function provenance(decision: Decision): { text: string; evidence: string | null } | null {
@@ -315,9 +320,7 @@ export function provenance(decision: Decision): { text: string; evidence: string
   // Answering a proposal with options makes the person who answered its decision maker.
   const who = decision.selectedOptionId ? decision.madeBy?.displayName?.trim() || null : null;
   const model = record.agentModel?.trim() || null;
-  const channel = record.channel
-    ? (channelLabels[record.channel] ?? humanise(record.channel))
-    : null;
+  const channel = record.channel ? channelLabel(record.channel) : null;
   let text: string | null = null;
   if (model) text = `Answered through ${model}${who ? ` for ${who}` : ""}`;
   else if (channel) text = `Answered in ${channel}${who ? ` by ${who}` : ""}`;
@@ -340,7 +343,7 @@ export function modelContextLine(decision: Decision): string | null {
     return notes ? `${accepted}. Notes: ${truncate(notes.replace(/\s+/gu, " "), 160)}` : accepted;
   }
   if (decision.status === "rejected") {
-    if (approval && decision.selectedOptionId === requestChanges) {
+    if (approval && decision.selectedOptionId === requestDesignChanges) {
       const notes = approval.target.revisionNotes?.trim();
       return notes
         ? `${id} changes requested: ${truncate(notes.replace(/\s+/gu, " "), 160)}`

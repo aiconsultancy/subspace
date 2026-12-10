@@ -21,6 +21,20 @@ import { type Member, memberKind } from "./identity";
 import { Version } from "./initiative-contract";
 import { IssueQuery } from "./issue-contract";
 import { getIssue, listIssues, memberQueue } from "./issues";
+import {
+  answerTool,
+  decisionUrl,
+  type Envelope,
+  issueUrl,
+  notesLimit,
+  priorityLabel,
+  schemaVersion,
+  type ShowQuery,
+  showTool,
+  type ViewName,
+  viewNames,
+  webOrigin as exactWebOrigin,
+} from "./mcp-apps/contract";
 import { problem } from "./problems";
 import { PageQuery, Paragraph, Ref } from "./validation";
 
@@ -33,10 +47,7 @@ import { PageQuery, Paragraph, Ref } from "./validation";
 export const viewExtension = "io.modelcontextprotocol/ui";
 export const viewMimeType = "text/html;profile=mcp-app";
 /** The tools only a host that renders the view can use, so the agent listener does not offer them. */
-export const viewTools: ReadonlySet<string> = new Set([
-  "subspace_show",
-  "subspace_answer_decision",
-]);
+export const viewTools: ReadonlySet<string> = new Set([showTool, answerTool]);
 
 const defaultBundle = join(import.meta.dir, "../dist/mcp-apps/subspace-views.html");
 // The view needs no network: it reaches Subspace only through the host's tool calls.
@@ -123,8 +134,7 @@ export const viewToolMeta = (visibility: readonly ("model" | "app")[]) => () => 
 export function webOrigin(env: NodeJS.ProcessEnv = process.env): string | null {
   const value = env.MCP_APPS_WEB_URL?.trim();
   if (!value) return null;
-  const url = URL.canParse(value) ? new URL(value) : null;
-  if (url?.protocol !== "https:" || url.origin !== value)
+  if (!exactWebOrigin(value))
     throw new Error(
       "MCP_APPS_WEB_URL must be the web app's HTTPS origin, such as https://subspace.example.com: lower-case host and optional port, with no path or trailing slash",
     );
@@ -148,9 +158,7 @@ export class ToolText {
   ) {}
 }
 
-const views = ["issue", "queue", "issues", "decision", "decisions"] as const;
-type View = (typeof views)[number];
-const viewFields: Record<View, readonly string[]> = {
+const viewFields: Record<ViewName, readonly string[]> = {
   issue: ["issue"],
   queue: ["limit", "cursor"],
   issues: ["filters"],
@@ -160,7 +168,7 @@ const viewFields: Record<View, readonly string[]> = {
 
 /** The selector as it is decoded. `show` checks that only the view's own fields are present. */
 export const ShowInput = Schema.Struct({
-  view: Schema.Literals(views),
+  view: Schema.Literals(viewNames),
   issue: Schema.optional(Ref),
   ...PageQuery,
   filters: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
@@ -169,7 +177,7 @@ export const ShowInput = Schema.Struct({
 
 /** The advertised selector: one flat object, because some hosts refuse a top-level union. */
 export const ShowSchema = Schema.Struct({
-  view: Schema.Literals(views).annotate({
+  view: Schema.Literals(viewNames).annotate({
     description:
       "What to show: one issue, your queue of open assigned issues, a list of issues, one decision or a list of decisions.",
   }),
@@ -189,21 +197,24 @@ export const ShowSchema = Schema.Struct({
 export const showDescription =
   "Show Subspace work to the person you are helping: one issue, their queue, a list of issues, one decision or a list of decisions. Hosts that render MCP Apps show an interactive view; others get a short text summary. It reads the current records with your access and changes nothing. Set view and only that view's fields: issue takes issue; queue takes limit and cursor; issues and decisions take filters, as subspace_list_issues and subspace_list_decisions do; decision takes decisionId.";
 
-type Envelope = { readonly view: View } & Readonly<Record<string, unknown>>;
-
 /** The result: a Markdown summary, and the envelope the view draws from. */
-function reply(member: Member, query: Envelope, result: unknown, text: string) {
-  return new ToolText(text, {
-    schemaVersion: 1,
+function reply(member: Member, query: ShowQuery, result: unknown, text: string) {
+  const envelope: Envelope = {
+    schemaVersion,
     view: query.view,
     query,
     result,
     viewer: { id: member.id, kind: memberKind(member) },
     links: { web: webLink() },
-  });
+  };
+  return new ToolText(text, envelope);
 }
 
-const filtersOf = <S extends Schema.Decoder<unknown>>(schema: S, view: View, filters: unknown) =>
+const filtersOf = <S extends Schema.Decoder<unknown>>(
+  schema: S,
+  view: ViewName,
+  filters: unknown,
+) =>
   Schema.decodeUnknownEffect(schema, { onExcessProperty: "error" })(filters ?? {}).pipe(
     Effect.mapError(() => problem(400, `Check the filters of the ${view} view.`)),
   );
@@ -259,7 +270,7 @@ export const AnswerInput = Schema.Struct({
   version: Version.annotate({ description: "The decision version the view shows." }),
   status: Schema.Literals(["accepted", "rejected"]),
   selectedOptionId: ChoiceResolutionFields.selectedOptionId,
-  notes: Schema.optionalKey(Paragraph(2000)).annotateKey({
+  notes: Schema.optionalKey(Paragraph(notesLimit)).annotateKey({
     description:
       "The person's comment, or the changes requested of a document. Up to 2,000 characters.",
   }),
@@ -315,10 +326,9 @@ export function answerDecision(member: Member, input: typeof AnswerInput.Type) {
 
 // Summaries. They read well in a terminal: one line per record, with the web link when known.
 
-const priorities = ["No priority", "Urgent", "High", "Medium", "Low"];
 const capitalised = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
-const linked = (web: string | null, path: string, identifier: string) =>
-  web ? `[${identifier}](${web}/${path}/${encodeURIComponent(identifier)})` : identifier;
+const linked = (identifier: string, url: string | null) =>
+  url ? `[${identifier}](${url})` : identifier;
 const more = (nextCursor: string | null) => (nextCursor ? [`More: cursor ${nextCursor}`] : []);
 
 type IssueLine = {
@@ -333,16 +343,15 @@ const issueLine = (issue: IssueLine, identifier = issue.identifier) =>
     identifier,
     issue.title,
     issue.state.name,
-    priorities[issue.priority] ?? priorities[0],
+    priorityLabel(issue.priority),
     issue.assignee?.displayName ?? "Unassigned",
   ].join(" · ");
 
 export function issueText(issue: IssueLine & { summary: string | null }, web: string | null) {
-  return [
-    issueLine(issue),
-    ...(issue.summary ? [issue.summary] : []),
-    ...(web ? [`${web}/issues/${encodeURIComponent(issue.identifier)}`] : []),
-  ].join("\n");
+  const url = issueUrl(web, issue.identifier);
+  return [issueLine(issue), ...(issue.summary ? [issue.summary] : []), ...(url ? [url] : [])].join(
+    "\n",
+  );
 }
 
 export function issueListText(
@@ -353,7 +362,9 @@ export function issueListText(
   if (!page.items.length) return `${heading}: no issues.`;
   return [
     `${heading}:`,
-    ...page.items.map((issue) => `- ${issueLine(issue, linked(web, "issues", issue.identifier))}`),
+    ...page.items.map(
+      (issue) => `- ${issueLine(issue, linked(issue.identifier, issueUrl(web, issue.identifier)))}`,
+    ),
     ...more(page.nextCursor),
   ].join("\n");
 }
@@ -398,7 +409,8 @@ export function decisionText(
         : "You cannot answer this decision.",
     );
   }
-  if (web) lines.push(`${web}/decisions/${encodeURIComponent(decision.identifier)}`);
+  const url = decisionUrl(web, decision.identifier);
+  if (url) lines.push(url);
   return lines.join("\n");
 }
 
@@ -410,7 +422,8 @@ export function decisionListText(
   return [
     "Decisions:",
     ...page.items.map(
-      (decision) => `- ${decisionLine(decision, linked(web, "decisions", decision.identifier))}`,
+      (decision) =>
+        `- ${decisionLine(decision, linked(decision.identifier, decisionUrl(web, decision.identifier)))}`,
     ),
     ...more(page.nextCursor),
   ].join("\n");

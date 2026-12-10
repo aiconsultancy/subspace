@@ -1,4 +1,5 @@
 import { Effect, Schema } from "effect";
+import { approveDesign, approveDocument, requestDesignChanges } from "./mcp-apps/contract";
 import { problem } from "./problems";
 import { answerChannels, answerEvidenceKinds } from "./schema";
 import { Line, Paragraph, Uuid } from "./validation";
@@ -11,9 +12,7 @@ const DecisionOption = Schema.Struct({
   notes: Schema.optionalKey(Schema.Literals(["optional", "required"])),
 });
 
-export const approveDesign = "approve-design";
-export const approveDocument = "approve-document";
-export const requestDesignChanges = "request-changes";
+export { approveDesign, approveDocument, requestDesignChanges };
 export const DesignApproval = Schema.Struct({
   issueId: Uuid,
   documentId: Uuid,

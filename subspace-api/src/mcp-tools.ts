@@ -109,6 +109,7 @@ import {
   ShowSchema,
   viewToolMeta,
 } from "./mcp-apps";
+import { answerTool, showTool } from "./mcp-apps/contract";
 import { listTypes as listProjectDocumentTypes, TypeQuery } from "./project-documents/types";
 import {
   chooseSubscription,
@@ -977,7 +978,7 @@ export const mcpTools = {
     Schema.Struct({ ...issue, ...Reorder.fields }),
     (member, { issue, todoIds }) => reorder(member, issue, todoIds),
   ),
-  subspace_show: tool(
+  [showTool]: tool(
     showDescription,
     true,
     ShowInput,
@@ -985,7 +986,7 @@ export const mcpTools = {
     ShowSchema,
     viewToolMeta(["model", "app"]),
   ),
-  subspace_answer_decision: tool(
+  [answerTool]: tool(
     answerDescription,
     false,
     AnswerInput,

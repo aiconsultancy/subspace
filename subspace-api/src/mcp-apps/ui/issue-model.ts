@@ -3,15 +3,6 @@ import { rankLabel, type Tone } from "./decision-model";
 import type { ApprovalItem, Issue, Person, PullRequestSummary } from "./types";
 import { excerpt, humanise, joinParts, plural, truncate } from "./text";
 
-/** Priority values: 0 none, 1 urgent … 4 low. */
-export const priorityLabels = ["No priority", "Urgent", "High", "Medium", "Low"] as const;
-
-export function priorityLabel(priority: number | null | undefined): string {
-  return (
-    (priority !== null && priority !== undefined && priorityLabels[priority]) || priorityLabels[0]
-  );
-}
-
 const stateTypeLabels: Record<string, string> = {
   triage: "Triage",
   backlog: "Backlog",

@@ -3,21 +3,8 @@
  * receives: anything that does not look like a current envelope becomes the calm "Open this in
  * Subspace" state, and an error result becomes a problem the view can explain.
  */
-import type {
-  Decision,
-  Envelope,
-  Issue,
-  Links,
-  Page,
-  ShowQuery,
-  ToolResult,
-  ViewName,
-  Viewer,
-} from "./types";
-
-export const schemaVersion = 1;
-
-const viewNames: readonly ViewName[] = ["issue", "queue", "issues", "decision", "decisions"];
+import { isViewName, schemaVersion, webOrigin } from "../contract";
+import type { Decision, Envelope, Issue, Page, ShowQuery, ToolResult, Viewer } from "./types";
 
 export type Problem = {
   status: number | null;
@@ -37,32 +24,9 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 
 const isString = (value: unknown): value is string => typeof value === "string";
 
-function isViewName(value: unknown): value is ViewName {
-  return isString(value) && (viewNames as readonly string[]).includes(value);
-}
-
 /** The `subspace_show` arguments in a tool input, so a failed show can be retried. */
 export function showQueryFrom(args: unknown): ShowQuery | null {
   return isRecord(args) && isViewName(args.view) ? (args as ShowQuery) : null;
-}
-
-/** The web app's origin, only when it is an HTTPS URL; any path is dropped. */
-export function webOrigin(value: unknown): string | null {
-  if (!isString(value) || value === "") return null;
-  try {
-    const url = new URL(value);
-    return url.protocol === "https:" && !url.username && !url.password ? url.origin : null;
-  } catch {
-    return null;
-  }
-}
-
-export function issueUrl(links: Links, identifier: string): string | null {
-  return links.web ? `${links.web}/issues/${encodeURIComponent(identifier)}` : null;
-}
-
-export function decisionUrl(links: Links, identifier: string): string | null {
-  return links.web ? `${links.web}/decisions/${encodeURIComponent(identifier)}` : null;
 }
 
 export function isIssue(value: unknown): value is Issue {
@@ -80,30 +44,12 @@ export function isDecision(value: unknown): value is Decision {
   );
 }
 
-function isPageOf<Item>(
-  value: unknown,
-  item: (entry: unknown) => entry is Item,
-): value is Page<Item> {
-  return (
-    isRecord(value) &&
-    Array.isArray(value.items) &&
-    value.items.every(item) &&
-    (value.nextCursor === null || value.nextCursor === undefined || isString(value.nextCursor))
-  );
-}
-
-function validResult(view: ViewName, result: unknown) {
-  switch (view) {
-    case "issue":
-      return isIssue(result);
-    case "queue":
-    case "issues":
-      return isPageOf(result, isIssue);
-    case "decision":
-      return isDecision(result);
-    case "decisions":
-      return isPageOf(result, isDecision);
-  }
+/** A page whose items all pass `item`, with a missing next cursor read as null. */
+function pageOf<Item>(value: unknown, item: (entry: unknown) => entry is Item): Page<Item> | null {
+  if (!isRecord(value) || !Array.isArray(value.items) || !value.items.every(item)) return null;
+  const { nextCursor } = value;
+  if (nextCursor !== null && nextCursor !== undefined && !isString(nextCursor)) return null;
+  return { ...value, items: value.items, nextCursor: nextCursor ?? null };
 }
 
 function viewer(value: unknown): Viewer {
@@ -118,25 +64,30 @@ function viewer(value: unknown): Viewer {
 export function parseEnvelope(value: unknown): Envelope | null {
   if (!isRecord(value) || value.schemaVersion !== schemaVersion || !isViewName(value.view))
     return null;
-  const view = value.view;
-  if (!validResult(view, value.result)) return null;
+  const { view, result } = value;
   const query: ShowQuery =
     isRecord(value.query) && value.query.view === view ? (value.query as ShowQuery) : { view };
-  const result =
-    isRecord(value.result) && "items" in value.result
-      ? {
-          ...value.result,
-          nextCursor: isString(value.result.nextCursor) ? value.result.nextCursor : null,
-        }
-      : value.result;
-  return {
+  const common = {
     schemaVersion,
-    view,
     query,
-    result,
     viewer: viewer(value.viewer),
     links: { web: webOrigin(isRecord(value.links) ? value.links.web : null) },
   };
+  switch (view) {
+    case "issue":
+      return isIssue(result) ? { ...common, view, result } : null;
+    case "queue":
+    case "issues": {
+      const page = pageOf(result, isIssue);
+      return page ? { ...common, view, result: page } : null;
+    }
+    case "decision":
+      return isDecision(result) ? { ...common, view, result } : null;
+    case "decisions": {
+      const page = pageOf(result, isDecision);
+      return page ? { ...common, view, result: page } : null;
+    }
+  }
 }
 
 function firstText(content: unknown): string | null {
@@ -195,6 +146,30 @@ export function parseToolResult(result: ToolResult | null | undefined): Parsed {
   }
   const envelope = parseEnvelope(result.structuredContent);
   return envelope ? { kind: "view", envelope } : { kind: "empty" };
+}
+
+/** The page a list view shows, or null for one issue or decision. */
+export function listPage(envelope: Envelope): Page<Issue | Decision> | null {
+  return envelope.view === "queue" || envelope.view === "issues" || envelope.view === "decisions"
+    ? envelope.result
+    : null;
+}
+
+const joined = <Item>(page: Page<Item>, next: Page<Item>): Page<Item> => ({
+  items: [...page.items, ...next.items],
+  nextCursor: next.nextCursor,
+});
+
+/**
+ * A list with the next page's items after its own, keeping its first page's selector so Refresh
+ * reads from the top again. Null when the next page is of another view.
+ */
+export function withNextPage(list: Envelope, next: Envelope): Envelope | null {
+  if ((list.view === "queue" || list.view === "issues") && next.view === list.view)
+    return { ...next, query: list.query, result: joined(list.result, next.result) };
+  if (list.view === "decisions" && next.view === "decisions")
+    return { ...next, query: list.query, result: joined(list.result, next.result) };
+  return null;
 }
 
 /** The selector to read the next page of a list view. */

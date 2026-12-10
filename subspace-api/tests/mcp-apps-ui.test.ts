@@ -1,5 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import {
+  answerChannelLabels,
+  answerChannels,
+  decisionUrl,
+  issueUrl,
+  notesLimit,
+  priorityLabel,
+  webOrigin,
+} from "../src/mcp-apps/contract";
+import {
   decisions,
   FixtureServer,
   issues,
@@ -12,7 +21,6 @@ import {
   decisionHeading,
   linkedIssue,
   modelContextLine,
-  notesLimit,
   notesRequiredMessage,
   notesTooLongMessage,
   numberedOptions,
@@ -23,15 +31,12 @@ import {
   validateNotes,
 } from "../src/mcp-apps/ui/decision-model";
 import {
-  decisionUrl,
   firstPageQuery,
-  issueUrl,
   nextPageQuery,
   parseEnvelope,
   parseToolResult,
   problemFrom,
   showQueryFrom,
-  webOrigin,
 } from "../src/mcp-apps/ui/envelope";
 import {
   askPrompt,
@@ -39,7 +44,6 @@ import {
   estimateLabel,
   issueSummary,
   personLabel,
-  priorityLabel,
   progressLabel,
   pullRequestLabel,
   stateLabel,
@@ -179,7 +183,7 @@ describe("envelope", () => {
     expect(envelope).not.toBeNull();
     expect(envelope?.result).toEqual({ items: [], nextCursor: null });
     expect(envelope?.viewer).toEqual({ id: "u1", kind: null });
-    expect(envelope?.links.web).toBe("https://subspace.example.com");
+    expect(envelope?.links.web).toBeNull();
   });
 
   test("rejects envelopes it cannot draw", () => {
@@ -209,10 +213,19 @@ describe("envelope", () => {
     expect(parseEnvelope(null)).toBeNull();
   });
 
-  test("accepts only an HTTPS web origin without credentials", () => {
-    expect(webOrigin("https://subspace.example.com/some/path?x=1")).toBe(
-      "https://subspace.example.com",
+  test("accepts only an exact HTTPS web origin", () => {
+    expect(webOrigin("https://subspace.example.com")).toBe("https://subspace.example.com");
+    expect(webOrigin("https://subspace.example.com:8443")).toBe(
+      "https://subspace.example.com:8443",
     );
+    for (const value of [
+      "https://subspace.example.com/",
+      "https://subspace.example.com/some/path?x=1",
+      "https://Subspace.example.com",
+      "subspace.example.com",
+      "ui://subspace",
+    ])
+      expect([value, webOrigin(value)]).toEqual([value, null]);
     expect(webOrigin("http://subspace.example.com")).toBeNull();
     expect(webOrigin("javascript:alert(1)")).toBeNull();
     expect(webOrigin("https://user:secret@subspace.example.com")).toBeNull();
@@ -222,14 +235,18 @@ describe("envelope", () => {
   });
 
   test("builds web links only when there is an origin", () => {
-    const links = { web: "https://subspace.example.com" };
-    expect(issueUrl(links, "NAV-12")).toBe("https://subspace.example.com/issues/NAV-12");
-    expect(decisionUrl(links, "D-00042-EXA")).toBe(
+    const web = "https://subspace.example.com";
+    expect(issueUrl(web, "NAV-12")).toBe("https://subspace.example.com/issues/NAV-12");
+    expect(decisionUrl(web, "D-00042-EXA")).toBe(
       "https://subspace.example.com/decisions/D-00042-EXA",
     );
-    expect(issueUrl(links, "a/b")).toBe("https://subspace.example.com/issues/a%2Fb");
-    expect(issueUrl({ web: null }, "NAV-12")).toBeNull();
-    expect(decisionUrl({ web: null }, "D-1")).toBeNull();
+    expect(issueUrl(web, "a/b")).toBe("https://subspace.example.com/issues/a%2Fb");
+    expect(issueUrl(null, "NAV-12")).toBeNull();
+    expect(decisionUrl(null, "D-1")).toBeNull();
+  });
+
+  test("names every answer channel", () => {
+    expect(Object.keys(answerChannelLabels)).toEqual([...answerChannels]);
   });
 
   test("reads errors from structured content or from the text", () => {

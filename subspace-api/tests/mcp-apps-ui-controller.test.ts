@@ -1,14 +1,13 @@
 import { describe, expect, test } from "bun:test";
+import { answerTool, showTool } from "../src/mcp-apps/contract";
 import { FixtureServer, problemResult } from "../src/mcp-apps/dev/fixtures";
 import {
-  answerTool,
   changedNotice,
   Controller,
   type Frame,
   type Host,
   type HostCapabilities,
   recordedNotice,
-  showTool,
 } from "../src/mcp-apps/ui/controller";
 import { notesRequiredMessage } from "../src/mcp-apps/ui/decision-model";
 import type { Decision, Issue, Page, ShowQuery, ToolResult } from "../src/mcp-apps/ui/types";

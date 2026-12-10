@@ -3,6 +3,7 @@
  * fake host. The renderer draws `state` and calls these methods; the bridge feeds in what the
  * host sends.
  */
+import { answerTool, decisionUrl, issueUrl, showTool } from "../contract";
 import {
   answerArguments,
   decisionActions,
@@ -11,22 +12,17 @@ import {
   validateNotes,
 } from "./decision-model";
 import {
-  decisionUrl,
   firstPageQuery,
-  isDecision,
-  isRecord,
-  issueUrl,
+  listPage,
   nextPageQuery,
   type Parsed,
   parseToolResult,
   type Problem,
   showQueryFrom,
+  withNextPage,
 } from "./envelope";
 import { askPrompt } from "./issue-model";
-import type { Decision, Envelope, Issue, Links, Page, ShowQuery, ToolResult } from "./types";
-
-export const showTool = "subspace_show";
-export const answerTool = "subspace_answer_decision";
+import type { Decision, Envelope, Issue, ShowQuery, ToolResult } from "./types";
 
 export type HostCapabilities = {
   tools: boolean;
@@ -232,19 +228,19 @@ export class Controller {
 
   /** Open an issue here, or in Subspace when the host relays no tool calls. */
   openIssue(identifier: string) {
-    if (!this.canCallTools()) return this.openInWeb((links) => issueUrl(links, identifier));
+    if (!this.canCallTools()) return this.openInWeb((web) => issueUrl(web, identifier));
     return this.open({ view: "issue", issue: identifier });
   }
 
   /** Open a decision here, or in Decisions when the host relays no tool calls. */
   openDecision(identifier: string) {
-    if (!this.canCallTools()) return this.openInWeb((links) => decisionUrl(links, identifier));
+    if (!this.canCallTools()) return this.openInWeb((web) => decisionUrl(web, identifier));
     return this.open({ view: "decision", decisionId: identifier });
   }
 
-  private async openInWeb(url: (links: Links) => string | null) {
+  private async openInWeb(url: (web: string | null) => string | null) {
     const frame = this.frame;
-    if (frame) await this.openUrl(url(frame.envelope.links));
+    if (frame) await this.openUrl(url(frame.envelope.links.web));
   }
 
   back() {
@@ -303,26 +299,20 @@ export class Controller {
   async nextPage() {
     const frame = this.frame;
     if (!frame || frame.loadingMore || !this.canCallTools()) return;
-    const page = frame.envelope.result as Page<unknown>;
-    if (!isRecord(page) || typeof page.nextCursor !== "string") return;
+    const page = listPage(frame.envelope);
+    if (!page?.nextCursor) return;
     const generation = this.generation;
     const query = nextPageQuery(frame.envelope.query, page.nextCursor);
-    const firstNew = page.items.length;
     this.setFrame((current) => ({ ...current, loadingMore: true, error: null }));
     const parsed = await this.show(query);
     if (generation !== this.generation) return;
-    if (parsed?.kind === "view" && parsed.envelope.view === frame.envelope.view) {
-      const next = parsed.envelope.result as Page<unknown>;
+    const envelope = parsed?.kind === "view" ? withNextPage(frame.envelope, parsed.envelope) : null;
+    if (envelope) {
       this.setFrame((current) => ({
         ...current,
         loadingMore: false,
-        // Keep the first page's selector, so Refresh reads from the top again.
-        envelope: {
-          ...parsed.envelope,
-          query: current.envelope.query,
-          result: { items: [...page.items, ...next.items], nextCursor: next.nextCursor },
-        },
-        focus: `row:${firstNew}`,
+        envelope,
+        focus: `row:${page.items.length}`,
       }));
       return;
     }
@@ -348,12 +338,14 @@ export class Controller {
 
   openIssueInSubspace(issue: Issue) {
     const frame = this.frame;
-    return frame ? this.openUrl(issueUrl(frame.envelope.links, issue.identifier)) : undefined;
+    return frame ? this.openUrl(issueUrl(frame.envelope.links.web, issue.identifier)) : undefined;
   }
 
   openDecisionInSubspace(decision: Decision) {
     const frame = this.frame;
-    return frame ? this.openUrl(decisionUrl(frame.envelope.links, decision.identifier)) : undefined;
+    return frame
+      ? this.openUrl(decisionUrl(frame.envelope.links.web, decision.identifier))
+      : undefined;
   }
 
   /** Put a question about the issue in the chat. Only ever called from a click. */
@@ -371,10 +363,8 @@ export class Controller {
   // Answering decisions.
 
   private currentDecision(): Decision | null {
-    const frame = this.frame;
-    return frame && frame.envelope.view === "decision" && isDecision(frame.envelope.result)
-      ? frame.envelope.result
-      : null;
+    const envelope = this.frame?.envelope;
+    return envelope?.view === "decision" ? envelope.result : null;
   }
 
   private setDecisionUi(update: (ui: DecisionUi) => Partial<DecisionUi>, focus?: string | null) {
@@ -450,11 +440,7 @@ export class Controller {
       parsed = null;
     }
     if (generation !== this.generation) return;
-    if (
-      parsed?.kind === "view" &&
-      parsed.envelope.view === "decision" &&
-      isDecision(parsed.envelope.result)
-    ) {
+    if (parsed?.kind === "view" && parsed.envelope.view === "decision") {
       const answered = parsed.envelope.result;
       const line = modelContextLine(answered);
       const stillOpen = answered.status === "proposed";

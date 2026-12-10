@@ -2,7 +2,15 @@
  * Fictional data and a local stand-in for the Subspace MCP tools, for the dev harness and the
  * view's tests. Every name, identifier and address here is made up.
  */
-import type { Decision, Envelope, Issue, ShowQuery, ToolResult, ViewName } from "../ui/types";
+import {
+  answerTool,
+  type Envelope,
+  schemaVersion,
+  type ShowQuery,
+  showTool,
+  type ViewName,
+} from "../contract";
+import type { Decision, Issue, ToolResult } from "../ui/types";
 
 export const webOrigin = "https://subspace.example.com";
 export const viewer = { id: "7d0a9a52-1f8e-4c55-9b0e-3c1f4a2b6e01", kind: "human" as const };
@@ -463,7 +471,7 @@ function envelopeResult(
   summary: string,
 ): ToolResult {
   const envelope: Envelope = {
-    schemaVersion: 1,
+    schemaVersion,
     view,
     query,
     // A copy, as over the wire: later answers must not change what a caller already holds.
@@ -518,8 +526,8 @@ export class FixtureServer {
   }
 
   call(name: string, args: Record<string, unknown>): ToolResult {
-    if (name === "subspace_show") return this.show(args as ShowQuery);
-    if (name === "subspace_answer_decision") return this.answer(args);
+    if (name === showTool) return this.show(args as ShowQuery);
+    if (name === answerTool) return this.answer(args);
     return problemResult(400, `The harness has no tool named ${name}.`);
   }
 

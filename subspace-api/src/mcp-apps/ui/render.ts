@@ -1,4 +1,5 @@
 /** Draws the controller's state. Every string from the API goes in as text. */
+import { decisionUrl, issueUrl, notesLimit, priorityLabel } from "../contract";
 import type { Controller, Frame, State } from "./controller";
 import {
   answerNotes,
@@ -6,7 +7,6 @@ import {
   decisionActions,
   decisionHeading,
   linkedIssue,
-  notesLimit,
   numberedOptions,
   provenance,
   recordedBy,
@@ -16,7 +16,6 @@ import {
   type Tone,
 } from "./decision-model";
 import { type Child, h } from "./dom";
-import { decisionUrl, isDecision, isIssue, issueUrl } from "./envelope";
 import {
   assigneeLabel,
   crewLabel,
@@ -24,7 +23,6 @@ import {
   estimateLabel,
   issueSummary,
   personLabel,
-  priorityLabel,
   progressLabel,
   pullRequestLabel,
   reviewLabels,
@@ -139,7 +137,7 @@ function labelList(issue: Issue) {
 function issueTile(state: State, frame: Frame, issue: Issue, ctx: RenderContext) {
   const clock = ctx.clock();
   const caps = ctx.controller.capabilities();
-  const url = issueUrl(frame.envelope.links, issue.identifier);
+  const url = issueUrl(frame.envelope.links.web, issue.identifier);
   const summary = issueSummary(issue);
   const reviews = reviewLabels(issue);
   const stateText = stateLabel(issue);
@@ -220,25 +218,23 @@ function issueTile(state: State, frame: Frame, issue: Issue, ctx: RenderContext)
   );
 }
 
-const listTitles = { queue: "Your queue", issues: "Issues", decisions: "Decisions" } as const;
-
-function listHeader(state: State, frame: Frame, ctx: RenderContext, count: number, noun: string) {
-  const view = frame.envelope.view as keyof typeof listTitles;
+function listHeader(
+  state: State,
+  ctx: RenderContext,
+  title: string,
+  page: Page<unknown>,
+  noun: string,
+) {
   return h(
     "header",
     { class: "list-head" },
-    h("h1", { class: "title", tabindex: "-1", key: "heading" }, listTitles[view] ?? "Results"),
-    h(
-      "span",
-      { class: "count" },
-      countLabel(count, noun, Boolean((frame.envelope.result as Page<unknown>).nextCursor)),
-    ),
+    h("h1", { class: "title", tabindex: "-1", key: "heading" }, title),
+    h("span", { class: "count" }, countLabel(page.items.length, noun, Boolean(page.nextCursor))),
     refreshButton(state, ctx),
   );
 }
 
-function moreButton(frame: Frame, ctx: RenderContext) {
-  const page = frame.envelope.result as Page<unknown>;
+function moreButton(frame: Frame, page: Page<unknown>, ctx: RenderContext) {
   if (!page.nextCursor || !ctx.controller.canCallTools()) return null;
   return h(
     "div",
@@ -263,10 +259,11 @@ function emptyList(title: string, detail: string) {
 
 function issueList(state: State, frame: Frame, page: Page<Issue>, ctx: RenderContext) {
   const isQueue = frame.envelope.view === "queue";
+  const title = isQueue ? "Your queue" : "Issues";
   return h(
     "section",
-    { class: "list", "aria-label": isQueue ? "Your queue" : "Issues" },
-    listHeader(state, frame, ctx, page.items.length, "issue"),
+    { class: "list", "aria-label": title },
+    listHeader(state, ctx, title, page, "issue"),
     page.items.length
       ? h(
           "ul",
@@ -306,7 +303,7 @@ function issueList(state: State, frame: Frame, page: Page<Issue>, ctx: RenderCon
       : isQueue
         ? emptyList("Your queue is clear", "No open issues are assigned to you.")
         : emptyList("No issues match", "Try different filters in the chat."),
-    moreButton(frame, ctx),
+    moreButton(frame, page, ctx),
     frameMessages(frame),
   );
 }
@@ -318,7 +315,7 @@ function decisionList(state: State, frame: Frame, page: Page<Decision>, ctx: Ren
   return h(
     "section",
     { class: "list", "aria-label": "Decisions" },
-    listHeader(state, frame, ctx, page.items.length, "decision"),
+    listHeader(state, ctx, "Decisions", page, "decision"),
     page.items.length
       ? h(
           "ul",
@@ -363,7 +360,7 @@ function decisionList(state: State, frame: Frame, page: Page<Decision>, ctx: Ren
           }),
         )
       : emptyList("No decisions match", "Try different filters in the chat."),
-    moreButton(frame, ctx),
+    moreButton(frame, page, ctx),
     frameMessages(frame),
   );
 }
@@ -450,7 +447,7 @@ function decisionCard(state: State, frame: Frame, decision: Decision, ctx: Rende
   const notes = answerNotes(decision);
   const answeredBy = provenance(decision);
   const context = contextExcerpt(decision);
-  const url = decisionUrl(frame.envelope.links, decision.identifier);
+  const url = decisionUrl(frame.envelope.links.web, decision.identifier);
   const viewer = frame.envelope.viewer.id;
   const assignedToYou =
     decision.status === "proposed" && !!viewer && decision.assigneeId === viewer;
@@ -674,13 +671,22 @@ export function render(state: State, ctx: RenderContext): Node {
       break;
     case "frame": {
       const { frame } = screen;
-      const { view, result } = frame.envelope;
-      if (view === "issue" && isIssue(result)) body = issueTile(state, frame, result, ctx);
-      else if (view === "decision" && isDecision(result))
-        body = decisionCard(state, frame, result, ctx);
-      else if (view === "decisions")
-        body = decisionList(state, frame, result as Page<Decision>, ctx);
-      else body = issueList(state, frame, result as Page<Issue>, ctx);
+      const { envelope } = frame;
+      switch (envelope.view) {
+        case "issue":
+          body = issueTile(state, frame, envelope.result, ctx);
+          break;
+        case "decision":
+          body = decisionCard(state, frame, envelope.result, ctx);
+          break;
+        case "decisions":
+          body = decisionList(state, frame, envelope.result, ctx);
+          break;
+        case "queue":
+        case "issues":
+          body = issueList(state, frame, envelope.result, ctx);
+          break;
+      }
       break;
     }
   }

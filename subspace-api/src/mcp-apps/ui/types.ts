@@ -6,23 +6,18 @@
  * can load them.
  */
 
-export type ViewName = "issue" | "queue" | "issues" | "decision" | "decisions";
+import type { Envelope as EnvelopeOf } from "../contract";
 
-/** The flat `subspace_show` selector, echoed back as `query`. */
-export type ShowQuery = { view: ViewName } & Record<string, unknown>;
+export type { Links, ShowQuery, ViewName, Viewer } from "../contract";
 
-export type Viewer = { id: string | null; kind: "human" | "agent" | null };
-
-export type Links = { web: string | null };
-
-export type Envelope<View extends ViewName = ViewName, Result = unknown> = {
-  schemaVersion: number;
-  view: View;
-  query: ShowQuery;
-  result: Result;
-  viewer: Viewer;
-  links: Links;
-};
+/** An envelope with the result each view draws, as `envelope.ts` checks it. */
+export type Envelope = EnvelopeOf<{
+  issue: Issue;
+  queue: Page<Issue>;
+  issues: Page<Issue>;
+  decision: Decision;
+  decisions: Page<Decision>;
+}>;
 
 export type Page<Item> = { items: Item[]; nextCursor: string | null };
 

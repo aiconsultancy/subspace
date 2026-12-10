@@ -15,6 +15,7 @@ WORKDIR /app
 COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile
 COPY scripts/build-mcp-apps.ts ./scripts/
+COPY src/mcp-apps/contract.ts ./src/mcp-apps/
 COPY src/mcp-apps/ui ./src/mcp-apps/ui
 RUN bun run build:mcp-apps && test -f dist/mcp-apps/subspace-views.html
 
