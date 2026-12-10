@@ -1,0 +1,26 @@
+{
+  "configurations" : [
+    {
+      "id" : "C2D3E4F5-A6B7-4890-9123-456789ABCDEF",
+      "name" : "Default",
+      "options" : { }
+    }
+  ],
+  "defaultOptions" : { },
+  "testTargets" : [
+    {
+      "selectedTests" : [
+        "NetworkAcceptanceTests",
+        "PairingAcceptanceTests",
+        "ShellAcceptanceTests",
+        "WorkspaceAcceptanceTests"
+      ],
+      "target" : {
+        "containerPath" : "container:Subspace.xcodeproj",
+        "identifier" : "A34B6E5F23C41F6D7AC723C3",
+        "name" : "SubspaceUITests"
+      }
+    }
+  ],
+  "version" : 1
+}

@@ -68,6 +68,7 @@ let project = Project(
                 "TestPlans/Unit.xctestplan",
                 "TestPlans/Smoke.xctestplan",
                 "TestPlans/Capture.xctestplan",
+                "TestPlans/Acceptance.xctestplan",
             ])
         ),
     ]

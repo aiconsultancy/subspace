@@ -47,7 +47,10 @@ clients, before the Swift work depends on them.
 
 ## Acceptance and verification
 
-- [ ] A-01, A-02 and A-05 on a device.
+- [ ] Enable `testA05…` in `subspace-ios/SubspaceUITests/NetworkAcceptanceTests.swift`, wiring fakes into `FixtureEnvironment` and removing its skip. The fake API returns 401 over the existing network, and the embedded node must not start.
+- [ ] A-05 on the simulator with fakes and on a device (runbook §6).
+- [ ] A-01 and A-02 on a device (runbook §1 and §2).
+- [ ] A-19 scenario in `PairingAcceptanceTests`, which task 09 enables with this task's embedded node.
 - [ ] Desktop's embedded network still works against a live libtailscale endpoint (moved from task 08).
 
 ## Evidence

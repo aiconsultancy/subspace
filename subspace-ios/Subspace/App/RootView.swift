@@ -47,5 +47,6 @@ private struct PlaceholderView: View {
     var body: some View {
         ContentUnavailableView(section.title, systemImage: "link", description: Text("Not paired yet"))
             .navigationTitle(section.title)
+            .accessibilityIdentifier("subspace.pane.\(section.rawValue.lowercased())")
     }
 }
