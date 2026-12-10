@@ -14,6 +14,10 @@ available routes.
 
 Embedded mode never falls back to ordinary networking when its endpoint is
 unavailable. The preference survives a transient node interruption and is
-reset to Automatic only on an explicit successful leave. Network selection is
+reset to Automatic only on an explicit successful leave. A cancelled probe is
+not a connection failure: the cancelled check publishes and caches nothing.
+Choosing Existing network or leaving the tailnet publishes ordinary routes at
+once, before the next check runs, so no embedded route outlives either change.
+Network selection is
 not yet connected to the API or IRC clients; Settings explains that the choice
 takes effect once the app connects.
