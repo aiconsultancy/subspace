@@ -68,7 +68,7 @@ class CaptureChecks(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 capture.resolve_only_filter(root, "test_capture_missing")
 
-    def run_capture(self, out: Path, failing_label=None, capture_one=None):
+    def run_capture(self, out: Path, failing_label=None, capture_one=None, created=None):
         runtime = "com.apple.CoreSimulator.SimRuntime.iOS-26-5"
         devices = {"devices": {runtime: [
             {"name": "Subspace Capture iPhone", "udid": "phone", "isAvailable": True, "state": "Shutdown",
@@ -87,9 +87,12 @@ class CaptureChecks(unittest.TestCase):
 
         work = out.parent / "work"
 
-        def make_work_dir(prefix, **_):
-            path = work / f"{prefix}{uuid.uuid4().hex}"
+        def make_work_dir(prefix, dir=None, **_):
+            parent = Path(dir) if dir is not None else work
+            path = parent / f"{prefix}{uuid.uuid4().hex}"
             path.mkdir(parents=True)
+            if created is not None:
+                created.append(path)
             return str(path)
 
         with patch.dict(capture.os.environ, {"OUT": str(out)}), \
@@ -113,11 +116,39 @@ class CaptureChecks(unittest.TestCase):
     def test_failure_names_the_staging_folder(self):
         with tempfile.TemporaryDirectory() as temporary:
             out = Path(temporary) / "evidence"
+            out.mkdir()
+            created = []
             error = io.StringIO()
             with patch.object(capture.sys, "stderr", error):
-                code, _ = self.run_capture(out, failing_label="ipad")
+                code, _ = self.run_capture(out, failing_label="ipad", created=created)
             self.assertEqual(code, 1)
-            self.assertIn("staged screenshots at", error.getvalue())
+            staging = next(path for path in created if path.name.startswith(".subspace-ios-capture-"))
+            self.assertIn(f"staged screenshots at {staging}", error.getvalue())
+
+    def test_failure_with_an_existing_out_leaves_nothing_inside_it(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            out = Path(temporary) / "evidence"
+            out.mkdir()
+            code, _ = self.run_capture(out, failing_label="ipad")
+            self.assertEqual(code, 1)
+            self.assertEqual(list(out.iterdir()), [])
+
+    def test_interrupt_reports_the_staging_folder_and_exits_non_zero(self):
+        def interrupt(**_):
+            raise KeyboardInterrupt
+
+        with tempfile.TemporaryDirectory() as temporary:
+            out = Path(temporary) / "evidence"
+            out.mkdir()
+            created = []
+            error = io.StringIO()
+            with patch.object(capture.sys, "stderr", error):
+                code, _ = self.run_capture(out, capture_one=interrupt, created=created)
+            self.assertEqual(code, 1)
+            staging = next(path for path in created if path.name.startswith(".subspace-ios-capture-"))
+            self.assertIn("Capture interrupted", error.getvalue())
+            self.assertIn(f"staged screenshots at {staging}", error.getvalue())
+            self.assertEqual(list(out.iterdir()), [])
 
     def test_out_holding_device_screenshots_is_refused_before_capturing(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -170,18 +201,19 @@ class CaptureChecks(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "dangling symlink"):
                 capture.check_out_dir(ancestor / "evidence")
 
-    def test_staging_folder_sits_on_the_out_volume(self):
+    def test_staging_folder_sits_beside_out_on_its_volume(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             out = root / "missing" / "evidence"
             staging = root / ".subspace-ios-capture-test"
             with patch.object(capture.tempfile, "mkdtemp", return_value=str(staging)) as create:
                 self.assertEqual(capture.create_staging_dir(out), staging)
-            create.assert_called_once_with(prefix=".subspace-ios-capture-", dir=root)
+            create.assert_called_once_with(prefix=".subspace-ios-capture-", dir=root.resolve())
+            out = root / "after" / "evidence"
             out.mkdir(parents=True)
             with patch.object(capture.tempfile, "mkdtemp", return_value=str(staging)) as create:
                 self.assertEqual(capture.create_staging_dir(out), staging)
-            create.assert_called_once_with(prefix=".subspace-ios-capture-", dir=out)
+            create.assert_called_once_with(prefix=".subspace-ios-capture-", dir=out.parent.resolve())
 
     def test_publish_adds_the_staged_screenshots_and_keeps_other_files(self):
         with tempfile.TemporaryDirectory() as temporary:
