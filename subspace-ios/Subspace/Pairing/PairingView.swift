@@ -491,6 +491,8 @@ struct PairingView: View {
 /// attention (REQ-04).
 struct PendingPairingBanner: View {
     let message: String
+    /// What **View** opens, for VoiceOver.
+    let viewLabel: String
     let onView: () -> Void
 
     var body: some View {
@@ -503,9 +505,13 @@ struct PendingPairingBanner: View {
                 .font(.subheadline)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-            Button("View", action: onView)
-                .frame(minWidth: 44, minHeight: 44)
-                .accessibilityIdentifier("pairing.viewPendingButton")
+            Button(action: onView) {
+                Text("View")
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel(viewLabel)
+            .accessibilityIdentifier("pairing.viewPendingButton")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 4)

@@ -96,7 +96,11 @@ struct RootView: View {
     @ViewBuilder
     private var pairingBanner: some View {
         if let message = pairingModel.shellAttentionMessage {
-            PendingPairingBanner(message: message) {
+            PendingPairingBanner(
+                message: message,
+                viewLabel: message == PairingModel.pendingAttentionMessage
+                    ? "View pending pairing" : "View pairing data"
+            ) {
                 showsPendingPairing = true
             }
             .padding(.horizontal)

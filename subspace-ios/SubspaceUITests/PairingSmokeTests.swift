@@ -129,7 +129,12 @@ final class PairingSmokeTests: XCTestCase {
         let abandon = app.buttons["pairing.abandonButton"]
         XCTAssertTrue(abandon.waitForExistence(timeout: 15))
         app.buttons["pairing.returnToAppButton"].tap()
-        XCTAssertTrue(app.buttons["pairing.viewPendingButton"].waitForExistence(timeout: 5))
+        let view = app.buttons["pairing.viewPendingButton"].firstMatch
+        XCTAssertTrue(view.waitForExistence(timeout: 5))
+        // The View control names what it opens and is a full 44 by 44 point tap target.
+        XCTAssertEqual(view.label, "View pending pairing")
+        XCTAssertGreaterThanOrEqual(view.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(view.frame.height, 44)
         openSettings(in: app)
         XCTAssertTrue(app.buttons["settings.unpairButton"].waitForExistence(timeout: 5))
 
