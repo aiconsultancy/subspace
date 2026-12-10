@@ -495,6 +495,18 @@ class ProjectChecks(unittest.TestCase):
             (unit / "Stray.swift").write_text("final class StrayCaptureTests: CaptureTestCase {}\n")
             self.assertEqual(check_capture_classes(root), {"ShellChecks"})
 
+    def test_line_comment_does_not_swallow_a_later_block_comment(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            make_tree(root)
+            captures = root / "SubspaceUITests" / "Captures"
+            captures.mkdir(parents=True)
+            (captures / "Marker.swift").write_text(
+                "// The /* here is a line comment, not a block start.\n"
+                "final class MarkerCaptureTests: CaptureTestCase {}\n"
+                "/* a real block comment */\n")
+            self.assertEqual(check_capture_classes(root), {"MarkerCaptureTests"})
+
     def test_tier_and_subsystem_must_match(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

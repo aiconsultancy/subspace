@@ -14,8 +14,8 @@ def capture_classes(root: Path) -> set[str]:
         return classes
     subclass = re.compile(r"\bclass\s+(\w+)\s*:\s*CaptureTestCase\b")
     for path in target.rglob("*.swift"):
-        text = re.sub(r"/\*.*?\*/", "", path.read_text(), flags=re.DOTALL)
-        text = re.sub(r"//[^\n]*", "", text)
+        # One pass, so a `/*` inside a `//` comment cannot start a block that swallows code.
+        text = re.sub(r"//[^\n]*|/\*.*?\*/", "", path.read_text(), flags=re.DOTALL)
         classes.update(subclass.findall(text))
     return classes
 
