@@ -14,6 +14,7 @@ import {
   getDecision,
   listDecisions,
   Query as DecisionQuery,
+  redactDecisionComment,
   type StatusChange,
 } from "./decisions";
 import { type Member, memberKind } from "./identity";
@@ -145,12 +146,6 @@ export class ToolText {
     readonly text: string,
     readonly structuredContent: Readonly<Record<string, unknown>>,
   ) {}
-}
-
-/** A decision without the answer comment, which the MCP decision reads never return. */
-export function redactDecisionComment<T extends { answerNotes: unknown }>(decision: T) {
-  const { answerNotes: _answerNotes, ...visible } = decision;
-  return visible;
 }
 
 const views = ["issue", "queue", "issues", "decision", "decisions"] as const;

@@ -45,6 +45,7 @@ import {
   listRevisions,
   NewDecision,
   Query as DecisionQuery,
+  redactDecisionComment,
   StatusChange,
 } from "./decisions";
 import {
@@ -102,7 +103,6 @@ import {
   AnswerInput,
   answerDecision,
   answerDescription,
-  redactDecisionComment,
   show,
   showDescription,
   ShowInput,

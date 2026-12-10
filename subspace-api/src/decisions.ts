@@ -290,6 +290,12 @@ export const listDecisions = (member: Member, query: typeof Query.Type) =>
       ),
   });
 
+/** A decision without the answer comment, which the MCP decision reads never return. */
+export function redactDecisionComment<T extends { answerNotes: unknown }>(decision: T) {
+  const { answerNotes: _answerNotes, ...visible } = decision;
+  return visible;
+}
+
 export const countDecisions = (member: Member, query: typeof CountQuery.Type) =>
   onBackend({
     postgres: (db) =>
