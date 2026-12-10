@@ -312,7 +312,8 @@ const channelLabels: Record<string, string> = {
 export function provenance(decision: Decision): { text: string; evidence: string | null } | null {
   const record = decision.answerProvenance;
   if (!record || typeof record !== "object") return null;
-  const who = record.answeredBy?.displayName?.trim() || null;
+  // Answering a proposal with options makes the person who answered its decision maker.
+  const who = decision.selectedOptionId ? decision.madeBy?.displayName?.trim() || null : null;
   const model = record.agentModel?.trim() || null;
   const channel = record.channel
     ? (channelLabels[record.channel] ?? humanise(record.channel))

@@ -335,11 +335,12 @@ export function decisions(now: Date): Decision[] {
           recommendedOptionId: "sqlite",
         },
         selectedOptionId: "sqlite",
+        madeByType: "human",
+        madeBy: { userId: viewer.id, displayName: viewerName, kind: "human" },
         answerNotes: "Revisit if the cache grows past 1 GB.",
         answerProvenance: {
           channel: "mcpAgent",
           agentModel: "Claude Opus 5.5",
-          answeredBy: { displayName: viewerName },
           evidenceKind: "agentConversation",
           evidenceExcerpt: "Go with SQLite for the local cache, it keeps the install simple.",
         },
@@ -391,7 +392,9 @@ export function decisions(now: Date): Decision[] {
           },
         },
         selectedOptionId: "approve-design",
-        answerProvenance: { channel: "slack", answeredBy: { displayName: jonah.displayName } },
+        madeByType: "human",
+        madeBy: { userId: jonah.userId, displayName: jonah.displayName, kind: "human" },
+        answerProvenance: { channel: "slack" },
       },
       now,
     ),
@@ -604,7 +607,17 @@ export class FixtureServer {
     found.canAnswer = false;
     found.chatExpiresAt = null;
     found.decidedOn = this.now.toISOString().slice(0, 10);
-    found.answerProvenance = { channel: "mcpApp", answeredBy: { displayName: viewerName } };
+    if (optionId) {
+      found.madeByType = "human";
+      found.madeBy = { userId: viewer.id, displayName: viewerName, kind: "human" };
+    }
+    found.answerProvenance = {
+      channel: "mcpApp",
+      agentModel: null,
+      evidenceKind: null,
+      evidenceReference: null,
+      evidenceExcerpt: null,
+    };
     return this.show({ view: "decision", decisionId: found.identifier });
   }
 }

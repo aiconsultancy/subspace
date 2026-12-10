@@ -482,6 +482,9 @@ describe("decision card", () => {
       evidence: null,
     });
     expect(provenance(fixtureDecision("D-00042-EXA"))).toBeNull();
+    // Without a chosen option the decision maker is not the person who answered.
+    const plain = { ...fixtureDecision("D-00039-EXA"), selectedOptionId: null };
+    expect(provenance(plain)?.text).toBe("Answered through Claude Opus 5.5");
   });
 
   test("writes one line for the model's context", () => {

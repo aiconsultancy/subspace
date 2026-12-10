@@ -132,14 +132,13 @@ export type DecisionMember = {
 
 export type DecisionSummary = { id?: string; identifier: string; title: string; status?: string };
 
-/** Being added on a parallel branch; every field is optional here. */
+/** How an answer reached the decision, as the API's `DecisionAnswerProvenance` returns it. */
 export type AnswerProvenance = {
   channel?: string | null;
   agentModel?: string | null;
   evidenceKind?: string | null;
   evidenceReference?: string | null;
   evidenceExcerpt?: string | null;
-  answeredBy?: { displayName?: string | null } | null;
 };
 
 export type Decision = {
