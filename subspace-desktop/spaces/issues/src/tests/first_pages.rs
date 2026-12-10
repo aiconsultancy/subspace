@@ -10,7 +10,9 @@ use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 use subspace_framework::dashboard::{Dashboard as _, ListDashboard as _};
 use subspace_issues_core::listing::Status;
 
-use super::offline::{DONE, Offline, board_with_hub, fixture_hub, offline, settle_board, wait_for};
+use super::offline::{
+    DONE, Offline, STARTED, board_with_hub, fixture_hub, offline, settle_board, wait_for,
+};
 use super::{press, render, row_name, row_shown};
 use crate::{Issues, lines, link};
 
@@ -83,6 +85,33 @@ fn a_failed_reload_still_asks_for_a_cancelled_nested_first_page(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
+fn show_more_during_a_reload_pages_once_the_list_settles(cx: &mut TestAppContext) {
+    let offline = offline();
+    let (board, cx) = board_with_hub(&offline, cx);
+    settle_board(&board, cx, |board| board.listing.content().is_some());
+    offline.switches.hold_lists.store(true, Ordering::Relaxed);
+    board.update(cx, |board, cx| board.reload_list(cx));
+    board.update(cx, |board, cx| board.read_more(STARTED, cx));
+    board.update(cx, |board, cx| board.poll_hub(cx));
+    offline.switches.hold_lists.store(false, Ordering::Relaxed);
+    settle_board(&board, cx, |board| started_rows(board) == Some(2));
+}
+
+#[gpui_kit::test]
+fn show_more_the_board_sent_while_the_hub_reloaded_pages_once_it_settles(cx: &mut TestAppContext) {
+    let offline = offline();
+    let (board, cx) = board_with_hub(&offline, cx);
+    settle_board(&board, cx, |board| board.listing.content().is_some());
+    let hub = cx.update(|_, cx| link::current(cx).unwrap().hub);
+    let query = cx.update(|_, cx| board.read(cx).choice().query());
+    offline.switches.hold_lists.store(true, Ordering::Relaxed);
+    hub.reload(query).unwrap();
+    board.update(cx, |board, cx| board.read_more(STARTED, cx));
+    offline.switches.hold_lists.store(false, Ordering::Relaxed);
+    settle_board(&board, cx, |board| started_rows(board) == Some(2));
+}
+
+#[gpui_kit::test]
 fn nested_view_loads_done_children_under_an_open_parent(cx: &mut TestAppContext) {
     let offline = offline();
     offline
@@ -126,6 +155,11 @@ fn done_reads(offline: &Offline) -> usize {
         .iter()
         .filter(|request| request.path.contains(DONE))
         .count()
+}
+
+/// The started group's rows, once the board has its content.
+fn started_rows(board: &Issues) -> Option<usize> {
+    Some(board.listing.content()?.groups().first()?.rows.len())
 }
 
 /// The Done group's rows, once the board has its content.

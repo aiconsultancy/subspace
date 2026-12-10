@@ -166,6 +166,7 @@ with helper["exclusive_lock"](Path(".package.lock")), open("messages", "w") as m
                         deadline = time.monotonic() + 120
                         while not ready.exists():
                             self.assertLess(time.monotonic(), deadline, "Cargo child never started")
+                            self.assertIsNone(process.poll(), "supervisor exited before Cargo started")
                             time.sleep(0.02)
                         if mode not in {"success", "error"}:
                             process.send_signal(getattr(signal, mode))

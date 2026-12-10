@@ -15,6 +15,7 @@ pub(crate) const TITLE: &str = "Fixture sample tracker";
 pub(crate) const LATER_TITLE: &str = "Fixture later sample";
 pub(crate) const CURSOR: &str = "fixture-cursor-secret";
 pub(crate) const DONE: &str = "state-done";
+pub(crate) const STARTED: &str = "state-started";
 #[derive(Default)]
 pub(crate) struct Switches {
     pub(crate) fail_lists: AtomicBool,

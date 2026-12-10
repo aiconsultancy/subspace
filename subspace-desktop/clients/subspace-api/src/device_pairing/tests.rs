@@ -1,6 +1,7 @@
 use p256::ecdsa::{Signature, SigningKey, signature::Signer};
 use subspace_proxy_fixture::{
-    tls_destination, tls_destination_stalling_with_root, tls_destination_with_root,
+    tls_destination, tls_destination_stalling_with_root, tls_destination_with_foreign_leaf,
+    tls_destination_with_root,
 };
 
 use super::{Outcome, PairingClient};
@@ -23,6 +24,7 @@ const TIMEOUT: &[u8] = b"HTTP/1.1 408 Request Timeout\r\nConnection: close\r\n\r
 const RATE: &[u8] = b"HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n";
 const SERVER_ERROR: &[u8] = b"HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n";
 const PROXY_UNAUTHORIZED: &[u8] = b"HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n";
+const UNAUTHORIZED: &[u8] = b"HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n";
 const PROXY_FORBIDDEN: &[u8] = b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n";
 
 struct Key(SigningKey);
@@ -142,6 +144,12 @@ async fn a_proxy_access_challenge_is_unknown_not_a_refusal() {
 }
 
 #[tokio::test]
+async fn a_plain_unauthorised_confirmation_is_unknown_not_a_revocation() {
+    let answer = confirmation(UNAUTHORIZED).await;
+    assert!(matches!(answer.outcome, Outcome::Unknown(_)));
+}
+
+#[tokio::test]
 async fn revocation_is_recognised_only_by_signed_confirmation() {
     let answer = confirmation(REVOKED).await;
     assert!(matches!(answer.outcome, Outcome::DeviceRevoked));
@@ -169,13 +177,25 @@ async fn absent_or_wrong_pinned_root_is_reported() {
 }
 
 #[tokio::test]
+async fn a_genuine_pinned_root_does_not_vouch_for_a_leaf_it_did_not_sign() {
+    let server = tls_destination_with_foreign_leaf("127.0.0.1", Some(PROBE)).await;
+    let client =
+        PairingClient::direct(&https(server.address), Some(&server.ca_fingerprint)).unwrap();
+    let answer = tokio::task::spawn_blocking(move || client.profile())
+        .await
+        .unwrap();
+    assert!(matches!(answer.outcome, Outcome::Unknown(Error::Network)));
+    assert!(answer.date.is_none());
+}
+
+#[tokio::test]
 async fn system_trust_does_not_accept_the_private_fixture_root() {
     let server = tls_destination_with_root("127.0.0.1", Some(PROBE)).await;
     let client = PairingClient::direct(&https(server.address), None).unwrap();
     let answer = tokio::task::spawn_blocking(move || client.profile())
         .await
         .unwrap();
-    assert!(matches!(answer.outcome, Outcome::Unknown(_)));
+    assert!(matches!(answer.outcome, Outcome::Unknown(Error::Network)));
     assert!(answer.date.is_none());
 }
 

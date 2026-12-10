@@ -3,9 +3,10 @@
 //! through its `test-support` feature, so a fixture has one definition.
 
 use serde_json::{Value, json};
-use subspace_api_client::hub::LiveStatus;
+use subspace_api_client::hub::{LiveStatus, ScopeGeneration};
 use subspace_api_client::model::{IssueListItem, Project};
 
+use crate::list_parts::ListId;
 use crate::listing::{IssueGroup, ListSnapshot, Listing, More, Status};
 use crate::model::StateKind;
 use crate::scope::Access;
@@ -99,7 +100,10 @@ pub fn view(access: Access, projects: Vec<Project>, groups: Option<Vec<IssueGrou
             groups,
             list_project: None,
             read_at: None,
-            list: None,
+            list: Some(ListId {
+                generation: ScopeGeneration::default(),
+                installation: 1,
+            }),
             request_revision: 0,
             status: Status::Idle,
             hidden_subissues_count: None,

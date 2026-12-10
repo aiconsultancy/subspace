@@ -612,10 +612,10 @@ mod tests {
                 )
             });
             wait.recv().unwrap();
-            let held = login.held();
-            resume.send(()).unwrap();
+            // The switch happens without this thread taking the cache lock,
+            // so a `WouldBlock` from the check can only be the task's own hold.
             current.store(false, Ordering::SeqCst);
-            drop(held);
+            resume.send(()).unwrap();
             let (answer, reached) = task.join().unwrap();
             assert_eq!(answer.err(), Some(Unavailable::Api(Error::SignInNeeded)));
             assert_eq!(reached, Some(true));

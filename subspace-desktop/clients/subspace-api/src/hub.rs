@@ -93,6 +93,18 @@ impl Shared {
     }
 }
 
+/// What a request for a group's next page did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageRequest {
+    /// The page is being read.
+    Queued,
+    /// The group has no further page to read.
+    Nothing,
+    /// The list, or this group's page, is being read or has been replaced;
+    /// ask again once it settles.
+    Later,
+}
+
 impl Hub {
     pub fn start() -> Result<Self, HubError> {
         let mut current = lock(&CURRENT);
@@ -258,16 +270,20 @@ impl Hub {
     }
 
     /// Reads a group's next page for list installation `list`. A request for
-    /// a list another load has replaced is ignored, so it cannot page a group
-    /// the caller never saw.
-    pub fn load_more(&self, group: usize, list: Option<u64>) -> Result<(), HubError> {
+    /// a list another load has replaced, or one made while that list or this
+    /// group's page is being read, is `Later`: the caller asks again once the
+    /// list settles, and it cannot page a group the caller never saw.
+    pub fn load_more(&self, group: usize, list: Option<u64>) -> Result<PageRequest, HubError> {
         let mut state = lock(&self.0.state);
         state.running()?;
-        let Some(list) = list.filter(|list| state.snapshot.list_id() == Some(*list)) else {
-            return Ok(());
+        let Some(list) = list else {
+            return Ok(PageRequest::Nothing);
         };
-        if state.snapshot.list_loading || state.snapshot.page_loading.contains(&group) {
-            return Ok(());
+        if state.snapshot.list_id() != Some(list)
+            || state.snapshot.list_loading
+            || state.snapshot.page_loading.contains(&group)
+        {
+            return Ok(PageRequest::Later);
         }
         let Some(mut selected) = state
             .snapshot
@@ -276,15 +292,15 @@ impl Hub {
             .and_then(|list| list.groups.get(group))
             .cloned()
         else {
-            return Ok(());
+            return Ok(PageRequest::Nothing);
         };
         if selected.items.len() >= selected.count as usize
             || (selected.next_cursor.is_none() && !selected.items.is_empty())
         {
-            return Ok(());
+            return Ok(PageRequest::Nothing);
         }
         let Some(query) = state.query.clone() else {
-            return Ok(());
+            return Ok(PageRequest::Nothing);
         };
         selected.items.clear();
         state.snapshot.page_loading.push(group);
@@ -300,7 +316,7 @@ impl Hub {
             },
             ReadPriority::LaterPage,
         );
-        Ok(())
+        Ok(PageRequest::Queued)
     }
 
     pub fn stop(&self) {
