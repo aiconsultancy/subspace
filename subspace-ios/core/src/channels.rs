@@ -470,7 +470,7 @@ impl ChannelsClient {
         if !model
             .irc_state
             .buffer(&key)
-            .is_some_and(|buffer| buffer.joined)
+            .is_some_and(|buffer| buffer.joined || !matches!(key.target, Target::Channel(_)))
         {
             return Err(ChannelsError::BufferNotJoined);
         }
@@ -1492,6 +1492,7 @@ mod tests {
                                 ":irc.test 366 ada #general :End of /NAMES list.\r\n",
                                 "@msgid=msg-1;time=2026-12-09T12:00:00.000Z :bob!bob@host PRIVMSG #general :Hello @ada \x02bold\x02 \x0304red\x03 https://example.com\r\n",
                                 "@msgid=react-1;+draft/react=👍;+draft/reply=msg-1;time=2026-12-09T12:00:01.000Z :bob!bob@host TAGMSG #general\r\n",
+                                "@msgid=dm-1 :bob!bob@host PRIVMSG ada :hello privately\r\n",
                             )
                             .as_bytes(),
                         )
@@ -1538,6 +1539,31 @@ mod tests {
 
         client
             .join_channel("local".to_owned(), "#general".to_owned(), None)
+            .unwrap();
+
+        observer.wait_until(|snap| {
+            snap.buffers.iter().any(|buffer| {
+                buffer.key.target
+                    == (IrcTarget::Query {
+                        nick: "bob".to_owned(),
+                    })
+                    && buffer
+                        .lines
+                        .iter()
+                        .any(|line| line.msgid.as_deref() == Some("dm-1"))
+            })
+        });
+        client
+            .send_message(
+                IrcBufferKey {
+                    network_id: "local".to_owned(),
+                    target: IrcTarget::Query {
+                        nick: "bob".to_owned(),
+                    },
+                },
+                "private reply".to_owned(),
+                Some("dm-1".to_owned()),
+            )
             .unwrap();
 
         let snap = observer.wait_until(|snap| {
@@ -1608,13 +1634,18 @@ mod tests {
             .unwrap();
 
         let mut saw_privmsg = false;
+        let mut saw_reply = false;
         while let Ok(cmd) = sent_rx.recv_timeout(WAIT) {
+            if cmd.contains("+draft/reply=dm-1") && cmd.contains("PRIVMSG bob :private reply") {
+                saw_reply = true;
+            }
             if cmd == "PRIVMSG #general :hi bob" {
                 saw_privmsg = true;
                 break;
             }
         }
         assert!(saw_privmsg);
+        assert!(saw_reply);
 
         client.shutdown();
         server_thread.join().unwrap();
