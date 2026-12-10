@@ -65,7 +65,7 @@ struct SettingsView: View {
             } footer: {
                 VStack(alignment: .leading) {
                     Text("This setting takes effect once the app connects.")
-                    if !networkService.isNodeJoined {
+                    if !networkService.isTailnetMember {
                         Text("Embedded mode becomes available once the device has joined the tailnet.")
                     }
                 }
@@ -86,7 +86,7 @@ struct SettingsView: View {
                         .accessibilityIdentifier("embedded-node-status")
                 }
 
-                if networkService.isNodeJoined {
+                if networkService.isTailnetMember {
                     Button(role: .destructive) {
                         confirmingLeave = true
                     } label: {
@@ -138,7 +138,7 @@ struct SettingsView: View {
     @ViewBuilder
     private func modeRow(for mode: NetworkMode) -> some View {
         let isSelected = networkService.requestedMode == mode
-        let isDisabled = mode == .embedded && !networkService.isNodeJoined
+        let isDisabled = mode == .embedded && !networkService.isTailnetMember
 
         Button {
             Task {

@@ -7,7 +7,6 @@ protocol NetworkServiceProtocol: AnyObject {
     var effectiveMode: EffectiveNetworkMode { get }
     var nodeState: EmbeddedNodeState { get }
     var membership: EmbeddedMembership { get }
-    var isNodeJoined: Bool { get }
     var lastError: String? { get }
 
     func start() async
@@ -15,6 +14,13 @@ protocol NetworkServiceProtocol: AnyObject {
     func selectMode(_ mode: NetworkMode) async
     func leaveTailnet() async
     func handleForeground() async
+}
+
+extension NetworkServiceProtocol {
+    /// Whether the device has joined the tailnet, whether or not its node is running now.
+    var isTailnetMember: Bool {
+        membership == .joined
+    }
 }
 
 @Observable
@@ -134,7 +140,8 @@ final class NetworkController: NetworkServiceProtocol {
         if mode == .embedded {
             let snapshot = await embeddedNode.snapshot()
             guard intentGeneration == currentIntent else { return }
-            if snapshot.state != .joined || snapshot.endpoint == nil {
+            // A member whose node is stopped or failing can still choose Embedded; routing starts it.
+            if snapshot.membership != .joined {
                 lastError = "Embedded mode is available only after joining the tailnet."
                 await refresh()
                 return

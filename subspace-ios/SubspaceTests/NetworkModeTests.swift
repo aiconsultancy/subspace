@@ -740,6 +740,43 @@ final class NetworkModeTests: XCTestCase {
         failing.stopMonitoring()
     }
 
+    @MainActor
+    func testJoinedDeviceKeepsEmbeddedAndLeaveWhileItsNodeIsNotRunning() async {
+        let api = RouteTarget.api(URL(string: "https://api.example.com")!)
+        let nodes: [(String, any EmbeddedNode)] = [
+            ("failed", StuckMemberNode(state: .failed("Node stopped"))),
+            ("joining", StuckMemberNode(state: .joining)),
+            ("stopped", CountingEmbeddedNode()),
+        ]
+        for (name, node) in nodes {
+            let store = UserDefaultsNetworkModeStore(defaults: defaults, key: "mode-\(name)")
+            let controller = NetworkController(
+                store: store,
+                embeddedNode: node,
+                prober: StubProber(outcomes: [:]),
+                pathMonitor: FakeNetworkPathMonitor(),
+                targetsProvider: { [api] }
+            )
+            await controller.refresh()
+            XCTAssertTrue(controller.isTailnetMember, name)
+
+            await controller.selectMode(.embedded)
+            XCTAssertEqual(controller.requestedMode, .embedded, name)
+            XCTAssertEqual(store.loadMode(), .embedded, name)
+            XCTAssertNil(controller.lastError, name)
+            if name == "stopped" {
+                XCTAssertEqual(controller.routes[api], .embedded(CountingEmbeddedNode.endpoint), name)
+            } else {
+                XCTAssertEqual(controller.routes[api], .unavailable, name)
+            }
+
+            await controller.leaveTailnet()
+            XCTAssertFalse(controller.isTailnetMember, name)
+            XCTAssertEqual(controller.requestedMode, .automatic, name)
+            controller.stopMonitoring()
+        }
+    }
+
     func testUnavailableEmbeddedNodeIsAlwaysUnjoined() async {
         let node = UnavailableEmbeddedNode()
         let snapshot = node.snapshot()
@@ -909,6 +946,7 @@ private actor CountingEmbeddedNode: EmbeddedNode {
 
     private(set) var startCount = 0
     private var running = false
+    private var membership = EmbeddedMembership.joined
     private let startError: (any Error)?
 
     init(startError: (any Error)? = nil) {
@@ -918,7 +956,7 @@ private actor CountingEmbeddedNode: EmbeddedNode {
     func snapshot() -> EmbeddedNodeSnapshot {
         EmbeddedNodeSnapshot(
             state: running ? .joined : .notJoined,
-            membership: .joined,
+            membership: membership,
             endpoint: running ? Self.endpoint : nil
         )
     }
@@ -930,13 +968,40 @@ private actor CountingEmbeddedNode: EmbeddedNode {
     func start() async throws {
         startCount += 1
         if let startError { throw startError }
-        running = true
+        running = membership == .joined
     }
 
     func join(controlURL: URL, preAuthKey: String) async throws {}
 
     func leave() async {
         running = false
+        membership = .notJoined
+    }
+}
+
+/// A joined device whose node stays in one state however often it is started.
+private actor StuckMemberNode: EmbeddedNode {
+    private let state: EmbeddedNodeState
+    private var membership = EmbeddedMembership.joined
+
+    init(state: EmbeddedNodeState) {
+        self.state = state
+    }
+
+    func snapshot() -> EmbeddedNodeSnapshot {
+        EmbeddedNodeSnapshot(state: membership == .joined ? state : .notJoined, membership: membership, endpoint: nil)
+    }
+
+    func changes() -> AsyncStream<EmbeddedNodeSnapshot> {
+        AsyncStream { $0.finish() }
+    }
+
+    func start() async throws {}
+
+    func join(controlURL: URL, preAuthKey: String) async throws {}
+
+    func leave() async {
+        membership = .notJoined
     }
 }
 
