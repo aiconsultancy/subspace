@@ -231,12 +231,12 @@ const generalUpdatesGuidance =
  */
 export const mcpInstructions = `This is the Subspace tracker. The subspace-tracker skill holds its full rules; if you have it, read it before you write. Rules for filing work:
 
-1. Call subspace_whoami first. With kind "human" you are a person's local agent: start every text you write with ${onBehalfMarker}, using your exact model and version, and for a change with no text of its own add a one-line comment with that marker saying what you changed. With kind "agent" you are a fleet agent: write as yourself, with no marker.
-2. Search before you create: subspace_list_issues with filters.q and includeArchived true, adding type "tracker" for trackers. With no stateType filter the search covers every state, open and closed, and includeArchived adds archived issues; filters combine, so use stateType only to narrow a search on purpose. Extend an issue or tracker that covers the work rather than filing a duplicate.
+1. Call subspace_whoami first. With kind "human" you are a person's local agent: start every text with ${onBehalfMarker}, using your exact model and version, and for a change with no text of its own add a one-line comment with that marker saying what you changed. With kind "agent" you are a fleet agent: write as yourself, with no marker.
+2. Search before you create: subspace_list_issues with filters.q and includeArchived true, adding type "tracker" for trackers. Without stateType the search covers every state, open and closed, and includeArchived adds archived issues; filters combine, so use stateType only to narrow on purpose. Extend an issue or tracker that covers the work rather than filing a duplicate.
 3. Size an issue to one working session. Do not file one issue per small finding, review note or follow-up: add it as a comment (subspace_create_comment) or a to-do (subspace_add_todos) on the issue it belongs to, or batch small related items into one issue per area.
-4. Give every issue and tracker a one-line summary (required on create, at most 300 characters) that says in plain words what it is for, so a list of issues can be read without opening them; a tracker's summary says what it groups. Keep it current with subspace_update_issue when the scope changes, especially after folding or regrouping issues.
+4. Give every issue and tracker a one-line summary (required on create, at most 300 characters) that says plainly what it is for, so a list of issues reads without opening them; a tracker's summary says what it groups. Keep it current with subspace_update_issue when the scope changes, especially after folding or regrouping.
 5. Group related issues under a tracker (type "tracker", children by parentId). Reuse a suitable tracker. ${generalUpdatesGuidance} Keep trees shallow: state follows direct children.
-6. With kind "human", ask the person about a choice of how the system works as a decision: subspace_log_decision (choices, assigneeId), then subspace_show. Ask small questions as usual.`;
+6. With kind "human", record a choice about how the system should work as a proposed decision (subspace_log_decision with choices and assigneeId), show it with subspace_show, and wait for the answer. Ask small questions as usual.`;
 
 const { projectId: _projectId, ...decisionFields } = NewDecision.fields;
 const decision = { decisionId: DecisionRef };
