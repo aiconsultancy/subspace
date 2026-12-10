@@ -72,7 +72,8 @@ certificate checks fetch nothing over the network (REQ-02). Without a CA
 fingerprint, system trust is evaluated offline: a server must send its whole
 chain. A configured CA fingerprint works only when the IRC server sends its
 self-signed root certificate in the TLS chain. A missing root and a different
-root fail closed with distinct errors, as does a hostname mismatch.
+root fail closed with distinct errors, as does a hostname mismatch. Plaintext
+IRC is refused unless the host is loopback, where the test server listens.
 Network updates carry a generation, so an event from a retired connection
 cannot restore state after its network ID is reconfigured.
 

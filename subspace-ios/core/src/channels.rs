@@ -41,6 +41,8 @@ pub enum ChannelsError {
     InvalidCaFingerprint,
     #[error("A CA fingerprint requires TLS")]
     CaFingerprintRequiresTls,
+    #[error("Plain-text IRC is only allowed on loopback hosts")]
+    PlainTextRequiresLoopback,
     #[error("Network is not configured")]
     NetworkNotConfigured,
     #[error("Network is not connected")]
@@ -1333,7 +1335,11 @@ fn convert_network_config(config: IrcNetworkConfig) -> Result<NetworkConfig, Cha
     }
     // REQ-02: trust evaluation never fetches anything, so TLS always uses
     // the verified direct route: the pinned root, or offline system trust.
+    // Plaintext has no trust at all, so only a loopback server may use it.
     let route = match (tls, ca_fingerprint) {
+        (false, _) if !is_loopback(&host) => {
+            return Err(ChannelsError::PlainTextRequiresLoopback);
+        }
         (false, _) => Route::Direct,
         (true, None) => Route::DirectVerified { ca: None },
         (true, Some(pin)) => Route::DirectVerified {
@@ -1376,6 +1382,16 @@ fn convert_network_config(config: IrcNetworkConfig) -> Result<NetworkConfig, Cha
         normalise_sasl_outcomes: true,
         generation: 0,
     })
+}
+
+/// Whether `host` names this device, where plaintext IRC stays local. The
+/// iOS test stub listens on loopback.
+fn is_loopback(host: &str) -> bool {
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback())
 }
 
 #[cfg(test)]
@@ -2882,6 +2898,30 @@ mod tests {
         assert!(current.changed);
         assert!(current.buffers.iter().any(|buffer| buffer == &key));
         assert!(model.irc_state.buffer(&key).unwrap().joined);
+    }
+
+    #[test]
+    fn plain_text_irc_is_allowed_only_on_loopback_hosts() {
+        let client = ChannelsClient::new().unwrap();
+        let mut remote = local_network_config(6667);
+        remote.host = "irc.example.com".to_owned();
+        remote.tls = false;
+        remote.auto_connect = false;
+        assert!(matches!(
+            client.configure_networks(vec![remote], vec![]),
+            Err(ChannelsError::PlainTextRequiresLoopback)
+        ));
+
+        for host in ["127.0.0.1", "::1", "[::1]", "localhost"] {
+            let mut loopback = local_network_config(1);
+            loopback.host = host.to_owned();
+            loopback.tls = false;
+            loopback.auto_connect = false;
+            client
+                .configure_networks(vec![loopback], vec![])
+                .unwrap_or_else(|error| panic!("{host}: {error:?}"));
+        }
+        client.shutdown();
     }
 
     #[test]
