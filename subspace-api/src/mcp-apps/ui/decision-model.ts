@@ -10,6 +10,7 @@ import {
   notesLimit,
   requestDesignChanges,
 } from "../../decision-constants";
+import { isAnswerChannel } from "./envelope";
 import type { ApprovalTarget, Decision, DecisionOption, IssueReference } from "./types";
 import { type Clock, excerpt, formatTime, humanise, joinParts, truncate } from "./text";
 
@@ -320,9 +321,7 @@ export function answerNotes(decision: Decision): { label: string; text: string }
 }
 
 const channelLabel = (channel: string) =>
-  Object.hasOwn(answerChannelLabels, channel)
-    ? answerChannelLabels[channel as keyof typeof answerChannelLabels]
-    : humanise(channel);
+  isAnswerChannel(channel) ? answerChannelLabels[channel] : humanise(channel);
 
 /** "Answered through Claude Opus 5.5 for George", with the quoted evidence if any. */
 export function provenance(decision: Decision): { text: string; evidence: string | null } | null {

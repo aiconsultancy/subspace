@@ -183,12 +183,16 @@ export class Controller {
     if (this.state.screen.kind === "loading") this.set({ screen: { kind: "empty" } });
   }
 
-  private screenFor(parsed: Parsed, retry: ShowQuery | null, focus: string | null = null) {
+  private screenFor(
+    parsed: Parsed,
+    retry: ShowQuery | null,
+    focus: string | null = null,
+  ): Pick<State, "screen"> {
     if (parsed.kind === "view")
-      return { screen: { kind: "frame", frame: frameOf(parsed.envelope, focus) } as Screen };
+      return { screen: { kind: "frame", frame: frameOf(parsed.envelope, focus) } };
     if (parsed.kind === "problem")
-      return { screen: { kind: "problem", problem: parsed.problem, retry } as Screen };
-    return { screen: { kind: "empty" } as Screen };
+      return { screen: { kind: "problem", problem: parsed.problem, retry } };
+    return { screen: { kind: "empty" } };
   }
 
   /**

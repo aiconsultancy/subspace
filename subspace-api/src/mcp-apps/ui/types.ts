@@ -6,6 +6,7 @@
  * can load them.
  */
 
+import type { AnswerChannel } from "../../decision-constants";
 import type { Envelope as EnvelopeOf } from "../contract";
 
 export type { Links, ShowQuery, ViewName, Viewer } from "../contract";
@@ -129,7 +130,8 @@ export type DecisionSummary = { id?: string; identifier: string; title: string; 
 
 /** How an answer reached the decision, as the API's `DecisionAnswerProvenance` returns it. */
 export type AnswerProvenance = {
-  channel?: string | null;
+  /** An answer channel, or another that a later API adds: `isAnswerChannel` tells them apart. */
+  channel?: AnswerChannel | string | null;
   agentModel?: string | null;
   evidenceKind?: string | null;
   evidenceReference?: string | null;

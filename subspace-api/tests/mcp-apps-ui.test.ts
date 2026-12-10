@@ -30,6 +30,7 @@ import {
 } from "../src/mcp-apps/ui/decision-model";
 import {
   firstPageQuery,
+  isAnswerChannel,
   nextPageQuery,
   parseEnvelope,
   parseToolResult,
@@ -501,6 +502,10 @@ describe("decision card", () => {
     // Without a chosen option the decision maker is not the person who answered.
     const plain = { ...fixtureDecision("D-00039-EXA"), selectedOptionId: null };
     expect(provenance(plain)?.text).toBe("Answered through Claude Opus 5.5");
+    // A channel that a later API adds is named from its identifier.
+    const later = { ...fixtureDecision("D-00031-EXA"), answerProvenance: { channel: "teamsCard" } };
+    expect(provenance(later)?.text).toBe("Answered in Teams card by Jonah Mbeki");
+    expect([isAnswerChannel("slack"), isAnswerChannel("teamsCard")]).toEqual([true, false]);
   });
 
   test("writes one line for the model's context", () => {
