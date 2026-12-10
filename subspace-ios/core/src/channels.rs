@@ -248,7 +248,6 @@ pub struct IrcMember {
 pub struct IrcBufferState {
     pub key: IrcBufferKey,
     pub topic: Option<String>,
-    pub topic_set_by: Option<String>,
     pub joined: bool,
     pub unread_count: u64,
     pub mention_count: u64,
@@ -277,7 +276,9 @@ pub struct ChannelsSnapshot {
 /// reactions.
 ///
 /// Callbacks are invoked off the main thread. Swift implementations must hop
-/// to `@MainActor` before mutating UI state.
+/// to `@MainActor` before mutating UI state. Never use `DispatchQueue.main.sync`
+/// from the callback: the main thread may join the pump on final release.
+/// Observers must not strongly retain their `ChannelsClient`.
 #[uniffi::export(callback_interface)]
 pub trait ChannelsObserver: Send + Sync {
     fn on_snapshot(&self, snapshot: ChannelsSnapshot);
@@ -990,7 +991,6 @@ fn convert_buffer(
             target: convert_target(&key.target),
         },
         topic: buffer.topic.as_ref().map(|topic| topic.text.clone()),
-        topic_set_by: None,
         joined: buffer.joined,
         unread_count: buffer.unread as u64,
         mention_count: buffer.highlights as u64,
