@@ -50,6 +50,17 @@ class CaptureChecks(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 capture.resolve_only_filter(root, "test_capture_missing")
 
+    def test_malformed_simctl_output_fails_with_a_clear_error(self):
+        with patch.object(capture.subprocess, "check_output", return_value="not json"):
+            with self.assertRaisesRegex(RuntimeError, "Could not read `xcrun simctl list runtimes -j`"):
+                capture.simctl_json(["list", "runtimes"])
+        with self.assertRaisesRegex(RuntimeError, "no valid `runtimes` list"):
+            capture.runtimes_of({"devices": {}})
+        with self.assertRaisesRegex(RuntimeError, "no valid `runtimes` list"):
+            capture.runtimes_of({"runtimes": [{"name": "iOS 26.5"}]})
+        with self.assertRaisesRegex(RuntimeError, "no valid `devices` map"):
+            capture.devices_of({"devices": ["not a map"]})
+
     def test_shot_name_removes_xcode_suffix_and_unsafe_characters(self):
         self.assertEqual(capture.shot_name({"suggestedHumanReadableName":
                                             "launch shell_1_ABCDEF12-3456.png"}), "launch-shell")

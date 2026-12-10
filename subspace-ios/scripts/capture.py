@@ -20,6 +20,30 @@ simulator = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(simulator)
 
 
+def simctl_json(arguments: List[str]) -> Any:
+    command = ["xcrun", "simctl", *arguments, "-j"]
+    try:
+        return json.loads(subprocess.check_output(command, text=True))
+    except (OSError, subprocess.CalledProcessError, ValueError) as error:
+        raise RuntimeError(f"Could not read `{' '.join(command)}`: {error}") from error
+
+
+def runtimes_of(data: Any) -> List[Dict[str, Any]]:
+    runtimes = data.get("runtimes") if isinstance(data, dict) else None
+    if not isinstance(runtimes, list) or not all(
+        isinstance(runtime, dict) and isinstance(runtime.get("identifier"), str) for runtime in runtimes
+    ):
+        raise RuntimeError("simctl list runtimes returned no valid `runtimes` list")
+    return runtimes
+
+
+def devices_of(data: Any) -> Dict[str, Any]:
+    devices = data.get("devices") if isinstance(data, dict) else None
+    if not isinstance(devices, dict) or not all(isinstance(entries, list) for entries in devices.values()):
+        raise RuntimeError("simctl list devices returned no valid `devices` map")
+    return devices
+
+
 def find_simulator(
     simctl_data: Dict[str, Any],
     name: str,
@@ -278,9 +302,7 @@ def main() -> int:
         sdk_version = subprocess.check_output(
             ["xcrun", "--sdk", "iphonesimulator", "--show-sdk-version"], text=True
         ).strip()
-        runtimes = json.loads(subprocess.check_output(
-            ["xcrun", "simctl", "list", "runtimes", "-j"], text=True
-        ))["runtimes"]
+        runtimes = runtimes_of(simctl_json(["list", "runtimes"]))
         eligible = [r for r in runtimes if r.get("isAvailable") and
                     simulator.runtime_version(r["identifier"]) is not None and
                     simulator.compare_versions(simulator.runtime_version(r["identifier"]),
@@ -290,9 +312,8 @@ def main() -> int:
         if not eligible:
             raise RuntimeError("No compatible iOS simulator runtime is installed.")
         runtime = max(eligible, key=lambda r: simulator.version_key(simulator.runtime_version(r["identifier"])))["identifier"]
-        simctl_data = json.loads(subprocess.check_output(
-            ["xcrun", "simctl", "list", "devices", "available", "-j"], text=True
-        ))
+        simctl_data = simctl_json(["list", "devices", "available"])
+        devices_of(simctl_data)
         only_args = resolve_only_filter(ios_root, only) if only else []
         all_files: List[Path] = []
         for label, name, device_type in [
