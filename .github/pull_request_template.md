@@ -1,6 +1,7 @@
 ## Summary
 
 <!-- What changed and why. Link the issue (NET-…) and the change record. -->
+<!-- Describe the change; put review findings and fixes only under **Reviews**. -->
 
 ## Checklist
 
@@ -17,8 +18,8 @@ See [Ways of working](https://github.com/aiconsultancy/subspace/blob/main/subspa
 - [ ] Breaking changes (settings, config keys, CLI commands, MCP tools, stored state) are marked with `!` and a `BREAKING CHANGE:` footer
 - [ ] Dependency changes: `mise run audit` passes
 - [ ] No version, changelog entry or release tag changed by hand: Release Please's pull requests do that
-- [ ] **Before merging: Claude Opus 5.5 review clear** at medium effort or higher for the final head, recorded under **Reviews**. See [Pull request review clearance](https://github.com/aiconsultancy/subspace/blob/main/AGENTS.md#pull-request-review-clearance) for exceptions
-- [ ] **Before merging: GPT-6.2 Sol review clear** at medium effort or higher for the final head, recorded under **Reviews**
+- [ ] **Before merging: first review clear** (Gemini 4 Neon, GPT-6.2 Sol or Claude Opus 5.5) at medium effort or higher for the final head, recorded under **Reviews**. See [Pull request review clearance](https://github.com/aiconsultancy/subspace/blob/main/AGENTS.md#pull-request-review-clearance) for exceptions
+- [ ] **Before merging: second review clear** (another of Gemini 4 Neon, GPT-6.2 Sol or Claude Opus 5.5, different from the first; or, when neither other is available, GPT-6.1 Terra, Claude Sonnet 5.5, Gemini 4 Hydrogen or DeepSeek V4.1 Flash) at medium effort or higher for the final head, recorded under **Reviews**
 - [ ] If this adds or changes a board: [board checklist](https://github.com/aiconsultancy/subspace/blob/main/subspace-framework/docs/board-checklist.md) is completed in the change record, with each item implemented or "not applicable because …"
 
 ## Thermo-nuclear review
@@ -38,14 +39,17 @@ the checkbox and update the evidence after reviewing the new diff.
 
 ## Reviews
 
-Both independent reviews must clear the final head before merging. Read-only
-subagents and restricted CLI reviewers count. Record the method and effort
-actually used.
+Both independent reviews must clear the final head before merging. Fresh, isolated read-only
+subagents and restricted CLI reviewers count, under the conditions in
+[Pull request review clearance](https://github.com/aiconsultancy/subspace/blob/main/AGENTS.md#pull-request-review-clearance).
+Record the model, method and effort actually used, one row per review run,
+including any that is not clear. If the second review uses a
+fallback model, add a one-line reason naming why neither of the other two was available.
 
 | Reviewer | Effort | Method | Target and merge base | Reviewed range and final head | Verdict | Findings and resolution |
 | --- | --- | --- | --- | --- | --- | --- |
-| Claude Opus 5.5 | | | | | | |
-| GPT-6.2 Sol | | | | | | |
+| First review (model) | | | | | | |
+| Second review (model) | | | | | | |
 
 ## Screenshots
 
