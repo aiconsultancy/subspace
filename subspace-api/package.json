@@ -22,7 +22,7 @@
     "openapi": "bun scripts/openapi.ts",
     "test:tear": "TEAR_BUN=\"${TEAR_BUN:-$npm_execpath}\" bunx --no-install tear test --fixed --seed 1 --runs 50 --max-steps 20",
     "test:tear:deep": "TEAR_BUN=\"${TEAR_BUN:-$npm_execpath}\" bunx --no-install tear test --fixed --schedule pct --concurrency 3 --runs 500 --max-steps 30",
-    "test:tear:nightly": "TEAR_BUN=\"${TEAR_BUN:-$npm_execpath}\" bunx --no-install tear test --fixed --schedule pct --concurrency 3 --max-steps 40 --json --out report.json"
+    "test:tear:nightly": "TEAR_BUN=\"${TEAR_BUN:-$npm_execpath}\" bunx --no-install tear test --schedule pct --concurrency 3 --max-steps 40 --json --out report.json"
   },
   "dependencies": {
     "@effect/platform-bun": "4.1.4",
