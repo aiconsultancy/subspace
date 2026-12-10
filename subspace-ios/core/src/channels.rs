@@ -976,12 +976,24 @@ impl ChannelsClient {
                 delivery_thread: Mutex::new(None),
             }),
         };
-        let threads = spawn_pump(Arc::clone(&client.inner)).and_then(|pump| {
-            spawn_delivery(Arc::clone(&client.inner)).map(|delivery| (pump, delivery))
-        });
-        let Ok((pump, delivery)) = threads else {
-            shutdown_inner(&client.inner);
-            return Err(ChannelsError::RuntimeUnavailable);
+        let pump = match spawn_pump(Arc::clone(&client.inner)) {
+            Ok(pump) => pump,
+            Err(_) => {
+                shutdown_inner(&client.inner);
+                return Err(ChannelsError::RuntimeUnavailable);
+            }
+        };
+        let delivery = match spawn_delivery(Arc::clone(&client.inner)) {
+            Ok(delivery) => delivery,
+            Err(_) => {
+                // Stop and join the pump this call started rather than
+                // detaching it when its partner cannot run.
+                client.inner.stop.store(true, Ordering::SeqCst);
+                wake_pump(&client.inner);
+                let _ = pump.join();
+                shutdown_inner(&client.inner);
+                return Err(ChannelsError::RuntimeUnavailable);
+            }
         };
         if let Ok(mut slot) = client.inner.pump.lock() {
             *slot = Some(pump);
@@ -2376,12 +2388,60 @@ mod tests {
             .find(|buffer| buffer.key == bob())
             .map(|buffer| buffer.id)
             .unwrap();
-        client.load_history(id, 50).unwrap();
-        client.mark_read(id).unwrap();
-        log.wait_until(|deliveries| {
-            deliveries.len() >= 3 && history_state(&deliveries.last().unwrap().1).is_some()
-        });
-        std::thread::sleep(Duration::from_millis(100));
+        let generation = client
+            .inner
+            .model
+            .lock()
+            .unwrap()
+            .configs
+            .values()
+            .next()
+            .unwrap()
+            .generation;
+        let line = |n: i64| -> subspace_client_irc::Line {
+            serde_json::from_value(serde_json::json!({
+                "buffer": {"network": "local", "target": {"Query": "bob"}},
+                "id": format!("m{n}"),
+                "time": format!("2026-12-09T10:00:0{n}.000Z"),
+                "kind": "Privmsg",
+                "from": "bob",
+                "account": null,
+                "text": format!("line {n}"),
+                "highlight": false,
+                "own": false,
+            }))
+            .unwrap()
+        };
+        let newest = |snapshot: &ChannelsSnapshot| {
+            snapshot
+                .buffers
+                .iter()
+                .find(|buffer| buffer.id == id)
+                .and_then(|buffer| buffer.newest_seq)
+        };
+
+        // Inject one line at a time and wait for a delivery that shows it.
+        // A reordered callback would have to deliver an older snapshot than
+        // the one just recorded.
+        let mut expected = Vec::new();
+        for n in 1..=5 {
+            super::process_updates(
+                &client.inner,
+                vec![(
+                    Some(generation),
+                    subspace_client_irc::Update::Event(subspace_client_irc::Event::Line(line(n))),
+                )],
+            );
+            let current = newest(&client.snapshot()).unwrap();
+            expected.push(current);
+            log.wait_until(|deliveries| {
+                deliveries.last().and_then(|(_, snapshot)| newest(snapshot)) == Some(current)
+            });
+        }
+        assert!(
+            expected.windows(2).all(|pair| pair[0] < pair[1]),
+            "the injected lines did not advance in order: {expected:?}"
+        );
 
         let deliveries = log.deliveries();
         assert!(
@@ -2856,9 +2916,10 @@ mod tests {
                     .to_owned(),
             )
             .unwrap();
-        let after = observer.wait_for_snapshot(&client, |snap| {
-            channel(snap).is_some_and(|buffer| buffer.newest_seq.is_some_and(|seq| seq >= 2))
+        let lines = observer.wait_for_lines(&client, id, |lines| {
+            lines.iter().any(|line| line.msgid.as_deref() == Some("m1"))
         });
+        let after = client.snapshot();
         let buffer = channel(&after).unwrap();
         assert_eq!(buffer.id, id, "a case-only echo must keep the buffer id");
         assert_eq!(
@@ -2868,11 +2929,19 @@ mod tests {
             },
             "the first spelling stays the display name"
         );
-        assert!(
-            !client
-                .lines(id, IrcLineAnchor::Newest, 10)
-                .unwrap()
-                .is_empty()
+        assert_eq!(
+            buffer.newest_seq,
+            lines.last().map(|line| line.seq),
+            "the newest identity is the displayed last line"
+        );
+        assert_eq!(
+            after
+                .buffers
+                .iter()
+                .filter(|buffer| matches!(buffer.key.target, IrcTarget::Channel { .. }))
+                .count(),
+            1,
+            "a case-only echo must not open a second channel buffer"
         );
 
         client.shutdown();
@@ -3281,8 +3350,112 @@ mod tests {
     }
 
     #[test]
-    fn typing_is_not_a_snapshot_change() {
+    fn a_thread_that_cannot_start_stops_the_other() {
+        let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = Arc::clone(&finished);
+        let result = ChannelsClient::with_threads(
+            move |inner| {
+                std::thread::Builder::new()
+                    .name("test-pump".to_owned())
+                    .spawn(move || {
+                        super::run_pump(&inner);
+                        flag.store(true, Ordering::SeqCst);
+                    })
+            },
+            |_| Err(std::io::Error::other("no delivery thread")),
+        );
+        assert!(matches!(result, Err(ChannelsError::RuntimeUnavailable)));
+        assert!(
+            finished.load(Ordering::SeqCst),
+            "the pump was detached when delivery could not start"
+        );
+
+        let result = ChannelsClient::with_threads(
+            |_| Err(std::io::Error::other("no pump thread")),
+            |_| Err(std::io::Error::other("no delivery thread")),
+        );
+        assert!(matches!(result, Err(ChannelsError::RuntimeUnavailable)));
+    }
+
+    #[test]
+    fn part_channel_checks_the_buffer_and_reason() {
         let client = ChannelsClient::new().unwrap();
+        let mut config = local_network_config(1);
+        config.auto_connect = false;
+        client.configure_networks(vec![config], vec![]).unwrap();
+        let server = client
+            .snapshot()
+            .buffers
+            .into_iter()
+            .find(|buffer| buffer.key.target == IrcTarget::Server)
+            .map(|buffer| buffer.id)
+            .unwrap();
+        assert!(matches!(
+            client.part_channel(server, "bye".to_owned()),
+            Err(ChannelsError::BufferNotAChannel)
+        ));
+
+        let generation = client
+            .inner
+            .model
+            .lock()
+            .unwrap()
+            .configs
+            .values()
+            .next()
+            .unwrap()
+            .generation;
+        super::process_updates(
+            &client.inner,
+            vec![(
+                Some(generation),
+                subspace_client_irc::Update::Event(subspace_client_irc::Event::Joined {
+                    buffer: subspace_client_irc::BufferKey {
+                        network: subspace_client_irc::NetworkId("local".into()),
+                        target: subspace_client_irc::Target::Channel("#general".into()),
+                    },
+                }),
+            )],
+        );
+        let channel = wait_for_buffer_id(
+            &client,
+            IrcTarget::Channel {
+                name: "#general".to_owned(),
+            },
+            |_| true,
+        );
+        for reason in ["bye\r", "bye\0", "bye\n"] {
+            assert!(
+                matches!(
+                    client.part_channel(channel, reason.to_owned()),
+                    Err(ChannelsError::InvalidReason)
+                ),
+                "part accepted reason {reason:?}"
+            );
+        }
+        client
+            .part_channel(channel, "bye for now".to_owned())
+            .unwrap();
+        client.shutdown();
+    }
+
+    #[test]
+    fn typing_is_not_a_snapshot_change() {
+        // An idle delivery thread never takes a recorded change, so an empty
+        // backlog proves nothing was recorded.
+        let client = ChannelsClient::with_threads(
+            |inner| {
+                std::thread::Builder::new()
+                    .name("test-pump".to_owned())
+                    .spawn(move || super::run_pump(&inner))
+            },
+            |_| {
+                std::thread::Builder::new()
+                    .name("idle-delivery".to_owned())
+                    .spawn(|| {})
+            },
+        )
+        .unwrap();
         let mut config = local_network_config(1);
         config.auto_connect = false;
         client.configure_networks(vec![config], vec![]).unwrap();
