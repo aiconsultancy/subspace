@@ -3,10 +3,13 @@ import SwiftUI
 /// Adaptive pairing screen for iPhone (compact) and iPad (regular) implementing REQ-04 and REQ-02.
 struct PairingView: View {
     @Bindable var model: PairingModel
+    /// Set while a replacement is pending, so the member can return to the paired shell.
+    var onReturnToApp: (() -> Void)?
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     @State private var isShowingScanner = false
     @State private var isShowingPasteSheet = false
+    @State private var isConfirmingAbandon = false
 
     var body: some View {
         NavigationStack {
@@ -24,6 +27,29 @@ struct PairingView: View {
                 .frame(maxWidth: .infinity)
             }
             .navigationTitle("Pair device")
+            .toolbar {
+                if let onReturnToApp {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Back to app", action: onReturnToApp)
+                            .accessibilityIdentifier("pairing.returnToAppButton")
+                    }
+                }
+            }
+            .confirmationDialog(
+                "Use a new pairing link?",
+                isPresented: $isConfirmingAbandon,
+                titleVisibility: .visible
+            ) {
+                Button("An administrator confirmed it", role: .destructive) {
+                    Task {
+                        await model.abandonAfterAdministratorConfirmation()
+                    }
+                }
+                .accessibilityIdentifier("pairing.confirmAbandonButton")
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Only continue once an administrator has confirmed that the original invite can no longer be redeemed and that this pending device is not active. The pending key is kept until a later pairing is confirmed.")
+            }
             .sheet(isPresented: $isShowingScanner) {
                 PairingQRScannerView { scannedPayload in
                     Task {
@@ -245,6 +271,11 @@ struct PairingView: View {
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
+
+            Button("Stop", role: .cancel) {
+                model.cancel()
+            }
+            .accessibilityIdentifier("pairing.stopButton")
         }
         .padding(24)
         .frame(maxWidth: .infinity)
@@ -291,6 +322,16 @@ struct PairingView: View {
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
             .accessibilityIdentifier("pairing.checkAgainButton")
+
+            Button {
+                isConfirmingAbandon = true
+            } label: {
+                Text("An administrator confirmed: use a new link")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.large)
+            .accessibilityIdentifier("pairing.abandonButton")
         }
         .padding(24)
         .frame(maxWidth: .infinity)
@@ -400,6 +441,30 @@ struct PairingView: View {
         )
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("pairing.noticeBanner")
+    }
+}
+
+/// Shown in the paired shell while a replacement pairing is pending (REQ-04).
+struct PendingPairingBanner: View {
+    let onView: () -> Void
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            Image(systemName: "hourglass")
+                .foregroundStyle(.orange)
+                .accessibilityHidden(true)
+
+            Text("A new pairing for this device is still pending.")
+                .font(.subheadline)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button("View", action: onView)
+                .frame(minWidth: 44, minHeight: 44)
+                .accessibilityIdentifier("pairing.viewPendingButton")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 4)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
     }
 }
 

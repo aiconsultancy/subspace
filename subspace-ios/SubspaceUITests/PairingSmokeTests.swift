@@ -98,6 +98,45 @@ final class PairingSmokeTests: XCTestCase {
         XCTAssertTrue(banner.label.contains("does not support device pairing"))
     }
 
+    func testAPendingReplacementKeepsTheShellReachableAndCanBeAbandoned() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--uitesting-fixture"]
+        app.launchEnvironment["SUBSPACE_PAIRING_FIXTURE"] = "paired-pending"
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Signed in as Corin Tarrowmere"].firstMatch.waitForExistence(timeout: 10))
+
+        let expiry = Int(Date().timeIntervalSince1970) + 300
+        let invite = "spair1.ZYXWVUTSRQPONMLKJIHGFEDCBAzyxwvutsrqponmlkjihgfedcba9876543210-_"
+        let link = "subspace://pair#v=1&api=https%3A%2F%2Freplacement.example.test&invite=\(invite)&exp=\(expiry)"
+        XCUIDevice.shared.system.open(URL(string: link)!)
+        let systemOpen = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
+        if systemOpen.waitForExistence(timeout: 3) {
+            systemOpen.tap()
+        }
+        let replaceButton = app.alerts.buttons["Replace"]
+        XCTAssertTrue(replaceButton.waitForExistence(timeout: 10))
+        replaceButton.tap()
+
+        // The replacement ends unresolved; the app can go back to the paired shell.
+        let abandon = app.buttons["pairing.abandonButton"]
+        XCTAssertTrue(abandon.waitForExistence(timeout: 15))
+        app.buttons["pairing.returnToAppButton"].tap()
+        XCTAssertTrue(app.buttons["pairing.viewPendingButton"].waitForExistence(timeout: 5))
+        openSettings(in: app)
+        XCTAssertTrue(app.buttons["settings.unpairButton"].waitForExistence(timeout: 5))
+
+        // Back to the pending pairing, then abandon it once an administrator has confirmed.
+        app.buttons["pairing.viewPendingButton"].firstMatch.tap()
+        XCTAssertTrue(abandon.waitForExistence(timeout: 5))
+        abandon.tap()
+        let confirm = app.buttons["pairing.confirmAbandonButton"].firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        confirm.tap()
+        XCTAssertTrue(app.staticTexts["Signed in as Corin Tarrowmere"].firstMatch.waitForExistence(timeout: 10)
+            || app.buttons["settings.unpairButton"].waitForExistence(timeout: 1))
+        XCTAssertFalse(app.buttons["pairing.viewPendingButton"].exists)
+    }
+
     private func openSettings(in app: XCUIApplication) {
         let settingsTab = app.tabBars.buttons["Settings"]
         if settingsTab.waitForExistence(timeout: 5) {

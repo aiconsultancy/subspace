@@ -104,6 +104,27 @@ extension PairingModel {
         )
     }
 
+    /// Lists the pending key as abandoned, then concludes and deletes the record.
+    func abandon(_ record: PendingPairingRecord, token: UUID) async {
+        do {
+            try store.addAbandonedKeyReference(record.identity.deviceKey.keyReference)
+        } catch {
+            state = .unresolved(
+                pending: record.identity,
+                message: "This device could not update secure storage, so the pending pairing was kept. Try again.",
+                certificateErrorMessage: nil
+            )
+            return
+        }
+        await concludePendingRecord(
+            record,
+            conclusion: .abandoned,
+            notice: PairingNotice(kind: .info, message: "The pending pairing was abandoned. You can now use a new pairing link."),
+            inviteUnusable: false,
+            token: token
+        )
+    }
+
     static let concludedCleanupAdvice = "Pairing has finished, but its pending record could not be removed from secure storage."
 
     /// An attempt is over once it is marked so, or once its key is the confirmed key or listed as

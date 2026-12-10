@@ -40,7 +40,8 @@ retry or manage the lifecycle budget; `PairingModel` does.
   builds; `FixtureEnvironment` (`--uitesting-fixture`) wires them for smoke and
   capture tests. `PairingFixture` selects a scenario from
   `SUBSPACE_PAIRING_FIXTURE` (`slow-profile`, `recovery`, `certificate`,
-  `paired` or `paired-refusing`; unpaired by default) against the fictional `api.example.test`.
+  `paired`, `paired-refusing`, `paired-pending` or `storage-error`; unpaired by
+  default) against the fictional `api.example.test`.
 - `PairingIdentityStore` (`Subspace/Pairing/PairingIdentityStore.swift`) wraps
   device-only Keychain storage (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`)
   for the confirmed identity, the pending record (the pending identity and its
@@ -87,6 +88,15 @@ retry or manage the lifecycle budget; `PairingModel` does.
   as absent: the app shows a storage error with **Try again** and starts no new
   attempt that might overwrite it. A confirmation that cannot read the current
   identity stays unresolved instead of saving over it.
+- A pending pairing that cannot be resolved can be left. The confirming card
+  offers **Stop**; the unresolved card offers **Check again** and, behind a
+  confirmation, REQ-04's administrator-confirmed path ("An administrator
+  confirmed: use a new link"). That lists the pending key as abandoned (deleted
+  once a later pairing is confirmed), concludes and deletes the record, and
+  returns to the unpaired screen or the paired shell.
+- While a replacement is pending, the paired shell, Settings and **Unpair**
+  stay reachable: the pairing screen offers **Back to app**, and the shell shows
+  a pending banner with **View**.
 - Pending identities are saved in device-only Keychain storage before
   redemption and survive restarts. Redemption retries and confirmation share a
   15-minute monotonic budget (reset on launch or **Check again**), checked before

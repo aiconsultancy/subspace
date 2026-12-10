@@ -6,6 +6,8 @@ struct RootView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var selection: AppSection? = AppSection.defaultSelection
+    /// While a replacement is pending, whether the pairing screen or the paired shell shows.
+    @State private var showsPendingPairing = false
 
     var body: some View {
         #if DEBUG
@@ -26,10 +28,15 @@ struct RootView: View {
     @ViewBuilder private var pairingGate: some View {
         Group {
             // While pairing is unwired, show the shell rather than a pairing screen that always fails.
-            if pairingModel.isPaired || !pairingModel.isAvailable {
+            if pairingModel.isPaired || !pairingModel.isAvailable
+                || (pairingModel.replacedIdentity != nil && !showsPendingPairing)
+            {
                 pairedShell
             } else {
-                PairingView(model: pairingModel)
+                PairingView(
+                    model: pairingModel,
+                    onReturnToApp: pairingModel.replacedIdentity == nil ? nil : { showsPendingPairing = false }
+                )
             }
         }
         .alert(
@@ -42,6 +49,7 @@ struct RootView: View {
             presenting: pairingModel.linkAwaitingApproval
         ) { link in
             Button("Replace", role: .destructive) {
+                showsPendingPairing = true
                 pairingModel.approveLink(link)
             }
             Button("Cancel", role: .cancel) {
@@ -82,6 +90,13 @@ struct RootView: View {
     /// A pairing notice, such as a failed replacement, shown in the content column.
     @ViewBuilder
     private var pairingBanner: some View {
+        if pairingModel.replacedIdentity != nil, !pairingModel.isPaired {
+            PendingPairingBanner {
+                showsPendingPairing = true
+            }
+            .padding(.horizontal)
+            .padding(.vertical, 8)
+        }
         if let notice = pairingModel.transientBanner {
             PairingNoticeBanner(notice: notice) {
                 pairingModel.dismissTransientBanner()

@@ -530,6 +530,74 @@ final class PairingModelTests: XCTestCase {
         XCTAssertNotNil(try store.loadPendingRecord())
     }
 
+    func testASettledBadRequestCanBeAbandonedOnceAnAdministratorConfirms() async throws {
+        // A 400 settles the invite; /me keeps answering a plain 401, so the budget runs out.
+        let service = FakePairingService(
+            redeemOutcomes: [.definiteRefusal(statusCode: 400, apiDate: baseNow)],
+            defaultConfirmOutcome: .definiteRefusal(statusCode: 401, apiDate: baseNow)
+        )
+        let (model, _, store, _, _, _) = makeHarness(service: service, monotonicStep: .seconds(500))
+
+        await model.openLink(makeLink())
+        guard case .unresolved(let pending, _, _) = model.state else {
+            return XCTFail("Expected unresolved state, got \(model.state)")
+        }
+        XCTAssertTrue(pending.redemptionSettled)
+        await model.openLink(makeLink())
+        XCTAssertEqual(service.profileCallCount, 1)
+
+        await model.abandonAfterAdministratorConfirmation()
+
+        guard case .unpaired = model.state else {
+            return XCTFail("Expected unpaired state, got \(model.state)")
+        }
+        XCTAssertNil(try store.loadPendingRecord())
+        XCTAssertEqual(try store.loadAbandonedKeyReferences(), ["fake-key-1"])
+        XCTAssertTrue(service.deletedKeyReferences.isEmpty)
+
+        // A new link now pairs with a new key and deletes the abandoned one once confirmed.
+        service.defaultConfirmOutcome = pairingTestMember()
+        await model.openLink(makeLink())
+        XCTAssertTrue(model.isPaired)
+        XCTAssertEqual(model.confirmedIdentity?.deviceKey.keyReference, "fake-key-2")
+        XCTAssertEqual(service.deletedKeyReferences, ["fake-key-1"])
+    }
+
+    func testAbandoningAPendingReplacementReturnsToTheConfirmedIdentity() async throws {
+        let previous = pairingTestConfirmed(keyReference: "previous-key")
+        let store = InMemoryPairingIdentityStore(confirmedIdentity: previous)
+        let service = FakePairingService(
+            defaultRedeemOutcome: .unknown(apiDate: nil),
+            defaultConfirmOutcome: .unknown(apiDate: nil)
+        )
+        let monotonicClock = TestMonotonicClock()
+        let model = PairingModel(
+            service: service,
+            store: store,
+            wallClock: TestWallClock(now: baseNow),
+            monotonicClock: monotonicClock,
+            sleeper: TestSleeper(monotonicClock: monotonicClock, stepOverride: .seconds(500)),
+            pasteboard: TestPasteboard(value: nil),
+            deviceLabelProvider: TestDeviceLabelProvider(label: "iPhone (Test Phone)")
+        )
+
+        await model.openLink(makeLink())
+        await model.approveLink(try XCTUnwrap(model.linkAwaitingApproval))?.value
+        guard case .unresolved = model.state else {
+            return XCTFail("Expected unresolved state, got \(model.state)")
+        }
+        // While the replacement is pending, the shell and Unpair can still reach this identity.
+        XCTAssertEqual(model.replacedIdentity, previous)
+        XCTAssertEqual(model.confirmedIdentity, previous)
+
+        await model.abandonAfterAdministratorConfirmation()
+
+        XCTAssertEqual(model.state, .paired(previous))
+        XCTAssertNil(model.replacedIdentity)
+        XCTAssertNil(try store.loadPendingRecord())
+        XCTAssertEqual(try store.loadAbandonedKeyReferences(), ["fake-key-1"])
+    }
+
     func testOtherDefiniteRefusalContinuesConfirmingWithMe() async throws {
         let service = FakePairingService(
             redeemOutcomes: [.definiteRefusal(statusCode: 409, apiDate: baseNow)],

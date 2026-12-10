@@ -13,6 +13,8 @@ enum PairingFixture {
         case paired
         /// Paired, and the deployment refuses a replacement's profile request.
         case pairedRefusing = "paired-refusing"
+        /// Paired, and a replacement only ever gets unknown answers, so it ends unresolved.
+        case pairedPending = "paired-pending"
         /// The pending record cannot be read, so the app shows the storage error.
         case storageError = "storage-error"
     }
@@ -66,9 +68,13 @@ enum PairingFixture {
         case .certificate:
             service.defaultProfileOutcome = .certificateError(.missingRoot)
             pasteboard = FixturePasteboardReader(pinned: true)
-        case .paired, .pairedRefusing:
+        case .paired, .pairedRefusing, .pairedPending:
             if scenario == .pairedRefusing {
                 service.defaultProfileOutcome = .definiteRefusal(statusCode: 404, apiDate: nil)
+            }
+            if scenario == .pairedPending {
+                service.defaultRedeemOutcome = .unknown(apiDate: nil)
+                service.defaultConfirmOutcome = .unknown(apiDate: nil)
             }
             try? memory.saveConfirmedIdentity(
                 ConfirmedPairingIdentity(

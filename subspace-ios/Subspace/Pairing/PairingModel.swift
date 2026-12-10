@@ -137,7 +137,12 @@ final class PairingModel {
     private let deviceLabelProvider: any DeviceLabelProviding
 
     // Set only by PairingModel and its extensions in this folder.
-    var state: PairingState = .unpaired(notice: nil)
+    var state: PairingState = .unpaired(notice: nil) {
+        didSet { refreshReplacedIdentity() }
+    }
+    /// The confirmed identity a pending pairing would replace, read once when pairing starts so
+    /// the shell and **Unpair** stay reachable while the replacement is unresolved.
+    private(set) var replacedIdentity: ConfirmedPairingIdentity?
     var transientBanner: PairingNotice?
     /// A link waiting for an in-app **Pair** tap: any link delivered from outside the app, and any
     /// link that would replace the paired identity.
@@ -177,7 +182,18 @@ final class PairingModel {
 
     var confirmedIdentity: ConfirmedPairingIdentity? {
         if case .paired(let identity) = state { return identity }
-        return nil
+        return replacedIdentity
+    }
+
+    private func refreshReplacedIdentity() {
+        switch state {
+        case .fetchingProfile, .confirming, .unresolved:
+            if replacedIdentity == nil {
+                replacedIdentity = try? store.loadConfirmedIdentity()
+            }
+        case .unpaired, .inviteUnusable, .paired, .cleanupFailed, .storageError:
+            replacedIdentity = nil
+        }
     }
 
     var pendingIdentity: PendingPairingIdentity? {
@@ -389,6 +405,19 @@ final class PairingModel {
         }
         await startAttempt { model, token in
             await model.reconcilePendingRecord(record, token: token)
+        }.value
+    }
+
+    /// REQ-04's administrator-confirmed path: once an administrator confirms that the original
+    /// invite cannot be redeemed and the pending device is not active, the attempt is abandoned.
+    /// Its key stays listed until a later pairing is confirmed; the record and invite go.
+    func abandonAfterAdministratorConfirmation() async {
+        guard case .unresolved = state, activeAttempt == nil, !isUnpairing, pendingCleanup == nil else { return }
+        guard case .success(let stored) = readPendingRecord(), let record = stored, !isConcluded(record) else {
+            return
+        }
+        await startAttempt { model, token in
+            await model.abandon(record, token: token)
         }.value
     }
 
