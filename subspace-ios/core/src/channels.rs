@@ -293,7 +293,8 @@ pub trait ChannelsObserver: Send + Sync {
 #[derive(Default)]
 struct ChannelsModel {
     irc_state: IrcState,
-    reactions: Reactions,
+    /// Kept per network, so a removed network's reactions go with it.
+    reactions: BTreeMap<NetworkId, Reactions>,
     configured: bool,
     configs: BTreeMap<NetworkId, NetworkConfig>,
     next_generation: u64,
@@ -380,6 +381,7 @@ impl ChannelsClient {
             let Ok(mut model) = self.inner.model.lock() else {
                 return Err(ChannelsError::RuntimeStopped);
             };
+            let mut next_generation = model.next_generation;
             for config in &mut converted {
                 if let Some(previous) = model.configs.get(&config.id) {
                     config.generation = previous.generation;
@@ -387,24 +389,29 @@ impl ChannelsClient {
                         continue;
                     }
                 }
-                model.next_generation = model
-                    .next_generation
+                next_generation = next_generation
                     .checked_add(1)
                     .ok_or(ChannelsError::RuntimeStopped)?;
-                config.generation = model.next_generation;
+                config.generation = next_generation;
             }
+            // The model changes only once the runtime has taken the networks.
+            self.send_command(Command::Configure(converted.clone()))?;
+            model.next_generation = next_generation;
             model.configs = converted
                 .iter()
                 .map(|config| (config.id.clone(), config.clone()))
                 .collect();
             retire_pending_sends(&self.inner, &model.configs);
+            let ChannelsModel {
+                reactions, configs, ..
+            } = &mut *model;
+            reactions.retain(|network, _| configs.contains_key(network));
             if model.configured {
                 model.irc_state.reconfigure(&converted, highlights);
             } else {
                 model.irc_state = IrcState::new(&converted, highlights);
                 model.configured = true;
             }
-            self.send_command(Command::Configure(converted))?;
             build_snapshot(&model.irc_state, &model.reactions)
         };
         notify_observer(&self.inner, snapshot);
@@ -843,22 +850,24 @@ fn apply_updates(
             Update::ReactionSupport { network, .. } => network,
             // Unknown updates must not resurrect state for a retired network.
             _ => continue,
-        };
+        }
+        .clone();
         if !model
             .configs
-            .get(network)
+            .get(&network)
             .is_some_and(|config| Some(config.generation) == generation)
         {
             continue;
         }
+        let reactions = model.reactions.entry(network).or_default();
         match update {
             Update::Event(event) => {
-                model.reactions.observe(&event);
+                reactions.observe(&event);
                 model.irc_state.apply(event, now);
                 changed = true;
             }
             other => {
-                if react(&mut model.reactions, &model.irc_state, other) {
+                if react(reactions, &model.irc_state, other) {
                     changed = true;
                 }
             }
@@ -997,44 +1006,57 @@ fn convert_buffer_key(buffer: IrcBufferKey) -> Result<BufferKey, ChannelsError> 
     })
 }
 
-fn build_snapshot(state: &IrcState, reactions: &Reactions) -> ChannelsSnapshot {
+fn build_snapshot(
+    state: &IrcState,
+    reactions: &BTreeMap<NetworkId, Reactions>,
+) -> ChannelsSnapshot {
     let networks = state
         .networks()
         .iter()
-        .map(|network| convert_network(network, reactions))
+        .map(|network| {
+            let supported = reactions
+                .get(&network.id)
+                .is_some_and(|reactions| reactions.supported(&network.id));
+            convert_network(network, supported)
+        })
         .collect();
     let buffers = state
         .buffers()
-        .map(|(key, buffer)| convert_buffer(state, reactions, key, buffer))
+        .map(|(key, buffer)| {
+            let shown = reactions
+                .get(&key.network)
+                .map(|reactions| reactions.shown(key, buffer))
+                .unwrap_or_default();
+            convert_buffer(state, &shown, key, buffer)
+        })
         .collect();
     ChannelsSnapshot { networks, buffers }
 }
 
-fn convert_network(network: &Network, reactions: &Reactions) -> IrcNetworkState {
+fn convert_network(network: &Network, reactions_supported: bool) -> IrcNetworkState {
     IrcNetworkState {
         id: network.id.0.clone(),
         name: network.name.clone(),
         nick: network.nick.clone(),
         status: convert_status(&network.status),
-        reactions_supported: reactions.supported(&network.id),
+        reactions_supported,
         caps: network.caps.clone(),
     }
 }
 
 fn convert_buffer(
     state: &IrcState,
-    reactions: &Reactions,
+    shown: &subspace_irc_core::reactions::Shown,
     key: &BufferKey,
     buffer: &Buffer,
 ) -> IrcBufferState {
-    let shown = reactions.shown(key, buffer);
     let unread = buffer.shown_unread();
     let mentions = buffer_mentions(state, key, buffer);
     let lines = buffer
         .entries
         .iter()
         .filter(|entry| !buffer.folded.contains(&entry.seq))
-        .map(|entry| convert_entry(entry, unread.contains(&entry.seq), &mentions, &shown))
+        .map(|entry| convert_entry(entry, unread.contains(&entry.seq), &mentions, shown))
         .collect();
     IrcBufferState {
         key: IrcBufferKey {
@@ -1366,6 +1388,51 @@ mod tests {
         );
         client.configure_networks(vec![], vec![]).unwrap();
         assert_eq!(result.await.unwrap(), super::IrcSendOutcome::Uncertain);
+    }
+
+    #[test]
+    fn a_stopped_runtime_leaves_the_configuration_unchanged() {
+        let client = ChannelsClient::new();
+        let mut config = local_network_config(1);
+        config.auto_connect = false;
+        client.configure_networks(vec![config], vec![]).unwrap();
+        let before = client.snapshot();
+        client.shutdown();
+        assert!(matches!(
+            client.configure_networks(vec![], vec![]),
+            Err(ChannelsError::RuntimeStopped)
+        ));
+        assert_eq!(client.snapshot(), before);
+        assert_eq!(client.inner.model.lock().unwrap().configs.len(), 1);
+    }
+
+    #[test]
+    fn removing_a_network_clears_its_reactions() {
+        let client = ChannelsClient::new();
+        let mut config = local_network_config(1);
+        config.auto_connect = false;
+        client
+            .configure_networks(vec![config.clone()], vec![])
+            .unwrap();
+        {
+            let mut model = client.inner.model.lock().unwrap();
+            let generation = model.configs.values().next().unwrap().generation;
+            super::apply_updates(
+                &mut model,
+                vec![(
+                    Some(generation),
+                    subspace_client_irc::Update::ReactionSupport {
+                        network: subspace_client_irc::NetworkId("local".into()),
+                        supported: true,
+                    },
+                )],
+                chrono::Utc::now(),
+            );
+        }
+        assert!(client.snapshot().networks[0].reactions_supported);
+        client.configure_networks(vec![], vec![]).unwrap();
+        client.configure_networks(vec![config], vec![]).unwrap();
+        assert!(!client.snapshot().networks[0].reactions_supported);
     }
 
     #[test]
