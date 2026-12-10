@@ -22,7 +22,8 @@
 #   providers     show the model provider accounts; `providers login P` signs
 #                 one in (codex-device, codex, claude, ...). Agents need one.
 #   skills        install Subspace skills and the API's MCP server into your local
-#                 agents' user profiles (--agents claude,codex,opencode --name YOU)
+#                 agents' user profiles (--agents claude,claude-desktop,codex,opencode
+#                 --name YOU)
 #   desktop       write the desktop app's IRC connection for this fleet
 #   ssh           open a shell on the VM, or run a command: ./install.sh ssh -- uptime
 #   status        show the VM, the fleet and its services
@@ -1343,8 +1344,8 @@ do_providers() {
 }
 
 do_skills() {
-    # Local agents (Claude Code, Codex, OpenCode) on this computer: skills, helpers and MCP.
-    local agents='' person='' agent bin=$home/bin mcp hosted paired i=0
+    # Local agents (Claude Code, Claude Desktop, Codex, OpenCode) on this computer: skills, helpers and MCP.
+    local agents='' person='' agent bin=$home/bin mcp hosted paired i=0 desktop_dir
     command -v python3 >/dev/null 2>&1 || die "The skills' helpers need Python 3."
     hosted=$(python3 "$root/agent-skills/bin/subspace_token.py" --workos-mcp-url) || return 1
     paired=$(python3 "$root/agent-skills/bin/subspace_token.py" --paired-mcp-url) || return 1
@@ -1362,11 +1363,17 @@ do_skills() {
         esac
         i=$((i + 1))
     done
+    # Claude Desktop is not on PATH: it is found by its settings folder.
+    case $os in
+        Darwin) desktop_dir="$HOME/Library/Application Support/Claude" ;;
+        *) desktop_dir=${XDG_CONFIG_HOME:-$HOME/.config}/Claude ;;
+    esac
     if [ -z "$agents" ]; then
         for agent in claude codex opencode; do
             command -v "$agent" >/dev/null 2>&1 && agents="$agents${agents:+,}$agent"
         done
-        [ -n "$agents" ] || die "No Claude Code, Codex or OpenCode found. Pass --agents to choose."
+        [ -d "$desktop_dir" ] && agents="$agents${agents:+,}claude-desktop"
+        [ -n "$agents" ] || die "No Claude Code, Claude Desktop, Codex or OpenCode found. Pass --agents to choose."
     fi
     if [ -z "$person" ] && [ -f "$home/agents.env" ]; then
         person=$(sed -n 's/^SUBSPACE_HUMAN_NAME=//p' "$home/agents.env")
@@ -1398,18 +1405,58 @@ PY
         IFS=$IFS_save
         case $agent in
             claude) dest=$HOME/.claude/skills ;;
+            # Claude Desktop has no skills folder; the MCP server's instructions carry the essential rules.
+            claude-desktop) dest= ;;
             codex) dest=${CODEX_HOME:-$HOME/.codex}/skills ;;
             opencode) dest=${XDG_CONFIG_HOME:-$HOME/.config}/opencode/skills ;;
-            *) die "Unknown agent $agent (use claude, codex or opencode)." ;;
+            *) die "Unknown agent $agent (use claude, claude-desktop, codex or opencode)." ;;
         esac
-        mkdir -p "$dest"
-        rm -rf "$dest/subspace-irc" "$dest/subspace-tracker"
-        cp -R "$root/agent-skills/subspace-irc" "$root/agent-skills/$agent/subspace-tracker" "$dest/"
+        if [ -n "$dest" ]; then
+            mkdir -p "$dest"
+            rm -rf "$dest/subspace-irc" "$dest/subspace-tracker"
+            cp -R "$root/agent-skills/subspace-irc" "$root/agent-skills/$agent/subspace-tracker" "$dest/"
+        fi
         case $agent in
             claude)
                 if command -v claude >/dev/null 2>&1; then
                     claude mcp remove --scope user subspace >/dev/null 2>&1 || true
                     claude mcp add-json --scope user subspace "$claude_config" >/dev/null
+                fi ;;
+            claude-desktop)
+                # Claude Desktop starts only local servers, so it runs the stdio helper, which signs in with
+                # device pairing or WorkOS. Development sign-in has no such helper.
+                if [ -z "$hosted" ]; then
+                    note "Skipped Claude Desktop: it needs a hosted API with device pairing or WorkOS sign-in."
+                elif python3 -B - "$desktop_dir/claude_desktop_config.json" "$mcp" "$bin/subspace_token.py" <<'PY'
+import json, os, sys, tempfile
+path, url, script = sys.argv[1:]
+path = os.path.realpath(path)
+config = {}
+if os.path.exists(path):
+    with open(path, encoding="utf-8") as handle:
+        config = json.load(handle)
+servers = config.setdefault("mcpServers", {}) if isinstance(config, dict) else None
+if not isinstance(servers, dict):
+    raise SystemExit("claude_desktop_config.json needs a JSON object with an mcpServers object.")
+servers["subspace"] = {"command": "python3", "args": [script, "--mcp-stdio", "--mcp-endpoint", url]}
+directory = os.path.dirname(path)
+os.makedirs(directory, exist_ok=True)
+descriptor, tmp = tempfile.mkstemp(dir=directory, prefix=".claude_desktop_config.", suffix=".new")
+try:
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        json.dump(config, handle, indent=2, ensure_ascii=False)
+        handle.write("\n")
+    if os.path.exists(path):
+        os.chmod(tmp, os.stat(path).st_mode & 0o777)
+    os.replace(tmp, path)
+finally:
+    if os.path.exists(tmp):
+        os.unlink(tmp)
+PY
+                then
+                    say "Registered Subspace in Claude Desktop. Quit and reopen Claude Desktop to load it."
+                else
+                    note "Could not edit claude_desktop_config.json. Add mcpServers.subspace by hand; see agent-skills/README.md."
                 fi ;;
             codex)
                 if command -v codex >/dev/null 2>&1; then
@@ -1442,7 +1489,7 @@ os.replace(tmp, path)
 PY
                     note "Could not edit opencode.json (comments?). Add mcp.subspace by hand; see agent-skills/README.md." ;;
         esac
-        say "Installed the Subspace skills for $agent in $dest."
+        [ -z "$dest" ] || say "Installed the Subspace skills for $agent in $dest."
         IFS=,
     done
     IFS=$IFS_save
