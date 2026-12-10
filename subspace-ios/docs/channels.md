@@ -33,6 +33,9 @@ buffer with a new id, and the old buffer stays until the app forgets it.
   one's newest line sequence. Intermediate entries for a buffer are coalesced,
   so the newest sequence wins.
 
+Typing notices are not part of the snapshot, so neither a typing update nor
+its expiry produces a change.
+
 `lines(buffer_id, anchor, limit)` returns a window of styled
 `IrcTranscriptLine` values with markup runs and reactions, ascending by
 sequence. `anchor` is `newest` for the latest lines, `before: seq` to page

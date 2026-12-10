@@ -1104,10 +1104,12 @@ fn process_updates(inner: &ClientInner, updates: Vec<(Option<u64>, Update)>) {
             return;
         };
         let now = Utc::now();
-        let mut changed = apply_updates(&mut model, updates, now);
+        let changed = apply_updates(&mut model, updates, now);
         // As Desktop's update loop: expire typing on every pass, and drop
         // the request endings it would keep for a store this app lacks.
-        changed.changed |= model.irc_state.expire_typing(now);
+        // Typing is not in the snapshot, so neither it nor its expiry is a
+        // state change.
+        model.irc_state.expire_typing(now);
         model.irc_state.take_endings();
         let buffers = {
             let ChannelsModel {
@@ -1239,6 +1241,9 @@ fn apply_updates(
             continue;
         }
         let buffer = update_buffer(&update).cloned();
+        // Typing lives in the model but not in the snapshot or line windows,
+        // so its changes are not reported.
+        let typing = matches!(&update, Update::Event(Event::Typing { .. }));
         let reactions = model.reactions.entry(network).or_default();
         let applied = match update {
             Update::Event(event) => {
@@ -1249,6 +1254,9 @@ fn apply_updates(
             other => react(reactions, &model.irc_state, other),
         };
         if !applied {
+            continue;
+        }
+        if typing {
             continue;
         }
         changed.changed = true;
@@ -2942,6 +2950,83 @@ mod tests {
         assert!(current.changed);
         assert!(current.buffers.iter().any(|buffer| buffer == &key));
         assert!(model.irc_state.buffer(&key).unwrap().joined);
+    }
+
+    #[test]
+    fn typing_is_not_a_snapshot_change() {
+        let client = ChannelsClient::new().unwrap();
+        let mut config = local_network_config(1);
+        config.auto_connect = false;
+        client.configure_networks(vec![config], vec![]).unwrap();
+        // Drain the configuration's own change.
+        let _ = client.inner.pending.lock().unwrap().take();
+        let generation = client
+            .inner
+            .model
+            .lock()
+            .unwrap()
+            .configs
+            .values()
+            .next()
+            .unwrap()
+            .generation;
+        let key = super::convert_buffer_key(IrcBufferKey {
+            network_id: "local".to_owned(),
+            target: IrcTarget::Server,
+        })
+        .unwrap();
+
+        super::process_updates(
+            &client.inner,
+            vec![(
+                Some(generation),
+                subspace_client_irc::Update::Event(subspace_client_irc::Event::Typing {
+                    buffer: key.clone(),
+                    nick: "astra".into(),
+                    state: subspace_client_irc::Typing::Active,
+                }),
+            )],
+        );
+        assert!(
+            client.inner.pending.lock().unwrap().take().is_none(),
+            "a typing notice notified the observer"
+        );
+
+        // A notice that expired before this pass is housekeeping, not state.
+        {
+            let mut model = client.inner.model.lock().unwrap();
+            model.irc_state.apply(
+                subspace_client_irc::Event::Typing {
+                    buffer: key.clone(),
+                    nick: "astra".into(),
+                    state: subspace_client_irc::Typing::Active,
+                },
+                chrono::Utc::now() - chrono::Duration::hours(1),
+            );
+        }
+        let _ = client.inner.pending.lock().unwrap().take();
+        super::wake_pump(&client.inner);
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let expired = client
+                .inner
+                .model
+                .lock()
+                .unwrap()
+                .irc_state
+                .buffer(&key)
+                .is_none_or(|buffer| buffer.typing.is_empty());
+            if expired {
+                break;
+            }
+            assert!(Instant::now() < deadline, "typing never expired");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            client.inner.pending.lock().unwrap().take().is_none(),
+            "a typing expiry notified the observer"
+        );
+        client.shutdown();
     }
 
     #[test]
