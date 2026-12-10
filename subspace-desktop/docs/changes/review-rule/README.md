@@ -10,8 +10,9 @@ medium effort or higher, before it merges. The full rule is in
   Terra, Claude Sonnet 5.5, Gemini 4 Hydrogen or DeepSeek V4.1 Flash only when
   neither of the other two is available.
 - Reviews may come from the implementing agent, in a fresh, isolated session
-  that gets only the committed files and the PR description, without its
-  **Reviews** and **Thermo-nuclear review** sections.
+  that gets only the pinned diff, files from a clean checkout or snapshot of the
+  PR head, and the PR description without its **Reviews** and
+  **Thermo-nuclear review** sections.
 - Every review is recorded under **Reviews**, and any P0 or P1 must be fixed or
   refuted before merging.
 
