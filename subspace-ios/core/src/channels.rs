@@ -386,6 +386,9 @@ struct ChannelsModel {
     configs: BTreeMap<NetworkId, NetworkConfig>,
     next_generation: u64,
     buffers: BufferIds,
+    /// The last read marker this client sent or the server reported, so a
+    /// repeated mark-read does not resend it.
+    read_markers: BTreeMap<BufferKey, DateTime<Utc>>,
 }
 
 /// Opaque buffer identities, assigned when the core first meets a buffer and
@@ -411,6 +414,14 @@ impl BufferIds {
 
     fn key(&self, id: u64) -> Option<BufferKey> {
         self.keys.get(&id).cloned()
+    }
+
+    /// Forgets ids of networks that are no longer configured.
+    fn retain_networks(&mut self, configs: &BTreeMap<NetworkId, NetworkConfig>) {
+        self.by_key
+            .retain(|key, _| configs.contains_key(&key.network));
+        self.keys
+            .retain(|_, key| configs.contains_key(&key.network));
     }
 }
 
@@ -500,18 +511,25 @@ fn newest_of(left: Option<i64>, right: Option<i64>) -> Option<i64> {
     }
 }
 
+/// The observer and its undelivered changes, kept under one lock so a new
+/// observer and the reload it must receive change together.
+#[derive(Default)]
+struct DeliveryState {
+    observer: Option<Arc<dyn ChannelsObserver>>,
+    pending: PendingChanges,
+}
+
 struct ClientInner {
     runtime: Mutex<Option<Runtime>>,
     model: Mutex<ChannelsModel>,
-    observer: Mutex<Option<Arc<dyn ChannelsObserver>>>,
     pending_sends: Mutex<BTreeMap<u64, PendingSend>>,
     next_send: AtomicU64,
-    pending: Mutex<PendingChanges>,
+    delivery: Mutex<DeliveryState>,
     stop: AtomicBool,
     wake: (Mutex<bool>, Condvar),
     delivery_wake: (Mutex<bool>, Condvar),
     pump: Mutex<Option<JoinHandle<()>>>,
-    delivery: Mutex<Option<JoinHandle<()>>>,
+    delivery_thread: Mutex<Option<JoinHandle<()>>>,
 }
 
 struct PendingSend {
@@ -553,23 +571,32 @@ impl ChannelsClient {
     /// Registers or clears the observer. A new observer is notified on the
     /// delivery thread with a reload, so it fetches the current snapshot and
     /// visible line windows. Callbacks never run on the caller's thread.
+    /// The observer and its backlog change under one lock; the old observer
+    /// is dropped after it is released.
     pub fn set_observer(&self, observer: Option<Box<dyn ChannelsObserver>>) {
         let observer: Option<Arc<dyn ChannelsObserver>> = observer.map(Arc::from);
-        {
-            let Ok(mut slot) = self.inner.observer.lock() else {
+        let replaced = {
+            let Ok(mut state) = self.inner.delivery.lock() else {
                 return;
             };
-            *slot = observer.clone();
-        }
-        if observer.is_some() {
-            record_reload(&self.inner);
-        } else if let Ok(mut pending) = self.inner.pending.lock() {
-            // No observer: nothing can be delivered, so drop the backlog.
-            *pending = PendingChanges {
-                limit: pending.limit,
-                ..PendingChanges::default()
-            };
-        }
+            if self.inner.stop.load(Ordering::SeqCst) {
+                observer
+            } else {
+                let replaced = std::mem::replace(&mut state.observer, observer);
+                if state.observer.is_some() {
+                    state.pending.reload();
+                } else {
+                    // No observer: nothing can be delivered, so drop the backlog.
+                    state.pending = PendingChanges {
+                        limit: state.pending.limit,
+                        ..PendingChanges::default()
+                    };
+                }
+                replaced
+            }
+        };
+        drop(replaced);
+        wake_delivery(&self.inner);
     }
 
     pub fn configure_networks(
@@ -577,6 +604,7 @@ impl ChannelsClient {
         configs: Vec<IrcNetworkConfig>,
         highlights: Vec<String>,
     ) -> Result<(), ChannelsError> {
+        self.ensure_running()?;
         let mut converted: Vec<NetworkConfig> = configs
             .into_iter()
             .map(convert_network_config)
@@ -611,9 +639,15 @@ impl ChannelsClient {
                 .collect();
             retire_pending_sends(&self.inner, &model.configs);
             let ChannelsModel {
-                reactions, configs, ..
+                reactions,
+                configs,
+                read_markers,
+                buffers: ids,
+                ..
             } = &mut *model;
             reactions.retain(|network, _| configs.contains_key(network));
+            read_markers.retain(|key, _| configs.contains_key(&key.network));
+            ids.retain_networks(configs);
             if model.configured {
                 model.irc_state.reconfigure(&converted, highlights);
             } else {
@@ -804,41 +838,73 @@ impl ChannelsClient {
 
     pub fn mark_read(&self, buffer: u64) -> Result<(), ChannelsError> {
         let key = self.buffer_key(buffer)?;
-        let (marker, newest_seq) = {
-            let Ok(mut model) = self.inner.model.lock() else {
+        let (time, newest_seq, needed) = {
+            let Ok(model) = self.inner.model.lock() else {
                 return Err(ChannelsError::RuntimeStopped);
             };
             self.ensure_running()?;
-            let marker = model.irc_state.mark_read(&key);
-            let newest_seq = model.irc_state.buffer(&key).and_then(newest_seq);
-            (marker, newest_seq)
+            let Some(buffer) = model.irc_state.buffer(&key) else {
+                return Err(ChannelsError::BufferNotFound);
+            };
+            let Some(time) = buffer.entries.back().map(|entry| entry.line.time) else {
+                return Ok(());
+            };
+            let known = model.read_markers.get(&key).copied();
+            let needed = buffer.unread > 0
+                || buffer.highlights > 0
+                || known.is_none_or(|marker| marker < time);
+            (time, newest_seq(buffer), needed)
         };
-        if let Some(time) = marker {
-            self.send_command(Command::MarkRead {
-                buffer: key.clone(),
-                time,
-            })?;
+        if !needed {
+            return Ok(());
         }
-        if marker.is_some() {
-            record_buffer(&self.inner, buffer, newest_seq, false);
-            record_state(&self.inner);
+        // Send before recording, so a refused command leaves the buffer's
+        // read state untouched.
+        self.send_command(Command::MarkRead {
+            buffer: key.clone(),
+            time,
+        })?;
+        if let Ok(mut model) = self.inner.model.lock() {
+            model.irc_state.mark_read(&key);
+            model.read_markers.insert(key, time);
         }
+        record_buffer(&self.inner, buffer, newest_seq, false);
+        record_state(&self.inner);
         Ok(())
     }
 
     pub fn load_history(&self, buffer: u64, limit: u16) -> Result<(), ChannelsError> {
         let key = self.buffer_key(buffer)?;
-        let command = {
-            let Ok(mut model) = self.inner.model.lock() else {
+        let (ready, command) = {
+            let Ok(model) = self.inner.model.lock() else {
                 return Err(ChannelsError::RuntimeStopped);
             };
             self.ensure_running()?;
-            model.irc_state.older_history(&key, limit)
+            let Some(buffer) = model.irc_state.buffer(&key) else {
+                return Err(ChannelsError::BufferNotFound);
+            };
+            let before = buffer.entries.front().map(|entry| entry.line.time);
+            (
+                buffer.history.state == HistoryState::Idle,
+                Command::LoadHistory {
+                    buffer: key.clone(),
+                    before,
+                    limit,
+                },
+            )
         };
-        let changed = command.is_some();
-        if let Some(command) = command {
-            self.send_command(command)?;
+        if !ready {
+            return Ok(());
         }
+        // Send before recording the loading state, so a refused command
+        // leaves the buffer as it was.
+        self.send_command(command)?;
+        let changed = {
+            let Ok(mut model) = self.inner.model.lock() else {
+                return Err(ChannelsError::RuntimeStopped);
+            };
+            model.irc_state.older_history(&key, limit).is_some()
+        };
         if changed {
             record_state(&self.inner);
         }
@@ -900,15 +966,14 @@ impl ChannelsClient {
             inner: Arc::new(ClientInner {
                 runtime: Mutex::new(Some(runtime)),
                 model: Mutex::new(ChannelsModel::default()),
-                observer: Mutex::new(None),
                 pending_sends: Mutex::new(BTreeMap::new()),
                 next_send: AtomicU64::new(0),
-                pending: Mutex::new(PendingChanges::default()),
+                delivery: Mutex::new(DeliveryState::default()),
                 stop: AtomicBool::new(false),
                 wake: (Mutex::new(false), Condvar::new()),
                 delivery_wake: (Mutex::new(false), Condvar::new()),
                 pump: Mutex::new(None),
-                delivery: Mutex::new(None),
+                delivery_thread: Mutex::new(None),
             }),
         };
         let threads = spawn_pump(Arc::clone(&client.inner)).and_then(|pump| {
@@ -921,7 +986,7 @@ impl ChannelsClient {
         if let Ok(mut slot) = client.inner.pump.lock() {
             *slot = Some(pump);
         }
-        if let Ok(mut slot) = client.inner.delivery.lock() {
+        if let Ok(mut slot) = client.inner.delivery_thread.lock() {
             *slot = Some(delivery);
         }
         Ok(Arc::new(client))
@@ -951,6 +1016,9 @@ impl ChannelsClient {
     }
 
     fn send_command(&self, command: Command) -> Result<(), ChannelsError> {
+        if self.inner.stop.load(Ordering::SeqCst) {
+            return Err(ChannelsError::RuntimeStopped);
+        }
         let sent = {
             let Ok(guard) = self.inner.runtime.lock() else {
                 return Err(ChannelsError::RuntimeStopped);
@@ -992,7 +1060,7 @@ fn shutdown_inner(inner: &ClientInner) {
     wake_delivery(inner);
     let current_thread = std::thread::current().id();
     join_thread(&inner.pump, current_thread);
-    join_thread(&inner.delivery, current_thread);
+    join_thread(&inner.delivery_thread, current_thread);
     if let Ok(mut runtime) = inner.runtime.lock() {
         *runtime = None;
     }
@@ -1001,9 +1069,12 @@ fn shutdown_inner(inner: &ClientInner) {
             let _ = send.sender.send(IrcSendOutcome::Uncertain);
         }
     }
-    if let Ok(mut observer) = inner.observer.lock() {
-        *observer = None;
-    }
+    let observer = inner
+        .delivery
+        .lock()
+        .ok()
+        .and_then(|mut state| state.observer.take());
+    drop(observer);
 }
 
 fn join_thread(slot: &Mutex<Option<JoinHandle<()>>>, current: std::thread::ThreadId) {
@@ -1032,22 +1103,22 @@ fn wake_delivery(inner: &ClientInner) {
 }
 
 fn record_reload(inner: &ClientInner) {
-    if let Ok(mut pending) = inner.pending.lock() {
-        pending.reload();
+    if let Ok(mut state) = inner.delivery.lock() {
+        state.pending.reload();
     }
     wake_delivery(inner);
 }
 
 fn record_state(inner: &ClientInner) {
-    if let Ok(mut pending) = inner.pending.lock() {
-        pending.state();
+    if let Ok(mut state) = inner.delivery.lock() {
+        state.pending.state();
     }
     wake_delivery(inner);
 }
 
 fn record_buffer(inner: &ClientInner, buffer_id: u64, newest_seq: Option<i64>, reset: bool) {
-    if let Ok(mut pending) = inner.pending.lock() {
-        pending.buffer(buffer_id, newest_seq, reset);
+    if let Ok(mut state) = inner.delivery.lock() {
+        state.pending.buffer(buffer_id, newest_seq, reset);
     }
     wake_delivery(inner);
 }
@@ -1084,8 +1155,16 @@ fn run_delivery(inner: &ClientInner) {
         if inner.stop.load(Ordering::SeqCst) {
             break;
         }
-        if let Some(change) = take_change(inner) {
-            notify_observer(inner, change);
+        // The observer and the change it receives are taken together, so a
+        // new observer cannot miss or duplicate what the old one had.
+        let delivery = inner.delivery.lock().ok().and_then(|mut state| {
+            let observer = state.observer.clone();
+            observer.map(|observer| (observer, state.pending.take()))
+        });
+        if let Some((observer, change)) = delivery {
+            if let Some(change) = change {
+                observer.on_change(change);
+            }
             continue;
         }
         let Ok(mut wake) = lock.lock() else {
@@ -1100,14 +1179,6 @@ fn run_delivery(inner: &ClientInner) {
         }
         *wake = false;
     }
-}
-
-fn take_change(inner: &ClientInner) -> Option<ChannelsChange> {
-    inner
-        .pending
-        .lock()
-        .ok()
-        .and_then(|mut pending| pending.take())
 }
 
 fn drain_once(inner: &ClientInner) {
@@ -1242,17 +1313,6 @@ fn retire_pending_sends(inner: &ClientInner, configs: &BTreeMap<NetworkId, Netwo
     }
 }
 
-fn notify_observer(inner: &ClientInner, change: ChannelsChange) {
-    let observer = inner
-        .observer
-        .lock()
-        .ok()
-        .and_then(|slot| slot.as_ref().cloned());
-    if let Some(observer) = observer {
-        observer.on_change(change);
-    }
-}
-
 /// What one batch of updates changed.
 #[derive(Default)]
 struct Changed {
@@ -1302,6 +1362,9 @@ fn apply_updates(
         let reactions = model.reactions.entry(network).or_default();
         let applied = match update {
             Update::Event(event) => {
+                if let Event::ReadMarker { buffer, time } = &event {
+                    model.read_markers.insert(buffer.clone(), *time);
+                }
                 reactions.observe(&event);
                 model.irc_state.apply(event, now);
                 true
@@ -1936,6 +1999,7 @@ fn convert_line_kind(kind: LineKind) -> IrcLineKind {
 mod tests {
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
+    use std::sync::atomic::Ordering;
     use std::sync::{Arc, Condvar, Mutex, Weak, mpsc};
     use std::time::{Duration, Instant};
 
@@ -3102,7 +3166,7 @@ mod tests {
         client.configure_networks(vec![], vec![]).unwrap();
         assert!(matches!(
             client.send_message(server, "hello".to_owned(), None).await,
-            Err(ChannelsError::NetworkNotConfigured)
+            Err(ChannelsError::BufferNotFound)
         ));
     }
 
@@ -3223,7 +3287,7 @@ mod tests {
         config.auto_connect = false;
         client.configure_networks(vec![config], vec![]).unwrap();
         // Drain the configuration's own change.
-        let _ = client.inner.pending.lock().unwrap().take();
+        let _ = client.inner.delivery.lock().unwrap().pending.take();
         let generation = client
             .inner
             .model
@@ -3252,7 +3316,14 @@ mod tests {
             )],
         );
         assert!(
-            client.inner.pending.lock().unwrap().take().is_none(),
+            client
+                .inner
+                .delivery
+                .lock()
+                .unwrap()
+                .pending
+                .take()
+                .is_none(),
             "a typing notice notified the observer"
         );
 
@@ -3268,7 +3339,7 @@ mod tests {
                 chrono::Utc::now() - chrono::Duration::hours(1),
             );
         }
-        let _ = client.inner.pending.lock().unwrap().take();
+        let _ = client.inner.delivery.lock().unwrap().pending.take();
         super::wake_pump(&client.inner);
         let deadline = Instant::now() + WAIT;
         loop {
@@ -3287,7 +3358,14 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(
-            client.inner.pending.lock().unwrap().take().is_none(),
+            client
+                .inner
+                .delivery
+                .lock()
+                .unwrap()
+                .pending
+                .take()
+                .is_none(),
             "a typing expiry notified the observer"
         );
         client.shutdown();
@@ -3410,6 +3488,46 @@ mod tests {
                 "send accepted text {text:?}"
             );
         }
+        client.shutdown();
+    }
+
+    #[test]
+    fn a_stopped_client_refuses_commands() {
+        let client = ChannelsClient::new().unwrap();
+        let mut config = local_network_config(1);
+        config.auto_connect = false;
+        client
+            .configure_networks(vec![config.clone()], vec![])
+            .unwrap();
+        let server = client
+            .snapshot()
+            .buffers
+            .into_iter()
+            .find(|buffer| buffer.key.target == IrcTarget::Server)
+            .map(|buffer| buffer.id)
+            .unwrap();
+        let before = client.snapshot();
+
+        // Stop the client without retiring the runtime, so only the stop
+        // checks can refuse these commands.
+        client.inner.stop.store(true, Ordering::SeqCst);
+        assert!(matches!(
+            client.react(server, "m1".to_owned(), "👍".to_owned()),
+            Err(ChannelsError::RuntimeStopped)
+        ));
+        assert!(matches!(
+            client.configure_networks(vec![config], vec![]),
+            Err(ChannelsError::RuntimeStopped)
+        ));
+        assert_eq!(client.snapshot(), before);
+
+        client.set_observer(Some(Box::new(SharedObserver(
+            Arc::new(TestObserver::new()),
+        ))));
+        assert!(
+            client.inner.delivery.lock().unwrap().observer.is_none(),
+            "a stopped client installed an observer"
+        );
         client.shutdown();
     }
 
