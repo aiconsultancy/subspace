@@ -658,6 +658,27 @@ final class IssuesTests: XCTestCase {
         )
     }
 
+    func testAccessChangedReconciliationRunsAfterNextSuccessfulLoadWhenInitialLoadFails() async {
+        let service = DelayedListService()
+        let model = IssuesListViewModel(service: service, tab: .all)
+        await model.load()
+
+        let fltDetail = model.detailViewModel(for: "issue-flt-204")
+        await fltDetail.load()
+        model.selectedIssueID = "issue-flt-204"
+        XCTAssertNotNil(model.cachedDetail(for: "issue-flt-204"))
+
+        service.excludeProject("project-flt")
+        service.base.setNextListFailure(.offline)
+        await model.handleLiveEvent(.accessChanged)
+
+        // First load failed, so next successful load must run the pending access reconciliation.
+        await model.load()
+        XCTAssertNil(model.cachedDetail(for: "issue-flt-204"))
+        XCTAssertNil(fltDetail.detail)
+        XCTAssertNil(model.selectedIssueID)
+    }
+
     func testLatestFilterWinsWhenEarlierRequestCompletesLast() async throws {
         let service = DelayedListService()
         let model = IssuesListViewModel(service: service, tab: .all)

@@ -72,6 +72,7 @@ public final class IssuesListViewModel {
     private var detailViewModelsById: [String: IssueDetailViewModel] = [:]
     private var listRevision = 0
     private var accessGeneration = 0
+    private var pendingAccessReconciliation = false
     private var displayedTab: IssueListTab?
     private var displayedFilters: IssueFilters?
     private var searchTask: Task<Void, Never>?
@@ -197,6 +198,7 @@ public final class IssuesListViewModel {
                 active.projects = catalogue.projects
                 active.assignees = catalogue.assignees
             }
+            await reconcilePendingAccessIfNeeded()
         } catch is CancellationError {
             guard revision == listRevision else { return }
             status = .idle
@@ -362,58 +364,12 @@ public final class IssuesListViewModel {
         switch event {
         case .accessChanged:
             accessGeneration += 1
-            let generation = accessGeneration
+            pendingAccessReconciliation = true
             for task in liveReads.values { task.cancel() }
             liveReads.removeAll()
             quickJumpRemoteMatches = nil
             for model in detailViewModelsById.values { model.invalidatePendingAccess() }
             await load()
-            guard generation == accessGeneration, status == .idle else { return }
-            let allowed = Set(projects.map(\.id))
-            for (id, model) in detailViewModelsById
-            where model.detail.map({ allowed.contains($0.fields.projectId) }) != true {
-                model.invalidateAccess()
-                detailViewModelsById.removeValue(forKey: id)
-                cachedDetailsById.removeValue(forKey: id)
-                if selectedIssueID == id { selectedIssueID = nil }
-                if activeDetailViewModelStorage?.issueId == id { activeDetailViewModelStorage = nil }
-            }
-            for (id, detail) in cachedDetailsById where !allowed.contains(detail.fields.projectId) {
-                cachedDetailsById.removeValue(forKey: id)
-                detailViewModelsById.removeValue(forKey: id)?.invalidateAccess()
-                if selectedIssueID == id { selectedIssueID = nil }
-                if activeDetailViewModelStorage?.issueId == id { activeDetailViewModelStorage = nil }
-            }
-            for model in detailViewModelsById.values {
-                model.onIssueUpdated = { [weak self] updated in
-                    guard self?.accessGeneration == generation else { return }
-                    self?.recordUpdatedDetail(updated)
-                }
-            }
-            for issueID in Array(cachedDetailsById.keys) {
-                do {
-                    let latest = try await service.readIssue(id: issueID)
-                    guard generation == accessGeneration else { return }
-                    recordUpdatedDetail(latest)
-                    if let model = detailViewModelsById[issueID],
-                        model !== activeDetailViewModelStorage {
-                        model.applyLiveUpdate(latest)
-                    }
-                } catch IssueServiceError.failure(.deviceRevoked) {
-                    handleDeviceRevoked()
-                    return
-                } catch let error as IssueServiceError {
-                    guard generation == accessGeneration else { return }
-                    switch error {
-                    case .failure(.forbidden), .failure(.notFound), .notFound:
-                        evictIssue(issueID)
-                    default:
-                        break
-                    }
-                } catch {
-                    guard generation == accessGeneration else { return }
-                }
-            }
         case .resyncRequired:
             await load()
             if let active = activeDetailViewModelStorage {
@@ -678,8 +634,60 @@ public final class IssuesListViewModel {
         }
     }
 
+    private func reconcilePendingAccessIfNeeded() async {
+        guard pendingAccessReconciliation, status == .idle else { return }
+        let generation = accessGeneration
+        pendingAccessReconciliation = false
+        let allowed = Set(projects.map(\.id))
+        for (id, model) in detailViewModelsById
+        where model.detail.map({ allowed.contains($0.fields.projectId) }) != true {
+            model.invalidateAccess()
+            detailViewModelsById.removeValue(forKey: id)
+            cachedDetailsById.removeValue(forKey: id)
+            if selectedIssueID == id { selectedIssueID = nil }
+            if activeDetailViewModelStorage?.issueId == id { activeDetailViewModelStorage = nil }
+        }
+        for (id, detail) in cachedDetailsById where !allowed.contains(detail.fields.projectId) {
+            cachedDetailsById.removeValue(forKey: id)
+            detailViewModelsById.removeValue(forKey: id)?.invalidateAccess()
+            if selectedIssueID == id { selectedIssueID = nil }
+            if activeDetailViewModelStorage?.issueId == id { activeDetailViewModelStorage = nil }
+        }
+        for model in detailViewModelsById.values {
+            model.onIssueUpdated = { [weak self] updated in
+                guard self?.accessGeneration == generation else { return }
+                self?.recordUpdatedDetail(updated)
+            }
+        }
+        for issueID in Array(cachedDetailsById.keys) {
+            do {
+                let latest = try await service.readIssue(id: issueID)
+                guard generation == accessGeneration else { return }
+                recordUpdatedDetail(latest)
+                if let model = detailViewModelsById[issueID],
+                    model !== activeDetailViewModelStorage {
+                    model.applyLiveUpdate(latest)
+                }
+            } catch IssueServiceError.failure(.deviceRevoked) {
+                handleDeviceRevoked()
+                return
+            } catch let error as IssueServiceError {
+                guard generation == accessGeneration else { return }
+                switch error {
+                case .failure(.forbidden), .failure(.notFound), .notFound:
+                    evictIssue(issueID)
+                default:
+                    break
+                }
+            } catch {
+                guard generation == accessGeneration else { return }
+            }
+        }
+    }
+
     func handleDeviceRevoked() {
         accessGeneration += 1
+        pendingAccessReconciliation = false
         listRevision += 1
         groups = []
         projects = []
