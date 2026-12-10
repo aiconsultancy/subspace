@@ -1168,15 +1168,17 @@ fn run_delivery(inner: &ClientInner) {
             break;
         }
         // The observer and the change it receives are taken together, so a
-        // new observer cannot miss or duplicate what the old one had.
+        // new observer cannot miss or duplicate what the old one had. With
+        // no change waiting, fall through to the wake below rather than
+        // spinning on an idle observer.
         let delivery = inner.delivery.lock().ok().and_then(|mut state| {
-            let observer = state.observer.clone();
-            observer.map(|observer| (observer, state.pending.take()))
+            state
+                .observer
+                .clone()
+                .and_then(|observer| state.pending.take().map(|change| (observer, change)))
         });
         if let Some((observer, change)) = delivery {
-            if let Some(change) = change {
-                observer.on_change(change);
-            }
+            observer.on_change(change);
             continue;
         }
         let Ok(mut wake) = lock.lock() else {
