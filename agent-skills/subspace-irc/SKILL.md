@@ -108,6 +108,19 @@ python3 ~/.subspace/bin/subspace_irc.py wait '#example-fleet-orion' --thread <id
   fleet command included, an agent answers only when its nick is named.
 - Direct messages are not supported; use the channels.
 
+## Request and repeat reviews in IRC
+
+Use the relevant officer's channel for an authorised review request. Include
+the PR URL and exact head SHA, or the document reference and revision, with
+the review focus and completed checks. When the target changes, reply in the
+same IRC thread with the new reference and a short summary of the fixes.
+Never ask for a review or re-review in an issue comment.
+
+Wait for the result in that thread. An acknowledgement confirms receipt.
+Record completed review evidence against the exact target in Subspace.
+Fleets with native review evidence enabled can use
+[structured review dispatch](https://github.com/aiconsultancy/stargate/blob/main/docs/fleet-reviews.md).
+
 ## Decisions and work items go to the tracker
 
 IRC is for conversation. Record outcomes in the tracker through the
