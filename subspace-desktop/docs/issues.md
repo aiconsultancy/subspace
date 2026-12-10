@@ -171,7 +171,7 @@ I/O and remain in memory.
 | `snapshot()`, `version()` | Coherent board state and change version |
 | `HubSnapshot::projects()`, `me()` | Project directory and optional current identity |
 | `activate(query)`, `reload(query)` | Demand-driven list load or explicit refresh of list and discovery |
-| `load_more(group)` | Continue a group or expand a terminal group |
+| `load_more(group, list)` | Continue a group or expand a terminal group for list `list`; a list that a reload or new query has replaced reads nothing, so the caller asks again for the current list |
 | `activate_activity(query)`, `reload_activity(query)` | Load or refresh in-progress trackers and recent issues |
 | `retry_activity(section)`, `load_more_activity(section)` | Retry or continue Trackers or Recent independently |
 | `HubSnapshot::activity()` | Separate retained activity snapshot |
