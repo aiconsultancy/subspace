@@ -107,6 +107,25 @@ fn a_read_that_no_longer_covers_the_shown_rows_is_read_again() {
     assert!(state.live_reads.list.land(key), "a trailing read is owed");
 }
 
+#[test]
+fn a_page_requested_for_a_replaced_list_is_ignored() {
+    let served = Served::new();
+    let (_mock, hub, query) = listed(&served);
+    let initial = hub.snapshot().list_id();
+    served.moved.store(true, Ordering::SeqCst);
+    reread(&hub, &query);
+    let version = hub.version();
+    assert_ne!(hub.snapshot().list_id(), initial, "a new installation");
+
+    hub.load_more(0, initial).unwrap();
+
+    assert_eq!(
+        hub.version(),
+        version,
+        "the replaced list's request pages nothing"
+    );
+}
+
 /// The list the loopback API serves: rows 1–2 first, then 3–4 behind
 /// `c-1` and 5 behind `c-2`. Moving it edits row 3 and removes row 4.
 struct Served {
@@ -200,7 +219,7 @@ fn reread(hub: &Hub, query: &ListQuery) {
 
 /// Pages the first group past its first page; the installation shown.
 fn paged(hub: &Hub) -> Option<u64> {
-    hub.load_more(0).unwrap();
+    hub.load_more(0, hub.snapshot().list_id()).unwrap();
     wait(hub, |s| s.list().unwrap().groups[0].items.len() == 4);
     hub.snapshot().list_id()
 }

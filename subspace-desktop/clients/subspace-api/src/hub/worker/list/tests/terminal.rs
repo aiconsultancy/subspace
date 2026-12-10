@@ -48,7 +48,7 @@ fn a_counts_only_terminal_group_rereads_its_expanded_rows_from_new_pages() {
     wait(&hub, |snapshot| snapshot.list().is_some());
     assert!(shown(&hub).0.is_empty());
     for loaded in [2, 3] {
-        hub.load_more(0).unwrap();
+        hub.load_more(0, hub.snapshot().list_id()).unwrap();
         wait(&hub, |s| s.list().unwrap().groups[0].items.len() == loaded);
     }
     edited.store(true, Ordering::SeqCst);

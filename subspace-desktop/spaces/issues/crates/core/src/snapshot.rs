@@ -46,6 +46,9 @@ pub struct PageRead {
     pub group: String,
     /// Fixed when the read begins: the hub index it names is not looked up again.
     pub index: usize,
+    /// The list installation the read belongs to. The hub ignores the request
+    /// when another list has replaced it in the meantime.
+    pub list: Option<u64>,
 }
 
 /// What adopting one snapshot changed, for the caller's own reads.

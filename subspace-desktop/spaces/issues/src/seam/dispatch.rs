@@ -70,7 +70,7 @@ impl Issues {
                 hub.close_decision();
                 Ok(())
             }
-            Request::More(page) | Request::Group(page) => hub.load_more(page.index),
+            Request::More(page) | Request::Group(page) => hub.load_more(page.index, page.list),
         }
     }
 }

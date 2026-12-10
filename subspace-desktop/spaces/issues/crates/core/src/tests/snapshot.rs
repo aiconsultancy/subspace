@@ -9,10 +9,11 @@ use crate::listing::{Failure, IssueGroup, ListId, ListSnapshot, Listing, More, P
 use crate::model::StateKind;
 use crate::test_support::group;
 
-fn page(group: &str, index: usize) -> PageRead {
+fn page(list: Option<u64>, group: &str, index: usize) -> PageRead {
     PageRead {
         group: group.into(),
         index,
+        list,
     }
 }
 
@@ -131,7 +132,7 @@ fn an_opened_first_page_is_recorded_and_asked_only_once() {
 
     assert_eq!(
         first.first_pages,
-        [page("done", 0)],
+        [page(Some(1), "done", 0)],
         "the open page is asked for"
     );
     assert_eq!(listing.groups().unwrap()[0].more, More::Loading);
@@ -182,7 +183,7 @@ fn no_first_page_opens_while_the_list_is_read() {
 
     assert_eq!(
         adopted.first_pages,
-        [page("done", 0)],
+        [page(Some(1), "done", 0)],
         "the group is asked for again"
     );
     assert_eq!(listing.groups().unwrap()[0].more, More::Loading);
@@ -227,7 +228,7 @@ fn a_failed_snapshots_reads_keep_their_hub_index() {
 
     let adopted = listing.apply_snapshot(failed, "", |_| true, |_| None);
 
-    assert_eq!(adopted.first_pages, [page("done", 4)]);
+    assert_eq!(adopted.first_pages, [page(None, "done", 4)]);
     assert!(
         listing.content().is_none(),
         "the failure cleared the rows the read came from"
@@ -248,7 +249,7 @@ fn the_next_page_is_followed_only_when_no_first_page_opens() {
         |groups| Some(groups[0].key.clone()),
     );
 
-    assert_eq!(adopted.next_page, Some(page("s1", 2)));
+    assert_eq!(adopted.next_page, Some(page(None, "s1", 2)));
     assert_eq!(listing.groups().unwrap()[0].more, More::Loading);
 
     let mut loading = snapshot(None, 2, vec![started]);
@@ -262,48 +263,5 @@ fn the_next_page_is_followed_only_when_no_first_page_opens() {
     assert_eq!(adopted.next_page, None);
 }
 
-#[test]
-fn a_next_page_asked_for_while_the_list_loads_is_read_once_it_settles() {
-    let first = ListId {
-        generation: ScopeGeneration::default(),
-        installation: 1,
-    };
-    let mut todo = group("s2", "Todo", StateKind::Unstarted, 3);
-    todo.index = 1;
-    todo.more = More::Available;
-    let mut listing = Listing::default();
-    listing.apply_snapshot(
-        snapshot(Some(first), 1, vec![todo.clone()]),
-        "",
-        |_| false,
-        |_| None,
-    );
-    listing.start_read();
-    assert_eq!(listing.read_more("s2"), None, "declined while loading");
-
-    let adopted = listing.apply_snapshot(
-        snapshot(Some(first), 1, vec![todo.clone()]),
-        "",
-        |_| false,
-        |_| None,
-    );
-    assert_eq!(adopted.next_page, Some(page("s2", 1)));
-    assert_eq!(listing.groups().unwrap()[0].more, More::Loading);
-
-    listing.start_read();
-    assert_eq!(listing.read_more("s2"), None);
-    let other = ListId {
-        installation: 2,
-        ..first
-    };
-    let adopted = listing.apply_snapshot(
-        snapshot(Some(other), 2, vec![todo]),
-        "",
-        |_| false,
-        |_| None,
-    );
-    assert_eq!(
-        adopted.next_page, None,
-        "a request kept for the previous list is dropped"
-    );
-}
+#[path = "snapshot_deferred.rs"]
+mod deferred;

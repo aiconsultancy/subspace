@@ -146,6 +146,7 @@ fn stepping_forward_at_the_end_of_nested_results_requests_the_next_page(cx: &mut
             [crate::requests::Request::More(PageRead {
                 group: "state-todo".into(),
                 index: 1,
+                list: None,
             })]
         );
     });

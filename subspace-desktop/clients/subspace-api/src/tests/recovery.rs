@@ -163,7 +163,7 @@ fn a_rejected_continuation_replaces_the_list_with_the_same_query() {
     let query = ListQuery::default().project(Some("SUB")).search("fixture");
     hub.activate(query).unwrap();
     let initial = wait(&hub, |s| s.list().is_some());
-    hub.load_more(0).unwrap();
+    hub.load_more(0, initial.list_id()).unwrap();
     let recovered = wait(&hub, |s| {
         s.list_id() != initial.list_id() && !s.list_loading()
     });
@@ -208,7 +208,7 @@ fn a_bad_first_page_or_server_failure_stays_retryable_without_replacing_the_list
         wait(&hub, |s| s.status() == &HubStatus::Ready);
         hub.activate(ListQuery::default()).unwrap();
         let initial = wait(&hub, |s| s.list().is_some());
-        hub.load_more(0).unwrap();
+        hub.load_more(0, initial.list_id()).unwrap();
         let failed = wait(&hub, |s| s.page_failed(0));
         assert_eq!(failed.list_id(), initial.list_id());
         assert!(!failed.page_loading(0));

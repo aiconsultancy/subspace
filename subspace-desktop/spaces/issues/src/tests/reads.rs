@@ -52,6 +52,7 @@ fn unfolding_done_reads_its_rows_and_remembers_the_fold(cx: &mut TestAppContext)
         [Request::Group(PageRead {
             group: "state-done".into(),
             index: 2,
+            list: None,
         })]
     );
     board.update(cx, |board, cx| {
@@ -87,6 +88,7 @@ fn selecting_near_a_groups_end_reads_its_next_page(cx: &mut TestAppContext) {
         [Request::More(PageRead {
             group: "state-todo".into(),
             index: 1,
+            list: None,
         })]
     );
     board.update(cx, |board, cx| {
@@ -114,6 +116,7 @@ fn selecting_near_a_groups_end_reads_its_next_page(cx: &mut TestAppContext) {
         [Request::More(PageRead {
             group: "state-todo".into(),
             index: 1,
+            list: None,
         })],
         "Retry reads the page again"
     );
