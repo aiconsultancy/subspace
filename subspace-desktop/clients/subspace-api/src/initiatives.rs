@@ -156,6 +156,12 @@ impl Catalog {
         self.refresh_using(crate::native::generation(), memberships, cx);
     }
 
+    /// Re-read assignments after a confirmed write, retiring any older read.
+    pub fn refresh_after_edit(&mut self, cx: &mut Context<Self>) {
+        self.fetch = None;
+        self.refresh(cx);
+    }
+
     /// Reads the memberships for `scope` with `read`. A new scope first
     /// retires everything read for the old one, a read in flight included.
     fn refresh_using(

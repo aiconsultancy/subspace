@@ -141,9 +141,9 @@ For a one-shot read, `FleetApi::client(fleet)` hands out a ready
 - Reads have a 10 second connect and 20 second overall timeout; the stream
   has a 40 second idle timeout, and Stargate sends a heartbeat every 15.
 
-## Settings › Fleets
+## Settings › Subspace › Fleets
 
-**Settings › Application › Fleets** lists each fleet with the address the
+**Settings › Subspace › Fleets** lists each fleet with the address the
 Subspace API records and its state. Paste the token and choose **Save
 token**; **Test connection** reads the fleet once with the pasted token, or
 the saved one, and reports in the Fleet Console's words; **Clear token**

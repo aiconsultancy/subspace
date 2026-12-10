@@ -1,11 +1,11 @@
 //! What the app shows for its API backend. Subspace API and NETT builds
-//! show everything. A build with no API backend (`api_backend: "none"`)
+//! offer the pages their service supports. A build with no API backend (`api_backend: "none"`)
 //! leaves out each surface that needs the API, so it shows no trace of one:
 //!
 //! - the Issues, Projects and Decisions Spaces, from the registrations and the
 //!   descriptor (Settings, **Add a Space**, search and the command palette
 //!   list only those);
-//! - Settings › Fleets, whose fleets are the API's initiatives' fleets.
+//! - Settings › Subspace, including Fleets and Initiatives.
 //!
 //! Everything else is the same in every build: the updater checks GitHub
 //! releases, never the API, and Fleet Console, which then has only the
@@ -23,9 +23,6 @@ use crate::settings::ApiBackend;
 
 /// The Spaces that read the tracker API.
 const API_SPACES: [&str; 3] = ["issues", "projects", "decisions"];
-
-/// The Settings extensions that list what the tracker API records.
-const API_SETTINGS: [&str; 1] = ["fleets"];
 
 /// Whether `backend` keeps the Space or Settings page `id`, of which those
 /// in `needs_api` need an API.
@@ -50,7 +47,11 @@ pub(crate) fn settings_extensions(
     all: &[SettingsExtension],
 ) -> Vec<SettingsExtension> {
     all.iter()
-        .filter(|extension| keeps(backend, extension.id, &API_SETTINGS))
+        .filter(|extension| match extension.id {
+            "fleets" => backend != ApiBackend::None,
+            "initiatives" => backend == ApiBackend::Subspace,
+            _ => true,
+        })
         .copied()
         .collect()
 }

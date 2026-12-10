@@ -13,6 +13,7 @@ pub mod documents;
 mod embedded_proxy;
 mod fixture;
 pub mod hub;
+pub mod initiative_admin;
 #[cfg(feature = "gpui")]
 pub mod initiatives;
 mod irc_credential;
