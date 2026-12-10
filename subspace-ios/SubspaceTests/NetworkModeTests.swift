@@ -312,6 +312,35 @@ final class NetworkModeTests: XCTestCase {
         XCTAssertEqual(cancelled, .cancelled)
     }
 
+    func testApiProbeUsesItsTimeoutAndAStatelessSessionThatDoesNotFollowRedirects() async {
+        let url = URL(string: "https://api.example.com/healthz")!
+        let prober = SystemNetworkProber(probeTimeout: .milliseconds(1500))
+        let request = prober.makeRequest(for: url)
+        XCTAssertEqual(request.httpMethod, "HEAD")
+        XCTAssertEqual(request.timeoutInterval, 1.5, accuracy: 0.001)
+
+        let session = SystemNetworkProber.probeSession
+        XCTAssertNil(session.configuration.httpCookieStorage)
+        XCTAssertNil(session.configuration.urlCache)
+        XCTAssertNil(session.configuration.urlCredentialStorage)
+        let delegate = session.delegate as? NoRedirectSessionDelegate
+        XCTAssertNotNil(delegate)
+
+        let redirect = HTTPURLResponse(
+            url: url,
+            statusCode: 302,
+            httpVersion: nil,
+            headerFields: ["Location": "https://elsewhere.example.com"]
+        )!
+        let next = await delegate?.urlSession(
+            session,
+            task: session.dataTask(with: url),
+            willPerformHTTPRedirection: redirect,
+            newRequest: URLRequest(url: URL(string: "https://elsewhere.example.com")!)
+        )
+        XCTAssertNil(next)
+    }
+
     func testIrcProbeClassifiesConnectionStates() async {
         let irc = RouteTarget.irc(id: "fleet", host: "irc.example.com", port: 6697, tls: true)
         let cases: [(NWConnection.State, ProbeOutcome)] = [

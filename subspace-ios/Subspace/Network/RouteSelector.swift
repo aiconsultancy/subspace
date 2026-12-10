@@ -150,18 +150,44 @@ struct TCPProbeConnection: Sendable {
     }
 }
 
+/// Reports a redirect as the server's answer instead of following it to another host.
+final class NoRedirectSessionDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest
+    ) async -> URLRequest? {
+        nil
+    }
+}
+
 struct SystemNetworkProber: NetworkProbing {
+    /// Keeps no cookies, cache or credentials between probes.
+    static let probeSession: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieStorage = nil
+        configuration.urlCache = nil
+        configuration.urlCredentialStorage = nil
+        return URLSession(configuration: configuration, delegate: NoRedirectSessionDelegate(), delegateQueue: nil)
+    }()
+
     var probeTimeout: Duration = .seconds(3)
     var makeConnection: @Sendable (String, NWEndpoint.Port, Duration) -> TCPProbeConnection = TCPProbeConnection.network
+
+    func makeRequest(for url: URL) -> URLRequest {
+        var request = URLRequest(url: url)
+        request.httpMethod = "HEAD"
+        let seconds = probeTimeout.components
+        request.timeoutInterval = Double(seconds.seconds) + Double(seconds.attoseconds) / 1e18
+        return request
+    }
 
     func probe(_ target: RouteTarget) async -> ProbeOutcome {
         switch target {
         case .api(let url):
-            var request = URLRequest(url: url)
-            request.httpMethod = "HEAD"
-            request.timeoutInterval = 3.0
             do {
-                let (_, response) = try await URLSession.shared.data(for: request)
+                let (_, response) = try await Self.probeSession.data(for: makeRequest(for: url))
                 if let http = response as? HTTPURLResponse,
                    http.statusCode == 401 || http.statusCode == 403 {
                     return .authFailure
