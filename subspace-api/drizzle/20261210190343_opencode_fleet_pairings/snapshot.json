@@ -1,0 +1,326 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "b142a837-828e-48fb-b80a-9ca0bc12a2e5",
+  "prevIds": [
+    "4ae3fd77-cd37-46e3-9251-ddee854953a1"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "opencode_fleet_pairings"
+      ],
+      "writes": [
+        "s|tbl|public.opencode_fleet_pairings",
+        "n|tbl|public.opencode_fleet_pairings",
+        "e|tbl|public.opencode_fleet_pairings",
+        "n|rel|public.opencode_fleet_pairings",
+        "n|type|public.opencode_fleet_pairings",
+        "n|rel|public.opencode_fleet_pairings_pkey",
+        "n|rel|public.opencode_fleet_pairings_code_digest_key"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "opencode_fleet_pairings"
+      ],
+      "writes": [
+        "s|fk|public.opencode_fleet_pairings.opencode_fleet_pairings_fleet_id_fleets_id_fkey",
+        "n|fk|public.opencode_fleet_pairings.opencode_fleet_pairings_fleet_id_fleets_id_fkey",
+        "e|fk|public.opencode_fleet_pairings.opencode_fleet_pairings_fleet_id_fleets_id_fkey",
+        "n|con|public.opencode_fleet_pairings.opencode_fleet_pairings_fleet_id_fleets_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.opencode_fleet_pairings",
+        "n|sch|public",
+        "n|tbl|public.fleets",
+        "n|sch|public",
+        "n|col|public.opencode_fleet_pairings.fleet_id",
+        "n|col|public.fleets.id",
+        "e|uniqueness|public.fleets.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "opencode_fleet_pairings"
+      ],
+      "writes": [
+        "s|fk|public.opencode_fleet_pairings.opencode_fleet_pairings_user_id_users_id_fkey",
+        "n|fk|public.opencode_fleet_pairings.opencode_fleet_pairings_user_id_users_id_fkey",
+        "e|fk|public.opencode_fleet_pairings.opencode_fleet_pairings_user_id_users_id_fkey",
+        "n|con|public.opencode_fleet_pairings.opencode_fleet_pairings_user_id_users_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.opencode_fleet_pairings",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.opencode_fleet_pairings.user_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "opencode_fleet_pairings"
+      ],
+      "writes": [
+        "s|fk|public.opencode_fleet_pairings.opencode_fleet_pairings_device_id_agent_credentials_id_fkey",
+        "n|fk|public.opencode_fleet_pairings.opencode_fleet_pairings_device_id_agent_credentials_id_fkey",
+        "e|fk|public.opencode_fleet_pairings.opencode_fleet_pairings_device_id_agent_credentials_id_fkey",
+        "n|con|public.opencode_fleet_pairings.opencode_fleet_pairings_device_id_agent_credentials_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.opencode_fleet_pairings",
+        "n|sch|public",
+        "n|tbl|public.agent_credentials",
+        "n|sch|public",
+        "n|col|public.opencode_fleet_pairings.device_id",
+        "n|col|public.agent_credentials.id",
+        "e|uniqueness|public.agent_credentials.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "opencode_fleet_pairings",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "opencode_fleet_pairings",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "opencode_fleet_pairings",
+        "name": "fleet_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "opencode_fleet_pairings",
+        "name": "user_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "opencode_fleet_pairings",
+        "name": "device_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "opencode_fleet_pairings",
+        "name": "code_digest",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "opencode_fleet_pairings",
+        "name": "invite_expires_at",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "opencode_fleet_pairings",
+        "name": "access_expires_at",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "opencode_fleet_pairings",
+        "name": "server_grants",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "opencode_fleet_pairings",
+        "name": "opencode_fleet_pairings_fleet_id_fleets_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "fleet_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "fleets",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "opencode_fleet_pairings",
+        "name": "opencode_fleet_pairings_user_id_users_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "opencode_fleet_pairings",
+        "name": "opencode_fleet_pairings_device_id_agent_credentials_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "device_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "agent_credentials",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "opencode_fleet_pairings",
+        "name": "opencode_fleet_pairings_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "opencode_fleet_pairings",
+        "name": "opencode_fleet_pairings_code_digest_key",
+        "nameExplicit": false,
+        "columns": [
+          "code_digest"
+        ],
+        "nullsNotDistinct": false,
+        "entityType": "uniques"
+      }
+    }
+  ]
+}

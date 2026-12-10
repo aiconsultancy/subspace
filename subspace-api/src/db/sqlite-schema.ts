@@ -73,6 +73,34 @@ const canonicalUuids = (table: string, ...columns: AnySQLiteColumn[]) =>
   columns.map((column) =>
     check(`${table}_${column.name}_uuid`, sql`${column} glob ${literal(uuidPattern)}`),
   );
+
+export const openCodePairings = sqliteTable(
+  "opencode_fleet_pairings",
+  {
+    id: uuid("id").primaryKey().notNull(),
+    fleetId: uuid("fleet_id")
+      .notNull()
+      .references(() => fleets.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    deviceId: uuid("device_id")
+      .notNull()
+      .references(() => agentCredentials.id, { onDelete: "cascade" }),
+    codeDigest: text("code_digest").notNull().unique(),
+    inviteExpiresAt: integer("invite_expires_at").notNull(),
+    accessExpiresAt: integer("access_expires_at"),
+    serverGrants: text("server_grants"),
+  },
+  (table) =>
+    canonicalUuids(
+      "opencode_fleet_pairings",
+      table.id,
+      table.fleetId,
+      table.userId,
+      table.deviceId,
+    ),
+);
 const enumCheck = (
   table: string,
   column: AnySQLiteColumn,

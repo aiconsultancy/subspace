@@ -119,7 +119,9 @@ const enabled = (
 const time = () => Math.floor(Date.now() / 1000);
 
 /** Runs one management read against the selected backend's database. */
-const onManagementReads = <A, E, R>(read: (reads: ManagementReads) => Effect.Effect<A, E, R>) =>
+export const onManagementReads = <A, E, R>(
+  read: (reads: ManagementReads) => Effect.Effect<A, E, R>,
+) =>
   onBackend({
     postgres: (db) => read(managementReadsPostgres(db)),
     sqlite: ({ db }) => read(managementReadsSqlite(db)),
