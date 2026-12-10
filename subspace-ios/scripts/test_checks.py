@@ -86,7 +86,7 @@ class CaptureChecks(unittest.TestCase):
 
         work = out.parent / "work"
 
-        def make_work_dir(prefix):
+        def make_work_dir(prefix, **_):
             path = work / f"{prefix}{uuid.uuid4().hex}"
             path.mkdir(parents=True)
             return str(path)
@@ -146,6 +146,19 @@ class CaptureChecks(unittest.TestCase):
             self.assertEqual(code, 1)
             device.assert_not_called()
             self.assertFalse(out.exists())
+
+    def test_staging_folder_sits_on_the_out_volume(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            out = root / "missing" / "evidence"
+            staging = root / ".subspace-ios-capture-test"
+            with patch.object(capture.tempfile, "mkdtemp", return_value=str(staging)) as create:
+                self.assertEqual(capture.create_staging_dir(out), staging)
+            create.assert_called_once_with(prefix=".subspace-ios-capture-", dir=root)
+            out.mkdir(parents=True)
+            with patch.object(capture.tempfile, "mkdtemp", return_value=str(staging)) as create:
+                self.assertEqual(capture.create_staging_dir(out), staging)
+            create.assert_called_once_with(prefix=".subspace-ios-capture-", dir=out)
 
     def test_publish_adds_the_staged_screenshots_and_keeps_other_files(self):
         with tempfile.TemporaryDirectory() as temporary:

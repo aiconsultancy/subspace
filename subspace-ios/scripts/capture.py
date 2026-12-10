@@ -298,6 +298,19 @@ def capture_device(
             subprocess.run(["xcrun", "simctl", "shutdown", udid], check=False)
 
 
+def nearest_existing_ancestor(path: Path) -> Path:
+    """The closest folder at or above `path` that exists, so a new folder shares its volume."""
+    ancestor = path
+    while not ancestor.exists():
+        ancestor = ancestor.parent
+    return ancestor
+
+
+def create_staging_dir(out_dir: Path) -> Path:
+    """A private staging folder on OUT's volume, so publishing can hard-link into OUT."""
+    return Path(tempfile.mkdtemp(prefix=".subspace-ios-capture-", dir=nearest_existing_ancestor(out_dir)))
+
+
 def check_out_dir(out_dir: Path) -> None:
     """Refuses before any capture work: device screenshots already in OUT, or no writable place for it."""
     if out_dir.exists() and not out_dir.is_dir():
@@ -366,8 +379,7 @@ def main() -> int:
         print(f"Capture refused: {error}", file=sys.stderr)
         return 1
     work_dir = Path(tempfile.mkdtemp(prefix="subspace-ios-capture-"))
-    staged_dir = work_dir / "staged"
-    staged_dir.mkdir()
+    staged_dir = create_staging_dir(out_dir)
     try:
         sdk_version = subprocess.check_output(
             ["xcrun", "--sdk", "iphonesimulator", "--show-sdk-version"], text=True
@@ -415,6 +427,7 @@ def main() -> int:
         print(f"Capture failed: {error}. Results retained at {work_dir}", file=sys.stderr)
         return 1
     shutil.rmtree(work_dir)
+    shutil.rmtree(staged_dir, ignore_errors=False)
     for path in published:
         print(path)
     return 0
