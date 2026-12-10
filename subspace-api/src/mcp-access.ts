@@ -1,7 +1,5 @@
 import { Context, Effect, Layer, type Types } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
-import { createRemoteJWKSet, customFetch, decodeJwt, jwtVerify, type JWTPayload } from "jose";
-import { externalClockTolerance, type RemoteFetch, type VerifiedIdentity } from "./auth";
 
 /**
  * Hosted MCP clients, such as claude.ai, Claude mobile and ChatGPT, which reach `/mcp` from their
@@ -128,75 +126,6 @@ export const McpAllowedOrigins = Context.Reference<ReadonlySet<string>>(
 /** Whether a request is for the MCP endpoint, whatever its query. */
 export const isMcpRequest = (request: HttpServerRequest.HttpServerRequest) =>
   request.url.split("?", 1)[0] === mcpPath;
-
-/** A required string claim of at most 256 characters. */
-function claim(payload: JWTPayload, key: string) {
-  const value = payload[key];
-  if (typeof value !== "string" || !value || value.length > 256) {
-    throw new Error("Missing or invalid token claim");
-  }
-  return value;
-}
-
-export type McpTokenVerifier = (token: string) => Promise<VerifiedIdentity | null>;
-
-/**
- * Verifies an access token that WorkOS AuthKit issued to a hosted MCP client, or returns null
- * while OAuth is off. Such a token is not a session token for the API's own WorkOS client: its
- * issuer is the AuthKit domain, its keys are that domain's, its `client_id` names the MCP client
- * and it may carry no `sid`, so the API's WorkOS verifier refuses it. This one accepts it only
- * for exactly MCP_RESOURCE_URL (`aud`), from exactly one of MCP_AUTHORIZATION_SERVERS (`iss`),
- * signed with RS256 by that issuer's keys, for a person in an organisation (`sub`, `org_id`),
- * and never an AI agent's or an exchanged token. The bearer middleware uses it on `/mcp` only;
- * the person must still be an active member, as with any other sign-in.
- */
-export function mcpTokenVerifier(
-  access: McpAccess,
-  fetchRemote: RemoteFetch = fetch,
-): McpTokenVerifier | null {
-  if (!access.oauth) return null;
-  const { resource } = access.oauth;
-  const verifiers = new Map(
-    access.oauth.authorizationServers.map((issuer) => {
-      const keys = createRemoteJWKSet(new URL(`${issuer}/oauth2/jwks`), {
-        [customFetch]: fetchRemote,
-      });
-      const verify = async (token: string): Promise<VerifiedIdentity> => {
-        const { payload } = await jwtVerify(token, keys, {
-          issuer,
-          audience: resource,
-          algorithms: ["RS256"],
-          clockTolerance: externalClockTolerance,
-          requiredClaims: ["exp", "sub", "org_id"],
-        });
-        // WorkOS signs AI agents' tokens with the same issuer, and an exchanged token (`act`)
-        // acts for another application: neither is a person's own sign-in through a client.
-        if (payload.sub_profile === "ai_agent" || payload.act !== undefined) {
-          throw new Error("Unexpected AuthKit token kind");
-        }
-        return {
-          provider: "workos",
-          expiresAt: payload.exp!,
-          ...(typeof payload.iat === "number" ? { issuedAt: payload.iat } : {}),
-          subject: claim(payload, "sub"),
-          externalOrganisation: claim(payload, "org_id"),
-        };
-      };
-      return [issuer, verify] as const;
-    }),
-  );
-  return async (token) => {
-    if (!token || token.length > 16_384) return null;
-    try {
-      // The unverified issuer only selects a verifier, which checks the signature and claims.
-      const issuer = decodeJwt(token).iss;
-      const verify = issuer ? verifiers.get(issuer) : undefined;
-      return verify ? await verify(token) : null;
-    } catch {
-      return null;
-    }
-  };
-}
 
 const metadataHeaders = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" };
 

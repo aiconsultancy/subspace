@@ -9,7 +9,7 @@ import { jwtVerifiers, type RemoteFetch } from "../src/auth";
 import { config } from "../src/config";
 import { openSqlite } from "../src/db/sqlite";
 import { organisations, users } from "../src/db/sqlite-schema";
-import { mcpAccess, mcpTokenVerifier } from "../src/mcp-access";
+import { mcpAccess } from "../src/mcp-access";
 import { storage } from "../src/storage";
 import { isolatedSqliteDatabase } from "./local-sqlite";
 
@@ -193,14 +193,19 @@ describe("hosted MCP client settings", () => {
 });
 
 describe("hosted MCP client tokens", () => {
-  const access = mcpAccess(
-    { MCP_RESOURCE_URL: resource, MCP_AUTHORIZATION_SERVERS: authkit },
-    workosSignIn,
-  );
-  const verify = mcpTokenVerifier(access, fetchRemote)!;
+  const base = {
+    DATABASE_URL: databaseUrl,
+    WORKOS_CLIENT_ID: clientId,
+    WORKOS_JWKS_URL: sessionJwks,
+  };
+  const oauth = { MCP_RESOURCE_URL: resource, MCP_AUTHORIZATION_SERVERS: authkit };
+  const verifiers = jwtVerifiers(config({ ...base, ...oauth }), null, fetchRemote);
+  /** The bearer middleware's check for a request for `/mcp`. */
+  const verify = (token: string) => verifiers(token, { mcp: true });
 
-  test("are not accepted while OAuth is off", () => {
-    expect(mcpTokenVerifier(mcpAccess({}, workosSignIn), fetchRemote)).toBeNull();
+  test("are not accepted while OAuth is off", async () => {
+    const off = jwtVerifiers(config(base), null, fetchRemote);
+    expect(await off(await hostedToken(), { mcp: true })).toBeNull();
   });
 
   test("verify with the AuthKit domain's keys for exactly the resource", async () => {
@@ -249,8 +254,8 @@ describe("hosted MCP client tokens", () => {
   });
 
   test("would not pass the API's WorkOS session verification, even with its issuer and keys", async () => {
-    // The finding behind the separate verifier: AuthKit's tokens for an MCP client name that
-    // client in client_id and need not carry sid, so the session verifier refuses them.
+    // Why hosted clients' tokens have their own verifier: AuthKit's tokens for an MCP client name
+    // that client in client_id and need not carry sid, so the session verifier refuses them.
     const session = jwtVerifiers(
       config({
         DATABASE_URL: databaseUrl,
@@ -266,6 +271,32 @@ describe("hosted MCP client tokens", () => {
     expect(
       await session(await hostedToken({ client_id: undefined, sid: "session" })),
     ).not.toBeNull();
+  });
+
+  test("are refused off /mcp by the same check that accepts native session tokens", async () => {
+    const token = await hostedToken();
+    expect(await verify(token)).not.toBeNull();
+    expect(await verifiers(token, { mcp: false })).toBeNull();
+    expect(await verifiers(token)).toBeNull();
+    const session = await sessionToken();
+    expect(await verifiers(session, { mcp: false })).not.toBeNull();
+    expect(await verify(session)).not.toBeNull();
+  });
+
+  test("can share an issuer with WorkOS sessions without widening either", async () => {
+    // A custom authentication domain can be both WORKOS_ISSUER and the AuthKit issuer: its session
+    // tokens are accepted everywhere, as before, and hosted clients' tokens on /mcp only.
+    const shared = jwtVerifiers(
+      config({ ...base, ...oauth, WORKOS_ISSUER: authkit, WORKOS_JWKS_URL: authkitJwks }),
+      null,
+      fetchRemote,
+    );
+    const hosted = await hostedToken();
+    expect(await shared(hosted, { mcp: true })).toMatchObject({ provider: "workos", subject });
+    expect(await shared(hosted, { mcp: false })).toBeNull();
+    const session = await hostedToken({ client_id: undefined, sid: "session" }, { audience: null });
+    expect(await shared(session, { mcp: false })).not.toBeNull();
+    expect(await shared(session, { mcp: true })).not.toBeNull();
   });
 });
 

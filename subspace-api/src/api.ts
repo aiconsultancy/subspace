@@ -44,7 +44,7 @@ import { devTokenLifetime, jwtVerifiers, mintDevToken, type RemoteFetch } from "
 import { commentGroup, commentHandlers } from "./comment-mutations";
 import { type Config } from "./config";
 import { appHeaders, clientConfigRoute, webAppRoutes } from "./web";
-import { McpAllowedOrigins, mcpChallenge, mcpMetadataRoutes, mcpTokenVerifier } from "./mcp-access";
+import { McpAllowedOrigins, mcpChallenge, mcpMetadataRoutes } from "./mcp-access";
 import { documentGroup, documentHandlers } from "./documents";
 import { projectDocumentGroup, projectDocumentHandlers } from "./project-documents";
 import { reviewGroup, reviewHandlers } from "./reviews";
@@ -910,11 +910,7 @@ function routes(
 ) {
   const workosSignInDisabled = options.providers.has("workos") && !options.workos;
   const verify = jwtVerifiers(options, devKey, fetchRemote);
-  const auth = bearerAuthLayer(
-    options,
-    verify,
-    mcpTokenVerifier(options.mcpAccess, fetchRemote),
-  ).pipe(Layer.provide(resources));
+  const auth = bearerAuthLayer(options, verify).pipe(Layer.provide(resources));
 
   // Groups the main listener alone serves: IRC credentials, agents' key credentials, fleet
   // enrolment, workstation pairing, people's devices and their linked provider accounts.
