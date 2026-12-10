@@ -38,7 +38,9 @@ retry or manage the lifecycle budget; `PairingModel` does.
   its shell without a pairing screen and ignores pairing links. The fake
   service, the in-memory store and the fixture pasteboard exist only in Debug
   builds; `FixtureEnvironment` (`--uitesting-fixture`) wires them for smoke and
-  capture tests.
+  capture tests. `PairingFixture` selects a scenario from
+  `SUBSPACE_PAIRING_FIXTURE` (`slow-profile`, `recovery`, `certificate` or
+  `paired`; unpaired by default) against the fictional `api.example.test`.
 - `PairingIdentityStore` (`Subspace/Pairing/PairingIdentityStore.swift`) wraps
   device-only Keychain storage (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`)
   for the confirmed identity, the pending record (the pending identity and its

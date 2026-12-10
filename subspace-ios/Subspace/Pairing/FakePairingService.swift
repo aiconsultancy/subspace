@@ -45,7 +45,7 @@ final class FakePairingService: PairingService, @unchecked Sendable {
         confirmOutcomes: [PairingCallOutcome<PairedMember>] = [],
         unpairOutcomes: [UnpairOutcome] = [],
         defaultProfileOutcome: PairingCallOutcome<DeviceTokenProfile> = .success(
-            DeviceTokenProfile(audience: "https://api.example.com"),
+            DeviceTokenProfile(audience: "https://api.example.test"),
             apiDate: nil
         ),
         defaultRedeemOutcome: PairingCallOutcome<Void> = .success((), apiDate: nil),

@@ -66,21 +66,8 @@ enum FixtureEnvironment {
                 ? FakeChannelsService(snapshot: arguments.contains("-channels-scroll-testing")
                     ? FakeChannelsService.scrollExample : FakeChannelsService.example)
                 : nil,
-            pairingModel: PairingModel(
-                service: FakePairingService(),
-                store: InMemoryPairingIdentityStore(),
-                pasteboard: FixturePasteboardReader()
-            )
+            pairingModel: PairingFixture.model(environment: ProcessInfo.processInfo.environment)
         )
-    }
-}
-
-private struct FixturePasteboardReader: PasteboardReading {
-    @MainActor
-    func readString() -> String? {
-        let futureExpiry = UInt64(Date().timeIntervalSince1970) + 300
-        let invite = "spair1.0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_"
-        return "subspace://pair#v=1&api=https%3A%2F%2Fapi.example.com&invite=\(invite)&exp=\(futureExpiry)"
     }
 }
 #endif

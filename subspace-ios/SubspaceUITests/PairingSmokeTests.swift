@@ -57,7 +57,7 @@ final class PairingSmokeTests: XCTestCase {
 
         let expiry = Int(Date().timeIntervalSince1970) + 300
         let invite = "spair1.ZYXWVUTSRQPONMLKJIHGFEDCBAzyxwvutsrqponmlkjihgfedcba9876543210-_"
-        let link = "subspace://pair#v=1&api=https%3A%2F%2Freplacement.example.com&invite=\(invite)&exp=\(expiry)"
+        let link = "subspace://pair#v=1&api=https%3A%2F%2Freplacement.example.test&invite=\(invite)&exp=\(expiry)"
         XCUIDevice.shared.system.open(URL(string: link)!)
         let systemOpen = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
         if systemOpen.waitForExistence(timeout: 3) {
@@ -71,7 +71,7 @@ final class PairingSmokeTests: XCTestCase {
         openSettings(in: app)
         let deployment = app.staticTexts["settings.deploymentAPI"]
         XCTAssertTrue(deployment.waitForExistence(timeout: 10))
-        XCTAssertTrue(deployment.label.contains("https://replacement.example.com"))
+        XCTAssertTrue(deployment.label.contains("https://replacement.example.test"))
     }
 
     private func openSettings(in app: XCUIApplication) {
