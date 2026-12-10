@@ -230,7 +230,7 @@ impl Failure {
 
 pub(crate) fn failure(error: Error) -> Failure {
     match error {
-        Error::SignInNeeded => Failure::SignIn,
+        Error::SignInNeeded | Error::DeviceRevoked => Failure::SignIn,
         Error::Forbidden => Failure::Forbidden,
         Error::OrganisationNeeded => Failure::Organisation,
         Error::Network | Error::ProxyRefused => Failure::Network,

@@ -102,3 +102,33 @@ func pairingConfirm(
         )
     }
 }
+
+func loadIssueGroups(api: any IssuesClientProtocol, filters: CoreIssueFilters) async throws -> [CoreIssueGroup] {
+    let cancellation = Cancellation()
+    return try await cancellableCall(onCancel: { cancellation.cancel() }) {
+        try await api.listIssues(filters: filters, cancellation: cancellation)
+    }
+}
+
+func loadIssuePage(
+    api: any IssuesClientProtocol, filters: CoreIssueFilters, groupKey: String, cursor: String?
+) async throws -> CoreIssuePage {
+    let cancellation = Cancellation()
+    return try await cancellableCall(onCancel: { cancellation.cancel() }) {
+        try await api.issuePage(filters: filters, groupKey: groupKey, cursor: cursor, cancellation: cancellation)
+    }
+}
+
+func loadIssueDetail(api: any IssuesClientProtocol, reference: String) async throws -> CoreIssueDetail {
+    let cancellation = Cancellation()
+    return try await cancellableCall(onCancel: { cancellation.cancel() }) {
+        try await api.issueDetail(reference: reference, cancellation: cancellation)
+    }
+}
+
+func loadIrcCredential(api: any IssuesClientProtocol, endpoint: String) async throws -> ManagedIrcCredential {
+    let cancellation = Cancellation()
+    return try await cancellableCall(onCancel: { cancellation.cancel() }) {
+        try await api.ircCredential(endpoint: endpoint, cancellation: cancellation)
+    }
+}

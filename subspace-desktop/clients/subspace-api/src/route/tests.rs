@@ -154,6 +154,7 @@ fn client(origin: &str, route: Route) -> crate::Client {
         agent: crate::native::agent(None, &route).unwrap(),
         base,
         access_jwt: None,
+        device_account: None,
         live: true,
         native_lease: None,
         backend: crate::Backend::Subspace,
@@ -318,4 +319,10 @@ async fn without_a_pinned_ca_a_private_certificate_is_not_trusted() {
         Err(LiveError::Network)
     );
     assert_eq!(requests.lock().unwrap().len(), 2, "it was the certificate");
+}
+
+#[test]
+fn native_bearer_refusal_stays_a_network_failure() {
+    let error = ureq::Error::Other(crate::Error::InvalidRequest.into());
+    assert_eq!(super::blocking_failure(&error), crate::Error::Network);
 }

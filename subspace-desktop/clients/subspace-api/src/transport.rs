@@ -42,6 +42,8 @@ pub enum Error {
     MissingRoot,
     #[error("The server sent a different private root certificate.")]
     RootMismatch,
+    #[error("This device has been revoked.")]
+    DeviceRevoked,
     #[error("Choose an organisation from the Organisation menu in Issues.")]
     OrganisationNeeded,
 }

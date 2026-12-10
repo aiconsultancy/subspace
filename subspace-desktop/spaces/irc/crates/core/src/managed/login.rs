@@ -218,7 +218,8 @@ impl Held {
 
     /// Takes the API's `answer` to a request made for an account at a time
     /// (`asked`) and received at `received`. A failed renewal keeps
-    /// offering that account's kept login while it has not expired.
+    /// offering that account's kept login while it has not expired, unless
+    /// the API says the device was revoked: then nothing is kept.
     fn take(
         &mut self,
         answer: Result<IrcCredential, Error>,
@@ -234,6 +235,10 @@ impl Held {
             Err(error) => Unavailable::Api(error),
         };
         self.fail(asked);
+        if unavailable == Unavailable::Api(Error::DeviceRevoked) {
+            self.kept = None;
+            return Err(unavailable);
+        }
         self.login(received, account).ok_or(unavailable)
     }
 
@@ -325,6 +330,65 @@ mod tests {
         let lapsed = now + Duration::from_secs(601);
         assert!(held.login(lapsed, ADA).is_none(), "not once it lapses");
         assert_eq!(held.step(lapsed, ADA), Step::Ask);
+    }
+
+    #[test]
+    fn a_revoked_device_drops_the_kept_login_and_reports_the_revocation() {
+        let now = Instant::now();
+        let mut held = Held::default();
+        asked(&mut held, now);
+        assert!(
+            held.take(credential(Duration::from_secs(600)), (ADA, now), now)
+                .is_ok()
+        );
+        let renew = now + Duration::from_secs(560);
+        asked(&mut held, renew);
+        let revoked = held.take(Err(Error::DeviceRevoked), (ADA, renew), renew);
+        assert_eq!(revoked.err(), Some(Unavailable::Api(Error::DeviceRevoked)));
+        assert!(held.kept.is_none(), "nothing is kept for a revoked device");
+        assert_eq!(held.step(renew + Duration::from_secs(1), ADA), Step::Wait);
+    }
+
+    #[test]
+    fn a_desktop_client_never_sees_revocation_and_keeps_its_login() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let api = format!("http://{}/api", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0; 4096];
+            let _ = stream.read(&mut request).unwrap();
+            stream
+                .write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Type: application/problem+json\r\nConnection: close\r\n\r\n{\"type\":\"urn:subspace:problem:device-revoked\"}")
+                .unwrap();
+        });
+        let client = subspace_api_client::Client::loopback(&api, None).unwrap();
+        let login = server_login_renewing(client.account_key());
+        let (answer, reached) = login.ask(&client);
+        server.join().unwrap();
+        assert_eq!(reached, Some(true));
+        assert_eq!(
+            answer.map(|login| login.account),
+            Ok("ada".into()),
+            "a refused renewal keeps offering the unexpired login"
+        );
+    }
+
+    /// A server login whose kept login, for `account`, is due for renewal.
+    fn server_login_renewing(account: Account) -> ServerLogin {
+        let login = server();
+        let asked = Instant::now()
+            .checked_sub(Duration::from_secs(560))
+            .unwrap();
+        login
+            .held()
+            .take(
+                credential(Duration::from_secs(600)),
+                (account, asked),
+                asked,
+            )
+            .unwrap();
+        login
     }
 
     #[test]

@@ -7,7 +7,9 @@ use subspace_api_client::pairing_link::{
     PairingLink as SharedPairingLink, PairingLinkError as SharedError,
 };
 
+mod issues;
 mod pairing;
+mod services;
 
 // REQ-12: no request may reach a log. ureq-proto writes the raw request,
 // bearer token included, at trace level; the `max_level_debug` feature of

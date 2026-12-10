@@ -7,6 +7,7 @@ pub mod chat_uploads;
 mod connection_policy;
 pub mod decision_writes;
 mod dev_sign_in;
+mod device_client;
 pub mod device_pairing;
 pub mod device_token;
 pub mod documents;
@@ -85,6 +86,7 @@ struct NativeLease(Option<u64>);
 pub struct Client {
     base: Url,
     access_jwt: Option<Secret>,
+    device_account: Option<u64>,
     agent: ureq::Agent,
     /// Whether a hub built on this client follows live updates.
     live: bool,
@@ -138,6 +140,7 @@ impl Client {
         Ok(Self {
             base: native::origin().ok_or(Error::InvalidRequest)?.clone(),
             access_jwt: None,
+            device_account: None,
             live: true,
             agent: native::agent(native_generation, &route)?,
             native_lease: Some(NativeLease(native_generation)),
@@ -158,6 +161,7 @@ impl Client {
             agent: transport::agent_for(&base),
             base,
             access_jwt: cfg!(debug_assertions).then_some(jwt).flatten(),
+            device_account: None,
             live: true,
             native_lease: None,
             backend: Backend::Subspace,
@@ -190,6 +194,7 @@ impl Client {
             agent: transport::agent_for(&base),
             base,
             access_jwt: jwt,
+            device_account: None,
             live: true,
             native_lease: None,
             backend: Backend::Subspace,
@@ -228,12 +233,15 @@ impl Client {
     pub fn organisation(&self) -> Option<&str> {
         self.org.as_deref()
     }
-    /// Which account this client acts for: its native lease, or for an
-    /// explicit loopback client a digest of its token. Caches of private
+    /// Which account this client acts for: its native lease, device certificate
+    /// fingerprint, or an explicit loopback client's token digest. Caches of private
     /// answers, such as file grants and issued IRC logins, are kept apart
     /// by it. A client whose account was superseded keeps its old key, so
     /// pair it with [`Self::account_changed`].
     pub fn account_key(&self) -> u64 {
+        if let Some(account) = self.device_account {
+            return account;
+        }
         if let Some(NativeLease(Some(generation))) = self.native_lease {
             return generation;
         }
