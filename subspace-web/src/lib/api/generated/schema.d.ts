@@ -26563,6 +26563,7 @@ export interface operations {
                             id: string;
                             name: string;
                             origin: string;
+                            crew?: string[] | null;
                         }[];
                     };
                 };
@@ -26862,6 +26863,7 @@ export interface operations {
                             id: string;
                             name: string;
                             origin: string;
+                            crew?: string[] | null;
                             password: string;
                         }[];
                     };
