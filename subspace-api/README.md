@@ -918,8 +918,9 @@ approver rules are unchanged. There are two ways:
 The server derives the answer channel from the route: `decisions` (web app,
 desktop and REST), `slack` (the relay), `irc` (an answer with an IRC
 `chatAnswerSource`), `mcpApp` (the card's tool, as the host reported it)
-or `mcpAgent` (`subspace_set_decision_status`). A client cannot claim a
-channel. The channel, agent model and evidence are saved with the outcome,
+or `mcpAgent` (`subspace_set_decision_status`). A client cannot write the
+channel: it follows from the endpoint or tool called, and any MCP client can
+call the card's tool. The channel, agent model and evidence are saved with the outcome,
 its revision and the audit event, and every decision returns them as
 `answerProvenance`, which is `null` until it is answered. So the record
 shows who answered, through which channel and on what evidence, and a model

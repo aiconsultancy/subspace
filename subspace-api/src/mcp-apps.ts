@@ -263,7 +263,7 @@ export const answerDescription =
 
 /**
  * `subspace_answer_decision`: answers at the version the view showed, so an answer from an old
- * view is refused as stale, records the view's channel, and returns the decision envelope.
+ * view is refused as stale, records the `mcpApp` channel as the host reported it, and returns the decision envelope.
  */
 export function answerDecision(member: Member, { decisionId, ...change }: AnswerArguments) {
   return Effect.gen(function* () {

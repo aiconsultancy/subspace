@@ -148,7 +148,8 @@ Its answers record the channel `mcpAgent`.
 - The server derives the answer channel: `decisions` (web app, desktop and
   REST), `slack` (relay), `irc` (an IRC chat answer source), `mcpApp` (the
   card's tool, as the host reported it) and `mcpAgent`. A client cannot
-  claim a channel.
+  write the channel: it follows from the endpoint or tool called, and any MCP
+  client can call the card's tool.
 - The channel, agent model and evidence are saved with the outcome, its
   revision and the audit event, and are returned on the decision as
   `answerProvenance` (`null` until answered).
