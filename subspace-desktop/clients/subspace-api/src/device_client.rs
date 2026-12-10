@@ -24,6 +24,16 @@ struct DeviceAuth {
     origin: url::Origin,
 }
 
+/// A device client's own failure, boxed for ureq. Only this type is unwrapped
+/// back into an [`Error`], so other errors that ureq boxes keep their mapping.
+#[derive(Debug, thiserror::Error)]
+#[error(transparent)]
+pub(crate) struct DeviceFailure(pub(crate) Error);
+
+fn failed(error: Error) -> ureq::Error {
+    ureq::Error::Other(Box::new(DeviceFailure(error)))
+}
+
 impl Client {
     /// A device client signs each blocking request separately. The caller
     /// must run calls, including key callbacks, away from its UI thread.
@@ -83,13 +93,13 @@ impl DeviceAuth {
         let valid_origin = url::Url::parse(&request.uri().to_string())
             .is_ok_and(|url| url.origin() == self.origin);
         if !valid_origin {
-            return Err(ureq::Error::Other(Box::new(Error::InvalidRequest)));
+            return Err(failed(Error::InvalidRequest));
         }
         let token = device_token::token(self.signer.as_ref(), &self.fingerprint, &self.audience)
-            .map_err(|_| ureq::Error::Other(Box::new(Error::SigningFailed)))?;
+            .map_err(|_| failed(Error::SigningFailed))?;
         let mut value: HeaderValue = format!("Bearer {}", token.expose())
             .parse()
-            .map_err(|_| ureq::Error::Other(Box::new(Error::SigningFailed)))?;
+            .map_err(|_| failed(Error::SigningFailed))?;
         value.set_sensitive(true);
         request
             .headers_mut()
@@ -109,7 +119,7 @@ impl DeviceAuth {
         } else {
             Error::SignInNeeded
         };
-        Err(ureq::Error::Other(Box::new(error)))
+        Err(failed(error))
     }
 }
 

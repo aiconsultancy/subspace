@@ -31,7 +31,7 @@ use ureq::{
     },
 };
 
-use crate::Error;
+use crate::{Error, device_client::DeviceFailure};
 
 #[cfg(test)]
 mod tests;
@@ -95,10 +95,10 @@ pub(crate) fn gated(
 
 /// What a failed blocking request means: a proxy that refuses the route,
 /// which no retry mends, or a network that may come back.
-// qual:allow(coupling, deh) reason: "The transport unwraps typed route and signing errors from ureq."
+// qual:allow(coupling, deh) reason: "Only the device client's own boxed errors are unwrapped from ureq; other boxed errors keep their mapping."
 pub(crate) fn blocking_failure(error: &ureq::Error) -> Error {
     if let ureq::Error::Other(inner) = error
-        && let Some(error) = inner.downcast_ref::<Error>()
+        && let Some(DeviceFailure(error)) = inner.downcast_ref::<DeviceFailure>()
     {
         return *error;
     }
