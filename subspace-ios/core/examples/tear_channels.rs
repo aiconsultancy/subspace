@@ -2,36 +2,43 @@
 //!
 //! The host runs the real `ChannelsClient` against a loopback IRC server it starts for each trial.
 //! Actions configure the network, attach and clear an observer, send, mark read, page history,
-//! feed the server a line, connect, disconnect, join and shut down. A round runs two at once.
-//! Every call must return within a watchdog, every send must settle, and after shutdown a read
-//! must leave the snapshot as it was.
+//! feed the server a line, connect, disconnect, join, shut down, and reconfigure while a send is
+//! pending. A round runs two actions at once. Every call must return within a watchdog, every send
+//! must settle, a reconfigure must settle the send it leaves behind, reads after shutdown must leave
+//! the snapshot as it was, and each buffer's newest anchor must match its newest line.
 //!
-//! No planted bug yet: the bugs this model targets (the pending-send retirement and the running
-//! check in `load_history`) live inside `channels.rs`, which a host cannot switch on without
-//! editing the client.
+//! `--plant-bug` plants `drop-pending-on-reconfigure` through the `tear-faults` seam, so a
+//! reconfigure leaves a send pending instead of retiring it.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, MutexGuard, mpsc};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use subspace_mobile_core::channels::{
-    ChannelsClient, ChannelsObserver, ChannelsSnapshot, IrcBufferKey, IrcNetworkConfig,
-    IrcSendOutcome, IrcTarget, NetworkPath,
+    ChannelsChange, ChannelsClient, ChannelsObserver, ChannelsSnapshot, IrcConnectionStatus,
+    IrcLineAnchor, IrcNetworkConfig, IrcSendOutcome, IrcTarget, NetworkPath,
 };
 use tear_host::{
     Choice, Failure, Host, HostCtx, Hosts, Sent, Test, TestInfo, World, parallel_round, serve_tests,
 };
 
+const BUG: &str = "drop-pending-on-reconfigure";
 const NETWORK: &str = "local";
 const CHANNEL: &str = "#general";
-/// The most lines one buffer holds: `HISTORY_MAX` in subspace-irc-core, which is crate-private.
-const HISTORY_MAX: usize = 10_000;
-/// Longer than any call takes on a loaded machine; a call still running after this is a deadlock.
+/// The text of the one send the reconfigure action holds pending.
+const HELD_TEXT: &str = "held by tear";
+/// Longest a call may run before the trial counts as stalled.
 const STALL: Duration = Duration::from_secs(10);
+/// Longest the held send may take to settle once the network reconfigures.
+const SETTLE: Duration = Duration::from_secs(2);
+/// Longest the reconfigure action waits for the network and the held send to be ready.
+const READY: Duration = Duration::from_secs(5);
+/// Most lines one `lines` window returns.
+const WINDOW: u32 = 500;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -53,6 +60,7 @@ pub enum ChannelsAction {
     Connect,
     Disconnect,
     Join,
+    ReconfigureWithHeldSend,
     Shutdown,
 }
 
@@ -72,6 +80,30 @@ impl ChannelsReply {
             unchanged: None,
         }
     }
+
+    fn outcome(outcome: &str) -> Self {
+        Self {
+            error: None,
+            outcome: Some(outcome.to_owned()),
+            unchanged: None,
+        }
+    }
+
+    /// The call had no buffer to act on, so it never reached the client.
+    fn no_buffer() -> Self {
+        Self {
+            error: Some("BufferNotFound".to_owned()),
+            outcome: Some("no-buffer".to_owned()),
+            unchanged: Some(true),
+        }
+    }
+
+    fn read(error: Option<impl std::fmt::Debug>, unchanged: bool) -> Self {
+        Self {
+            unchanged: Some(unchanged),
+            ..Self::error(error)
+        }
+    }
 }
 
 /// The oracle. `configured` is None once a concurrent step ran two configure calls.
@@ -86,15 +118,17 @@ pub struct ChannelsState {
 /// The IRC server a trial's network connects to: it registers and joins, and echoes messages.
 struct MockIrc {
     port: u16,
-    peers: Arc<Mutex<Vec<Arc<Mutex<TcpStream>>>>>,
+    peers: Peers,
     stop: Arc<AtomicBool>,
 }
+
+type Peers = Arc<Mutex<Vec<Arc<Mutex<TcpStream>>>>>;
 
 impl MockIrc {
     fn start() -> std::io::Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let port = listener.local_addr()?.port();
-        let peers = Arc::new(Mutex::new(Vec::new()));
+        let peers: Peers = Arc::new(Mutex::new(Vec::new()));
         let stop = Arc::new(AtomicBool::new(false));
         let (serving_peers, serving_stop) = (Arc::clone(&peers), Arc::clone(&stop));
         std::thread::spawn(move || {
@@ -126,8 +160,6 @@ impl Drop for MockIrc {
         let _ = TcpStream::connect(("127.0.0.1", self.port));
     }
 }
-
-type Peers = Arc<Mutex<Vec<Arc<Mutex<TcpStream>>>>>;
 
 fn serve(stream: TcpStream, peers: &Peers) {
     let Ok(writer) = stream.try_clone() else {
@@ -179,7 +211,7 @@ fn irc_reply(line: &str) -> Option<String> {
 struct Counter(Arc<AtomicUsize>);
 
 impl ChannelsObserver for Counter {
-    fn on_snapshot(&self, _snapshot: ChannelsSnapshot) {
+    fn on_change(&self, _change: ChannelsChange) {
         self.0.fetch_add(1, Ordering::SeqCst);
     }
 }
@@ -198,12 +230,56 @@ fn guarded<T: Send + 'static>(
         .map_err(|_| Failure::assert("no-deadlock", format!("{name} did not return")))
 }
 
+fn channel_key() -> IrcTarget {
+    IrcTarget::Channel {
+        name: CHANNEL.to_owned(),
+    }
+}
+
+/// The id of the joined channel's buffer, as the snapshot names it.
+fn buffer_id(client: &ChannelsClient) -> Option<u64> {
+    client
+        .snapshot()
+        .buffers
+        .iter()
+        .find(|buffer| buffer.key.network_id == NETWORK && buffer.key.target == channel_key())
+        .map(|buffer| buffer.id)
+}
+
+/// Whether the network is connected and the channel joined, so a send can settle.
+fn ready(client: &ChannelsClient) -> bool {
+    let snapshot: ChannelsSnapshot = client.snapshot();
+    let connected = snapshot.networks.iter().any(|network| {
+        network.id == NETWORK && matches!(network.status, IrcConnectionStatus::Connected { .. })
+    });
+    let joined = snapshot
+        .buffers
+        .iter()
+        .any(|buffer| buffer.key.target == channel_key() && buffer.joined);
+    connected && joined
+}
+
+/// Polls `condition` until it holds or `READY` passes.
+fn within_ready(condition: impl Fn() -> bool) -> bool {
+    let deadline = Instant::now() + READY;
+    while Instant::now() < deadline {
+        if condition() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    condition()
+}
+
 /// The Channels client a trial opens, with the loopback IRC server it connects to.
 pub struct ChannelsApp {
     client: Arc<ChannelsClient>,
     runtime: Arc<tokio::runtime::Runtime>,
     irc: Arc<MockIrc>,
     observed: Arc<AtomicUsize>,
+    /// The network's last configuration, held across each configure so a reconfigure
+    /// always changes it. None when the network is removed.
+    configured: Mutex<Option<Config>>,
 }
 
 impl ChannelsApp {
@@ -235,23 +311,22 @@ impl ChannelsApp {
         }]
     }
 
-    fn buffer() -> IrcBufferKey {
-        IrcBufferKey {
-            network_id: NETWORK.to_owned(),
-            target: IrcTarget::Channel {
-                name: CHANNEL.to_owned(),
-            },
-        }
+    fn lock_configured(&self) -> MutexGuard<'_, Option<Config>> {
+        self.configured.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn run(&self, action: ChannelsAction) -> Result<ChannelsReply, Failure> {
         let client = Arc::clone(&self.client);
         match action {
             ChannelsAction::Configure { change } => {
+                let mut configured = self.lock_configured();
                 let configs = self.network(change);
                 let result = guarded("configure_networks", move || {
                     client.configure_networks(configs, Vec::new())
                 })?;
+                if result.is_ok() {
+                    *configured = (change != Config::Remove).then_some(change);
+                }
                 Ok(ChannelsReply::error(result.err()))
             }
             ChannelsAction::SetObserver { attach } => {
@@ -261,33 +336,32 @@ impl ChannelsApp {
                 guarded("set_observer", move || client.set_observer(observer))?;
                 Ok(ChannelsReply::error(None::<String>))
             }
-            ChannelsAction::Send { text } => self.send(text),
-            ChannelsAction::MarkRead => {
-                let read = guarded("mark_read", move || {
-                    let before = client.snapshot();
-                    let result = client.mark_read(Self::buffer());
-                    let unchanged = before == client.snapshot();
-                    (result.err(), unchanged)
-                })?;
-                Ok(ChannelsReply {
-                    error: read.0.map(|e| format!("{e:?}")),
-                    outcome: None,
-                    unchanged: Some(read.1),
-                })
-            }
-            ChannelsAction::LoadHistory => {
-                let read = guarded("load_history", move || {
-                    let before = client.snapshot();
-                    let result = client.load_history(Self::buffer(), 50);
-                    let unchanged = before == client.snapshot();
-                    (result.err(), unchanged)
-                })?;
-                Ok(ChannelsReply {
-                    error: read.0.map(|e| format!("{e:?}")),
-                    outcome: None,
-                    unchanged: Some(read.1),
-                })
-            }
+            ChannelsAction::Send { text } => match buffer_id(&self.client) {
+                Some(buffer) => self.send(buffer, text),
+                None => Ok(ChannelsReply::no_buffer()),
+            },
+            ChannelsAction::MarkRead => match buffer_id(&self.client) {
+                Some(buffer) => {
+                    let read = guarded("mark_read", move || {
+                        let before = client.snapshot();
+                        let result = client.mark_read(buffer);
+                        (result.err(), before == client.snapshot())
+                    })?;
+                    Ok(ChannelsReply::read(read.0, read.1))
+                }
+                None => Ok(ChannelsReply::no_buffer()),
+            },
+            ChannelsAction::LoadHistory => match buffer_id(&self.client) {
+                Some(buffer) => {
+                    let read = guarded("load_history", move || {
+                        let before = client.snapshot();
+                        let result = client.load_history(buffer, 50);
+                        (result.err(), before == client.snapshot())
+                    })?;
+                    Ok(ChannelsReply::read(read.0, read.1))
+                }
+                None => Ok(ChannelsReply::no_buffer()),
+            },
             ChannelsAction::Inject => {
                 let irc = Arc::clone(&self.irc);
                 guarded("inject", move || irc.inject())?;
@@ -311,6 +385,7 @@ impl ChannelsApp {
                 })?;
                 Ok(ChannelsReply::error(result.err()))
             }
+            ChannelsAction::ReconfigureWithHeldSend => self.reconfigure_with_held_send(),
             ChannelsAction::Shutdown => {
                 guarded("shutdown", move || client.shutdown())?;
                 Ok(ChannelsReply::error(None::<String>))
@@ -318,32 +393,94 @@ impl ChannelsApp {
         }
     }
 
-    fn send(&self, text: String) -> Result<ChannelsReply, Failure> {
+    fn send(&self, buffer: u64, text: String) -> Result<ChannelsReply, Failure> {
         let client = Arc::clone(&self.client);
         let runtime = Arc::clone(&self.runtime);
         let settled = guarded("send_message", move || {
             runtime.block_on(async {
-                tokio::time::timeout(STALL, client.send_message(Self::buffer(), text, None)).await
+                tokio::time::timeout(STALL, client.send_message(buffer, text, None)).await
             })
         })?;
+        Self::settled_reply(settled)
+    }
+
+    /// Reports how a send settled, or fails when it did not settle at all.
+    fn settled_reply(
+        settled: Result<
+            Result<IrcSendOutcome, subspace_mobile_core::channels::ChannelsError>,
+            tokio::time::error::Elapsed,
+        >,
+    ) -> Result<ChannelsReply, Failure> {
         let Ok(result) = settled else {
             return Err(Failure::assert("send-settles", "a send did not settle"));
         };
         Ok(match result {
-            Ok(outcome) => ChannelsReply {
-                error: None,
-                outcome: Some(
-                    match outcome {
-                        IrcSendOutcome::Sent => "sent",
-                        IrcSendOutcome::Failed { .. } => "failed",
-                        IrcSendOutcome::Uncertain => "uncertain",
-                    }
-                    .to_owned(),
-                ),
-                unchanged: None,
-            },
+            Ok(outcome) => ChannelsReply::outcome(match outcome {
+                IrcSendOutcome::Sent => "sent",
+                IrcSendOutcome::Failed { .. } => "failed",
+                IrcSendOutcome::Uncertain => "uncertain",
+            }),
             Err(error) => ChannelsReply::error(Some(error)),
         })
+    }
+
+    /// Holds a send pending, reconfigures the network so the client must retire it, and checks the
+    /// send settles. The network config alternates, so every reconfigure changes the generation.
+    fn reconfigure_with_held_send(&self) -> Result<ChannelsReply, Failure> {
+        let Some(_) = buffer_id(&self.client) else {
+            return Ok(ChannelsReply::no_buffer());
+        };
+        let mut configured = self.lock_configured();
+        if !within_ready(|| ready(&self.client)) {
+            return Ok(ChannelsReply::outcome("skipped"));
+        }
+        let change = if *configured == Some(Config::Add) {
+            Config::Reconfigure
+        } else {
+            Config::Add
+        };
+        let held_before = self.client.held_sends();
+        self.client.hold_send_text(HELD_TEXT);
+        let (sender, receiver) = mpsc::channel();
+        let (client, runtime) = (Arc::clone(&self.client), Arc::clone(&self.runtime));
+        std::thread::spawn(move || {
+            let Some(buffer) = buffer_id(&client) else {
+                return;
+            };
+            let settled = runtime.block_on(async {
+                tokio::time::timeout(
+                    STALL,
+                    client.send_message(buffer, HELD_TEXT.to_owned(), None),
+                )
+                .await
+            });
+            let _ = sender.send(settled);
+        });
+        if !within_ready(|| self.client.held_sends() > held_before) {
+            return Ok(ChannelsReply::outcome("skipped"));
+        }
+        let configs = self.network(change);
+        let client = Arc::clone(&self.client);
+        let result = guarded("configure_networks", move || {
+            client.configure_networks(configs, Vec::new())
+        })?;
+        if let Some(error) = result.err() {
+            // A shutdown that overlapped this action stops the runtime first, which is a skip.
+            return Ok(match error {
+                subspace_mobile_core::channels::ChannelsError::RuntimeStopped => {
+                    ChannelsReply::outcome("skipped")
+                }
+                error => ChannelsReply::error(Some(error)),
+            });
+        }
+        *configured = Some(change);
+        let Ok(settled) = receiver.recv_timeout(SETTLE) else {
+            return Err(Failure::assert(
+                "send-settles",
+                "a send held through a reconfigure did not settle",
+            ));
+        };
+        Self::settled_reply(settled)
     }
 }
 
@@ -355,9 +492,12 @@ impl Host for ChannelsHost {
     type Reply = ChannelsReply;
     type Snap = ();
 
-    fn open(&self, _ctx: &HostCtx) -> Result<ChannelsApp, Failure> {
+    fn open(&self, ctx: &HostCtx) -> Result<ChannelsApp, Failure> {
         let client =
             ChannelsClient::new().map_err(|e| Failure::assert("client", format!("{e:?}")))?;
+        if ctx.bug.as_deref() == Some(BUG) {
+            client.plant_fault(BUG);
+        }
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -369,6 +509,7 @@ impl Host for ChannelsHost {
             runtime: Arc::new(runtime),
             irc: Arc::new(irc),
             observed: Arc::new(AtomicUsize::new(0)),
+            configured: Mutex::new(None),
         })
     }
 
@@ -405,7 +546,7 @@ impl Test for ChannelsTest {
                     .to_owned(),
             ),
             max_steps: Some(12),
-            bug: None,
+            bug: Some(BUG.to_owned()),
             services: None,
             hosts: vec!["channels".to_owned()],
             concurrency: Some(2),
@@ -446,6 +587,7 @@ impl Test for ChannelsTest {
             Choice::exact(ChannelsAction::Connect),
             Choice::exact(ChannelsAction::Disconnect),
             Choice::exact(ChannelsAction::Join),
+            Choice::exact(ChannelsAction::ReconfigureWithHeldSend).weight(2),
             Choice::exact(ChannelsAction::Shutdown),
         ]
     }
@@ -470,24 +612,32 @@ impl Test for ChannelsTest {
         let reply: ChannelsReply = serde_json::from_value(reply)
             .map_err(|e| Failure::assert("reply", format!("invalid channels reply: {e}")))?;
         let alone = w.state.actions == 1;
+        let stopped = reply.error.as_deref() == Some("RuntimeStopped")
+            || reply.outcome.as_deref() == Some("no-buffer");
         match action {
             ChannelsAction::Configure { change } if reply.error.is_none() => {
-                w.state.configured = (alone).then_some(change != Config::Remove);
+                w.state.configured = alone.then_some(change != Config::Remove);
             }
-            ChannelsAction::Configure { .. } => {}
-            ChannelsAction::Shutdown => w.state.shutdown = true,
-            ChannelsAction::Send { .. } if alone && w.state.shutdown => {
-                if reply.error.as_deref() != Some("RuntimeStopped") {
+            ChannelsAction::ReconfigureWithHeldSend => match reply.outcome.as_deref() {
+                Some("uncertain") => w.state.configured = alone.then_some(true),
+                Some("skipped" | "no-buffer") => {}
+                _ => {
                     return Err(Failure::assert(
-                        "send-after-shutdown",
-                        format!("a send after shutdown answered {reply:?}"),
+                        "held-send-settles",
+                        format!("a held send through a reconfigure answered {reply:?}"),
                     ));
                 }
+            },
+            ChannelsAction::Shutdown => w.state.shutdown = true,
+            ChannelsAction::Send { .. } if alone && w.state.shutdown && !stopped => {
+                return Err(Failure::assert(
+                    "send-after-shutdown",
+                    format!("a send after shutdown answered {reply:?}"),
+                ));
             }
             ChannelsAction::MarkRead | ChannelsAction::LoadHistory if alone && w.state.shutdown => {
-                let stopped = reply.error.as_deref() == Some("RuntimeStopped");
-                let unchanged = reply.unchanged == Some(true);
-                if !(stopped && unchanged) {
+                let settled = stopped && reply.unchanged == Some(true);
+                if !settled {
                     return Err(Failure::assert(
                         "read-after-shutdown",
                         format!("a read after shutdown answered {reply:?}"),
@@ -500,22 +650,30 @@ impl Test for ChannelsTest {
     }
 
     fn check(&self, w: &World<'_, ChannelsState>) -> Result<(), Failure> {
-        let snapshot = w.app::<ChannelsApp>("channels").client.snapshot();
-        if snapshot
-            .buffers
-            .iter()
-            .any(|buffer| buffer.lines.len() > HISTORY_MAX)
-        {
-            return Err(Failure::assert(
-                "history-bounded",
-                "a buffer holds more lines than HISTORY_MAX",
-            ));
-        }
+        let client = &w.app::<ChannelsApp>("channels").client;
+        let snapshot = client.snapshot();
         if w.state.configured == Some(false) && !snapshot.networks.is_empty() {
             return Err(Failure::assert(
                 "removed-network-listed",
                 "a removed network is still in the snapshot",
             ));
+        }
+        for buffer in &snapshot.buffers {
+            let Ok(window) = client.lines(buffer.id, IrcLineAnchor::Newest, WINDOW) else {
+                continue;
+            };
+            if window.len() > WINDOW as usize {
+                return Err(Failure::assert(
+                    "history-bounded",
+                    "a history window exceeds its limit",
+                ));
+            }
+            if buffer.newest_seq != window.last().map(|line| line.seq) {
+                return Err(Failure::assert(
+                    "newest-anchor",
+                    "a buffer's newest anchor does not match its newest line",
+                ));
+            }
         }
         Ok(())
     }

@@ -19,7 +19,7 @@ TEAR_FLAGS ?= --fixed --seed 1 --runs 50 --max-steps 20
 $(TEAR):
 	mise exec -- cargo install --locked --git https://github.com/anomalyco/tear --rev $(TEAR_REV) tear-cli --root "$(CURDIR)/core/target/tear-$(TEAR_REV)"
 core-tear: $(TEAR)
-	mise exec -- cargo build --locked --manifest-path core/Cargo.toml $(addprefix --example ,$(TEAR_HOSTS))
+	mise exec -- cargo build --locked --manifest-path core/Cargo.toml --features tear-faults $(addprefix --example ,$(TEAR_HOSTS))
 	for host in $(TEAR_HOSTS); do "$(TEAR)" test --host "core/target/debug/examples/$$host" $(TEAR_FLAGS) || exit $$?; done
 project: core
 	mise exec -- tuist generate --no-open
