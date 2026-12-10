@@ -121,6 +121,18 @@ Record completed review evidence against the exact target in Subspace.
 Fleets with native review evidence enabled can use
 [structured review dispatch](https://github.com/aiconsultancy/stargate/blob/main/docs/fleet-reviews.md).
 
+## Confirm stand-down on a local takeover
+
+Follow the local takeover steps in `subspace-tracker` before sending. Once
+Subspace shows the human's saved assignment, address the previous captain in
+the original ship-channel thread. If the thread is unavailable, use the
+verified ship channel and include the issue reference.
+
+Ask for explicit confirmation that work on the issue has stopped. Ask for the
+pushed branches, PR links, exact commits and any work still unpushed. Keep a
+sent or acknowledged message separate from confirmation of stand-down. If
+the captain cannot respond, use the tracker skill's read-only recovery steps.
+
 ## Decisions and work items go to the tracker
 
 IRC is for conversation. Record outcomes in the tracker through the
