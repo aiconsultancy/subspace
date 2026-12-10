@@ -208,6 +208,62 @@ extension PairingModel {
         }
     }
 
+    /// The confirmed way out of a storage error or a stuck cleanup: lists every key it can still
+    /// read as abandoned, deletes the stored records even when they cannot be decoded, then
+    /// deletes the listed keys. A key named only by an undecodable item cannot be found.
+    func removeStoredPairingData() async {
+        isUnpairing = true
+        defer { isUnpairing = false }
+        linkAwaitingApproval = nil
+        transientBanner = nil
+
+        var references = pendingCleanup?.references ?? []
+        if let confirmed = try? store.loadConfirmedIdentity() {
+            references.insert(confirmed.deviceKey.keyReference)
+        }
+        if let pending = try? store.loadPendingIdentity() {
+            references.insert(pending.deviceKey.keyReference)
+        }
+        do {
+            references.formUnion(try store.loadAbandonedKeyReferences())
+        } catch {
+            // An undecodable list names no key that can be found; replace it with a fresh one.
+            try? store.clearAbandonedKeyReferences()
+        }
+        for reference in references {
+            try? store.addAbandonedKeyReference(reference)
+        }
+        do {
+            try store.deleteConfirmedIdentity()
+            try store.deletePendingRecord()
+        } catch {
+            enterCleanupFailed(
+                PendingCleanup(
+                    scope: .everything,
+                    references: references,
+                    notice: Self.removedNotice,
+                    advice: "This device's pairing data could not be removed."
+                )
+            )
+            return
+        }
+        pendingCleanup = nil
+        isUnpairing = false
+        await runCleanup(
+            PendingCleanup(
+                scope: .everything,
+                references: [],
+                notice: Self.removedNotice,
+                advice: "This device's pairing data was removed, but some device keys remain."
+            )
+        )
+    }
+
+    static let removedNotice = PairingNotice(
+        kind: .info,
+        message: "This device's pairing data was removed. Pair again with a new link."
+    )
+
     func enterCleanupFailed(_ cleanup: PendingCleanup) {
         pendingCleanup = cleanup
         state = .cleanupFailed(

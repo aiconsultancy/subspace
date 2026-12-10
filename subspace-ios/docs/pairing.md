@@ -149,3 +149,10 @@ retry or manage the lifecycle budget; `PairingModel` does.
   deletes the records, then deletes the keys and unlists each one only after its
   own deletion. If any failed, the app says so and keeps a **Try again** state
   that retries the cleanup and refuses new links until it succeeds.
+- A storage error or a cleanup that keeps failing has a way out. While a
+  confirmed identity still loads, the paired shell stays reachable with a
+  banner and **View**, as for a pending replacement. Both cards also offer
+  **Remove pairing data** behind a confirmation: it lists every key it can still
+  read as abandoned, deletes the three stored items even when they cannot be
+  decoded (replacing an undecodable abandoned-key list), then deletes the
+  listed keys.

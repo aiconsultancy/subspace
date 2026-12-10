@@ -95,8 +95,8 @@ struct RootView: View {
     /// A pairing notice, such as a failed replacement, shown in the content column.
     @ViewBuilder
     private var pairingBanner: some View {
-        if pairingModel.replacedIdentity != nil, !pairingModel.isPaired {
-            PendingPairingBanner {
+        if let message = pairingModel.shellAttentionMessage {
+            PendingPairingBanner(message: message) {
                 showsPendingPairing = true
             }
             .padding(.horizontal)

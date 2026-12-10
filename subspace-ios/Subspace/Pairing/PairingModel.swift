@@ -140,8 +140,8 @@ final class PairingModel {
     var state: PairingState = .unpaired(notice: nil) {
         didSet { refreshReplacedIdentity() }
     }
-    /// The confirmed identity a pending pairing would replace, read once when pairing starts so
-    /// the shell and **Unpair** stay reachable while the replacement is unresolved.
+    /// The confirmed identity the shell can still show while pairing is pending or storage needs
+    /// attention, read once on entering that state so the shell and **Unpair** stay reachable.
     private(set) var replacedIdentity: ConfirmedPairingIdentity?
     var transientBanner: PairingNotice?
     /// A link waiting for an in-app **Pair** tap: any link delivered from outside the app, and any
@@ -202,13 +202,29 @@ final class PairingModel {
         }
     }
 
+    static let pendingAttentionMessage = "A new pairing for this device is still pending."
+    static let storageAttentionMessage = "This device's pairing data needs attention."
+
+    /// What the paired shell's banner says while the shell stays reachable without being paired.
+    var shellAttentionMessage: String? {
+        guard replacedIdentity != nil, !isPaired else { return nil }
+        switch state {
+        case .cleanupFailed, .storageError:
+            return Self.storageAttentionMessage
+        default:
+            return Self.pendingAttentionMessage
+        }
+    }
+
     private func refreshReplacedIdentity() {
         switch state {
-        case .fetchingProfile, .confirming, .unresolved:
+        case .fetchingProfile, .confirming, .unresolved, .cleanupFailed, .storageError:
+            // While pairing is pending or storage needs attention, a confirmed identity that
+            // still loads keeps the paired shell and Unpair reachable.
             if replacedIdentity == nil {
                 replacedIdentity = try? store.loadConfirmedIdentity()
             }
-        case .unpaired, .inviteUnusable, .paired, .cleanupFailed, .storageError:
+        case .unpaired, .inviteUnusable, .paired:
             replacedIdentity = nil
         }
     }
@@ -436,6 +452,19 @@ final class PairingModel {
         await startAttempt { model, token in
             await model.abandon(record, token: token)
         }.value
+    }
+
+    /// From a storage error or a stuck cleanup, removes this device's pairing data after the
+    /// member confirms it; see `removeStoredPairingData`.
+    func removePairingData() async {
+        switch state {
+        case .storageError, .cleanupFailed:
+            break
+        default:
+            return
+        }
+        guard activeAttempt == nil, !isUnpairing else { return }
+        await removeStoredPairingData()
     }
 
     /// Stops the attempt in flight. A stored pending identity is kept for **Check again**.

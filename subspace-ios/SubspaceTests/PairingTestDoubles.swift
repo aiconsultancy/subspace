@@ -164,6 +164,15 @@ final class FakeKeychainBacking: KeychainItemBacking, @unchecked Sendable {
         lock.withLock { storage[account] }
     }
 
+    /// Stores bytes as they are, for items that cannot be decoded.
+    func setRaw(_ data: Data, account: String) {
+        lock.withLock { storage[account] = data }
+    }
+
+    func hasItem(_ account: String) -> Bool {
+        lock.withLock { storage[account] != nil }
+    }
+
     func saveData(_ data: Data, service: String, account: String) throws {
         try lock.withLock {
             writeCount += 1

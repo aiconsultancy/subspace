@@ -11,6 +11,7 @@ struct PairingView: View {
     @State private var isShowingScanner = false
     @State private var isShowingPasteSheet = false
     @State private var isConfirmingAbandon = false
+    @State private var isConfirmingRemoval = false
 
     var body: some View {
         NavigationStack {
@@ -50,6 +51,21 @@ struct PairingView: View {
                 Button("Cancel", role: .cancel) {}
             } message: {
                 Text("Only continue once an administrator has confirmed that the original invite can no longer be redeemed and that this pending device is not active. The pending key is kept until a later pairing is confirmed.")
+            }
+            .confirmationDialog(
+                "Remove pairing data?",
+                isPresented: $isConfirmingRemoval,
+                titleVisibility: .visible
+            ) {
+                Button("Remove pairing data", role: .destructive) {
+                    Task {
+                        await model.removePairingData()
+                    }
+                }
+                .accessibilityIdentifier("pairing.confirmRemoveDataButton")
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This removes this device's pairing, including any pairing that is still confirming. You will need a new pairing link. Revoke this device from Desktop if it was paired.")
             }
             .sheet(isPresented: $isShowingScanner) {
                 PairingQRScannerView { scannedPayload in
@@ -373,6 +389,8 @@ struct PairingView: View {
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
             .accessibilityIdentifier("pairing.retryCleanupButton")
+
+            removeDataButton
         }
         .padding(24)
         .frame(maxWidth: .infinity)
@@ -407,10 +425,25 @@ struct PairingView: View {
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
             .accessibilityIdentifier("pairing.retryStorageButton")
+
+            removeDataButton
         }
         .padding(24)
         .frame(maxWidth: .infinity)
         .background(PairingPalette.cardBackground, in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private var removeDataButton: some View {
+        Button(role: .destructive) {
+            isConfirmingRemoval = true
+        } label: {
+            Text("Remove pairing data")
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.large)
+        .disabled(model.isUnpairing)
+        .accessibilityIdentifier("pairing.removeDataButton")
     }
 
     private func pairedSummaryCard(identity: ConfirmedPairingIdentity) -> some View {
@@ -454,8 +487,10 @@ struct PairingView: View {
     }
 }
 
-/// Shown in the paired shell while a replacement pairing is pending (REQ-04).
+/// Shown in the paired shell while a replacement pairing is pending or the pairing data needs
+/// attention (REQ-04).
 struct PendingPairingBanner: View {
+    let message: String
     let onView: () -> Void
 
     var body: some View {
@@ -464,7 +499,7 @@ struct PendingPairingBanner: View {
                 .foregroundStyle(.orange)
                 .accessibilityHidden(true)
 
-            Text("A new pairing for this device is still pending.")
+            Text(message)
                 .font(.subheadline)
                 .frame(maxWidth: .infinity, alignment: .leading)
 

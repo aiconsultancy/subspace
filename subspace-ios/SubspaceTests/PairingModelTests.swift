@@ -799,6 +799,74 @@ final class PairingModelTests: XCTestCase {
         await checking.value
     }
 
+    func testRemovePairingDataRecoversFromItemsThatCannotBeDecoded() async throws {
+        let backing = FakeKeychainBacking()
+        let store = KeychainPairingIdentityStore(service: "com.example.subspace.tests", backing: backing)
+        try store.addAbandonedKeyReference("old-key")
+        backing.setRaw(Data("not json".utf8), account: "pairing.confirmed.identity")
+        backing.setRaw(Data("{".utf8), account: "pairing.pending.identity")
+        let service = FakePairingService()
+        let model = pairingTestModel(service: service, store: store)
+        await model.restoreOnLaunch()
+        guard case .storageError = model.state else {
+            return XCTFail("Expected storage error, got \(model.state)")
+        }
+
+        await model.removePairingData()
+
+        guard case .unpaired = model.state else {
+            return XCTFail("Expected unpaired state, got \(model.state)")
+        }
+        XCTAssertEqual(service.deletedKeyReferences, ["old-key"])
+        XCTAssertFalse(backing.hasItem("pairing.confirmed.identity"))
+        XCTAssertFalse(backing.hasItem("pairing.pending.identity"))
+        XCTAssertTrue(try store.loadAbandonedKeyReferences().isEmpty)
+
+        // The device can pair again.
+        await model.openLink(makeLink())
+        XCTAssertTrue(model.isPaired)
+    }
+
+    func testRemovePairingDataReplacesAnAbandonedListThatCannotBeDecoded() async throws {
+        let backing = FakeKeychainBacking()
+        let store = KeychainPairingIdentityStore(service: "com.example.subspace.tests", backing: backing)
+        backing.setRaw(Data("{".utf8), account: "pairing.pending.identity")
+        backing.setRaw(Data("[1, 2".utf8), account: "pairing.abandoned.keys")
+        let model = pairingTestModel(service: FakePairingService(), store: store)
+        await model.restoreOnLaunch()
+
+        await model.removePairingData()
+
+        guard case .unpaired = model.state else {
+            return XCTFail("Expected unpaired state, got \(model.state)")
+        }
+        XCTAssertTrue(try store.loadAbandonedKeyReferences().isEmpty)
+        XCTAssertFalse(backing.hasItem("pairing.pending.identity"))
+    }
+
+    func testAStorageErrorWithAReadableIdentityKeepsTheShellReachable() async throws {
+        let confirmed = pairingTestConfirmed()
+        let store = FailingPairingIdentityStore(inner: InMemoryPairingIdentityStore(confirmedIdentity: confirmed))
+        store.failPendingRead = true
+        let model = pairingTestModel(service: FakePairingService(), store: store)
+        await model.restoreOnLaunch()
+
+        guard case .storageError = model.state else {
+            return XCTFail("Expected storage error, got \(model.state)")
+        }
+        XCTAssertEqual(model.replacedIdentity, confirmed)
+        XCTAssertEqual(model.confirmedIdentity, confirmed)
+        XCTAssertEqual(model.shellAttentionMessage, PairingModel.storageAttentionMessage)
+    }
+
+    func testThePendingReplacementBannerNamesThePendingPairing() async throws {
+        let confirmed = pairingTestConfirmed()
+        let store = InMemoryPairingIdentityStore(confirmedIdentity: confirmed)
+        try store.savePendingRecord(pairingTestPendingRecord(keyReference: "pending-key"))
+        let model = pairingTestModel(service: FakePairingService(), store: store)
+        XCTAssertEqual(model.shellAttentionMessage, PairingModel.pendingAttentionMessage)
+    }
+
     // MARK: - One attempt at a time (REQ-04)
 
     func testOverlappingOpensReserveOneAttemptAndRedeemOnlyItsOwnLink() async throws {
