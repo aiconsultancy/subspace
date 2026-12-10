@@ -282,7 +282,7 @@ untrusted_header() {
     if [ -n "$extra" ]; then
         echo
         echo "PR description (without Reviews or Thermo-nuclear review) (untrusted):"
-        sed 's/^/> /' -- "$extra"
+        sed 's/^/> /' < "$extra"
     fi
 }
 
