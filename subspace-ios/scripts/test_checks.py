@@ -75,6 +75,16 @@ class CaptureChecks(unittest.TestCase):
             capture.normalise_orientation(Path("ipad.png"), "ipad")
             self.assertEqual(strip.call_count, 2)
 
+    def test_rotation_passes_the_expected_sips_arguments(self):
+        with patch.object(capture, "strip_png_exif"), \
+                patch.object(capture, "image_dimensions", side_effect=[(1000, 2000), (2000, 1000)]), \
+                patch.object(capture.subprocess, "run") as run:
+            capture.normalise_orientation(Path("ipad.png"), "ipad")
+            run.assert_called_once_with(
+                ["sips", "--rotate", "270", "ipad.png"],
+                check=True, capture_output=True, text=True,
+            )
+
 
 AREAS = ["App", "Core", "Pairing", "Network", "Issues", "Channels", "Settings"]
 
