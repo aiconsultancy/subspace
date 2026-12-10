@@ -1,0 +1,331 @@
+#!/usr/bin/env python3
+"""Capture iPhone and iPad fixture screenshots via the Capture UI test plan."""
+
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from typing import Any, Dict, List, Optional, Tuple
+
+MAX_WIDTH_PX = 1600
+spec = importlib.util.spec_from_file_location("simulator_destination", Path(__file__).with_name("simulator-destination.py"))
+if spec is None or spec.loader is None:
+    raise RuntimeError("Cannot load simulator destination helpers")
+simulator = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(simulator)
+
+
+def find_simulator(
+    simctl_data: Dict[str, Any],
+    name: str,
+    device_type: str,
+    runtime: str,
+) -> Optional[Tuple[str, str]]:
+    matches = [device for device in simctl_data.get("devices", {}).get(runtime, [])
+               if device.get("isAvailable") is True and device.get("name") == name
+               and device.get("deviceTypeIdentifier") == device_type and device.get("udid")]
+    if len(matches) > 1:
+        raise RuntimeError(f"Multiple dedicated simulators named {name!r}; resolve the ambiguity in Xcode.")
+    return (matches[0]["udid"], matches[0]["state"]) if matches else None
+
+
+def resolve_only_filter(ios_root: Path, only: str) -> List[str]:
+    if "/" in only:
+        target = only if only.startswith("SubspaceUITests/") else f"SubspaceUITests/{only}"
+        return [f"-only-testing:{target}"]
+    if only.startswith("test_"):
+        captures_dir = ios_root / "SubspaceUITests" / "Captures"
+        for swift_file in sorted(captures_dir.glob("*.swift")):
+            text = swift_file.read_text()
+            if re.search(rf"\bfunc\s+{re.escape(only)}\b", text):
+                class_match = re.search(r"\bclass\s+(\w+)\s*:", text)
+                if class_match:
+                    return [f"-only-testing:SubspaceUITests/{class_match.group(1)}/{only}"]
+        raise RuntimeError(f"Could not find capture test method {only!r} under SubspaceUITests/Captures.")
+    return [f"-only-testing:SubspaceUITests/{only}"]
+
+
+def shot_name(attachment: Dict[str, Any]) -> str:
+    raw = attachment.get("suggestedHumanReadableName") or attachment.get("exportedFileName") or "shot"
+    stem = Path(raw).stem
+    # xcresulttool appends _<index>_<uuid> to attachment names in some Xcode versions.
+    stem = re.sub(r"_\d+_[0-9A-Fa-f-]{8,}$", "", stem)
+    cleaned = re.sub(r"[^a-zA-Z0-9._-]+", "-", stem).strip("-")
+    return cleaned or "shot"
+
+
+def image_dimensions(path: Path) -> Tuple[int, int]:
+    result = subprocess.run(
+        ["sips", "-g", "pixelWidth", "-g", "pixelHeight", str(path)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    width = re.search(r"pixelWidth:\s*(\d+)", result.stdout)
+    height = re.search(r"pixelHeight:\s*(\d+)", result.stdout)
+    if not width or not height:
+        raise RuntimeError(f"Could not read PNG width: {path}")
+    return int(width.group(1)), int(height.group(1))
+
+
+def verify_orientation(path: Path, device_label: str) -> None:
+    width, height = image_dimensions(path)
+    if device_label == "ipad" and width <= height:
+        raise RuntimeError(f"iPad PNG is not landscape: {path}")
+    if device_label == "iphone" and height <= width:
+        raise RuntimeError(f"iPhone PNG is not portrait: {path}")
+
+
+def strip_png_exif(path: Path) -> None:
+    data = path.read_bytes()
+    if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise RuntimeError(f"Invalid PNG: {path}")
+    chunks = [data[:8]]
+    position = 8
+    while position < len(data):
+        if position + 12 > len(data):
+            raise RuntimeError(f"Truncated PNG: {path}")
+        end = position + 12 + int.from_bytes(data[position:position + 4], "big")
+        if end > len(data):
+            raise RuntimeError(f"Truncated PNG: {path}")
+        if data[position + 4:position + 8] != b"eXIf":
+            chunks.append(data[position:end])
+        position = end
+    path.write_bytes(b"".join(chunks))
+
+
+def normalise_orientation(path: Path, device_label: str) -> None:
+    strip_png_exif(path)
+    width, height = image_dimensions(path)
+    if device_label == "ipad" and width < height:
+        subprocess.run(["sips", "--rotate", "270", str(path)], check=True, capture_output=True, text=True)
+        # sips writes EXIF orientation again; resizing must not apply it twice.
+        strip_png_exif(path)
+    verify_orientation(path, device_label)
+
+
+def downscale_if_needed(path: Path) -> None:
+    width, _ = image_dimensions(path)
+    if width > MAX_WIDTH_PX:
+        subprocess.run(
+            ["sips", "--resampleWidth", str(MAX_WIDTH_PX), str(path)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        strip_png_exif(path)
+        if image_dimensions(path)[0] > MAX_WIDTH_PX:
+            raise RuntimeError(f"PNG exceeds the width limit or has unreadable width: {path}")
+
+
+def capture_device(
+    ios_root: Path,
+    out_dir: Path,
+    device_label: str,
+    udid: str,
+    initial_state: str,
+    appearance: str,
+    only_args: List[str],
+    work_dir: Path,
+) -> List[Path]:
+    booted_here = False
+    previous_appearance = None
+    result_bundle = work_dir / f"{device_label}.xcresult"
+    try:
+        if initial_state != "Booted":
+            subprocess.run(["xcrun", "simctl", "boot", udid], check=True)
+            booted_here = True
+        subprocess.run(["xcrun", "simctl", "bootstatus", udid, "-b"], check=True)
+        previous_appearance = subprocess.check_output(
+            ["xcrun", "simctl", "ui", udid, "appearance"], text=True
+        ).strip()
+        installed = subprocess.run(
+            ["xcrun", "simctl", "get_app_container", udid, "com.example.subspace"],
+            capture_output=True,
+        )
+        if installed.returncode == 0:
+            subprocess.run(["xcrun", "simctl", "uninstall", udid, "com.example.subspace"], check=True)
+        subprocess.run(["xcrun", "simctl", "ui", udid, "appearance", appearance], check=True)
+        subprocess.run(
+            [
+                "xcrun",
+                "simctl",
+                "status_bar",
+                udid,
+                "override",
+                "--time",
+                "9:41",
+                "--batteryLevel",
+                "100",
+                "--cellularBars",
+                "4",
+                "--wifiBars",
+                "3",
+            ],
+            check=True,
+        )
+
+        export_dir = work_dir / f"{device_label}-attachments"
+        export_dir.mkdir(parents=True, exist_ok=True)
+
+        cmd = [
+            "xcodebuild",
+            "-project",
+            "Subspace.xcodeproj",
+            "-scheme",
+            "Subspace",
+            "-derivedDataPath",
+            "DerivedData",
+            "CODE_SIGNING_ALLOWED=NO",
+            "ARCHS=arm64",
+            "SUBSPACE_BUNDLE_IDENTIFIER=com.example.subspace",
+            "-destination",
+            f"platform=iOS Simulator,id={udid}",
+            "-testPlan",
+            "Capture",
+            "-resultBundlePath",
+            str(result_bundle),
+            *only_args,
+            "test",
+        ]
+        env = os.environ.copy()
+        env["TEST_RUNNER_SUBSPACE_CAPTURE_DEVICE"] = device_label
+        subprocess.run(cmd, cwd=ios_root, env=env, check=True)
+
+        subprocess.run(
+            [
+                "xcrun",
+                "xcresulttool",
+                "export",
+                "attachments",
+                "--path",
+                str(result_bundle),
+                "--output-path",
+                str(export_dir),
+            ],
+            check=True,
+        )
+
+        manifest_path = export_dir / "manifest.json"
+        if not manifest_path.is_file():
+            raise RuntimeError(f"Expected attachment manifest at {manifest_path}")
+        manifest = json.loads(manifest_path.read_text())
+
+        written: List[Path] = []
+        for test_entry in manifest:
+            for attachment in test_entry.get("attachments", []):
+                exported_name = attachment.get("exportedFileName")
+                if not exported_name:
+                    continue
+                src = export_dir / exported_name
+                if src.suffix.lower() != ".png" or not src.is_file():
+                    continue
+                name = shot_name(attachment)
+                dest = out_dir / f"{device_label}-{name}.png"
+                if dest.exists():
+                    raise RuntimeError(f"Duplicate screenshot name: {dest.name}")
+                shutil.copy2(src, dest)
+                normalise_orientation(dest, device_label)
+                downscale_if_needed(dest)
+                verify_orientation(dest, device_label)
+                written.append(dest)
+        if not written:
+            raise RuntimeError(f"No PNG screenshots exported for {device_label}.")
+        return written
+    except subprocess.CalledProcessError as error:
+        raise RuntimeError(
+            f"Command failed for {device_label} ({udid}): {error.cmd!r}; "
+            f"exit {error.returncode}; result bundle: {result_bundle}"
+        ) from error
+    except RuntimeError as error:
+        raise RuntimeError(
+            f"{device_label} ({udid}): {error}; result bundle: {result_bundle}"
+        ) from error
+    finally:
+        if booted_here or initial_state == "Booted":
+            subprocess.run(["xcrun", "simctl", "status_bar", udid, "clear"], check=False)
+        if previous_appearance in ("light", "dark"):
+            subprocess.run(["xcrun", "simctl", "ui", udid, "appearance", previous_appearance], check=False)
+        if booted_here:
+            subprocess.run(["xcrun", "simctl", "shutdown", udid], check=False)
+
+
+def main() -> int:
+    out = os.environ.get("OUT", "")
+    only = os.environ.get("ONLY", "")
+    appearance = os.environ.get("APPEARANCE", "") or "light"
+    if not out.strip():
+        print("OUT must not be empty. Usage: make capture OUT=<dir> [ONLY=<filter>]", file=sys.stderr)
+        return 2
+    if appearance not in ("light", "dark"):
+        print("APPEARANCE must be light or dark.", file=sys.stderr)
+        return 2
+    ios_root = Path(__file__).resolve().parents[1]
+    out_dir = Path(out).expanduser()
+    if not out_dir.is_absolute():
+        out_dir = Path.cwd() / out_dir
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if any(out_dir.iterdir()):
+        print(f"OUT must be empty: {out_dir}", file=sys.stderr)
+        return 1
+    work_dir = Path(tempfile.mkdtemp(prefix="subspace-ios-capture-"))
+    try:
+        sdk_version = subprocess.check_output(
+            ["xcrun", "--sdk", "iphonesimulator", "--show-sdk-version"], text=True
+        ).strip()
+        runtimes = json.loads(subprocess.check_output(
+            ["xcrun", "simctl", "list", "runtimes", "-j"], text=True
+        ))["runtimes"]
+        eligible = [r for r in runtimes if r.get("isAvailable") and
+                    simulator.runtime_version(r["identifier"]) is not None and
+                    simulator.compare_versions(simulator.runtime_version(r["identifier"]),
+                                               simulator.parse_version(simulator.MINIMUM_IOS_VERSION)) >= 0 and
+                    simulator.compare_versions(simulator.runtime_version(r["identifier"]),
+                                               simulator.parse_version(sdk_version)) <= 0]
+        if not eligible:
+            raise RuntimeError("No compatible iOS simulator runtime is installed.")
+        runtime = max(eligible, key=lambda r: simulator.version_key(simulator.runtime_version(r["identifier"])))["identifier"]
+        simctl_data = json.loads(subprocess.check_output(
+            ["xcrun", "simctl", "list", "devices", "available", "-j"], text=True
+        ))
+        only_args = resolve_only_filter(ios_root, only) if only else []
+        all_files: List[Path] = []
+        for label, name, device_type in [
+            ("iphone", "Subspace Capture iPhone", "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro"),
+            ("ipad", "Subspace Capture iPad", "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-12GB"),
+        ]:
+            found = find_simulator(simctl_data, name, device_type, runtime)
+            if found:
+                udid, state = found
+            else:
+                udid = subprocess.check_output(
+                    ["xcrun", "simctl", "create", name, device_type, runtime], text=True
+                ).strip()
+                state = "Shutdown"
+            files = capture_device(
+                ios_root=ios_root,
+                out_dir=out_dir,
+                device_label=label,
+                udid=udid,
+                initial_state=state,
+                appearance=appearance,
+                only_args=only_args,
+                work_dir=work_dir,
+            )
+            all_files.extend(files)
+    except (RuntimeError, subprocess.CalledProcessError, OSError, ValueError) as error:
+        print(f"Capture failed: {error}. Results retained at {work_dir}", file=sys.stderr)
+        return 1
+    shutil.rmtree(work_dir)
+    for path in all_files:
+        print(path)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
