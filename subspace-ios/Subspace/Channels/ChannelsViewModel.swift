@@ -153,4 +153,10 @@ final class ChannelsViewModel {
             self.error = "Could not mark the conversation as read."
         }
     }
+
+    #if DEBUG
+    func injectLine(in bufferID: String) {
+        (service as? FakeChannelsService)?.injectLine(in: bufferID)
+    }
+    #endif
 }

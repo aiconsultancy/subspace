@@ -6,9 +6,6 @@ struct ChannelsView: View {
     @State private var actionText = ""
     @FocusState private var composerFocused: Bool
     private let urlOpener: any ChannelURLOpener
-    #if DEBUG
-    private let fake: FakeChannelsService?
-    #endif
 
     private struct NetworkAction: Identifiable {
         enum Kind { case join, query }
@@ -21,9 +18,6 @@ struct ChannelsView: View {
     init(service: any ChannelsService, urlOpener: any ChannelURLOpener = SystemChannelURLOpener()) {
         _model = State(initialValue: ChannelsViewModel(service: service))
         self.urlOpener = urlOpener
-        #if DEBUG
-        self.fake = service as? FakeChannelsService
-        #endif
     }
 
     var body: some View {
@@ -56,7 +50,7 @@ struct ChannelsView: View {
             if let buffer = model.selectedBuffer {
                 TranscriptView(buffer: buffer, model: model, composerFocused: $composerFocused, injectIncoming: {
                     #if DEBUG
-                    fake?.injectLine(in: buffer.id)
+                    model.injectLine(in: buffer.id)
                     #endif
                 })
                     .id(buffer.id)
@@ -142,7 +136,6 @@ private struct TranscriptView: View {
     @Bindable var model: ChannelsViewModel
     var composerFocused: FocusState<Bool>.Binding
     let injectIncoming: () -> Void
-    @State private var visibleLine: String?
     @State private var nearBottom = true
     @State private var bottomVisible = false
 
@@ -171,7 +164,7 @@ private struct TranscriptView: View {
                     .scrollTargetLayout()
                     .padding()
                 }
-                .scrollPosition(id: $visibleLine, anchor: .top)
+                .defaultScrollAnchor(.bottom, for: .initialOffset)
                 .onScrollGeometryChange(for: Bool.self) { geometry in
                     geometry.contentSize.height - geometry.visibleRect.maxY < 80
                 } action: { _, value in
@@ -203,7 +196,6 @@ private struct TranscriptView: View {
             if ProcessInfo.processInfo.arguments.contains("-channels-scroll-testing") {
                 HStack {
                     Text("Unread \(buffer.unread), mentions \(buffer.mentions)")
-                        .accessibilityIdentifier("channel-test-counts")
                     Button("Inject incoming", action: injectIncoming)
                 }
             }
