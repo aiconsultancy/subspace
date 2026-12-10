@@ -19,14 +19,17 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use subspace_mobile_core::channels::{
-    ChannelsChange, ChannelsClient, ChannelsObserver, ChannelsSnapshot, IrcConnectionStatus,
-    IrcLineAnchor, IrcNetworkConfig, IrcSendOutcome, IrcTarget, NetworkPath,
+    ChannelsChange, ChannelsClient, ChannelsError, ChannelsObserver, ChannelsSnapshot,
+    IrcConnectionStatus, IrcLineAnchor, IrcNetworkConfig, IrcSendOutcome, IrcTarget, NetworkPath,
 };
 use tear_host::{
     Choice, Failure, Host, HostCtx, Hosts, Sent, Test, TestInfo, World, parallel_round, serve_tests,
 };
 
-const BUG: &str = "drop-pending-on-reconfigure";
+/// The planted bug `--plant-bug` turns on: a window ignores its anchor.
+const BUG: &str = "window-ignores-anchor";
+/// The bug `--bug-name` plants instead: a reconfigure leaves a held send pending.
+const BUG_PENDING: &str = "drop-pending-on-reconfigure";
 const NETWORK: &str = "local";
 const CHANNEL: &str = "#general";
 /// The text of the one send the reconfigure action holds pending.
@@ -36,7 +39,7 @@ const STALL: Duration = Duration::from_secs(10);
 /// Longest the held send may take to settle once the network reconfigures.
 const SETTLE: Duration = Duration::from_secs(2);
 /// Longest the reconfigure action waits for the network and the held send to be ready.
-const READY: Duration = Duration::from_secs(5);
+const READY: Duration = Duration::from_secs(2);
 /// Most lines one `lines` window returns.
 const WINDOW: u32 = 500;
 
@@ -61,6 +64,7 @@ pub enum ChannelsAction {
     Disconnect,
     Join,
     ReconfigureWithHeldSend,
+    AnchoredWindow,
     Shutdown,
 }
 
@@ -230,6 +234,16 @@ fn guarded<T: Send + 'static>(
         .map_err(|_| Failure::assert("no-deadlock", format!("{name} did not return")))
 }
 
+/// The newest line's seq in the joined channel's buffer, if it holds any line.
+fn newest_seq(client: &ChannelsClient, buffer: u64) -> Option<i64> {
+    client
+        .snapshot()
+        .buffers
+        .iter()
+        .find(|candidate| candidate.id == buffer)
+        .and_then(|candidate| candidate.newest_seq)
+}
+
 fn channel_key() -> IrcTarget {
     IrcTarget::Channel {
         name: CHANNEL.to_owned(),
@@ -259,6 +273,18 @@ fn ready(client: &ChannelsClient) -> bool {
     connected && joined
 }
 
+/// Polls `find` until it yields a value or `READY` passes.
+fn wait_for<T>(find: impl Fn() -> Option<T>) -> Option<T> {
+    let deadline = Instant::now() + READY;
+    while Instant::now() < deadline {
+        if let Some(found) = find() {
+            return Some(found);
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    find()
+}
+
 /// Polls `condition` until it holds or `READY` passes.
 fn within_ready(condition: impl Fn() -> bool) -> bool {
     let deadline = Instant::now() + READY;
@@ -280,6 +306,8 @@ pub struct ChannelsApp {
     /// The network's last configuration, held across each configure so a reconfigure
     /// always changes it. None when the network is removed.
     configured: Mutex<Option<Config>>,
+    /// Set by a shutdown, so later waits return at once instead of timing out a round.
+    stopped: AtomicBool,
 }
 
 impl ChannelsApp {
@@ -386,7 +414,9 @@ impl ChannelsApp {
                 Ok(ChannelsReply::error(result.err()))
             }
             ChannelsAction::ReconfigureWithHeldSend => self.reconfigure_with_held_send(),
+            ChannelsAction::AnchoredWindow => self.anchored_window(),
             ChannelsAction::Shutdown => {
+                self.stopped.store(true, Ordering::SeqCst);
                 guarded("shutdown", move || client.shutdown())?;
                 Ok(ChannelsReply::error(None::<String>))
             }
@@ -424,9 +454,37 @@ impl ChannelsApp {
         })
     }
 
+    /// Reads the lines before the newest one. A correct window holds none at or after that anchor.
+    fn anchored_window(&self) -> Result<ChannelsReply, Failure> {
+        let Some((buffer, newest)) = wait_for(|| {
+            let buffer = buffer_id(&self.client)?;
+            Some((buffer, newest_seq(&self.client, buffer)?))
+        }) else {
+            return Ok(ChannelsReply::outcome("skipped"));
+        };
+        let client = Arc::clone(&self.client);
+        let window = guarded("lines", move || {
+            client.lines(buffer, IrcLineAnchor::Before { seq: newest }, WINDOW)
+        })?;
+        Ok(match window {
+            Ok(lines) if lines.iter().all(|line| line.seq < newest) => {
+                ChannelsReply::outcome("window-ok")
+            }
+            Ok(_) => ChannelsReply::outcome("window-leaked"),
+            // A network removed by a concurrent configure takes its buffers with it.
+            Err(ChannelsError::BufferNotFound | ChannelsError::RuntimeStopped) => {
+                ChannelsReply::outcome("skipped")
+            }
+            Err(error) => ChannelsReply::error(Some(error)),
+        })
+    }
+
     /// Holds a send pending, reconfigures the network so the client must retire it, and checks the
     /// send settles. The network config alternates, so every reconfigure changes the generation.
     fn reconfigure_with_held_send(&self) -> Result<ChannelsReply, Failure> {
+        if self.stopped.load(Ordering::SeqCst) {
+            return Ok(ChannelsReply::outcome("skipped"));
+        }
         let Some(_) = buffer_id(&self.client) else {
             return Ok(ChannelsReply::no_buffer());
         };
@@ -495,8 +553,8 @@ impl Host for ChannelsHost {
     fn open(&self, ctx: &HostCtx) -> Result<ChannelsApp, Failure> {
         let client =
             ChannelsClient::new().map_err(|e| Failure::assert("client", format!("{e:?}")))?;
-        if ctx.bug.as_deref() == Some(BUG) {
-            client.plant_fault(BUG);
+        if let Some(bug @ (BUG | BUG_PENDING)) = ctx.bug.as_deref() {
+            client.plant_fault(bug);
         }
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -510,6 +568,7 @@ impl Host for ChannelsHost {
             irc: Arc::new(irc),
             observed: Arc::new(AtomicUsize::new(0)),
             configured: Mutex::new(None),
+            stopped: AtomicBool::new(false),
         })
     }
 
@@ -588,6 +647,7 @@ impl Test for ChannelsTest {
             Choice::exact(ChannelsAction::Disconnect),
             Choice::exact(ChannelsAction::Join),
             Choice::exact(ChannelsAction::ReconfigureWithHeldSend).weight(2),
+            Choice::exact(ChannelsAction::AnchoredWindow).weight(2),
             Choice::exact(ChannelsAction::Shutdown),
         ]
     }
@@ -625,6 +685,15 @@ impl Test for ChannelsTest {
                     return Err(Failure::assert(
                         "held-send-settles",
                         format!("a held send through a reconfigure answered {reply:?}"),
+                    ));
+                }
+            },
+            ChannelsAction::AnchoredWindow => match reply.outcome.as_deref() {
+                Some("window-ok" | "skipped" | "no-buffer") => {}
+                _ => {
+                    return Err(Failure::assert(
+                        "window-anchor",
+                        format!("a window before the newest line leaked it: {reply:?}"),
                     ));
                 }
             },

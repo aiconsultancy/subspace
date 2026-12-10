@@ -943,6 +943,12 @@ impl ChannelsClient {
     ) -> Result<Vec<IrcTranscriptLine>, ChannelsError> {
         let key = self.buffer_key(buffer)?;
         let limit = limit.min(MAX_LINE_WINDOW) as usize;
+        #[cfg(feature = "tear-faults")]
+        let anchor = if self.fault_planted("window-ignores-anchor") {
+            IrcLineAnchor::Newest
+        } else {
+            anchor
+        };
         let Ok(model) = self.inner.model.lock() else {
             return Err(ChannelsError::RuntimeStopped);
         };
