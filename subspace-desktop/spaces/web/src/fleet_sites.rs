@@ -78,7 +78,7 @@ impl Service {
             ("agentsview", "AgentsView"),
             ("fleet-cliproxyapi", "CLIProxyAPI"),
             ("fleet-previews", "Previews"),
-            ("officer-code", "OfficerCode"),
+            ("officer-code", "OpenCode"),
         ];
         IDENTITIES[self as usize]
     }

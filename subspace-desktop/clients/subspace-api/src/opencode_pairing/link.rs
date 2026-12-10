@@ -9,20 +9,20 @@ const ENCODED_CODE_LENGTH: usize = 43;
 
 #[derive(Deserialize)]
 pub struct OpenCodePairingOffer {
-    officers: Vec<OfferedOfficer>,
+    officers: Vec<OpenCodePairingShip>,
 }
 
 #[derive(Deserialize)]
-struct OfferedOfficer {
-    name: String,
+pub struct OpenCodePairingShip {
+    pub name: String,
+    pub origin: String,
+    #[serde(default)]
+    pub crew: Vec<String>,
 }
 
 impl OpenCodePairingOffer {
-    pub fn officer_names(self) -> Vec<String> {
+    pub fn ships(self) -> Vec<OpenCodePairingShip> {
         self.officers
-            .into_iter()
-            .map(|officer| officer.name)
-            .collect()
     }
 }
 

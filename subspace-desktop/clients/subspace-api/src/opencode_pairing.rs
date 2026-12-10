@@ -3,8 +3,8 @@ use subspace_framework::core::Secret;
 use crate::{Client, Error, transport};
 
 mod link;
-pub use link::OpenCodePairingOffer;
 use link::{Invite, validate_request};
+pub use link::{OpenCodePairingOffer, OpenCodePairingShip};
 
 const RESOURCE: &str = "opencode-pairings";
 

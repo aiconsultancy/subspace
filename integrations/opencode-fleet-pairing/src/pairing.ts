@@ -10,6 +10,10 @@ const Server = Schema.Struct({
   name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(100)),
   origin: Schema.String,
   password: Schema.String.check(Schema.isPattern(password)),
+  crew: Schema.optional(
+    Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(100)))
+      .check(Schema.isMaxLength(64)),
+  ),
 });
 
 export const PairedFleet = Schema.Struct({
@@ -56,7 +60,7 @@ export async function redeemFleet(
   send: (url: string, init: RequestInit) => Promise<Response> = fetch,
 ) {
   const parsed = pairingLink(link);
-  if (!parsed) throw new Error("Paste a fleet pairing link from OfficerCode.");
+  if (!parsed) throw new Error("Paste a fleet pairing link from OpenCode in Subspace.");
   let response: Response;
   try {
     response = await send(parsed.endpoint, {
@@ -70,7 +74,7 @@ export async function redeemFleet(
   } catch {
     throw new Error("Could not reach the Subspace API. Check your fleet network connection.");
   }
-  if (response.status === 404) throw new Error("This link has expired or been used. Copy a new one in OfficerCode.");
+  if (response.status === 404) throw new Error("This link has expired or been used. Copy a new one in OpenCode in Subspace.");
   if (!response.ok) throw new Error("Subspace could not pair this fleet.");
   const result = validateFleet(await response.json().catch(() => undefined));
   if (!result) throw new Error("Subspace returned invalid fleet connection details.");

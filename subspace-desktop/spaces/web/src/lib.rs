@@ -462,7 +462,7 @@ impl WebBoard {
         let tokens = Tokens::current(cx);
         if let Some(service) = self.fleet_site.filter(|_| self.start.url.is_empty()) {
             let hint = match service {
-                fleet_sites::Service::OfficerCode => "No OfficerCode routes are configured.",
+                fleet_sites::Service::OfficerCode => "No OpenCode ships are configured.",
                 fleet_sites::Service::AgentsView
                 | fleet_sites::Service::CliProxyApi
                 | fleet_sites::Service::Previews => {

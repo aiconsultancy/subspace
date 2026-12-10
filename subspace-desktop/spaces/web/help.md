@@ -35,14 +35,14 @@ the permissions its manifest asks for allowed; you can turn any of them off
 there. To hide it, turn it off in Settings. Removing it under **Web Spaces**
 only resets it: it comes back at the next start.
 
-On macOS, a paired fleet administrator can open **OfficerCode** when the fleet
+On macOS, a paired fleet administrator can open **OpenCode** when the fleet
 profile includes OpenCode routes. If more than one fleet has routes, choose
-one from the **Fleet** dropdown in OfficerCode's toolbar or use **Switch
-OfficerCode to fleet** in the command palette. One configured fleet opens
-directly. Choose an officer from the toolbar or the command palette to open
-their OpenCode sessions. No initiative or other Space is required. See the
-[OfficerCode setup guide](../../../docs/headscale.md#officercode) for fleet
-installation and private routes.
+one from the **Fleet** dropdown or use **Switch OpenCode to fleet** in the
+command palette. One configured fleet opens directly. Use **Ship** to show
+the selected ship's officer and crew sessions. Where the fleet publishes a
+crew roster, **Crew** lists the names on that ship. **Pair OpenCode Desktop…**
+creates one link for all the ships offered by that fleet.
+[OpenCode setup guide](../../../docs/headscale.md#officercode).
 
 In **CLIProxyAPI**, use the **Fleet** menu to switch between fleets assigned
 to the current initiative that offer the management panel. Every fleet uses

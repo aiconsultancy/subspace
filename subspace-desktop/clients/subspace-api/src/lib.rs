@@ -65,7 +65,7 @@ pub use native::{
     api_base, configure_api_origin, configure_nett_origin, configured_api_origin,
     signed_in_generation, use_native_account_credentials, use_token_renewal,
 };
-pub use opencode_pairing::OpenCodePairingOffer;
+pub use opencode_pairing::{OpenCodePairingOffer, OpenCodePairingShip};
 pub use query::{DecisionQuery, IssueQuery, MAX_DECISION_PAGE_SIZE, PageRequest};
 use serde::de::DeserializeOwned;
 use subspace_client_route::Route;

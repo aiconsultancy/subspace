@@ -23,10 +23,11 @@ Restart OpenCode Desktop to load the extension from the local OpenCode server.
 }
 ```
 
-In OfficerCode, choose **Pair OpenCode Desktop…** and copy the fleet's link.
+In Subspace, open **OpenCode**, choose **Pair OpenCode Desktop…** and copy the fleet's link.
 Paste it into **Pair a Subspace fleet…** in OpenCode Desktop. Confirm the
-Subspace API origin shown in the dialog. A successful pairing adds the
-officers under **Servers**, so each opens against its own private origin.
+Subspace API origin shown in the dialog. One pairing adds each ship under
+**Servers**. Select a ship to see the officer and crew sessions on its own
+private OpenCode server.
 
 The extension redeems the code in the desktop main process and seals the
 returned per-officer passwords using the operating system credential store.

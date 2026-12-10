@@ -91,7 +91,7 @@ export default Plugin.define({
     const add = async () => {
       const link = await ctx.dialogs.prompt({
         title: "Pair a Subspace fleet",
-        description: "Paste the fleet pairing link from OfficerCode.",
+        description: "Paste the fleet pairing link from OpenCode in Subspace.",
         placeholder: "Fleet pairing link",
         secret: true,
         submit: "Continue",
@@ -101,17 +101,17 @@ export default Plugin.define({
       const api = client();
       if (!parsed || !api) {
         ctx.toast.show({ variant: "error", title: "Could not pair fleet",
-          description: !parsed ? "Copy a fleet pairing link in OfficerCode." : "The pairing extension is unavailable." });
+          description: !parsed ? "Copy a fleet pairing link in OpenCode in Subspace." : "The pairing extension is unavailable." });
         return;
       }
       if (!await ctx.dialogs.confirm({
         title: "Connect to this fleet?",
-        description: `OpenCode will add the officers offered by ${parsed.origin}.`,
+        description: `OpenCode will add the ships offered by ${parsed.origin}, including access to their crew sessions.`,
         confirm: "Pair fleet",
       })) return;
       try {
         const count = await api.pair(link);
-        ctx.toast.show({ variant: "success", title: count === 1 ? "One officer added" : `${count} officers added` });
+        ctx.toast.show({ variant: "success", title: count === 1 ? "One ship paired" : `${count} ships paired` });
       } catch (error) {
         ctx.toast.show({ variant: "error", title: "Could not pair fleet",
           description: error instanceof Error ? error.message : undefined });
@@ -141,13 +141,13 @@ export default Plugin.define({
           fleet.servers.map((officer) => ({
             id: officerId(fleet, officer.id),
             name: officer.name,
-            label: "Subspace",
+            label: officer.crew?.length ? `${officer.crew.length} crew` : "Subspace",
             state: "ready",
             http: { url: officer.origin, password: officer.password },
             remove: async () => {
               if (await ctx.dialogs.confirm({
                 title: "Remove this fleet from OpenCode?",
-                description: "This removes every officer added by this pairing on this device.",
+                description: "This removes every ship added by this pairing on this device.",
                 confirm: "Remove fleet",
               })) await api?.forget(fleet.key);
             },

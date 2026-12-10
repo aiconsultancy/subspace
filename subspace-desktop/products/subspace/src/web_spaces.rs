@@ -111,7 +111,7 @@ fn private_registrations(config: &Config) -> impl Iterator<Item = BoardRegistrat
     })
     .map(|service| {
         let description = if service == Service::OfficerCode {
-            "Open an officer's private OpenCode sessions"
+            "Browse officer and crew sessions by ship"
         } else {
             "A private service on the selected initiative’s fleet"
         };

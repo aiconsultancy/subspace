@@ -15,6 +15,7 @@ function paired() {
       id: `officer-code-${id}`,
       name: id,
       origin: `https://${id}.fleet.example.test`,
+      ...(id === "aster" && { crew: ["Aster Pilot", "Aster Engineer"] }),
       password: `sp1.${pairingId.replaceAll("-", "")}.${String(index).repeat(43)}`,
     })),
   };
@@ -30,6 +31,9 @@ test("redeems one fleet code without putting it in the request URL", async () =>
   });
   expect(result.key).toBe(`https://api.example.test/${fleetId}`);
   expect(result.servers).toHaveLength(5);
+  expect(result.servers.map(({ crew }) => crew)).toEqual([
+    ["Aster Pilot", "Aster Engineer"], undefined, undefined, undefined, undefined,
+  ]);
 });
 
 test("rejects untrusted link forms and invalid bundles", () => {

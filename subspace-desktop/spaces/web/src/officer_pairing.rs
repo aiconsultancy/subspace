@@ -2,10 +2,11 @@
 
 use gpui_kit::component::{Disableable as _, menu::PopupMenuItem};
 use gpui_kit::{AnyElement, AppContext as _, ClipboardItem, Context, IntoElement as _};
-use subspace_api_client::{Client, signed_in_generation};
+use subspace_api_client::{Client, OpenCodePairingShip, signed_in_generation};
 use subspace_framework::dashboard::action::{Intent, action_button};
 use subspace_framework::dashboard::anchored;
 use subspace_framework::lucide::IconName;
+use url::Url;
 
 use crate::{WebBoard, fleet_picker, fleet_sites::Service};
 
@@ -20,7 +21,7 @@ struct Scope {
 pub(crate) struct Pairing {
     scope: Option<Scope>,
     revision: u64,
-    names: Vec<String>,
+    ships: Vec<OpenCodePairingShip>,
     pending: bool,
     feedback: Option<&'static str>,
 }
@@ -28,6 +29,13 @@ pub(crate) struct Pairing {
 impl Pairing {
     fn is_current(&self, scope: &Scope) -> bool {
         self.scope.as_ref() == Some(scope) && signed_in_generation() == Some(scope.account)
+    }
+
+    fn ship(&self, address: &str) -> Option<&OpenCodePairingShip> {
+        let origin = Url::parse(address).ok()?.origin();
+        self.ships
+            .iter()
+            .find(|ship| Url::parse(&ship.origin).is_ok_and(|url| url.origin() == origin))
     }
 }
 
@@ -64,7 +72,7 @@ pub(crate) fn refresh(board: &mut WebBoard, fleet: Option<&str>, cx: &mut Contex
             if board.officer_pairing.is_current(&scope)
                 && let Ok(offer) = offer
             {
-                board.officer_pairing.names = offer.officer_names();
+                board.officer_pairing.ships = offer.ships();
                 cx.notify();
             }
         });
@@ -75,10 +83,10 @@ pub(crate) fn refresh(board: &mut WebBoard, fleet: Option<&str>, cx: &mut Contex
 pub(crate) fn control(board: &WebBoard, cx: &mut Context<WebBoard>) -> Option<AnyElement> {
     let pairing = &board.officer_pairing;
     let scope = pairing.scope.as_ref()?.clone();
-    if pairing.names.is_empty() || !pairing.is_current(&scope) {
+    if pairing.ships.is_empty() || !pairing.is_current(&scope) {
         return None;
     }
-    let names = pairing.names.clone();
+    let names: Vec<_> = pairing.ships.iter().map(ship_label).collect();
     let owner = cx.weak_entity();
     let label = if pairing.pending {
         "Creating pairing link…"
@@ -99,8 +107,8 @@ pub(crate) fn control(board: &WebBoard, cx: &mut Context<WebBoard>) -> Option<An
             let owner = owner.clone();
             let scope = scope.clone();
             let copy_label = match names.len() {
-                1 => "Copy link for one officer".to_owned(),
-                count => format!("Copy link for {count} officers"),
+                1 => "Copy link for one ship".to_owned(),
+                count => format!("Copy link for {count} ships"),
             };
             let menu = menu
                 .item(PopupMenuItem::new(copy_label).on_click(move |_, _, cx| {
@@ -113,6 +121,81 @@ pub(crate) fn control(board: &WebBoard, cx: &mut Context<WebBoard>) -> Option<An
         })
         .into_any_element(),
     )
+}
+
+fn ship_label(ship: &OpenCodePairingShip) -> String {
+    if ship.crew.is_empty() {
+        return ship.name.clone();
+    }
+    format!("{} · {} crew", ship.name, ship.crew.len())
+}
+
+pub(crate) fn crew(
+    board: &WebBoard,
+    ship_origin: Option<&str>,
+    cx: &mut Context<WebBoard>,
+) -> Option<AnyElement> {
+    let pairing = &board.officer_pairing;
+    let scope = pairing.scope.as_ref()?;
+    if !pairing.is_current(scope) {
+        return None;
+    }
+    let origin = ship_origin?;
+    let ship = pairing.ship(origin)?;
+    if ship.crew.is_empty() {
+        return None;
+    }
+    let names = ship.crew.clone();
+    let owner = cx.weak_entity();
+    let button = action_button(
+        "opencode-ship-crew",
+        Intent::Neutral,
+        Some(IconName::Users),
+        format!("Crew ({})", names.len()),
+    )
+    .accessibility_label(format!("Crew on {}", ship.name))
+    .dropdown_caret(true);
+    Some(
+        anchored::dropdown_menu(button, move |menu, window, cx| {
+            fleet_picker::cover(&owner, WebBoard::set_native_menu, window, cx);
+            names.iter().fold(menu, |menu, name| {
+                menu.item(PopupMenuItem::new(name.clone()).disabled(true))
+            })
+        })
+        .into_any_element(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crew_is_scoped_to_the_selected_ship() {
+        let pairing = Pairing {
+            ships: [
+                ("Atlas", "https://atlas.example.test", "Aster"),
+                ("Beacon", "https://beacon.example.test", "Birch"),
+            ]
+            .into_iter()
+            .map(|(name, origin, member)| OpenCodePairingShip {
+                name: name.into(),
+                origin: origin.into(),
+                crew: vec![member.into()],
+            })
+            .collect(),
+            ..Pairing::default()
+        };
+        assert_eq!(
+            pairing.ship("https://atlas.example.test/").unwrap().crew,
+            ["Aster"]
+        );
+        assert_eq!(
+            pairing.ship("https://beacon.example.test").unwrap().crew,
+            ["Birch"]
+        );
+        assert!(pairing.ship("https://unavailable.example.test").is_none());
+    }
 }
 
 fn issue(board: &mut WebBoard, scope: Scope, cx: &mut Context<WebBoard>) {
