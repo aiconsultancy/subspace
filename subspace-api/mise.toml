@@ -1,0 +1,12 @@
+# The API's pinned Bun and its Tear model-test tasks. `package.json` owns the
+# commands; this file pins the toolchain CI installs and lets `mise run` invoke
+# the same commands.
+
+[tools]
+bun = "1.4.4"
+
+[tasks.test-tear]
+run = 'TEAR_BUN="$(mise which bun)" bun run test:tear'
+
+[tasks.test-tear-deep]
+run = 'TEAR_BUN="$(mise which bun)" bun run test:tear:deep'
