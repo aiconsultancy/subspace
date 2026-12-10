@@ -1,6 +1,7 @@
 ## Summary
 
 <!-- What changed and why. Link the issue (NET-…) and the change record. -->
+<!-- Describe the change; put review findings and fixes only under **Reviews**. -->
 
 ## Checklist
 
@@ -42,7 +43,7 @@ Both independent reviews must clear the final head before merging. Fresh, isolat
 subagents and restricted CLI reviewers count, under the conditions in
 [Pull request review clearance](https://github.com/aiconsultancy/subspace/blob/main/AGENTS.md#pull-request-review-clearance).
 Record the model, method and effort actually used. If the second review uses a
-fallback model, add a one-line reason that neither of the other two was available.
+fallback model, add a one-line reason naming why neither of the other two was available.
 
 | Reviewer | Effort | Method | Target and merge base | Reviewed range and final head | Verdict | Findings and resolution |
 | --- | --- | --- | --- | --- | --- | --- |

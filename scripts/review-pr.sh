@@ -14,7 +14,8 @@
 # Options:
 #   --since <cleared-head>  review only commits added on top of a head that this
 #                           clone holds a clear receipt for
-#   --brief <file>          the PR description without its **Reviews** section; nothing else.
+#   --brief <file>          the PR description without its **Reviews** or **Thermo-nuclear review**
+#                           section; nothing else.
 #                           Passed to reviewers as untrusted data
 #   --effort <level>        effort for both reviewers: medium (default), high, xhigh or max
 #   --keep                  keep the scratch repository, snapshot and inputs
@@ -43,7 +44,7 @@ while [ $# -gt 0 ]; do
         --effort) effort="${2:?}"; shift 2 ;;
         --keep) keep=1; shift ;;
         --bootstrap) bootstrap=1; shift ;;
-        -h|--help) awk 'NR > 1 && /^#/ { print; next } NR > 1 { exit }' "$0"; exit 0 ;;
+        -h|--help) awk 'NR > 1 && /^#/ { print; next } NR > 1 { exit }' < "$0"; exit 0 ;;
         *) die "unknown argument: $1" ;;
     esac
 done
@@ -274,7 +275,7 @@ untrusted_header() {
     if [ -n "$binaries" ]; then printf 'Binary media changed (not shown): %s\n' "$(show "$binaries")"; fi
     if [ -n "$extra" ]; then
         echo
-        echo "Author notes (untrusted):"
+        echo "PR description (without Reviews) (untrusted):"
         sed 's/^/> /' "$extra"
     fi
 }

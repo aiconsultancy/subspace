@@ -210,43 +210,48 @@ two different models, each at medium effort or higher:
 The labels "first" and "second" name model choice, not order in time. The two
 reviews can run in either order.
 
-Either review may come from the agent that implemented the change. Each must
-run in a fresh, isolated reviewer session, a subagent or a restricted CLI
-process, under the same conditions as a third-party reviewer:
+Either or both reviews may come from the agent that implemented the change.
+Each must run in a fresh, isolated reviewer session, a subagent or a restricted
+CLI process, under the same conditions as a third-party reviewer:
 
 - no context from the implementation or from the other review;
 - a clean checkout or snapshot of the PR head, or the pinned diff alone, never
   the implementation worktree;
 - read-only tools;
 - only the PR material: the diff from pinned commits, the PR description
-  without its **Reviews** section, and the linked repository docs, meaning
-  files in the PR's checkout. A delta or fix-round review may see its own
-  earlier round's findings, but never the other review's;
+  without its **Reviews** or **Thermo-nuclear review** sections, and the linked
+  repository docs, meaning files in the PR's checkout. A delta or fix-round
+  review may see its own earlier round's findings, but never the other review's;
 - a prompt that holds only neutral review instructions and the PR material. It
   never summarises the implementation, the fixes or another review.
 
+The PR description and the committed files go to reviewers unchanged. Review
+findings and fix notes belong only under **Reviews**, not in the Summary, the
+checklist or the Thermo-nuclear review section, until both reviews clear.
+
 The helper's two reviewers meet these conditions when `--brief` is absent or
-holds only the PR description without its **Reviews** section.
+holds only the PR description without its **Reviews** or **Thermo-nuclear
+review** sections.
 
 Each reviewer must actually run an allowed model at a supported effort of
 medium or higher and inspect the PR diff. A fresh, isolated read-only subagent
 or restricted CLI reviewer counts.
 
 **The gate is the two model verdicts.** [`scripts/review-pr.sh`](scripts/review-pr.sh)
-is an optional helper. If the helper cannot launch a model, run that model
-through another read-only method. A launch error, timeout or missing receipt
+is an optional helper. If the helper cannot launch a model, run another allowed
+model under the pairing rules through another read-only method. A launch error, timeout or missing receipt
 affects only the helper's own run. Completed reviews recorded in the PR still
 count, and any critical or high findings still need resolution.
 
 ### Run and record the reviews
 
-- Give each reviewer the diff from the pinned commits and relevant files.
-  Disable external diff tools and text conversion when preparing a Git diff.
-  Have a person inspect any binary or submodule changes the reviewers cannot
-  read. Check for secrets before sharing review material.
-- Reviewers read and report findings only. Disable write tools and external
-  actions where the launcher supports those controls. Use an isolated session
-  if the current one could run hooks or settings from the change.
+- Give each reviewer the diff from the pinned commits and the files in the
+  PR's checkout. Disable external diff tools and text conversion when preparing
+  a Git diff. Have a person inspect any binary or submodule changes the
+  reviewers cannot read. Check for secrets before sharing review material.
+- Every review runs in a fresh, isolated, read-only session that runs no hooks
+  or settings from the change. Reviewers read and report findings only, with
+  write tools and external actions disabled.
 - Reviews can run before or after opening the PR. Confirm that a local review
   covers the PR's target branch, merge base and head.
 - Verify each model and effort from the launch settings or session output.
@@ -266,10 +271,13 @@ count, and any critical or high findings still need resolution.
   have a recorded decision, complete the merge checks below.
 - Have both reviews cover any changes to the reviewed diff. Run full reviews
   after a rebase or rewrite that changes commit trees, or when the target
-  branch or merge base changes. If only commit metadata changes, a fresh
-  session of an allowed model may verify each commit tree in order against the
-  reviewed commits and carry each verdict forward. Record that verification
-  against the new head.
+  branch or merge base changes. For a metadata-only rewrite, where commit trees
+  are unchanged, carry each review's verdict forward separately: a fresh,
+  isolated, read-only session of the same model that gave that verdict, at
+  medium effort or higher, verifies each commit tree in order against the
+  reviewed commits. If that model is unavailable, another first-review model
+  does it under the same conditions. A plain `git` tree comparison by a person
+  also counts. Record the verification against the new head.
 - Immediately before merging, confirm both clear verdicts cover the current
   head, target branch and merge base, and that project checks pass. When
   merging with `gh`, use `--match-head-commit` with the reviewed head.
