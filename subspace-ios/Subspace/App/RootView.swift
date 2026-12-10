@@ -11,6 +11,7 @@ struct RootView: View {
     @State private var selection: AppSection?
     /// While a replacement is pending, whether the pairing screen or the paired shell shows.
     @State private var showsPendingPairing = false
+    @State private var foregroundReturn = ForegroundReturnDetector()
 
     init(
         channelsService: (any ChannelsService)? = nil,
@@ -84,7 +85,7 @@ struct RootView: View {
             await networkService.start()
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active {
+            if foregroundReturn.record(phase) {
                 Task {
                     await networkService.handleForeground()
                 }
