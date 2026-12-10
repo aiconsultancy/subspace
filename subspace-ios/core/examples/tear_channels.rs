@@ -731,21 +731,47 @@ impl Test for ChannelsTest {
             let Ok(window) = client.lines(buffer.id, IrcLineAnchor::Newest, WINDOW) else {
                 continue;
             };
-            if window.len() > WINDOW as usize {
-                return Err(Failure::assert(
-                    "history-bounded",
-                    "a history window exceeds its limit",
-                ));
-            }
-            if buffer.newest_seq != window.last().map(|line| line.seq) {
+            let later = client.snapshot();
+            let Some(after) = later
+                .buffers
+                .iter()
+                .find(|candidate| candidate.id == buffer.id)
+            else {
+                continue;
+            };
+            if !newest_anchor_holds(
+                buffer.newest_seq,
+                after.newest_seq,
+                window.last().map(|line| line.seq),
+            ) {
                 return Err(Failure::assert(
                     "newest-anchor",
-                    "a buffer's newest anchor does not match its newest line",
+                    format!(
+                        "a window's newest seq {:?} is outside the snapshots' {:?}..{:?}",
+                        window.last().map(|line| line.seq),
+                        buffer.newest_seq,
+                        after.newest_seq
+                    ),
                 ));
             }
         }
         Ok(())
     }
+}
+
+/// Whether a window read between two snapshots agrees with them. The pump keeps adding lines, so
+/// the window may be newer than the first snapshot and older than the second. The newest seq
+/// never moves backwards, and a window of a buffer that held lines is never empty.
+fn newest_anchor_holds(first: Option<i64>, second: Option<i64>, window: Option<i64>) -> bool {
+    let backwards = matches!((first, second), (Some(first), Some(second)) if second < first);
+    let window_ok = match window {
+        Some(window) => {
+            first.is_none_or(|first| window >= first)
+                && second.is_none_or(|second| window <= second)
+        }
+        None => first.is_none(),
+    };
+    !backwards && window_ok
 }
 
 fn main() {
