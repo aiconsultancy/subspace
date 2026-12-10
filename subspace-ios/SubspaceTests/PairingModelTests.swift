@@ -277,6 +277,23 @@ final class PairingModelTests: XCTestCase {
         XCTAssertTrue(model.isPaired)
     }
 
+    func testApprovalRecordsWhetherItReplacesTheStoredIdentity() async throws {
+        let store = FailingPairingIdentityStore(
+            inner: InMemoryPairingIdentityStore(confirmedIdentity: pairingTestConfirmed())
+        )
+        let model = pairingTestModel(service: FakePairingService(), store: store)
+
+        await model.openLink(makeLink())
+        // Decided once when the approval is set; a later store change does not alter the prompt.
+        try store.inner.deleteConfirmedIdentity()
+        XCTAssertTrue(model.approvalReplacesIdentity)
+
+        model.dismissLinkApproval()
+        XCTAssertFalse(model.approvalReplacesIdentity)
+        await model.openLink(makeLink(), source: .external)
+        XCTAssertFalse(model.approvalReplacesIdentity)
+    }
+
     func testReplacingWhilePairedUsesTheApprovedLink() async throws {
         let previous = pairingTestConfirmed(keyReference: "previous-key")
         let store = InMemoryPairingIdentityStore(confirmedIdentity: previous)

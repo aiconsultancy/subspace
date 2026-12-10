@@ -102,7 +102,16 @@ final class PairingModel {
     var transientBanner: PairingNotice?
     /// A link waiting for an in-app **Pair** tap: any link delivered from outside the app, and any
     /// link that would replace the paired identity.
-    var linkAwaitingApproval: ParsedPairingLink?
+    var linkAwaitingApproval: ParsedPairingLink? {
+        didSet {
+            if linkAwaitingApproval == nil {
+                approvalReplacesIdentity = false
+            }
+        }
+    }
+    /// Whether approving the waiting link replaces a stored confirmed identity, decided once when
+    /// the approval is set so the prompt never reads the Keychain while it renders.
+    private(set) var approvalReplacesIdentity = false
     var isUnpairing = false
 
     var pendingCleanup: PendingCleanup?
@@ -252,8 +261,10 @@ final class PairingModel {
 
         // A link from outside the app, or one that would replace the paired identity, shows its
         // destination and waits for the member to tap Pair or Replace.
-        if replacesStoredIdentity || source == .external {
+        let replacesIdentity = storeHoldsIdentity()
+        if replacesIdentity || source == .external {
             linkAwaitingApproval = parsed
+            approvalReplacesIdentity = replacesIdentity
             return
         }
 
@@ -279,7 +290,7 @@ final class PairingModel {
 
     /// Whether pairing now would replace a confirmed identity in the store. Decided by the store,
     /// not the screen; an unreadable record counts as present so it is never replaced silently.
-    var replacesStoredIdentity: Bool {
+    private func storeHoldsIdentity() -> Bool {
         do {
             return try store.loadConfirmedIdentity() != nil
         } catch {

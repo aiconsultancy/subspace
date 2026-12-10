@@ -158,7 +158,7 @@ struct PairingView: View {
                 .accessibilityIdentifier("pairing.approvalHost")
 
             Text(
-                model.replacesStoredIdentity
+                model.approvalReplacesIdentity
                     ? "Pairing replaces this device's current identity once the new pairing is confirmed."
                     : "Only pair with a deployment you recognise. This link was opened from outside the app."
             )
