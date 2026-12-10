@@ -147,49 +147,31 @@ extension PairingModel {
             }
         }
 
+        // A key may lose its last durable reference only once it is deleted: list every key,
+        // then delete the records, then the keys, and unlist each key only after its deletion.
         var remaining = Set<String>()
-        if cleanup.scope == .pendingRecord {
-            // The pending record is these keys' only other reference: list each key durably
-            // before deleting it. A key that cannot be listed is not deleted, and its record kept.
+        var listed = Set<String>()
+        if recordsReadable {
             for reference in references {
                 do {
                     try store.addAbandonedKeyReference(reference)
+                    listed.insert(reference)
                 } catch {
                     remaining.insert(reference)
-                    recordsReadable = false
                 }
             }
-        }
-
-        if !recordsReadable {
+        } else {
             // A record that cannot be read is kept, so the keys it may refer to are kept too.
             remaining.formUnion(references)
         }
 
-        var deleted = Set<String>()
-        for reference in references.subtracting(remaining) {
-            do {
-                try await service.deleteDeviceKey(reference: reference)
-                deleted.insert(reference)
-            } catch {
-                remaining.insert(reference)
-            }
-        }
         var recordsRemoved = false
-        if recordsReadable {
+        if recordsReadable && remaining.isEmpty {
             do {
                 switch cleanup.scope {
                 case .everything:
-                    // A key that survived keeps a durable reference before its record goes, and
-                    // a deleted key leaves the list; the list is empty only when nothing remains.
-                    for reference in remaining {
-                        try store.addAbandonedKeyReference(reference)
-                    }
                     try store.deleteConfirmedIdentity()
                     try store.deletePendingRecord()
-                    for reference in deleted {
-                        try store.removeAbandonedKeyReference(reference)
-                    }
                 case .pendingRecord:
                     try deletePendingRecord(matching: cleanup.pendingKeyReference)
                 }
@@ -198,16 +180,19 @@ extension PairingModel {
                 recordsRemoved = false
             }
         }
-        if cleanup.scope == .pendingRecord {
-            if recordsRemoved {
-                // Only now is the list the keys' last reference; deleted keys leave it.
-                for reference in deleted {
+
+        if recordsRemoved {
+            for reference in listed {
+                do {
+                    try await service.deleteDeviceKey(reference: reference)
                     try? store.removeAbandonedKeyReference(reference)
+                } catch {
+                    remaining.insert(reference)
                 }
-            } else {
-                // The record remains: retry the deleted keys too, so they leave the list with it.
-                remaining.formUnion(deleted)
             }
+        } else {
+            // A record remains, so every key it may name stays; retry all of them.
+            remaining.formUnion(listed)
         }
 
         if let token, !isCurrent(token) {

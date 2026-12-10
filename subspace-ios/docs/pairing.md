@@ -145,5 +145,7 @@ retry or manage the lifecycle budget; `PairingModel` does.
   deletes no key at all, so no key loses its only reference, and lists a key it could not delete as
   abandoned before removing the identity records; the list empties only when
   nothing remains. Throughout, a key loses its last durable reference only
-  after the key itself is deleted. If any failed, the app says so and keeps a **Try again** state
+  after the key itself is deleted: every cleanup lists its keys as abandoned,
+  deletes the records, then deletes the keys and unlists each one only after its
+  own deletion. If any failed, the app says so and keeps a **Try again** state
   that retries the cleanup and refuses new links until it succeeds.

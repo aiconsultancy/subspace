@@ -194,6 +194,7 @@ final class FailingPairingIdentityStore: PairingIdentityStore, @unchecked Sendab
     var failAbandonedRead = false
     var failPendingRead = false
     var failPendingSave = false
+    var failConfirmedDelete = false
 
     init(inner: InMemoryPairingIdentityStore = InMemoryPairingIdentityStore()) {
         self.inner = inner
@@ -211,7 +212,10 @@ final class FailingPairingIdentityStore: PairingIdentityStore, @unchecked Sendab
         try inner.saveConfirmedIdentity(identity)
     }
 
-    func deleteConfirmedIdentity() throws { try inner.deleteConfirmedIdentity() }
+    func deleteConfirmedIdentity() throws {
+        if failConfirmedDelete { throw Failure() }
+        try inner.deleteConfirmedIdentity()
+    }
     func loadPendingRecord() throws -> PendingPairingRecord? {
         if failPendingRead { throw Failure() }
         return try inner.loadPendingRecord()

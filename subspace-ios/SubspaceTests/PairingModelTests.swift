@@ -917,8 +917,9 @@ final class PairingModelTests: XCTestCase {
         // Attempt A is revoked; its cleanup is held while deleting its key.
         let attemptA = Task { await model.openLink(makeLink()) }
         await firstDeletion.waitForArrival()
-        XCTAssertEqual(try store.loadPendingRecord()?.identity.conclusion, .revoked)
-        XCTAssertEqual(try store.loadPendingRecord()?.rawLink, "")
+        // A's record is gone and its key, mid-deletion, is still listed.
+        XCTAssertNil(try store.loadPendingRecord())
+        XCTAssertEqual(try store.loadAbandonedKeyReferences(), ["fake-key-1"])
 
         // Unpair stops A; attempt B then saves its own pending record.
         await model.unpair()
@@ -1458,6 +1459,36 @@ final class PairingModelTests: XCTestCase {
         await model.retryCleanup()
         XCTAssertEqual(service.deletedKeyReferences, ["confirmed-key"])
         XCTAssertNil(try store.inner.loadConfirmedIdentity())
+    }
+
+    func testUnpairNeverLeavesARecordForAKeyItDeleted() async throws {
+        let confirmed = pairingTestConfirmed(keyReference: "confirmed-key")
+        let store = FailingPairingIdentityStore(inner: InMemoryPairingIdentityStore(confirmedIdentity: confirmed))
+        store.failConfirmedDelete = true
+        let service = FakePairingService()
+        let model = pairingTestModel(service: service, store: store)
+
+        await model.unpair()
+
+        guard case .cleanupFailed = model.state else {
+            return XCTFail("Expected cleanup state, got \(model.state)")
+        }
+        // The record could not be deleted, so its key must still exist and stay listed.
+        XCTAssertTrue(service.deletedKeyReferences.isEmpty)
+        XCTAssertEqual(try store.inner.loadAbandonedKeyReferences(), ["confirmed-key"])
+
+        // A launch before Try again is paired with a key that still exists.
+        let restartedService = FakePairingService()
+        let restarted = pairingTestModel(service: restartedService, store: store)
+        await restarted.restoreOnLaunch()
+        XCTAssertEqual(restarted.state, .paired(confirmed))
+        XCTAssertFalse(service.deletedKeyReferences.contains("confirmed-key"))
+
+        store.failConfirmedDelete = false
+        await model.retryCleanup()
+        XCTAssertEqual(service.deletedKeyReferences, ["confirmed-key"])
+        XCTAssertNil(try store.inner.loadConfirmedIdentity())
+        XCTAssertTrue(try store.inner.loadAbandonedKeyReferences().isEmpty)
     }
 
     func testUnpairKeepsRecordsWhoseKeysCannotBeRead() async throws {
