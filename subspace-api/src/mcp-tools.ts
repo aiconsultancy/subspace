@@ -97,6 +97,17 @@ import {
   setIssueArchived,
 } from "./issues";
 import { handleDb } from "./middleware";
+import {
+  AnswerInput,
+  answerDecision,
+  answerDescription,
+  redactDecisionComment,
+  show,
+  showDescription,
+  ShowInput,
+  ShowSchema,
+  viewToolMeta,
+} from "./mcp-apps";
 import { listTypes as listProjectDocumentTypes, TypeQuery } from "./project-documents/types";
 import {
   chooseSubscription,
@@ -164,23 +175,23 @@ type ToolServices =
   | import("./stores/audit/contract").AuditReader
   | import("./stores/notifications/contract").Notifications;
 
-function redactDecisionComment<T extends { answerNotes: unknown }>(decision: T) {
-  const { answerNotes: _answerNotes, ...visible } = decision;
-  return visible;
-}
-
 function tool<S extends Schema.Decoder<unknown>, A, E>(
   description: string,
   readOnly: boolean,
   schema: S,
   run: (member: Member, args: S["Type"]) => Effect.Effect<A, E, ToolServices>,
   advertisedSchema: Schema.Decoder<unknown> = schema,
+  meta?: () => Readonly<Record<string, unknown>> | undefined,
 ) {
   const document = Schema.toJsonSchemaDocument(advertisedSchema, { onExcessProperty: "error" });
   return {
     description,
     inputSchema: { ...document.schema, type: "object", $defs: document.definitions },
     annotations: { readOnlyHint: readOnly, openWorldHint: false },
+    /** The tool's `_meta` in `tools/list`, such as the MCP Apps view it opens, read when listed. */
+    get _meta() {
+      return meta?.();
+    },
     call: (member: Member, input: unknown): Effect.Effect<unknown, ToolProblem, ToolServices> =>
       Effect.flatMap(
         Schema.decodeUnknownEffect(schema, { onExcessProperty: "error" })(input).pipe(
@@ -957,6 +968,22 @@ export const mcpTools = {
     false,
     Schema.Struct({ ...issue, ...Reorder.fields }),
     (member, { issue, todoIds }) => reorder(member, issue, todoIds),
+  ),
+  subspace_show: tool(
+    showDescription,
+    true,
+    ShowInput,
+    show,
+    ShowSchema,
+    viewToolMeta(["model", "app"]),
+  ),
+  subspace_answer_decision: tool(
+    answerDescription,
+    false,
+    AnswerInput,
+    answerDecision,
+    AnswerInput,
+    viewToolMeta(["app"]),
   ),
 } as const;
 

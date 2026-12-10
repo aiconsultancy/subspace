@@ -3,6 +3,7 @@ import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import { MediaImage } from "./media";
 import { CurrentMember } from "./identity";
+import { readViewResource, ToolText, viewCapabilities, viewResources } from "./mcp-apps";
 import { mcpInstructions, mcpTools, ToolName } from "./mcp-tools";
 import { BearerAuth } from "./middleware";
 import { endpointErrors, problem } from "./problems";
@@ -19,18 +20,33 @@ const Message = Schema.Struct({
 });
 const jsonResponse = (id: string | number, result: unknown) =>
   HttpServerResponse.jsonUnsafe({ jsonrpc: "2.0", id, result });
-const rpcError = (id: string | number | null, code: number, message: string, status = 200) =>
-  HttpServerResponse.jsonUnsafe({ jsonrpc: "2.0", id, error: { code, message } }, { status });
+const rpcError = (
+  id: string | number | null,
+  code: number,
+  message: string,
+  status = 200,
+  data?: unknown,
+) =>
+  HttpServerResponse.jsonUnsafe(
+    { jsonrpc: "2.0", id, error: { code, message, ...(data === undefined ? {} : { data }) } },
+    { status },
+  );
 const toolResult = (data: unknown, isError = false) =>
   data instanceof MediaImage
     ? { content: [{ type: "image", mimeType: data.mimeType, data: data.data }], isError: false }
-    : {
-        content: [{ type: "text", text: JSON.stringify(data) }],
-        ...(typeof data === "object" && data !== null && !Array.isArray(data)
-          ? { structuredContent: data }
-          : {}),
-        isError,
-      };
+    : data instanceof ToolText
+      ? {
+          content: [{ type: "text", text: data.text }],
+          structuredContent: data.structuredContent,
+          isError,
+        }
+      : {
+          content: [{ type: "text", text: JSON.stringify(data) }],
+          ...(typeof data === "object" && data !== null && !Array.isArray(data)
+            ? { structuredContent: data }
+            : {}),
+          isError,
+        };
 const call = Schema.decodeUnknownResult(
   Schema.Struct({
     name: ToolName,
@@ -86,7 +102,7 @@ function receive(request: HttpServerRequest.HttpServerRequest, hidden: ReadonlyS
       return jsonResponse(id, {
         protocolVersion,
         serverInfo: { name: "Subspace API", version: "1.0.0" },
-        capabilities: { tools: {} },
+        capabilities: { tools: {}, resources: {}, extensions: viewCapabilities() },
         instructions: mcpInstructions,
       });
     }
@@ -94,13 +110,24 @@ function receive(request: HttpServerRequest.HttpServerRequest, hidden: ReadonlyS
     if (method === "tools/list") {
       const tools = Object.entries(mcpTools)
         .filter(([name]) => !hidden.has(name))
-        .map(([name, { description, inputSchema, annotations }]) => ({
+        .map(([name, { description, inputSchema, annotations, _meta }]) => ({
           name,
           description,
           inputSchema,
           annotations,
+          _meta,
         }));
       return jsonResponse(id, { tools });
+    }
+    if (method === "resources/list") return jsonResponse(id, { resources: viewResources() });
+    if (method === "resources/templates/list") return jsonResponse(id, { resourceTemplates: [] });
+    if (method === "resources/read") {
+      const uri = params?.uri;
+      if (typeof uri !== "string") return rpcError(id, -32602, "Name the resource by its uri.");
+      const resource = readViewResource(uri);
+      return resource
+        ? jsonResponse(id, resource)
+        : rpcError(id, -32002, "Resource not found.", 200, { uri });
     }
     if (method !== "tools/call") return rpcError(id, -32601, "Method not found.");
     const input = call(params);
