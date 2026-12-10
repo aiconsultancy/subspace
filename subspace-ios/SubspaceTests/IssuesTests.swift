@@ -197,6 +197,36 @@ final class IssuesTests: XCTestCase {
         XCTAssertFalse(list.isShowingCreateSheet)
     }
 
+    func testAccessChangeEvictsForbiddenOpenIssueInVisibleProject() async {
+        let service = FakeIssuesService.sample()
+        let list = IssuesListViewModel(service: service, tab: .all)
+        await list.load()
+        let detail = list.detailViewModel(for: "issue-sub-101")
+        await detail.load()
+        list.selectedIssueID = "issue-sub-101"
+        service.setNextReadFailure(.forbidden)
+        await list.handleLiveEvent(.accessChanged)
+        XCTAssertTrue(list.projects.contains { $0.id == "project-sub" })
+        XCTAssertNil(detail.detail)
+        XCTAssertNil(list.cachedDetail(for: "issue-sub-101"))
+        XCTAssertNil(list.selectedIssueID)
+        XCTAssertFalse(list.allLoadedItems.contains { $0.id == "issue-sub-101" })
+    }
+
+    func testAccessChangeEvictsMissingCachedIssueInVisibleProject() async {
+        let service = FakeIssuesService.sample()
+        let list = IssuesListViewModel(service: service, tab: .all)
+        await list.load()
+        let detail = list.detailViewModel(for: "issue-sub-101")
+        await detail.load()
+        _ = list.detailViewModel(for: "issue-sub-102")
+        service.setNextReadFailure(.notFound)
+        await list.handleLiveEvent(.accessChanged)
+        XCTAssertTrue(list.projects.contains { $0.id == "project-sub" })
+        XCTAssertNil(detail.detail)
+        XCTAssertNil(list.cachedDetail(for: "issue-sub-101"))
+        XCTAssertFalse(list.allLoadedItems.contains { $0.id == "issue-sub-101" })
+    }
 
     func testCoalescedLiveReadCatchesNewerHint() async throws {
         let service = DelayedListService()

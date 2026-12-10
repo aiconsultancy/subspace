@@ -382,8 +382,29 @@ public final class IssuesListViewModel {
                     self?.recordUpdatedDetail(updated)
                 }
             }
-            if let active = activeDetailViewModelStorage {
-                await active.load()
+            for issueID in Array(cachedDetailsById.keys) {
+                do {
+                    let latest = try await service.readIssue(id: issueID)
+                    guard generation == accessGeneration else { return }
+                    recordUpdatedDetail(latest)
+                    if let model = detailViewModelsById[issueID],
+                        model !== activeDetailViewModelStorage {
+                        model.applyLiveUpdate(latest)
+                    }
+                } catch IssueServiceError.failure(.deviceRevoked) {
+                    handleDeviceRevoked()
+                    return
+                } catch let error as IssueServiceError {
+                    guard generation == accessGeneration else { return }
+                    switch error {
+                    case .failure(.forbidden), .failure(.notFound), .notFound:
+                        evictIssue(issueID)
+                    default:
+                        break
+                    }
+                } catch {
+                    guard generation == accessGeneration else { return }
+                }
             }
         case .resyncRequired:
             await load()
@@ -572,6 +593,15 @@ public final class IssuesListViewModel {
                 return
             }
         }
+    }
+
+    private func evictIssue(_ issueID: String) {
+        cachedDetailsById.removeValue(forKey: issueID)
+        detailViewModelsById.removeValue(forKey: issueID)?.invalidateAccess()
+        removeRowFromGroups(issueId: issueID)
+        quickJumpRemoteMatches?.removeAll { $0.id == issueID }
+        if selectedIssueID == issueID { selectedIssueID = nil }
+        if activeDetailViewModelStorage?.issueId == issueID { activeDetailViewModelStorage = nil }
     }
 
     private func removeRow(at rowIndex: Int, inGroupAt groupIndex: Int) {
