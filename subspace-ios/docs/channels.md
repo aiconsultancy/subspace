@@ -39,6 +39,8 @@ is joined. The server buffer is not a conversation, so sending to it is refused
 with `BufferNotJoined`. The async outcome is `Sent` after a full write, `Failed` for a
 refused send, or `Uncertain` if the connection fails while the result is
 unknown. A successful write does not prove the server delivered the message.
+When the outcome arrives, `snapshot()` already holds the send's local echo or
+error line.
 
 Message text is sent as written, including a leading `/` or `//`, unless it
 starts with a known IRC command. `/me` sends an action; other commands, such

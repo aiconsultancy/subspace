@@ -743,26 +743,44 @@ fn drain_once(inner: &ClientInner) {
     if updates.is_empty() {
         return;
     }
-    for (generation, update) in &updates {
-        match update {
-            Update::Event(Event::Sent { id, result, .. }) => complete_send(inner, *id, result),
+    process_updates(inner, updates);
+}
+
+/// What an update means for the pending sends.
+enum Answer {
+    Sent(u64, SendResult),
+    Lost(NetworkId, Option<u64>),
+}
+
+fn process_updates(inner: &ClientInner, updates: Vec<(Option<u64>, Update)>) {
+    let answers: Vec<Answer> = updates
+        .iter()
+        .filter_map(|(generation, update)| match update {
+            Update::Event(Event::Sent { id, result, .. }) => {
+                Some(Answer::Sent(*id, result.clone()))
+            }
             Update::Event(Event::Status {
                 network,
                 status:
                     ConnectionStatus::Disconnected
                     | ConnectionStatus::Reconnecting { .. }
                     | ConnectionStatus::Failed { .. },
-            }) => fail_pending_network(inner, network, *generation),
-            _ => {}
+            }) => Some(Answer::Lost(network.clone(), *generation)),
+            _ => None,
+        })
+        .collect();
+    // Apply first, so a caller resuming after its send sees the send's
+    // echo or error line in `snapshot()`.
+    let snapshot = inner.model.lock().ok().and_then(|mut model| {
+        apply_updates(&mut model, updates, Utc::now())
+            .then(|| build_snapshot(&model.irc_state, &model.reactions))
+    });
+    for answer in answers {
+        match answer {
+            Answer::Sent(id, result) => complete_send(inner, id, &result),
+            Answer::Lost(network, generation) => fail_pending_network(inner, &network, generation),
         }
     }
-    let snapshot = {
-        let Ok(mut model) = inner.model.lock() else {
-            return;
-        };
-        let changed = apply_updates(&mut model, updates, Utc::now());
-        changed.then(|| build_snapshot(&model.irc_state, &model.reactions))
-    };
     if let Some(snapshot) = snapshot {
         notify_observer(inner, snapshot);
     }
@@ -1388,6 +1406,57 @@ mod tests {
         );
         client.configure_networks(vec![], vec![]).unwrap();
         assert_eq!(result.await.unwrap(), super::IrcSendOutcome::Uncertain);
+    }
+
+    #[test]
+    fn a_send_is_answered_only_after_its_updates_are_applied() {
+        let client = ChannelsClient::new();
+        let mut config = local_network_config(1);
+        config.auto_connect = false;
+        client.configure_networks(vec![config], vec![]).unwrap();
+        let generation = client
+            .inner
+            .model
+            .lock()
+            .unwrap()
+            .configs
+            .values()
+            .next()
+            .unwrap()
+            .generation;
+        let (sender, mut answer) = tokio::sync::oneshot::channel();
+        let network = subspace_client_irc::NetworkId("local".into());
+        client.inner.pending_sends.lock().unwrap().insert(
+            1,
+            super::PendingSend {
+                network: network.clone(),
+                generation,
+                sender,
+            },
+        );
+        let updates = vec![(
+            Some(generation),
+            subspace_client_irc::Update::Event(subspace_client_irc::Event::Sent {
+                buffer: subspace_client_irc::BufferKey {
+                    network,
+                    target: subspace_client_irc::Target::Channel("#general".into()),
+                },
+                id: 1,
+                result: subspace_client_irc::SendResult::Written,
+            }),
+        )];
+
+        let model = client.inner.model.lock().unwrap();
+        let inner = Arc::clone(&client.inner);
+        let drain = std::thread::spawn(move || super::process_updates(&inner, updates));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(
+            answer.try_recv().is_err(),
+            "answered before the model took the updates"
+        );
+        drop(model);
+        drain.join().unwrap();
+        assert_eq!(answer.try_recv(), Ok(super::IrcSendOutcome::Sent));
     }
 
     #[test]
