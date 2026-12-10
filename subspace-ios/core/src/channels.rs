@@ -1437,7 +1437,7 @@ fn apply_updates(
         let folded_before = buffer
             .as_ref()
             .and_then(|key| model.irc_state.buffer(key))
-            .map(|held| held.folded.len());
+            .map(|held| held.folded.clone());
         // Reactions, read markers, member lists and our own nick change held
         // lines without adding one.
         let mut changed_in_place = matches!(
@@ -1475,9 +1475,11 @@ fn apply_updates(
         changed.changed = true;
         if let Some(key) = &buffer
             && let Some(held) = model.irc_state.buffer(key)
-            && folded_before.is_some_and(|before| held.folded.len() > before)
+            && folded_before
+                .as_ref()
+                .is_some_and(|before| &held.folded != before)
         {
-            // A line folded an earlier entry out of the visible window.
+            // A line folded, unfolded or replaced a fold in the window.
             changed_in_place = true;
         }
         if let Some(buffer) = buffer {
