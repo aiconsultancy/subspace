@@ -14,7 +14,8 @@
 # Options:
 #   --since <cleared-head>  review only commits added on top of a head that this
 #                           clone holds a clear receipt for
-#   --brief <file>          author context, passed to reviewers as untrusted data
+#   --brief <file>          author context, excluding the PR's **Reviews** section,
+#                           passed to reviewers as untrusted data
 #   --effort <level>        effort for both reviewers: medium (default), high, xhigh or max
 #   --keep                  keep the scratch repository, snapshot and inputs
 #   --bootstrap             only while the canonical main has no copy of this

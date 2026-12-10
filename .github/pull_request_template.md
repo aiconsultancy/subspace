@@ -18,7 +18,7 @@ See [Ways of working](https://github.com/aiconsultancy/subspace/blob/main/subspa
 - [ ] Dependency changes: `mise run audit` passes
 - [ ] No version, changelog entry or release tag changed by hand: Release Please's pull requests do that
 - [ ] **Before merging: first review clear** (Gemini 4 Neon, GPT-6.2 Sol or Claude Opus 5.5) at medium effort or higher for the final head, recorded under **Reviews**. See [Pull request review clearance](https://github.com/aiconsultancy/subspace/blob/main/AGENTS.md#pull-request-review-clearance) for exceptions
-- [ ] **Before merging: second review clear** (another of Gemini 4 Neon, GPT-6.2 Sol or Claude Opus 5.5, different from the first; or, when none is available, GPT-6.1 Terra, Claude Sonnet 5.5, Gemini 4 Hydrogen or DeepSeek V4.1 Flash) at medium effort or higher for the final head, recorded under **Reviews**
+- [ ] **Before merging: second review clear** (another of Gemini 4 Neon, GPT-6.2 Sol or Claude Opus 5.5, different from the first; or, when neither other is available, GPT-6.1 Terra, Claude Sonnet 5.5, Gemini 4 Hydrogen or DeepSeek V4.1 Flash) at medium effort or higher for the final head, recorded under **Reviews**
 - [ ] If this adds or changes a board: [board checklist](https://github.com/aiconsultancy/subspace/blob/main/subspace-framework/docs/board-checklist.md) is completed in the change record, with each item implemented or "not applicable because …"
 
 ## Thermo-nuclear review

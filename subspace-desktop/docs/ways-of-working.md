@@ -96,8 +96,8 @@ it. The repository's pull request template
 - [ ] Complete the [thermo-nuclear review](../../AGENTS.md#required-thermo-nuclear-review)
   and record the outcome and final head in the PR. For a documentation-only
   diff, leave the review box unticked and mark the outcome N/A.
-- [ ] Before merging, two independent reviews from the allowed models clear
-  the final head at medium effort or higher. Record each review's model,
+- [ ] Before merging, two independent reviews from two different allowed models
+  clear the final head at medium effort or higher. Record each review's model,
   method and actual effort under **Reviews**. Read-only subagents and
   restricted CLI reviewers count.
   See [Pull request review clearance](../../AGENTS.md#pull-request-review-clearance)

@@ -195,15 +195,15 @@ listed exceptions.
 
 ## Pull request review clearance
 
-Before merging, obtain two read-only reviews of the PR changes by two different
-models, each at medium effort or higher:
+Before merging, obtain two independent, read-only reviews of the PR changes by
+two different models, each at medium effort or higher:
 
 - **First review:** Gemini 4 Neon, GPT-6.2 Sol or Claude Opus 5.5, in no
   particular order. Over many PRs, rotate so each takes an even share.
 - **Second review:** prefer another of Gemini 4 Neon, GPT-6.2 Sol or Claude
   Opus 5.5, different from the first review's model. Use GPT-6.1 Terra, Claude
-  Sonnet 5.5, Gemini 4 Hydrogen or DeepSeek V4.1 Flash only when none of those
-  three is available. DeepSeek V4.1 Flash has no "medium" effort, so it runs at
+  Sonnet 5.5, Gemini 4 Hydrogen or DeepSeek V4.1 Flash only when neither of the
+  other two is available. DeepSeek V4.1 Flash has no "medium" effort, so it runs at
   "high".
 
 The labels "first" and "second" name model choice, not order in time. The two
