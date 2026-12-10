@@ -108,18 +108,12 @@ impl DeviceAuth {
         if response.status() != ureq::http::StatusCode::UNAUTHORIZED {
             return Ok(response);
         }
-        let problem_json = crate::transport::header(&response, "content-type")
-            .split(';')
-            .next()
-            .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("application/problem+json"));
-        let problem: Option<serde_json::Value> = problem_json
-            .then(|| crate::transport::read_json(response).ok())
-            .flatten();
-        let revoked = problem
-            .as_ref()
-            .and_then(|value| value.get("type"))
-            .and_then(serde_json::Value::as_str)
-            == Some("urn:subspace:problem:device-revoked");
+        // A refusal without a problem document came from a proxy, not the API.
+        if crate::transport::is_access_challenge(&response) {
+            return Err(failed(Error::SignInNeeded));
+        }
+        let revoked = crate::transport::read_json::<Problem>(response)
+            .is_ok_and(|problem| problem.kind == DEVICE_REVOKED);
         let error = if revoked {
             Error::DeviceRevoked
         } else {
@@ -127,6 +121,14 @@ impl DeviceAuth {
         };
         Err(failed(error))
     }
+}
+
+const DEVICE_REVOKED: &str = "urn:subspace:problem:device-revoked";
+
+#[derive(serde::Deserialize)]
+struct Problem {
+    #[serde(rename = "type")]
+    kind: String,
 }
 
 #[cfg(test)]
@@ -382,6 +384,21 @@ mod tests {
             Route::DirectVerified { ca: Some(ca) },
         )
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_proxy_refusal_asks_for_sign_in() {
+        for body in [
+            b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".as_slice(),
+            b"HTTP/1.1 401 Unauthorized\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<html>Sign in</html>".as_slice(),
+            b"HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n{\"type\":\"urn:subspace:problem:device-revoked\"}".as_slice(),
+            b"HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"type\":\"urn:subspace:problem:device-revoked\"}".as_slice(),
+        ] {
+            let server = subspace_proxy_fixture::tls_destination_with_root("127.0.0.1", Some(body)).await;
+            let client = pinned_device(&server);
+            let result = tokio::task::spawn_blocking(move || client.me()).await.unwrap();
+            assert!(matches!(result, Err(Error::SignInNeeded)));
+        }
     }
 
     #[tokio::test]
