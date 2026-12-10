@@ -295,17 +295,9 @@ export function viewAnswer(
   };
 }
 
-/** Where an answer came from, which the decision service records with the outcome. */
-type AnswerProvenance = { readonly channel: "mcpApp" };
-
-/** Answers through the decision service as the view's channel. */
+/** Answers through the decision service, recorded as the view's channel. */
 function answerFromView(member: Member, decisionId: string, change: typeof StatusChange.Type) {
-  const answerProvenance: AnswerProvenance = { channel: "mcpApp" };
-  // The cast goes once the decision service declares answerProvenance on a status change.
-  return changeDecision(member, decisionId, {
-    ...change,
-    answerProvenance,
-  } as typeof StatusChange.Type);
+  return changeDecision(member, decisionId, change, { channel: "mcpApp" });
 }
 
 /**

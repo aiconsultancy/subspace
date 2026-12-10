@@ -563,7 +563,11 @@ describe("MCP Apps over the API", () => {
     const detail = await fetch(`http://127.0.0.1:${bound}/api/v1/decisions/${identifier}`, {
       headers: { Authorization: `Bearer ${owner}` },
     });
-    expect(await detail.json()).toMatchObject({ status: "accepted", answerNotes: "Agreed." });
+    expect(await detail.json()).toMatchObject({
+      status: "accepted",
+      answerNotes: "Agreed.",
+      answerProvenance: { channel: "mcpApp", agentModel: null, evidenceExcerpt: null },
+    });
 
     // A card drawn before the answer still offers it, at the version it showed.
     const stale = await tool<{ status: number; currentVersion: number }>(
@@ -572,6 +576,72 @@ describe("MCP Apps over the API", () => {
     );
     expect(stale.isError).toBe(true);
     expect(stale.structuredContent).toMatchObject({ status: 409, currentVersion: version + 1 });
+  });
+
+  test("a person answers a proposal with options from the card, or through their agent", async () => {
+    const choices = {
+      options: [
+        { id: "listen", label: "Postgres LISTEN/NOTIFY" },
+        { id: "streams", label: "Redis streams" },
+      ],
+      recommendedOptionId: "listen",
+    };
+    const propose = async (title: string) => {
+      const logged = await tool<{ identifier: string; version: number }>("subspace_log_decision", {
+        project: "EXA",
+        title,
+        decidedOn: "2026-12-10",
+        decision: "Pick the event transport.",
+        status: "proposed",
+        choices,
+      });
+      expect(logged.isError).toBe(false);
+      return logged.structuredContent;
+    };
+    const read = async (identifier: string) =>
+      (await (
+        await fetch(`http://127.0.0.1:${bound}/api/v1/decisions/${identifier}`, {
+          headers: { Authorization: `Bearer ${owner}` },
+        })
+      ).json()) as Record<string, unknown>;
+
+    const card = await propose("Pick the transport from the card");
+    const fromCard = await tool<Envelope>("subspace_answer_decision", {
+      decisionId: card.identifier,
+      version: card.version,
+      status: "accepted",
+      selectedOptionId: "streams",
+    });
+    expect(fromCard.isError).toBe(false);
+    expect(await read(card.identifier)).toMatchObject({
+      status: "accepted",
+      selectedOptionId: "streams",
+      answerProvenance: { channel: "mcpApp", agentModel: null },
+    });
+
+    const asked = await propose("Pick the transport through the agent");
+    const fromAgent = await tool("subspace_set_decision_status", {
+      decisionId: asked.identifier,
+      version: asked.version,
+      status: "accepted",
+      selectedOptionId: "listen",
+      onBehalf: {
+        agentModel: "Claude Opus 5.5",
+        evidenceKind: "agentConversation",
+        evidenceExcerpt: "Accept the recommendation for me.",
+      },
+    });
+    expect(fromAgent.isError).toBe(false);
+    expect(await read(asked.identifier)).toMatchObject({
+      status: "accepted",
+      selectedOptionId: "listen",
+      answerProvenance: {
+        channel: "mcpAgent",
+        agentModel: "Claude Opus 5.5",
+        evidenceKind: "agentConversation",
+        evidenceExcerpt: "Accept the recommendation for me.",
+      },
+    });
   });
 
   test("an answer needs the decision's version and short notes", async () => {
