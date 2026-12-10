@@ -96,6 +96,8 @@ struct RootView: View {
             )
         case .settings:
             SettingsView(pairingModel: pairingModel)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("subspace.pane.settings")
         }
     }
 }

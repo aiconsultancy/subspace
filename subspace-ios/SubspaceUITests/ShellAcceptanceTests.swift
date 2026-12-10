@@ -5,7 +5,8 @@ import XCTest
 /// iPad destination.
 final class ShellAcceptanceTests: AcceptanceTestCase {
     func testShellNavigationSelectsEachSectionInTurn() {
-        let app = launchFixtureApp()
+        // The shell is shown once the device is paired.
+        let app = launchFixtureApp(pairingFixture: "paired")
 
         assertPaneSelected("Channels", in: app)
 
