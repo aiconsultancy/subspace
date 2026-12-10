@@ -10108,6 +10108,7 @@ dependencies = [
  "base64 0.23.1",
  "embed-resource",
  "gpui-kit",
+ "log",
  "qrcode",
  "rcgen",
  "ring",

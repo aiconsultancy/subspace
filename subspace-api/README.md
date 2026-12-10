@@ -1555,7 +1555,7 @@ The normative `host` and `port` grammar is:
   labels of 1–63 bytes each of lowercase ASCII letters (`a-z`), digits (`0-9`)
   and hyphens (`-`), not starting or ending with `-`, with no empty labels, an
   optional single trailing `.`, the final label not an IPv4 number (all
-  digits, or `0x` followed by hex digits, such as `example.123` or
+  digits, or `0x` followed by zero or more hex digits, such as `example.123` or
   `example.0x1f`), and any `xn--` label valid punycode.
 - **IPv4**: four decimal octets (`0`–`255`) separated by `.`, with no leading
   zeros (except `0` itself) and no trailing `.`; shorthand such as `127.1` or

@@ -261,3 +261,49 @@ fn the_next_page_is_followed_only_when_no_first_page_opens() {
     );
     assert_eq!(adopted.next_page, None);
 }
+
+#[test]
+fn a_next_page_asked_for_while_the_list_loads_is_read_once_it_settles() {
+    let first = ListId {
+        generation: ScopeGeneration::default(),
+        installation: 1,
+    };
+    let mut todo = group("s2", "Todo", StateKind::Unstarted, 3);
+    todo.index = 1;
+    todo.more = More::Available;
+    let mut listing = Listing::default();
+    listing.apply_snapshot(
+        snapshot(Some(first), 1, vec![todo.clone()]),
+        "",
+        |_| false,
+        |_| None,
+    );
+    listing.start_read();
+    assert_eq!(listing.read_more("s2"), None, "declined while loading");
+
+    let adopted = listing.apply_snapshot(
+        snapshot(Some(first), 1, vec![todo.clone()]),
+        "",
+        |_| false,
+        |_| None,
+    );
+    assert_eq!(adopted.next_page, Some(page("s2", 1)));
+    assert_eq!(listing.groups().unwrap()[0].more, More::Loading);
+
+    listing.start_read();
+    assert_eq!(listing.read_more("s2"), None);
+    let other = ListId {
+        installation: 2,
+        ..first
+    };
+    let adopted = listing.apply_snapshot(
+        snapshot(Some(other), 2, vec![todo]),
+        "",
+        |_| false,
+        |_| None,
+    );
+    assert_eq!(
+        adopted.next_page, None,
+        "a request kept for the previous list is dropped"
+    );
+}

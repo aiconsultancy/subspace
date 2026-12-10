@@ -19,4 +19,12 @@ async fn trusts_only_a_certificate_with_the_pinned_fingerprint() {
     assert!(PrivateCa::from_fingerprint(&ca.ca_fingerprint.to_ascii_uppercase()).is_ok());
     assert!(PrivateCa::from_fingerprint(&"x".repeat(64)).is_err());
     assert!(PrivateCa::from_fingerprint(&"a".repeat(63)).is_err());
+    assert!(PrivateCa::from_fingerprint(&"a".repeat(65)).is_err());
+    for stray in ["+", "-", " ", "_", "g"] {
+        let fingerprint = format!("{stray}{}", "a".repeat(63));
+        assert!(
+            PrivateCa::from_fingerprint(&fingerprint).is_err(),
+            "{fingerprint}"
+        );
+    }
 }

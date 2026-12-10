@@ -37,6 +37,8 @@ pub struct Listing {
     pending: HashSet<String>,
     request_revision: u64,
     paged_for: Option<ListId>,
+    /// A next page asked for while the list was read, read once it settles.
+    deferred_more: Option<String>,
 }
 
 impl Default for Listing {
@@ -50,6 +52,7 @@ impl Default for Listing {
             pending: HashSet::new(),
             request_revision: 0,
             paged_for: None,
+            deferred_more: None,
         }
     }
 }
@@ -96,6 +99,7 @@ impl Listing {
         }
         self.paged.clear();
         self.pending.clear();
+        self.deferred_more = None;
         self.paged_for = list;
         true
     }
@@ -144,6 +148,7 @@ impl Listing {
         self.drop_content();
         self.paged.clear();
         self.pending.clear();
+        self.deferred_more = None;
         self.paged_for = None;
     }
 
@@ -242,21 +247,32 @@ impl Listing {
     }
 
     /// Begin reading a group's next page, when one waits or failed. While the
-    /// list itself is read, none begins, as for a first page. Returns the read
-    /// to ask for, if one began.
+    /// list itself is read, none begins, as for a first page: the request is
+    /// kept and begins once the list settles. Returns the read to ask for, if
+    /// one began.
     pub fn read_more(&mut self, key: &str) -> Option<PageRead> {
+        let waiting = self
+            .group_mut(key)
+            .is_some_and(|group| matches!(group.more, More::Available | More::Failed));
+        if !waiting {
+            return None;
+        }
         if self.status == Status::Loading {
+            self.deferred_more = Some(key.to_owned());
             return None;
         }
         let group = self.group_mut(key)?;
-        if !matches!(group.more, More::Available | More::Failed) {
-            return None;
-        }
         group.more = More::Loading;
         Some(PageRead {
             group: key.to_owned(),
             index: group.index,
         })
+    }
+
+    /// The next page a request kept while the list was read, if it still waits.
+    fn deferred_read(&mut self) -> Option<PageRead> {
+        let key = self.deferred_more.take()?;
+        self.read_more(&key)
     }
 
     /// Store the groups the hub read, shaped for `query`: empty groups during a
@@ -325,7 +341,10 @@ impl Listing {
                 let first_pages =
                     self.show_groups(groups, query, |group| reading && may_read(group));
                 let next_page = (reading && first_pages.is_empty())
-                    .then(|| self.follow_page(choose_next_page))
+                    .then(|| {
+                        self.deferred_read()
+                            .or_else(|| self.follow_page(choose_next_page))
+                    })
                     .flatten();
                 (first_pages, next_page)
             }

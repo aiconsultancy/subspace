@@ -485,20 +485,31 @@ mod tests {
     fn account_switch_while_waiting_for_cache_lock_never_returns_a_login() {
         use std::sync::atomic::{AtomicBool, Ordering};
 
+        use std::sync::mpsc;
+
         let login = server();
         let current = AtomicBool::new(true);
         let now = Instant::now();
         let mut held = login.held();
         held.take(credential(Duration::from_secs(600)), (ADA, now), now)
             .unwrap();
+        let (started, begun) = mpsc::channel();
         std::thread::scope(|scope| {
             let task = scope.spawn(|| {
+                started.send(()).unwrap();
                 login.ask_with(
                     ADA,
                     || current.load(Ordering::SeqCst),
                     |_, _| unreachable!("cached"),
                 )
             });
+            begun.recv().unwrap();
+            // The task cannot return while this thread holds the cache lock, so
+            // it is waiting on the lock; std does not expose a blocked state.
+            for _ in 0..10_000 {
+                assert!(!task.is_finished(), "the task returned under the lock");
+                std::thread::yield_now();
+            }
             current.store(false, Ordering::SeqCst);
             drop(held);
             let (answer, reached) = task.join().unwrap();
