@@ -203,8 +203,9 @@ two different models, each at medium effort or higher:
 - **Second review:** prefer another of Gemini 4 Neon, GPT-6.2 Sol or Claude
   Opus 5.5, different from the first review's model. Use GPT-6.1 Terra, Claude
   Sonnet 5.5, Gemini 4 Hydrogen or DeepSeek V4.1 Flash only when neither of the
-  other two is available. DeepSeek V4.1 Flash has no "medium" effort, so it runs at
-  "high".
+  other two is available. Record a one-line reason under **Reviews** naming why
+  neither of the other two was available. DeepSeek V4.1 Flash has no "medium"
+  effort, so it runs at "high".
 
 The labels "first" and "second" name model choice, not order in time. The two
 reviews can run in either order.
@@ -218,10 +219,14 @@ process, under the same conditions as a third-party reviewer:
   the implementation worktree;
 - read-only tools;
 - only the PR material: the diff from pinned commits, the PR description
-  without its **Reviews** section, and the linked docs. A delta or fix-round
-  review may see its own earlier round's findings, but never the other review's.
+  without its **Reviews** section, and the linked repository docs, meaning
+  files in the PR's checkout. A delta or fix-round review may see its own
+  earlier round's findings, but never the other review's;
+- a prompt that holds only neutral review instructions and the PR material. It
+  never summarises the implementation, the fixes or another review.
 
-The helper's two reviewers meet these conditions.
+The helper's two reviewers meet these conditions when `--brief` is absent or
+holds only the PR description without its **Reviews** section.
 
 Each reviewer must actually run an allowed model at a supported effort of
 medium or higher and inspect the PR diff. A fresh, isolated read-only subagent
@@ -263,7 +268,7 @@ count, and any critical or high findings still need resolution.
   after a rebase or rewrite that changes commit trees, or when the target
   branch or merge base changes. If only commit metadata changes, a fresh
   session of an allowed model may verify each commit tree in order against the
-  reviewed commits and carry the verdict forward. Record that verification
+  reviewed commits and carry each verdict forward. Record that verification
   against the new head.
 - Immediately before merging, confirm both clear verdicts cover the current
   head, target branch and merge base, and that project checks pass. When
