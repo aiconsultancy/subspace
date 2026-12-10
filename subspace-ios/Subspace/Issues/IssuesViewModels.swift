@@ -196,7 +196,7 @@ public final class IssuesListViewModel {
             applyReadError(error)
         } catch {
             guard revision == listRevision else { return }
-            applyReadError(.failure(.unexpected(status: nil)))
+            applyReadError(.failure(.unknown))
         }
     }
 
@@ -225,12 +225,6 @@ public final class IssuesListViewModel {
     public func selectStateKind(_ stateKind: IssueStateKind?) async {
         guard filters.stateKind != stateKind else { return }
         filters.stateKind = stateKind
-        await load()
-    }
-
-    public func selectPriority(_ priority: IssuePriority?) async {
-        guard filters.priority != priority else { return }
-        filters.priority = priority
         await load()
     }
 
@@ -520,9 +514,6 @@ public final class IssuesListViewModel {
         if let stateKind = filters.stateKind, item.state.kind != stateKind {
             return false
         }
-        if let priority = filters.priority, item.priority != priority {
-            return false
-        }
         let query = filters.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         if !query.isEmpty {
             let matchesIdentifier = item.identifier.localizedCaseInsensitiveContains(query)
@@ -604,7 +595,7 @@ public final class IssuesListViewModel {
         case .notFound:
             failure = .notFound
         case .staleVersion, .rejected:
-            failure = .unexpected(status: nil)
+            failure = .unknown
         }
 
         if hasLoadedContent && !failure.isAccountLevel {

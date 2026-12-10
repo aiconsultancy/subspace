@@ -184,10 +184,7 @@ public enum IssueMore: Equatable, Sendable {
 /// Why a list or issue read failed, matching `subspace_issues_core::list_parts::Failure`.
 /// Carries no response bodies, URLs or credentials.
 public enum IssueFailure: Equatable, Sendable {
-    case edge
     case forbidden
-    case organisation
-    case unexpected(status: Int?)
     case network
     case offline
     case unknown
@@ -204,17 +201,14 @@ public enum IssueFailure: Equatable, Sendable {
     /// Account-level failures hide list controls that cannot help.
     public var isAccountLevel: Bool {
         switch self {
-        case .edge, .forbidden, .organisation, .deviceRevoked: true
-        case .unexpected, .network, .offline, .unknown, .missingRoot, .rootMismatch, .notFound: false
+        case .forbidden, .deviceRevoked: true
+        case .network, .offline, .unknown, .missingRoot, .rootMismatch, .notFound: false
         }
     }
 
     public var screenTitle: String {
         switch self {
-        case .edge: "Sign-in required"
         case .forbidden: "Access denied"
-        case .organisation: "Choose an organisation"
-        case .unexpected: "Couldn't load issues"
         case .network, .offline: "Offline"
         case .unknown: "Couldn't load issues"
         case .deviceRevoked: "Device revoked"
@@ -225,14 +219,8 @@ public enum IssueFailure: Equatable, Sendable {
 
     public var screenMessage: String {
         switch self {
-        case .edge:
-            "Check your device pairing in Settings, then try again."
         case .forbidden:
             "Subspace API refused access. Try again after access is restored."
-        case .organisation:
-            "Choose the organisation to work in, then try again."
-        case .unexpected:
-            "Subspace API couldn't be read. Try again."
         case .network, .offline:
             "Couldn't reach Subspace API. Check your network mode and try again."
         case .unknown:
@@ -265,7 +253,6 @@ public struct IssueFilters: Equatable, Sendable {
     public var assignedToMe: Bool
     public var projectScope: IssueProjectScope
     public var stateKind: IssueStateKind?
-    public var priority: IssuePriority?
     public var searchQuery: String
     public var includeArchived: Bool
 
@@ -273,14 +260,12 @@ public struct IssueFilters: Equatable, Sendable {
         assignedToMe: Bool = false,
         projectScope: IssueProjectScope = .allProjects,
         stateKind: IssueStateKind? = nil,
-        priority: IssuePriority? = nil,
         searchQuery: String = "",
         includeArchived: Bool = false
     ) {
         self.assignedToMe = assignedToMe
         self.projectScope = projectScope
         self.stateKind = stateKind
-        self.priority = priority
         self.searchQuery = searchQuery
         self.includeArchived = includeArchived
     }
@@ -289,7 +274,6 @@ public struct IssueFilters: Equatable, Sendable {
         assignedToMe
             || projectScope != .allProjects
             || stateKind != nil
-            || priority != nil
             || !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || includeArchived
     }
@@ -302,7 +286,6 @@ public struct IssueFilters: Equatable, Sendable {
         assignedToMe = false
         projectScope = .allProjects
         stateKind = nil
-        priority = nil
         searchQuery = ""
         includeArchived = false
     }

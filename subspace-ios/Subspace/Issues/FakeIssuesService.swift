@@ -757,9 +757,6 @@ public final class FakeIssuesService: IssuesService, @unchecked Sendable {
             if let stateKind = filters.stateKind, item.state.kind != stateKind {
                 return false
             }
-            if let priority = filters.priority, item.priority != priority {
-                return false
-            }
             if !query.isEmpty {
                 let matchesIdentifier = item.identifier.localizedCaseInsensitiveContains(query)
                 let matchesTitle = item.title.localizedCaseInsensitiveContains(query)

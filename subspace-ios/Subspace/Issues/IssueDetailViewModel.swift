@@ -148,7 +148,7 @@ public final class IssueDetailViewModel {
             applyReadError(error)
         } catch {
             guard generation == accessGeneration else { return }
-            applyReadError(.failure(.unexpected(status: nil)))
+            applyReadError(.failure(.unknown))
         }
     }
 
@@ -309,7 +309,7 @@ public final class IssueDetailViewModel {
             await handleWriteError(error, issueId: current.id, syncNonEditingFields: false)
             return false
         } catch {
-            writeErrorMessage = IssueFailure.unexpected(status: nil).screenMessage
+            writeErrorMessage = IssueFailure.unknown.screenMessage
             return false
         }
     }
@@ -340,7 +340,7 @@ public final class IssueDetailViewModel {
             await handleWriteError(error, issueId: current.id, syncNonEditingFields: true)
             return false
         } catch {
-            writeErrorMessage = IssueFailure.unexpected(status: nil).screenMessage
+            writeErrorMessage = IssueFailure.unknown.screenMessage
             return false
         }
     }
@@ -372,7 +372,7 @@ public final class IssueDetailViewModel {
             await handleWriteError(error, issueId: current.id, syncNonEditingFields: true)
             return false
         } catch {
-            writeErrorMessage = IssueFailure.unexpected(status: nil).screenMessage
+            writeErrorMessage = IssueFailure.unknown.screenMessage
             return false
         }
     }
@@ -422,7 +422,7 @@ public final class IssueDetailViewModel {
             }
             return false
         } catch {
-            writeErrorMessage = IssueFailure.unexpected(status: nil).screenMessage
+            writeErrorMessage = IssueFailure.unknown.screenMessage
             return false
         }
     }
@@ -526,7 +526,7 @@ public final class IssueDetailViewModel {
         case .notFound:
             failure = .notFound
         case .staleVersion, .rejected:
-            failure = .unexpected(status: nil)
+            failure = .unknown
         }
 
         if (failure == .network || failure == .offline) && detail != nil {
