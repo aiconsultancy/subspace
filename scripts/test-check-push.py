@@ -28,10 +28,12 @@ class CheckPush(unittest.TestCase):
     def test_mixed_api_and_desktop_docs(self):
         result = self.checks("subspace-api/src/main.ts", "subspace-desktop/docs/guide.md")
         self.assertEqual([project for project, _ in result],
-                         ["subspace-desktop", "subspace-api", "subspace-api", "subspace-api", "subspace-api"])
+                         ["subspace-desktop", "subspace-api", "subspace-api", "subspace-api",
+                          "subspace-api", "subspace-api"])
         self.assertEqual(result[0][1], DOCS)
         self.assertEqual([command[5:] for _, command in result[1:]],
-                         [("install", "--frozen-lockfile"), ("run", "typecheck"), ("run", "lint"), ("test",)])
+                         [("install", "--frozen-lockfile"), ("run", "typecheck"),
+                          ("run", "lint"), ("test",), ("run", "test:tear")])
 
     def test_desktop_rust(self):
         self.assertEqual(self.checks("subspace-desktop/example.rs", "subspace-desktop/README.md"), [
@@ -54,8 +56,9 @@ class CheckPush(unittest.TestCase):
     def test_openapi_change_checks_the_web_app_types(self):
         result = self.checks("subspace-api/openapi.json")
         self.assertEqual([project for project, _ in result],
-                         ["subspace-api", "subspace-api", "subspace-api", "subspace-api", "subspace-web", "subspace-web"])
-        self.assertEqual(result[4:], [("subspace-web", ("mise", "run", "deps")),
+                         ["subspace-api", "subspace-api", "subspace-api", "subspace-api",
+                          "subspace-api", "subspace-web", "subspace-web"])
+        self.assertEqual(result[5:], [("subspace-web", ("mise", "run", "deps")),
                                       ("subspace-web", ("mise", "run", "check"))])
         # Other API changes leave the web app alone.
         self.assertNotIn("subspace-web", [project for project, _ in self.checks("subspace-api/src/main.ts")])
