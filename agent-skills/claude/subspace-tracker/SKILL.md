@@ -205,6 +205,55 @@ token), `subspace_archive_issue`, `subspace_unarchive_issue`,
   that belong to no fleet; elsewhere it receives 403 and nothing changes.
   Commenting on another fleet's issues is allowed.
 
+## Take over a captain-assigned issue locally
+
+Use this route when the human operator explicitly takes over the work and
+authorises the handover. Use their existing delegated Subspace connection.
+
+1. Call `subspace_whoami` to confirm the human identity. Read the issue with
+   `subspace_get_issue`. Note the current version, captain assignee, owner and
+   state. Resolve the previous captain's IRC nick and ship channel.
+2. Use `subspace_update_issue` with that version and set `assigneeId` to the
+   authenticated human's user ID. Preserve the owner and any **In progress**
+   state. Use the normal pickup rules for an unstarted issue. If there is a
+   version conflict, re-read before deciding whether the authorised transfer
+   still applies. Read the issue back and verify the saved assignee, owner and
+   state. Assignment clears **Ready for agents**.
+3. Use `subspace-irc` in the previous captain's ship channel, preferably in
+   the original thread. State the issue and the verified reassignment. Ask
+   the captain to coordinate the stop and branch pushes for each relevant
+   checkout, including any assigned crew, through the usual repository checks.
+   Ask them to confirm all work on the issue has stopped and report the branches
+   or PRs, exact commits, validation and any changes still unpushed.
+4. Verify the pushed refs before continuing. Record the handover, IRC
+   reference and any unresolved work on the issue. Wait for stand-down or
+   independently verified inactivity before editing overlapping files.
+   The issue assignment and the running crew task are separate.
+
+### Recover changes when the captain is unavailable
+
+Use any verified pushed branch or PR first. The Stargate crew diff needs
+authorised operator access, a matching crew checkout and a reachable captain
+reporting backend. The backend can serve the snapshot while the captain is
+unavailable in IRC:
+
+- Use `GET /api/v1/ships/{id}/crew/{member}/diff` to list changes and
+  `GET /api/v1/ships/{id}/crew/{member}/diff/file` with `path` to read individual patches.
+  Match the issue to the ship, crew member and configured project before reading.
+  Use the default `branch` mode for the whole checkout against its branch base,
+  or `mode=working` for uncommitted changes against HEAD.
+- Record the returned branch, base, head and fingerprint. Follow pagination
+  and keep the mode and project consistent. Pin individual file requests with
+  the returned fingerprint in `at`. Re-read the list if the API reports a stale
+  fingerprint. Treat an unstable or incomplete result as partial evidence.
+  An unmatched or unreadable checkout, including a `404`, leaves recovery
+  unresolved. Record that limit and retain the last verified pushed state.
+
+Inspect the recovered changes against the matching base before using them on
+a local branch. Record anything you could not recover and keep raw patches
+out of issue comments and IRC. The diff is a workspace snapshot. Stand-down
+still needs its own confirmation. See the [Stargate crew diff interface](https://github.com/aiconsultancy/stargate/blob/main/src/observability/dashboard/api/v1/crew-diff.ts).
+
 ## To-dos and comments
 
 - **To-dos** are an issue's checklist: `subspace_list_todos`,
