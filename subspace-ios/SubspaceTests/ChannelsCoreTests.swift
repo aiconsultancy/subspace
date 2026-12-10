@@ -124,7 +124,7 @@ final class ChannelsCoreTests: XCTestCase {
         await fulfillment(of: [changed], timeout: 5.0)
 
         let channel = try await waitForBuffer(client, target: .channel(name: "#general"))
-        let lines = try await waitForLines(client, buffer: channelKey) { lines in
+        let lines = try await waitForLines(client, buffer: channel.id) { lines in
             lines.contains { $0.msgid == "msg-1" && !$0.reactions.isEmpty }
         }
         let line = try XCTUnwrap(lines.first(where: { $0.msgid == "msg-1" }))
@@ -134,25 +134,25 @@ final class ChannelsCoreTests: XCTestCase {
         XCTAssertEqual(line.reactions.first?.count, 1)
 
         let older = try client.lines(
-            buffer: channelKey,
+            buffer: channel.id,
             anchor: .before(seq: line.seq),
             limit: 50
         )
         XCTAssertTrue(older.allSatisfy { $0.seq < line.seq })
-        let newer = try client.lines(buffer: channelKey, anchor: .after(seq: line.seq), limit: 50)
+        let newer = try client.lines(buffer: channel.id, anchor: .after(seq: line.seq), limit: 50)
         XCTAssertTrue(newer.allSatisfy { $0.seq > line.seq })
-        XCTAssertTrue(try client.lines(buffer: channelKey, anchor: .newest, limit: 0).isEmpty)
+        XCTAssertTrue(try client.lines(buffer: channel.id, anchor: .newest, limit: 0).isEmpty)
 
         let snapshot = client.snapshot()
-        let state = try XCTUnwrap(snapshot.buffers.first(where: { $0.key == channelKey }))
-        XCTAssertTrue(channel.joined)
+        let state = try XCTUnwrap(snapshot.buffers.first(where: { $0.id == channel.id }))
+        XCTAssertEqual(state.key, channelKey)
         XCTAssertTrue(state.joined)
         XCTAssertEqual(state.unreadCount, 1)
         XCTAssertEqual(state.mentionCount, 1)
         XCTAssertGreaterThanOrEqual(state.newestSeq, line.seq)
 
         let outcome = try await client.sendMessage(
-            buffer: channelKey,
+            buffer: channel.id,
             text: "hi from ios",
             replyTo: nil
         )
@@ -251,7 +251,7 @@ final class ChannelsCoreTests: XCTestCase {
         XCTAssertTrue(server.waitForDisconnect(timeout: 5.0))
         do {
             _ = try await client.sendMessage(
-                buffer: IrcBufferKey(networkId: "local", target: .server),
+                buffer: 1,
                 text: "ping",
                 replyTo: nil
             )
@@ -268,7 +268,7 @@ final class ChannelsCoreTests: XCTestCase {
 
 private func waitForLines(
     _ client: ChannelsClient,
-    buffer: IrcBufferKey,
+    buffer: UInt64,
     timeout: TimeInterval = 5.0,
     _ predicate: ([IrcTranscriptLine]) -> Bool
 ) async throws -> [IrcTranscriptLine] {

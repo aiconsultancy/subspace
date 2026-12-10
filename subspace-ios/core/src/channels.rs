@@ -51,6 +51,8 @@ pub enum ChannelsError {
     UnsupportedCommand,
     #[error("Conversation does not exist")]
     BufferNotFound,
+    #[error("Conversation is not a channel")]
+    BufferNotAChannel,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
@@ -256,6 +258,11 @@ pub struct IrcMember {
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct IrcBufferState {
+    /// An opaque identity that survives display-name changes, such as a
+    /// case-only channel echo. Stable for the client's lifetime.
+    pub id: u64,
+    /// The display network and name. Names are display-only; never use them
+    /// to identify a buffer.
     pub key: IrcBufferKey,
     pub topic: Option<String>,
     pub joined: bool,
@@ -299,7 +306,8 @@ pub enum IrcLineAnchor {
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct IrcBufferChange {
-    pub key: IrcBufferKey,
+    /// The opaque buffer identity from [`IrcBufferState::id`].
+    pub buffer_id: u64,
     /// The buffer's newest line sequence after the change, or 0 when it is
     /// empty. Fetch lines after the sequence the caller already holds.
     pub newest_seq: i64,
@@ -348,13 +356,40 @@ struct ChannelsModel {
     configured: bool,
     configs: BTreeMap<NetworkId, NetworkConfig>,
     next_generation: u64,
+    buffers: BufferIds,
+}
+
+/// Opaque buffer identities, assigned when the core first meets a buffer and
+/// kept for the client's lifetime. The shared IRC client canonicalises a
+/// channel's spelling, so a case-only echo keeps its key and its id.
+#[derive(Default)]
+struct BufferIds {
+    by_key: BTreeMap<BufferKey, u64>,
+    keys: BTreeMap<u64, BufferKey>,
+    next: u64,
+}
+
+impl BufferIds {
+    fn id(&mut self, key: &BufferKey) -> u64 {
+        if let Some(id) = self.by_key.get(key) {
+            return *id;
+        }
+        self.next += 1;
+        self.by_key.insert(key.clone(), self.next);
+        self.keys.insert(self.next, key.clone());
+        self.next
+    }
+
+    fn key(&self, id: u64) -> Option<BufferKey> {
+        self.keys.get(&id).cloned()
+    }
 }
 
 /// Changes recorded by reduction but not yet handed to the observer.
 struct PendingChanges {
     reload: bool,
     state_changed: bool,
-    buffers: BTreeMap<IrcBufferKey, i64>,
+    buffers: BTreeMap<u64, i64>,
     limit: usize,
 }
 
@@ -380,15 +415,15 @@ impl PendingChanges {
         }
     }
 
-    fn buffer(&mut self, key: IrcBufferKey, newest_seq: i64) {
+    fn buffer(&mut self, buffer_id: u64, newest_seq: i64) {
         if self.reload {
             return;
         }
-        if !self.buffers.contains_key(&key) && self.buffers.len() >= self.limit {
+        if !self.buffers.contains_key(&buffer_id) && self.buffers.len() >= self.limit {
             self.reload();
             return;
         }
-        self.buffers.insert(key, newest_seq);
+        self.buffers.insert(buffer_id, newest_seq);
     }
 
     fn reload(&mut self) {
@@ -405,7 +440,10 @@ impl PendingChanges {
         let state_changed = std::mem::take(&mut self.state_changed) || reload;
         let buffers = std::mem::take(&mut self.buffers)
             .into_iter()
-            .map(|(key, newest_seq)| IrcBufferChange { key, newest_seq })
+            .map(|(buffer_id, newest_seq)| IrcBufferChange {
+                buffer_id,
+                newest_seq,
+            })
             .collect();
         Some(ChannelsChange {
             reload,
@@ -576,23 +614,15 @@ impl ChannelsClient {
         })
     }
 
-    pub fn part_channel(
-        &self,
-        network_id: String,
-        channel: String,
-        reason: String,
-    ) -> Result<(), ChannelsError> {
-        if network_id.trim().is_empty() {
-            return Err(ChannelsError::EmptyNetworkId);
-        }
-        if channel.trim().is_empty() {
-            return Err(ChannelsError::EmptyChannel);
+    /// Leaves the channel behind `buffer`. The buffer id comes from
+    /// [`IrcBufferState::id`].
+    pub fn part_channel(&self, buffer: u64, reason: String) -> Result<(), ChannelsError> {
+        let key = self.buffer_key(buffer)?;
+        if !matches!(key.target, Target::Channel(_)) {
+            return Err(ChannelsError::BufferNotAChannel);
         }
         self.send_command(Command::Part {
-            buffer: BufferKey {
-                network: NetworkId(network_id),
-                target: Target::Channel(channel),
-            },
+            buffer: key,
             reason,
         })
     }
@@ -612,14 +642,14 @@ impl ChannelsClient {
 
     pub async fn send_message(
         &self,
-        buffer: IrcBufferKey,
+        buffer: u64,
         text: String,
         reply_to: Option<String>,
     ) -> Result<IrcSendOutcome, ChannelsError> {
         if self.inner.stop.load(Ordering::SeqCst) {
             return Err(ChannelsError::RuntimeStopped);
         }
-        let key = convert_buffer_key(buffer)?;
+        let key = self.buffer_key(buffer)?;
         let (text, action) = outgoing_text(text)?;
         let (sender, receiver) = tokio::sync::oneshot::channel();
         let id = self
@@ -678,13 +708,8 @@ impl ChannelsClient {
         Ok(receiver.await.unwrap_or(IrcSendOutcome::Uncertain))
     }
 
-    pub fn react(
-        &self,
-        buffer: IrcBufferKey,
-        msgid: String,
-        reaction: String,
-    ) -> Result<(), ChannelsError> {
-        let buffer = convert_buffer_key(buffer)?;
+    pub fn react(&self, buffer: u64, msgid: String, reaction: String) -> Result<(), ChannelsError> {
+        let buffer = self.buffer_key(buffer)?;
         self.send_command(Command::React {
             buffer,
             msgid,
@@ -694,11 +719,11 @@ impl ChannelsClient {
 
     pub fn unreact(
         &self,
-        buffer: IrcBufferKey,
+        buffer: u64,
         msgid: String,
         reaction: String,
     ) -> Result<(), ChannelsError> {
-        let buffer = convert_buffer_key(buffer)?;
+        let buffer = self.buffer_key(buffer)?;
         self.send_command(Command::Unreact {
             buffer,
             msgid,
@@ -706,8 +731,8 @@ impl ChannelsClient {
         })
     }
 
-    pub fn mark_read(&self, buffer: IrcBufferKey) -> Result<(), ChannelsError> {
-        let key = convert_buffer_key(buffer)?;
+    pub fn mark_read(&self, buffer: u64) -> Result<(), ChannelsError> {
+        let key = self.buffer_key(buffer)?;
         let (marker, newest_seq) = {
             let Ok(mut model) = self.inner.model.lock() else {
                 return Err(ChannelsError::RuntimeStopped);
@@ -728,14 +753,14 @@ impl ChannelsClient {
             })?;
         }
         if marker.is_some() {
-            record_buffer(&self.inner, convert_buffer_key_ref(&key), newest_seq);
+            record_buffer(&self.inner, buffer, newest_seq);
             record_state(&self.inner);
         }
         Ok(())
     }
 
-    pub fn load_history(&self, buffer: IrcBufferKey, limit: u16) -> Result<(), ChannelsError> {
-        let key = convert_buffer_key(buffer)?;
+    pub fn load_history(&self, buffer: u64, limit: u16) -> Result<(), ChannelsError> {
+        let key = self.buffer_key(buffer)?;
         let command = {
             let Ok(mut model) = self.inner.model.lock() else {
                 return Err(ChannelsError::RuntimeStopped);
@@ -759,11 +784,11 @@ impl ChannelsClient {
     /// sequence the caller already holds.
     pub fn lines(
         &self,
-        buffer: IrcBufferKey,
+        buffer: u64,
         anchor: IrcLineAnchor,
         limit: u32,
     ) -> Result<Vec<IrcTranscriptLine>, ChannelsError> {
-        let key = convert_buffer_key(buffer)?;
+        let key = self.buffer_key(buffer)?;
         let limit = limit.min(MAX_LINE_WINDOW) as usize;
         if limit == 0 {
             return Ok(Vec::new());
@@ -785,10 +810,10 @@ impl ChannelsClient {
     }
 
     pub fn snapshot(&self) -> ChannelsSnapshot {
-        let Ok(model) = self.inner.model.lock() else {
+        let Ok(mut model) = self.inner.model.lock() else {
             return ChannelsSnapshot::default();
         };
-        build_snapshot(&model.irc_state, &model.reactions)
+        build_snapshot(&mut model)
     }
 
     pub fn shutdown(&self) {
@@ -845,6 +870,17 @@ impl ChannelsClient {
                 .lock()
                 .is_ok_and(|runtime| runtime.is_some());
         running.then_some(()).ok_or(ChannelsError::RuntimeStopped)
+    }
+
+    /// Resolves an opaque buffer id to the core's buffer key.
+    fn buffer_key(&self, buffer: u64) -> Result<BufferKey, ChannelsError> {
+        let Ok(model) = self.inner.model.lock() else {
+            return Err(ChannelsError::RuntimeStopped);
+        };
+        model
+            .buffers
+            .key(buffer)
+            .ok_or(ChannelsError::BufferNotFound)
     }
 
     fn send_command(&self, command: Command) -> Result<(), ChannelsError> {
@@ -942,9 +978,9 @@ fn record_state(inner: &ClientInner) {
     wake_delivery(inner);
 }
 
-fn record_buffer(inner: &ClientInner, key: IrcBufferKey, newest_seq: i64) {
+fn record_buffer(inner: &ClientInner, buffer_id: u64, newest_seq: i64) {
     if let Ok(mut pending) = inner.pending.lock() {
-        pending.buffer(key, newest_seq);
+        pending.buffer(buffer_id, newest_seq);
     }
     wake_delivery(inner);
 }
@@ -1053,18 +1089,21 @@ fn process_updates(inner: &ClientInner, updates: Vec<(Option<u64>, Update)>) {
         // the request endings it would keep for a store this app lacks.
         changed.changed |= model.irc_state.expire_typing(now);
         model.irc_state.take_endings();
-        let buffers = changed
-            .buffers
-            .iter()
-            .map(|key| {
-                let newest_seq = model
-                    .irc_state
-                    .buffer(key)
-                    .map(newest_seq)
-                    .unwrap_or_default();
-                (convert_buffer_key_ref(key), newest_seq)
-            })
-            .collect::<Vec<_>>();
+        let buffers = {
+            let ChannelsModel {
+                irc_state,
+                buffers: ids,
+                ..
+            } = &mut *model;
+            changed
+                .buffers
+                .iter()
+                .map(|key| {
+                    let newest_seq = irc_state.buffer(key).map(newest_seq).unwrap_or_default();
+                    (ids.id(key), newest_seq)
+                })
+                .collect::<Vec<_>>()
+        };
         (changed.changed, buffers)
     };
     for answer in answers {
@@ -1339,6 +1378,7 @@ fn convert_network_config(config: IrcNetworkConfig) -> Result<NetworkConfig, Cha
     })
 }
 
+#[cfg(test)]
 fn convert_buffer_key(buffer: IrcBufferKey) -> Result<BufferKey, ChannelsError> {
     if buffer.network_id.trim().is_empty() {
         return Err(ChannelsError::EmptyNetworkId);
@@ -1364,13 +1404,6 @@ fn convert_buffer_key(buffer: IrcBufferKey) -> Result<BufferKey, ChannelsError> 
     })
 }
 
-fn convert_buffer_key_ref(key: &BufferKey) -> IrcBufferKey {
-    IrcBufferKey {
-        network_id: key.network.0.clone(),
-        target: convert_target(&key.target),
-    }
-}
-
 /// The newest line sequence in `buffer`, or 0 when it holds no lines.
 fn newest_seq(buffer: &Buffer) -> i64 {
     buffer
@@ -1381,11 +1414,14 @@ fn newest_seq(buffer: &Buffer) -> i64 {
         .unwrap_or_default()
 }
 
-fn build_snapshot(
-    state: &IrcState,
-    reactions: &BTreeMap<NetworkId, Reactions>,
-) -> ChannelsSnapshot {
-    let networks = state
+fn build_snapshot(model: &mut ChannelsModel) -> ChannelsSnapshot {
+    let ChannelsModel {
+        irc_state,
+        reactions,
+        buffers: ids,
+        ..
+    } = model;
+    let networks = irc_state
         .networks()
         .iter()
         .map(|network| {
@@ -1395,9 +1431,12 @@ fn build_snapshot(
             convert_network(network, supported)
         })
         .collect();
-    let buffers = state
+    let buffers = irc_state
         .buffers()
-        .map(|(key, buffer)| convert_buffer(key, buffer))
+        .map(|(key, buffer)| {
+            let id = ids.id(key);
+            convert_buffer(id, key, buffer)
+        })
         .collect();
     ChannelsSnapshot { networks, buffers }
 }
@@ -1413,8 +1452,9 @@ fn convert_network(network: &Network, reactions_supported: bool) -> IrcNetworkSt
     }
 }
 
-fn convert_buffer(key: &BufferKey, buffer: &Buffer) -> IrcBufferState {
+fn convert_buffer(id: u64, key: &BufferKey, buffer: &Buffer) -> IrcBufferState {
     IrcBufferState {
+        id,
         key: IrcBufferKey {
             network_id: key.network.0.clone(),
             target: convert_target(&key.target),
@@ -1930,12 +1970,18 @@ mod tests {
         }
         client.shutdown();
         let before = client.snapshot();
+        let id = before
+            .buffers
+            .iter()
+            .find(|buffer| buffer.key == bob())
+            .map(|buffer| buffer.id)
+            .unwrap();
         assert!(matches!(
-            client.load_history(bob(), 50),
+            client.load_history(id, 50),
             Err(ChannelsError::RuntimeStopped)
         ));
         assert!(matches!(
-            client.mark_read(bob()),
+            client.mark_read(id),
             Err(ChannelsError::RuntimeStopped)
         ));
         assert_eq!(client.snapshot(), before);
@@ -2083,8 +2129,15 @@ mod tests {
                 .last()
                 .is_some_and(|(_, last)| history_state(last).is_some())
         });
-        client.load_history(bob(), 50).unwrap();
-        client.mark_read(bob()).unwrap();
+        let id = client
+            .snapshot()
+            .buffers
+            .iter()
+            .find(|buffer| buffer.key == bob())
+            .map(|buffer| buffer.id)
+            .unwrap();
+        client.load_history(id, 50).unwrap();
+        client.mark_read(id).unwrap();
         log.wait_until(|deliveries| {
             deliveries.len() >= 3 && history_state(&deliveries.last().unwrap().1).is_some()
         });
@@ -2261,14 +2314,14 @@ mod tests {
         fn wait_for_lines(
             &self,
             client: &ChannelsClient,
-            buffer: IrcBufferKey,
+            buffer: u64,
             predicate: impl Fn(&[IrcTranscriptLine]) -> bool,
         ) -> Vec<IrcTranscriptLine> {
             let deadline = Instant::now() + WAIT;
             let mut guard = self.latest.lock().unwrap();
             loop {
                 let lines = client
-                    .lines(buffer.clone(), IrcLineAnchor::Newest, 50)
+                    .lines(buffer, IrcLineAnchor::Newest, 50)
                     .unwrap_or_default();
                 if predicate(&lines) {
                     return lines;
@@ -2281,6 +2334,50 @@ mod tests {
                 let (next, _) = self.changed.wait_timeout(guard, remaining).unwrap();
                 guard = next;
             }
+        }
+    }
+
+    /// Waits for the `local` network to be connected.
+    fn wait_for_connection(client: &ChannelsClient) {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let connected = client.snapshot().networks.iter().any(|network| {
+                network.id == "local"
+                    && matches!(network.status, IrcConnectionStatus::Connected { .. })
+            });
+            if connected {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for connection"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Waits for a visible buffer with `target` whose state satisfies
+    /// `ready`, then returns its opaque id.
+    fn wait_for_buffer_id(
+        client: &ChannelsClient,
+        target: IrcTarget,
+        ready: impl Fn(&super::IrcBufferState) -> bool,
+    ) -> u64 {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            if let Some(buffer) = client
+                .snapshot()
+                .buffers
+                .into_iter()
+                .find(|buffer| buffer.key.target == target && ready(buffer))
+            {
+                return buffer.id;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for buffer {target:?}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 
@@ -2356,21 +2453,23 @@ mod tests {
         client
             .configure_networks(vec![local_network_config(port)], vec![])
             .unwrap();
-        let channel = IrcBufferKey {
-            network_id: "local".to_owned(),
-            target: IrcTarget::Channel {
-                name: "#general".to_owned(),
-            },
-        };
+        wait_for_connection(&client);
         client
             .join_channel("local".to_owned(), "#general".to_owned(), None)
             .unwrap();
         sender.send(chat_line(1)).unwrap();
+        let channel = wait_for_buffer_id(
+            &client,
+            IrcTarget::Channel {
+                name: "#general".to_owned(),
+            },
+            |buffer| buffer.newest_seq >= 1,
+        );
         observer.wait_for(1);
 
         let test_thread = std::thread::current().id();
         let baseline = observer.threads.lock().unwrap().len();
-        client.mark_read(channel.clone()).unwrap();
+        client.mark_read(channel).unwrap();
         observer.wait_for(baseline + 1);
         client.load_history(channel, 50).unwrap();
         observer.wait_for(baseline + 2);
@@ -2394,17 +2493,10 @@ mod tests {
     fn slow_observer_does_not_block_reduction() {
         let (port, sender, server_thread) = spawn_sending_server();
         let observer = Arc::new(TestObserver::new());
-        let channel = IrcBufferKey {
-            network_id: "local".to_owned(),
-            target: IrcTarget::Channel {
-                name: "#general".to_owned(),
-            },
-        };
         let (entered_tx, entered_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
         let slow = Arc::new(SlowObserver {
             inner: Arc::clone(&observer),
-            buffer: channel.clone(),
             entered: entered_tx,
             release: Mutex::new(release_rx),
             blocked: Mutex::new(false),
@@ -2431,30 +2523,20 @@ mod tests {
         }
 
         // Reduction must keep going while the callback is blocked.
-        let deadline = Instant::now() + WAIT;
-        loop {
-            let snapshot = client.snapshot();
-            let reduced = snapshot
-                .buffers
-                .iter()
-                .find(|buffer| buffer.key == channel)
-                .is_some_and(|buffer| buffer.newest_seq >= 6);
-            if reduced {
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "reduction stalled while the observer was blocked: {snapshot:?}"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        let channel = wait_for_buffer_id(
+            &client,
+            IrcTarget::Channel {
+                name: "#general".to_owned(),
+            },
+            |buffer| buffer.newest_seq >= 6,
+        );
 
         release_tx.send(()).unwrap();
         observer.wait_until(|change| {
             change
                 .buffers
                 .iter()
-                .any(|buffer| buffer.key == channel && buffer.newest_seq >= 6)
+                .any(|buffer| buffer.buffer_id == channel && buffer.newest_seq >= 6)
         });
 
         client.shutdown();
@@ -2464,7 +2546,6 @@ mod tests {
 
     struct SlowObserver {
         inner: Arc<TestObserver>,
-        buffer: IrcBufferKey,
         entered: mpsc::Sender<()>,
         release: Mutex<mpsc::Receiver<()>>,
         blocked: Mutex<bool>,
@@ -2473,8 +2554,7 @@ mod tests {
     impl SlowObserver {
         fn on_change(&self, change: super::ChannelsChange) {
             self.inner.on_change(change.clone());
-            let should_block = change.buffers.iter().any(|held| held.key == self.buffer);
-            if !should_block {
+            if change.buffers.is_empty() {
                 return;
             }
             let Ok(mut blocked) = self.blocked.lock() else {
@@ -2499,26 +2579,172 @@ mod tests {
     }
 
     #[test]
-    fn pending_changes_coalesce_and_reload_on_overflow() {
-        let key = |name: &str| IrcBufferKey {
-            network_id: "local".to_owned(),
-            target: IrcTarget::Channel {
-                name: name.to_owned(),
-            },
+    fn a_channel_keeps_its_buffer_id_when_the_server_changes_case() {
+        let (port, sender, server_thread) = spawn_sending_server();
+        let observer = Arc::new(TestObserver::new());
+        let client = ChannelsClient::new().unwrap();
+        client.set_observer(Some(Box::new(SharedObserver(Arc::clone(&observer)))));
+        client
+            .configure_networks(vec![local_network_config(port)], vec![])
+            .unwrap();
+        observer.wait_for_snapshot(&client, |snap| {
+            snap.networks.iter().any(|net| {
+                net.id == "local" && matches!(net.status, IrcConnectionStatus::Connected { .. })
+            })
+        });
+        client
+            .join_channel("local".to_owned(), "#General".to_owned(), None)
+            .unwrap();
+        let channel = |snap: &ChannelsSnapshot| {
+            snap.buffers
+                .iter()
+                .find(|buffer| {
+                    buffer.key.target
+                        == (IrcTarget::Channel {
+                            name: "#General".to_owned(),
+                        })
+                })
+                .cloned()
         };
+        let joined = observer.wait_for_snapshot(&client, |snap| {
+            channel(snap).is_some_and(|buffer| buffer.newest_seq >= 1)
+        });
+        let id = channel(&joined).unwrap().id;
+
+        sender
+            .send(
+                "@msgid=m1;time=2026-12-09T12:00:01.000Z :bob!bob@host PRIVMSG #general :hello\r\n"
+                    .to_owned(),
+            )
+            .unwrap();
+        let after = observer.wait_for_snapshot(&client, |snap| {
+            channel(snap).is_some_and(|buffer| buffer.newest_seq >= 2)
+        });
+        let buffer = channel(&after).unwrap();
+        assert_eq!(buffer.id, id, "a case-only echo must keep the buffer id");
+        assert_eq!(
+            buffer.key.target,
+            IrcTarget::Channel {
+                name: "#General".to_owned()
+            },
+            "the first spelling stays the display name"
+        );
+        assert!(
+            !client
+                .lines(id, IrcLineAnchor::Newest, 10)
+                .unwrap()
+                .is_empty()
+        );
+
+        client.shutdown();
+        drop(sender);
+        server_thread.join().unwrap();
+    }
+
+    #[test]
+    fn a_query_partner_nick_change_opens_a_new_buffer() {
+        // The shared IRC client renames members and its query routing on a
+        // nick change, but the stored buffer key keeps the old nick. Mobile
+        // therefore gives the renamed conversation a new buffer id; this test
+        // records that limitation so a core change is noticed.
+        let (port, sender, server_thread) = spawn_sending_server();
+        let observer = Arc::new(TestObserver::new());
+        let client = ChannelsClient::new().unwrap();
+        client.set_observer(Some(Box::new(SharedObserver(Arc::clone(&observer)))));
+        client
+            .configure_networks(vec![local_network_config(port)], vec![])
+            .unwrap();
+        observer.wait_for_snapshot(&client, |snap| {
+            snap.networks.iter().any(|net| {
+                net.id == "local" && matches!(net.status, IrcConnectionStatus::Connected { .. })
+            })
+        });
+        client
+            .join_channel("local".to_owned(), "#general".to_owned(), None)
+            .unwrap();
+        sender
+            .send(":bob!bob@host PRIVMSG ada :hello\r\n".to_owned())
+            .unwrap();
+        let first = observer.wait_for_snapshot(&client, |snap| {
+            snap.buffers.iter().any(|buffer| {
+                buffer.key.target
+                    == (IrcTarget::Query {
+                        nick: "bob".to_owned(),
+                    })
+            })
+        });
+        let before = first
+            .buffers
+            .iter()
+            .find(|buffer| {
+                buffer.key.target
+                    == (IrcTarget::Query {
+                        nick: "bob".to_owned(),
+                    })
+            })
+            .unwrap()
+            .id;
+
+        sender
+            .send(":bob!bob@host NICK robert\r\n".to_owned())
+            .unwrap();
+        sender
+            .send(":robert!bob@host PRIVMSG ada :hello again\r\n".to_owned())
+            .unwrap();
+        let second = observer.wait_for_snapshot(&client, |snap| {
+            snap.buffers.iter().any(|buffer| {
+                buffer.key.target
+                    == (IrcTarget::Query {
+                        nick: "robert".to_owned(),
+                    })
+            })
+        });
+        let after = second
+            .buffers
+            .iter()
+            .find(|buffer| {
+                buffer.key.target
+                    == (IrcTarget::Query {
+                        nick: "robert".to_owned(),
+                    })
+            })
+            .unwrap()
+            .id;
+        assert_ne!(
+            before, after,
+            "the core does not follow nick changes for stored query buffers"
+        );
+        assert!(
+            second.buffers.iter().any(|buffer| {
+                buffer.key.target
+                    == (IrcTarget::Query {
+                        nick: "bob".to_owned(),
+                    })
+            }),
+            "the old query buffer stays until the app forgets it"
+        );
+
+        client.shutdown();
+        drop(sender);
+        server_thread.join().unwrap();
+    }
+
+    #[test]
+    fn pending_changes_coalesce_and_reload_on_overflow() {
         let mut pending = super::PendingChanges {
             limit: 1,
             ..super::PendingChanges::default()
         };
-        pending.buffer(key("#a"), 1);
-        pending.buffer(key("#a"), 5);
+        pending.buffer(1, 1);
+        pending.buffer(1, 5);
         let coalesced = pending.take().unwrap();
         assert!(!coalesced.reload);
         assert_eq!(coalesced.buffers.len(), 1);
+        assert_eq!(coalesced.buffers[0].buffer_id, 1);
         assert_eq!(coalesced.buffers[0].newest_seq, 5);
 
-        pending.buffer(key("#b"), 1);
-        pending.buffer(key("#c"), 1);
+        pending.buffer(2, 1);
+        pending.buffer(3, 1);
         let overflow = pending.take().unwrap();
         assert!(overflow.reload, "overflow must ask the observer to reload");
         assert!(overflow.state_changed);
@@ -2549,15 +2775,16 @@ mod tests {
         let mut config = local_network_config(1);
         config.auto_connect = false;
         client.configure_networks(vec![config], vec![]).unwrap();
+        let server = client
+            .snapshot()
+            .buffers
+            .into_iter()
+            .find(|buffer| buffer.key.target == IrcTarget::Server)
+            .unwrap()
+            .id;
         client.configure_networks(vec![], vec![]).unwrap();
-        let buffer = IrcBufferKey {
-            network_id: "local".to_owned(),
-            target: IrcTarget::Channel {
-                name: "#general".to_owned(),
-            },
-        };
         assert!(matches!(
-            client.send_message(buffer, "hello".to_owned(), None).await,
+            client.send_message(server, "hello".to_owned(), None).await,
             Err(ChannelsError::NetworkNotConfigured)
         ));
     }
@@ -2839,6 +3066,7 @@ mod tests {
         observer.wait_for_snapshot(&client, |snap| {
             snap.buffers.iter().any(|buffer| buffer.key == query)
         });
+        let query = wait_for_buffer_id(&client, query.target.clone(), |_| true);
         let outcome = client
             .send_message(query, "private reply".to_owned(), Some("dm-1".to_owned()))
             .await
@@ -2849,7 +3077,10 @@ mod tests {
             "an accepted send must report its correlated write outcome"
         );
 
-        observer.wait_for_lines(&client, channel_key.clone(), |lines| {
+        let channel = wait_for_buffer_id(&client, channel_key.target.clone(), |buffer| {
+            buffer.newest_seq >= 2
+        });
+        observer.wait_for_lines(&client, channel, |lines| {
             lines
                 .iter()
                 .any(|line| line.msgid.as_deref() == Some("msg-1") && !line.reactions.is_empty())
@@ -2860,17 +3091,16 @@ mod tests {
             })
         });
 
-        let channel = snap
+        let buffer = snap
             .buffers
             .iter()
             .find(|buf| buf.key == channel_key)
             .unwrap();
-        assert!(channel.joined);
-        assert!(channel.newest_seq >= 2);
+        assert_eq!(buffer.id, channel);
+        assert!(buffer.joined);
+        assert!(buffer.newest_seq >= 2);
 
-        let window = client
-            .lines(channel_key.clone(), IrcLineAnchor::Newest, 50)
-            .unwrap();
+        let window = client.lines(channel, IrcLineAnchor::Newest, 50).unwrap();
         let line = window
             .iter()
             .find(|l| l.msgid.as_deref() == Some("msg-1"))
@@ -2897,53 +3127,27 @@ mod tests {
         assert_eq!(line.reactions[0].count, 1);
 
         let older = client
-            .lines(
-                channel_key.clone(),
-                IrcLineAnchor::Before { seq: line.seq },
-                50,
-            )
+            .lines(channel, IrcLineAnchor::Before { seq: line.seq }, 50)
             .unwrap();
         assert!(!older.is_empty());
         assert!(older.iter().all(|held| held.seq < line.seq));
         let newer = client
-            .lines(
-                channel_key.clone(),
-                IrcLineAnchor::After { seq: line.seq },
-                50,
-            )
+            .lines(channel, IrcLineAnchor::After { seq: line.seq }, 50)
             .unwrap();
         assert!(newer.iter().all(|held| held.seq > line.seq));
         assert!(
             client
-                .lines(channel_key.clone(), IrcLineAnchor::Newest, 0)
+                .lines(channel, IrcLineAnchor::Newest, 0)
                 .unwrap()
                 .is_empty()
         );
         assert!(matches!(
-            client.lines(
-                IrcBufferKey {
-                    network_id: "local".to_owned(),
-                    target: IrcTarget::Channel {
-                        name: "#missing".to_owned(),
-                    },
-                },
-                IrcLineAnchor::Newest,
-                10,
-            ),
+            client.lines(u64::MAX, IrcLineAnchor::Newest, 10),
             Err(ChannelsError::BufferNotFound)
         ));
 
         client
-            .send_message(
-                IrcBufferKey {
-                    network_id: "local".to_owned(),
-                    target: IrcTarget::Channel {
-                        name: "#general".to_owned(),
-                    },
-                },
-                "hi bob".to_owned(),
-                None,
-            )
+            .send_message(channel, "hi bob".to_owned(), None)
             .await
             .unwrap();
 
@@ -3070,7 +3274,8 @@ mod tests {
     async fn plain_text_is_sent_literally_and_split_without_multiline() {
         let (port, lines, server) = spawn_channel_server();
         let (client, _observer) = connect_to_general(port);
-        let send = |text: &str| client.send_message(general(), text.to_owned(), None);
+        let channel = wait_for_buffer_id(&client, general().target, |_| true);
+        let send = |text: &str| client.send_message(channel, text.to_owned(), None);
 
         assert_eq!(
             send("/api/v1/me is returning 500").await.unwrap(),
@@ -3120,10 +3325,7 @@ mod tests {
     async fn the_server_buffer_is_refused_before_the_runtime() {
         let (port, _lines, server) = spawn_channel_server();
         let (client, _observer) = connect_to_general(port);
-        let server_buffer = IrcBufferKey {
-            network_id: "local".to_owned(),
-            target: IrcTarget::Server,
-        };
+        let server_buffer = wait_for_buffer_id(&client, IrcTarget::Server, |_| true);
         assert!(matches!(
             client
                 .send_message(server_buffer, "hello".to_owned(), None)
@@ -3203,13 +3405,14 @@ mod tests {
                     let _ = write_half.write_all(
                         b":irc.test 001 ada :Welcome to irc.test\r\n:irc.test 376 ada :End of MOTD\r\n",
                     );
-                } else if trimmed.starts_with("JOIN #general") {
+                } else if let Some(command) = trimmed.strip_prefix("JOIN ") {
+                    let channel = command.split(' ').next().unwrap_or(command);
                     joined = true;
                     let _ = write_half.write_all(
-                        concat!(
-                            ":ada!ada@host JOIN #general\r\n",
-                            ":irc.test 353 ada = #general :ada @bob\r\n",
-                            ":irc.test 366 ada #general :End of /NAMES list.\r\n",
+                        format!(
+                            ":ada!ada@host JOIN {channel}\r\n\
+                             :irc.test 353 ada = {channel} :ada @bob\r\n\
+                             :irc.test 366 ada {channel} :End of /NAMES list.\r\n"
                         )
                         .as_bytes(),
                     );
@@ -3335,14 +3538,7 @@ mod tests {
             .expect("server should observe socket EOF after shutdown from on_change");
 
         let err = client
-            .send_message(
-                IrcBufferKey {
-                    network_id: "local".to_owned(),
-                    target: IrcTarget::Server,
-                },
-                "ping".to_owned(),
-                None,
-            )
+            .send_message(1, "ping".to_owned(), None)
             .await
             .unwrap_err();
         assert!(matches!(err, ChannelsError::RuntimeStopped));
@@ -3656,11 +3852,8 @@ mod tests {
         });
         client.configure_networks(vec![config], vec![]).unwrap();
 
-        let server_key = IrcBufferKey {
-            network_id: "local".to_owned(),
-            target: IrcTarget::Server,
-        };
-        let lines = observer.wait_for_lines(&client, server_key, |lines| {
+        let server = wait_for_buffer_id(&client, IrcTarget::Server, |_| true);
+        let lines = observer.wait_for_lines(&client, server, |lines| {
             lines
                 .iter()
                 .any(|line| line.kind == super::IrcLineKind::Error)

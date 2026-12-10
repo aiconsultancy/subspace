@@ -13,22 +13,32 @@ runtime.
 state, unread and mention counts, members, the newest line sequence and the
 history state. It never holds transcript lines. Call `snapshot()` for it.
 
+Every buffer state carries an opaque `id` from the core. Names are
+display-only: pass the `id` to `lines`, `mark_read`, `load_history`,
+`send_message`, `react`, `unreact` and `part_channel`; never identify a buffer
+by its display name. The client assigns the id the first time it meets the
+buffer and keeps it for the client's lifetime. The shared IRC client gives a
+buffer the first spelling it saw, so a channel joined as `#General` keeps its
+id when the server later echoes `#general`. The client does not follow a query
+partner's nick change for stored buffers: the renamed conversation opens a new
+buffer with a new id, and the old buffer stays until the app forgets it.
+
 `ChannelsObserver.on_change` receives coalesced `ChannelsChange` values:
 
 - `reload` means the client dropped coalesced detail. Fetch `snapshot()` and
   every visible `lines()` window again instead of applying the change.
 - `state_changed` means the snapshot is stale, including unread and mention
   counts.
-- `buffers` names the buffers whose lines changed and each one's newest line
-  sequence. Intermediate entries for a buffer are coalesced, so the newest
-  sequence wins.
+- `buffers` names the buffers whose lines changed, by opaque id, and each
+  one's newest line sequence. Intermediate entries for a buffer are coalesced,
+  so the newest sequence wins.
 
-`lines(buffer, anchor, limit)` returns a window of styled `IrcTranscriptLine`
-values with markup runs and reactions, ascending by sequence. `anchor` is
-`newest` for the latest lines, `before: seq` to page older history, or
-`after: seq` to catch up from a sequence already held. `limit` is capped at
-500. Fetching a window on demand keeps the cost proportional to what the UI
-shows rather than to a buffer's retained history.
+`lines(buffer_id, anchor, limit)` returns a window of styled
+`IrcTranscriptLine` values with markup runs and reactions, ascending by
+sequence. `anchor` is `newest` for the latest lines, `before: seq` to page
+older history, or `after: seq` to catch up from a sequence already held.
+`limit` is capped at 500. Fetching a window on demand keeps the cost
+proportional to what the UI shows rather than to a buffer's retained history.
 
 Callbacks run in order on one delivery thread, never on the caller's thread
 and never on the main thread; Swift callers must hop to `@MainActor` before
