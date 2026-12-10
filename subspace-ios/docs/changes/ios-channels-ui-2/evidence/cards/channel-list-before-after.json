@@ -1,0 +1,12 @@
+{
+  "title": "Channels list \u2014 before and after",
+  "layout": "stacked",
+  "panels": [
+    {
+      "image": "channel-list-before-paired.png"
+    },
+    {
+      "image": "channel-list-after-paired.png"
+    }
+  ]
+}

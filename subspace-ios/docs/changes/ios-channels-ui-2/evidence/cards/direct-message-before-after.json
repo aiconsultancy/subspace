@@ -1,0 +1,12 @@
+{
+  "title": "Direct message \u2014 before and after",
+  "layout": "stacked",
+  "panels": [
+    {
+      "image": "direct-message-before-paired.png"
+    },
+    {
+      "image": "direct-message-after-paired.png"
+    }
+  ]
+}
