@@ -61,7 +61,7 @@ private final class DelayedListService: IssuesService, @unchecked Sendable {
             return value
         }
         if cancelled { throw CancellationError() }
-        if filters.searchQuery == "SUB-102" {
+        if filters.searchQuery == "DEMO-13" {
             await withCheckedContinuation { continuation in
                 lock.withLock { pending = continuation }
             }
@@ -233,7 +233,7 @@ final class IssuesTests: XCTestCase {
         let model = IssuesListViewModel(service: service, tab: .all)
         await model.load()
         let initial = IssueLiveEvent.issueChanged(IssueChangedEvent(
-            projectKey: "SUB", issueId: "issue-sub-101", identifier: "SUB-101", version: 3
+            projectKey: "DEMO", issueId: "issue-sub-101", identifier: "DEMO-12", version: 3
         ))
         service.delayNextRead()
         let first = Task { await model.handleLiveEvent(initial) }
@@ -244,7 +244,7 @@ final class IssuesTests: XCTestCase {
         }
         service.base.simulateServerEdit(issueId: "issue-sub-101", title: "Newer server title")
         let newer = IssueLiveEvent.issueChanged(IssueChangedEvent(
-            projectKey: "SUB", issueId: "issue-sub-101", identifier: "SUB-101", version: 4
+            projectKey: "DEMO", issueId: "issue-sub-101", identifier: "DEMO-12", version: 4
         ))
         let second = Task { await model.handleLiveEvent(newer) }
         try await Task.sleep(for: .milliseconds(50))
@@ -272,7 +272,7 @@ final class IssuesTests: XCTestCase {
         let model = IssuesListViewModel(service: service, tab: .all)
         await model.load()
         let event = IssueLiveEvent.issueChanged(IssueChangedEvent(
-            projectKey: "SUB", issueId: "issue-sub-101", identifier: "SUB-101", version: 4
+            projectKey: "DEMO", issueId: "issue-sub-101", identifier: "DEMO-12", version: 4
         ))
         service.delayNextRead()
         let first = Task { await model.handleLiveEvent(event) }
@@ -293,36 +293,36 @@ final class IssuesTests: XCTestCase {
         let service = DelayedListService()
         let model = IssuesListViewModel(service: service, tab: .all)
         await model.load()
-        let first = Task { await model.updateQuickJumpQuery("SUB") }
-        for _ in 0..<100 where model.quickJumpQuery != "SUB" {
+        let first = Task { await model.updateQuickJumpQuery("DEMO") }
+        for _ in 0..<100 where model.quickJumpQuery != "DEMO" {
             try await Task.sleep(for: .milliseconds(10))
         }
-        guard model.quickJumpQuery == "SUB" else {
+        guard model.quickJumpQuery == "DEMO" else {
             first.cancel()
             return XCTFail("Timed out waiting for the first Quick Jump query")
         }
-        await model.updateQuickJumpQuery("SUB-101")
+        await model.updateQuickJumpQuery("DEMO-12")
         await first.value
         XCTAssertEqual(service.listCallCount, 2)
-        XCTAssertEqual(model.quickJumpMatches.first?.identifier, "SUB-101")
+        XCTAssertEqual(model.quickJumpMatches.first?.identifier, "DEMO-12")
     }
 
     func testSearchDebouncesRapidQueries() async throws {
         let service = DelayedListService()
         let model = IssuesListViewModel(service: service, tab: .all)
         await model.load()
-        let first = Task { await model.setSearchQuery("SUB") }
-        for _ in 0..<100 where model.filters.searchQuery != "SUB" {
+        let first = Task { await model.setSearchQuery("DEMO") }
+        for _ in 0..<100 where model.filters.searchQuery != "DEMO" {
             try await Task.sleep(for: .milliseconds(10))
         }
-        guard model.filters.searchQuery == "SUB" else {
+        guard model.filters.searchQuery == "DEMO" else {
             first.cancel()
             return XCTFail("Timed out waiting for the first search")
         }
-        await model.setSearchQuery("SUB-101")
+        await model.setSearchQuery("DEMO-12")
         await first.value
         XCTAssertEqual(service.listCallCount, 2)
-        XCTAssertEqual(model.allLoadedItems.map(\.identifier), ["SUB-101"])
+        XCTAssertEqual(model.allLoadedItems.map(\.identifier), ["DEMO-12"])
     }
 
     func testPaginationCannotUseNewQueryWithOldSnapshot() async throws {
@@ -331,7 +331,7 @@ final class IssuesTests: XCTestCase {
         await model.load()
         let group = try XCTUnwrap(model.groups.first(where: { $0.kind == .started }))
         XCTAssertEqual(group.more, .available)
-        let task = Task { await model.setSearchQuery("SUB-102") }
+        let task = Task { await model.setSearchQuery("DEMO-13") }
         for _ in 0..<100 where !service.isWaiting { try await Task.sleep(for: .milliseconds(10)) }
         guard service.isWaiting else {
             task.cancel()
@@ -341,7 +341,7 @@ final class IssuesTests: XCTestCase {
         XCTAssertEqual(model.groups.first(where: { $0.key == group.key })?.more, .available)
         service.release()
         await task.value
-        XCTAssertEqual(model.allLoadedItems.map(\.identifier), ["SUB-102"])
+        XCTAssertEqual(model.allLoadedItems.map(\.identifier), ["DEMO-13"])
     }
 
     func testAccessChangeDiscardsInFlightWriteResponse() async throws {
@@ -420,7 +420,7 @@ final class IssuesTests: XCTestCase {
         XCTAssertNil(detail.detail)
         XCTAssertNil(model.selectedIssueID)
         model.openQuickJump()
-        await model.updateQuickJumpQuery("SUB-101")
+        await model.updateQuickJumpQuery("DEMO-12")
         XCTAssertFalse(model.quickJumpMatches.contains { $0.id == "issue-sub-101" })
     }
 
@@ -501,7 +501,7 @@ final class IssuesTests: XCTestCase {
         await detail.load()
         service.setNextReadFailure(.deviceRevoked)
         await list.handleLiveEvent(.issueChanged(IssueChangedEvent(
-            projectKey: "SUB", issueId: "issue-sub-101", identifier: "SUB-101", version: 4
+            projectKey: "DEMO", issueId: "issue-sub-101", identifier: "DEMO-12", version: 4
         )))
         XCTAssertEqual(list.fullScreenFailure, .deviceRevoked)
         XCTAssertTrue(list.groups.isEmpty)
@@ -526,8 +526,8 @@ final class IssuesTests: XCTestCase {
         let service = DelayedListService()
         let model = IssuesListViewModel(service: service, tab: .all)
         await model.load()
-        await model.updateQuickJumpQuery("SUB-101")
-        let next = Task { await model.updateQuickJumpQuery("SUB-102") }
+        await model.updateQuickJumpQuery("DEMO-12")
+        let next = Task { await model.updateQuickJumpQuery("DEMO-13") }
         for _ in 0..<100 where !service.isWaiting {
             try await Task.sleep(for: .milliseconds(10))
         }
@@ -535,7 +535,7 @@ final class IssuesTests: XCTestCase {
             next.cancel()
             return XCTFail("Timed out waiting for the new query")
         }
-        XCTAssertFalse(model.quickJumpMatches.contains { $0.identifier == "SUB-101" })
+        XCTAssertFalse(model.quickJumpMatches.contains { $0.identifier == "DEMO-12" })
         service.release()
         await next.value
     }
@@ -586,7 +586,7 @@ final class IssuesTests: XCTestCase {
     func testLatestFilterWinsWhenEarlierRequestCompletesLast() async throws {
         let service = DelayedListService()
         let model = IssuesListViewModel(service: service, tab: .all)
-        let older = Task { await model.setSearchQuery("SUB-102") }
+        let older = Task { await model.setSearchQuery("DEMO-13") }
         for _ in 0..<100 where !service.isWaiting {
             try await Task.sleep(for: .milliseconds(10))
         }
@@ -594,11 +594,11 @@ final class IssuesTests: XCTestCase {
             older.cancel()
             return XCTFail("Timed out waiting for the older request")
         }
-        await model.setSearchQuery("SUB-101")
+        await model.setSearchQuery("DEMO-12")
         service.release()
         await older.value
-        XCTAssertEqual(model.filters.searchQuery, "SUB-101")
-        XCTAssertEqual(model.allLoadedItems.map(\.identifier), ["SUB-101"])
+        XCTAssertEqual(model.filters.searchQuery, "DEMO-12")
+        XCTAssertEqual(model.allLoadedItems.map(\.identifier), ["DEMO-12"])
     }
 
     func testOverflowReloadsListAndOpenDetail() async throws {
@@ -680,7 +680,7 @@ final class IssuesTests: XCTestCase {
             return XCTFail("Expected In Progress group")
         }
         XCTAssertNil(startedGroup.stateId)
-        XCTAssertEqual(startedGroup.rows.map(\.identifier), ["SUB-101", "SUB-102"])
+        XCTAssertEqual(startedGroup.rows.map(\.identifier), ["DEMO-12", "DEMO-13"])
         XCTAssertEqual(startedGroup.more, .available)
         XCTAssertEqual(startedGroup.total, 3)
 
@@ -688,15 +688,15 @@ final class IssuesTests: XCTestCase {
         service.setNextPageFailure(.network)
         await viewModel.loadNextPage(forGroup: startedGroup.key)
         let failedGroup = viewModel.groups.first(where: { $0.kind == .started })
-        XCTAssertEqual(failedGroup?.rows.map(\.identifier), ["SUB-101", "SUB-102"])
+        XCTAssertEqual(failedGroup?.rows.map(\.identifier), ["DEMO-12", "DEMO-13"])
         XCTAssertEqual(failedGroup?.more, .failed)
 
-        // Retry next page load succeeds and appends SUB-104
+        // Retry next page load succeeds and appends DEMO-15
         await viewModel.loadNextPage(forGroup: startedGroup.key)
         let expandedStartedGroup = viewModel.groups.first(where: { $0.kind == .started })
         XCTAssertEqual(
             expandedStartedGroup?.rows.map(\.identifier),
-            ["SUB-101", "SUB-102", "SUB-104"]
+            ["DEMO-12", "DEMO-13", "DEMO-15"]
         )
         XCTAssertEqual(expandedStartedGroup?.more, IssueMore.none)
 
@@ -716,26 +716,26 @@ final class IssuesTests: XCTestCase {
 
         await viewModel.loadNextPage(forGroup: doneGroup.key)
         let loadedDoneGroup = viewModel.groups.first(where: { $0.kind == .completed })
-        XCTAssertEqual(loadedDoneGroup?.rows.map(\.identifier), ["SUB-98"])
+        XCTAssertEqual(loadedDoneGroup?.rows.map(\.identifier), ["DEMO-11"])
         XCTAssertEqual(loadedDoneGroup?.more, IssueMore.none)
     }
 
     func testProjectScopedGroupsPreserveWorkflowStateIdsForContinuationPaging() async {
         let service = FakeIssuesService.sample(pageSize: 2)
         let viewModel = IssuesListViewModel(service: service, tab: .all)
-        await viewModel.selectProjectScope(.project("SUB"))
+        await viewModel.selectProjectScope(.project("DEMO"))
 
         guard let startedGroup = viewModel.groups.first(where: { $0.kind == .started }) else {
             return XCTFail("Expected project workflow state group")
         }
         XCTAssertEqual(startedGroup.stateId, "sub-started")
         XCTAssertEqual(startedGroup.key, "sub-started")
-        XCTAssertEqual(startedGroup.rows.map(\.identifier), ["SUB-101", "SUB-102"])
+        XCTAssertEqual(startedGroup.rows.map(\.identifier), ["DEMO-12", "DEMO-13"])
         XCTAssertEqual(startedGroup.more, .available)
 
         await viewModel.loadNextPage(forGroup: startedGroup.key)
         let expanded = viewModel.groups.first(where: { $0.key == "sub-started" })
-        XCTAssertEqual(expanded?.rows.map(\.identifier), ["SUB-101", "SUB-102", "SUB-104"])
+        XCTAssertEqual(expanded?.rows.map(\.identifier), ["DEMO-12", "DEMO-13", "DEMO-15"])
         XCTAssertEqual(expanded?.more, IssueMore.none)
     }
 
@@ -747,39 +747,39 @@ final class IssuesTests: XCTestCase {
         // Assigned to me filter keeps only alex@example.com's issues
         await viewModel.setAssignedToMe(true)
         let assignedIDs = viewModel.allLoadedItems.map(\.identifier)
-        XCTAssertTrue(assignedIDs.contains("SUB-101"))
-        XCTAssertTrue(assignedIDs.contains("SUB-103"))
-        XCTAssertFalse(assignedIDs.contains("SUB-102"))
-        XCTAssertFalse(assignedIDs.contains("FLT-204"))
+        XCTAssertTrue(assignedIDs.contains("DEMO-12"))
+        XCTAssertTrue(assignedIDs.contains("DEMO-14"))
+        XCTAssertFalse(assignedIDs.contains("DEMO-13"))
+        XCTAssertFalse(assignedIDs.contains("SAMPLE-20"))
 
         // Clear filters restores all issues
         await viewModel.clearFilters()
         XCTAssertFalse(viewModel.filters.isActive)
-        XCTAssertTrue(viewModel.allLoadedItems.map(\.identifier).contains("FLT-204"))
+        XCTAssertTrue(viewModel.allLoadedItems.map(\.identifier).contains("SAMPLE-20"))
 
         // Filter by project FLT
-        await viewModel.selectProjectScope(.project("FLT"))
-        XCTAssertEqual(viewModel.allLoadedItems.map(\.identifier), ["FLT-204"])
+        await viewModel.selectProjectScope(.project("SAMPLE"))
+        XCTAssertEqual(viewModel.allLoadedItems.map(\.identifier), ["SAMPLE-20"])
 
         // Filter by project SUB and state Todo (.unstarted)
-        await viewModel.selectProjectScope(.project("SUB"))
+        await viewModel.selectProjectScope(.project("DEMO"))
         await viewModel.selectStateKind(.unstarted)
-        XCTAssertEqual(viewModel.allLoadedItems.map(\.identifier), ["SUB-103"])
+        XCTAssertEqual(viewModel.allLoadedItems.map(\.identifier), ["DEMO-14"])
 
         // Exact identifier search isolates that issue
         await viewModel.clearFilters()
-        await viewModel.setSearchQuery("SUB-102")
+        await viewModel.setSearchQuery("DEMO-13")
         XCTAssertEqual(viewModel.groups.count, 1)
-        XCTAssertEqual(viewModel.allLoadedItems.map(\.identifier), ["SUB-102"])
+        XCTAssertEqual(viewModel.allLoadedItems.map(\.identifier), ["DEMO-13"])
 
         // Quick jump from Active tab finds folded Done and Backlog issues across scopes
         await viewModel.clearFilters()
         await viewModel.selectTab(.active)
         viewModel.openQuickJump()
-        await viewModel.updateQuickJumpQuery("SUB-98")
-        XCTAssertEqual(viewModel.quickJumpMatches.first?.identifier, "SUB-98")
-        await viewModel.updateQuickJumpQuery("FLT-204")
-        XCTAssertEqual(viewModel.quickJumpMatches.first?.identifier, "FLT-204")
+        await viewModel.updateQuickJumpQuery("DEMO-11")
+        XCTAssertEqual(viewModel.quickJumpMatches.first?.identifier, "DEMO-11")
+        await viewModel.updateQuickJumpQuery("SAMPLE-20")
+        XCTAssertEqual(viewModel.quickJumpMatches.first?.identifier, "SAMPLE-20")
     }
 
     func testOfflineKeepsLoadedRowsAndCachedDetailWhileAccountErrorsClearThem() async {
@@ -793,7 +793,7 @@ final class IssuesTests: XCTestCase {
         XCTAssertNil(viewModel.offlineFailure)
         XCTAssertEqual(viewModel.fullScreenFailure, .network)
 
-        // Load succeeds and user opens SUB-101, caching its detail and unsaved comment draft
+        // Load succeeds and user opens DEMO-12, caching its detail and unsaved comment draft
         await viewModel.load()
         let loadedCount = viewModel.allLoadedItems.count
         XCTAssertGreaterThan(loadedCount, 0)
@@ -813,7 +813,7 @@ final class IssuesTests: XCTestCase {
         XCTAssertEqual(retainedDetailVM.commentDraft, "Draft written before losing signal")
         service.setNextReadFailure(.network)
         await retainedDetailVM.load()
-        XCTAssertEqual(retainedDetailVM.detail?.fields.identifier, "SUB-101")
+        XCTAssertEqual(retainedDetailVM.detail?.fields.identifier, "DEMO-12")
         XCTAssertEqual(retainedDetailVM.offlineFailure, .offline)
 
         // Account-level failure (forbidden) clears rows and cached details
@@ -843,9 +843,9 @@ final class IssuesTests: XCTestCase {
         guard let detail = detailVM.detail else {
             return XCTFail("Expected issue detail to load")
         }
-        XCTAssertEqual(detail.fields.identifier, "SUB-101")
+        XCTAssertEqual(detail.fields.identifier, "DEMO-12")
         XCTAssertEqual(detailVM.projectDisplayName, "SUB · Subspace Mobile")
-        XCTAssertEqual(detail.parent?.identifier, "SUB-75")
+        XCTAssertEqual(detail.parent?.identifier, "DEMO-10")
         XCTAssertEqual(detail.comments.count, 2)
         XCTAssertTrue(detailVM.canEdit)
 
@@ -970,8 +970,8 @@ final class IssuesTests: XCTestCase {
         XCTAssertEqual(detailVM.detail?.fields.state.name, "Done")
         XCTAssertEqual(detailVM.draftTitle, "Local unsaved title draft")
         XCTAssertEqual(detailVM.commentDraft, "Local unsaved comment draft")
-        // Active tab list removed SUB-101 once it moved to terminal Done state
-        XCTAssertFalse(listVM.allLoadedItems.map(\.identifier).contains("SUB-101"))
+        // Active tab list removed DEMO-12 once it moved to terminal Done state
+        XCTAssertFalse(listVM.allLoadedItems.map(\.identifier).contains("DEMO-12"))
 
         // Leaving foreground cancels the task and tears down the stream observer
         liveTask.cancel()
@@ -1028,14 +1028,14 @@ final class IssuesTests: XCTestCase {
         let writableCreateVM = IssueCreateViewModel(
             service: service,
             projects: listRes.projects,
-            defaultProjectScope: .project("SUB")
+            defaultProjectScope: .project("DEMO")
         )
         writableCreateVM.title = "Validate SOCKS5 proxy handoff"
         writableCreateVM.description = "Check `<script>` and <raw> tags."
 
         let created = await writableCreateVM.submit()
         XCTAssertNotNil(created)
-        XCTAssertEqual(created?.fields.projectKey, "SUB")
+        XCTAssertEqual(created?.fields.projectKey, "DEMO")
         XCTAssertEqual(created?.fields.title, "Validate SOCKS5 proxy handoff")
 
         let blocks = IssueMarkdownRenderer.parseBlocks(

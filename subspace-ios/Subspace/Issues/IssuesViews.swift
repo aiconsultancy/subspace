@@ -165,7 +165,7 @@ public struct IssuesWorkspaceView: View {
                     Button {
                         viewModel.openQuickJump()
                     } label: {
-                        Label("Jump to issue", systemImage: "magnifyingglass")
+                        Label("Jump to issue", systemImage: "arrow.right.square")
                     }
                     .accessibilityIdentifier("issues.quickJumpButton")
                     .accessibilityLabel("Jump to issue")
@@ -208,8 +208,7 @@ public struct IssuesWorkspaceView: View {
             .pickerStyle(.segmented)
             .accessibilityLabel("Issue view tab")
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
+            IssueFlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
                     Button {
                         let next = !viewModel.filters.assignedToMe
                         Task { await viewModel.setAssignedToMe(next) }
@@ -288,7 +287,6 @@ public struct IssuesWorkspaceView: View {
                         .font(.subheadline)
                         .accessibilityIdentifier("issues.filter.clear")
                     }
-                }
             }
         }
         .padding(.horizontal, 12)

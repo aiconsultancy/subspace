@@ -135,7 +135,7 @@ public struct IssueQuickJumpSheet: View {
                     ContentUnavailableView(
                         "No matching issues",
                         systemImage: "magnifyingglass",
-                        description: Text("Try searching by identifier such as SUB-101 or title keywords.")
+                        description: Text("Try searching by identifier such as DEMO-12 or title keywords.")
                     )
                 } else {
                     List(viewModel.quickJumpMatches) { item in

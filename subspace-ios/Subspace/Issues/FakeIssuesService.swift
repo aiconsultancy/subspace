@@ -134,14 +134,14 @@ public final class FakeIssuesService: IssuesService, @unchecked Sendable {
 
         let subProject = IssueProject(
             id: "project-sub",
-            key: "SUB",
+            key: "DEMO",
             name: "Subspace Mobile",
             defaultStateId: "sub-todo",
             states: subStates
         )
         let fltProject = IssueProject(
             id: "project-flt",
-            key: "FLT",
+            key: "SAMPLE",
             name: "Fleet Runtime",
             defaultStateId: "flt-todo",
             states: fltStates
@@ -149,7 +149,7 @@ public final class FakeIssuesService: IssuesService, @unchecked Sendable {
 
         let parentRef = IssueReference(
             id: "issue-sub-75",
-            identifier: "SUB-75",
+            identifier: "DEMO-10",
             title: "Subspace on iPhone and iPad",
             state: IssueStateSummary(id: "sub-started", name: "In Progress", kind: .started)
         )
@@ -157,9 +157,9 @@ public final class FakeIssuesService: IssuesService, @unchecked Sendable {
         let issue101 = IssueDetail(
             fields: IssueListItem(
                 id: "issue-sub-101",
-                identifier: "SUB-101",
+                identifier: "DEMO-12",
                 projectId: "project-sub",
-                projectKey: "SUB",
+                projectKey: "DEMO",
                 title: "Verify embedded network route recovery",
                 summary: "Ensure automatic network mode falls back when direct DNS fails.",
                 state: IssueStateSummary(id: "sub-started", name: "In Progress", kind: .started),
@@ -208,9 +208,9 @@ public final class FakeIssuesService: IssuesService, @unchecked Sendable {
         let issue102 = IssueDetail(
             fields: IssueListItem(
                 id: "issue-sub-102",
-                identifier: "SUB-102",
+                identifier: "DEMO-13",
                 projectId: "project-sub",
-                projectKey: "SUB",
+                projectKey: "DEMO",
                 title: "Preserve unsent issue drafts on version conflict",
                 summary: "Reload the server version while keeping the member's draft text.",
                 state: IssueStateSummary(id: "sub-started", name: "In Progress", kind: .started),
@@ -246,9 +246,9 @@ public final class FakeIssuesService: IssuesService, @unchecked Sendable {
         let issue104 = IssueDetail(
             fields: IssueListItem(
                 id: "issue-sub-104",
-                identifier: "SUB-104",
+                identifier: "DEMO-15",
                 projectId: "project-sub",
-                projectKey: "SUB",
+                projectKey: "DEMO",
                 title: "Support Dynamic Type in issue markdown blocks",
                 summary: "Scale headings, code blocks and property badges cleanly.",
                 state: IssueStateSummary(id: "sub-started", name: "In Progress", kind: .started),
@@ -270,9 +270,9 @@ public final class FakeIssuesService: IssuesService, @unchecked Sendable {
         let issue103 = IssueDetail(
             fields: IssueListItem(
                 id: "issue-sub-103",
-                identifier: "SUB-103",
+                identifier: "DEMO-14",
                 projectId: "project-sub",
-                projectKey: "SUB",
+                projectKey: "DEMO",
                 title: "Add iPad keyboard shortcuts for split view",
                 summary: "Support Command-1, Command-2, Command-K, Command-N and Command-Return.",
                 state: IssueStateSummary(id: "sub-todo", name: "Todo", kind: .unstarted),
@@ -294,9 +294,9 @@ public final class FakeIssuesService: IssuesService, @unchecked Sendable {
         let issue204 = IssueDetail(
             fields: IssueListItem(
                 id: "issue-flt-204",
-                identifier: "FLT-204",
+                identifier: "SAMPLE-20",
                 projectId: "project-flt",
-                projectKey: "FLT",
+                projectKey: "SAMPLE",
                 title: "Reconcile IRC chathistory cursor after reconnect",
                 summary: "Deduplicate messages fetched from draft/chathistory.",
                 state: IssueStateSummary(id: "flt-backlog", name: "Backlog", kind: .backlog),
@@ -316,9 +316,9 @@ public final class FakeIssuesService: IssuesService, @unchecked Sendable {
         let issue98 = IssueDetail(
             fields: IssueListItem(
                 id: "issue-sub-98",
-                identifier: "SUB-98",
+                identifier: "DEMO-11",
                 projectId: "project-sub",
-                projectKey: "SUB",
+                projectKey: "DEMO",
                 title: "Parse pairing link fragment fields",
                 summary: "Validate v=1, HTTPS origins and 5-minute clock drift window.",
                 state: IssueStateSummary(id: "sub-done", name: "Done", kind: .completed),

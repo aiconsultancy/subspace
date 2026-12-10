@@ -15,7 +15,7 @@ final class IssuesSmokeTests: XCTestCase {
         }
 
         XCTAssertTrue(app.staticTexts["Not paired yet"].firstMatch.waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["issues.row.SUB-101"].exists)
+        XCTAssertFalse(app.buttons["issues.row.DEMO-12"].exists)
     }
 
     func testDebugLaunchOpensIssuesListDetailAndPostsComment() {
@@ -23,7 +23,7 @@ final class IssuesSmokeTests: XCTestCase {
         app.launchArguments = ["--uitesting-fixture", "--fixture-issues"]
         app.launch()
 
-        let issueRow = app.buttons["issues.row.SUB-101"].firstMatch
+        let issueRow = app.buttons["issues.row.DEMO-12"].firstMatch
         XCTAssertTrue(issueRow.waitForExistence(timeout: 5))
         issueRow.tap()
 

@@ -13,7 +13,7 @@ final class IssuesCaptureTests: CaptureTestCase {
     }
 
     private func openIssue(_ app: XCUIApplication) {
-        let row = app.buttons["issues.row.SUB-101"].firstMatch
+        let row = app.buttons["issues.row.DEMO-12"].firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         row.tap()
         XCTAssertTrue(app.staticTexts["issueDetail.title"].firstMatch.waitForExistence(timeout: 10))
@@ -21,7 +21,7 @@ final class IssuesCaptureTests: CaptureTestCase {
 
     func test_capture_issues_list() {
         let app = launch()
-        XCTAssertTrue(app.buttons["issues.row.SUB-101"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["issues.row.DEMO-12"].firstMatch.waitForExistence(timeout: 10))
         shot("issues-list", app: app)
     }
 
