@@ -640,6 +640,24 @@ final class IssuesTests: XCTestCase {
         }
     }
 
+    func testCompactPathClearsOnSelectionLossAndClearsSelectionOnPop() {
+        XCTAssertEqual(
+            IssuesWorkspaceView.compactPathAfterSelectionChange(nil, currentPath: ["issue-sub-101"]),
+            []
+        )
+        XCTAssertEqual(
+            IssuesWorkspaceView.compactPathAfterSelectionChange("issue-sub-101", currentPath: ["issue-sub-101"]),
+            ["issue-sub-101"]
+        )
+        XCTAssertNil(
+            IssuesWorkspaceView.selectionAfterCompactPathChange([], currentSelection: "issue-sub-101")
+        )
+        XCTAssertEqual(
+            IssuesWorkspaceView.selectionAfterCompactPathChange(["issue-sub-101"], currentSelection: "issue-sub-101"),
+            "issue-sub-101"
+        )
+    }
+
     func testLatestFilterWinsWhenEarlierRequestCompletesLast() async throws {
         let service = DelayedListService()
         let model = IssuesListViewModel(service: service, tab: .all)

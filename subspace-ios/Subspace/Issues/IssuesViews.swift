@@ -131,6 +131,29 @@ public struct IssuesWorkspaceView: View {
                     IssueDetailView(viewModel: viewModel.detailViewModel(for: issueID))
                 }
         }
+        .onChange(of: viewModel.selectedIssueID) { _, newValue in
+            let nextPath = Self.compactPathAfterSelectionChange(newValue, currentPath: compactPath)
+            if nextPath != compactPath {
+                compactPath = nextPath
+            }
+        }
+        .onChange(of: compactPath) { _, newPath in
+            let nextSelection = Self.selectionAfterCompactPathChange(
+                newPath,
+                currentSelection: viewModel.selectedIssueID
+            )
+            if nextSelection != viewModel.selectedIssueID {
+                viewModel.selectedIssueID = nextSelection
+            }
+        }
+    }
+
+    static func compactPathAfterSelectionChange(_ selectedIssueID: String?, currentPath: [String]) -> [String] {
+        selectedIssueID == nil ? [] : currentPath
+    }
+
+    static func selectionAfterCompactPathChange(_ compactPath: [String], currentSelection: String?) -> String? {
+        compactPath.isEmpty ? nil : currentSelection
     }
 
     private func listColumn(isSplitMode: Bool) -> some View {
