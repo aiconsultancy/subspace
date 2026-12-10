@@ -6,6 +6,7 @@ struct PairingView: View {
     /// Set while a replacement is pending, so the member can return to the paired shell.
     var onReturnToApp: (() -> Void)?
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @State private var isShowingScanner = false
     @State private var isShowingPasteSheet = false
@@ -129,6 +130,7 @@ struct PairingView: View {
             VStack(spacing: 8) {
                 Text("Pair with Subspace")
                     .font(.title2.bold())
+                    .accessibilityAddTraits(.isHeader)
                     .multilineTextAlignment(.center)
 
                 Text("On your desktop, choose Pair a phone or tablet, then scan the QR code or paste the pairing link.")
@@ -147,7 +149,8 @@ struct PairingView: View {
 
     @ViewBuilder
     private var actionButtons: some View {
-        let layout = sizeClass == .regular
+        // Side by side only on a regular width at non-accessibility text sizes.
+        let layout = sizeClass == .regular && !dynamicTypeSize.isAccessibilitySize
             ? AnyLayout(HStackLayout(spacing: 12))
             : AnyLayout(VStackLayout(spacing: 12))
 
@@ -183,6 +186,7 @@ struct PairingView: View {
 
             Text("Pair with \(link.displayOrigin)?")
                 .font(.title3.bold())
+                .accessibilityAddTraits(.isHeader)
                 .multilineTextAlignment(.center)
                 .accessibilityIdentifier("pairing.approvalHost")
 
@@ -221,6 +225,7 @@ struct PairingView: View {
                 .controlSize(.large)
             Text("Connecting to deployment")
                 .font(.headline)
+                .accessibilityAddTraits(.isHeader)
             Text("Reading pairing profile from \(api)…")
                 .font(.body)
                 .foregroundStyle(.secondary)
@@ -260,6 +265,7 @@ struct PairingView: View {
 
             Text("Still confirming pairing")
                 .font(.title3.bold())
+                .accessibilityAddTraits(.isHeader)
 
             Text(statusMessage)
                 .font(.body)
@@ -295,6 +301,7 @@ struct PairingView: View {
 
             Text("Could not confirm pairing")
                 .font(.title3.bold())
+                .accessibilityAddTraits(.isHeader)
 
             Text(message)
                 .font(.body)
@@ -347,6 +354,7 @@ struct PairingView: View {
 
             Text("Could not finish removing pairing data")
                 .font(.title3.bold())
+                .accessibilityAddTraits(.isHeader)
                 .multilineTextAlignment(.center)
 
             Text(message)
@@ -380,6 +388,7 @@ struct PairingView: View {
 
             Text("Could not read secure storage")
                 .font(.title3.bold())
+                .accessibilityAddTraits(.isHeader)
                 .multilineTextAlignment(.center)
 
             Text(message)
@@ -413,6 +422,7 @@ struct PairingView: View {
 
             Text("Paired as \(identity.member.displayName)")
                 .font(.title3.bold())
+                .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("pairing.memberName")
 
             Text(identity.api)
@@ -486,8 +496,11 @@ struct PairingNoticeBanner: View {
 
             Button(action: onDismiss) {
                 Image(systemName: "xmark")
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
             .accessibilityLabel("Dismiss")
+            .accessibilityIdentifier("pairing.dismissBannerButton")
         }
         .padding(14)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))

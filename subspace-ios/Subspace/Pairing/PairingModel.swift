@@ -185,6 +185,23 @@ final class PairingModel {
         return replacedIdentity
     }
 
+    /// The notice VoiceOver should announce when it appears: a banner, or the state's message.
+    var announcedNotice: String? {
+        if let transientBanner {
+            return transientBanner.message
+        }
+        switch state {
+        case .unpaired(let notice):
+            return notice?.message
+        case .inviteUnusable(let message), .cleanupFailed(let message), .storageError(let message):
+            return message
+        case .unresolved(_, let message, _):
+            return message
+        case .fetchingProfile, .confirming, .paired:
+            return nil
+        }
+    }
+
     private func refreshReplacedIdentity() {
         switch state {
         case .fetchingProfile, .confirming, .unresolved:

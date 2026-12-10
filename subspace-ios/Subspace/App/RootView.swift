@@ -58,6 +58,11 @@ struct RootView: View {
         } message: { link in
             Text("Pairing with \(link.displayOrigin) will replace your current device identity once the new pairing is confirmed.")
         }
+        .onChange(of: pairingModel.announcedNotice) { _, message in
+            if let message {
+                AccessibilityNotification.Announcement(message).post()
+            }
+        }
     }
 
     @ViewBuilder

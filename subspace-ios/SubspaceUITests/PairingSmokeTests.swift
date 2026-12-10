@@ -96,6 +96,14 @@ final class PairingSmokeTests: XCTestCase {
         let banner = app.descendants(matching: .any)["pairing.shellBanner"]
         XCTAssertTrue(banner.waitForExistence(timeout: 10))
         XCTAssertTrue(banner.label.contains("does not support device pairing"))
+
+        // The dismiss control is a full 44 by 44 point tap target.
+        let dismiss = app.buttons["pairing.dismissBannerButton"]
+        XCTAssertTrue(dismiss.exists)
+        XCTAssertGreaterThanOrEqual(dismiss.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(dismiss.frame.height, 44)
+        dismiss.tap()
+        XCTAssertFalse(banner.waitForExistence(timeout: 2))
     }
 
     func testAPendingReplacementKeepsTheShellReachableAndCanBeAbandoned() {
