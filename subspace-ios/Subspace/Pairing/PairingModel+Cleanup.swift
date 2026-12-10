@@ -1,0 +1,155 @@
+import Foundation
+
+/// Pending revocation, Unpair and the verified cleanup behind them (REQ-09).
+extension PairingModel {
+    enum CleanupScope {
+        /// Unpair: every key and record.
+        case everything
+        /// A concluded or revoked attempt: the pending record and the listed keys only.
+        case pendingRecord
+    }
+
+    struct PendingCleanup {
+        let scope: CleanupScope
+        var references: Set<String>
+        let notice: PairingNotice?
+        var inviteUnusable = false
+        let advice: String
+    }
+
+    /// A revocation while confirming concerns only the pending key (REQ-09). It never touches the
+    /// confirmed identity, whose key is a different one, even when that identity cannot be read.
+    func handlePendingRevoked(_ pending: PendingPairingIdentity, token: UUID) async {
+        linkAwaitingApproval = nil
+        transientBanner = nil
+        let message: String
+        if let confirmed = try? store.loadConfirmedIdentity() {
+            message = "The deployment refused the new pairing because that device was revoked. This device stays paired with \(confirmed.api)."
+        } else {
+            message = "This device has been revoked. Pair again with a new invite link to continue."
+        }
+        await runCleanup(
+            PendingCleanup(
+                scope: .pendingRecord,
+                references: [pending.deviceKey.keyReference],
+                notice: PairingNotice(kind: .error, message: message),
+                advice: "The deployment revoked the device being paired."
+            ),
+            token: token
+        )
+    }
+
+    /// Asks the API to revoke the device when reachable, then wipes local state either way (REQ-09).
+    @discardableResult
+    func unpair() async -> UnpairOutcome {
+        isUnpairing = true
+        defer { isUnpairing = false }
+
+        stopActiveAttempt()
+        linkAwaitingApproval = nil
+        transientBanner = nil
+
+        var outcome: UnpairOutcome = .unreachable
+        if let confirmed = (try? store.loadConfirmedIdentity()) ?? confirmedIdentity {
+            outcome = await service.unpairDevice(
+                api: confirmed.api,
+                trustMode: confirmed.trustMode,
+                deviceKey: confirmed.deviceKey,
+                tokenProfile: confirmed.tokenProfile
+            )
+        }
+
+        let message: String
+        let advice: String
+        switch outcome {
+        case .revokedOnServer:
+            message = "This device has been unpaired."
+            advice = "The deployment revoked this device."
+        case .unreachable:
+            message = "This device's data was removed, but the deployment could not be reached. Revoke this device from Desktop when you can."
+            advice = "The deployment could not be reached. Revoke this device from Desktop when you can."
+        }
+        await runCleanup(
+            PendingCleanup(
+                scope: .everything,
+                references: [],
+                notice: PairingNotice(kind: .info, message: message),
+                advice: advice
+            )
+        )
+        return outcome
+    }
+
+    /// Retries removing the keys and records that a revocation or Unpair could not remove.
+    func retryCleanup() async {
+        guard let cleanup = pendingCleanup, !isUnpairing else { return }
+        isUnpairing = true
+        defer { isUnpairing = false }
+        await runCleanup(cleanup)
+    }
+
+    /// Deletes the cleanup's keys and records and checks that each deletion succeeded (REQ-09).
+    /// Anything left behind keeps a retryable cleanup state instead of claiming success.
+    /// An attempt's cleanup passes its token: once the attempt is stopped, the storage work still
+    /// finishes but the state belongs to whoever stopped it.
+    func runCleanup(_ cleanup: PendingCleanup, token: UUID? = nil) async {
+        var references = cleanup.references
+        var recordsReadable = true
+        if cleanup.scope == .everything {
+            // A record whose keys cannot be read is kept, so no key loses its only reference.
+            do {
+                if let confirmed = try store.loadConfirmedIdentity() {
+                    references.insert(confirmed.deviceKey.keyReference)
+                }
+                if let pending = try store.loadPendingIdentity() {
+                    references.insert(pending.deviceKey.keyReference)
+                }
+                references.formUnion(try store.loadAbandonedKeyReferences())
+            } catch {
+                recordsReadable = false
+            }
+        }
+
+        var remaining = Set<String>()
+        for reference in references {
+            do {
+                try await service.deleteDeviceKey(reference: reference)
+            } catch {
+                remaining.insert(reference)
+            }
+        }
+        var recordsRemoved = false
+        if recordsReadable {
+            do {
+                switch cleanup.scope {
+                case .everything:
+                    try store.wipeAll()
+                case .pendingRecord:
+                    try store.deletePendingRecord()
+                }
+                recordsRemoved = true
+            } catch {
+                recordsRemoved = false
+            }
+        }
+
+        if let token, !isCurrent(token) {
+            return
+        }
+        if remaining.isEmpty && recordsRemoved {
+            pendingCleanup = nil
+            restoreOrFailUnpaired(cleanup.notice, inviteUnusable: cleanup.inviteUnusable)
+        } else {
+            var retry = cleanup
+            retry.references = remaining
+            enterCleanupFailed(retry)
+        }
+    }
+
+    func enterCleanupFailed(_ cleanup: PendingCleanup) {
+        pendingCleanup = cleanup
+        state = .cleanupFailed(
+            message: "\(cleanup.advice) Some of this device's pairing data could not be removed. Try again."
+        )
+    }
+}

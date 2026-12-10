@@ -47,7 +47,10 @@ retry or manage the lifecycle budget; `PairingModel` does.
   raw pairing link in one item) and abandoned key references, with
   `InMemoryPairingIdentityStore` for tests and previews.
 - `PairingModel` (`Subspace/Pairing/PairingModel.swift`) owns the `@Observable`
-  pairing state machine with injected wall and monotonic clocks.
+  pairing state machine with injected wall and monotonic clocks. The
+  redemption and confirmation loop is in `PairingModel+Reconcile.swift`;
+  pending revocation, Unpair and verified cleanup are in
+  `PairingModel+Cleanup.swift`.
 - `PairingView` and `PairingQRScannerView` present adaptive iPhone and iPad
   flows for opening `subspace://pair#…` links via system URL handling, an
   in-app VisionKit QR scanner, and Paste link.

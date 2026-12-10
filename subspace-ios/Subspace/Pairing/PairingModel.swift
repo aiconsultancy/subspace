@@ -89,37 +89,23 @@ final class PairingModel {
     )
     static let administratorRecoveryText = "If pairing still cannot be confirmed, ask an administrator to confirm that the original invite can no longer be redeemed and that this pending device is not active before trying a new link."
 
-    private let service: any PairingService
-    private let store: any PairingIdentityStore
-    private let wallClock: any WallClock
-    private let monotonicClock: any MonotonicClock
-    private let sleeper: any RetrySleeper
+    let service: any PairingService
+    let store: any PairingIdentityStore
+    let wallClock: any WallClock
+    let monotonicClock: any MonotonicClock
+    let sleeper: any RetrySleeper
     private let pasteboard: any PasteboardReading
     private let deviceLabelProvider: any DeviceLabelProviding
 
-    private(set) var state: PairingState = .unpaired(notice: nil)
-    private(set) var transientBanner: PairingNotice?
+    // Set only by PairingModel and its extensions in this folder.
+    var state: PairingState = .unpaired(notice: nil)
+    var transientBanner: PairingNotice?
     /// A link waiting for an in-app **Pair** tap: any link delivered from outside the app, and any
     /// link that would replace the paired identity.
-    private(set) var linkAwaitingApproval: ParsedPairingLink?
-    private(set) var isUnpairing = false
+    var linkAwaitingApproval: ParsedPairingLink?
+    var isUnpairing = false
 
-    private enum CleanupScope {
-        /// Unpair: every key and record.
-        case everything
-        /// A concluded or revoked attempt: the pending record and the listed keys only.
-        case pendingRecord
-    }
-
-    private struct PendingCleanup {
-        let scope: CleanupScope
-        var references: Set<String>
-        let notice: PairingNotice?
-        var inviteUnusable = false
-        let advice: String
-    }
-
-    private var pendingCleanup: PendingCleanup?
+    var pendingCleanup: PendingCleanup?
 
     /// The one attempt allowed to change pairing state; reserved before its first `await`.
     private var activeAttempt: UUID?
@@ -321,142 +307,6 @@ final class PairingModel {
         }.value
     }
 
-    /// A revocation while confirming concerns only the pending key (REQ-09). It never touches the
-    /// confirmed identity, whose key is a different one, even when that identity cannot be read.
-    private func handlePendingRevoked(_ pending: PendingPairingIdentity, token: UUID) async {
-        linkAwaitingApproval = nil
-        transientBanner = nil
-        let message: String
-        if let confirmed = try? store.loadConfirmedIdentity() {
-            message = "The deployment refused the new pairing because that device was revoked. This device stays paired with \(confirmed.api)."
-        } else {
-            message = "This device has been revoked. Pair again with a new invite link to continue."
-        }
-        await runCleanup(
-            PendingCleanup(
-                scope: .pendingRecord,
-                references: [pending.deviceKey.keyReference],
-                notice: PairingNotice(kind: .error, message: message),
-                advice: "The deployment revoked the device being paired."
-            ),
-            token: token
-        )
-    }
-
-    /// Asks the API to revoke the device when reachable, then wipes local state either way (REQ-09).
-    @discardableResult
-    func unpair() async -> UnpairOutcome {
-        isUnpairing = true
-        defer { isUnpairing = false }
-
-        stopActiveAttempt()
-        linkAwaitingApproval = nil
-        transientBanner = nil
-
-        var outcome: UnpairOutcome = .unreachable
-        if let confirmed = (try? store.loadConfirmedIdentity()) ?? confirmedIdentity {
-            outcome = await service.unpairDevice(
-                api: confirmed.api,
-                trustMode: confirmed.trustMode,
-                deviceKey: confirmed.deviceKey,
-                tokenProfile: confirmed.tokenProfile
-            )
-        }
-
-        let message: String
-        let advice: String
-        switch outcome {
-        case .revokedOnServer:
-            message = "This device has been unpaired."
-            advice = "The deployment revoked this device."
-        case .unreachable:
-            message = "This device's data was removed, but the deployment could not be reached. Revoke this device from Desktop when you can."
-            advice = "The deployment could not be reached. Revoke this device from Desktop when you can."
-        }
-        await runCleanup(
-            PendingCleanup(
-                scope: .everything,
-                references: [],
-                notice: PairingNotice(kind: .info, message: message),
-                advice: advice
-            )
-        )
-        return outcome
-    }
-
-    /// Retries removing the keys and records that a revocation or Unpair could not remove.
-    func retryCleanup() async {
-        guard let cleanup = pendingCleanup, !isUnpairing else { return }
-        isUnpairing = true
-        defer { isUnpairing = false }
-        await runCleanup(cleanup)
-    }
-
-    /// Deletes the cleanup's keys and records and checks that each deletion succeeded (REQ-09).
-    /// Anything left behind keeps a retryable cleanup state instead of claiming success.
-    /// An attempt's cleanup passes its token: once the attempt is stopped, the storage work still
-    /// finishes but the state belongs to whoever stopped it.
-    private func runCleanup(_ cleanup: PendingCleanup, token: UUID? = nil) async {
-        var references = cleanup.references
-        var recordsReadable = true
-        if cleanup.scope == .everything {
-            // A record whose keys cannot be read is kept, so no key loses its only reference.
-            do {
-                if let confirmed = try store.loadConfirmedIdentity() {
-                    references.insert(confirmed.deviceKey.keyReference)
-                }
-                if let pending = try store.loadPendingIdentity() {
-                    references.insert(pending.deviceKey.keyReference)
-                }
-                references.formUnion(try store.loadAbandonedKeyReferences())
-            } catch {
-                recordsReadable = false
-            }
-        }
-
-        var remaining = Set<String>()
-        for reference in references {
-            do {
-                try await service.deleteDeviceKey(reference: reference)
-            } catch {
-                remaining.insert(reference)
-            }
-        }
-        var recordsRemoved = false
-        if recordsReadable {
-            do {
-                switch cleanup.scope {
-                case .everything:
-                    try store.wipeAll()
-                case .pendingRecord:
-                    try store.deletePendingRecord()
-                }
-                recordsRemoved = true
-            } catch {
-                recordsRemoved = false
-            }
-        }
-
-        if let token, !isCurrent(token) {
-            return
-        }
-        if remaining.isEmpty && recordsRemoved {
-            pendingCleanup = nil
-            restoreOrFailUnpaired(cleanup.notice, inviteUnusable: cleanup.inviteUnusable)
-        } else {
-            var retry = cleanup
-            retry.references = remaining
-            enterCleanupFailed(retry)
-        }
-    }
-
-    private func enterCleanupFailed(_ cleanup: PendingCleanup) {
-        pendingCleanup = cleanup
-        state = .cleanupFailed(
-            message: "\(cleanup.advice) Some of this device's pairing data could not be removed. Try again."
-        )
-    }
-
     /// Stops the attempt in flight. A stored pending identity is kept for **Check again**.
     func cancel() {
         guard activeAttempt != nil else { return }
@@ -493,11 +343,11 @@ final class PairingModel {
         return task
     }
 
-    private func isCurrent(_ token: UUID) -> Bool {
+    func isCurrent(_ token: UUID) -> Bool {
         activeAttempt == token && !Task.isCancelled
     }
 
-    private func stopActiveAttempt() {
+    func stopActiveAttempt() {
         activeTask?.cancel()
         activeTask = nil
         activeAttempt = nil
@@ -659,264 +509,12 @@ final class PairingModel {
         }
     }
 
-    private func reconcilePendingRecord(_ record: PendingPairingRecord, token: UUID) async {
-        var pending = record.identity
-        // The loop redeems and confirms only with the link stored in its own pending record.
-        guard let link = try? service.parseLink(record.rawLink) else {
-            enterUnresolved(pending: pending)
-            return
-        }
-        // REQ-04: redemption retries and confirmation share one budget on a clock that ignores
-        // wall-clock changes, checked before every request.
-        let budgetDeadline = monotonicClock.now() + Self.sharedBudgetDuration
-        var retryAttempt = 0
-
-        state = .confirming(
-            pending: pending,
-            statusMessage: "Confirming pairing with \(pending.api)…"
-        )
-
-        while isCurrent(token) {
-            if !pending.redemptionSettled {
-                guard monotonicClock.now() < budgetDeadline else {
-                    enterUnresolved(pending: pending)
-                    return
-                }
-                let redeemOutcome = await service.redeemInvite(
-                    link: link,
-                    deviceKey: pending.deviceKey,
-                    deviceLabel: pending.deviceLabel
-                )
-                guard isCurrent(token) else { return }
-
-                switch redeemOutcome {
-                case .success, .definiteRefusal, .unauthorisedWithCheckedToken, .inviteUnusable:
-                    // REQ-04: a definite answer settles the invite but not the device. Only
-                    // pairing-invite-unusable can later unlock a new link; any other definite
-                    // answer (such as 400 or 409) continues by confirming within the budget.
-                    pending.redemptionSettled = true
-                    if case .inviteUnusable = redeemOutcome {
-                        pending.inviteRefusedAsUnusable = true
-                    }
-                    try? store.savePendingRecord(PendingPairingRecord(identity: pending, rawLink: record.rawLink))
-                    state = .confirming(
-                        pending: pending,
-                        statusMessage: pending.inviteRefusedAsUnusable
-                            ? "Checking whether this device was already paired…"
-                            : "Confirming device identity with \(pending.api)…"
-                    )
-
-                case .deviceRevoked:
-                    await handlePendingRevoked(pending, token: token)
-                    return
-
-                case .certificateError(let certError):
-                    enterCertificateFailure(certError, pending: pending)
-                    return
-
-                case .unknown:
-                    // The response may have been lost after the API committed: check with a
-                    // freshly signed GET /api/v1/me, then retry the same invite and key.
-                    break
-                }
-            }
-
-            guard monotonicClock.now() < budgetDeadline else {
-                enterUnresolved(pending: pending)
-                return
-            }
-            if case .done = await performConfirmStep(pending: pending, link: link, token: token) {
-                return
-            }
-
-            guard await sleepWithinBudget(attempt: retryAttempt, deadline: budgetDeadline) else {
-                if isCurrent(token) {
-                    enterUnresolved(pending: pending)
-                }
-                return
-            }
-            retryAttempt += 1
-        }
-    }
-
-    /// Marks a confirmed or abandoned attempt concluded, so no launch resumes it, then deletes its
-    /// record (and with it the raw invite). A failed deletion keeps a retryable cleanup state.
-    private func concludePendingRecord(
-        _ record: PendingPairingRecord,
-        notice: PairingNotice?,
-        inviteUnusable: Bool,
-        token: UUID
-    ) async {
-        var concluded = record
-        concluded.identity.concluded = true
-        try? store.savePendingRecord(concluded)
-        await runCleanup(
-            PendingCleanup(
-                scope: .pendingRecord,
-                references: [],
-                notice: notice,
-                inviteUnusable: inviteUnusable,
-                advice: Self.concludedCleanupAdvice
-            ),
-            token: token
-        )
-    }
-
-    private static let concludedCleanupAdvice = "Pairing has finished, but its pending record could not be removed from secure storage."
-
-    /// An attempt is over once it is marked so, or once its key is the confirmed key or listed as
-    /// abandoned, which covers a marker that could not be saved.
-    private func isConcluded(_ record: PendingPairingRecord) -> Bool {
-        if record.identity.concluded {
-            return true
-        }
-        let reference = record.identity.deviceKey.keyReference
-        if let confirmed = try? store.loadConfirmedIdentity(), confirmed.deviceKey.keyReference == reference {
-            return true
-        }
-        return ((try? store.loadAbandonedKeyReferences()) ?? []).contains(reference)
-    }
-
-    private enum ConfirmStepResult {
-        case done
-        case continueRetrying
-    }
-
-    private func performConfirmStep(
-        pending: PendingPairingIdentity,
-        link: ParsedPairingLink,
-        token: UUID
-    ) async -> ConfirmStepResult {
-        let confirmOutcome = await service.confirmIdentity(
-            link: link,
-            deviceKey: pending.deviceKey,
-            tokenProfile: pending.tokenProfile
-        )
-        guard isCurrent(token) else { return .done }
-
-        switch confirmOutcome {
-        case .success(let member, _):
-            let confirmed = ConfirmedPairingIdentity(
-                api: pending.api,
-                caFingerprint: pending.caFingerprint,
-                deviceKey: pending.deviceKey,
-                tokenProfile: pending.tokenProfile,
-                member: member,
-                pairedAt: wallClock.now()
-            )
-            let previousConfirmed = try? store.loadConfirmedIdentity()
-            // The confirmed identity must be saved before the pending record or any older key goes.
-            do {
-                try store.saveConfirmedIdentity(confirmed)
-            } catch {
-                state = .unresolved(
-                    pending: pending,
-                    message: "Pairing was confirmed, but this device's identity could not be saved to secure storage. Check again to retry.",
-                    certificateErrorMessage: nil
-                )
-                return .done
-            }
-            // REQ-04: delete abandoned pending keys and the replaced key only once a later
-            // pairing is confirmed. A key that cannot be deleted stays listed for the next try.
-            var obsolete = (try? store.loadAbandonedKeyReferences()) ?? []
-            if let previous = previousConfirmed {
-                obsolete.append(previous.deviceKey.keyReference)
-            }
-            try? store.clearAbandonedKeyReferences()
-            for reference in Set(obsolete) where reference != confirmed.deviceKey.keyReference {
-                do {
-                    try await service.deleteDeviceKey(reference: reference)
-                } catch {
-                    try? store.addAbandonedKeyReference(reference)
-                }
-            }
-
-            await concludePendingRecord(
-                PendingPairingRecord(identity: pending, rawLink: link.rawLink),
-                notice: nil,
-                inviteUnusable: false,
-                token: token
-            )
-            return .done
-
-        case .deviceRevoked:
-            await handlePendingRevoked(pending, token: token)
-            return .done
-
-        case .unauthorisedWithCheckedToken where pending.inviteRefusedAsUnusable:
-            // REQ-04: only pairing-invite-unusable followed by a 401 to a token checked against the
-            // audience and the API clock unlocks a new link. Keep the abandoned key until a later
-            // pairing is confirmed; the record goes only once the key is listed for deletion.
-            do {
-                try store.addAbandonedKeyReference(pending.deviceKey.keyReference)
-            } catch {
-                state = .unresolved(
-                    pending: pending,
-                    message: "This invite can no longer be used, but this device could not update secure storage. Check again to retry.",
-                    certificateErrorMessage: nil
-                )
-                return .done
-            }
-            // A replacement that fails returns to the identity still stored on this device.
-            await concludePendingRecord(
-                PendingPairingRecord(identity: pending, rawLink: link.rawLink),
-                notice: PairingNotice(
-                    kind: .error,
-                    message: "This invite can no longer be used. Request a new pairing link from Desktop and try again."
-                ),
-                inviteUnusable: true,
-                token: token
-            )
-            return .done
-
-        case .certificateError(let certError):
-            enterCertificateFailure(certError, pending: pending)
-            return .done
-
-        case .definiteRefusal, .inviteUnusable, .unknown, .unauthorisedWithCheckedToken:
-            // A plain 401, any other refusal or a transport failure never unlocks a new link.
-            return .continueRetrying
-        }
-    }
-
-    /// REQ-02: a certificate failure stops the attempt before any credential is sent and keeps
-    /// the pending identity.
-    private func enterCertificateFailure(_ error: PairingCertificateError, pending: PendingPairingIdentity) {
-        let message = error.userMessage(for: pending.trustMode)
-        state = .unresolved(pending: pending, message: message, certificateErrorMessage: message)
-    }
-
-    private func enterUnresolved(pending: PendingPairingIdentity) {
-        state = .unresolved(
-            pending: pending,
-            message: "Could not confirm pairing yet. Your pending device identity has been kept safely.",
-            certificateErrorMessage: nil
-        )
-    }
-
-    private func sleepWithinBudget(attempt: Int, deadline: Duration) async -> Bool {
-        let now = monotonicClock.now()
-        guard now < deadline else { return false }
-
-        let remaining = deadline - now
-        let backoffSeconds = min(15, 1 << min(attempt, 4))
-        let requested = Duration.seconds(backoffSeconds)
-        let delay = requested < remaining ? requested : remaining
-
-        do {
-            try await sleeper.sleep(for: delay)
-        } catch {
-            return false
-        }
-        return monotonicClock.now() < deadline
-    }
-
     private func isExpiredPastAllowance(expiresAt: Date, referenceTime: Date) -> Bool {
         referenceTime.timeIntervalSince(expiresAt) > Self.expirySkewAllowanceSeconds
     }
 
     /// Shows the stored confirmed identity with the notice as a banner, or the unpaired screen.
-    private func restoreOrFailUnpaired(_ notice: PairingNotice?, inviteUnusable: Bool = false) {
+    func restoreOrFailUnpaired(_ notice: PairingNotice?, inviteUnusable: Bool = false) {
         if let confirmed = try? store.loadConfirmedIdentity() {
             state = .paired(confirmed)
             transientBanner = notice
