@@ -246,11 +246,19 @@ Both cases must restart the app while the identity is pending.
      the link does not sync to other devices.
   2. On Desktop, open **Pair a phone or tablet** and choose **Copy link**. Do not
      photograph or screenshot the screen.
-  3. Close the Desktop pairing screen. This cancels the unused invite.
-  4. Within 4 minutes of the invite's creation, paste the link into the
+  3. Move the link without Universal Clipboard or any other syncing service.
+     Paste it into a local-only note on the Mac, such as a note stored on that
+     Mac rather than in a synced account, or a plain-text file in a temporary
+     folder. Type the link from that note into the iPhone's **Paste link**
+     field, or copy the plain-text file to the iPhone over a USB cable. Do not
+     send it through Messages, email, AirDrop or Handoff, and never photograph
+     or screenshot it.
+  4. Close the Desktop pairing screen. This cancels the unused invite.
+  5. Within 4 minutes of the invite's creation, paste the link into the
      iPhone's **Paste link** field and attempt redemption. Starting within the
      window means expiry cannot explain a refusal.
-  5. Clear the clipboard on both devices and turn Universal Clipboard back on.
+  6. Delete the local note, clear the clipboard on both devices, and turn
+     Universal Clipboard back on.
   - **Pass criteria:** the app reports that the invite can no longer be used, and
     stores no active identity.
 
