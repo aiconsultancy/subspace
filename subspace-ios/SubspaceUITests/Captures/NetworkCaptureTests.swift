@@ -24,8 +24,9 @@ final class NetworkCaptureTests: CaptureTestCase {
         waitForExpectations(timeout: 5)
         embedded.tap()
         let effective = app.staticTexts["effective-network-mode"]
-        expectation(for: NSPredicate(format: "label CONTAINS %@", "Embedded"), evaluatedWith: effective)
+        expectation(for: NSPredicate(format: "label == %@", "Embedded"), evaluatedWith: effective)
         waitForExpectations(timeout: 5)
+        XCTAssertEqual(effective.label, "Embedded")
         shot("network-embedded", app: app)
 
         let leave = app.buttons["leave-tailnet-button"]

@@ -48,10 +48,10 @@ final class SettingsSmokeTests: XCTestCase {
 
         embeddedButton.tap()
         let effectiveMode = app.staticTexts["effective-network-mode"]
-        let embedded = NSPredicate(format: "label CONTAINS %@", "Embedded")
+        let embedded = NSPredicate(format: "label == %@", "Embedded")
         expectation(for: embedded, evaluatedWith: effectiveMode)
         waitForExpectations(timeout: 5)
-        XCTAssertTrue(effectiveMode.label.contains("Embedded"), "Unexpected effective label: \(effectiveMode.label)")
+        XCTAssertEqual(effectiveMode.label, "Embedded")
 
         let leaveButton = app.buttons["leave-tailnet-button"]
         XCTAssertTrue(leaveButton.waitForExistence(timeout: 5))

@@ -125,7 +125,7 @@ final class NetworkController: NetworkServiceProtocol {
         membership = snapshot.membership
         isNodeJoined = snapshot.state == .joined && snapshot.endpoint != nil
         routes = SelectedRoutes(mode: mode, values: selected)
-        effectiveMode = Self.effectiveMode(for: mode, routes: selected)
+        effectiveMode = Self.effectiveMode(for: mode, routes: selected, nodeReady: isNodeJoined)
     }
 
     func selectMode(_ mode: NetworkMode) async {
@@ -152,7 +152,7 @@ final class NetworkController: NetworkServiceProtocol {
         case .automatic:
             // The node is unchanged, so current routes remain valid Automatic choices.
             routes = SelectedRoutes(mode: .automatic, values: routes.values)
-            effectiveMode = Self.effectiveMode(for: .automatic, routes: routes.values)
+            effectiveMode = Self.effectiveMode(for: .automatic, routes: routes.values, nodeReady: isNodeJoined)
         }
         await refresh()
     }
@@ -190,7 +190,7 @@ final class NetworkController: NetworkServiceProtocol {
             direct[target] = .existingNetwork
         }
         routes = SelectedRoutes(mode: requestedMode, values: direct)
-        effectiveMode = Self.effectiveMode(for: requestedMode, routes: direct)
+        effectiveMode = Self.effectiveMode(for: requestedMode, routes: direct, nodeReady: false)
     }
 
     private func handleNetworkPathChanged() async {
@@ -199,11 +199,14 @@ final class NetworkController: NetworkServiceProtocol {
 
     private static func effectiveMode(
         for mode: NetworkMode,
-        routes: [RouteTarget: SelectedRoute]
+        routes: [RouteTarget: SelectedRoute],
+        nodeReady: Bool
     ) -> EffectiveNetworkMode {
         switch mode {
         case .existingNetwork:
             .existingNetwork
+        case .embedded where routes.isEmpty:
+            nodeReady ? .embedded : .embeddedUnavailable
         case .embedded:
             routes.values.contains(where: { $0.isEmbedded }) ? .embedded : .embeddedUnavailable
         case .automatic:

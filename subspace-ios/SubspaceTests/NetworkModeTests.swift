@@ -376,6 +376,23 @@ final class NetworkModeTests: XCTestCase {
     }
 
     @MainActor
+    func testEmbeddedEffectiveModeWithoutTargetsFollowsNode() async {
+        for joined in [true, false] {
+            let store = UserDefaultsNetworkModeStore(defaults: defaults, key: "mode-\(joined)")
+            store.saveMode(.embedded)
+            let controller = NetworkController(
+                store: store,
+                embeddedNode: FakeEmbeddedNode(initialJoined: joined),
+                prober: StubProber(outcomes: [:]),
+                pathMonitor: FakeNetworkPathMonitor()
+            )
+            await controller.refresh()
+            XCTAssertEqual(controller.effectiveMode.title, joined ? "Embedded" : "Embedded (unavailable)")
+            controller.stopMonitoring()
+        }
+    }
+
+    @MainActor
     func testStaleRecheckDoesNotOverrideSwitchToExistingNetwork() async throws {
         let store = UserDefaultsNetworkModeStore(defaults: defaults, key: "mode")
         let node = FakeEmbeddedNode(initialJoined: true)
