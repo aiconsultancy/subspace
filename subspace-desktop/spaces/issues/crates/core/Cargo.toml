@@ -17,10 +17,18 @@ subspace-api-client.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+serde.workspace = true
 serde_json.workspace = true
 # The offline hub fixture and loopback client the snapshot tests read through.
 subspace-api-client = { workspace = true, features = ["test-support"] }
 subspace-framework = { workspace = true, features = ["test-support"] }
+tear-host.workspace = true
+
+# The Tear model host for the hub's list and Show more paging. `mise run tear`
+# builds it and drives it; it is never part of the app or the iOS core.
+[[example]]
+name = "tear_hub_listing"
+test = true
 
 [lints]
 workspace = true
