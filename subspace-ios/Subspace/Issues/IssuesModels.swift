@@ -33,47 +33,6 @@ public enum IssueProjectScope: Equatable, Hashable, Sendable {
     case allProjects
     case project(String)
 
-    public static let allProjectsKey = "*"
-
-    public var key: String {
-        switch self {
-        case .allProjects: Self.allProjectsKey
-        case .project(let key): key
-        }
-    }
-
-    public static func fromKey(_ key: String) -> IssueProjectScope {
-        if key == allProjectsKey {
-            return .allProjects
-        }
-        return .project(key)
-    }
-
-    /// Prefer the only active project, or fall back to all projects.
-    public static func defaultProject(for projects: [IssueProject]) -> IssueProjectScope {
-        let active = projects.filter { $0.archivedAt == nil }
-        if active.count == 1, let only = active.first {
-            return .project(only.key)
-        }
-        return .allProjects
-    }
-
-    /// Preserve a saved active project, including while projects are loading.
-    public static func chosenProject(
-        saved: IssueProjectScope?,
-        projects: [IssueProject]
-    ) -> IssueProjectScope {
-        switch saved {
-        case .allProjects:
-            return .allProjects
-        case .project(let key)
-            where projects.isEmpty
-                || projects.contains(where: { $0.key == key && $0.archivedAt == nil }):
-            return .project(key)
-        default:
-            return defaultProject(for: projects)
-        }
-    }
 }
 
 /// Workflow state types as grouped and displayed by `subspace-issues-core`.
@@ -88,19 +47,6 @@ public enum IssueStateKind: String, CaseIterable, Identifiable, Sendable {
     case other
 
     public var id: String { rawValue }
-
-    public static func parse(_ kind: String) -> IssueStateKind {
-        switch kind.lowercased() {
-        case "triage": .triage
-        case "backlog": .backlog
-        case "unstarted": .unstarted
-        case "started": .started
-        case "completed": .completed
-        case "canceled", "cancelled": .canceled
-        case "duplicate": .duplicate
-        default: .other
-        }
-    }
 
     /// Done, Cancelled and Duplicate groups start folded and load rows on demand.
     public var isTerminal: Bool {
@@ -146,10 +92,6 @@ public enum IssuePriority: Int, CaseIterable, Identifiable, Sendable {
     case low = 4
 
     public var id: Int { rawValue }
-
-    public static func fromValue(_ value: Int) -> IssuePriority {
-        IssuePriority(rawValue: value) ?? .none
-    }
 
     public var label: String {
         switch self {
@@ -278,10 +220,6 @@ public struct IssueFilters: Equatable, Sendable {
             || includeArchived
     }
 
-    public mutating func clearStatus() {
-        stateKind = nil
-    }
-
     public mutating func reset() {
         assignedToMe = false
         projectScope = .allProjects
@@ -334,12 +272,9 @@ public struct IssuePerson: Equatable, Identifiable, Hashable, Sendable {
 public struct IssueLabel: Equatable, Identifiable, Hashable, Sendable {
     public let id: String
     public let name: String
-    public let color: String
-
-    public init(id: String, name: String, color: String) {
+    public init(id: String, name: String) {
         self.id = id
         self.name = name
-        self.color = color
     }
 }
 
@@ -604,6 +539,7 @@ public enum IssueLiveEvent: Equatable, Sendable {
 
 /// Pure search-group shaping and relative timestamp helpers matching `subspace_issues_core::list_parts`.
 public enum IssueSearchGrouping {
+    // Ported until the core exposes it (B4)
     public static func prepareSearchGroups(_ groups: inout [IssueGroup], query: String) {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }

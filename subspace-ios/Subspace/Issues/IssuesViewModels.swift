@@ -6,6 +6,7 @@ enum IssueValidationResult {
     case failure(String)
 }
 
+// Ported until the core exposes it (B4)
 enum IssueWriteValidation {
     static let maxTitleUTF16Count = 200
     static let maxDescriptionUTF16Count = 50_000
@@ -113,12 +114,6 @@ public final class IssuesListViewModel {
         groups.flatMap(\.rows)
     }
 
-    public var totalIssueCount: Int {
-        groups.reduce(0) { partial, group in
-            partial + (group.total ?? group.rows.count)
-        }
-    }
-
     public var emptyStateMessage: String {
         if filters.assignedToMe && tab != .myIssues {
             return IssueListTab.myIssues.emptyMessage
@@ -208,10 +203,6 @@ public final class IssuesListViewModel {
             guard revision == listRevision else { return }
             applyReadError(.failure(.unknown))
         }
-    }
-
-    public func refresh(now: Date = Date()) async {
-        await load(now: now)
     }
 
     public func selectTab(_ newTab: IssueListTab) async {
@@ -368,7 +359,7 @@ public final class IssuesListViewModel {
             liveReads.removeAll()
             quickJumpRemoteMatches = nil
             for model in detailViewModelsById.values { model.invalidatePendingAccess() }
-            await refresh()
+            await load()
             guard generation == accessGeneration, status == .idle else { return }
             let allowed = Set(projects.map(\.id))
             for (id, model) in detailViewModelsById
@@ -392,12 +383,12 @@ public final class IssuesListViewModel {
                 }
             }
             if let active = activeDetailViewModelStorage {
-                await active.refresh()
+                await active.load()
             }
         case .resyncRequired:
-            await refresh()
+            await load()
             if let active = activeDetailViewModelStorage {
-                await active.refresh()
+                await active.load()
             }
         case .issueChanged(let changed):
             let generation = accessGeneration
@@ -430,10 +421,6 @@ public final class IssuesListViewModel {
     }
 
     /// Applies an authoritative issue update from a detail edit, creation or live update stream.
-    public func applyLiveUpdate(_ detail: IssueDetail) {
-        recordUpdatedDetail(detail)
-    }
-
     public func recordUpdatedDetail(_ detail: IssueDetail) {
         cachedDetailsById[detail.id] = detail
         if let active = activeDetailViewModelStorage, active.issueId == detail.id {

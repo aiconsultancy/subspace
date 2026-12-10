@@ -167,8 +167,8 @@ public final class FakeIssuesService: IssuesService, @unchecked Sendable {
                 owner: alex,
                 priority: .high,
                 labels: [
-                    IssueLabel(id: "label-network", name: "network", color: "#2563EB"),
-                    IssueLabel(id: "label-ios", name: "ios", color: "#0D9488"),
+                    IssueLabel(id: "label-network", name: "network"),
+                    IssueLabel(id: "label-ios", name: "ios"),
                 ],
                 parentId: parentRef.id,
                 version: 3,
@@ -218,7 +218,7 @@ public final class FakeIssuesService: IssuesService, @unchecked Sendable {
                 owner: alex,
                 priority: .urgent,
                 labels: [
-                    IssueLabel(id: "label-issues", name: "issues", color: "#7C3AED"),
+                    IssueLabel(id: "label-issues", name: "issues"),
                 ],
                 parentId: parentRef.id,
                 version: 2,
@@ -256,7 +256,7 @@ public final class FakeIssuesService: IssuesService, @unchecked Sendable {
                 owner: alex,
                 priority: .medium,
                 labels: [
-                    IssueLabel(id: "label-a11y", name: "accessibility", color: "#059669"),
+                    IssueLabel(id: "label-a11y", name: "accessibility"),
                 ],
                 parentId: parentRef.id,
                 version: 1,
@@ -280,7 +280,7 @@ public final class FakeIssuesService: IssuesService, @unchecked Sendable {
                 owner: alex,
                 priority: .medium,
                 labels: [
-                    IssueLabel(id: "label-ipad", name: "ipad", color: "#D97706"),
+                    IssueLabel(id: "label-ipad", name: "ipad"),
                 ],
                 parentId: parentRef.id,
                 version: 1,
@@ -304,7 +304,7 @@ public final class FakeIssuesService: IssuesService, @unchecked Sendable {
                 owner: taylor,
                 priority: .medium,
                 labels: [
-                    IssueLabel(id: "label-irc", name: "irc", color: "#2563EB"),
+                    IssueLabel(id: "label-irc", name: "irc"),
                 ],
                 version: 1,
                 commentCount: 0
@@ -326,7 +326,7 @@ public final class FakeIssuesService: IssuesService, @unchecked Sendable {
                 owner: alex,
                 priority: .low,
                 labels: [
-                    IssueLabel(id: "label-pairing", name: "pairing", color: "#0D9488"),
+                    IssueLabel(id: "label-pairing", name: "pairing"),
                 ],
                 version: 4,
                 commentCount: 0
@@ -826,6 +826,7 @@ public final class FakeIssuesService: IssuesService, @unchecked Sendable {
         return groups
     }
 
+    // Ported until the core exposes it (B4)
     private func makeGroup(
         index: Int,
         key: String,

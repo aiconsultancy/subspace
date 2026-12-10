@@ -208,7 +208,7 @@ final class IssuesTests: XCTestCase {
         let detail = list.detailViewModel(for: "issue-sub-101")
         await detail.load()
         service.setNextReadFailure(.deviceRevoked)
-        await detail.refresh()
+        await detail.load()
         XCTAssertEqual(list.fullScreenFailure, .deviceRevoked)
         XCTAssertNil(detail.detail)
         XCTAssertNil(list.cachedDetail(for: "issue-sub-101"))
@@ -417,7 +417,7 @@ final class IssuesTests: XCTestCase {
         await detail.load()
         detail.commentDraft = "Keep this draft"
         service.setNextListFailure(.unknown)
-        await list.refresh()
+        await list.load()
         XCTAssertTrue(list.detailViewModel(for: "issue-sub-101") === detail)
         XCTAssertEqual(list.detailViewModel(for: "issue-sub-101").commentDraft, "Keep this draft")
         XCTAssertFalse(list.groups.isEmpty)
@@ -741,7 +741,7 @@ final class IssuesTests: XCTestCase {
         XCTAssertEqual(viewModel.fullScreenFailure, .network)
 
         // Load succeeds and user opens SUB-101, caching its detail and unsaved comment draft
-        await viewModel.refresh()
+        await viewModel.load()
         let loadedCount = viewModel.allLoadedItems.count
         XCTAssertGreaterThan(loadedCount, 0)
         let detailVM = viewModel.detailViewModel(for: "issue-sub-101")
@@ -751,7 +751,7 @@ final class IssuesTests: XCTestCase {
 
         // Subsequent network failure keeps loaded rows AND retained detail view model draft
         service.setNextListFailure(.network)
-        await viewModel.refresh()
+        await viewModel.load()
         XCTAssertEqual(viewModel.allLoadedItems.count, loadedCount)
         XCTAssertEqual(viewModel.offlineFailure, .offline)
         XCTAssertNil(viewModel.fullScreenFailure)
@@ -759,13 +759,13 @@ final class IssuesTests: XCTestCase {
         let retainedDetailVM = viewModel.detailViewModel(for: "issue-sub-101")
         XCTAssertEqual(retainedDetailVM.commentDraft, "Draft written before losing signal")
         service.setNextReadFailure(.network)
-        await retainedDetailVM.refresh()
+        await retainedDetailVM.load()
         XCTAssertEqual(retainedDetailVM.detail?.fields.identifier, "SUB-101")
         XCTAssertEqual(retainedDetailVM.offlineFailure, .offline)
 
         // Account-level failure (forbidden) clears rows and cached details
         service.setNextListFailure(.forbidden)
-        await viewModel.refresh()
+        await viewModel.load()
         XCTAssertTrue(viewModel.groups.isEmpty)
         XCTAssertNil(viewModel.cachedDetail(for: "issue-sub-101"))
         XCTAssertNil(viewModel.offlineFailure)
@@ -893,8 +893,9 @@ final class IssuesTests: XCTestCase {
         let liveTask = Task {
             await listVM.observeLiveUpdates()
         }
-        // Yield once so observeLiveUpdates registers its stream observer
-        await Task.yield()
+        for _ in 0..<100 where service.activeLiveObserverCount != 1 {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
         XCTAssertEqual(service.activeLiveObserverCount, 1)
 
         // Simulate Desktop posting a comment and changing state to Done (terminal, leaving Active tab)

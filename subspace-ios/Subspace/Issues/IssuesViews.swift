@@ -13,6 +13,7 @@ public struct IssuesWorkspaceView: View {
     @State private var viewModel: IssuesListViewModel
     @State private var compactPath: [String] = []
     @State private var needsForegroundCatchUp: Bool = false
+    @State private var isSplitLayout = false
     private let urlOpener: (any IssueURLOpening)?
 
     public init(service: any IssuesService, urlOpener: (any IssueURLOpening)? = nil) {
@@ -43,7 +44,8 @@ public struct IssuesWorkspaceView: View {
                     compactStackBody
                 }
             }
-            .onChange(of: useSplit) { _, isSplit in
+            .onChange(of: useSplit, initial: true) { _, isSplit in
+                isSplitLayout = isSplit
                 if isSplit {
                     if viewModel.selectedIssueID == nil, let lastID = compactPath.last {
                         viewModel.selectedIssueID = lastID
@@ -86,7 +88,7 @@ public struct IssuesWorkspaceView: View {
                 needsForegroundCatchUp = true
             } else if newPhase == .active && needsForegroundCatchUp && viewModel.hasLoadedContent {
                 needsForegroundCatchUp = false
-                Task { await viewModel.refresh() }
+                Task { await viewModel.load() }
             }
         }
         .task(id: liveTaskKey) {
@@ -141,7 +143,7 @@ public struct IssuesWorkspaceView: View {
                     failure: offlineFailure,
                     lastReadAt: viewModel.lastReadAt
                 ) {
-                    Task { await viewModel.refresh() }
+                    Task { await viewModel.load() }
                 }
             }
             listContent(isSplitMode: isSplitMode)
@@ -315,7 +317,7 @@ public struct IssuesWorkspaceView: View {
                 Text(failure.screenMessage)
             } actions: {
                 Button("Try again") {
-                    Task { await viewModel.refresh() }
+                    Task { await viewModel.load() }
                 }
                 .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("issues.retryButton")
@@ -332,7 +334,7 @@ public struct IssuesWorkspaceView: View {
                 )
             }
             .refreshable {
-                await viewModel.refresh()
+                await viewModel.load()
             }
         } else {
             List {
@@ -363,14 +365,14 @@ public struct IssuesWorkspaceView: View {
                         }
                         .accessibilityElement(children: .combine)
                         .accessibilityLabel(
-                            "\(group.name), \(group.total ?? group.rows.count) issues"
+                            "\(group.name), \(group.total ?? group.rows.count) \((group.total ?? group.rows.count) == 1 ? "issue" : "issues")"
                         )
                     }
                 }
             }
             .listStyle(.insetGrouped)
             .refreshable {
-                await viewModel.refresh()
+                await viewModel.load()
             }
         }
     }
@@ -385,7 +387,7 @@ public struct IssuesWorkspaceView: View {
                 Task { await viewModel.loadFirstPage(forGroup: group.key) }
             } label: {
                 Label(
-                    "Show \(group.total ?? 0) \(group.name.lowercased()) issues",
+                    "Show \(group.total ?? 0) \(group.name.lowercased()) \(group.total == 1 ? "issue" : "issues")",
                     systemImage: "chevron.down"
                 )
                 .font(.subheadline)
@@ -442,7 +444,7 @@ public struct IssuesWorkspaceView: View {
 
     private func selectIssue(id: String, isSplitMode: Bool? = nil) {
         viewModel.selectedIssueID = id
-        let useSplit = isSplitMode ?? (sizeClass == .regular)
+        let useSplit = isSplitMode ?? isSplitLayout
         if !useSplit {
             compactPath = [id]
         }
@@ -609,6 +611,7 @@ public struct IssueRowView: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityLabel(accessibilitySummary)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private var metadataHStack: some View {

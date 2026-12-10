@@ -51,6 +51,7 @@ public enum IssueMarkdownBlock: Equatable, Sendable {
 
 /// Markdown preparation and parsing aligned with `subspace_issues_core::markdown`.
 public enum IssueMarkdownRenderer {
+    // Ported until the core exposes it (B4)
     /// Escapes raw HTML tag openers outside fenced code blocks and inline code spans so HTML
     /// displays literally, matching `subspace_issues_core::markdown::parse_options`.
     public static func prepareMarkdown(_ source: String) -> String {

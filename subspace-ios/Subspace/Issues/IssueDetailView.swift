@@ -10,22 +10,6 @@ public struct IssueDetailView: View {
     @Bindable private var viewModel: IssueDetailViewModel
     @FocusState private var focusedField: FocusedField?
 
-    public init(
-        issueId: String,
-        service: any IssuesService,
-        projects: [IssueProject] = [],
-        assignees: [IssuePerson] = [],
-        onIssueUpdated: ((IssueDetail) -> Void)? = nil
-    ) {
-        self.viewModel = IssueDetailViewModel(
-            issueId: issueId,
-            service: service,
-            projects: projects,
-            assignees: assignees,
-            onIssueUpdated: onIssueUpdated
-        )
-    }
-
     public init(viewModel: IssueDetailViewModel) {
         self.viewModel = viewModel
     }
@@ -45,7 +29,7 @@ public struct IssueDetailView: View {
                     Text(failure.screenMessage)
                 } actions: {
                     Button("Try again") {
-                        Task { await viewModel.refresh() }
+                        Task { await viewModel.load() }
                     }
                     .buttonStyle(.borderedProminent)
                 }
@@ -87,7 +71,7 @@ public struct IssueDetailView: View {
                         failure: offlineFailure,
                         lastReadAt: viewModel.lastReadAt
                     ) {
-                        Task { await viewModel.refresh() }
+                        Task { await viewModel.load() }
                     }
                 }
 
@@ -117,7 +101,7 @@ public struct IssueDetailView: View {
             .frame(maxWidth: 740, alignment: .leading)
         }
         .refreshable {
-            await viewModel.refresh()
+            await viewModel.load()
         }
     }
 
@@ -365,9 +349,11 @@ public struct IssueDetailView: View {
                             Text(comment.author.attribution)
                                 .font(.caption.weight(.semibold))
                             Spacer()
-                            Text(comment.createdAt)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
+                            if let date = try? Date(comment.createdAt, strategy: .iso8601) {
+                                Text(date, format: .dateTime.day().month().year().hour().minute())
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                         IssueMarkdownView(markdown: comment.body)
                     }
@@ -376,7 +362,6 @@ public struct IssueDetailView: View {
                         Color(.secondarySystemBackground),
                         in: RoundedRectangle(cornerRadius: 10)
                     )
-                    .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("issueDetail.comment.\(comment.id)")
                 }
             }

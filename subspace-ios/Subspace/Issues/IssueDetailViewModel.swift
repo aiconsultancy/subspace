@@ -154,10 +154,6 @@ public final class IssueDetailViewModel {
         }
     }
 
-    public func refresh(now: Date = Date()) async {
-        await load(now: now)
-    }
-
     public func beginEditing() {
         guard let detail, canEdit else { return }
         syncDraftsFromDetail(detail)
