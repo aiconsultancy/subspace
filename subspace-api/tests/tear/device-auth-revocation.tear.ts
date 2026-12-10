@@ -11,8 +11,8 @@
  * once, a `jti` is accepted once, a revoked device takes every descendant and pending invite it
  * issued with it and then refuses every token, and no expired token is accepted. Verification is
  * offered for recently revoked devices and for tokens minted before the clock moved, so those
- * last two invariants are exercised rather than vacuous. One action advances twice before issuing
- * and redeeming an invite, so the model also checks that a new invite keeps its full lifetime.
+ * last two invariants are exercised rather than vacuous. Every issued invite is also checked
+ * against the database clock, so an invite born already expired fails `invite-born-unexpired`.
  */
 import { assert, choice, host, test, type Choice, type VirtualHostClock } from "@anomaly/tear/mbt";
 import { createHash, createPrivateKey, createPublicKey, type KeyObject } from "node:crypto";
@@ -91,9 +91,6 @@ function deterministicKey(seed: string): AgentKey & { readonly privateKey: KeyOb
 }
 
 const keys = Array.from({ length: keyCount }, (_, index) => deterministicKey(String(index)));
-/** A key reserved for the invite issued after two clock advances. */
-const freshKey = deterministicKey("fresh-after-advance");
-const freshKeyIndex = keyCount;
 
 const migrationsFolder = fileURLToPath(new URL("../../drizzle-sqlite", import.meta.url));
 
@@ -144,7 +141,6 @@ interface App {
   offsetMs: number;
   nextId: number;
   staleSeq: number;
-  freshStarted: boolean;
   invites: (SessionInvite | null)[];
   devices: (SessionDevice | null)[];
   tokens: Map<string, { readonly token: string; readonly expMs: number }>;
@@ -161,8 +157,7 @@ type Action =
     }
   | { readonly op: "revoke"; readonly device: number }
   | { readonly op: "advance"; readonly ms: number }
-  | { readonly op: "verifyStale"; readonly device: number }
-  | { readonly op: "freshInvite" };
+  | { readonly op: "verifyStale"; readonly device: number };
 
 type Reply =
   | {
@@ -171,6 +166,7 @@ type Reply =
       readonly id: string | null;
       readonly issuerDeviceId: string | null;
       readonly issued: boolean;
+      readonly bornUnexpired: boolean;
     }
   | {
       readonly op: "redeem";
@@ -198,8 +194,7 @@ type Reply =
       readonly devices: number;
       readonly invites: number;
     }
-  | { readonly op: "advance"; readonly ms: number }
-  | { readonly op: "skipped"; readonly reason: string };
+  | { readonly op: "advance"; readonly ms: number };
 
 interface InviteSnapshot {
   readonly id: string;
@@ -248,7 +243,6 @@ interface State {
   pairedKey: (string | null)[];
   acceptances: Acceptance[];
   revokes: RevokeEvent[];
-  freshTried: boolean;
 }
 
 const inviteUuid = (value: number) =>
@@ -319,7 +313,6 @@ const hostApp = host<App, Action, Reply, Snapshot>({
       offsetMs: 0,
       nextId: 1,
       staleSeq: 0,
-      freshStarted: false,
       invites: [],
       devices: [{ id: rootDeviceId, fingerprint: keys[0]!.fingerprint, key: 0, invite: null }],
       tokens: new Map(),
@@ -339,8 +332,6 @@ const hostApp = host<App, Action, Reply, Snapshot>({
         return advance(app, action);
       case "verifyStale":
         return verifyStale(app, action);
-      case "freshInvite":
-        return freshInvite(app);
     }
   },
   async observe(app) {
@@ -409,7 +400,15 @@ async function issue(app: App, action: Extract<Action, { op: "issue" }>): Promis
   let issuerDeviceId: string | null = null;
   if (!action.byMember) {
     const device = app.devices[action.device ?? -1] ?? null;
-    if (!device) return { op: "issue", index: null, id: null, issuerDeviceId: null, issued: false };
+    if (!device)
+      return {
+        op: "issue",
+        index: null,
+        id: null,
+        issuerDeviceId: null,
+        issued: false,
+        bornUnexpired: true,
+      };
     const [row] = await run(
       app.db
         .select({ revokedAt: sqlite.agentCredentials.revokedAt })
@@ -423,12 +422,14 @@ async function issue(app: App, action: Extract<Action, { op: "issue" }>): Promis
         id: null,
         issuerDeviceId: device.id,
         issued: false,
+        bornUnexpired: true,
       };
     issuerDeviceId = device.id;
   }
   // Reserve the identifier and slot before awaiting: a round can issue two invites at once.
   const id = inviteUuid(app.nextId);
   const index = app.invites.length;
+  const expiresAt = new Date(app.dbNow + inviteLifetimeMs);
   app.nextId += 1;
   app.invites.push(null);
   // The invite route rechecks the signing device under its write transaction, as the API does:
@@ -450,17 +451,38 @@ async function issue(app: App, action: Extract<Action, { op: "issue" }>): Promis
           createdById: memberId,
           createdByCredentialId: issuerDeviceId,
           now: new Date(app.dbNow),
-          expiresAt: new Date(app.dbNow + inviteLifetimeMs),
+          expiresAt,
         });
       }),
     ),
   );
   if (!issued) {
     app.invites[index] = null;
-    return { op: "issue", index: null, id: null, issuerDeviceId, issued: false };
+    return {
+      op: "issue",
+      index: null,
+      id: null,
+      issuerDeviceId,
+      issued: false,
+      bornUnexpired: true,
+    };
   }
+  const clockRows = await run(
+    app.db.$client<{
+      now: number;
+    }>`select (cast(round(unixepoch('subsec') * 1000) as integer)) as now`,
+  );
+  const bornAt = clockRows[0]?.now;
+  if (bornAt === undefined) throw new Error("the database did not report its clock");
   app.invites[index] = { token: issued.token, issuerDeviceId };
-  return { op: "issue", index, id, issuerDeviceId, issued: true };
+  return {
+    op: "issue",
+    index,
+    id,
+    issuerDeviceId,
+    issued: true,
+    bornUnexpired: expiresAt.getTime() > bornAt,
+  };
 }
 
 async function redeem(app: App, action: Extract<Action, { op: "redeem" }>): Promise<Reply> {
@@ -583,7 +605,7 @@ async function verify(app: App, action: Extract<Action, { op: "verify" }>): Prom
       reason: "missing",
       fingerprint: null,
       expMs: 0,
-      nowMs: app.dbNow,
+      nowMs: app.clock.nowMs(),
     };
   const issuedAt = Math.floor(Date.now() / 1000);
   const tokenKey = `${action.device}:${action.jti}`;
@@ -669,7 +691,7 @@ async function verifyStale(
       reason: "missing",
       fingerprint: null,
       expMs: 0,
-      nowMs: app.dbNow,
+      nowMs: app.clock.nowMs(),
     };
   const jti = `stale-${app.staleSeq}`;
   app.staleSeq += 1;
@@ -682,73 +704,6 @@ async function verifyStale(
   });
   await advance(app, { op: "advance", ms: advanceMs });
   return checkDeviceToken(app, action.device, jti, "last", token, expMs);
-}
-
-/**
- * Advances twice, then issues and redeems a fresh invite. Both the SQLite clock and the policy
- * judge its lifetime from the real database clock, so a newly issued invite must still be valid;
- * subtracting the accumulated offset here would spend its lifetime twice.
- */
-async function freshInvite(app: App): Promise<Reply> {
-  // A concurrent round may draw this action twice; only the first may issue and redeem.
-  if (app.freshStarted) return { op: "skipped", reason: "fresh invite already running" };
-  app.freshStarted = true;
-  await advance(app, { op: "advance", ms: advanceMs });
-  await advance(app, { op: "advance", ms: advanceMs });
-  const id = inviteUuid(app.nextId);
-  const index = app.invites.length;
-  app.nextId += 1;
-  app.invites.push(null);
-  const { token } = await run(
-    app.db.transaction((tx) =>
-      issueInviteWith(pairingInviteEditsSqlite(tx), {
-        id,
-        organisationId,
-        userId: memberId,
-        createdById: memberId,
-        createdByCredentialId: null,
-        now: new Date(app.dbNow + app.offsetMs),
-        expiresAt: new Date(app.dbNow + inviteLifetimeMs),
-      }),
-    ),
-  );
-  app.invites[index] = { token, issuerDeviceId: null };
-  const result = await run(
-    Effect.result(
-      redeemWith(redemptionStoreSqlite(app.db), settings, {
-        invite: token,
-        certificate: freshKey.certificate,
-        label: "issued after two advances",
-      }),
-    ),
-  );
-  const paired = Result.isSuccess(result) ? result.success : undefined;
-  if (!paired)
-    return {
-      op: "redeem",
-      invite: index,
-      key: freshKeyIndex,
-      redeemed: false,
-      reason: problemType(Result.isFailure(result) ? result.failure : undefined),
-      fingerprint: null,
-      deviceIndex: null,
-    };
-  const deviceIndex = app.devices.length;
-  app.devices.push({
-    id: paired.credentialId,
-    fingerprint: freshKey.fingerprint,
-    key: freshKeyIndex,
-    invite: index,
-  });
-  return {
-    op: "redeem",
-    invite: index,
-    key: freshKeyIndex,
-    redeemed: true,
-    reason: "redeemed",
-    fingerprint: freshKey.fingerprint,
-    deviceIndex,
-  };
 }
 
 /** Moves the virtual clock, and ages pending invites the way the database's clock would. */
@@ -808,10 +763,9 @@ export default test<Action, State, { api: typeof hostApp }>({
     invites: [],
     devices: [{ fingerprint: keys[0]!.fingerprint, invite: null }],
     redemptions: [],
-    pairedKey: Array.from({ length: keyCount + 1 }, () => null),
+    pairedKey: Array.from({ length: keyCount }, () => null),
     acceptances: [],
     revokes: [],
-    freshTried: false,
   }),
   choices(w): Choice<Action>[] {
     const actions: Choice<Action>[] = [];
@@ -823,7 +777,6 @@ export default test<Action, State, { api: typeof hostApp }>({
     const verifyDevices = recentDeviceChoices(w.state);
 
     actions.push(choice({ op: "issue", byMember: true, device: null }, 2));
-    if (!w.state.freshTried) actions.push(choice({ op: "freshInvite" }));
     for (const device of activeDevices)
       actions.push(choice({ op: "issue", byMember: false, device }));
     for (const { index } of invites)
@@ -842,7 +795,6 @@ export default test<Action, State, { api: typeof hostApp }>({
     return actions;
   },
   act(w, action) {
-    if (action.op === "freshInvite") w.state.freshTried = true;
     w.hosts.api.send(action);
   },
   reply(w, sent, reply) {
@@ -850,6 +802,11 @@ export default test<Action, State, { api: typeof hostApp }>({
     switch (answer.op) {
       case "issue": {
         if (!answer.issued || answer.index === null || answer.id === null) return;
+        assert(
+          answer.bornUnexpired,
+          "invite-born-unexpired",
+          `invite ${answer.id} was issued already expired`,
+        );
         while (w.state.invites.length < answer.index) w.state.invites.push(null);
         w.state.invites[answer.index] = {
           id: answer.id,
@@ -858,12 +815,6 @@ export default test<Action, State, { api: typeof hostApp }>({
         return;
       }
       case "redeem": {
-        if (sent.action.op === "freshInvite")
-          assert(
-            answer.redeemed,
-            "invite-issued-after-advances-redeems",
-            `a fresh invite after two advances was refused: ${answer.reason}`,
-          );
         if (!answer.redeemed || answer.fingerprint === null || answer.deviceIndex === null) return;
         assert(
           (w.state.redemptions[answer.invite] ?? 0) === 0,
@@ -913,8 +864,6 @@ export default test<Action, State, { api: typeof hostApp }>({
         return;
       }
       case "advance":
-        return;
-      case "skipped":
         return;
     }
   },
