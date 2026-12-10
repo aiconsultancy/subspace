@@ -145,8 +145,13 @@ final class PairingSmokeTests: XCTestCase {
         let confirm = app.buttons["pairing.confirmAbandonButton"].firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 5))
         confirm.tap()
-        XCTAssertTrue(app.staticTexts["Signed in as Corin Tarrowmere"].firstMatch.waitForExistence(timeout: 10)
-            || app.buttons["settings.unpairButton"].waitForExistence(timeout: 1))
+        // Abandoning returns to the paired shell on Settings, still paired with the original
+        // deployment, with no pending banner.
+        XCTAssertTrue(app.buttons["settings.unpairButton"].waitForExistence(timeout: 10))
+        let deployment = app.staticTexts["settings.deploymentAPI"]
+        XCTAssertTrue(deployment.exists)
+        XCTAssertTrue(deployment.label.contains("https://api.example.test"))
+        XCTAssertFalse(abandon.exists)
         XCTAssertFalse(app.buttons["pairing.viewPendingButton"].exists)
     }
 
