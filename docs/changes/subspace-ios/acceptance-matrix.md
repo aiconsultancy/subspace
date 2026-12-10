@@ -40,7 +40,7 @@ Owners are the tasks in `docs/changes/subspace-ios/`: 09 pairing, 10 network,
   `subspace-framework/` run in pre-push only when a push changes those
   projects. No CI workflow in this repository runs them. This is not full
   acceptance. Full acceptance needs both commands run on the tree after the
-  shared Rust changes. No task file owns that run yet.
+  shared Rust changes. No task file owns that run; it is an open item below.
 
 ## Summary matrix
 
@@ -58,7 +58,7 @@ Owners are the tasks in `docs/changes/subspace-ios/`: 09 pairing, 10 network,
 | A-10 | 08 | Planned: unit tests for reconnect without loss or repeats (task 12). Device: Wi-Fi to cellular handoff (runbook §4) | Planned in task 12 (unit); device in task 14 | The simulator cannot switch radios, so the handoff is device-only. |
 | A-11 | 09 | Planned: `PairingModelTests` and skipped UI scenario (task 09). Device: online revocation (runbook §5) | Planned in task 09; device in task 14. Merged: the API's `urn:subspace:problem:device-revoked` (`subspace-api/src/problems.ts`) | Revocation returns the app to pairing with its data removed. Desktop keeps working. |
 | A-12 | 10 | Device: iPad, hardware keyboard, Split View and Stage Manager (runbook §8). Planned: skipped scenario `WorkspaceAcceptanceTests.testA12…`, which needs an iPad destination | Device in task 14; scenario and iPad layout in task 13 | The acceptance tier runs on iPhone, so the iPad layout is not covered by that tier. |
-| A-13 | 11 | Partial: pre-push runs `make check` and `make quality` for changed projects only (see Evidence). Full run planned | Planned; no task file owns the full run yet | Desktop's existing checks, run on the tree after each shared Rust change. |
+| A-13 | 11 | Partial: pre-push runs `make check` and `make quality` for changed projects only (see Evidence). Full run open | Open; no task file owns the full run (see [Open items](#open-items)) | Desktop's existing checks, run on the tree after each shared Rust change. |
 | A-14 | 12 | Merged: Swift `PairingLinkTests` and `DeviceKeyTests` redaction tests. Planned: skipped scenario `PairingAcceptanceTests.testA14…` (task 09). Device: fresh log and crash-report audit (runbook §9) | Unit redaction tests only; device audit pending (task 14) | The unit tests check redaction in Swift values and errors. They do not audit logs or crash reports, so the device run must produce a fresh report. |
 | A-15 | 04 | Planned: `PairingModelTests` and skipped UI scenario (task 09). Device: restart while pending (runbook §3) | Planned in task 09; device in task 14 | Two cases, both with a restart while pending: a 401 before the commit, and an unknown response after `exp`. |
 | A-16 | 09 | Planned: `PairingModelTests` (task 09); IRC refresh unit test (task 12); skipped UI scenario (task 09, IRC leg waits for task 12). Device: runbook §5 step 3 | Planned in tasks 09 and 12; device in task 14 | Offline expiry of the IRC password and device token keeps identity and data, and reconnects with fresh credentials. |
@@ -287,5 +287,7 @@ Both cases must restart the app while the identity is pending.
 
 ## Open items
 
-None. Each planned check above names its owning task, and each task's acceptance
-list names the scenarios it must enable.
+- **A-13, full Desktop checks.** The pre-push hook runs `make check` and
+  `make quality` only for changed projects, so neither runs on the whole tree
+  after every shared Rust change. No task file owns that full run, so it
+  remains open until an owner records the result.
