@@ -2,17 +2,9 @@ import XCTest
 
 /// Active baseline acceptance tests that run on the current app shell without overlapping
 /// feature lanes' own smoke tests.
-@MainActor
-final class ShellAcceptanceTests: XCTestCase {
-    private func launchAcceptanceApp(extraArguments: [String] = []) -> XCUIApplication {
-        let app = XCUIApplication()
-        app.launchArguments = ["-subspace-acceptance"] + extraArguments
-        app.launch()
-        return app
-    }
-
+final class ShellAcceptanceTests: AcceptanceTestCase {
     func testShellNavigationCoversAllSectionsAndPreservesState() {
-        let app = launchAcceptanceApp()
+        let app = launchFixtureApp()
 
         // Default selection is Channels (REQ-10 shell baseline).
         XCTAssertTrue(app.staticTexts["Channels"].firstMatch.waitForExistence(timeout: 5))
@@ -32,7 +24,7 @@ final class ShellAcceptanceTests: XCTestCase {
     }
 
     func testUnpairedShellDoesNotExposeSecretMarkers() {
-        let app = launchAcceptanceApp()
+        let app = launchFixtureApp()
         XCTAssertTrue(app.staticTexts["Channels"].firstMatch.waitForExistence(timeout: 5))
 
         let allStaticTexts = app.staticTexts.allElementsBoundByIndex.map { $0.label }

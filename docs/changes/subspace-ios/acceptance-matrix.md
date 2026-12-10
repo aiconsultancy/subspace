@@ -36,7 +36,7 @@ to 13) are still drafts.
 | A-14 | 12 | Rust/Unit (`PairingLinkTests`, `DeviceKeyTests` redaction tests); Simulator UI (`ShellAcceptanceTests`, unpaired shell has no secret markers); Device check of OS logs and crash reports | Automated in Unit and the shell; device check pending | The device check searches Console.app logs and crash reports for the invite prefix, a pre-auth key, the IRC password and a device token. |
 | A-15 | 04 | Unit (`PairingModelTests`, task 09); Simulator UI (`PairingAcceptanceTests`, skipped, with a fake that drops the response and returns 401 once); Device check for Keychain persistence | UI skipped (task 09) | Lost redemption response, one transient `GET /api/v1/me` 401, restart preserving the pending identity, and the 15-minute budget with **Check again** and the administrator path. |
 | A-16 | 09 | Unit (`PairingModelTests`, task 09); Unit (IRC credential refresh, task 12); Simulator UI (`PairingAcceptanceTests`, skipped; the IRC leg also waits for task 12); Device check | UI skipped (tasks 09, 12) | Offline expiry of the IRC password and device token keeps identity and data, and reconnects with fresh credentials. |
-| A-17 | 02 | Unit (trust evaluation, task 09); Simulator UI (`PairingAcceptanceTests`, skipped); Device check | UI skipped (task 09) | A pinned `ca` against servers that omit the private root stops before any credential is sent. **Gap:** no task file claims A-17 yet; see "Open items". |
+| A-17 | 02 | Unit (trust evaluation, task 09); Simulator UI (`PairingAcceptanceTests`, skipped); Device check | UI skipped (task 09) | A pinned `ca` against servers that omit the private root stops before any credential is sent. Owned by task 09. |
 | A-18 | 01, 03 | API integration tests (`subspace-api/tests/invite-authority.test.ts` and `pairing.test.ts`, task 15); Desktop tests (task 06); Device check | API automated; device check pending | Closing Desktop's pairing screen cancels the unused invite, so the phone's later redemption is refused. |
 | A-19 | 09 | Unit (`PairingModelTests`, task 09); Simulator UI (`PairingAcceptanceTests`, skipped, needs task 10 too); Device check | UI skipped (tasks 09, 10) | Embedded-only device revoked while offline shows the unreachable state and keeps its data. Local **Unpair** removes the data without the network. |
 
@@ -48,11 +48,13 @@ to 13) are still drafts.
   device signing, the Keychain abstraction, and state machines with injected
   clocks and fakes.
 - **Simulator Acceptance UI (`make acceptance`):** `SubspaceUITests` scenarios
-  selected by `TestPlans/Acceptance.xctestplan`. They launch the app with
-  `-subspace-acceptance`, a debug-only argument that the feature lanes will read
-  when they add their fakes. Today the app ignores it. Scenarios that wait for an
-  unmerged feature use `XCTSkip` with the owning task, so the suite stays green
-  while it tracks readiness. The Smoke plan skips these classes (see
+  selected by `TestPlans/Acceptance.xctestplan`. Every scenario derives from
+  `AcceptanceTestCase`, which launches the app with `--uitesting-fixture` and
+  asserts the `subspace.fixture-mode` marker, the DEBUG seam in `SubspaceApp`
+  (see `FixtureEnvironment`). Feature lanes wire their in-memory fakes into that
+  seam. Scenarios that wait for an unmerged feature still launch in fixture mode,
+  then `XCTSkip` with the owning task and the fixture hook they must fill, so a
+  broken seam fails the suite and the suite stays green while it tracks readiness. The Smoke plan skips these classes (see
   `TestPlans/Smoke.xctestplan`), so `make smoke` never runs them.
 - **Device-only (task 14):** behaviour that needs physical Apple hardware: the
   Secure Enclave, a Keychain that persists across reboots, cellular and Wi-Fi
@@ -185,20 +187,3 @@ to 13) are still drafts.
 3. Search both the captured logs and crash report for the exact invite string
    (`spair1.`), Headscale pre-auth key, IRC password, and device JWT.
 4. **Pass criteria:** Zero matches for any secret material.
-
-## Open items
-
-- **A-17 has no owner.** Task 09's acceptance line lists A-03, A-04, A-11, A-15
-  and A-16 (and A-19 with task 10), but not A-17. The trust rules sit in REQ-02
-  and REQ-05. The coordinator should either add A-17 to task 09 or name another
-  owner.
-- **Task 14 lists A-01 to A-14 only**, while `delivery.md` requires A-01 to A-19
-  on a device. This matrix's runbook covers A-01 to A-19. The task 14 work list
-  should be aligned to match.
-- **A-05 and A-16 device coverage.** Task 10 lists A-05 for a device only, and
-  task 09 lists A-16 for the simulator. This matrix keeps both tiers.
-- **A-09 simulator coverage.** Task 12 says "A-08 to A-10" as unit tests, but
-  lock and radio handoff cannot run on the simulator. This matrix records A-09
-  and A-10 as device-only for those parts.
-- **Launch argument.** `-subspace-acceptance` is passed by the tests but read by
-  no code yet. The first feature PR that adds fakes must read it under `#if DEBUG`.
