@@ -98,10 +98,14 @@ unknown. A successful write does not prove the server delivered the message.
 When the outcome arrives, `snapshot()` already holds the send's local echo or
 error line.
 
-The FFI rejects channel and nick names containing CR, LF, NUL, space or comma,
-because those separate IRC protocol fields. `open_query` also refuses a
-channel-shaped target. A disconnect or part reason may contain spaces but not
-CR, LF or NUL.
+The FFI rejects channel and nick names that are empty, start with `:` or
+contain whitespace, control characters or commas. A channel key or username is
+one IRC parameter: no whitespace, no control character, no leading `:` and not
+empty when set; a realname may contain spaces but no control characters.
+Autojoin entries take the shared `#channel key` form and both parts are
+checked. `open_query` also refuses a channel-shaped target. Message text may
+contain newlines but not a bare CR or NUL. A disconnect or part reason may
+contain spaces but not CR, LF or NUL.
 
 Message text is sent as written, including a leading `/` or `//`, unless it
 starts with a known IRC command. `/me` sends an action; other commands, such

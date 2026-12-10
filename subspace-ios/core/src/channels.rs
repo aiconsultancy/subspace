@@ -41,6 +41,14 @@ pub enum ChannelsError {
     InvalidChannelName,
     #[error("Nickname contains a character that separates IRC fields")]
     InvalidNickname,
+    #[error("Channel key is empty or contains a separator")]
+    InvalidKey,
+    #[error("Username is empty or contains a separator")]
+    InvalidUsername,
+    #[error("Realname contains a control character")]
+    InvalidRealname,
+    #[error("Message text contains a carriage return or NUL")]
+    InvalidText,
     #[error("Reason contains a character that separates IRC lines")]
     InvalidReason,
     #[error("SASL credentials require TLS")]
@@ -656,6 +664,11 @@ impl ChannelsClient {
         if !valid_name(&channel) {
             return Err(ChannelsError::InvalidChannelName);
         }
+        if let Some(key) = &key
+            && !valid_key(key)
+        {
+            return Err(ChannelsError::InvalidKey);
+        }
         self.send_command(Command::Join {
             network: NetworkId(network_id),
             channel,
@@ -703,6 +716,9 @@ impl ChannelsClient {
     ) -> Result<IrcSendOutcome, ChannelsError> {
         if self.inner.stop.load(Ordering::SeqCst) {
             return Err(ChannelsError::RuntimeStopped);
+        }
+        if text.contains('\r') || text.contains('\0') {
+            return Err(ChannelsError::InvalidText);
         }
         let key = self.buffer_key(buffer)?;
         let (text, action) = outgoing_text(text)?;
@@ -1395,8 +1411,14 @@ fn convert_network_config(config: IrcNetworkConfig) -> Result<NetworkConfig, Cha
     if !valid_name(&nickname) || alt_nicks.iter().any(|nick| !valid_name(nick)) {
         return Err(ChannelsError::InvalidNickname);
     }
-    if channels.iter().any(|channel| !valid_name(channel)) {
-        return Err(ChannelsError::InvalidChannelName);
+    if !username.is_empty() && !valid_key(&username) {
+        return Err(ChannelsError::InvalidUsername);
+    }
+    if !valid_realname(&realname) {
+        return Err(ChannelsError::InvalidRealname);
+    }
+    for entry in &channels {
+        validate_autojoin(entry)?;
     }
     if sasl.is_some() && !tls {
         return Err(ChannelsError::SaslRequiresTls);
@@ -1466,11 +1488,58 @@ fn is_loopback(host: &str) -> bool {
 }
 
 /// A channel or nick name must not carry the characters that separate IRC
-/// protocol fields: CR, LF, NUL, space or comma.
+/// protocol fields: an empty value, a leading colon, whitespace, a control
+/// character or a comma.
 fn valid_name(name: &str) -> bool {
-    !name
+    !name.is_empty()
+        && !name.starts_with(':')
+        && !name.chars().any(|character| {
+            character.is_whitespace() || character.is_control() || character == ','
+        })
+}
+
+/// A channel key or username is one IRC parameter: no whitespace, no control
+/// character and no leading colon, and not empty when set.
+fn valid_key(key: &str) -> bool {
+    !key.is_empty()
+        && !key.starts_with(':')
+        && !key
+            .chars()
+            .any(|character| character.is_whitespace() || character.is_control())
+}
+
+/// A realname may contain spaces but not control characters.
+fn valid_realname(realname: &str) -> bool {
+    !realname.chars().any(char::is_control)
+}
+
+/// An autojoin entry is `#channel` or `#channel key`; each part is validated
+/// as the field it becomes.
+fn validate_autojoin(entry: &str) -> Result<(), ChannelsError> {
+    // Whitespace separates the channel from its key, so a CR, LF or NUL in
+    // the entry is never a separator we accept.
+    if entry
         .chars()
-        .any(|character| matches!(character, '\r' | '\n' | '\0' | ' ' | ','))
+        .any(|character| matches!(character, '\r' | '\n' | '\0'))
+    {
+        return Err(ChannelsError::InvalidChannelName);
+    }
+    let mut parts = entry.split_whitespace();
+    let Some(channel) = parts.next() else {
+        return Err(ChannelsError::InvalidChannelName);
+    };
+    if !valid_name(channel) {
+        return Err(ChannelsError::InvalidChannelName);
+    }
+    if let Some(key) = parts.next()
+        && !valid_key(key)
+    {
+        return Err(ChannelsError::InvalidKey);
+    }
+    if parts.next().is_some() {
+        return Err(ChannelsError::InvalidKey);
+    }
+    Ok(())
 }
 
 /// Whether a query target is actually a channel name. The runtime knows the
@@ -3224,6 +3293,126 @@ mod tests {
         client.shutdown();
     }
 
+    #[tokio::test]
+    async fn wire_fields_reject_separators_and_control_characters() {
+        let client = ChannelsClient::new().unwrap();
+        let mut config = local_network_config(1);
+        config.auto_connect = false;
+        client
+            .configure_networks(vec![config.clone()], vec![])
+            .unwrap();
+
+        for key in ["", "has space", "has\ttab", "has\r", "has\0", ":colon"] {
+            assert!(
+                matches!(
+                    client.join_channel(
+                        "local".to_owned(),
+                        "#general".to_owned(),
+                        Some(key.to_owned())
+                    ),
+                    Err(ChannelsError::InvalidKey)
+                ),
+                "join accepted key {key:?}"
+            );
+        }
+        client
+            .join_channel(
+                "local".to_owned(),
+                "#general".to_owned(),
+                Some("secret".to_owned()),
+            )
+            .unwrap();
+
+        for username in ["has space", "has\ttab", "has\r", ":colon", "has\0"] {
+            let mut bad = config.clone();
+            bad.username = username.to_owned();
+            assert!(
+                matches!(
+                    client.configure_networks(vec![bad], vec![]),
+                    Err(ChannelsError::InvalidUsername)
+                ),
+                "configuration accepted username {username:?}"
+            );
+        }
+        let mut empty_username = config.clone();
+        empty_username.username = String::new();
+        client
+            .configure_networks(vec![empty_username], vec![])
+            .unwrap();
+
+        for realname in ["has\rreturn", "has\nnewline", "has\0", "has\ttab"] {
+            let mut bad = config.clone();
+            bad.realname = realname.to_owned();
+            assert!(
+                matches!(
+                    client.configure_networks(vec![bad], vec![]),
+                    Err(ChannelsError::InvalidRealname)
+                ),
+                "configuration accepted realname {realname:?}"
+            );
+        }
+        let mut spaced = config.clone();
+        spaced.realname = "Ada Lovelace".to_owned();
+        client.configure_networks(vec![spaced], vec![]).unwrap();
+
+        for name in [":general", "#gen\teral", "#gen\u{7}eral"] {
+            assert!(
+                matches!(
+                    client.join_channel("local".to_owned(), name.to_owned(), None),
+                    Err(ChannelsError::InvalidChannelName)
+                ),
+                "join accepted channel {name:?}"
+            );
+        }
+        for nick in ["bob\t", "bob\u{7}", ":bob"] {
+            assert!(
+                matches!(
+                    client.open_query("local".to_owned(), nick.to_owned()),
+                    Err(ChannelsError::InvalidNickname)
+                ),
+                "query accepted nick {nick:?}"
+            );
+        }
+
+        let mut autojoin = config.clone();
+        autojoin.channels = vec!["#general secret".to_owned(), "#other".to_owned()];
+        client.configure_networks(vec![autojoin], vec![]).unwrap();
+        for entry in [
+            "#general se cret",
+            "#general :bad",
+            "#gen\u{7}eral",
+            "#general\0",
+        ] {
+            let mut bad = config.clone();
+            bad.channels = vec![entry.to_owned()];
+            assert!(
+                matches!(
+                    client.configure_networks(vec![bad], vec![]),
+                    Err(ChannelsError::InvalidChannelName) | Err(ChannelsError::InvalidKey)
+                ),
+                "configuration accepted autojoin {entry:?}"
+            );
+        }
+
+        let server = client
+            .snapshot()
+            .buffers
+            .iter()
+            .find(|buffer| buffer.key.target == IrcTarget::Server)
+            .map(|buffer| buffer.id)
+            .unwrap();
+        for text in ["bad\rtext", "bad\0text"] {
+            assert!(
+                matches!(
+                    client.send_message(server, text.to_owned(), None).await,
+                    Err(ChannelsError::InvalidText)
+                ),
+                "send accepted text {text:?}"
+            );
+        }
+        client.shutdown();
+    }
+
     #[test]
     fn ffi_names_and_reasons_with_separators_are_rejected() {
         let client = ChannelsClient::new().unwrap();
@@ -3247,14 +3436,22 @@ mod tests {
                 ),
                 "join accepted {name:?}"
             );
+        }
+        for entry in [
+            "#bad,name",
+            "#bad\rname",
+            "#bad\nname",
+            "#bad\0name",
+            ":bad",
+        ] {
             let mut bad = config.clone();
-            bad.channels = vec![name.to_owned()];
+            bad.channels = vec![entry.to_owned()];
             assert!(
                 matches!(
                     client.configure_networks(vec![bad], vec![]),
                     Err(ChannelsError::InvalidChannelName)
                 ),
-                "configuration accepted {name:?}"
+                "configuration accepted {entry:?}"
             );
         }
         for nick in [
