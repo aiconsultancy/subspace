@@ -15,11 +15,14 @@ pub(super) const WRITE_FAILED: &str = "Connection lost while sending; some lines
 enum SendLines<'a> {
     Separate(&'a [String]),
     Together(&'a [String], Option<&'a str>),
-    Text {
-        text: &'a str,
-        action: bool,
-        reply: Option<&'a str>,
-    },
+    Text(LiteralText<'a>),
+}
+
+/// A `SendText`'s text, never read as a command.
+struct LiteralText<'a> {
+    text: &'a str,
+    action: bool,
+    reply: Option<&'a str>,
 }
 
 pub(super) fn command(session: &mut Session, command: Command, out: &mut Output) {
@@ -40,11 +43,11 @@ pub(super) fn command(session: &mut Session, command: Command, out: &mut Output)
         } => (
             buffer,
             *id,
-            SendLines::Text {
+            SendLines::Text(LiteralText {
                 text,
                 action: *action,
                 reply: reply_to.as_deref(),
-            },
+            }),
         ),
         _ => return,
     };
@@ -69,11 +72,7 @@ fn send_all(
         SendLines::Together(lines, reply) => {
             prepare_together(session, buffer, lines, reply, &mut prepared)
         }
-        SendLines::Text {
-            text,
-            action,
-            reply,
-        } => prepare_text(session, buffer, text, action, reply, &mut prepared),
+        SendLines::Text(text) => prepare_text(session, buffer, text, &mut prepared),
     });
     let sent = |result| Event::Sent {
         buffer: buffer.clone(),
@@ -125,9 +124,11 @@ fn prepare_all(
 fn prepare_text(
     session: &mut Session,
     buffer: &BufferKey,
-    text: &str,
-    action: bool,
-    reply: Option<&str>,
+    LiteralText {
+        text,
+        action,
+        reply,
+    }: LiteralText<'_>,
     prepared: &mut Output,
 ) -> Result<(), String> {
     let text = text.trim_end_matches(['\r', '\n']);
@@ -140,7 +141,7 @@ fn prepare_text(
     };
     send::check_inline_text(text, send::batches(session) && !action)?;
     let messages = match reply {
-        Some(root) => send::reply_as(session, &buffer.target, root, kind, text, prepared)?,
+        Some(root) => send::reply_as(session, &buffer.target, root, (kind, text), prepared)?,
         None => send::say(session, &buffer.target, kind, text, prepared)?,
     };
     prepared.send.extend(messages);

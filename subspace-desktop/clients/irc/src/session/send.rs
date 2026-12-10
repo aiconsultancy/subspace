@@ -91,7 +91,7 @@ pub(super) fn reply(
     text: &str,
     out: &mut Output,
 ) -> Result<Vec<Message>, String> {
-    reply_as(session, target, msgid, LineKind::Privmsg, text, out)
+    reply_as(session, target, msgid, (LineKind::Privmsg, text), out)
 }
 
 /// [`reply`] as a message of `kind`, such as an action.
@@ -99,8 +99,7 @@ pub(super) fn reply_as(
     session: &mut Session,
     target: &Target,
     msgid: &str,
-    kind: LineKind,
-    text: &str,
+    (kind, text): (LineKind, &str),
     out: &mut Output,
 ) -> Result<Vec<Message>, String> {
     if !session.has_cap("message-tags") || msgid.is_empty() {
