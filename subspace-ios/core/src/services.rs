@@ -188,7 +188,7 @@ impl IssuesClient {
     }
 }
 
-/// A password is exposed only explicitly for SASL, never by Debug or Display.
+/// An opaque login with no `Debug`; its password is reachable only through `password()`.
 #[derive(uniffi::Object)]
 pub struct ManagedIrcCredential {
     login: Login,

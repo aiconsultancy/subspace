@@ -51,6 +51,11 @@ split as Desktop's composer splits it, or sent as one `draft/multiline` batch
 where the server offers it.
 
 The shared `IssuesClient` can request a managed IRC login for a server. Its
-`ManagedIrcCredential` keeps the password opaque until `password()` is called
-for SASL and reports its remaining lifetime. Use the Swift cancellation
-wrapper and never log either the password or the returned credential.
+`ManagedIrcCredential` is an opaque object with no `Debug` output: its password
+is reachable only through `password()`, for SASL, and it reports its remaining
+lifetime. Use the Swift cancellation wrapper and never log either the password
+or the returned credential. The login is kept until shortly before it expires;
+after a SASL failure, call `forgetIrcLogin` so the next request asks the API.
+`retryIrcLogin` lets a reload skip a failure's back-off.
+`RetryLater` means it is too soon to ask again, and `DeviceRevoked` is never
+replaced by a kept login.
