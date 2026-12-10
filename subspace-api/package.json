@@ -16,13 +16,14 @@
     "seed:demo": "bun scripts/seed-demo.ts",
     "lint": "oxlint --deny-warnings . && oxfmt --check .",
     "format": "oxfmt .",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p src/mcp-apps/tsconfig.json",
     "db:migrate": "bun scripts/migrate.ts",
     "db:generate": "drizzle-kit generate",
     "openapi": "bun scripts/openapi.ts",
     "test:tear": "TEAR_BUN=\"${TEAR_BUN:-$npm_execpath}\" bunx --no-install tear test --fixed --seed 1 --runs 50 --max-steps 20",
     "test:tear:deep": "TEAR_BUN=\"${TEAR_BUN:-$npm_execpath}\" bunx --no-install tear test --fixed --schedule pct --concurrency 3 --runs 500 --max-steps 30",
-    "test:tear:nightly": "TEAR_BUN=\"${TEAR_BUN:-$npm_execpath}\" bunx --no-install tear test --schedule pct --concurrency 3 --max-steps 40 --json --out report.json"
+    "test:tear:nightly": "TEAR_BUN=\"${TEAR_BUN:-$npm_execpath}\" bunx --no-install tear test --schedule pct --concurrency 3 --max-steps 40 --json --out report.json",
+    "build:mcp-apps": "bun scripts/build-mcp-apps.ts"
   },
   "dependencies": {
     "@effect/platform-bun": "4.1.4",
@@ -37,12 +38,16 @@
   },
   "devDependencies": {
     "@anomaly/tear": "0.3.0",
+    "@modelcontextprotocol/client": "2.5.0",
+    "@modelcontextprotocol/core": "2.5.0",
+    "@modelcontextprotocol/ext-apps": "2.1.0",
     "@types/bun": "1.4.4",
     "@types/pg": "8.23.1",
     "drizzle-kit": "1.0.0-rc.5",
     "oxfmt": "0.79.0",
     "oxlint": "1.94.0",
-    "typescript": "7.0.2"
+    "typescript": "7.0.2",
+    "zod": "4.6.7"
   },
   "packageManager": "bun@1.4.4"
 }
