@@ -29,6 +29,8 @@ pub enum ChannelsError {
     RuntimeUnavailable,
     #[error("Network ID must not be empty")]
     EmptyNetworkId,
+    #[error("Network ID appears more than once")]
+    DuplicateNetworkId,
     #[error("Host must not be empty")]
     EmptyHost,
     #[error("Nickname must not be empty")]
@@ -542,6 +544,10 @@ impl ChannelsClient {
             .into_iter()
             .map(convert_network_config)
             .collect::<Result<Vec<_>, _>>()?;
+        let mut ids = std::collections::BTreeSet::new();
+        if !converted.iter().all(|config| ids.insert(config.id.clone())) {
+            return Err(ChannelsError::DuplicateNetworkId);
+        }
         {
             let Ok(mut model) = self.inner.model.lock() else {
                 return Err(ChannelsError::RuntimeStopped);
@@ -2950,6 +2956,21 @@ mod tests {
         assert!(current.changed);
         assert!(current.buffers.iter().any(|buffer| buffer == &key));
         assert!(model.irc_state.buffer(&key).unwrap().joined);
+    }
+
+    #[test]
+    fn duplicate_network_ids_are_rejected() {
+        let client = ChannelsClient::new().unwrap();
+        let mut first = local_network_config(1);
+        first.auto_connect = false;
+        let mut second = first.clone();
+        second.name = "Second".to_owned();
+        assert!(matches!(
+            client.configure_networks(vec![first, second], vec![]),
+            Err(ChannelsError::DuplicateNetworkId)
+        ));
+        assert!(client.snapshot().networks.is_empty());
+        client.shutdown();
     }
 
     #[test]

@@ -78,7 +78,9 @@ self-signed root certificate in the TLS chain. A missing root and a different
 root fail closed with distinct errors, as does a hostname mismatch. Plaintext
 IRC is refused unless the host is loopback, where the test server listens.
 Network updates carry a generation, so an event from a retired connection
-cannot restore state after its network ID is reconfigured.
+cannot restore state after its network ID is reconfigured. Configuring the
+same network ID twice is refused with `DuplicateNetworkId` and changes
+nothing.
 
 Sending checks that the network is configured and connected and that a channel
 is joined. The server buffer is not a conversation, so sending to it is refused
