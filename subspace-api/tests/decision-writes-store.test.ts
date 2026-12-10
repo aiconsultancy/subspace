@@ -6,6 +6,7 @@ import {
   changeDecision,
   createDecision,
   queueDocumentApproval,
+  StatusChange,
   supersedePendingApprovals,
 } from "../src/decisions";
 import { Database, databaseLayer } from "../src/db";
@@ -1874,6 +1875,12 @@ function contract(harness: Harness) {
       }),
     ));
 }
+
+// A status change must come with the route its answer came by: without one it does not compile.
+const statusChangeNeedsRoute = (member: Member, change: typeof StatusChange.Type) =>
+  // @ts-expect-error A status change is not an edit, so it needs its route.
+  changeDecision(member, "D-00001-EXA", change);
+void statusChangeNeedsRoute;
 
 describe("SQLite decision writes", () => {
   contract(sqliteHarness);
