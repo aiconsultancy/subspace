@@ -617,6 +617,29 @@ final class IssuesTests: XCTestCase {
         XCTAssertEqual(saved?.fields.title, "My title")
     }
 
+    func testNonOfflineRefreshFailureShowsErrorBannerOverStaleRows() async {
+        let service = FakeIssuesService.sample()
+        let viewModel = IssuesListViewModel(service: service, tab: .active)
+        await viewModel.load()
+        XCTAssertTrue(viewModel.hasLoadedContent)
+        XCTAssertFalse(viewModel.allLoadedItems.isEmpty)
+
+        for failure in [IssueFailure.unknown, .missingRoot, .rootMismatch, .notFound] {
+            service.setNextListFailure(failure)
+            await viewModel.load()
+
+            XCTAssertTrue(viewModel.hasLoadedContent)
+            XCTAssertFalse(viewModel.allLoadedItems.isEmpty)
+            XCTAssertNil(viewModel.offlineFailure)
+            XCTAssertNil(viewModel.fullScreenFailure)
+            XCTAssertEqual(viewModel.readErrorFailure, failure)
+            if failure == .missingRoot || failure == .rootMismatch {
+                XCTAssertEqual(failure.screenTitle, "Certificate problem")
+                XCTAssertTrue(failure.screenMessage.localizedCaseInsensitiveContains("certificate"))
+            }
+        }
+    }
+
     func testLatestFilterWinsWhenEarlierRequestCompletesLast() async throws {
         let service = DelayedListService()
         let model = IssuesListViewModel(service: service, tab: .all)

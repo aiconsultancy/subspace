@@ -98,6 +98,14 @@ public final class IssuesListViewModel {
         return nil
     }
 
+    /// Returns a non-offline failure when previously loaded rows are kept under an error banner.
+    public var readErrorFailure: IssueFailure? {
+        if hasLoadedContent, case .failed(let failure) = status, !failure.keepsContent {
+            return failure
+        }
+        return nil
+    }
+
     /// Returns a full-screen failure when no content is kept.
     public var fullScreenFailure: IssueFailure? {
         if !hasLoadedContent, case .failed(let failure) = status {

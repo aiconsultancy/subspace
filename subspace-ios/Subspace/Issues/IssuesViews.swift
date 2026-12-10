@@ -146,6 +146,10 @@ public struct IssuesWorkspaceView: View {
                 ) {
                     Task { await viewModel.load() }
                 }
+            } else if let readErrorFailure = viewModel.readErrorFailure {
+                IssueReadErrorBanner(failure: readErrorFailure) {
+                    Task { await viewModel.load() }
+                }
             }
             listContent(isSplitMode: isSplitMode)
         }
@@ -562,6 +566,40 @@ public struct IssueOfflineBanner: View {
         .background(Color(.secondarySystemBackground))
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("issues.offlineBanner")
+    }
+}
+
+public struct IssueReadErrorBanner: View {
+    public let failure: IssueFailure
+    public let onRetry: () -> Void
+
+    public init(failure: IssueFailure, onRetry: @escaping () -> Void) {
+        self.failure = failure
+        self.onRetry = onRetry
+    }
+
+    public var body: some View {
+        HStack(alignment: .center, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(failure.screenTitle)
+                    .font(.subheadline.weight(.semibold))
+                Text(failure.screenMessage)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("Try again", action: onRetry)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Color(.secondarySystemBackground))
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("issues.readErrorBanner")
     }
 }
 
