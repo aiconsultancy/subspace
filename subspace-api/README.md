@@ -877,19 +877,48 @@ A proposal can carry `choices` with two to ten options and a
 `recommendedOptionId`. Each option has a stable `id`, a `label` and an
 optional description. A captain opens a chat answer window by setting
 `chatAnswerWindowMinutes` when creating or updating their proposal. An
-authenticated person resolves the current version through Channels, Decisions
-or the Slack relay. An acceptance includes the ID of the selected option. Rejecting
-leaves the selection empty. An expired chat answer leaves the decision proposed
-and still available to resolve in Decisions. The usual decision-outcome feed
-notifies the captain who recorded it. The outcome includes the selected option
-and whether answer notes are available.
+authenticated person resolves the current version through Channels, Decisions,
+the Slack relay or MCP, as described below. An acceptance includes the ID of
+the selected option. Rejecting leaves the selection empty. An expired chat
+answer leaves the decision proposed and still available to resolve in
+Decisions. The usual decision-outcome feed notifies the captain who recorded
+it. The outcome includes the selected option and whether answer notes are
+available.
 
 In Decisions, a human can add `answerNotes` with either an accepted or
 rejected outcome. Use `notes: "required"` on an option that needs a comment
 when selected. The API trims the comment and saves at most 2,000 UTF-16 code
-units of plain text with the outcome and its revision. Chat controls still
-require Decisions for options that require a comment. A document changes
+units of plain text with the outcome and its revision. The Slack controls
+still require Decisions for options that require a comment. A document changes
 request carries its required feedback in `revisionNotes`.
+
+A person can also answer through MCP with their own login, wherever they
+could answer in Decisions, including a proposal with options. Rank rules,
+assignment, versions, chat answer windows, required notes and document
+approver rules are unchanged. There are two ways:
+
+- **In the decision card.** Hosts that render [MCP Apps](#mcp-apps) show a
+  decision from `subspace_show` as a card with the options and the
+  recommendation. The person answers there, with a comment where the option
+  needs one. The card needs no evidence: the person answered it directly.
+- **Through their local agent.** A person's local agent answers only when
+  the person asks it to, with `subspace_set_decision_status`. It sends the
+  current `version`, any `answerNotes` and an `onBehalf` object:
+  `agentModel` (the model and version, required within it), `evidenceKind`
+  (one of the decision evidence kinds, or `agentConversation`),
+  `evidenceReference` and `evidenceExcerpt` (the person's words, quoted).
+  The [tracker skills](../agent-skills/README.md) tell agents when they may.
+
+The server derives the answer channel from the route: `decisions` (web app,
+desktop and REST), `slack`, `irc`, `mcpApp` (the card) or `mcpAgent`
+(`subspace_set_decision_status`, with or without `onBehalf`). A client cannot
+claim a channel. The channel, agent model and evidence are saved with the
+outcome, its revision and the audit event, and every decision returns them
+as `answerProvenance`, which is `null` until it is answered. So the record
+shows who answered, through which channel and on what evidence, and a model
+that answers outside its remit can be identified. Fleet agents keep their
+rules: an agent with a rank still cannot answer a decision that needs a
+person.
 
 An agent proposing a decision on an issue links it in `issueIds`. Supply
 `primaryIssueId` when linking several issues on creation or in a versioned
@@ -1101,6 +1130,51 @@ apply. The feed carries neither the comment text nor top-level comments.
 Overlap polling windows and deduplicate by reply ID. A transaction can commit
 after a poll with an event timestamp inside the window that poll just read.
 See the [issue reply audit change record](docs/changes/issue-reply-audit/README.md).
+
+### MCP Apps
+
+The MCP endpoint supports the MCP Apps extension
+(`io.modelcontextprotocol/ui`). A host that renders it shows issues and
+decisions as interactive views; every other host gets the same results as
+text. See the [MCP Apps contract](docs/changes/mcp-apps/README.md).
+
+- `subspace_show` shows an issue, the caller's queue, a list of issues, a
+  decision or a list of decisions. It takes only a selector (`view` with
+  `issue`, `queue`, `issues`, `decision` or `decisions`, and that view's
+  fields) and re-reads the record with the caller's authority. Its text
+  result is a short Markdown summary that reads well in a terminal, such as
+  `NAV-12 · Retry IRC reconnects · In progress · High · Orion`, and lists a
+  proposal's options with the recommendation marked. Decision comments stay
+  redacted, as in the other general decision reads.
+- `subspace_answer_decision` is the decision view's own tool: a person
+  answers from the card with `decisionId`, `version`, `status`, an optional
+  `selectedOptionId` and optional `notes`. Hosts that render views hide it
+  from the model, and its description sends agents to
+  `subspace_set_decision_status`. See
+  [Decision questions](#decision-questions).
+
+Claude Desktop renders the views for a server in its
+`claude_desktop_config.json`, which `./install.sh skills --agents
+claude-desktop` writes (see the [local agent skills](../agent-skills/README.md#claude-desktop)).
+In the Claude desktop app's Code tab, a server registered for Claude Code
+itself can show views whose buttons do not work yet
+([claude-code#106708](https://github.com/anthropics/claude-code/issues/106708)).
+OpenCode's desktop app renders them only with its experimental
+`experimental.mcp_apps` setting, from OpenCode 2.5.0. Terminal clients show
+the text.
+
+`bun run build:mcp-apps` builds the view into one self-contained HTML
+document, `dist/mcp-apps/subspace-views.html`, which is not committed.
+`MCP_APPS_BUNDLE` serves the document from another path. Without it the API
+logs once and advertises no UI metadata, and the tools still answer as text.
+Set `MCP_APPS_WEB_URL` to the web app's HTTPS origin, with no path, so that
+views and summaries link to its `/issues/<identifier>` and
+`/decisions/<identifier>` pages.
+
+The endpoint admits only clients that send no `Origin`, such as local
+agents. Serving hosted clients such as claude.ai is an operator decision,
+off by default: see [Public MCP access](../docs/mcp-public-access.md) for
+`MCP_ALLOWED_ORIGINS`, `MCP_RESOURCE_URL` and `MCP_AUTHORIZATION_SERVERS`.
 
 ### The agent listener
 
