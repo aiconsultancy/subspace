@@ -81,8 +81,22 @@ public struct IssueDetailView: View {
                 }
 
                 if viewModel.requiresConflictResolution {
-                    Button("Keep my changes") {
-                        viewModel.keepMyConflictingChanges()
+                    VStack(alignment: .leading, spacing: 6) {
+                        if let serverTitle = viewModel.conflictingServerTitle {
+                            Text("Server title: \(serverTitle)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .accessibilityIdentifier("issueDetail.serverTitleConflict")
+                        }
+                        if let serverDescription = viewModel.conflictingServerDescription {
+                            Text("Server description: \(serverDescription.isEmpty ? "Empty" : serverDescription)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .accessibilityIdentifier("issueDetail.serverDescriptionConflict")
+                        }
+                        Button("Keep my changes") {
+                            viewModel.keepMyConflictingChanges()
+                        }
                     }
                 }
 
@@ -330,7 +344,7 @@ public struct IssueDetailView: View {
             Task { await viewModel.saveEdits() }
         }
         .buttonStyle(.borderedProminent)
-        .disabled(viewModel.isSavingEdit)
+        .disabled(viewModel.isSavingEdit || viewModel.requiresConflictResolution)
         .accessibilityIdentifier("issueDetail.saveButton")
     }
 

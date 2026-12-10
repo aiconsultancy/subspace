@@ -24,6 +24,8 @@ public final class IssueDetailViewModel {
     public private(set) var staleVersionNotice: String?
     public private(set) var writeErrorMessage: String?
     public private(set) var requiresConflictResolution = false
+    public private(set) var conflictingServerTitle: String?
+    public private(set) var conflictingServerDescription: String?
     private var editBase: IssueDetail?
     private var accessGeneration = 0
     public var onIssueUpdated: ((IssueDetail) -> Void)?
@@ -159,6 +161,8 @@ public final class IssueDetailViewModel {
         syncDraftsFromDetail(detail)
         editBase = detail
         requiresConflictResolution = false
+        conflictingServerTitle = nil
+        conflictingServerDescription = nil
         staleVersionNotice = nil
         writeErrorMessage = nil
         isEditing = true
@@ -173,10 +177,14 @@ public final class IssueDetailViewModel {
         isEditing = false
         editBase = nil
         requiresConflictResolution = false
+        conflictingServerTitle = nil
+        conflictingServerDescription = nil
     }
 
     public func keepMyConflictingChanges() {
         requiresConflictResolution = false
+        conflictingServerTitle = nil
+        conflictingServerDescription = nil
         staleVersionNotice = nil
         writeErrorMessage = nil
     }
@@ -544,11 +552,15 @@ public final class IssueDetailViewModel {
         let descriptionChanged = draftDescription != (base.description ?? "")
         let stateChanged = draftStateId != base.fields.state.id
         let assigneeChanged = draftAssigneeId != base.fields.assignee?.userId
+        let titleConflict = titleChanged && latest.fields.title != base.fields.title && draftTitle != latest.fields.title
+        let descriptionConflict = descriptionChanged && latest.description != base.description && draftDescription != (latest.description ?? "")
         requiresConflictResolution =
-            (titleChanged && latest.fields.title != base.fields.title && draftTitle != latest.fields.title)
-            || (descriptionChanged && latest.description != base.description && draftDescription != (latest.description ?? ""))
+            titleConflict
+            || descriptionConflict
             || (stateChanged && latest.fields.state.id != base.fields.state.id && draftStateId != latest.fields.state.id)
             || (assigneeChanged && latest.fields.assignee?.userId != base.fields.assignee?.userId && draftAssigneeId != latest.fields.assignee?.userId)
+        conflictingServerTitle = titleConflict ? latest.fields.title : nil
+        conflictingServerDescription = descriptionConflict ? (latest.description ?? "") : nil
         if !titleChanged { draftTitle = latest.fields.title }
         if !descriptionChanged { draftDescription = latest.description ?? "" }
         if !stateChanged { draftStateId = latest.fields.state.id }

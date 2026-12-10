@@ -595,6 +595,8 @@ final class IssuesTests: XCTestCase {
         let first = await model.saveEdits()
         XCTAssertFalse(first)
         XCTAssertTrue(model.requiresConflictResolution)
+        XCTAssertEqual(model.conflictingServerTitle, "Their title")
+        XCTAssertNil(model.conflictingServerDescription)
         XCTAssertNotNil(model.staleVersionNotice)
 
         model.dismissNotices()

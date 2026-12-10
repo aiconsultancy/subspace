@@ -72,18 +72,18 @@ final class IssuesSmokeTests: XCTestCase {
 
         let keepButton = app.buttons["Keep my changes"].firstMatch
         XCTAssertTrue(keepButton.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["issueDetail.serverTitleConflict"].firstMatch.exists)
+        XCTAssertFalse(saveButton.isEnabled)
 
         let dismissButton = app.buttons["Dismiss notice"].firstMatch
         XCTAssertTrue(dismissButton.waitForExistence(timeout: 5))
         dismissButton.tap()
 
         XCTAssertTrue(keepButton.waitForExistence(timeout: 5))
-        saveButton.tap()
-        XCTAssertTrue(app.descendants(matching: .any)["issueDetail.writeErrorBanner"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(saveButton.isEnabled)
 
         keepButton.tap()
         XCTAssertFalse(keepButton.exists)
-        XCTAssertFalse(app.descendants(matching: .any)["issueDetail.writeErrorBanner"].exists)
         XCTAssertTrue(saveButton.isEnabled)
     }
 }
