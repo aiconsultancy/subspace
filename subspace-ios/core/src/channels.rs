@@ -35,6 +35,12 @@ pub enum ChannelsError {
     EmptyNickname,
     #[error("Channel name must not be empty")]
     EmptyChannel,
+    #[error("Channel name contains a character that separates IRC fields")]
+    InvalidChannelName,
+    #[error("Nickname contains a character that separates IRC fields")]
+    InvalidNickname,
+    #[error("Reason contains a character that separates IRC lines")]
+    InvalidReason,
     #[error("SASL credentials require TLS")]
     SaslRequiresTls,
     #[error("Invalid CA fingerprint")]
@@ -591,6 +597,9 @@ impl ChannelsClient {
         if network_id.trim().is_empty() {
             return Err(ChannelsError::EmptyNetworkId);
         }
+        if !valid_reason(&reason) {
+            return Err(ChannelsError::InvalidReason);
+        }
         self.send_command(Command::Disconnect {
             network: NetworkId(network_id),
             reason,
@@ -609,6 +618,9 @@ impl ChannelsClient {
         if channel.trim().is_empty() {
             return Err(ChannelsError::EmptyChannel);
         }
+        if !valid_name(&channel) {
+            return Err(ChannelsError::InvalidChannelName);
+        }
         self.send_command(Command::Join {
             network: NetworkId(network_id),
             channel,
@@ -623,6 +635,9 @@ impl ChannelsClient {
         if !matches!(key.target, Target::Channel(_)) {
             return Err(ChannelsError::BufferNotAChannel);
         }
+        if !valid_reason(&reason) {
+            return Err(ChannelsError::InvalidReason);
+        }
         self.send_command(Command::Part {
             buffer: key,
             reason,
@@ -635,6 +650,9 @@ impl ChannelsClient {
         }
         if nick.trim().is_empty() {
             return Err(ChannelsError::EmptyNickname);
+        }
+        if channel_shaped(&nick) || !valid_name(&nick) {
+            return Err(ChannelsError::InvalidNickname);
         }
         self.send_command(Command::Query {
             network: NetworkId(network_id),
@@ -1327,6 +1345,12 @@ fn convert_network_config(config: IrcNetworkConfig) -> Result<NetworkConfig, Cha
     if nickname.trim().is_empty() {
         return Err(ChannelsError::EmptyNickname);
     }
+    if !valid_name(&nickname) || alt_nicks.iter().any(|nick| !valid_name(nick)) {
+        return Err(ChannelsError::InvalidNickname);
+    }
+    if channels.iter().any(|channel| !valid_name(channel)) {
+        return Err(ChannelsError::InvalidChannelName);
+    }
     if sasl.is_some() && !tls {
         return Err(ChannelsError::SaslRequiresTls);
     }
@@ -1392,6 +1416,26 @@ fn is_loopback(host: &str) -> bool {
         || host
             .parse::<std::net::IpAddr>()
             .is_ok_and(|address| address.is_loopback())
+}
+
+/// A channel or nick name must not carry the characters that separate IRC
+/// protocol fields: CR, LF, NUL, space or comma.
+fn valid_name(name: &str) -> bool {
+    !name
+        .chars()
+        .any(|character| matches!(character, '\r' | '\n' | '\0' | ' ' | ','))
+}
+
+/// Whether a query target is actually a channel name. The runtime knows the
+/// negotiated channel prefixes; these are the common ones.
+fn channel_shaped(name: &str) -> bool {
+    name.starts_with(['#', '&', '+', '!'])
+}
+
+fn valid_reason(reason: &str) -> bool {
+    !reason
+        .chars()
+        .any(|character| matches!(character, '\r' | '\n' | '\0'))
 }
 
 #[cfg(test)]
@@ -2898,6 +2942,90 @@ mod tests {
         assert!(current.changed);
         assert!(current.buffers.iter().any(|buffer| buffer == &key));
         assert!(model.irc_state.buffer(&key).unwrap().joined);
+    }
+
+    #[test]
+    fn ffi_names_and_reasons_with_separators_are_rejected() {
+        let client = ChannelsClient::new().unwrap();
+        let mut config = local_network_config(1);
+        config.auto_connect = false;
+        client
+            .configure_networks(vec![config.clone()], vec![])
+            .unwrap();
+
+        for name in [
+            "#bad name",
+            "#bad,name",
+            "#bad\rname",
+            "#bad\nname",
+            "#bad\0name",
+        ] {
+            assert!(
+                matches!(
+                    client.join_channel("local".to_owned(), name.to_owned(), None),
+                    Err(ChannelsError::InvalidChannelName)
+                ),
+                "join accepted {name:?}"
+            );
+            let mut bad = config.clone();
+            bad.channels = vec![name.to_owned()];
+            assert!(
+                matches!(
+                    client.configure_networks(vec![bad], vec![]),
+                    Err(ChannelsError::InvalidChannelName)
+                ),
+                "configuration accepted {name:?}"
+            );
+        }
+        for nick in [
+            "bad nick",
+            "bad,nick",
+            "bad\rnick",
+            "bad\nnick",
+            "bad\0nick",
+        ] {
+            assert!(
+                matches!(
+                    client.open_query("local".to_owned(), nick.to_owned()),
+                    Err(ChannelsError::InvalidNickname)
+                ),
+                "query accepted {nick:?}"
+            );
+            let mut bad = config.clone();
+            bad.nickname = nick.to_owned();
+            assert!(
+                matches!(
+                    client.configure_networks(vec![bad], vec![]),
+                    Err(ChannelsError::InvalidNickname)
+                ),
+                "configuration accepted {nick:?}"
+            );
+            let mut bad_alt = config.clone();
+            bad_alt.alt_nicks = vec![nick.to_owned()];
+            assert!(
+                matches!(
+                    client.configure_networks(vec![bad_alt], vec![]),
+                    Err(ChannelsError::InvalidNickname)
+                ),
+                "configuration accepted alternate {nick:?}"
+            );
+        }
+        assert!(matches!(
+            client.open_query("local".to_owned(), "#general".to_owned()),
+            Err(ChannelsError::InvalidNickname)
+        ));
+        assert!(matches!(
+            client.disconnect_network("local".to_owned(), "bye\r\nthere".to_owned()),
+            Err(ChannelsError::InvalidReason)
+        ));
+        assert!(matches!(
+            client.disconnect_network("local".to_owned(), "bye\0".to_owned()),
+            Err(ChannelsError::InvalidReason)
+        ));
+        client
+            .disconnect_network("local".to_owned(), "bye for now".to_owned())
+            .unwrap();
+        client.shutdown();
     }
 
     #[test]
