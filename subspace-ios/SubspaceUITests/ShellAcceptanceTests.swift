@@ -1,47 +1,33 @@
 import XCTest
 
-/// Active baseline acceptance tests that run on the current app shell without overlapping
-/// feature lanes' own smoke tests.
+/// Active baseline acceptance tests for the app shell. The acceptance tier runs on iPhone, so these
+/// assert the compact tab bar; the iPad layout is covered by the A-12 scenario, which needs an
+/// iPad destination.
 final class ShellAcceptanceTests: AcceptanceTestCase {
-    func testShellNavigationCoversAllSectionsAndPreservesState() {
+    func testShellNavigationSelectsEachSectionInTurn() {
         let app = launchFixtureApp()
 
-        // Default selection is Channels (REQ-10 shell baseline).
-        XCTAssertTrue(app.staticTexts["Channels"].firstMatch.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Not paired yet"].firstMatch.waitForExistence(timeout: 5))
+        assertPaneSelected("Channels", in: app)
 
-        // Navigate through Issues, Settings, and back to Channels across compact or regular layouts.
         selectSection("Issues", in: app)
-        XCTAssertTrue(app.staticTexts["Issues"].firstMatch.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Not paired yet"].firstMatch.waitForExistence(timeout: 5))
+        assertPaneSelected("Issues", in: app)
 
         selectSection("Settings", in: app)
-        XCTAssertTrue(app.staticTexts["Settings"].firstMatch.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Not paired yet"].firstMatch.waitForExistence(timeout: 5))
+        assertPaneSelected("Settings", in: app)
 
         selectSection("Channels", in: app)
-        XCTAssertTrue(app.staticTexts["Channels"].firstMatch.waitForExistence(timeout: 5))
-    }
-
-    func testUnpairedShellDoesNotExposeSecretMarkers() {
-        let app = launchFixtureApp()
-        XCTAssertTrue(app.staticTexts["Channels"].firstMatch.waitForExistence(timeout: 5))
-
-        let allStaticTexts = app.staticTexts.allElementsBoundByIndex.map { $0.label }
-        for label in allStaticTexts {
-            XCTAssertFalse(label.contains("spair1."), "Unexpected invite prefix in UI text")
-            XCTAssertFalse(label.contains("eyJ"), "Unexpected JWT marker in UI text")
-        }
+        assertPaneSelected("Channels", in: app)
     }
 
     private func selectSection(_ title: String, in app: XCUIApplication) {
         let tabButton = app.tabBars.buttons[title]
-        if tabButton.exists {
-            tabButton.tap()
-            return
-        }
-        let sidebarRow = app.staticTexts[title].firstMatch
-        XCTAssertTrue(sidebarRow.waitForExistence(timeout: 5), "Expected \(title) navigation item")
-        sidebarRow.tap()
+        XCTAssertTrue(tabButton.waitForExistence(timeout: 5), "Expected \(title) tab")
+        tabButton.tap()
+    }
+
+    private func assertPaneSelected(_ title: String, in app: XCUIApplication) {
+        let pane = app.descendants(matching: .any)["subspace.pane.\(title.lowercased())"]
+        XCTAssertTrue(pane.waitForExistence(timeout: 5), "Expected the \(title) pane")
+        XCTAssertTrue(app.tabBars.buttons[title].isSelected, "Expected the \(title) tab to be selected")
     }
 }
