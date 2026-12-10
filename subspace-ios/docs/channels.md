@@ -35,7 +35,8 @@ Network updates carry a generation, so an event from a retired connection
 cannot restore state after its network ID is reconfigured.
 
 Sending checks that the network is configured and connected and that a channel
-is joined. The async outcome is `Sent` after a full write, `Failed` for a
+is joined. The server buffer is not a conversation, so sending to it is refused
+with `BufferNotJoined`. The async outcome is `Sent` after a full write, `Failed` for a
 refused send, or `Uncertain` if the connection fails while the result is
 unknown. A successful write does not prove the server delivered the message.
 

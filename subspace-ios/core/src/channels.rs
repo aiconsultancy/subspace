@@ -512,10 +512,15 @@ impl ChannelsClient {
             if !matches!(network.status, ConnectionStatus::Connected { .. }) {
                 return Err(ChannelsError::NetworkNotConnected);
             }
+            // Only a private conversation may be written to without a join.
             if !model
                 .irc_state
                 .buffer(&key)
-                .is_some_and(|buffer| buffer.joined || !matches!(key.target, Target::Channel(_)))
+                .is_some_and(|buffer| match key.target {
+                    Target::Channel(_) => buffer.joined,
+                    Target::Query(_) => true,
+                    Target::Server => false,
+                })
             {
                 return Err(ChannelsError::BufferNotJoined);
             }
@@ -1972,6 +1977,24 @@ mod tests {
             Err(ChannelsError::UnsupportedCommand)
         ));
 
+        client.shutdown();
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_server_buffer_is_refused_before_the_runtime() {
+        let (port, _lines, server) = spawn_channel_server();
+        let (client, _observer) = connect_to_general(port);
+        let server_buffer = IrcBufferKey {
+            network_id: "local".to_owned(),
+            target: IrcTarget::Server,
+        };
+        assert!(matches!(
+            client
+                .send_message(server_buffer, "hello".to_owned(), None)
+                .await,
+            Err(ChannelsError::BufferNotJoined)
+        ));
         client.shutdown();
         server.join().unwrap();
     }
