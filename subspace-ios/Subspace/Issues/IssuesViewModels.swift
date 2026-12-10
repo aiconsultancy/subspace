@@ -184,9 +184,7 @@ public final class IssuesListViewModel {
             }
         } catch is CancellationError {
             guard revision == listRevision else { return }
-            if hasLoadedContent {
-                status = .idle
-            }
+            status = .idle
         } catch let error as IssueServiceError {
             if error == .failure(.deviceRevoked) {
                 handleDeviceRevoked()

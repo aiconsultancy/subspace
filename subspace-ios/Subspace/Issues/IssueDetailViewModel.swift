@@ -142,9 +142,7 @@ public final class IssueDetailViewModel {
             onIssueUpdated?(loaded)
         } catch is CancellationError {
             guard generation == accessGeneration else { return }
-            if detail != nil {
-                status = .idle
-            }
+            status = .idle
         } catch let error as IssueServiceError {
             guard generation == accessGeneration else { return }
             applyReadError(error)

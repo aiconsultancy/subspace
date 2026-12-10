@@ -176,6 +176,7 @@ public enum IssueServiceError: Error, Equatable, Sendable {
 }
 
 /// Service contract matching the shared Rust core (`subspace-issues-core` and `subspace-api-client`).
+/// Adapters must throw `CancellationError` when `Task.isCancelled`.
 public protocol IssuesService: Sendable {
     /// Reads grouped issues, visible projects, assignable people and the signed-in member.
     func listIssues(

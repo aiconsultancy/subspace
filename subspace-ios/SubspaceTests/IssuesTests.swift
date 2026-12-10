@@ -14,9 +14,11 @@ private final class DelayedListService: IssuesService, @unchecked Sendable {
     private var excludedProjectID: String?
     private var shouldDelayRead = false
     private var pendingRead: CheckedContinuation<Void, Never>?
+    private var cancelList = false
     var isWaiting: Bool { lock.withLock { pending != nil } }
     func excludeProject(_ id: String) { lock.withLock { excludedProjectID = id } }
     func delayNextRead() { lock.withLock { shouldDelayRead = true } }
+    func cancelNextList() { lock.withLock { cancelList = true } }
     var isReadWaiting: Bool { lock.withLock { pendingRead != nil } }
     func releaseRead() {
         let continuation = lock.withLock {
@@ -37,6 +39,12 @@ private final class DelayedListService: IssuesService, @unchecked Sendable {
     }
 
     func listIssues(tab: IssueListTab, filters: IssueFilters) async throws -> IssueListResponse {
+        let cancelled = lock.withLock {
+            let value = cancelList
+            cancelList = false
+            return value
+        }
+        if cancelled { throw CancellationError() }
         if filters.searchQuery == "SUB-102" {
             await withCheckedContinuation { continuation in
                 lock.withLock { pending = continuation }
@@ -133,6 +141,15 @@ private final class DelayedWriteService: IssuesService, @unchecked Sendable {
 
 @MainActor
 final class IssuesTests: XCTestCase {
+    func testCancelledInitialListLoadReturnsToIdle() async {
+        let service = DelayedListService()
+        service.cancelNextList()
+        let model = IssuesListViewModel(service: service)
+        await model.load()
+        XCTAssertEqual(model.status, .idle)
+        XCTAssertFalse(model.hasLoadedContent)
+    }
+
     func testAccessChangeDiscardsInFlightDetailRead() async throws {
         let service = DelayedListService()
         let model = IssuesListViewModel(service: service, tab: .all)
