@@ -4,7 +4,14 @@ import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import { MediaImage } from "./media";
 import { CurrentMember } from "./identity";
 import { McpAllowedOrigins } from "./mcp-access";
-import { readViewResource, ToolText, viewCapabilities, viewResources } from "./mcp-apps";
+import {
+  McpViews,
+  readViewResource,
+  ToolText,
+  viewCapabilities,
+  viewResources,
+  viewToolMeta,
+} from "./mcp-apps";
 import { mcpInstructions, mcpTools, ToolName } from "./mcp-tools";
 import { BearerAuth } from "./middleware";
 import { endpointErrors, problem } from "./problems";
@@ -97,6 +104,7 @@ function receive(request: HttpServerRequest.HttpServerRequest, hidden: ReadonlyS
     const decoded = Schema.decodeUnknownResult(Message)(parsed.success);
     if (Result.isFailure(decoded)) return rpcError(null, -32600, "Invalid JSON-RPC request.", 400);
     const { method, id, params } = decoded.success;
+    const bundle = (yield* McpViews)?.bundle ?? null;
     if (id === undefined) {
       return method.startsWith("notifications/")
         ? HttpServerResponse.empty({ status: 202 })
@@ -109,7 +117,7 @@ function receive(request: HttpServerRequest.HttpServerRequest, hidden: ReadonlyS
       return jsonResponse(id, {
         protocolVersion,
         serverInfo: { name: "Subspace API", version: "1.0.0" },
-        capabilities: { tools: {}, resources: {}, extensions: viewCapabilities() },
+        capabilities: { tools: {}, resources: {}, extensions: viewCapabilities(bundle) },
         instructions: mcpInstructions,
       });
     }
@@ -117,21 +125,21 @@ function receive(request: HttpServerRequest.HttpServerRequest, hidden: ReadonlyS
     if (method === "tools/list") {
       const tools = Object.entries(mcpTools)
         .filter(([name]) => !hidden.has(name))
-        .map(([name, { description, inputSchema, annotations, _meta }]) => ({
+        .map(([name, { description, inputSchema, annotations, view }]) => ({
           name,
           description,
           inputSchema,
           annotations,
-          _meta,
+          _meta: view && viewToolMeta(bundle, view),
         }));
       return jsonResponse(id, { tools });
     }
-    if (method === "resources/list") return jsonResponse(id, { resources: viewResources() });
+    if (method === "resources/list") return jsonResponse(id, { resources: viewResources(bundle) });
     if (method === "resources/templates/list") return jsonResponse(id, { resourceTemplates: [] });
     if (method === "resources/read") {
       const uri = params?.uri;
       if (typeof uri !== "string") return rpcError(id, -32602, "Name the resource by its uri.");
-      const resource = readViewResource(uri);
+      const resource = readViewResource(bundle, uri);
       return resource
         ? jsonResponse(id, resource)
         : rpcError(id, -32002, "Resource not found.", 200, { uri });

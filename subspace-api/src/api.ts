@@ -165,6 +165,7 @@ import { Project } from "./projects";
 import { issueGroup, issuesHandlers, projectGroup, projectsHandlers } from "./issues-http";
 
 import { mcpGroup, mcpHandlersWithout } from "./mcp";
+import { loadViews, McpViews } from "./mcp-apps";
 import {
   agentAuth,
   agentDirectory,
@@ -985,6 +986,8 @@ function routes(
     HttpRouter.provideRequest(resources),
     // Hosted MCP clients' origins, on this listener only: the agent listener admits none.
     HttpRouter.provideRequest(Layer.succeed(McpAllowedOrigins, mcp.allowedOrigins)),
+    // The MCP Apps views, read once at start, on this listener only.
+    HttpRouter.provideRequest(Layer.effect(McpViews, loadViews(options.mcpApps))),
   );
   const jobs = Layer.mergeAll(
     cleanupJob(purgeUploads, "1 minute", "The upload cleanup could not complete."),

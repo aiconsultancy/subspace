@@ -2,6 +2,7 @@ import { readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { Redacted } from "effect";
 import { databaseSettings } from "./db/settings";
+import { webOrigin } from "./mcp-apps/contract";
 import { canonicalName } from "./usernames";
 import { githubConfig } from "./github-app";
 import { slackDecisionRelayConfig } from "./slack-decision-relay";
@@ -460,6 +461,28 @@ export function webDirectory(env: NodeJS.ProcessEnv) {
   return directory;
 }
 
+/**
+ * MCP Apps: MCP_APPS_WEB_URL, the web app's HTTPS origin that views and summaries link to, with no
+ * path or trailing slash, or null when unset; and MCP_APPS_BUNDLE, the built view, relative to the
+ * working directory, or `dist/mcp-apps/subspace-views.html`. Any other web value is refused.
+ */
+export function mcpApps(env: NodeJS.ProcessEnv) {
+  const web = env.MCP_APPS_WEB_URL?.trim() || null;
+  const origin = web && webOrigin(web);
+  if (web && !origin) {
+    throw new Error(
+      "MCP_APPS_WEB_URL must be the web app's HTTPS origin, such as https://subspace.example.com: lower-case host and optional port, with no path or trailing slash",
+    );
+  }
+  const bundle = env.MCP_APPS_BUNDLE?.trim();
+  return {
+    webOrigin: origin,
+    bundlePath: bundle
+      ? resolve(bundle)
+      : join(import.meta.dir, "../dist/mcp-apps/subspace-views.html"),
+  };
+}
+
 const dnsName =
   /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/u;
 
@@ -565,6 +588,8 @@ export function config(env: NodeJS.ProcessEnv = process.env) {
       pairingUrl: directory && deviceAudience && browserOrigin ? `${browserOrigin}/pair` : null,
       ...webSignIn(env, providers),
     },
+    /** The MCP Apps view's web link and built bundle; the main listener reads the bundle at start. */
+    mcpApps: mcpApps(env),
     /** The providers in AUTH_PROVIDERS: the organisations this deployment serves sign in with them. */
     providers,
     agentTokenAudience: officerAudience,

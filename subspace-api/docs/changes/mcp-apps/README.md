@@ -47,8 +47,9 @@ The resource:
 - One self-contained HTML document built from `src/mcp-apps/ui/` by
   `bun run build:mcp-apps` into `dist/mcp-apps/subspace-views.html`.
   `MCP_APPS_BUNDLE` overrides the path. Build output is not committed.
-  When the file is missing, the server logs once and advertises no UI
-  metadata, so the tools still work as text.
+  The API reads the file once, when it starts. When the file is missing,
+  it logs that and advertises no UI metadata, so the tools still work as
+  text.
 
 ## Tools
 
@@ -93,8 +94,10 @@ The result:
 
 `result` is the unmodified result of the mapped read. `links.web` is the
 web app's origin from `MCP_APPS_WEB_URL` (HTTPS, no path), or `null`. The
-web app's routes are `/issues/<identifier>` and
-`/decisions/<identifier>`. Errors keep the existing `isError` result.
+API reads that setting when it starts and refuses to start with any other
+value. The view draws a link only from an exact HTTPS origin. The web app's
+routes are `/issues/<identifier>` and `/decisions/<identifier>`. Errors keep
+the existing `isError` result.
 
 ### `subspace_answer_decision`
 

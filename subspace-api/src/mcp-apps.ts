@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
-import { Effect, Schema } from "effect";
+import { Context, Effect, Schema } from "effect";
+import type { Config } from "./config";
 import {
   approvalTarget,
   ChoiceResolutionFields,
@@ -33,7 +33,6 @@ import {
   showTool,
   type ViewName,
   viewNames,
-  webOrigin as exactWebOrigin,
 } from "./mcp-apps/contract";
 import { problem } from "./problems";
 import { PageQuery, Paragraph, Ref } from "./validation";
@@ -49,7 +48,6 @@ export const viewMimeType = "text/html;profile=mcp-app";
 /** The tools only a host that renders the view can use, so the agent listener does not offer them. */
 export const viewTools: ReadonlySet<string> = new Set([showTool, answerTool]);
 
-const defaultBundle = join(import.meta.dir, "../dist/mcp-apps/subspace-views.html");
 // The view needs no network: it reaches Subspace only through the host's tool calls.
 const viewMeta = {
   ui: { prefersBorder: true, csp: { connectDomains: [], resourceDomains: [] } },
@@ -59,46 +57,51 @@ export interface ViewBundle {
   readonly uri: string;
   readonly html: string;
 }
-const bundles = new Map<string, ViewBundle | null>();
+
+/** What a listener serves of MCP Apps: the built view, if any, and the web app's origin. */
+export interface McpViews {
+  readonly bundle: ViewBundle | null;
+  readonly webOrigin: string | null;
+}
 
 /**
- * The built view, read once from MCP_APPS_BUNDLE (relative to the working directory) or
- * `dist/mcp-apps/subspace-views.html`. Its URI names the SHA-256 of its bytes, so each build gets
- * a new one. Null when the file is missing or empty, which is logged once.
+ * The MCP Apps views of the listener serving a request. The main listener provides them, read
+ * once at start from `config.mcpApps`; anywhere else they are null.
  */
-export function viewBundle(env: NodeJS.ProcessEnv = process.env): ViewBundle | null {
-  const configured = env.MCP_APPS_BUNDLE?.trim();
-  const path = configured ? resolve(configured) : defaultBundle;
-  const known = bundles.get(path);
-  if (known !== undefined) return known;
-  let bytes: Buffer | null = null;
-  try {
-    bytes = readFileSync(path);
-  } catch {
-    bytes = null;
-  }
-  const bundle = bytes?.byteLength
-    ? {
-        uri: `ui://subspace/views/v1/${createHash("sha256").update(bytes).digest("hex")}.html`,
-        html: bytes.toString("utf8"),
+export const McpViews = Context.Reference<McpViews | null>("subspace/McpViews", {
+  defaultValue: () => null,
+});
+
+/**
+ * The views from `config.mcpApps`, reading the built view once. Its URI names the SHA-256 of its
+ * bytes, so each build gets a new one. A missing or empty file is logged, and leaves no bundle.
+ */
+export function loadViews({ bundlePath, webOrigin }: Config["mcpApps"]) {
+  return Effect.gen(function* () {
+    const bytes = yield* Effect.sync(() => {
+      try {
+        return readFileSync(bundlePath);
+      } catch {
+        return null;
       }
-    : null;
-  if (!bundle)
-    Effect.runSync(
-      Effect.logWarning(
-        `The MCP Apps view is missing, so MCP tools return text only. Build it with bun run build:mcp-apps or set MCP_APPS_BUNDLE: ${path}`,
-      ),
-    );
-  bundles.set(path, bundle);
-  return bundle;
+    });
+    if (!bytes?.byteLength) {
+      yield* Effect.logWarning(
+        `The MCP Apps view is missing, so MCP tools return text only. Build it with bun run build:mcp-apps or set MCP_APPS_BUNDLE: ${bundlePath}`,
+      );
+      return { bundle: null, webOrigin } satisfies McpViews;
+    }
+    const uri = `ui://subspace/views/v1/${createHash("sha256").update(bytes).digest("hex")}.html`;
+    return { bundle: { uri, html: bytes.toString("utf8") }, webOrigin } satisfies McpViews;
+  });
 }
 
 /** The server capability that advertises the view, or nothing without one. */
-export const viewCapabilities = () => (viewBundle() ? { [viewExtension]: {} } : undefined);
+export const viewCapabilities = (bundle: ViewBundle | null) =>
+  bundle ? { [viewExtension]: {} } : undefined;
 
 /** The `resources/list` entries: the view, when it is built. */
-export function viewResources() {
-  const bundle = viewBundle();
+export function viewResources(bundle: ViewBundle | null) {
   return bundle
     ? [
         {
@@ -114,8 +117,7 @@ export function viewResources() {
 }
 
 /** The `resources/read` result for the view's URI, or null for any other URI. */
-export function readViewResource(uri: string) {
-  const bundle = viewBundle();
+export function readViewResource(bundle: ViewBundle | null, uri: string) {
   return bundle && uri === bundle.uri
     ? { contents: [{ uri, mimeType: viewMimeType, text: bundle.html, _meta: viewMeta }] }
     : null;
@@ -125,33 +127,8 @@ export function readViewResource(uri: string) {
 export type ViewVisibility = readonly ("model" | "app")[];
 
 /** A tool's `_meta`, which names the view and who may call the tool, while the view is built. */
-export const viewToolMeta = (visibility: ViewVisibility) => () => {
-  const bundle = viewBundle();
-  return bundle ? { ui: { resourceUri: bundle.uri, visibility } } : undefined;
-};
-
-/**
- * MCP_APPS_WEB_URL: the web app's HTTPS origin, which views and summaries link to, with no path
- * or trailing slash. Null when unset; any other value is refused.
- */
-export function webOrigin(env: NodeJS.ProcessEnv = process.env): string | null {
-  const value = env.MCP_APPS_WEB_URL?.trim();
-  if (!value) return null;
-  if (!exactWebOrigin(value))
-    throw new Error(
-      "MCP_APPS_WEB_URL must be the web app's HTTPS origin, such as https://subspace.example.com: lower-case host and optional port, with no path or trailing slash",
-    );
-  return value;
-}
-
-let configuredWeb: { raw: string | undefined; origin: string | null } | undefined;
-function webLink() {
-  const raw = process.env.MCP_APPS_WEB_URL;
-  if (!configuredWeb || configuredWeb.raw !== raw) configuredWeb = { raw, origin: webOrigin() };
-  return configuredWeb.origin;
-}
-// Refuse a bad MCP_APPS_WEB_URL when the API starts, as its other settings are.
-webLink();
+export const viewToolMeta = (bundle: ViewBundle | null, visibility: ViewVisibility) =>
+  bundle ? { ui: { resourceUri: bundle.uri, visibility } } : undefined;
 
 /** A tool result whose text, a summary for hosts that show text, differs from its data. */
 export class ToolText {
@@ -201,16 +178,24 @@ export const showDescription =
   "Show Subspace work to the person you are helping: one issue, their queue, a list of issues, one decision or a list of decisions. Hosts that render MCP Apps show an interactive view; others get a short text summary. It reads the current records with your access and changes nothing. Set view and only that view's fields: issue takes issue; queue takes limit and cursor; issues and decisions take filters, as subspace_list_issues and subspace_list_decisions do; decision takes decisionId.";
 
 /** The result: a Markdown summary, and the envelope the view draws from. */
-function reply(member: Member, query: ShowQuery, result: unknown, text: string) {
-  const envelope: Envelope = {
-    schemaVersion,
-    view: query.view,
-    query,
-    result,
-    viewer: { id: member.id, kind: memberKind(member) },
-    links: { web: webLink() },
-  };
-  return new ToolText(text, envelope);
+function reply(
+  member: Member,
+  query: ShowQuery,
+  result: unknown,
+  summary: (web: string | null) => string,
+) {
+  return Effect.gen(function* () {
+    const web = (yield* McpViews)?.webOrigin ?? null;
+    const envelope: Envelope = {
+      schemaVersion,
+      view: query.view,
+      query,
+      result,
+      viewer: { id: member.id, kind: memberKind(member) },
+      links: { web },
+    };
+    return new ToolText(summary(web), envelope);
+  });
 }
 
 const filtersOf = <S extends Schema.Decoder<unknown>>(
@@ -231,33 +216,32 @@ export function show(member: Member, input: typeof ShowInput.Type) {
       return yield* Effect.fail(
         problem(400, `The ${view} view does not take ${foreign.join(", ")}.`),
       );
-    const web = webLink();
     switch (view) {
       case "issue": {
         if (!input.issue) return yield* Effect.fail(problem(400, "The issue view needs issue."));
         const issue = yield* getIssue(member, input.issue);
-        return reply(member, input, issue, issueText(issue, web));
+        return yield* reply(member, input, issue, (web) => issueText(issue, web));
       }
       case "queue": {
         const page = yield* memberQueue(member, pageQuery(input));
-        return reply(member, input, page, issueListText("Your queue", page, web));
+        return yield* reply(member, input, page, (web) => issueListText("Your queue", page, web));
       }
       case "issues": {
         const filters = yield* filtersOf(IssueQuery, view, input.filters);
         const page = yield* listIssues(member, filters);
-        return reply(member, input, page, issueListText("Issues", page, web));
+        return yield* reply(member, input, page, (web) => issueListText("Issues", page, web));
       }
       case "decision": {
         if (!input.decisionId)
           return yield* Effect.fail(problem(400, "The decision view needs decisionId."));
         const decision = redactDecisionComment(yield* getDecision(member, input.decisionId));
-        return reply(member, input, decision, decisionText(decision, web));
+        return yield* reply(member, input, decision, (web) => decisionText(decision, web));
       }
       case "decisions": {
         const filters = yield* filtersOf(DecisionQuery, view, input.filters);
         const page = yield* listDecisions(member, filters);
         const visible = { ...page, items: page.items.map(redactDecisionComment) };
-        return reply(member, input, visible, decisionListText(visible, web));
+        return yield* reply(member, input, visible, (web) => decisionListText(visible, web));
       }
     }
   });
@@ -318,11 +302,11 @@ export function answerDecision(member: Member, input: typeof AnswerInput.Type) {
     const current = yield* getDecision(member, input.decisionId);
     yield* answerFromView(member, input.decisionId, viewAnswer(current.choices, input));
     const decision = redactDecisionComment(yield* getDecision(member, input.decisionId));
-    return reply(
+    return yield* reply(
       member,
       { view: "decision", decisionId: input.decisionId },
       decision,
-      decisionText(decision, webLink()),
+      (web) => decisionText(decision, web),
     );
   });
 }

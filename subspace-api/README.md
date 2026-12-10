@@ -1168,11 +1168,12 @@ the text.
 
 `bun run build:mcp-apps` builds the view into one self-contained HTML
 document, `dist/mcp-apps/subspace-views.html`, which is not committed.
-`MCP_APPS_BUNDLE` serves the document from another path. Without it the API
-logs once and advertises no UI metadata, and the tools still answer as text.
-Set `MCP_APPS_WEB_URL` to the web app's HTTPS origin, with no path, so that
-views and summaries link to its `/issues/<identifier>` and
-`/decisions/<identifier>` pages.
+`MCP_APPS_BUNDLE` serves the document from another path. The API reads it
+once, when it starts. Without it the API logs that and advertises no UI
+metadata, and the tools still answer as text. Set `MCP_APPS_WEB_URL` to the
+web app's HTTPS origin, with no path, so that views and summaries link to its
+`/issues/<identifier>` and `/decisions/<identifier>` pages. The API refuses
+to start with any other value.
 
 The endpoint admits only clients that send no `Origin`, such as local
 agents. Serving hosted clients such as claude.ai is an operator decision,

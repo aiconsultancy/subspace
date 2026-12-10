@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { Effect, Exit, Layer, Scope } from "effect";
 import { server } from "../src/api";
 import { mintDevToken } from "../src/auth";
-import { config } from "../src/config";
+import { config, mcpApps } from "../src/config";
 import { type DecisionChoices } from "../src/decision-choices";
 import { openSqlite } from "../src/db/sqlite";
 import { organisations, users } from "../src/db/sqlite-schema";
@@ -14,10 +14,9 @@ import {
   decisionText,
   issueListText,
   issueText,
+  loadViews,
   viewAnswer,
-  viewBundle,
   viewMimeType,
-  webOrigin,
 } from "../src/mcp-apps";
 import { mcpTools } from "../src/mcp-tools";
 import { storage } from "../src/storage";
@@ -29,6 +28,8 @@ const viewUri = `ui://subspace/views/v1/${sha}.html`;
 const web = "https://subspace.example.com";
 
 describe("MCP_APPS_WEB_URL", () => {
+  const webOrigin = (env: NodeJS.ProcessEnv) => mcpApps(env).webOrigin;
+
   test("takes an HTTPS origin, or nothing", () => {
     expect(webOrigin({})).toBeNull();
     expect(webOrigin({ MCP_APPS_WEB_URL: " " })).toBeNull();
@@ -71,17 +72,26 @@ describe("the view bundle", () => {
   });
   afterAll(() => rm(directory, { recursive: true, force: true }));
 
-  test("is named by the SHA-256 of its bytes and read once", async () => {
-    const path = join(directory, "views.html");
-    const bundle = viewBundle({ MCP_APPS_BUNDLE: path });
-    expect(bundle).toEqual({ uri: viewUri, html });
-    await writeFile(path, "<p>Changed</p>");
-    expect(viewBundle({ MCP_APPS_BUNDLE: path })).toBe(bundle);
+  const load = (name: string) =>
+    Effect.runSync(loadViews({ bundlePath: join(directory, name), webOrigin: web }));
+
+  test("is named by the SHA-256 of its bytes", () => {
+    expect(load("views.html")).toEqual({ bundle: { uri: viewUri, html }, webOrigin: web });
   });
 
   test("is absent when the file is missing or empty", () => {
-    expect(viewBundle({ MCP_APPS_BUNDLE: join(directory, "missing.html") })).toBeNull();
-    expect(viewBundle({ MCP_APPS_BUNDLE: join(directory, "empty.html") })).toBeNull();
+    expect(load("missing.html")).toEqual({ bundle: null, webOrigin: web });
+    expect(load("empty.html")).toEqual({ bundle: null, webOrigin: web });
+  });
+
+  test("is read from MCP_APPS_BUNDLE, relative to the working directory", () => {
+    expect(mcpApps({ MCP_APPS_BUNDLE: join(directory, "views.html") }).bundlePath).toBe(
+      join(directory, "views.html"),
+    );
+    expect(mcpApps({ MCP_APPS_BUNDLE: "views.html" }).bundlePath).toBe(
+      join(process.cwd(), "views.html"),
+    );
+    expect(mcpApps({}).bundlePath).toEndWith(join("dist", "mcp-apps", "subspace-views.html"));
   });
 });
 
@@ -272,7 +282,6 @@ describe("MCP Apps over the API", () => {
   const outsiderId = crypto.randomUUID();
   const externalId = "mcp-apps";
   const signingKey = crypto.getRandomValues(new Uint8Array(32));
-  const saved = { bundle: process.env.MCP_APPS_BUNDLE, web: process.env.MCP_APPS_WEB_URL };
   let fixture: Awaited<ReturnType<typeof isolatedSqliteDatabase>>;
   let scope: Scope.Closeable;
   let bound: number;
@@ -283,8 +292,6 @@ describe("MCP Apps over the API", () => {
     fixture = await isolatedSqliteDatabase();
     const bundlePath = join(dirname(fixture.path), "subspace-views.html");
     await writeFile(bundlePath, html);
-    process.env.MCP_APPS_BUNDLE = bundlePath;
-    process.env.MCP_APPS_WEB_URL = web;
     await Effect.runPromise(
       Effect.scoped(
         Effect.gen(function* () {
@@ -323,6 +330,8 @@ describe("MCP Apps over the API", () => {
       AUTH_PROVIDERS: "dev",
       ENABLE_DEV_AUTH: "true",
       PORT: String(bound),
+      MCP_APPS_BUNDLE: bundlePath,
+      MCP_APPS_WEB_URL: web,
     });
     await Effect.runPromise(
       Layer.buildWithScope(
@@ -345,12 +354,6 @@ describe("MCP Apps over the API", () => {
   afterAll(async () => {
     await Effect.runPromise(Scope.close(scope, Exit.void));
     await fixture.drop();
-    for (const [name, value] of [
-      ["MCP_APPS_BUNDLE", saved.bundle],
-      ["MCP_APPS_WEB_URL", saved.web],
-    ] as const)
-      if (value === undefined) delete process.env[name];
-      else process.env[name] = value;
   });
 
   type Rpc = {

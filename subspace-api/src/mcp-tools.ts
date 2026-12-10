@@ -107,7 +107,6 @@ import {
   showDescription,
   ShowInput,
   ShowSchema,
-  viewToolMeta,
   type ViewVisibility,
 } from "./mcp-apps";
 import { answerTool, showTool } from "./mcp-apps/contract";
@@ -198,10 +197,6 @@ function tool<S extends Schema.Decoder<unknown>, A, E>(
     inputSchema: { ...document.schema, type: "object", $defs: document.definitions },
     annotations: { readOnlyHint: readOnly, openWorldHint: false },
     view,
-    /** The tool's `_meta` in `tools/list`, such as the MCP Apps view it opens, read when listed. */
-    get _meta() {
-      return view && viewToolMeta(view)();
-    },
     call: (member: Member, input: unknown): Effect.Effect<unknown, ToolProblem, ToolServices> =>
       Effect.flatMap(
         Schema.decodeUnknownEffect(schema, { onExcessProperty: "error" })(input).pipe(
