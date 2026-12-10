@@ -1,8 +1,9 @@
 //! Requests from the board, sent to the hub as calls.
 
 use gpui_kit::Context;
-use subspace_api_client::hub::{Hub, HubError};
+use subspace_api_client::hub::{Hub, HubError, PageRequest};
 use subspace_framework::core::log::Logger;
+use subspace_issues_core::listing::PageRead;
 
 use crate::Issues;
 use crate::requests::Request;
@@ -16,8 +17,15 @@ impl Issues {
             return;
         };
         for request in self.take_requests() {
-            if let Err(error) = self.send(&hub, request) {
-                Logger::new(crate::ID).debug(format!("The Issues hub refused a read: {error}"));
+            match request {
+                Request::More(page) => self.answer_page(&hub, page, false),
+                Request::Group(page) => self.answer_page(&hub, page, true),
+                request => {
+                    if let Err(error) = self.send(&hub, request) {
+                        Logger::new(crate::ID)
+                            .debug(format!("The Issues hub refused a read: {error}"));
+                    }
+                }
             }
         }
         if !self.syncing {
@@ -27,6 +35,22 @@ impl Issues {
             self.seen = None;
         }
         self.pull_snapshot(cx);
+    }
+
+    /// Asks the hub for a group's page. A read it declines is put back on the
+    /// listing, so the group can be read again rather than stay loading.
+    fn answer_page(&mut self, hub: &Hub, page: PageRead, first: bool) {
+        let answer = hub.load_more(page.index, page.list);
+        if let Err(error) = &answer {
+            Logger::new(crate::ID).debug(format!("The Issues hub refused a read: {error}"));
+        }
+        match answer {
+            Ok(PageRequest::Queued) => {}
+            Ok(PageRequest::Later) => self.listing.refuse_page(&page.group, first, true),
+            Ok(PageRequest::Nothing) | Err(_) => {
+                self.listing.refuse_page(&page.group, first, false);
+            }
+        }
     }
 
     fn send(&self, hub: &Hub, request: Request) -> Result<(), HubError> {
@@ -70,7 +94,7 @@ impl Issues {
                 hub.close_decision();
                 Ok(())
             }
-            Request::More(page) | Request::Group(page) => hub.load_more(page.index, page.list),
+            Request::More(_) | Request::Group(_) => Ok(()),
         }
     }
 }

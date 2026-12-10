@@ -51,6 +51,9 @@ pub struct Listing {
 struct DeferredMore {
     scope: ScopeGeneration,
     group: String,
+    /// Declined by the hub, which was reading a list the board had not seen
+    /// yet: the next snapshot's request revision does not cancel it.
+    refused: bool,
 }
 
 impl Default for Listing {
@@ -128,7 +131,10 @@ impl Listing {
     pub(crate) fn follow_request(&mut self, revision: u64) {
         if self.request_revision != revision {
             self.pending.clear();
-            self.deferred_more = None;
+            self.deferred_more = self
+                .deferred_more
+                .take()
+                .filter(|deferred| deferred.refused);
             self.request_revision = revision;
         }
     }
@@ -284,6 +290,7 @@ impl Listing {
             self.deferred_more = Some(DeferredMore {
                 scope: self.paged_for?.generation,
                 group: key.to_owned(),
+                refused: false,
             });
             return None;
         }
@@ -294,6 +301,34 @@ impl Listing {
             index: group.index,
             list: self.paged_for.map(|list| list.installation),
         })
+    }
+
+    /// Puts back a read the hub declined, so the group is as it was before the
+    /// read began. A first page the hub will not read is never read again; one
+    /// it may read later is open to the next snapshot that shows it. A next
+    /// page with `retry` is read again once the list settles.
+    pub fn refuse_page(&mut self, key: &str, first: bool, retry: bool) {
+        let scope = self.paged_for.map(|list| list.generation);
+        let Some(group) = self.group_mut(key) else {
+            return;
+        };
+        if group.more != More::Loading {
+            return;
+        }
+        group.more = match (first, retry) {
+            (true, true) => More::Unread,
+            (true, false) => More::None,
+            (false, _) => More::Available,
+        };
+        if first {
+            self.pending.remove(key);
+        } else if let (true, Some(scope)) = (retry, scope) {
+            self.deferred_more = Some(DeferredMore {
+                scope,
+                group: key.to_owned(),
+                refused: true,
+            });
+        }
     }
 
     /// The next page a request kept while the list was read, if it still waits.
