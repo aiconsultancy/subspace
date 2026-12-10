@@ -188,6 +188,8 @@ final class FakeKeychainBacking: KeychainItemBacking, @unchecked Sendable {
 final class FailingPairingIdentityStore: PairingIdentityStore, @unchecked Sendable {
     let inner: InMemoryPairingIdentityStore
     var failConfirmedSave = false
+    var failConfirmedRead = false
+    var failPendingDelete = false
     var failWipe = false
 
     init(inner: InMemoryPairingIdentityStore = InMemoryPairingIdentityStore()) {
@@ -196,7 +198,10 @@ final class FailingPairingIdentityStore: PairingIdentityStore, @unchecked Sendab
 
     struct Failure: Error {}
 
-    func loadConfirmedIdentity() throws -> ConfirmedPairingIdentity? { try inner.loadConfirmedIdentity() }
+    func loadConfirmedIdentity() throws -> ConfirmedPairingIdentity? {
+        if failConfirmedRead { throw Failure() }
+        return try inner.loadConfirmedIdentity()
+    }
 
     func saveConfirmedIdentity(_ identity: ConfirmedPairingIdentity) throws {
         if failConfirmedSave { throw Failure() }
@@ -206,7 +211,10 @@ final class FailingPairingIdentityStore: PairingIdentityStore, @unchecked Sendab
     func deleteConfirmedIdentity() throws { try inner.deleteConfirmedIdentity() }
     func loadPendingRecord() throws -> PendingPairingRecord? { try inner.loadPendingRecord() }
     func savePendingRecord(_ record: PendingPairingRecord) throws { try inner.savePendingRecord(record) }
-    func deletePendingRecord() throws { try inner.deletePendingRecord() }
+    func deletePendingRecord() throws {
+        if failPendingDelete { throw Failure() }
+        try inner.deletePendingRecord()
+    }
     func loadAbandonedKeyReferences() throws -> [String] { try inner.loadAbandonedKeyReferences() }
     func addAbandonedKeyReference(_ reference: String) throws { try inner.addAbandonedKeyReference(reference) }
     func clearAbandonedKeyReferences() throws { try inner.clearAbandonedKeyReferences() }
@@ -215,4 +223,21 @@ final class FailingPairingIdentityStore: PairingIdentityStore, @unchecked Sendab
         if failWipe { throw Failure() }
         try inner.wipeAll()
     }
+}
+
+@MainActor
+func pairingTestModel(
+    service: FakePairingService,
+    store: any PairingIdentityStore,
+    monotonicClock: TestMonotonicClock = TestMonotonicClock()
+) -> PairingModel {
+    PairingModel(
+        service: service,
+        store: store,
+        wallClock: TestWallClock(now: pairingTestNow),
+        monotonicClock: monotonicClock,
+        sleeper: TestSleeper(monotonicClock: monotonicClock),
+        pasteboard: TestPasteboard(value: nil),
+        deviceLabelProvider: TestDeviceLabelProvider(label: "iPhone (Test Phone)")
+    )
 }

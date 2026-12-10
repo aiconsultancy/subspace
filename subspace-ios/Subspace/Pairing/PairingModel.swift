@@ -100,9 +100,18 @@ final class PairingModel {
     private(set) var linkAwaitingApproval: ParsedPairingLink?
     private(set) var isUnpairing = false
 
+    private enum CleanupScope {
+        /// Unpair: every key and record.
+        case everything
+        /// A concluded or revoked attempt: the pending record and the listed keys only.
+        case pendingRecord
+    }
+
     private struct PendingCleanup {
-        let references: Set<String>
-        let completion: PairingNotice
+        let scope: CleanupScope
+        var references: Set<String>
+        let notice: PairingNotice
+        var inviteUnusable = false
         let advice: String
     }
 
@@ -299,40 +308,24 @@ final class PairingModel {
         }.value
     }
 
-    /// Wipes identity and local pairing state on a definitive `device-revoked` refusal (REQ-09).
-    private func handleDeviceRevoked() async {
+    /// A revocation while confirming concerns only the pending key (REQ-09). It never touches the
+    /// confirmed identity, whose key is a different one, even when that identity cannot be read.
+    private func handlePendingRevoked(_ pending: PendingPairingIdentity) async {
         linkAwaitingApproval = nil
         transientBanner = nil
-
-        await wipeLocalData(
-            completion: PairingNotice(
-                kind: .error,
-                message: "This device has been revoked. Pair again with a new invite link to continue."
-            ),
-            cleanupAdvice: "This device has been revoked."
-        )
-    }
-
-    /// A revocation while confirming concerns only the pending key. With a confirmed identity to
-    /// fall back on, discard the pending identity alone; otherwise the pending key is the identity.
-    private func handlePendingRevoked(_ pending: PendingPairingIdentity) async {
-        guard let confirmed = try? store.loadConfirmedIdentity(),
-              confirmed.deviceKey.keyReference != pending.deviceKey.keyReference
-        else {
-            await handleDeviceRevoked()
-            return
+        let message: String
+        if let confirmed = try? store.loadConfirmedIdentity() {
+            message = "The deployment refused the new pairing because that device was revoked. This device stays paired with \(confirmed.api)."
+        } else {
+            message = "This device has been revoked. Pair again with a new invite link to continue."
         }
-
-        do {
-            try await service.deleteDeviceKey(reference: pending.deviceKey.keyReference)
-        } catch {
-            try? store.addAbandonedKeyReference(pending.deviceKey.keyReference)
-        }
-        try? store.deletePendingRecord()
-        state = .paired(confirmed)
-        transientBanner = PairingNotice(
-            kind: .error,
-            message: "The deployment refused the new pairing because that device was revoked. This device stays paired with \(confirmed.api)."
+        await runCleanup(
+            PendingCleanup(
+                scope: .pendingRecord,
+                references: [pending.deviceKey.keyReference],
+                notice: PairingNotice(kind: .error, message: message),
+                advice: "The deployment revoked the device being paired."
+            )
         )
     }
 
@@ -366,9 +359,13 @@ final class PairingModel {
             message = "This device's data was removed, but the deployment could not be reached. Revoke this device from Desktop when you can."
             advice = "The deployment could not be reached. Revoke this device from Desktop when you can."
         }
-        await wipeLocalData(
-            completion: PairingNotice(kind: .info, message: message),
-            cleanupAdvice: advice
+        await runCleanup(
+            PendingCleanup(
+                scope: .everything,
+                references: [],
+                notice: PairingNotice(kind: .info, message: message),
+                advice: advice
+            )
         )
         return outcome
     }
@@ -378,20 +375,28 @@ final class PairingModel {
         guard let cleanup = pendingCleanup, !isUnpairing else { return }
         isUnpairing = true
         defer { isUnpairing = false }
-        await wipeLocalData(completion: cleanup.completion, cleanupAdvice: cleanup.advice)
+        await runCleanup(cleanup)
     }
 
-    /// Deletes every stored key and record, and checks that each deletion succeeded (REQ-09).
+    /// Deletes the cleanup's keys and records and checks that each deletion succeeded (REQ-09).
     /// Anything left behind keeps a retryable cleanup state instead of claiming success.
-    private func wipeLocalData(completion: PairingNotice, cleanupAdvice: String) async {
-        var references = pendingCleanup?.references ?? []
-        if let confirmed = try? store.loadConfirmedIdentity() {
-            references.insert(confirmed.deviceKey.keyReference)
+    private func runCleanup(_ cleanup: PendingCleanup) async {
+        var references = cleanup.references
+        var recordsReadable = true
+        if cleanup.scope == .everything {
+            // A record whose keys cannot be read is kept, so no key loses its only reference.
+            do {
+                if let confirmed = try store.loadConfirmedIdentity() {
+                    references.insert(confirmed.deviceKey.keyReference)
+                }
+                if let pending = try store.loadPendingIdentity() {
+                    references.insert(pending.deviceKey.keyReference)
+                }
+                references.formUnion(try store.loadAbandonedKeyReferences())
+            } catch {
+                recordsReadable = false
+            }
         }
-        if let pending = try? store.loadPendingIdentity() {
-            references.insert(pending.deviceKey.keyReference)
-        }
-        references.formUnion((try? store.loadAbandonedKeyReferences()) ?? [])
 
         var remaining = Set<String>()
         for reference in references {
@@ -401,20 +406,30 @@ final class PairingModel {
                 remaining.insert(reference)
             }
         }
-        var recordsRemoved = true
-        do {
-            try store.wipeAll()
-        } catch {
-            recordsRemoved = false
+        var recordsRemoved = false
+        if recordsReadable {
+            do {
+                switch cleanup.scope {
+                case .everything:
+                    try store.wipeAll()
+                case .pendingRecord:
+                    try store.deletePendingRecord()
+                }
+                recordsRemoved = true
+            } catch {
+                recordsRemoved = false
+            }
         }
 
         if remaining.isEmpty && recordsRemoved {
             pendingCleanup = nil
-            state = .unpaired(notice: completion)
+            restoreOrFailUnpaired(cleanup.notice, inviteUnusable: cleanup.inviteUnusable)
         } else {
-            pendingCleanup = PendingCleanup(references: remaining, completion: completion, advice: cleanupAdvice)
+            var retry = cleanup
+            retry.references = remaining
+            pendingCleanup = retry
             state = .cleanupFailed(
-                message: "\(cleanupAdvice) Some of this device's pairing data could not be removed. Try again."
+                message: "\(cleanup.advice) Some of this device's pairing data could not be removed. Try again."
             )
         }
     }
@@ -817,10 +832,13 @@ final class PairingModel {
         referenceTime.timeIntervalSince(expiresAt) > Self.expirySkewAllowanceSeconds
     }
 
-    private func restoreOrFailUnpaired(_ notice: PairingNotice?) {
+    /// Shows the stored confirmed identity with the notice as a banner, or the unpaired screen.
+    private func restoreOrFailUnpaired(_ notice: PairingNotice?, inviteUnusable: Bool = false) {
         if let confirmed = try? store.loadConfirmedIdentity() {
             state = .paired(confirmed)
             transientBanner = notice
+        } else if inviteUnusable, let notice {
+            state = .inviteUnusable(message: notice.message)
         } else {
             state = .unpaired(notice: notice)
         }

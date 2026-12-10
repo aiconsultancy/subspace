@@ -86,12 +86,13 @@ retry or manage the lifecycle budget; `PairingModel` does.
   device clock agreed with the API's `Date` header. A plain 401 or a transport
   failure never unlocks one. Abandoned pending keys are deleted only after a
   later pairing is confirmed.
-- Only `device-revoked` wipes the identity automatically, and only from a
-  signed request. While a replacement is confirming, it concerns only the
-  pending key: the app discards the pending identity and stays paired with the
-  confirmed one. The unsigned profile call never wipes anything. **Unpair** in
+- A `device-revoked` answer while pairing concerns only the pending key: the
+  app deletes that key and the pending record, and never the confirmed
+  identity, even when the confirmed record cannot be read. With a confirmed
+  identity it stays paired. The unsigned profile call never wipes anything. **Unpair** in
   Settings asks the API to revoke the device when reachable and removes local
   data either way.
 - Revocation and **Unpair** check that every key and record deletion
-  succeeded. If any failed, the app says so and keeps a **Try again** state
+  succeeded. **Unpair** keeps any record whose key references cannot be read,
+  so no key loses its only reference. If any failed, the app says so and keeps a **Try again** state
   that retries the cleanup and refuses new links until it succeeds.

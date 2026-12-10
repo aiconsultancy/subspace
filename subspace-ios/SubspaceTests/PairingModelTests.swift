@@ -606,6 +606,23 @@ final class PairingModelTests: XCTestCase {
         XCTAssertNotNil(model.transientBanner)
     }
 
+    func testRevocationWithAnUnreadableConfirmedIdentityDiscardsOnlyThePendingIdentity() async throws {
+        let previous = pairingTestConfirmed(keyReference: "previous-key")
+        let store = FailingPairingIdentityStore(inner: InMemoryPairingIdentityStore(confirmedIdentity: previous))
+        store.failConfirmedRead = true
+        let service = FakePairingService(confirmOutcomes: [.deviceRevoked(apiDate: baseNow)])
+        let model = pairingTestModel(service: service, store: store)
+
+        await model.openLink(makeLink())
+        if let link = model.linkAwaitingApproval {
+            await model.approveLink(link)?.value
+        }
+
+        XCTAssertEqual(try store.inner.loadConfirmedIdentity(), previous)
+        XCTAssertNil(try store.loadPendingRecord())
+        XCTAssertEqual(service.deletedKeyReferences, ["fake-key-1"])
+    }
+
     func testUnsignedProfileRevocationNeverWipes() async throws {
         let previous = pairingTestConfirmed(keyReference: "previous-key")
         let service = FakePairingService(profileOutcomes: [.deviceRevoked(apiDate: baseNow)])
@@ -664,9 +681,29 @@ final class PairingModelTests: XCTestCase {
         XCTAssertEqual(service.unpairCallCount, 1)
     }
 
-    func testRevocationKeepsARetryableCleanupStateWhenTheStoreWipeFails() async throws {
+    func testUnpairKeepsRecordsWhoseKeysCannotBeRead() async throws {
+        let confirmed = pairingTestConfirmed(keyReference: "confirmed-key")
+        let store = FailingPairingIdentityStore(inner: InMemoryPairingIdentityStore(confirmedIdentity: confirmed))
+        store.failConfirmedRead = true
+        let service = FakePairingService()
+        let model = pairingTestModel(service: service, store: store)
+
+        await model.unpair()
+
+        guard case .cleanupFailed = model.state else {
+            return XCTFail("Expected cleanup state, got \(model.state)")
+        }
+        XCTAssertEqual(try store.inner.loadConfirmedIdentity(), confirmed)
+
+        store.failConfirmedRead = false
+        await model.retryCleanup()
+        XCTAssertNil(try store.inner.loadConfirmedIdentity())
+        XCTAssertEqual(service.deletedKeyReferences, ["confirmed-key"])
+    }
+
+    func testRevocationKeepsARetryableCleanupStateWhenThePendingRecordDeleteFails() async throws {
         let store = FailingPairingIdentityStore()
-        store.failWipe = true
+        store.failPendingDelete = true
         let service = FakePairingService(confirmOutcomes: [.deviceRevoked(apiDate: baseNow)])
         let wallClock = TestWallClock(now: baseNow)
         let monotonicClock = TestMonotonicClock()
@@ -687,7 +724,7 @@ final class PairingModelTests: XCTestCase {
         }
         XCTAssertNotNil(try store.loadPendingRecord())
 
-        store.failWipe = false
+        store.failPendingDelete = false
         await model.retryCleanup()
 
         guard case .unpaired(let notice) = model.state else {
