@@ -2,6 +2,7 @@ import { ApprovalProgress } from "./human-approval-rules";
 import { Effect, Schema, SchemaGetter } from "effect";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import { ChatAnswerSource, ChoiceResolutionFields, DecisionChoices } from "./decision-choices";
+import { notesLimit } from "./decision-constants";
 import { AnswerProvenance } from "./decision-provenance";
 import { onBackend } from "./db/selected";
 import { sqliteReadSnapshot } from "./db/sqlite";
@@ -235,7 +236,7 @@ export const StatusChange = Schema.Struct({
   withdrawalReason: Schema.optional(Paragraph(2000)),
   ...ChoiceResolutionFields,
   approvalRuleVersion: Schema.optional(Uuid),
-  answerNotes: Schema.optionalKey(Paragraph(2000)).annotateKey({
+  answerNotes: Schema.optionalKey(Paragraph(notesLimit)).annotateKey({
     description: "Plain text of up to 2,000 UTF-16 code units before trimming.",
   }),
   version: Schema.optional(Version),

@@ -1,9 +1,8 @@
 import { Effect, Schema } from "effect";
+import { answerChannels } from "./decision-constants";
 import { problem } from "./problems";
-import { answerChannels, answerEvidenceKinds } from "./schema";
+import { answerEvidenceKinds } from "./schema";
 import { Line, Paragraph } from "./validation";
-
-export { answerChannels, answerEvidenceKinds };
 
 /** How an answer reached the decision, as it is saved and returned. */
 export const AnswerProvenance = Schema.Struct({

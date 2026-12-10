@@ -1,5 +1,6 @@
 /** Draws the controller's state. Every string from the API goes in as text. */
-import { decisionUrl, issueUrl, notesLimit, priorityLabel } from "../contract";
+import { decisionUrl, issueUrl, priorityLabel } from "../contract";
+import { notesLimit } from "../../decision-constants";
 import type { Controller, Frame, State } from "./controller";
 import {
   answerNotes,

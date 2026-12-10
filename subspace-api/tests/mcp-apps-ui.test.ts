@@ -1,12 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import { answerChannels, notesLimit } from "../src/decision-constants";
 import {
   answerChannelLabels,
-  answerChannels,
   decisionUrl,
   issueUrl,
-  notesLimit,
   priorityLabel,
-  webOrigin,
 } from "../src/mcp-apps/contract";
 import {
   decisions,
@@ -62,6 +60,7 @@ import {
   truncate,
 } from "../src/mcp-apps/ui/text";
 import type { Decision } from "../src/mcp-apps/ui/types";
+import { webOrigin } from "../src/web-origin";
 
 const now = new Date("2026-12-10T14:00:00Z");
 const clock: Clock = { now, locale: "en-GB", timeZone: "UTC" };

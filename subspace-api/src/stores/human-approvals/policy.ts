@@ -1,11 +1,7 @@
 import { Effect, Schema } from "effect";
 import { marked } from "marked";
-import {
-  approvalTarget,
-  approveDesign,
-  approveDocument,
-  requestDesignChanges,
-} from "../../decision-choices";
+import { approvalTarget } from "../../decision-choices";
+import { approveDesign, approveDocument, requestDesignChanges } from "../../decision-constants";
 import { approvalType } from "../../document-approval-policy";
 import { Version } from "../../initiative-contract";
 import { issueImageId } from "../../issue-media";

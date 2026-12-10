@@ -2,13 +2,13 @@ import { readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { Redacted } from "effect";
 import { databaseSettings } from "./db/settings";
-import { webOrigin } from "./mcp-apps/contract";
 import { canonicalName } from "./usernames";
 import { githubConfig } from "./github-app";
 import { mcpAccess } from "./mcp-access";
 import { slackDecisionRelayConfig } from "./slack-decision-relay";
 import { organisations } from "./schema";
 import { isUuid } from "./validation";
+import { webOrigin } from "./web-origin";
 
 const providerNames = organisations.provider.enumValues;
 /**

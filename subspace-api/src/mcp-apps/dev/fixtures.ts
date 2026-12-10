@@ -2,11 +2,10 @@
  * Fictional data and a local stand-in for the Subspace MCP tools, for the dev harness and the
  * view's tests. Every name, identifier and address here is made up.
  */
+import { notesLimit, requestDesignChanges } from "../../decision-constants";
 import {
   answerTool,
   type Envelope,
-  notesLimit,
-  requestDesignChanges,
   schemaVersion,
   type ShowQuery,
   showTool,

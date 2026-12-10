@@ -3,14 +3,13 @@
  * decision panel and the Teams design approval card. The API decides; these rules only choose
  * what to show and what to send, and the server checks every answer again.
  */
+import { type AnswerArguments, answerChannelLabels } from "../contract";
 import {
-  type AnswerArguments,
-  answerChannelLabels,
   approveDesign,
   approveDocument,
   notesLimit,
   requestDesignChanges,
-} from "../contract";
+} from "../../decision-constants";
 import type { ApprovalTarget, Decision, DecisionOption, IssueReference } from "./types";
 import { type Clock, excerpt, formatTime, humanise, joinParts, truncate } from "./text";
 

@@ -1,13 +1,7 @@
 import type { ApprovalProgress } from "../../human-approval-rules";
 import { Effect } from "effect";
-import {
-  approvalTarget,
-  approveDesign,
-  approveDocument,
-  requestDesignChanges,
-  resolveChoice,
-  validateChoices,
-} from "../../decision-choices";
+import { approvalTarget, resolveChoice, validateChoices } from "../../decision-choices";
+import { approveDesign, approveDocument, requestDesignChanges } from "../../decision-constants";
 import { type AnswerRoute, resolveAnswerProvenance } from "../../decision-provenance";
 import type { DecisionEdit, NewDecision, StatusChange } from "../../decisions";
 import { isAdministrator, type Member, memberKind } from "../../identity";

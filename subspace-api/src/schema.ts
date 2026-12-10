@@ -1149,8 +1149,6 @@ export const evidenceKinds = [
   "meeting",
   "other",
 ] as const;
-/** Where a decision's answer came from. The server derives it; a client cannot claim one. */
-export { answerChannels } from "./mcp-apps/contract";
 /**
  * Evidence for an answer given through a person's agent: the decision evidence kinds and the
  * agent conversation itself. Kept apart from `evidenceKinds`, which a decision's maker uses.

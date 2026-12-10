@@ -1,9 +1,12 @@
 import { Effect, Schema } from "effect";
-import { approveDesign, approveDocument, requestDesignChanges } from "./mcp-apps/contract";
+import {
+  approveDesign,
+  approveDocument,
+  notesLimit,
+  requestDesignChanges,
+} from "./decision-constants";
 import { problem } from "./problems";
 import { Line, Paragraph, Uuid } from "./validation";
-
-export { answerChannels, answerEvidenceKinds } from "./decision-provenance";
 
 const OptionId = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9-]{0,39}$/u));
 const DecisionOption = Schema.Struct({
@@ -13,13 +16,12 @@ const DecisionOption = Schema.Struct({
   notes: Schema.optionalKey(Schema.Literals(["optional", "required"])),
 });
 
-export { approveDesign, approveDocument, requestDesignChanges };
 export const DesignApproval = Schema.Struct({
   issueId: Uuid,
   documentId: Uuid,
   documentRevision: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 2_147_483_647 })),
   documentReference: Schema.optional(Line(50)),
-  revisionNotes: Schema.optional(Paragraph(2000)),
+  revisionNotes: Schema.optional(Paragraph(notesLimit)),
 });
 
 export const DecisionChoices = Schema.Struct({
@@ -53,7 +55,7 @@ export const ChatAnswerSource = Schema.Struct({
 export const ChoiceResolutionFields = {
   selectedOptionId: Schema.optional(OptionId),
   chatAnswerSource: Schema.optional(ChatAnswerSource),
-  revisionNotes: Schema.optional(Paragraph(2000)),
+  revisionNotes: Schema.optional(Paragraph(notesLimit)),
 };
 
 export function validateChoices(choices: typeof DecisionChoices.Type) {

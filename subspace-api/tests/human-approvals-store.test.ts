@@ -7,7 +7,7 @@ import { agentNameValues } from "../src/db/sqlite-agent-name";
 import { describe, expect, test } from "bun:test";
 import { and, eq } from "drizzle-orm";
 import { Effect } from "effect";
-import { approveDesign, approveDocument, requestDesignChanges } from "../src/decision-choices";
+import { approveDesign, approveDocument, requestDesignChanges } from "../src/decision-constants";
 import { frontendDesignApprovalRequired } from "../src/frontend-design";
 import { Database, databaseLayer } from "../src/db";
 import { SelectedDatabase } from "../src/db/selected";

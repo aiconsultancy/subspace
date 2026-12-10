@@ -3,7 +3,8 @@
  * receives: anything that does not look like a current envelope becomes the calm "Open this in
  * Subspace" state, and an error result becomes a problem the view can explain.
  */
-import { isViewName, schemaVersion, webOrigin } from "../contract";
+import { webOrigin } from "../../web-origin";
+import { isViewName, schemaVersion } from "../contract";
 import type { Decision, Envelope, Issue, Page, ShowQuery, ToolResult, Viewer } from "./types";
 
 export type Problem = {

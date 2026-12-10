@@ -2,12 +2,8 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { Context, Effect, Schema } from "effect";
 import type { Config } from "./config";
-import {
-  approvalTarget,
-  ChoiceResolutionFields,
-  type DecisionChoices,
-  requestDesignChanges,
-} from "./decision-choices";
+import { approvalTarget, ChoiceResolutionFields, type DecisionChoices } from "./decision-choices";
+import { notesLimit, requestDesignChanges } from "./decision-constants";
 import {
   changeDecision,
   DecisionRef,
@@ -25,7 +21,6 @@ import {
   decisionUrl,
   type Envelope,
   issueUrl,
-  notesLimit,
   priorityLabel,
   schemaVersion,
   type ShowQuery,

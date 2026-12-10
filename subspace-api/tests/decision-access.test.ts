@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { Effect } from "effect";
-import { approveDocument, requestDesignChanges } from "../src/decision-choices";
+import { approveDocument, requestDesignChanges } from "../src/decision-constants";
 import {
   canAnswerDecisionWith,
   requireDecisionAnswerWith,
