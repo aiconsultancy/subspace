@@ -168,18 +168,16 @@ final class ChannelsViewModel {
         markSelectedReadIfVisible()
     }
 
+    // The scroll can be interrupted or land short, so the conversation is
+    // read only once the bottom marker reports itself visible.
     func jumpToLatest() {
         followsLatest = true
-        markSelectedRead()
+        markSelectedReadIfVisible()
     }
 
     private func markSelectedReadIfVisible() {
-        guard transcriptAtBottom, followsLatest else { return }
-        markSelectedRead()
-    }
-
-    private func markSelectedRead() {
-        guard let buffer = selectedBuffer, buffer.unread > 0 || buffer.mentions > 0 else { return }
+        guard transcriptAtBottom, followsLatest,
+              let buffer = selectedBuffer, buffer.unread > 0 || buffer.mentions > 0 else { return }
         Task { await markRead(buffer.id) }
     }
 

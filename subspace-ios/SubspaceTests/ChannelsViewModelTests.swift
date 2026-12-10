@@ -244,7 +244,25 @@ final class ChannelsViewModelTests: XCTestCase {
 
         model.jumpToLatest()
         XCTAssertTrue(model.followsLatest)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(service.snapshot.networks[0].buffers[0].unread, 2, "Jumping must wait until the bottom is visible")
+        model.transcriptBottomChanged(true, byUser: false)
         await waitUntil { service.snapshot.networks[0].buffers[0].unread == 0 }
+    }
+
+    func testInterruptedJumpLeavesLinesUnread() async throws {
+        let (service, model, observation) = await observedGeneral()
+        defer { observation.cancel() }
+        model.transcriptBottomChanged(true, byUser: false)
+        await waitUntil { service.snapshot.networks[0].buffers[0].unread == 0 }
+        model.transcriptBottomChanged(false, byUser: true)
+        service.injectLine(in: general)
+        await waitUntil { model.selectedBuffer?.unread == 1 }
+        model.jumpToLatest()
+        model.selection = nil
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(service.snapshot.networks[0].buffers[0].unread, 1)
+        XCTAssertEqual(service.snapshot.networks[0].buffers[0].mentions, 1)
     }
 
     func testGrowthBelowKeepsFollowingAndReadsWhenBottomReturns() async throws {
