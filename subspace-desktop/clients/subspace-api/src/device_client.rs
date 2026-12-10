@@ -90,9 +90,13 @@ impl DeviceAuth {
         mut request: Request<SendBody>,
         next: MiddlewareNext,
     ) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
-        let valid_origin = url::Url::parse(&request.uri().to_string())
-            .is_ok_and(|url| url.origin() == self.origin);
-        if !valid_origin {
+        let valid_target = url::Url::parse(&request.uri().to_string()).is_ok_and(|url| {
+            url.origin() == self.origin
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.path().starts_with("/api/v1/")
+        });
+        if !valid_target {
             return Err(failed(Error::InvalidRequest));
         }
         let token = device_token::token(self.signer.as_ref(), &self.fingerprint, &self.audience)
@@ -199,7 +203,7 @@ mod tests {
             })
             .build()
             .into();
-        let error = agent.get(&origin).call().unwrap_err();
+        let error = agent.get(format!("{origin}/api/v1/me")).call().unwrap_err();
         assert_eq!(crate::route::blocking_failure(&error), Error::SigningFailed);
         assert_eq!(
             listener.accept().unwrap_err().kind(),
@@ -232,6 +236,44 @@ mod tests {
             crate::route::blocking_failure(&error),
             Error::InvalidRequest
         );
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[test]
+    fn refuses_credentials_and_paths_outside_the_api_before_connecting() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let origin = listener_origin(&listener);
+        let auth = Arc::new(DeviceAuth {
+            signer: Arc::new(UnavailableKey),
+            fingerprint: "a".repeat(64),
+            audience: "https://api.example.test".into(),
+            origin: url::Url::parse(&origin).unwrap().origin(),
+        });
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .proxy(None)
+            .middleware(move |request: Request<SendBody>, next: MiddlewareNext| {
+                auth.send(request, next)
+            })
+            .build()
+            .into();
+        for url in [
+            format!("http://ada@{address}/api/v1/me"),
+            format!("{origin}/"),
+            format!("{origin}/api/v2/me"),
+            format!("{origin}/api/v1"),
+        ] {
+            let error = agent.get(&url).call().unwrap_err();
+            assert_eq!(
+                crate::route::blocking_failure(&error),
+                Error::InvalidRequest,
+                "{url}"
+            );
+        }
         assert_eq!(
             listener.accept().unwrap_err().kind(),
             std::io::ErrorKind::WouldBlock
@@ -274,7 +316,7 @@ mod tests {
             .build()
             .into();
         for _ in 0..2 {
-            agent.get(&origin).call().unwrap();
+            agent.get(format!("{origin}/api/v1/me")).call().unwrap();
         }
         let requests = server.join().unwrap();
         let jtis: Vec<_> = requests
