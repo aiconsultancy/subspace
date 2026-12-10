@@ -53,26 +53,77 @@ final class ChannelsSmokeTests: XCTestCase {
         channel.tap()
         let inject = app.buttons["Inject incoming"]
         XCTAssertTrue(inject.waitForExistence(timeout: 5))
-        app.buttons["Jump to latest message"].tap()
+        let newest = app.staticTexts["History message 60"]
+        XCTAssertTrue(newest.waitForExistence(timeout: 5), "Opening a conversation should show the newest line")
+        XCTAssertTrue(newest.isHittable)
         XCTAssertTrue(app.staticTexts["Unread 0, mentions 0"].waitForExistence(timeout: 5))
 
         inject.tap()
-        let latest = app.staticTexts["Incoming message 1"]
-        XCTAssertTrue(latest.waitForExistence(timeout: 5))
-        XCTAssertTrue(latest.isHittable, "A new line should remain visible when already at the bottom")
+        let first = app.staticTexts["Incoming message 1"]
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertTrue(first.isHittable, "A new line should remain visible when already at the bottom")
         XCTAssertTrue(app.staticTexts["Unread 0, mentions 0"].waitForExistence(timeout: 5))
 
         app.scrollViews.firstMatch.swipeDown()
+        XCTAssertFalse(first.isHittable)
         let candidates = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'History message '"))
         let anchor = try XCTUnwrap(candidates.allElementsBoundByIndex.first(where: { $0.isHittable }))
         let before = anchor.frame.midY
         inject.tap()
         XCTAssertTrue(app.staticTexts["Unread 1, mentions 1"].waitForExistence(timeout: 5))
+        inject.tap()
+        XCTAssertTrue(app.staticTexts["Unread 2, mentions 2"].waitForExistence(timeout: 5))
         XCTAssertTrue(anchor.isHittable)
         XCTAssertEqual(anchor.frame.midY, before, accuracy: 3)
+        XCTAssertFalse(app.staticTexts["Incoming message 3"].isHittable)
 
         app.buttons["Jump to latest message"].tap()
         XCTAssertTrue(app.staticTexts["Unread 0, mentions 0"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Incoming message 2"].isHittable)
+        let last = app.staticTexts["Incoming message 3"]
+        XCTAssertTrue(last.waitForExistence(timeout: 5))
+        XCTAssertTrue(last.isHittable)
+    }
+
+    func testLoadingEarlierMessagesKeepsVisiblePosition() {
+        let app = XCUIApplication()
+        continueAfterFailure = false
+        app.launchArguments += ["--uitesting-fixture", "--channels-fixture", "-channels-scroll-testing"]
+        app.launch()
+        let channel = app.buttons.matching(NSPredicate(format: "label CONTAINS '#general'")).firstMatch
+        XCTAssertTrue(channel.waitForExistence(timeout: 10))
+        channel.tap()
+        XCTAssertTrue(app.staticTexts["History message 60"].waitForExistence(timeout: 5))
+        let older = app.buttons["Load earlier messages"]
+        for _ in 0..<10 where !older.isHittable {
+            app.scrollViews.firstMatch.swipeDown()
+        }
+        XCTAssertTrue(older.isHittable)
+        let anchor = app.staticTexts["History message 1"]
+        // The swipe ends with a bounce at the top; measure once it settles.
+        var before = anchor.frame.midY
+        for _ in 0..<10 {
+            Thread.sleep(forTimeInterval: 0.2)
+            let settled = anchor.frame.midY
+            if settled == before { break }
+            before = settled
+        }
+        older.tap()
+        XCTAssertTrue(app.staticTexts["Earlier conversation"].waitForExistence(timeout: 5))
+        XCTAssertTrue(anchor.isHittable)
+        XCTAssertEqual(anchor.frame.midY, before, accuracy: 3)
+    }
+
+    func testOpeningShortConversationMarksItRead() {
+        let app = XCUIApplication()
+        app.launchArguments += ["--uitesting-fixture", "--channels-fixture"]
+        app.launch()
+        let channel = app.buttons.matching(NSPredicate(format: "label CONTAINS '#general'")).firstMatch
+        XCTAssertTrue(channel.waitForExistence(timeout: 10))
+        XCTAssertTrue(channel.label.contains("3 unread"))
+        channel.tap()
+        XCTAssertTrue(app.staticTexts["Welcome to #general. See example.test for details."].waitForExistence(timeout: 5))
+        app.navigationBars.buttons["Channels"].tap()
+        let read = app.buttons["Channel #general, 0 unread, 0 mentions"]
+        XCTAssertTrue(read.waitForExistence(timeout: 5))
     }
 }
