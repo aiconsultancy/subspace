@@ -2,6 +2,7 @@ import UIKit
 import UniformTypeIdentifiers
 import XCTest
 
+@MainActor
 class CaptureTestCase: XCTestCase {
     override func setUpWithError() throws {
         try super.setUpWithError()
@@ -58,8 +59,11 @@ class CaptureTestCase: XCTestCase {
         }
     }
 
-    override func tearDown() {
-        XCUIDevice.shared.orientation = .portrait
-        super.tearDown()
+    override func tearDownWithError() throws {
+        // XCTest runs tearDown on the main thread; this states that isolation for the UI calls.
+        MainActor.assumeIsolated {
+            XCUIDevice.shared.orientation = .portrait
+        }
+        try super.tearDownWithError()
     }
 }

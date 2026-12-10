@@ -1,5 +1,6 @@
 import XCTest
 
+@MainActor
 final class LaunchCaptureTests: CaptureTestCase {
     func test_capture_launch_shell() {
         let app = XCUIApplication()
