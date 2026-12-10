@@ -79,6 +79,10 @@ final class PairingModel {
     static let expirySkewAllowanceSeconds: TimeInterval = 5 * 60
     static let sharedBudgetDuration: Duration = .seconds(15 * 60)
     static let systemTrustAdvice = "If the deployment uses a private root certificate, install it from your deployment's administrator, never from this failed connection. If you install it by hand, enable it under Settings › General › About › Certificate Trust Settings. A root installed by device management needs no separate trust step."
+    static let busyNotice = PairingNotice(
+        kind: .info,
+        message: "Pairing is already in progress. Wait for it to finish before opening another link."
+    )
     static let expiredNotice = PairingNotice(
         kind: .error,
         message: "This pairing link has expired. Request a new link from Desktop and try again."
@@ -230,10 +234,7 @@ final class PairingModel {
             return
         }
         if isBusy {
-            transientBanner = PairingNotice(
-                kind: .info,
-                message: "Pairing is already in progress. Wait for it to finish before opening another link."
-            )
+            transientBanner = Self.busyNotice
             return
         }
 
@@ -282,10 +283,7 @@ final class PairingModel {
         linkAwaitingApproval = nil
         transientBanner = nil
         guard !isBusy, (try? store.loadPendingIdentity()) == nil else {
-            transientBanner = PairingNotice(
-                kind: .info,
-                message: "Pairing is already in progress. Wait for it to finish before opening another link."
-            )
+            transientBanner = Self.busyNotice
             return nil
         }
         return startAttempt { model, token in
@@ -448,11 +446,15 @@ final class PairingModel {
         } else {
             var retry = cleanup
             retry.references = remaining
-            pendingCleanup = retry
-            state = .cleanupFailed(
-                message: "\(cleanup.advice) Some of this device's pairing data could not be removed. Try again."
-            )
+            enterCleanupFailed(retry)
         }
+    }
+
+    private func enterCleanupFailed(_ cleanup: PendingCleanup) {
+        pendingCleanup = cleanup
+        state = .cleanupFailed(
+            message: "\(cleanup.advice) Some of this device's pairing data could not be removed. Try again."
+        )
     }
 
     /// Stops the attempt in flight. A stored pending identity is kept for **Check again**.
@@ -516,14 +518,13 @@ final class PairingModel {
             do {
                 try store.deletePendingRecord()
             } catch {
-                pendingCleanup = PendingCleanup(
-                    scope: .pendingRecord,
-                    references: [],
-                    notice: nil,
-                    advice: Self.concludedCleanupAdvice
-                )
-                state = .cleanupFailed(
-                    message: "\(Self.concludedCleanupAdvice) Some of this device's pairing data could not be removed. Try again."
+                enterCleanupFailed(
+                    PendingCleanup(
+                        scope: .pendingRecord,
+                        references: [],
+                        notice: nil,
+                        advice: Self.concludedCleanupAdvice
+                    )
                 )
                 return
             }
@@ -710,12 +711,7 @@ final class PairingModel {
                     return
 
                 case .certificateError(let certError):
-                    let message = certError.userMessage(for: pending.trustMode)
-                    state = .unresolved(
-                        pending: pending,
-                        message: message,
-                        certificateErrorMessage: message
-                    )
+                    enterCertificateFailure(certError, pending: pending)
                     return
 
                 case .unknown:
@@ -874,18 +870,20 @@ final class PairingModel {
             return .done
 
         case .certificateError(let certError):
-            let message = certError.userMessage(for: pending.trustMode)
-            state = .unresolved(
-                pending: pending,
-                message: message,
-                certificateErrorMessage: message
-            )
+            enterCertificateFailure(certError, pending: pending)
             return .done
 
         case .definiteRefusal, .inviteUnusable, .unknown, .unauthorisedWithCheckedToken:
             // A plain 401, any other refusal or a transport failure never unlocks a new link.
             return .continueRetrying
         }
+    }
+
+    /// REQ-02: a certificate failure stops the attempt before any credential is sent and keeps
+    /// the pending identity.
+    private func enterCertificateFailure(_ error: PairingCertificateError, pending: PendingPairingIdentity) {
+        let message = error.userMessage(for: pending.trustMode)
+        state = .unresolved(pending: pending, message: message, certificateErrorMessage: message)
     }
 
     private func enterUnresolved(pending: PendingPairingIdentity) {
