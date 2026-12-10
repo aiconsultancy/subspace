@@ -81,6 +81,7 @@ enum PairingState: Equatable, Sendable {
     case inviteUnusable(message: String)
     case paired(ConfirmedPairingIdentity)
     case cleanupFailed(message: String)
+    case storageError(message: String)
 }
 
 enum PairingLinkSource: Equatable, Sendable {
@@ -198,7 +199,7 @@ final class PairingModel {
             return true
         }
         switch state {
-        case .fetchingProfile, .confirming, .cleanupFailed:
+        case .fetchingProfile, .confirming, .cleanupFailed, .storageError:
             return true
         default:
             return false
@@ -207,9 +208,19 @@ final class PairingModel {
 
     /// Loads stored state and resumes any pending redemption with a fresh 15-minute budget on launch.
     func restoreOnLaunch() async {
+        await restoreStoredState()
+    }
+
+    /// Reads the store again after a storage error and resumes from what it now holds.
+    func retryStorage() async {
+        guard case .storageError = state else { return }
+        await restoreStoredState()
+    }
+
+    private func restoreStoredState() async {
         guard isAvailable, activeAttempt == nil, !isUnpairing, pendingCleanup == nil else { return }
         loadInitialStateSync()
-        if case .confirming = state, let record = try? store.loadPendingRecord() {
+        if case .confirming = state, case .success(let record?) = readPendingRecord() {
             await startAttempt { model, token in
                 await model.reconcilePendingRecord(record, token: token)
             }.value
@@ -242,8 +253,10 @@ final class PairingModel {
             )
             return
         }
-        // While a pending identity is unresolved, a new link never overwrites it (REQ-04).
-        if let existingPending = (try? store.loadPendingIdentity()) ?? pendingIdentity {
+        // While a pending identity is unresolved, a new link never overwrites it (REQ-04). A record
+        // that cannot be read is not absent: refuse rather than risk overwriting it.
+        guard case .success(let storedPending) = readPendingRecord() else { return }
+        if let existingPending = storedPending?.identity ?? pendingIdentity {
             transientBanner = PairingNotice(
                 kind: .info,
                 message: "Pairing is still confirming for \(existingPending.api). A new link cannot replace it until this attempt is resolved."
@@ -312,7 +325,8 @@ final class PairingModel {
     func approveLink(_ link: ParsedPairingLink) -> Task<Void, Never>? {
         linkAwaitingApproval = nil
         transientBanner = nil
-        guard !isBusy, (try? store.loadPendingIdentity()) == nil else {
+        guard case .success(let storedPending) = readPendingRecord() else { return nil }
+        guard !isBusy, storedPending == nil else {
             transientBanner = Self.busyNotice
             return nil
         }
@@ -399,8 +413,23 @@ final class PairingModel {
 
     // MARK: - Private pairing flow
 
+    /// The stored pending record, telling absence (`.success(nil)`) from a failed read. A failed
+    /// read enters the storage-error state, which blocks new attempts until Try again.
+    private func readPendingRecord() -> Result<PendingPairingRecord?, any Error> {
+        do {
+            return .success(try store.loadPendingRecord())
+        } catch {
+            linkAwaitingApproval = nil
+            state = .storageError(
+                message: "This device could not read its pairing data from secure storage, so it will not start a new pairing that might overwrite it. Try again."
+            )
+            return .failure(error)
+        }
+    }
+
     private func loadInitialStateSync() {
-        if let record = try? store.loadPendingRecord() {
+        guard case .success(let storedPending) = readPendingRecord() else { return }
+        if let record = storedPending {
             guard isConcluded(record) else {
                 state = .confirming(
                     pending: record.identity,

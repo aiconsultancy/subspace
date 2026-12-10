@@ -520,6 +520,47 @@ final class PairingModelTests: XCTestCase {
         XCTAssertEqual(restartedModel.confirmedIdentity?.deviceKey, storedPending.deviceKey)
     }
 
+    // MARK: - Unreadable storage (REQ-04)
+
+    func testAnUnreadablePendingRecordAtLaunchBlocksNewLinksUntilTryAgain() async throws {
+        let record = pairingTestPendingRecord(keyReference: "pending-key")
+        let inner = InMemoryPairingIdentityStore(pendingRecord: record)
+        let store = FailingPairingIdentityStore(inner: inner)
+        store.failPendingRead = true
+        let service = FakePairingService()
+        let model = pairingTestModel(service: service, store: store)
+        await model.restoreOnLaunch()
+
+        guard case .storageError = model.state else {
+            return XCTFail("Expected storage error, got \(model.state)")
+        }
+        await model.openLink(makeLink(api: "https%3A%2F%2Fother.example.com"))
+        XCTAssertEqual(service.profileCallCount, 0)
+        XCTAssertEqual(try inner.loadPendingRecord(), record)
+
+        store.failPendingRead = false
+        await model.retryStorage()
+        XCTAssertTrue(model.isPaired)
+        XCTAssertEqual(model.confirmedIdentity?.deviceKey.keyReference, "pending-key")
+    }
+
+    func testAPendingReadFailureRefusesANewLinkInsteadOfOverwriting() async throws {
+        let store = FailingPairingIdentityStore()
+        let service = FakePairingService()
+        let model = pairingTestModel(service: service, store: store)
+
+        store.failPendingRead = true
+        await model.openLink(makeLink())
+        guard case .storageError = model.state else {
+            return XCTFail("Expected storage error, got \(model.state)")
+        }
+
+        await model.openLink(makeLink(), source: .external)
+        XCTAssertNil(model.linkAwaitingApproval)
+        XCTAssertEqual(service.profileCallCount, 0)
+        XCTAssertNil(try store.inner.loadPendingRecord())
+    }
+
     // MARK: - One attempt at a time (REQ-04)
 
     func testOverlappingOpensReserveOneAttemptAndRedeemOnlyItsOwnLink() async throws {

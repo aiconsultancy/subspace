@@ -86,6 +86,9 @@ struct PairingView: View {
 
         case .cleanupFailed(let message):
             cleanupCard(message: message)
+
+        case .storageError(let message):
+            storageErrorCard(message: message)
         }
     }
 
@@ -321,6 +324,39 @@ struct PairingView: View {
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
             .accessibilityIdentifier("pairing.retryCleanupButton")
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity)
+        .background(.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private func storageErrorCard(message: String) -> some View {
+        VStack(spacing: 16) {
+            Image(systemName: "externaldrive.badge.exclamationmark")
+                .font(.system(size: 40))
+                .foregroundStyle(.orange)
+                .accessibilityHidden(true)
+
+            Text("Could not read secure storage")
+                .font(.title3.bold())
+                .multilineTextAlignment(.center)
+
+            Text(message)
+                .font(.body)
+                .multilineTextAlignment(.center)
+                .accessibilityIdentifier("pairing.statusText")
+
+            Button {
+                Task {
+                    await model.retryStorage()
+                }
+            } label: {
+                Label("Try again", systemImage: "arrow.clockwise")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .accessibilityIdentifier("pairing.retryStorageButton")
         }
         .padding(24)
         .frame(maxWidth: .infinity)

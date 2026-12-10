@@ -82,6 +82,9 @@ retry or manage the lifecycle budget; `PairingModel` does.
   first request. While the profile is fetched, the screen shows the time left
   on the link, ending at whichever of the monotonic and wall-clock deadlines
   comes first, and offers **Cancel**.
+- A pending record that cannot be read is never treated as absent: the app
+  shows a storage error with **Try again** and starts no new attempt that might
+  overwrite it.
 - Pending identities are saved in device-only Keychain storage before
   redemption and survive restarts. Redemption retries and confirmation share a
   15-minute monotonic budget (reset on launch or **Check again**), checked before
