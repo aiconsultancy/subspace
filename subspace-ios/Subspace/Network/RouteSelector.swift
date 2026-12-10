@@ -229,6 +229,13 @@ struct SystemNetworkProber: NetworkProbing {
     }
 }
 
+struct RouteSelection: Sendable {
+    let routes: [RouteTarget: SelectedRoute]
+    /// The node state the routes were chosen from, taken after any start.
+    let node: EmbeddedNodeSnapshot
+    let startFailed: Bool
+}
+
 actor RouteSelector {
     static let defaultProbeTimeout: Duration = .seconds(3)
 
@@ -258,10 +265,11 @@ actor RouteSelector {
         targets: [RouteTarget],
         workingIrcIds: Set<String> = [],
         snapshot: EmbeddedNodeSnapshot? = nil
-    ) async throws(CancellationError) -> [RouteTarget: SelectedRoute] {
+    ) async throws(CancellationError) -> RouteSelection {
         generation &+= 1
         let currentGeneration = generation
-        let node = if let snapshot { snapshot } else { await embeddedNode.snapshot() }
+        var node = if let snapshot { snapshot } else { await embeddedNode.snapshot() }
+        var startFailed = false
         switch mode {
         case .existingNetwork:
             var next: [RouteTarget: SelectedRoute] = [:]
@@ -270,10 +278,11 @@ actor RouteSelector {
             }
             if Task.isCancelled { throw CancellationError() }
             if generation == currentGeneration { save(next) }
-            return next
+            return RouteSelection(routes: next, node: node, startFailed: false)
 
         case .embedded:
-            let endpoint = node.endpoint
+            (node, startFailed) = try await startIfNeeded(node)
+            let endpoint = node.readyEndpoint
             var next: [RouteTarget: SelectedRoute] = [:]
             for target in targets {
                 if let endpoint {
@@ -284,19 +293,19 @@ actor RouteSelector {
             }
             if Task.isCancelled { throw CancellationError() }
             if generation == currentGeneration { save(next) }
-            return next
+            return RouteSelection(routes: next, node: node, startFailed: startFailed)
 
         case .automatic:
-            let endpoint = node.endpoint
             var next: [RouteTarget: SelectedRoute] = [:]
             var outcomes: [(RouteTarget, ProbeOutcome)] = []
+            let runningEndpoint = node.readyEndpoint
             await withTaskGroup(of: (RouteTarget, ProbeOutcome).self) { group in
                 for target in targets {
                     if case .irc(let id, _, _, _) = target,
                        workingIrcIds.contains(id),
                        let existing = ircRoutes[id], existing.target == target {
                         switch existing.route {
-                        case .embedded(let previous) where previous != endpoint:
+                        case .embedded(let previous) where previous != runningEndpoint:
                             break
                         case .unavailable:
                             break
@@ -313,9 +322,15 @@ actor RouteSelector {
                     outcomes.append(result)
                 }
             }
-            if Task.isCancelled { throw CancellationError() }
+            if Task.isCancelled || outcomes.contains(where: { $0.1 == .cancelled }) {
+                throw CancellationError()
+            }
+            // The node starts only once a server cannot be reached over ordinary networking.
+            if outcomes.contains(where: { $0.1.allowsEmbeddedFallback }) {
+                (node, startFailed) = try await startIfNeeded(node)
+            }
+            let endpoint = node.readyEndpoint
             for (target, outcome) in outcomes {
-                if outcome == .cancelled { throw CancellationError() }
                 if outcome.allowsEmbeddedFallback, let endpoint {
                     next[target] = .embedded(endpoint)
                 } else {
@@ -323,8 +338,26 @@ actor RouteSelector {
                 }
             }
             if generation == currentGeneration { save(next) }
-            return next
+            return RouteSelection(routes: next, node: node, startFailed: startFailed)
         }
+    }
+
+    /// Starts a joined node that is not running and returns the snapshot taken after `start()`,
+    /// which returns once the node has an endpoint or has failed.
+    private func startIfNeeded(
+        _ node: EmbeddedNodeSnapshot
+    ) async throws(CancellationError) -> (EmbeddedNodeSnapshot, Bool) {
+        guard node.readyEndpoint == nil, node.membership == .joined else { return (node, false) }
+        var failed = false
+        do {
+            try await embeddedNode.start()
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            failed = true
+        }
+        if Task.isCancelled { throw CancellationError() }
+        return (await embeddedNode.snapshot(), failed)
     }
 
     private func save(_ selected: [RouteTarget: SelectedRoute]) {

@@ -48,11 +48,17 @@ struct EmbeddedNodeSnapshot: Equatable, Sendable {
     let state: EmbeddedNodeState
     let membership: EmbeddedMembership
     let endpoint: Socks5Endpoint?
+
+    /// The endpoint, but only while the node is joined and running.
+    var readyEndpoint: Socks5Endpoint? {
+        state == .joined ? endpoint : nil
+    }
 }
 
 protocol EmbeddedNode: Sendable {
     func snapshot() async -> EmbeddedNodeSnapshot
     func changes() async -> AsyncStream<EmbeddedNodeSnapshot>
+    /// Starts a joined node. Idempotent; returns once the node has an endpoint, or throws.
     func start() async throws
     func join(controlURL: URL, preAuthKey: String) async throws
     func leave() async throws

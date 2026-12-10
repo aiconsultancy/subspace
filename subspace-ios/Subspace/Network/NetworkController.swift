@@ -87,11 +87,7 @@ final class NetworkController: NetworkServiceProtocol {
         isStarting = true
         defer { isStarting = false }
         let changes = await embeddedNode.changes()
-        do {
-            try await embeddedNode.start()
-        } catch {
-            lastError = "Could not start the embedded node."
-        }
+        // Route selection starts the node: at once in Embedded, only on a failed probe in Automatic.
         await refresh()
         changesTask = Task { [weak self] in
             for await _ in changes {
@@ -109,9 +105,9 @@ final class NetworkController: NetworkServiceProtocol {
         let targets = targetsProvider()
         let workingIrcIds = workingIrcIdsProvider()
         let mode = requestedMode
-        let selected: [RouteTarget: SelectedRoute]
+        let selection: RouteSelection
         do {
-            selected = try await selector.selectRoutes(
+            selection = try await selector.selectRoutes(
                 mode: mode,
                 targets: targets,
                 workingIrcIds: workingIrcIds,
@@ -121,11 +117,14 @@ final class NetworkController: NetworkServiceProtocol {
             return
         }
         guard generation == currentGeneration else { return }
-        nodeState = snapshot.state
-        membership = snapshot.membership
-        isNodeJoined = snapshot.state == .joined && snapshot.endpoint != nil
-        routes = SelectedRoutes(mode: mode, values: selected)
-        effectiveMode = Self.effectiveMode(for: mode, routes: selected, nodeReady: isNodeJoined)
+        nodeState = selection.node.state
+        membership = selection.node.membership
+        isNodeJoined = selection.node.readyEndpoint != nil
+        routes = SelectedRoutes(mode: mode, values: selection.routes)
+        effectiveMode = Self.effectiveMode(for: mode, routes: selection.routes, nodeReady: isNodeJoined)
+        if selection.startFailed {
+            lastError = "Could not start the embedded node."
+        }
     }
 
     func selectMode(_ mode: NetworkMode) async {
