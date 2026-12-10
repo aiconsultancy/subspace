@@ -181,7 +181,7 @@ struct PairingView: View {
                 .foregroundStyle(.tint)
                 .accessibilityHidden(true)
 
-            Text("Pair with \(link.host)?")
+            Text("Pair with \(link.displayOrigin)?")
                 .font(.title3.bold())
                 .multilineTextAlignment(.center)
                 .accessibilityIdentifier("pairing.approvalHost")

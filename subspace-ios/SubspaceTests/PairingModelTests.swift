@@ -372,6 +372,14 @@ final class PairingModelTests: XCTestCase {
         XCTAssertTrue(model.isPaired)
     }
 
+    func testApprovalShowsTheFullOriginIncludingThePort() async throws {
+        let (model, _, _, _, _, _) = makeHarness()
+
+        await model.openLink(makeLink(api: "https%3A%2F%2Fapi.example.test%3A8443"), source: .external)
+
+        XCTAssertEqual(model.linkAwaitingApproval?.displayOrigin, "https://api.example.test:8443")
+    }
+
     func testApprovalRecordsWhetherItReplacesTheStoredIdentity() async throws {
         let store = FailingPairingIdentityStore(
             inner: InMemoryPairingIdentityStore(confirmedIdentity: pairingTestConfirmed())

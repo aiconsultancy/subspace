@@ -54,6 +54,16 @@ struct ParsedPairingLink: Sendable, CustomStringConvertible, CustomDebugStringCo
         URLComponents(string: api)?.host ?? api
     }
 
+    /// Scheme, host and any port, as the member should see it before approving a link.
+    var displayOrigin: String {
+        guard let components = URLComponents(string: api), let scheme = components.scheme,
+              let host = components.host
+        else {
+            return api
+        }
+        return components.port.map { "\(scheme)://\(host):\($0)" } ?? "\(scheme)://\(host)"
+    }
+
     var expiresAt: Date {
         Date(timeIntervalSince1970: TimeInterval(expiresAtUnixSeconds))
     }

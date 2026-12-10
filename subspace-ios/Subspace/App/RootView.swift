@@ -56,7 +56,7 @@ struct RootView: View {
                 pairingModel.dismissLinkApproval()
             }
         } message: { link in
-            Text("Pairing with \(link.host) will replace your current device identity once the new pairing is confirmed.")
+            Text("Pairing with \(link.displayOrigin) will replace your current device identity once the new pairing is confirmed.")
         }
     }
 
