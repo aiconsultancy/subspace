@@ -143,6 +143,7 @@ private struct TranscriptView: View {
     @State private var tracker = ScrollTracker()
 
     private struct Metrics: Equatable {
+        var bottomVisible = false
         var offset: CGFloat = 0
         var contentHeight: CGFloat = 0
         var containerHeight: CGFloat = 0
@@ -207,18 +208,24 @@ private struct TranscriptView: View {
             .onScrollPhaseChange { _, newPhase in
                 phase = newPhase
                 if userScrolling { tracker.anchor = nil }
+                if newPhase == .idle { followLatest() }
             }
             .onScrollGeometryChange(for: Metrics.self) { geometry in
                 Metrics(
+                    bottomVisible: geometry.contentSize.height - geometry.visibleRect.maxY <= 8,
                     offset: geometry.contentOffset.y + geometry.contentInsets.top,
                     contentHeight: geometry.contentSize.height,
                     containerHeight: geometry.containerSize.height
                 )
             } action: { old, new in
                 tracker.metrics = new
-                if new.contentHeight != old.contentHeight || new.containerHeight != old.containerHeight {
-                    followLatest()
+                // New lines and size changes reach the model only after this
+                // layout, so it reads the bottom marker's settled position.
+                let resized = new.contentHeight != old.contentHeight || new.containerHeight != old.containerHeight
+                if resized || new.bottomVisible != old.bottomVisible {
+                    model.transcriptBottomChanged(new.bottomVisible, byUser: !resized && userScrolling)
                 }
+                if resized { followLatest() }
             }
             .overlay(alignment: .bottomTrailing) {
                 Button {

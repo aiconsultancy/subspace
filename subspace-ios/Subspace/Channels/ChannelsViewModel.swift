@@ -43,9 +43,16 @@ final class ChannelsViewModel {
     func observe() async {
         for await snapshot in service.snapshots() {
             if Task.isCancelled { break }
+            let previousLastLine = selectedBuffer?.lines.last?.id
             self.snapshot = snapshot
             selectPendingConversation()
-            markSelectedReadIfVisible()
+            if selectedBuffer?.lines.last?.id != previousLastLine {
+                // New lines may render below the viewport. The transcript
+                // reports the bottom marker again once layout has settled.
+                transcriptAtBottom = false
+            } else {
+                markSelectedReadIfVisible()
+            }
         }
     }
 

@@ -113,6 +113,24 @@ final class ChannelsSmokeTests: XCTestCase {
         XCTAssertEqual(anchor.frame.midY, before, accuracy: 3)
     }
 
+    func testNewLineInShortConversationIsMarkedReadOnceShown() {
+        let app = XCUIApplication()
+        continueAfterFailure = false
+        app.launchArguments += ["--uitesting-fixture", "--channels-fixture", "-channels-scroll-testing"]
+        app.launch()
+        let conversation = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Direct message Member'")).firstMatch
+        XCTAssertTrue(conversation.waitForExistence(timeout: 10))
+        conversation.tap()
+        let inject = app.buttons["Inject incoming"]
+        XCTAssertTrue(inject.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Unread 0, mentions 0"].exists)
+        inject.tap()
+        let line = app.staticTexts["Incoming message 1"]
+        XCTAssertTrue(line.waitForExistence(timeout: 5))
+        XCTAssertTrue(line.isHittable)
+        XCTAssertTrue(app.staticTexts["Unread 0, mentions 0"].waitForExistence(timeout: 5))
+    }
+
     func testOpeningShortConversationMarksItRead() {
         let app = XCUIApplication()
         app.launchArguments += ["--uitesting-fixture", "--channels-fixture"]
