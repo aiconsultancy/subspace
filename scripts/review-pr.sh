@@ -55,7 +55,7 @@ esac
 [ -n "$pr" ] || [ -n "$local_base" ] || die "pass --pr <number> or --local <base-ref>"
 if [ -n "$extra" ]; then
     [ -f "$extra" ] && [ -r "$extra" ] || die "--brief file not found or not readable: $extra"
-    if grep -qiE '^ {0,3}#{1,6}[[:space:]]+((\*\*)?reviews(\*\*)?:?(\*\*)?([[:space:]]+#*)?[[:space:]]*$|.*thermo-nuclear[[:space:]]+review)' -- "$extra"; then
+    if grep -qiE '^ {0,3}(#{1,6}[[:space:]]+((\*\*)?reviews([^[:alnum:]_]|$)|.*thermo-?nuclear[[:space:]]+review)|\*\*(reviews([^[:alnum:]_][^*]*)?|[^*]*thermo-?nuclear[[:space:]]+review[^*]*)\*\*:?[[:space:]]*$)' -- "$extra"; then
         block "--brief must omit the Reviews and Thermo-nuclear review sections"
     fi
 fi

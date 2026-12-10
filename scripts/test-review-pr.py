@@ -63,10 +63,18 @@ class ReviewPrBriefGuard(unittest.TestCase):
             "   ###### **Reviews:** ##\n",
             "## **Reviews**\n",
             "## reviews\n",
+            "## Reviews (round 1)\n",
+            "### **Reviews** — final pass\n",
+            "**Reviews**\n",
+            "   **Reviews:**\n",
+            "**Reviews (round 1)**\n",
             "# Thermo-nuclear review\n",
             "## Required thermo-nuclear review\n",
+            "## Thermonuclear review\n",
             "   ### **Thermo-Nuclear Review:**\n",
-            "#### Pre-merge thermo-nuclear review checklist\n",
+            "#### Pre-merge thermonuclear review checklist\n",
+            "**Thermo-nuclear review**\n",
+            "**Thermonuclear review:**\n",
         ]
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -110,7 +118,8 @@ class ReviewPrBriefGuard(unittest.TestCase):
             brief = root / "clean.md"
             brief.write_text(
                 "## Summary\n\n"
-                "Mentions reviews and thermo-nuclear review in prose, not as headings.\n\n"
+                "Mentions reviews, thermonuclear review and thermo-nuclear review in prose.\n"
+                "**Reviews** are helpful when independent.\n\n"
                 "## Validation\n\nTests pass.\n",
                 encoding="utf-8",
             )
