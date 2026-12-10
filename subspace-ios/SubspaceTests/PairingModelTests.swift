@@ -943,6 +943,28 @@ final class PairingModelTests: XCTestCase {
         }
     }
 
+    func testACleanupAfterAReplacementShowsTheNewIdentity() async throws {
+        let store = FailingPairingIdentityStore(
+            inner: InMemoryPairingIdentityStore(confirmedIdentity: pairingTestConfirmed(keyReference: "old-key"))
+        )
+        // The new identity is saved, then the concluded pending record cannot be deleted.
+        store.failPendingDelete = true
+        let service = FakePairingService()
+        let model = pairingTestModel(service: service, store: store)
+        await model.openLink(makeLink())
+        let link = try XCTUnwrap(model.linkAwaitingApproval)
+
+        await model.approveLink(link)?.value
+
+        guard case .cleanupFailed = model.state else {
+            return XCTFail("Expected cleanup state, got \(model.state)")
+        }
+        let saved = try XCTUnwrap(try store.loadConfirmedIdentity())
+        XCTAssertNotEqual(saved.deviceKey.keyReference, "old-key")
+        // The shell shows the identity now stored, not the one it replaced.
+        XCTAssertEqual(model.confirmedIdentity, saved)
+    }
+
     func testRemovePairingDataReplacesAnAbandonedListThatCannotBeDecoded() async throws {
         let backing = FakeKeychainBacking()
         let store = KeychainPairingIdentityStore(service: "com.example.subspace.tests", backing: backing)

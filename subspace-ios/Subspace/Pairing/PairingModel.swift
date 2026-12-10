@@ -218,12 +218,16 @@ final class PairingModel {
 
     private func refreshReplacedIdentity() {
         switch state {
-        case .fetchingProfile, .confirming, .unresolved, .cleanupFailed, .storageError:
-            // While pairing is pending or storage needs attention, a confirmed identity that
-            // still loads keeps the paired shell and Unpair reachable.
+        case .fetchingProfile, .confirming, .unresolved:
+            // While pairing is pending, the identity it would replace keeps the paired shell and
+            // Unpair reachable; it is read once, as it cannot change until pairing is confirmed.
             if replacedIdentity == nil {
                 replacedIdentity = try? store.loadConfirmedIdentity()
             }
+        case .cleanupFailed, .storageError:
+            // A cleanup can follow a confirmation that saved a new identity, so read the store
+            // again on every entry rather than keep the identity shown before.
+            replacedIdentity = try? store.loadConfirmedIdentity()
         case .unpaired, .inviteUnusable, .paired:
             replacedIdentity = nil
         }
