@@ -279,21 +279,20 @@ def hq_access(answers, fleet_count):
             raise
         say("HQ discovery is unavailable. The roster refresh will retry.")
         return None
-    if roster is not None:
+    server = roster.get("server") if roster is not None else None
+    if server is None:
+        api_accounts = api_administrators(answers) if enabled else None
+    else:
+        require(isinstance(server, dict) and isinstance(server.get("host"), str)
+                and type(server.get("port")) is int and 1 <= server["port"] <= 65535,
+                "The IRC auth API returned an invalid headquarters server.")
+        if (server["host"].lower(), server["port"]) != (
+                answers["serverName"].strip("[]").lower(), answers["port"]):
+            return api_administrators(answers) if existing else None
         api_accounts = roster_accounts(roster)
         multiple = roster.get("multipleFleets")
         require(isinstance(multiple, bool), "The IRC auth API returned an invalid headquarters fleet count.")
-        server = roster.get("server")
-        if server is not None:
-            require(isinstance(server, dict) and isinstance(server.get("host"), str)
-                    and type(server.get("port")) is int and 1 <= server["port"] <= 65535,
-                    "The IRC auth API returned an invalid headquarters server.")
-            if (server["host"].lower(), server["port"]) != (
-                    answers["serverName"].strip("[]").lower(), answers["port"]):
-                return api_administrators(answers) if existing else None
-            enabled = enabled or multiple
-    else:
-        api_accounts = api_administrators(answers) if enabled else None
+        enabled = enabled or multiple
     if enabled:
         answers["hqEnabled"] = True
         return api_accounts
@@ -419,7 +418,7 @@ def replace_directory(path, *, copy_previous=False):
 def update_service(*state_files, install_source=False):
     previous_service = (ETC / "override.yaml").is_file()
     receipt = STATE / "hq-applied.json"
-    previous = {path: path.read_text() if path.exists() else None for path in (*state_files, receipt)}
+    previous = {path: path.read_text() if path.exists() else None for path in state_files}
     starting = False
 
     def activate():
@@ -428,8 +427,10 @@ def update_service(*state_files, install_source=False):
             check_running_accounts()
         starting = True
         restart()
-        write_json(receipt, hq_seed())
 
+    # Invalidate the previous receipt before any change, including one whose
+    # seed happens to match a roster from an earlier activation.
+    receipt.unlink(missing_ok=True)
     try:
         with ExitStack() as rollback:
             rollback.enter_context(replace_directory(ETC, copy_previous=True))
@@ -446,12 +447,16 @@ def update_service(*state_files, install_source=False):
             say("Restored the previous IRC configuration. Restarting Ergo with it.")
             restart()
         raise
+    if starting:
+        write_json(receipt, hq_seed())
 
 
 def running_account_collisions(accounts):
     if not accounts:
         return set()
-    container = compose("ps", "--status", "running", "--quiet", "irc", capture=True)
+    # The running container can outlive an interrupted rewrite of the Compose files.
+    container = run("docker", "ps", "--filter", f"label=com.docker.compose.project={PROJECT}",
+                    "--filter", "label=com.docker.compose.service=irc", "--quiet", capture=True)
     if not container:
         return set()
     # Use the new checker even when the running image predates HQ. Credentials
@@ -485,7 +490,7 @@ def refresh_hq():
     api_accounts = hq_access(answers, len(list((STATE / "fleets").glob("*.json"))))
     if api_accounts is None:
         return
-    local = {row["name"] for row in read_json(ETC / "accounts.json")}
+    local = {row["name"] for row in read_json(ETC / "accounts.json", [])}
     seed = hq_seed()
     applied = read_json(STATE / "hq-applied.json", None)
     current = set(seed.get("apiAccounts", []))

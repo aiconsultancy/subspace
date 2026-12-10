@@ -6,11 +6,12 @@ The managed shared IRC server registers a private `#org-hq` when
 the organisation has two or more fleets, even if those fleets use different
 servers. The room stays registered when the fleet list changes.
 
-Fleet bundles admit their rear admirals and human IRC accounts. The API
-roster also includes active organisation administrators, rear admirals and
-people named as owners, members or stakeholders of unarchived initiative
-branches. The shared server rechecks the API every five minutes and applies
-changes to the room's grants.
+Fleet bundles admit their rear admirals. The nominated server's API roster
+also includes active organisation administrators, rear admirals and people
+named as owners, members or stakeholders of unarchived initiative branches.
+Local human accounts follow the server's administrator and operator settings.
+The shared server rechecks the API every five minutes and applies changes
+to the room's grants.
 
 Channels puts **HQ** directly below **Comms**. Signed-in accounts discover
 the shared server and join the room there. Saved HQ joins also survive
