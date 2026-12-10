@@ -1,0 +1,31 @@
+name: iOS Tear nightly
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-tear-nightly
+  cancel-in-progress: false
+
+jobs:
+  tear:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: subspace-ios
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
+        with:
+          working_directory: subspace-ios
+          install_args: rust
+      - name: Explore the mobile core models with rotating seeds
+        run: make core-tear TEAR_FLAGS="--fixed --time 3m --schedule pct --concurrency 3 --max-steps 40"
