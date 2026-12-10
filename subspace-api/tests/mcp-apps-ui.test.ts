@@ -470,7 +470,7 @@ describe("decision card", () => {
 
   test("names who recorded it and the linked issue", () => {
     const decision = fixtureDecision("D-00042-EXA");
-    expect(recordedBy(decision)).toBe("Orion · Captain · Claude Opus 5.5");
+    expect(recordedBy(decision)).toBe("Ouzel · Captain · Claude Opus 5.5");
     expect(linkedIssue(decision)?.identifier).toBe("NAV-12");
     expect(decisionHeading(decision)).toEqual({
       title: "D-00042-EXA · Pick the event transport for build notifications",
@@ -562,11 +562,11 @@ describe("issue tile", () => {
     expect(assigneeLabel({ assignee: null })).toBe("Unassigned");
     expect(
       personLabel({
-        displayName: "Orion",
+        displayName: "Ouzel",
         kind: "agent",
         agent: { rank: "captain", model: "Claude Opus 5.5" },
       }),
-    ).toBe("Orion · Captain · Claude Opus 5.5");
+    ).toBe("Ouzel · Captain · Claude Opus 5.5");
     expect(personLabel({ displayName: "Mira", kind: "human", isFormerMember: true })).toBe(
       "Mira (former member)",
     );

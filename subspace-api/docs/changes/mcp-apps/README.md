@@ -79,7 +79,7 @@ The result:
 
 - `content`: one text item, a short Markdown summary that reads well in a
   terminal, such as `NAV-12 · Retry IRC reconnects · In progress · High ·
-  Orion`. For a proposed decision it lists the options, marks the
+  Ouzel`. For a proposed decision it lists the options, marks the
   recommendation and links the decision when `links.web` is set.
 - `structuredContent`: the envelope below. Keep it small: some hosts show
   it to the model.

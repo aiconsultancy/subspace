@@ -25,7 +25,7 @@ export function stateTone(type: string | undefined): Tone {
   return "neutral";
 }
 
-/** "Mira", or for an agent "Orion · Captain · Claude Opus 5.5". */
+/** "Mira", or for an agent "Ouzel · Captain · Claude Opus 5.5". */
 export function personLabel(person: Person | null | undefined): string | null {
   if (!person) return null;
   const name = person.isFormerMember ? `${person.displayName} (former member)` : person.displayName;

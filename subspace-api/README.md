@@ -1152,7 +1152,7 @@ text. See the [MCP Apps contract](docs/changes/mcp-apps/README.md).
   `issue`, `queue`, `issues`, `decision` or `decisions`, and that view's
   fields) and re-reads the record with the caller's authority. Its text
   result is a short Markdown summary that reads well in a terminal, such as
-  `NAV-12 · Retry IRC reconnects · In progress · High · Orion`, and lists a
+  `NAV-12 · Retry IRC reconnects · In progress · High · Ouzel`, and lists a
   proposal's options with the recommendation marked. Decision comments stay
   redacted, as in the other general decision reads.
 - `subspace_answer_decision` is the decision view's own tool: a person

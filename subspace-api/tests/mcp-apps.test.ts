@@ -89,7 +89,7 @@ describe("the view bundle", () => {
 });
 
 describe("text summaries", () => {
-  const person = { displayName: "Orion" };
+  const person = { displayName: "Ouzel" };
   const issue = {
     identifier: "NAV-12",
     title: "Retry IRC reconnects",
@@ -101,7 +101,7 @@ describe("text summaries", () => {
 
   test("give an issue on one line, with its link when the web app is known", () => {
     expect(issueText(issue, null)).toBe(
-      "NAV-12 · Retry IRC reconnects · In progress · High · Orion\nReconnect with backoff.",
+      "NAV-12 · Retry IRC reconnects · In progress · High · Ouzel\nReconnect with backoff.",
     );
     expect(issueText({ ...issue, summary: null, assignee: null, priority: 0 }, web)).toBe(
       `NAV-12 · Retry IRC reconnects · In progress · No priority · Unassigned\n${web}/issues/NAV-12`,
@@ -110,7 +110,7 @@ describe("text summaries", () => {
 
   test("list issues with linked identifiers and the next cursor", () => {
     expect(issueListText("Your queue", { items: [issue], nextCursor: "next" }, web)).toBe(
-      `Your queue:\n- [NAV-12](${web}/issues/NAV-12) · Retry IRC reconnects · In progress · High · Orion\nMore: cursor next`,
+      `Your queue:\n- [NAV-12](${web}/issues/NAV-12) · Retry IRC reconnects · In progress · High · Ouzel\nMore: cursor next`,
     );
     expect(issueListText("Issues", { items: [], nextCursor: null }, null)).toBe(
       "Issues: no issues.",
@@ -136,7 +136,7 @@ describe("text summaries", () => {
     };
     expect(decisionText(decision, web)).toBe(
       [
-        "D-00042-EXA · Choose a retry policy · Proposed · Assigned to Orion",
+        "D-00042-EXA · Choose a retry policy · Proposed · Assigned to Ouzel",
         "Options:",
         "- fixed: Fixed delay (recommended)",
         "- exponential: Exponential backoff",
@@ -147,7 +147,7 @@ describe("text summaries", () => {
     expect(
       decisionText({ ...decision, status: "accepted", selectedOptionId: "exponential" }, null),
     ).toBe(
-      "D-00042-EXA · Choose a retry policy · Accepted · Assigned to Orion\nSelected: Exponential backoff",
+      "D-00042-EXA · Choose a retry policy · Accepted · Assigned to Ouzel\nSelected: Exponential backoff",
     );
     expect(decisionText({ ...decision, canAnswer: false, choices: null }, null)).toContain(
       "You cannot answer this decision.",

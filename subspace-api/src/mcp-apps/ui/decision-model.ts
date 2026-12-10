@@ -258,7 +258,7 @@ export function rankLabel(rank: string | null | undefined): string | null {
   return rank === "rearAdmiral" ? "Rear admiral" : humanise(rank);
 }
 
-/** "Orion · Captain · Claude Opus 5.5" for an agent, the person's name otherwise. */
+/** "Ouzel · Captain · Claude Opus 5.5" for an agent, the person's name otherwise. */
 export function recordedBy(decision: Decision): string | null {
   if (decision.madeByAgentName)
     return joinParts([

@@ -484,12 +484,12 @@ describe("requests on the agent listener", () => {
   });
 
   test("serves no MCP Apps view", async () => {
-    const init = await rpc("Orion", "initialize", { protocolVersion: "2025-11-25" });
+    const init = await rpc("Ouzel", "initialize", { protocolVersion: "2025-11-25" });
     expect(
       ((await init.json()) as { result: { capabilities: Record<string, unknown> } }).result
         .capabilities,
     ).toEqual({ tools: {}, resources: {} });
-    const resources = await rpc("Orion", "resources/list");
+    const resources = await rpc("Ouzel", "resources/list");
     expect(((await resources.json()) as { result: unknown }).result).toEqual({ resources: [] });
   });
 

@@ -20,18 +20,18 @@ export const viewerName = "Tamsin Reyes";
 const minutes = (count: number, from: Date) =>
   new Date(from.valueOf() + count * 60_000).toISOString();
 
-const orion = {
+const ouzel = {
   userId: "a1b2c3d4-0000-4000-8000-000000000001",
-  displayName: "Orion",
-  username: "orion",
+  displayName: "Ouzel",
+  username: "ouzel",
   isFormerMember: false,
   kind: "agent" as const,
   agent: { rank: "captain", fleet: "Example fleet", ship: "Kestrel", fleetId: null, shipId: null },
 };
-const lyra = {
+const lark = {
   userId: "a1b2c3d4-0000-4000-8000-000000000002",
-  displayName: "Lyra",
-  username: "lyra",
+  displayName: "Lark",
+  username: "lark",
   isFormerMember: false,
   kind: "agent" as const,
   agent: { rank: "rearAdmiral", fleet: "Example fleet", ship: null, fleetId: null, shipId: null },
@@ -98,13 +98,13 @@ export function issues(now: Date): Issue[] {
         description:
           "## Why\n\nCaptains lose **minutes** of context when the network blips.\n\n- Back off from 1 s to 60 s\n- Keep the outbound queue\n",
         state: state("started", "In progress"),
-        assignee: orion,
+        assignee: ouzel,
         owner: tamsin,
         priority: 2,
         estimate: 3,
         labels: [labels.irc, labels.reliability],
         cycle: { number: 12, state: "current" },
-        relayedCrew: { name: "Vega", model: "Claude Sonnet 5" },
+        relayedCrew: { name: "Vireo", model: "Claude Sonnet 5" },
         pullRequestSummary: {
           total: 2,
           open: 1,
@@ -204,7 +204,7 @@ export function issues(now: Date): Issue[] {
         title: "IRC reliability",
         summary: "Groups the work that keeps Channels connected and messages delivered.",
         state: state("started", "In progress"),
-        assignee: lyra,
+        assignee: lark,
         priority: 2,
         progress: { total: 6, done: 2 },
       },
@@ -241,11 +241,11 @@ function decision(
     answerNotes: null,
     issues: { items: [], count: 0 },
     madeByType: "agent",
-    madeByAgentName: "Orion",
+    madeByAgentName: "Ouzel",
     madeByAgentRank: "captain",
     madeByAgentModel: "Claude Opus 5.5",
     madeBy: null,
-    recordedBy: { userId: orion.userId, displayName: "Orion", kind: "agent" },
+    recordedBy: { userId: ouzel.userId, displayName: "Ouzel", kind: "agent" },
     supersededBy: null,
     decision: "",
     context: "",
