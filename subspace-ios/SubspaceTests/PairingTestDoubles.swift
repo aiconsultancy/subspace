@@ -228,11 +228,15 @@ final class FailingPairingIdentityStore: PairingIdentityStore, @unchecked Sendab
         if failAbandonedRead { throw Failure() }
         return try inner.loadAbandonedKeyReferences()
     }
+    // Like the Keychain store, adding to or removing from the list reads it first.
     func addAbandonedKeyReference(_ reference: String) throws {
-        if failAbandonedAdd { throw Failure() }
+        if failAbandonedAdd || failAbandonedRead { throw Failure() }
         try inner.addAbandonedKeyReference(reference)
     }
-    func removeAbandonedKeyReference(_ reference: String) throws { try inner.removeAbandonedKeyReference(reference) }
+    func removeAbandonedKeyReference(_ reference: String) throws {
+        if failAbandonedRead { throw Failure() }
+        try inner.removeAbandonedKeyReference(reference)
+    }
     func clearAbandonedKeyReferences() throws { try inner.clearAbandonedKeyReferences() }
 
 }

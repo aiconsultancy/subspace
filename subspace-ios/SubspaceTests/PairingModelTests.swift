@@ -1037,15 +1037,19 @@ final class PairingModelTests: XCTestCase {
         await model.openLink(makeLink())
         await model.approveLink(try XCTUnwrap(model.linkAwaitingApproval))?.value
 
-        XCTAssertTrue(model.isPaired)
+        // The replaced key cannot be listed, so the new identity is not saved over it.
+        guard case .unresolved = model.state else {
+            return XCTFail("Expected unresolved state, got \(model.state)")
+        }
+        XCTAssertEqual(try inner.loadConfirmedIdentity(), previous)
         XCTAssertTrue(service.deletedKeyReferences.isEmpty)
-        XCTAssertEqual(Set(try inner.loadAbandonedKeyReferences()), ["old-key", "previous-key"])
+        XCTAssertEqual(try inner.loadAbandonedKeyReferences(), ["old-key"])
 
-        // Once the list is readable, the next confirmed pairing deletes both keys.
+        // Once the list is readable, Check again confirms and deletes both keys.
         store.failAbandonedRead = false
-        await model.openLink(makeLink())
-        await model.approveLink(try XCTUnwrap(model.linkAwaitingApproval))?.value
-        XCTAssertTrue(Set(service.deletedKeyReferences).isSuperset(of: ["old-key", "previous-key"]))
+        await model.checkAgain()
+        XCTAssertTrue(model.isPaired)
+        XCTAssertEqual(Set(service.deletedKeyReferences), ["old-key", "previous-key"])
         XCTAssertFalse(try inner.loadAbandonedKeyReferences().contains("old-key"))
         XCTAssertFalse(try inner.loadAbandonedKeyReferences().contains("previous-key"))
     }
