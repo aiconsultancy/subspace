@@ -11,6 +11,8 @@ enum PairingFixture {
         case recovery
         case certificate
         case paired
+        /// Paired, and the deployment refuses a replacement's profile request.
+        case pairedRefusing = "paired-refusing"
     }
 
     static let api = "https://api.example.test"
@@ -59,7 +61,10 @@ enum PairingFixture {
         case .certificate:
             service.defaultProfileOutcome = .certificateError(.missingRoot)
             pasteboard = FixturePasteboardReader(pinned: true)
-        case .paired:
+        case .paired, .pairedRefusing:
+            if scenario == .pairedRefusing {
+                service.defaultProfileOutcome = .definiteRefusal(statusCode: 404, apiDate: nil)
+            }
             try? store.saveConfirmedIdentity(
                 ConfirmedPairingIdentity(
                     api: api,

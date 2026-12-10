@@ -403,6 +403,32 @@ struct PairingView: View {
     }
 }
 
+/// A pairing notice for the paired shell, such as a replacement that failed (REQ-04).
+struct PairingNoticeBanner: View {
+    let notice: PairingNotice
+    let onDismiss: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: notice.kind == .error ? "exclamationmark.circle.fill" : "info.circle.fill")
+                .foregroundStyle(notice.kind == .error ? .red : .blue)
+                .accessibilityHidden(true)
+
+            Text(notice.message)
+                .font(.subheadline)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("pairing.shellBanner")
+
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+            }
+            .accessibilityLabel("Dismiss")
+        }
+        .padding(14)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+    }
+}
+
 private struct PastePairingLinkSheet: View {
     let onPasteFromClipboard: () -> Void
     let onSubmitLink: (String) -> Void

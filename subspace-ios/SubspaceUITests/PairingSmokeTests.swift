@@ -74,6 +74,30 @@ final class PairingSmokeTests: XCTestCase {
         XCTAssertTrue(deployment.label.contains("https://replacement.example.test"))
     }
 
+    func testAFailedReplacementShowsItsNoticeInThePairedShell() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--uitesting-fixture"]
+        app.launchEnvironment["SUBSPACE_PAIRING_FIXTURE"] = "paired-refusing"
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Signed in as Corin Tarrowmere"].firstMatch.waitForExistence(timeout: 10))
+
+        let expiry = Int(Date().timeIntervalSince1970) + 300
+        let invite = "spair1.ZYXWVUTSRQPONMLKJIHGFEDCBAzyxwvutsrqponmlkjihgfedcba9876543210-_"
+        let link = "subspace://pair#v=1&api=https%3A%2F%2Freplacement.example.test&invite=\(invite)&exp=\(expiry)"
+        XCUIDevice.shared.system.open(URL(string: link)!)
+        let systemOpen = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
+        if systemOpen.waitForExistence(timeout: 3) {
+            systemOpen.tap()
+        }
+        let replaceButton = app.alerts.buttons["Replace"]
+        XCTAssertTrue(replaceButton.waitForExistence(timeout: 10))
+        replaceButton.tap()
+
+        let banner = app.descendants(matching: .any)["pairing.shellBanner"]
+        XCTAssertTrue(banner.waitForExistence(timeout: 10))
+        XCTAssertTrue(banner.label.contains("does not support device pairing"))
+    }
+
     private func openSettings(in app: XCUIApplication) {
         let settingsTab = app.tabBars.buttons["Settings"]
         if settingsTab.waitForExistence(timeout: 5) {

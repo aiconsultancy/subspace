@@ -367,6 +367,10 @@ final class PairingModel {
         }
     }
 
+    func dismissTransientBanner() {
+        transientBanner = nil
+    }
+
     func dismissLinkApproval() {
         linkAwaitingApproval = nil
     }

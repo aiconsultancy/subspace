@@ -39,8 +39,8 @@ retry or manage the lifecycle budget; `PairingModel` does.
   service, the in-memory store and the fixture pasteboard exist only in Debug
   builds; `FixtureEnvironment` (`--uitesting-fixture`) wires them for smoke and
   capture tests. `PairingFixture` selects a scenario from
-  `SUBSPACE_PAIRING_FIXTURE` (`slow-profile`, `recovery`, `certificate` or
-  `paired`; unpaired by default) against the fictional `api.example.test`.
+  `SUBSPACE_PAIRING_FIXTURE` (`slow-profile`, `recovery`, `certificate`,
+  `paired` or `paired-refusing`; unpaired by default) against the fictional `api.example.test`.
 - `PairingIdentityStore` (`Subspace/Pairing/PairingIdentityStore.swift`) wraps
   device-only Keychain storage (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`)
   for the confirmed identity, the pending record (the pending identity and its
@@ -68,6 +68,7 @@ retry or manage the lifecycle budget; `PairingModel` does.
   confirmed identity, whatever the screen shows (an unreadable record counts as
   present); the prompt passes the link it showed straight to the model. A
   replacement that ends with an unusable invite returns to the stored identity.
+  A replacement's failure notice shows above the paired shell until dismissed.
 - Links whose expiry is implausibly far ahead (the core's `isPlausible`, the
   rule Desktop uses) are refused, and every expiry conversion is clamped so no
   link value can trap.

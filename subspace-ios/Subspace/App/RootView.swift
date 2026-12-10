@@ -28,6 +28,14 @@ struct RootView: View {
             // While pairing is unwired, show the shell rather than a pairing screen that always fails.
             if pairingModel.isPaired || !pairingModel.isAvailable {
                 pairedShell
+                    .safeAreaInset(edge: .top) {
+                        if let notice = pairingModel.transientBanner {
+                            PairingNoticeBanner(notice: notice) {
+                                pairingModel.dismissTransientBanner()
+                            }
+                            .padding(.horizontal)
+                        }
+                    }
             } else {
                 PairingView(model: pairingModel)
             }
