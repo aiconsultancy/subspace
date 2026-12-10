@@ -9,8 +9,10 @@ struct RootView: View {
         #if DEBUG
         if let channelsService {
             ChannelsView(service: channelsService)
-        } else if ProcessInfo.processInfo.arguments.contains("-channels-ui-testing") {
-            ChannelsView(service: FakeChannelsService())
+            .dynamicTypeSize(
+                ProcessInfo.processInfo.arguments.contains("-channels-accessibility-testing")
+                    ? .accessibility3 : .large
+            )
         } else {
             navigation
         }

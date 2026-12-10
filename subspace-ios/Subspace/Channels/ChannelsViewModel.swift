@@ -6,11 +6,13 @@ import Observation
 final class ChannelsViewModel {
     private let service: any ChannelsService
     private(set) var snapshot = ChannelsSnapshot(networks: [])
-    private(set) var sending = false
+    private(set) var sendingBuffers: Set<String> = []
     private(set) var loadingOlder = false
+    private var pendingConversation: (networkID: String, name: String, kind: ChannelBuffer.Kind)?
     var selection: String?
     var drafts: [String: String] = [:]
     var error: String?
+    var replyingTo: ChannelLine?
 
     init(service: any ChannelsService) {
         self.service = service
@@ -20,27 +22,127 @@ final class ChannelsViewModel {
         snapshot.networks.lazy.flatMap(\.buffers).first { $0.id == selection }
     }
 
+    func canSend(_ bufferID: String) -> Bool {
+        guard let buffer = snapshot.networks.lazy.flatMap(\.buffers).first(where: { $0.id == bufferID }),
+              let network = snapshot.networks.first(where: { $0.id == buffer.key.networkID }),
+              network.status == .connected else { return false }
+        return buffer.kind == .directMessage || (buffer.kind == .channel && buffer.joined)
+    }
+
     func observe() async {
         for await snapshot in service.snapshots() {
             if Task.isCancelled { break }
             self.snapshot = snapshot
+            selectPendingConversation()
         }
     }
 
     func send(_ bufferID: String) async {
         let draft = drafts[bufferID, default: ""]
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !sending else { return }
-        sending = true
-        defer { sending = false }
+        guard !text.isEmpty, !sendingBuffers.contains(bufferID), canSend(bufferID) else { return }
+        sendingBuffers.insert(bufferID)
+        defer { sendingBuffers.remove(bufferID) }
         do {
-            try await service.send(text, to: bufferID)
+            let replyID = replyingTo?.messageID
+            try await service.send(text, to: bufferID, replyTo: replyID)
             if drafts[bufferID] == draft {
                 drafts.removeValue(forKey: bufferID)
+                if replyingTo?.messageID == replyID { replyingTo = nil }
             }
             error = nil
         } catch {
             self.error = "Could not send the message. Try again."
+        }
+    }
+
+    func moveSelection(_ offset: Int, unreadOnly: Bool = false) {
+        let buffers = snapshot.networks.flatMap(\.buffers)
+        guard !buffers.isEmpty else { return }
+        let current = buffers.firstIndex { $0.id == selection } ?? (offset > 0 ? -1 : 0)
+        for step in 1...buffers.count {
+            let index = (current + offset * step % buffers.count + buffers.count) % buffers.count
+            if !unreadOnly || buffers[index].unread > 0 || buffers[index].mentions > 0 {
+                selection = buffers[index].id
+                return
+            }
+        }
+    }
+
+    func join(_ name: String, networkID: String) async -> Bool {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return false }
+        pendingConversation = (networkID, name, .channel)
+        do {
+            try await service.join(name, on: networkID)
+            selectPendingConversation()
+            error = nil
+            return true
+        } catch {
+            pendingConversation = nil
+            self.error = "Could not join the channel. Try again."
+            return false
+        }
+    }
+
+    func openQuery(_ nick: String, networkID: String) async -> Bool {
+        let nick = nick.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !nick.isEmpty else { return false }
+        pendingConversation = (networkID, nick, .directMessage)
+        do {
+            try await service.openQuery(nick, on: networkID)
+            selectPendingConversation()
+            error = nil
+            return true
+        } catch {
+            pendingConversation = nil
+            self.error = "Could not open the direct message. Try again."
+            return false
+        }
+    }
+
+    private func selectPendingConversation() {
+        guard let pending = pendingConversation,
+              let network = snapshot.networks.first(where: { $0.id == pending.networkID }),
+              let buffer = network.buffers.first(where: {
+                  $0.kind == pending.kind && $0.name.caseInsensitiveCompare(pending.name) == .orderedSame
+              }) else { return }
+        selection = buffer.id
+        pendingConversation = nil
+    }
+
+    func part() async {
+        guard let bufferID = selection, selectedBuffer?.kind == .channel else { return }
+        do {
+            try await service.part(bufferID)
+            if selection == bufferID { selection = nil }
+            error = nil
+        } catch {
+            self.error = "Could not leave the channel. Try again."
+        }
+    }
+
+    func react(_ reaction: ChannelReaction, messageID: String?, bufferID: String) async {
+        guard let messageID else { return }
+        do {
+            if reaction.selected {
+                try await service.removeReaction(reaction.emoji, messageID: messageID, in: bufferID)
+            } else {
+                try await service.addReaction(reaction.emoji, messageID: messageID, in: bufferID)
+            }
+        } catch {
+            self.error = "Could not update the reaction. Try again."
+        }
+    }
+
+    func loadOlder(_ bufferID: String) async {
+        guard !loadingOlder else { return }
+        loadingOlder = true
+        defer { loadingOlder = false }
+        do {
+            try await service.loadOlder(in: bufferID)
+        } catch {
+            self.error = "Could not load earlier messages. Try again."
         }
     }
 
@@ -49,26 +151,6 @@ final class ChannelsViewModel {
             try await service.markRead(bufferID)
         } catch {
             self.error = "Could not mark the conversation as read."
-        }
-    }
-
-    func react(_ reaction: ChannelReaction, lineID: String) async {
-        guard let bufferID = selection else { return }
-        do {
-            try await service.react(reaction.emoji, to: lineID, in: bufferID)
-        } catch {
-            self.error = "Could not update the reaction. Try again."
-        }
-    }
-
-    func loadOlder() async {
-        guard let bufferID = selection, !loadingOlder else { return }
-        loadingOlder = true
-        defer { loadingOlder = false }
-        do {
-            try await service.loadOlder(in: bufferID)
-        } catch {
-            self.error = "Could not load earlier messages. Try again."
         }
     }
 }

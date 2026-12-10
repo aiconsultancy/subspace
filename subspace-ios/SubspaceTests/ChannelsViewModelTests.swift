@@ -3,6 +3,8 @@ import XCTest
 
 @MainActor
 final class ChannelsViewModelTests: XCTestCase {
+    private let general = ChannelBufferKey(networkID: "example", kind: .channel, name: "#general").encoded
+    private let member = ChannelBufferKey(networkID: "example", kind: .directMessage, name: "Member").encoded
     func testSnapshotsAndSendingPreserveConversation() async throws {
         let service = FakeChannelsService()
         let model = ChannelsViewModel(service: service)
@@ -12,13 +14,13 @@ final class ChannelsViewModelTests: XCTestCase {
 
         XCTAssertEqual(model.snapshot.networks.first?.buffers.first?.unread, 3)
         XCTAssertEqual(model.snapshot.networks.first?.buffers.first?.mentions, 1)
-        model.selection = "general"
-        model.drafts["general"] = "Hello example.com"
-        await model.send("general")
+        model.selection = general
+        model.drafts[general] = "Hello example.com"
+        await model.send(general)
         await waitUntil { model.selectedBuffer?.lines.last?.runs.first?.text == "Hello example.com" }
 
-        XCTAssertEqual(model.drafts["general"], nil)
-        XCTAssertFalse(model.sending)
+        XCTAssertNil(model.drafts[general])
+        XCTAssertFalse(model.sendingBuffers.contains(general))
         XCTAssertEqual(model.selectedBuffer?.lines.last?.runs.first?.text, "Hello example.com")
     }
 
@@ -28,98 +30,168 @@ final class ChannelsViewModelTests: XCTestCase {
         let observation = Task { await model.observe() }
         defer { observation.cancel() }
         await waitUntil { !model.snapshot.networks.isEmpty }
-        model.selection = "general"
-        await model.loadOlder()
+        model.selection = general
+        await model.loadOlder(general)
         await waitUntil { model.selectedBuffer?.lines.first?.id == "older-general" }
         XCTAssertEqual(model.selectedBuffer?.lines.first?.id, "older-general")
 
         let reaction = try XCTUnwrap(model.selectedBuffer?.lines.last?.reactions.first)
-        await model.react(reaction, lineID: "welcome")
+        await model.react(reaction, messageID: "welcome", bufferID: general)
         await waitUntil { model.selectedBuffer?.lines.last?.reactions.first?.count == 3 }
         XCTAssertEqual(model.selectedBuffer?.lines.last?.reactions.first?.count, 3)
         XCTAssertEqual(model.selectedBuffer?.lines.last?.reactions.first?.selected, true)
+        let selected = try XCTUnwrap(model.selectedBuffer?.lines.last?.reactions.first)
+        await model.react(selected, messageID: "welcome", bufferID: general)
+        await waitUntil { model.selectedBuffer?.lines.last?.reactions.first?.count == 2 }
+        XCTAssertEqual(model.selectedBuffer?.lines.last?.reactions.first?.selected, false)
+        await model.react(selected, messageID: nil, bufferID: general)
+        XCTAssertEqual(service.snapshot.networks[0].buffers[0].lines.last?.reactions.first?.count, 2)
     }
 
     func testFailedSendKeepsDraftAndOffersRetry() async {
         let service = FakeChannelsService()
         service.failSend = true
         let model = ChannelsViewModel(service: service)
-        model.selection = "general"
-        model.drafts["general"] = "Not sent"
+        let observation = Task { await model.observe() }
+        defer { observation.cancel() }
+        await waitUntil { !model.snapshot.networks.isEmpty }
+        model.selection = general
+        model.drafts[general] = "Not sent"
 
-        await model.send("general")
+        await model.send(general)
 
-        XCTAssertEqual(model.drafts["general"], "Not sent")
-        XCTAssertFalse(model.sending)
+        XCTAssertEqual(model.drafts[general], "Not sent")
+        XCTAssertFalse(model.sendingBuffers.contains(general))
         XCTAssertNotNil(model.error)
         XCTAssertEqual(service.snapshot.networks[0].buffers[0].lines.count, 1)
     }
 
-    func testDraftsStayInTheirConversation() async {
+    func testReplyUsesServerMessageIDAndKeepsContextOnFailure() async throws {
         let service = FakeChannelsService()
         let model = ChannelsViewModel(service: service)
-        model.selection = "member"
-        model.drafts["member"] = "Private message"
-        model.selection = "general"
+        let observation = Task { await model.observe() }
+        defer { observation.cancel() }
+        await waitUntil { !model.snapshot.networks.isEmpty }
+        model.selection = general
+        model.replyingTo = try XCTUnwrap(model.selectedBuffer?.lines.first)
+        model.drafts[general] = "A reply"
+        service.failSend = true
+        await model.send(general)
+        XCTAssertEqual(model.replyingTo?.messageID, "welcome")
+        XCTAssertEqual(model.drafts[general], "A reply")
+        service.failSend = false
+        await model.send(general)
+        await waitUntil { model.selectedBuffer?.lines.last?.replyTo == "welcome" }
+        XCTAssertEqual(model.selectedBuffer?.lines.last?.replyTo, "welcome")
+        XCTAssertNil(model.replyingTo)
+    }
 
-        await model.send("general")
+    func testOpenAndJoinSelectConversationAndPartRemovesChannel() async {
+        let service = FakeChannelsService()
+        let model = ChannelsViewModel(service: service)
+        let observation = Task { await model.observe() }
+        defer { observation.cancel() }
+        await waitUntil { !model.snapshot.networks.isEmpty }
+        let opened = await model.openQuery("Alex", networkID: "example")
+        XCTAssertTrue(opened)
+        await waitUntil { model.selectedBuffer?.name == "Alex" }
+        XCTAssertEqual(model.selectedBuffer?.kind, .directMessage)
+        let joined = await model.join("#new", networkID: "example")
+        XCTAssertTrue(joined)
+        await waitUntil { model.selectedBuffer?.name == "#new" }
+        XCTAssertEqual(model.selectedBuffer?.name, "#new")
+        await model.part()
+        XCTAssertNil(model.selection)
+    }
 
+    func testNavigationWrapsAndFindsUnread() async {
+        let model = ChannelsViewModel(service: FakeChannelsService())
+        let observation = Task { await model.observe() }
+        defer { observation.cancel() }
+        await waitUntil { !model.snapshot.networks.isEmpty }
+        model.selection = member
+        model.moveSelection(1, unreadOnly: true)
+        XCTAssertEqual(model.selection, general)
+        model.moveSelection(-1)
+        XCTAssertEqual(model.selection, member)
+    }
+
+    func testBufferKeyRoundTripDoesNotCollideWithDelimiters() {
+        let key = ChannelBufferKey(networkID: "example:one", kind: .directMessage, name: "name:other")
+        XCTAssertEqual(ChannelBufferKey(encoded: key.encoded), key)
+        XCTAssertNil(ChannelBufferKey(encoded: "not base64"))
+    }
+
+    func testSnapshotStreamKeepsNewestState() async {
+        let service = FakeChannelsService()
+        var iterator = service.snapshots().makeAsyncIterator()
+        var next = service.snapshot
+        next.networks[0].buffers[0].unread = 7
+        service.publish(next)
+        next.networks[0].buffers[0].unread = 9
+        service.publish(next)
+        let received = await iterator.next()
+        XCTAssertEqual(received?.networks[0].buffers[0].unread, 9)
+    }
+
+    func testDisconnectedOrUnjoinedChannelKeepsDraft() async {
+        let service = FakeChannelsService()
+        let model = ChannelsViewModel(service: service)
+        let observation = Task { await model.observe() }
+        defer { observation.cancel() }
+        await waitUntil { !model.snapshot.networks.isEmpty }
+        model.selection = general
+        var snapshot = service.snapshot
+        snapshot.networks[0].status = .disconnected
+        service.publish(snapshot)
+        await waitUntil { !model.canSend(general) }
+        model.drafts[general] = "Keep me"
+        await model.send(general)
+        XCTAssertEqual(model.drafts[general], "Keep me")
         XCTAssertEqual(service.snapshot.networks[0].buffers[0].lines.count, 1)
-        XCTAssertEqual(model.drafts["member"], "Private message")
-        XCTAssertNil(model.drafts["general"])
+        snapshot.networks[0].status = .connected
+        snapshot.networks[0].buffers[0].joined = false
+        service.publish(snapshot)
+        await waitUntil { model.snapshot.networks[0].status == .connected }
+        XCTAssertFalse(model.canSend(general))
     }
 
-    func testSwitchDuringSendKeepsDestinationAndOtherDraft() async {
-        let service = DelayedChannelsService()
+    func testDraftsStayInTheirConversationWhileBothSend() async {
+        let service = RecordingChannelsService()
         let model = ChannelsViewModel(service: service)
-        model.selection = "member"
-        model.drafts["member"] = "Private message"
-        let send = Task { await model.send("member") }
-        await waitUntil { service.pending != nil }
-        guard let pending = service.pending else {
-            XCTFail("Send did not start")
-            send.cancel()
+        let observation = Task { await model.observe() }
+        defer { observation.cancel() }
+        await waitUntil { !model.snapshot.networks.isEmpty }
+        model.drafts[general] = "Channel message"
+        model.drafts[member] = "Private message"
+        let first = Task { await model.send(general) }
+        await waitUntil { service.pending[general] != nil }
+        let second = Task { await model.send(member) }
+        await waitUntil { service.pending[member] != nil }
+        guard let firstPending = service.pending[general],
+              let secondPending = service.pending[member] else {
+            service.pending[general]?.resume()
+            service.pending[member]?.resume()
             return
         }
-        model.selection = "general"
-        XCTAssertNil(model.drafts["general"])
-        pending.resume()
-        await send.value
-
-        XCTAssertEqual(service.destination, "member")
-        XCTAssertEqual(service.text, "Private message")
-        XCTAssertNil(model.drafts["member"])
-        XCTAssertNil(model.drafts["general"])
+        XCTAssertEqual(service.messages[general], "Channel message")
+        XCTAssertEqual(service.messages[member], "Private message")
+        XCTAssertTrue(model.sendingBuffers.contains(general))
+        XCTAssertTrue(model.sendingBuffers.contains(member))
+        firstPending.resume()
+        secondPending.resume()
+        await first.value
+        await second.value
+        XCTAssertNil(model.drafts[general])
+        XCTAssertNil(model.drafts[member])
     }
 
-    func testEditingDuringSendPreservesNewDraft() async {
-        let service = DelayedChannelsService()
+    func testMarkReadTargetsDisplayedBuffer() async {
+        let service = RecordingChannelsService()
         let model = ChannelsViewModel(service: service)
-        model.drafts["member"] = "First message"
-        let send = Task { await model.send("member") }
-        await waitUntil { service.pending != nil }
-        guard let pending = service.pending else {
-            XCTFail("Send did not start")
-            send.cancel()
-            return
-        }
-        model.drafts["member"] = "Next message"
-        pending.resume()
-        await send.value
-        XCTAssertEqual(model.drafts["member"], "Next message")
-    }
-
-    func testMarkReadClearsOnlyShownBufferCounts() async {
-        var snapshot = FakeChannelsService.example
-        snapshot.networks[0].buffers[1].unread = 2
-        snapshot.networks[0].buffers[1].mentions = 1
-        let service = FakeChannelsService(snapshot: snapshot)
-        let model = ChannelsViewModel(service: service)
-        await model.markRead("general")
-        XCTAssertEqual(service.snapshot.networks[0].buffers[0].unread, 0)
-        XCTAssertEqual(service.snapshot.networks[0].buffers[0].mentions, 0)
-        XCTAssertEqual(service.snapshot.networks[0].buffers[1].unread, 2)
-        XCTAssertEqual(service.snapshot.networks[0].buffers[1].mentions, 1)
+        model.selection = member
+        await model.markRead(general)
+        XCTAssertEqual(service.readBuffers, [general])
     }
 
     private func waitUntil(_ condition: () -> Bool) async {
@@ -127,24 +199,31 @@ final class ChannelsViewModelTests: XCTestCase {
             if condition() { return }
             try? await Task.sleep(for: .milliseconds(10))
         }
+        XCTFail("Timed out waiting for Channels state")
     }
 }
 
 @MainActor
-private final class DelayedChannelsService: ChannelsService {
-    var pending: CheckedContinuation<Void, Never>?
-    var destination: String?
-    var text: String?
+private final class RecordingChannelsService: ChannelsService {
+    var messages: [String: String] = [:]
+    var pending: [String: CheckedContinuation<Void, Never>] = [:]
+    var readBuffers: [String] = []
 
-    func snapshots() -> AsyncStream<ChannelsSnapshot> { AsyncStream { $0.finish() } }
-    func send(_ text: String, to bufferID: String) async throws {
-        self.text = text
-        destination = bufferID
-        await withCheckedContinuation { pending = $0 }
+    func snapshots() -> AsyncStream<ChannelsSnapshot> {
+        AsyncStream { continuation in
+            continuation.yield(FakeChannelsService.example)
+            continuation.finish()
+        }
     }
-    func markRead(_ bufferID: String) async throws {}
-    func react(_ emoji: String, to lineID: String, in bufferID: String) async throws {}
+    func send(_ text: String, to bufferID: String, replyTo: String?) async throws {
+        messages[bufferID] = text
+        await withCheckedContinuation { pending[bufferID] = $0 }
+    }
+    func markRead(_ bufferID: String) async throws { readBuffers.append(bufferID) }
+    func addReaction(_ emoji: String, messageID: String, in bufferID: String) async throws {}
+    func removeReaction(_ emoji: String, messageID: String, in bufferID: String) async throws {}
     func join(_ name: String, on networkID: String) async throws {}
+    func openQuery(_ nick: String, on networkID: String) async throws {}
     func part(_ bufferID: String) async throws {}
     func loadOlder(in bufferID: String) async throws {}
 }

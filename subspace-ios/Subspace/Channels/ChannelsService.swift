@@ -26,28 +26,66 @@ struct ChannelReaction: Identifiable, Sendable, Equatable {
 }
 
 struct ChannelLine: Identifiable, Sendable, Equatable {
+    // `id` is the core's local sequence identity. Only `messageID` is valid
+    // as an IRC reply or reaction target.
     var id: String
     var author: String
     var runs: [ChannelRun]
     var reactions: [ChannelReaction] = []
-    var replyCount = 0
+    var messageID: String?
+    var replyTo: String?
 }
 
-struct ChannelBuffer: Identifiable, Sendable, Equatable {
-    enum Kind: Sendable, Equatable { case channel, directMessage }
-    var id: String
-    var name: String
+// The ID has three dot-separated base64 UTF-8 fields: network ID, target kind,
+// and target name. Base64 never contains a dot, so decoding is unambiguous.
+struct ChannelBufferKey: Hashable, Sendable {
+    enum Kind: String, Sendable { case server, channel, directMessage }
+    var networkID: String
     var kind: Kind
+    var name: String
+
+    var encoded: String {
+        [networkID, kind.rawValue, name]
+            .map { Data($0.utf8).base64EncodedString() }
+            .joined(separator: ".")
+    }
+
+    init(networkID: String, kind: Kind, name: String) {
+        self.networkID = networkID
+        self.kind = kind
+        self.name = name
+    }
+
+    init?(encoded: String) {
+        let fields = encoded.split(separator: ".", omittingEmptySubsequences: false)
+        guard fields.count == 3 else { return nil }
+        let parts = fields.compactMap { Data(base64Encoded: String($0)).flatMap { String(data: $0, encoding: .utf8) } }
+        guard parts.count == 3, let kind = Kind(rawValue: parts[1]) else { return nil }
+        self.init(networkID: parts[0], kind: kind, name: parts[2])
+    }
+}
+
+enum ChannelHistoryState: Sendable, Equatable { case idle, loading, complete }
+enum ChannelConnectionStatus: Sendable, Equatable { case disconnected, connecting, registering, connected, reconnecting, failed }
+
+struct ChannelBuffer: Identifiable, Sendable, Equatable {
+    typealias Kind = ChannelBufferKey.Kind
+    var key: ChannelBufferKey
+    var id: String { key.encoded }
+    var name: String { key.name }
+    var kind: Kind { key.kind }
     var unread: Int
     var mentions: Int
     var lines: [ChannelLine]
-    var hasOlder: Bool
+    var historyState: ChannelHistoryState
+    var joined: Bool
 }
 
 struct ChannelNetwork: Identifiable, Sendable, Equatable {
     var id: String
     var name: String
     var buffers: [ChannelBuffer]
+    var status: ChannelConnectionStatus
 }
 
 struct ChannelsSnapshot: Sendable, Equatable {
@@ -58,11 +96,15 @@ struct ChannelsSnapshot: Sendable, Equatable {
 protocol ChannelsService: AnyObject {
     // A core callback may arrive on any thread; the adapter must bridge it
     // into this stream. Consumers always apply snapshots on the main actor.
+    // The consumer needs the latest complete state, not an event backlog.
+    // Adapters and fakes use bufferingNewest(1).
     func snapshots() -> AsyncStream<ChannelsSnapshot>
-    func send(_ text: String, to bufferID: String) async throws
-    func markRead(_ bufferID: String) async throws
-    func react(_ emoji: String, to lineID: String, in bufferID: String) async throws
+    func send(_ text: String, to bufferID: String, replyTo: String?) async throws
+    func addReaction(_ emoji: String, messageID: String, in bufferID: String) async throws
+    func removeReaction(_ emoji: String, messageID: String, in bufferID: String) async throws
     func join(_ name: String, on networkID: String) async throws
+    func openQuery(_ nick: String, on networkID: String) async throws
     func part(_ bufferID: String) async throws
     func loadOlder(in bufferID: String) async throws
+    func markRead(_ bufferID: String) async throws
 }
