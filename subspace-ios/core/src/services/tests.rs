@@ -400,3 +400,19 @@ async fn a_deleted_comment_is_flagged_and_its_empty_body_is_kept_empty() {
     assert!(detail.comments[0].deleted);
     assert!(detail.comments[0].body.is_empty());
 }
+
+#[tokio::test]
+async fn a_comment_reports_how_many_replies_it_has() {
+    let comment = r#"{"id":"comment-3","issueId":"issue-1","parentCommentId":null,"body":"Question","version":1,"actualAuthor":{"userId":"user-1","displayName":"Ada","isFormerMember":false,"kind":"human","agent":null},"createdAt":"2026-11-01T12:00:00Z","displayCreatedAt":"2026-11-01T12:00:00Z","editedAt":null,"deletedAt":null,"resolved":false,"resolvedBy":null,"resolvedAt":null,"replyCount":3,"hasReplies":true,"provenance":null,"relayedCrew":null}"#;
+    let response = leak(format!(
+        "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{}",
+        ISSUE.replace(r#""items":[]"#, &format!(r#""items":[{comment}]"#))
+    ));
+    let (client, _) = client(response).await;
+    let detail = client
+        .issue_detail("SUB-1".into(), Cancellation::new())
+        .await
+        .unwrap();
+    assert_eq!(detail.comments[0].reply_count, 3);
+    assert!(!detail.comments[0].deleted);
+}
