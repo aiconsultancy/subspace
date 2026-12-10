@@ -26,7 +26,7 @@ Physical iPhone and iPad, a test deployment with Headscale.
 
 ## Work
 
-- [ ] Run A-01 to A-14 and record the results here.
+- [ ] Run A-01 to A-19 and record the results here.
 
 ## Acceptance and verification
 

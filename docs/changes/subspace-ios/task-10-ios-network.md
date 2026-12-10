@@ -47,7 +47,7 @@ clients, before the Swift work depends on them.
 
 ## Acceptance and verification
 
-- [ ] A-01, A-02 and A-05 on a device.
+- [ ] A-01 and A-02 on a device. A-05 on the simulator with fakes (a fake API returns 401 over the existing network) and on a device.
 - [ ] Desktop's embedded network still works against a live libtailscale endpoint (moved from task 08).
 
 ## Evidence

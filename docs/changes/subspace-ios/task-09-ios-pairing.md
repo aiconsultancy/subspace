@@ -47,7 +47,7 @@ are stated once, in REQ-04 of the specification; these rules apply them.
 
 ## Acceptance and verification
 
-- [ ] Unit tests with a fake API; A-03, A-04, A-11, A-15 and A-16 on the simulator; A-19 with task 10.
+- [ ] Unit tests with a fake API; A-03, A-04, A-11, A-15, A-16 and A-17 on the simulator; A-19 with task 10.
 
 ## Evidence
 
