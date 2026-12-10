@@ -549,6 +549,26 @@ final class PairingModelTests: XCTestCase {
         XCTAssertNotNil(try store.loadPendingRecord())
     }
 
+    func testAbandoningAnAttemptWhoseRecordIsGoneShowsWhatTheStoreHolds() async throws {
+        let service = FakePairingService(
+            redeemOutcomes: [.definiteRefusal(statusCode: 400, apiDate: baseNow)],
+            defaultConfirmOutcome: .definiteRefusal(statusCode: 401, apiDate: baseNow)
+        )
+        let (model, _, store, _, _, _) = makeHarness(service: service, monotonicStep: .seconds(500))
+        await model.openLink(makeLink())
+        guard case .unresolved = model.state else {
+            return XCTFail("Expected unresolved state, got \(model.state)")
+        }
+        // Another scene ended the attempt meanwhile.
+        try store.deletePendingRecord()
+
+        await model.abandonAfterAdministratorConfirmation()
+
+        guard case .unpaired = model.state else {
+            return XCTFail("Expected unpaired state, got \(model.state)")
+        }
+    }
+
     func testASettledBadRequestCanBeAbandonedOnceAnAdministratorConfirms() async throws {
         // A 400 settles the invite; /me keeps answering a plain 401, so the budget runs out.
         let service = FakePairingService(

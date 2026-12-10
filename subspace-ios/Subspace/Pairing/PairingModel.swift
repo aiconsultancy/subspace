@@ -473,7 +473,10 @@ final class PairingModel {
     /// Its key stays listed until a later pairing is confirmed; the record and invite go.
     func abandonAfterAdministratorConfirmation() async {
         guard case .unresolved = state, activeAttempt == nil, !isUnpairing, pendingCleanup == nil else { return }
-        guard case .success(let stored) = readPendingRecord(), let record = stored, !isConcluded(record) else {
+        guard case .success(let stored) = readPendingRecord() else { return }
+        guard let record = stored, !isConcluded(record) else {
+            // The attempt ended while stopped; show what the store now holds, as Check again does.
+            restoreOrFailUnpaired(nil)
             return
         }
         await startAttempt { model, token in
