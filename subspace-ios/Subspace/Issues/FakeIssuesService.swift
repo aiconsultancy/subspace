@@ -462,6 +462,12 @@ public final class FakeIssuesService: IssuesService, @unchecked Sendable {
         return stream
     }
 
+    public func catalogue() async throws -> IssueCatalogue {
+        lock.withLock {
+            IssueCatalogue(projects: projectsStorage, assignees: peopleStorage, currentUser: currentUserStorage)
+        }
+    }
+
     public func listIssues(
         tab: IssueListTab,
         filters: IssueFilters
@@ -483,9 +489,6 @@ public final class FakeIssuesService: IssuesService, @unchecked Sendable {
                 .count
             return IssueListResponse(
                 groups: groups,
-                projects: projectsStorage,
-                assignees: peopleStorage,
-                currentUser: currentUserStorage,
                 myIssuesCount: myCount,
                 hiddenSubissuesCount: nil
             )

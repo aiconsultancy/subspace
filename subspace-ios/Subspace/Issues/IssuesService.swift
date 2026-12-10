@@ -1,27 +1,29 @@
 import Foundation
 
-/// Initial grouped list snapshot returned by `IssuesService.listIssues`,
-/// combining `GET /api/v1/issues/groups`, projects, members and caller identity.
-public struct IssueListResponse: Equatable, Sendable {
-    public let groups: [IssueGroup]
+public struct IssueCatalogue: Equatable, Sendable {
     public let projects: [IssueProject]
     public let assignees: [IssuePerson]
     public let currentUser: IssuePerson
+
+    public init(projects: [IssueProject], assignees: [IssuePerson], currentUser: IssuePerson) {
+        self.projects = projects
+        self.assignees = assignees
+        self.currentUser = currentUser
+    }
+}
+
+/// Initial grouped list snapshot returned by `IssuesService.listIssues`.
+public struct IssueListResponse: Equatable, Sendable {
+    public let groups: [IssueGroup]
     public let myIssuesCount: Int?
     public let hiddenSubissuesCount: Int?
 
     public init(
         groups: [IssueGroup],
-        projects: [IssueProject],
-        assignees: [IssuePerson],
-        currentUser: IssuePerson,
         myIssuesCount: Int? = nil,
         hiddenSubissuesCount: Int? = nil
     ) {
         self.groups = groups
-        self.projects = projects
-        self.assignees = assignees
-        self.currentUser = currentUser
         self.myIssuesCount = myIssuesCount
         self.hiddenSubissuesCount = hiddenSubissuesCount
     }
@@ -178,7 +180,10 @@ public enum IssueServiceError: Error, Equatable, Sendable {
 /// Service contract matching the shared Rust core (`subspace-issues-core` and `subspace-api-client`).
 /// Adapters must throw `CancellationError` when `Task.isCancelled`.
 public protocol IssuesService: Sendable {
-    /// Reads grouped issues, visible projects, assignable people and the signed-in member.
+    /// Reads visible projects, assignable people and the signed-in member.
+    func catalogue() async throws -> IssueCatalogue
+
+    /// Reads grouped issues.
     func listIssues(
         tab: IssueListTab,
         filters: IssueFilters

@@ -38,6 +38,16 @@ private final class DelayedListService: IssuesService, @unchecked Sendable {
         continuation?.resume()
     }
 
+    func catalogue() async throws -> IssueCatalogue {
+        let catalogue = try await base.catalogue()
+        let excluded = lock.withLock { excludedProjectID }
+        return IssueCatalogue(
+            projects: catalogue.projects.filter { $0.id != excluded },
+            assignees: catalogue.assignees,
+            currentUser: catalogue.currentUser
+        )
+    }
+
     func listIssues(tab: IssueListTab, filters: IssueFilters) async throws -> IssueListResponse {
         let cancelled = lock.withLock {
             let value = cancelList
@@ -59,8 +69,7 @@ private final class DelayedListService: IssuesService, @unchecked Sendable {
             return group
         }
         return IssueListResponse(
-            groups: groups, projects: response.projects.filter { $0.id != excluded },
-            assignees: response.assignees, currentUser: response.currentUser,
+            groups: groups,
             myIssuesCount: response.myIssuesCount, hiddenSubissuesCount: response.hiddenSubissuesCount
         )
     }
@@ -114,6 +123,7 @@ private final class DelayedWriteService: IssuesService, @unchecked Sendable {
             lock.withLock { pending = continuation }
         }
     }
+    func catalogue() async throws -> IssueCatalogue { try await base.catalogue() }
     func listIssues(tab: IssueListTab, filters: IssueFilters) async throws -> IssueListResponse {
         try await base.listIssues(tab: tab, filters: filters)
     }
@@ -141,6 +151,15 @@ private final class DelayedWriteService: IssuesService, @unchecked Sendable {
 
 @MainActor
 final class IssuesTests: XCTestCase {
+    func testCatalogueLoadsEvenWhenIssueListFails() async {
+        let service = FakeIssuesService.sample()
+        service.setNextListFailure(.network)
+        let model = IssuesListViewModel(service: service)
+        await model.load()
+        XCTAssertFalse(model.projects.isEmpty)
+        XCTAssertEqual(model.fullScreenFailure, .network)
+    }
+
     func testCancelledInitialListLoadReturnsToIdle() async {
         let service = DelayedListService()
         service.cancelNextList()
@@ -421,7 +440,7 @@ final class IssuesTests: XCTestCase {
 
     func testSampleDataUsesExampleDotComIdentitiesOnly() async throws {
         let service = FakeIssuesService.sample()
-        let response = try await service.listIssues(tab: .all, filters: IssueFilters())
+        let response = try await service.catalogue()
         XCTAssertTrue(response.currentUser.displayName.hasSuffix("@example.com"))
         for person in response.assignees {
             XCTAssertTrue(
@@ -593,7 +612,7 @@ final class IssuesTests: XCTestCase {
 
     func testDetailViewModelReadsMarkdownDisplaysStagedDraftsAndHandlesComments() async throws {
         let service = FakeIssuesService.sample()
-        let listResponse = try await service.listIssues(tab: .all, filters: IssueFilters())
+        let listResponse = try await service.catalogue()
         var lastUpdated: IssueDetail?
         let detailVM = IssueDetailViewModel(
             issueId: "issue-sub-101",
@@ -795,7 +814,7 @@ final class IssuesTests: XCTestCase {
         XCTAssertFalse(createVM.canSubmit)
 
         let service = FakeIssuesService.sample()
-        let listRes = try await service.listIssues(tab: .active, filters: IssueFilters())
+        let listRes = try await service.catalogue()
         let writableCreateVM = IssueCreateViewModel(
             service: service,
             projects: listRes.projects,

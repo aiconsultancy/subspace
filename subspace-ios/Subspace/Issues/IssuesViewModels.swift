@@ -167,20 +167,22 @@ public final class IssuesListViewModel {
         let revision = listRevision
         status = .loading
         do {
+            let catalogue = try await service.catalogue()
+            guard revision == listRevision else { return }
+            projects = catalogue.projects
+            assignees = catalogue.assignees
+            currentUser = catalogue.currentUser
             let response = try await service.listIssues(tab: tab, filters: filters)
             guard revision == listRevision else { return }
             groups = response.groups
-            projects = response.projects
-            assignees = response.assignees
-            currentUser = response.currentUser
             myIssuesCount = response.myIssuesCount
             hiddenSubissuesCount = response.hiddenSubissuesCount
             lastReadAt = now
             hasLoadedContent = true
             status = .idle
             if let active = activeDetailViewModelStorage {
-                active.projects = response.projects
-                active.assignees = response.assignees
+                active.projects = catalogue.projects
+                active.assignees = catalogue.assignees
             }
         } catch is CancellationError {
             guard revision == listRevision else { return }
