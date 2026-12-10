@@ -71,7 +71,9 @@ See the [Framework glossary](subspace-framework/docs/glossary.md) and
 - Keep changes small and focused. Include tests for changed behaviour and run
   the relevant project checks before reporting work as done.
 - Use conventional commits (`type(scope)!: summary`), one logical change per
-  commit. Work on a branch.
+  commit. Work on a branch. After resolving rebase conflicts, inspect
+  `git diff origin/main..HEAD` on every conflicted file (and compare
+  `git range-diff`) to confirm none of `main`'s changes or tests were dropped.
 - Release Please owns release versions and changelogs. Never bump a version,
   edit a release changelog or tag a release by hand.
   [Release Please configuration](release-please-config.json)
@@ -265,8 +267,10 @@ count, and any critical or high findings still need resolution.
 
 ### Run and record the reviews
 
-- Give each reviewer the pinned diff, plus the files in a clean checkout or
-  snapshot of the PR head when the method allows. Disable external diff tools
+- Give each reviewer the pinned diff, and whenever the review method supports
+  file access always provide a clean detached checkout or snapshot of the PR
+  head alongside it, even for small pull requests. Reserve diff-only material
+  strictly for methods without file access. Disable external diff tools
   and text conversion when preparing a Git diff. Have a person inspect any binary or submodule changes the
   reviewers cannot read. Check for secrets before sharing review material.
 - Every review runs in a fresh, isolated, read-only session that runs no hooks
@@ -277,7 +281,9 @@ count, and any critical or high findings still need resolution.
 - Record every review that runs under **Reviews**, one row per review run,
   including any that is not clear. A P0 or P1 from any review must be fixed or refuted before merging,
   whichever model clears later.
-- Verify each model and effort from the launch settings or session output.
+- Verify each model and actual reasoning effort from the launch settings or
+  session output; do not count a review whose effort could not be confirmed at
+  or above medium.
   Under **Reviews**, record the model, effort, method, target branch, merge base,
   head, reviewed range, verdict and how each finding was resolved. Check review
   text for secrets before posting it. Flag changes to agent instructions, hooks,
@@ -292,7 +298,10 @@ count, and any critical or high findings still need resolution.
   finding with its fix commit, the reason for leaving it open, or a link to
   the issue tracking separate work. Once the remaining P2 and P3 findings
   have a recorded decision, complete the merge checks below.
-- Have both reviews cover any changes to the reviewed diff. Run full reviews
+- Have both reviews cover any changes to the reviewed diff. On a delta review,
+  remember that `-` lines in a delta diff come from the prior reviewed head,
+  not the target branch; verify target-branch behaviour against the clean
+  checkout or full diff before claiming a regression against `main`. Run full reviews
   after a rebase or rewrite that changes commit trees, or when the target
   branch or merge base changes. For a metadata-only rewrite, where commit trees
   are unchanged, carry each review's verdict forward separately: a fresh,
@@ -303,8 +312,11 @@ count, and any critical or high findings still need resolution.
   conditions. If no such model is available, a person compares the commit trees
   with `git`. Record the verification against the new head.
 - Immediately before merging, confirm both clear verdicts cover the current
-  head, target branch and merge base, and that project checks pass. When
-  merging with `gh`, use `--match-head-commit` with the reviewed head.
+  head, target branch and merge base, and that project checks pass. Check that
+  the pull request is `MERGEABLE` (a `DIRTY` pull request runs no CI) and not
+  a draft: when using `gh`, run `gh pr ready` without swallowing errors and
+  confirm `isDraft` is `false` before calling `gh pr merge` with
+  `--match-head-commit` set to the reviewed head.
 
 ### Optional review helper
 
