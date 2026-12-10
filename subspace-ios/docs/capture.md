@@ -34,15 +34,16 @@ wider than 1600 px with `sips`. It creates or reuses the dedicated
 the app before each run. Because those two capture simulators are shared across
 all worktrees on the host, parallel lanes must serialise `make capture` under
 one host-wide lock file (`/tmp/subspace-ios-capture.lock`, for example
-`lockf -k /tmp/subspace-ios-capture.lock make capture OUT=...`). Both devices' screenshots are staged in a temporary
-folder, then added to `OUT` only when both succeed. A capture never overwrites a
-file. It refuses to start when `OUT` already holds an `iphone-*.png` or
-`ipad-*.png` file, comparing names ignoring case, and checks again just before
-it adds the files. Each file is linked into place, which fails if the name is
-taken. If that happens, the run removes only the files it created, keeps the
-staged screenshots and reports their folder. Move existing screenshots away
-before a capture. Other files in `OUT`, such as Capn specs and cards, are
-allowed.
+`lockf -k /tmp/subspace-ios-capture.lock make capture OUT=...`). Both devices'
+screenshots are staged in a temporary folder on `OUT`'s volume, beside `OUT`
+rather than inside it, then added to `OUT` only when both succeed. A capture
+never overwrites a file. It refuses to start when `OUT` already holds an
+`iphone-*.png` or `ipad-*.png` file, comparing names ignoring case, and checks
+again just before it adds the files. Each file is linked into place, which
+fails if the name is taken. If that happens, the run removes only the files it
+created, keeps the staged screenshots and reports their folder. Move existing
+screenshots away before a capture. Other files in `OUT`, such as Capn specs and
+cards, are allowed.
 Do not use these simulators for personal data. Each shot checks fixture mode and the iPad window's landscape
 orientation. The exporter strips PNG EXIF metadata, rotates an iPad image to
 landscape only when it arrives portrait (the angle comes from the orientation the
@@ -58,7 +59,8 @@ images alongside the review card.
 
 Add a `CaptureTestCase` subclass under `SubspaceUITests/Captures/` with methods
 named `test_capture_*` and call `shot("<name>", app: app)`. Add the class to
-the Capture plan's selected tests and the Smoke plan's skipped tests.
+`TestPlans/Capture.xctestplan`'s selected tests. Capture classes must stay out
+of Smoke's `selectedTests`.
 `CaptureTestCase` skips itself
 unless `SUBSPACE_CAPTURE=1` is set by `make capture`, so capture tests stay out
 of the `Unit` and `Smoke` test plans.
