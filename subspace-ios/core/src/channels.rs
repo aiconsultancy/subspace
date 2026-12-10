@@ -781,7 +781,12 @@ fn process_updates(inner: &ClientInner, updates: Vec<(Option<u64>, Update)>) {
     // echo or error line in `snapshot()`.
     // Only this thread delivers snapshots, so they arrive in order.
     let snapshot = inner.model.lock().ok().and_then(|mut model| {
-        let changed = apply_updates(&mut model, updates, Utc::now());
+        let now = Utc::now();
+        let mut changed = apply_updates(&mut model, updates, now);
+        // As Desktop's update loop: expire typing on every pass, and drop
+        // the request endings it would keep for a store this app lacks.
+        changed |= model.irc_state.expire_typing(now);
+        model.irc_state.take_endings();
         let needed = std::mem::take(&mut model.snapshot_needed);
         (changed || needed).then(|| build_snapshot(&model.irc_state, &model.reactions))
     });
@@ -1620,6 +1625,54 @@ mod tests {
             .iter()
             .find(|buffer| buffer.key == bob())
             .map(|buffer| buffer.history_state)
+    }
+
+    #[test]
+    fn the_pump_expires_typing_and_takes_request_endings() {
+        use subspace_irc_core::test_support::fixtures::at;
+        use subspace_irc_core::test_support::requests::{
+            joined, live, progress, request, room, ship,
+        };
+
+        let client = ChannelsClient::new();
+        {
+            let mut model = client.inner.model.lock().unwrap();
+            let mut state = joined(vec![ship()]);
+            live(
+                &mut state,
+                [
+                    request(&room(), "first", 1),
+                    progress(&room(), "first", "completed", 2),
+                ],
+            );
+            state.apply(
+                subspace_client_irc::Event::Typing {
+                    buffer: room(),
+                    nick: "astra".into(),
+                    state: subspace_client_irc::Typing::Active,
+                },
+                at(3),
+            );
+            model.irc_state = state;
+        }
+        super::wake_pump(&client.inner);
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let mut model = client.inner.model.lock().unwrap();
+            let typing = model
+                .irc_state
+                .buffer(&room())
+                .is_some_and(|buffer| !buffer.typing.is_empty());
+            if !typing {
+                // The pump expires typing and takes endings in one pass.
+                assert!(model.irc_state.take_endings().is_empty());
+                break;
+            }
+            drop(model);
+            assert!(Instant::now() < deadline, "typing never expired");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        client.shutdown();
     }
 
     #[test]
