@@ -5,12 +5,68 @@ Requirement coverage: REQ-07 and REQ-08.
 The shared Rust core (`subspace-mobile-core::channels`) exposes `ChannelsClient`
 and `ChannelsObserver` through UniFFI over `subspace-client-irc` and
 `subspace-irc-core`. `ChannelsClient` owns a dedicated tokio-backed IRC
-runtime and delivers `ChannelsSnapshot` updates (networks, buffers with unread
-and mention counts, markup-rendered `IrcStyledRun` transcript lines and
-reactions) to `ChannelsObserver`. Only its pump thread delivers snapshots, in
-order, including the first one for a new observer; Swift callers must hop to
-`@MainActor` before updating UI state. Creating a `ChannelsClient` throws
-`RuntimeUnavailable` if its pump thread cannot start. `NetworkPath.ExistingNetwork` maps to
+runtime.
+
+## Snapshot, changes and lines
+
+`ChannelsSnapshot` carries networks and buffer metadata only: topic, joined
+state, unread and mention counts, members, the newest line sequence and the
+history state. It never holds transcript lines. Call `snapshot()` for it.
+`newest_seq` is `None` when the buffer holds no visible lines, otherwise the
+last displayed line's identity, not a position. An arriving line's identity is
+always greater than the previous newest, so a coalesced change can keep the
+maximum.
+
+Every buffer state carries an opaque `id` from the core. Names are
+display-only: pass the `id` to `lines`, `mark_read`, `load_history`,
+`send_message`, `react`, `unreact` and `part_channel`; never identify a buffer
+by its display name. The client assigns the id the first time it meets the
+buffer and keeps it for the client's lifetime. The shared IRC client gives a
+buffer the first spelling it saw, so a channel joined as `#General` keeps its
+id when the server later echoes `#general`. The client does not follow a query
+partner's nick change for stored buffers: the renamed conversation opens a new
+buffer with a new id, and the old buffer stays until the app forgets it.
+
+`ChannelsObserver.on_change` receives coalesced `ChannelsChange` values:
+
+- `reload` means the client dropped coalesced detail. Fetch `snapshot()` and
+  every visible `lines()` window again instead of applying the change.
+- `state_changed` means the snapshot is stale, including unread and mention
+  counts.
+- `buffers` names the buffers whose lines changed, by opaque id, with each
+  one's newest line identity (`None` when empty). Intermediate entries for a
+  buffer are coalesced, so the newest identity wins. `reset` means lines were
+  inserted before the end (history, backfill or around), so refetch the
+  visible window instead of catching up with `After`. `changed_in_place`
+  means held lines changed without a new one arriving, such as a reaction, an
+  unread flag, members or a fold; refetch the visible window for that too.
+
+Typing notices are not part of the snapshot, so neither a typing update nor
+its expiry produces a change.
+
+`lines(buffer_id, anchor, limit)` returns a window of styled
+`IrcTranscriptLine` values with markup runs and reactions, in display order.
+`seq` identifies a line; it does not order the transcript, because live lines
+count up while history counts down and backfilled lines are merged by time.
+`anchor` is `newest` for the latest lines, `before: seq` to page older display
+lines, or `after: seq` to page newer ones. The window is sliced around the
+position of the anchor line in the buffer, so an insertion in the middle
+cannot shift it; an anchor no longer held, including a folded anchor line,
+returns `AnchorNotFound`. `limit` is capped at 500. Fetching a window on
+demand keeps the cost proportional to what the UI shows rather than to a
+buffer's retained history.
+
+Callbacks run in order on one delivery thread, never on the caller's thread
+and never on the main thread; Swift callers must hop to `@MainActor` before
+updating UI state. Reduction never waits for a callback: a slow observer only
+delays later callbacks, and its pending changes coalesce so the latest one
+wins. The client bounds that backlog by buffer count; beyond it, it sends a
+`reload` instead of the details. Registering an observer delivers a `reload`
+so it starts from current state, and shutdown stops delivery. Never use
+`DispatchQueue.main.sync` from a callback: the main thread may join the
+delivery thread on final release. Observers must not strongly retain their
+`ChannelsClient`. Creating a `ChannelsClient` throws `RuntimeUnavailable` if
+its runtime or either of its threads cannot start. `NetworkPath.ExistingNetwork` maps to
 direct networking; `NetworkPath.Embedded` is rejected until embedded proxy
 routing is wired.
 
@@ -32,17 +88,29 @@ certificate checks fetch nothing over the network (REQ-02). Without a CA
 fingerprint, system trust is evaluated offline: a server must send its whole
 chain. A configured CA fingerprint works only when the IRC server sends its
 self-signed root certificate in the TLS chain. A missing root and a different
-root fail closed with distinct errors, as does a hostname mismatch.
+root fail closed with distinct errors, as does a hostname mismatch. Plaintext
+IRC is refused unless the host is loopback, where the test server listens.
 Network updates carry a generation, so an event from a retired connection
-cannot restore state after its network ID is reconfigured.
+cannot restore state after its network ID is reconfigured. Configuring the
+same network ID twice is refused with `DuplicateNetworkId` and changes
+nothing.
 
 Sending checks that the network is configured and connected and that a channel
 is joined. The server buffer is not a conversation, so sending to it is refused
 with `BufferNotJoined`. The async outcome is `Sent` after a full write, `Failed` for a
 refused send, or `Uncertain` if the connection fails while the result is
 unknown. A successful write does not prove the server delivered the message.
-When the outcome arrives, `snapshot()` already holds the send's local echo or
-error line.
+When the outcome arrives, the visible `lines()` window already holds the
+send's local echo or error line.
+
+The FFI rejects channel and nick names that are empty, start with `:` or
+contain whitespace, control characters or commas. A channel key or username is
+one IRC parameter: no whitespace, no control character, no leading `:` and not
+empty when set; a realname may contain spaces but no control characters.
+Autojoin entries take the shared `#channel key` form and both parts are
+checked. `open_query` also refuses a channel-shaped target. Message text may
+contain newlines but not a bare CR or NUL. A disconnect or part reason may
+contain spaces but not CR, LF or NUL.
 
 Message text is sent as written, including a leading `/` or `//`, unless it
 starts with a known IRC command. `/me` sends an action; other commands, such
