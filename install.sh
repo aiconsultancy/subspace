@@ -23,7 +23,7 @@
 #                 one in (codex-device, codex, claude, ...). Agents need one.
 #   skills        install Subspace skills and the API's MCP server into your local
 #                 agents' user profiles (--agents claude,claude-desktop,codex,opencode
-#                 --name YOU)
+#                 --name YOU; --opencode-mcp-apps turns on OpenCode's experimental views)
 #   desktop       write the desktop app's IRC connection for this fleet
 #   ssh           open a shell on the VM, or run a command: ./install.sh ssh -- uptime
 #   status        show the VM, the fleet and its services
@@ -1345,7 +1345,7 @@ do_providers() {
 
 do_skills() {
     # Local agents (Claude Code, Claude Desktop, Codex, OpenCode) on this computer: skills, helpers and MCP.
-    local agents='' person='' agent bin=$home/bin mcp hosted paired i=0 desktop_dir
+    local agents='' person='' agent bin=$home/bin mcp hosted paired i=0 opencode_apps='' desktop_dir version
     command -v python3 >/dev/null 2>&1 || die "The skills' helpers need Python 3."
     hosted=$(python3 "$root/agent-skills/bin/subspace_token.py" --workos-mcp-url) || return 1
     paired=$(python3 "$root/agent-skills/bin/subspace_token.py" --paired-mcp-url) || return 1
@@ -1359,6 +1359,7 @@ do_skills() {
         case ${passthrough[$i]} in
             --agents) i=$((i + 1)); agents=${passthrough[$i]:-} ;;
             --name) i=$((i + 1)); person=${passthrough[$i]:-} ;;
+            --opencode-mcp-apps) opencode_apps=1 ;;
             *) die "Unknown skills option ${passthrough[$i]}." ;;
         esac
         i=$((i + 1))
@@ -1374,6 +1375,12 @@ do_skills() {
         done
         [ -d "$desktop_dir" ] && agents="$agents${agents:+,}claude-desktop"
         [ -n "$agents" ] || die "No Claude Code, Claude Desktop, Codex or OpenCode found. Pass --agents to choose."
+    fi
+    if [ -n "$opencode_apps" ]; then
+        case ,$agents, in
+            *,opencode,*) ;;
+            *) die "--opencode-mcp-apps goes with the opencode agent." ;;
+        esac
     fi
     if [ -z "$person" ] && [ -f "$home/agents.env" ]; then
         person=$(sed -n 's/^SUBSPACE_HUMAN_NAME=//p' "$home/agents.env")
@@ -1468,9 +1475,14 @@ PY
                     fi
                 fi ;;
             opencode)
-                python3 -B - "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/opencode.json" "$mcp" "$hosted" "$bin/subspace_token.py" <<'PY' ||
-import json, os, sys
-path, url, hosted, script = sys.argv[1:]
+                version=
+                if [ -n "$opencode_apps" ] && command -v opencode >/dev/null 2>&1; then
+                    version=$(opencode --version 2>/dev/null | head -n 1) || version=
+                fi
+                python3 -B - "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/opencode.json" "$mcp" "$hosted" "$bin/subspace_token.py" \
+                    "$opencode_apps" "$version" <<'PY' ||
+import json, os, re, sys
+path, url, hosted, script, apps, version = sys.argv[1:]
 config = {"$schema": "https://opencode.ai/config.json"}
 if os.path.exists(path):
     config = json.load(open(path))
@@ -1480,6 +1492,16 @@ config.setdefault("mcp", {})["subspace"] = (
     {"type": "remote", "url": url, "enabled": True,
      "headers": {"Authorization": "Bearer {env:SUBSPACE_API_TOKEN}"}}
 )
+# Opt-in only: OpenCode 2.5.0 added experimental.mcp_apps; an older OpenCode may refuse a setting it does not know.
+found = re.search(r"([0-9]+)\.([0-9]+)\.([0-9]+)", version)
+if apps and found and tuple(map(int, found.groups())) < (2, 5, 0):
+    print(f"    OpenCode {found.group(0)} has no MCP Apps setting (it needs 2.5.0 or later), so it was left off.")
+elif apps:
+    experimental = config.setdefault("experimental", {})
+    if not isinstance(experimental, dict):
+        raise SystemExit("experimental in opencode.json is not an object.")
+    experimental["mcp_apps"] = True
+    print("    Turned on OpenCode's experimental MCP Apps views (experimental.mcp_apps) for its desktop app.")
 os.makedirs(os.path.dirname(path), exist_ok=True)
 tmp = path + ".new"
 with open(tmp, "w") as handle:

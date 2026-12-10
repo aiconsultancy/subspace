@@ -970,11 +970,12 @@ function Invoke-IrcServer {
 
 function Invoke-Skills {
     # Local agents (Claude Code, Claude Desktop, Codex, OpenCode) on this PC: skills, helpers and MCP.
-    $agents = @(); $person = ''
+    $agents = @(); $person = ''; $openCodeMcpApps = $false
     for ($n = 0; $n -lt $Passthrough.Count; $n++) {
         switch ($Passthrough[$n]) {
             '--agents' { $n++; $agents = @($Passthrough[$n] -split ',' | Where-Object { $_ }) }
             '--name' { $n++; $person = $Passthrough[$n] }
+            '--opencode-mcp-apps' { $openCodeMcpApps = $true }
             default { Die "Unknown skills option $($Passthrough[$n])." }
         }
     }
@@ -985,6 +986,7 @@ function Invoke-Skills {
         if ($desktopDir -and (Test-Path -LiteralPath $desktopDir -PathType Container)) { $agents += 'claude-desktop' }
     }
     if (-not $agents.Count) { Die 'No Claude Code, Claude Desktop, Codex or OpenCode found. Pass --agents to choose.' }
+    if ($openCodeMcpApps -and $agents -notcontains 'opencode') { Die '--opencode-mcp-apps goes with the opencode agent.' }
     if ($agents -contains 'claude-desktop' -and -not $desktopDir) { Die 'Claude Desktop needs APPDATA to find its settings.' }
     # Windows ships a python.exe alias that only opens the Store, so check that it really runs.
     $python = @('py', 'python', 'python3') | Where-Object {
@@ -1118,7 +1120,20 @@ function Invoke-Skills {
                            headers = [pscustomobject]@{ Authorization = 'Bearer {env:SUBSPACE_API_TOKEN}' } }
                     }
                     $config.mcp | Add-Member -Force subspace ([pscustomobject]$server)
+                    # Opt-in only: OpenCode 2.5.0 added experimental.mcp_apps; an older OpenCode may refuse a setting it does not know.
+                    $appsNote = ''
+                    if ($openCodeMcpApps) {
+                        $version = if (Get-Command opencode -ErrorAction SilentlyContinue) { (@(Invoke-Quiet { & opencode --version }) -join ' ') } else { '' }
+                        if ($version -match '([0-9]+)\.([0-9]+)\.([0-9]+)' -and [version]$Matches[0] -lt [version]'2.5.0') {
+                            $appsNote = "OpenCode $($Matches[0]) has no MCP Apps setting (it needs 2.5.0 or later), so it was left off."
+                        } else {
+                            if (-not $config.PSObject.Properties['experimental']) { $config | Add-Member experimental ([pscustomobject]@{}) }
+                            $config.experimental | Add-Member -Force mcp_apps $true
+                            $appsNote = "Turned on OpenCode's experimental MCP Apps views (experimental.mcp_apps) for its desktop app."
+                        }
+                    }
                     [IO.File]::WriteAllText($file, ($config | ConvertTo-Json -Depth 12))
+                    if ($appsNote) { Note $appsNote }
                 } catch { Note "Could not edit opencode.json (comments?). Add mcp.subspace by hand; see agent-skills\README.md." }
             }
         }
