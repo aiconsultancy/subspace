@@ -48,7 +48,7 @@ struct ParsedPairingLink: Sendable, CustomStringConvertible, CustomDebugStringCo
     var api: String { core.api() }
     var expiresAtUnixSeconds: UInt64 { core.expiresAt() }
     var caFingerprint: String? { core.caFingerprint() }
-    var hasHeadscaleKey: Bool { core.secrets().exposeKey() != nil }
+    var hasHeadscaleKey: Bool { core.hasKey() }
 
     var host: String {
         URLComponents(string: api)?.host ?? api

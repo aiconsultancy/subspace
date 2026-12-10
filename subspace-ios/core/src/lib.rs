@@ -196,6 +196,11 @@ impl PairingLink {
         self.shared.ca_fingerprint().map(str::to_owned)
     }
 
+    /// Whether the link carries a Headscale key, without copying the key out.
+    pub fn has_key(&self) -> bool {
+        self.shared.key().is_some()
+    }
+
     /// Move directly into the iOS Keychain; do not log or persist elsewhere.
     pub fn secrets(&self) -> Arc<PairingSecrets> {
         Arc::clone(&self.secrets)
@@ -499,6 +504,7 @@ mod tests {
                 case["key"].as_str(),
                 "{name}"
             );
+            assert_eq!(parsed.has_key(), case["key"].is_string(), "{name}");
             assert_eq!(
                 parsed.is_expired(now),
                 case["expired"].as_bool().unwrap(),
