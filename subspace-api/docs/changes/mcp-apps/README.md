@@ -27,8 +27,11 @@ answer a decision that needs a person.
 ## Protocol
 
 `initialize` advertises `tools`, `resources` and
-`extensions["io.modelcontextprotocol/ui"]`. Every client receives the same
-tool list; hosts without the extension ignore the UI metadata.
+`extensions["io.modelcontextprotocol/ui"]`. Every client of the main
+listener receives the same tool list; hosts without the extension ignore the
+UI metadata. The agent listener serves no views, as fleet agents' harnesses
+render none: it advertises neither the extension nor the resource, and
+offers neither tool below.
 
 | Method                     | Result                                                             |
 | -------------------------- | ------------------------------------------------------------------ |

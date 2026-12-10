@@ -170,7 +170,7 @@ import {
   agentAuth,
   agentDirectory,
   AgentDirectory,
-  agentHiddenTools,
+  adminOnlyTools,
   agentRequestGuard,
   withoutAdminEndpoints,
   type AgentListener,
@@ -1025,11 +1025,12 @@ function routes(
 }
 
 /**
- * The agent listener's handlers: every group's, without the administrator endpoints, the
- * administrator tools or the MCP Apps view tools.
+ * The agent listener's handlers: every group's, without the administrator endpoints or tools.
+ * It provides no MCP Apps views, which fleet agents' harnesses do not render, so the MCP
+ * endpoint there offers neither the view's tools nor its resource.
  */
 export const agentHandlerLayers = () =>
-  withoutAdminEndpoints(handlerLayers(agentHiddenTools), agentApi.groups);
+  withoutAdminEndpoints(handlerLayers(adminOnlyTools), agentApi.groups);
 
 /**
  * The agent listener's routes: the same handlers and rules as the main listener, with the agent

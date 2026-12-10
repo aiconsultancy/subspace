@@ -22,7 +22,6 @@ import { Version } from "./initiative-contract";
 import { IssueQuery } from "./issue-contract";
 import { getIssue, listIssues, memberQueue } from "./issues";
 import {
-  answerTool,
   decisionUrl,
   type Envelope,
   issueUrl,
@@ -30,7 +29,6 @@ import {
   priorityLabel,
   schemaVersion,
   type ShowQuery,
-  showTool,
   type ViewName,
   viewNames,
 } from "./mcp-apps/contract";
@@ -45,8 +43,6 @@ import { PageQuery, Paragraph, Ref } from "./validation";
 
 export const viewExtension = "io.modelcontextprotocol/ui";
 export const viewMimeType = "text/html;profile=mcp-app";
-/** The tools only a host that renders the view can use, so the agent listener does not offer them. */
-export const viewTools: ReadonlySet<string> = new Set([showTool, answerTool]);
 
 // The view needs no network: it reaches Subspace only through the host's tool calls.
 const viewMeta = {
@@ -66,7 +62,9 @@ export interface McpViews {
 
 /**
  * The MCP Apps views of the listener serving a request. The main listener provides them, read
- * once at start from `config.mcpApps`; anywhere else they are null.
+ * once at start from `config.mcpApps`. Anywhere else they are off (null): the MCP endpoint offers
+ * no view tool, extension or resource, as on the agent listener, whose fleet agents' harnesses
+ * render no views.
  */
 export const McpViews = Context.Reference<McpViews | null>("subspace/McpViews", {
   defaultValue: () => null,

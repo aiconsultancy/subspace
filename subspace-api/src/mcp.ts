@@ -104,7 +104,13 @@ function receive(request: HttpServerRequest.HttpServerRequest, hidden: ReadonlyS
     const decoded = Schema.decodeUnknownResult(Message)(parsed.success);
     if (Result.isFailure(decoded)) return rpcError(null, -32600, "Invalid JSON-RPC request.", 400);
     const { method, id, params } = decoded.success;
-    const bundle = (yield* McpViews)?.bundle ?? null;
+    // Without views, as on the agent listener, the view's tools are neither listed nor callable.
+    const views = yield* McpViews;
+    const bundle = views?.bundle ?? null;
+    const served = (name: string): name is keyof typeof mcpTools =>
+      Object.hasOwn(mcpTools, name) &&
+      !hidden.has(name) &&
+      (views !== null || !mcpTools[name as keyof typeof mcpTools].view);
     if (id === undefined) {
       return method.startsWith("notifications/")
         ? HttpServerResponse.empty({ status: 202 })
@@ -124,7 +130,7 @@ function receive(request: HttpServerRequest.HttpServerRequest, hidden: ReadonlyS
     if (method === "ping") return jsonResponse(id, {});
     if (method === "tools/list") {
       const tools = Object.entries(mcpTools)
-        .filter(([name]) => !hidden.has(name))
+        .filter(([name]) => served(name))
         .map(([name, { description, inputSchema, annotations, view }]) => ({
           name,
           description,
@@ -146,15 +152,11 @@ function receive(request: HttpServerRequest.HttpServerRequest, hidden: ReadonlyS
     }
     if (method !== "tools/call") return rpcError(id, -32601, "Method not found.");
     const input = call(params);
-    if (
-      Result.isFailure(input) ||
-      !Object.hasOwn(mcpTools, input.success.name) ||
-      hidden.has(input.success.name)
-    ) {
+    if (Result.isFailure(input) || !served(input.success.name)) {
       return rpcError(id, -32602, "Unknown tool or invalid arguments.");
     }
     const member = yield* CurrentMember;
-    const tool = mcpTools[input.success.name as keyof typeof mcpTools];
+    const tool = mcpTools[input.success.name];
     const result = yield* tool
       .call({ ...member, source: "mcp" }, input.success.arguments ?? {})
       .pipe(Effect.result);

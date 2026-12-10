@@ -1164,7 +1164,8 @@ itself can show views whose buttons do not work yet
 ([claude-code#106708](https://github.com/anthropics/claude-code/issues/106708)).
 OpenCode's desktop app renders them only with its experimental
 `experimental.mcp_apps` setting, from OpenCode 2.5.0. Terminal clients show
-the text.
+the text. The [agent listener](#the-agent-listener) serves no views, as fleet
+agents' harnesses render none, and offers neither tool.
 
 `bun run build:mcp-apps` builds the view into one self-contained HTML
 document, `dist/mcp-apps/subspace-views.html`, which is not committed.
