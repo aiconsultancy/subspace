@@ -484,7 +484,7 @@ struct PairingNoticeBanner: View {
     let onDismiss: () -> Void
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
+        HStack(alignment: .center, spacing: 12) {
             Image(systemName: notice.kind == .error ? "exclamationmark.circle.fill" : "info.circle.fill")
                 .foregroundStyle(notice.kind == .error ? .red : .blue)
                 .accessibilityHidden(true)
