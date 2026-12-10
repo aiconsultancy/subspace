@@ -913,6 +913,24 @@ final class PairingModelTests: XCTestCase {
         )
     }
 
+    func testOpeningALinkFromAStorageErrorShowsTheStorageMessage() async throws {
+        let store = FailingPairingIdentityStore(inner: InMemoryPairingIdentityStore(confirmedIdentity: pairingTestConfirmed()))
+        store.failConfirmedRead = true
+        let service = FakePairingService()
+        let model = pairingTestModel(service: service, store: store)
+        await model.restoreOnLaunch()
+        guard case .storageError(let message) = model.state else {
+            return XCTFail("Expected storage error, got \(model.state)")
+        }
+
+        await model.openLink(makeLink())
+
+        XCTAssertEqual(model.transientBanner?.message, message)
+        XCTAssertNotEqual(model.transientBanner, PairingModel.busyNotice)
+        XCTAssertNil(model.linkAwaitingApproval)
+        XCTAssertEqual(service.profileCallCount, 0)
+    }
+
     // MARK: - One attempt at a time (REQ-04)
 
     func testOverlappingOpensReserveOneAttemptAndRedeemOnlyItsOwnLink() async throws {

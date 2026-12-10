@@ -387,7 +387,13 @@ final class PairingModel {
         }
         // While a pending identity is unresolved, a new link never overwrites it (REQ-04). A record
         // that cannot be read is not absent: refuse rather than risk overwriting it.
-        guard case .success(let storedPending) = readPendingRecord() else { return true }
+        // A failed read enters the storage error, whose message then says why.
+        let pendingRead = readPendingRecord()
+        if let message = storageErrorMessage {
+            transientBanner = PairingNotice(kind: .error, message: message)
+            return true
+        }
+        guard case .success(let storedPending) = pendingRead else { return true }
         if let existingPending = storedPending?.identity ?? pendingIdentity {
             transientBanner = PairingNotice(
                 kind: .info,
@@ -400,6 +406,11 @@ final class PairingModel {
             return true
         }
         return false
+    }
+
+    private var storageErrorMessage: String? {
+        if case .storageError(let message) = state { return message }
+        return nil
     }
 
     /// Starts pairing with a link the member approved. The view passes the link it showed, so the
