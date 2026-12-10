@@ -410,8 +410,13 @@ public final class IssuesListViewModel {
                 }
             }
             do {
-                let latest = try await task.value
+                var latest = try await task.value
+                if latest.fields.version < changed.version {
+                    latest = try await service.readIssue(id: changed.issueId)
+                }
                 guard generation == accessGeneration else { return }
+                if let existing = cachedDetailsById[latest.id],
+                    existing.fields.version > latest.fields.version { return }
                 recordUpdatedDetail(latest)
             } catch .notFound(let missingID) as IssueServiceError {
                 cachedDetailsById.removeValue(forKey: missingID)

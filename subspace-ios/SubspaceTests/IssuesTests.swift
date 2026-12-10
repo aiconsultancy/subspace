@@ -175,6 +175,32 @@ private final class DelayedWriteService: IssuesService, @unchecked Sendable {
 
 @MainActor
 final class IssuesTests: XCTestCase {
+    func testCoalescedLiveReadCatchesNewerHint() async throws {
+        let service = DelayedListService()
+        let model = IssuesListViewModel(service: service, tab: .all)
+        await model.load()
+        let initial = IssueLiveEvent.issueChanged(IssueChangedEvent(
+            projectKey: "SUB", issueId: "issue-sub-101", identifier: "SUB-101", version: 3
+        ))
+        service.delayNextRead()
+        let first = Task { await model.handleLiveEvent(initial) }
+        for _ in 0..<100 where !service.isReadWaiting { try await Task.sleep(for: .milliseconds(10)) }
+        guard service.isReadWaiting else {
+            first.cancel()
+            return XCTFail("Timed out waiting for the live read")
+        }
+        service.base.simulateServerEdit(issueId: "issue-sub-101", title: "Newer server title")
+        let newer = IssueLiveEvent.issueChanged(IssueChangedEvent(
+            projectKey: "SUB", issueId: "issue-sub-101", identifier: "SUB-101", version: 4
+        ))
+        let second = Task { await model.handleLiveEvent(newer) }
+        try await Task.sleep(for: .milliseconds(50))
+        service.releaseRead()
+        await first.value
+        await second.value
+        XCTAssertEqual(model.cachedDetail(for: "issue-sub-101")?.fields.title, "Newer server title")
+    }
+
     func testRevokedDuringOpenDetailReadClearsListAndDetail() async {
         let service = FakeIssuesService.sample()
         let list = IssuesListViewModel(service: service)
