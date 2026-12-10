@@ -10,6 +10,9 @@ IDs. Keyboard navigation uses Command-Option-Up/Down, Command-Shift-U for
 the next unread conversation, Command-Shift-M to focus the composer and
 Command-Return to send. These controls are not connected to IRC yet.
 
-The transcript marks the displayed buffer read when its bottom marker is
-visible, including when new unread content arrives while it remains visible.
-Scrolling up preserves the reader's position and leaves new content unread.
+Opening a conversation shows its newest line. While the transcript follows
+the latest line, new lines keep it at the bottom, and the displayed buffer is
+marked read whenever its bottom marker is visible. Scrolling up stops
+following: new lines leave the reader's position unchanged and stay unread
+until the reader scrolls back to the bottom or uses "Jump to latest message".
+Loading earlier messages keeps the visible lines in place.

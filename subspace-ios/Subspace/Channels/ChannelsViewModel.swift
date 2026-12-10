@@ -8,8 +8,19 @@ final class ChannelsViewModel {
     private(set) var snapshot = ChannelsSnapshot(networks: [])
     private(set) var sendingBuffers: Set<String> = []
     private(set) var loadingOlder = false
+    // Opening a transcript follows the latest line. Only the user scrolling
+    // away from the bottom stops following; content growing below the reader
+    // does not.
+    private(set) var followsLatest = true
+    private(set) var transcriptAtBottom = false
     private var pendingConversation: (networkID: String, name: String, kind: ChannelBuffer.Kind)?
-    var selection: String?
+    var selection: String? {
+        didSet {
+            guard selection != oldValue else { return }
+            followsLatest = true
+            transcriptAtBottom = false
+        }
+    }
     var drafts: [String: String] = [:]
     var error: String?
     var replyingTo: ChannelLine?
@@ -34,6 +45,7 @@ final class ChannelsViewModel {
             if Task.isCancelled { break }
             self.snapshot = snapshot
             selectPendingConversation()
+            markSelectedReadIfVisible()
         }
     }
 
@@ -144,6 +156,31 @@ final class ChannelsViewModel {
         } catch {
             self.error = "Could not load earlier messages. Try again."
         }
+    }
+
+    func transcriptBottomChanged(_ atBottom: Bool, byUser: Bool) {
+        transcriptAtBottom = atBottom
+        if atBottom {
+            followsLatest = true
+        } else if byUser {
+            followsLatest = false
+        }
+        markSelectedReadIfVisible()
+    }
+
+    func jumpToLatest() {
+        followsLatest = true
+        markSelectedRead()
+    }
+
+    private func markSelectedReadIfVisible() {
+        guard transcriptAtBottom, followsLatest else { return }
+        markSelectedRead()
+    }
+
+    private func markSelectedRead() {
+        guard let buffer = selectedBuffer, buffer.unread > 0 || buffer.mentions > 0 else { return }
+        Task { await markRead(buffer.id) }
     }
 
     func markRead(_ bufferID: String) async {

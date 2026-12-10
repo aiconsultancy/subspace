@@ -136,60 +136,102 @@ private struct TranscriptView: View {
     @Bindable var model: ChannelsViewModel
     var composerFocused: FocusState<Bool>.Binding
     let injectIncoming: () -> Void
-    @State private var nearBottom = true
-    @State private var bottomVisible = false
+    // While the reader is scrolled up, the position tracks the top visible
+    // line, so lines appended below leave the view in place.
+    @State private var position = ScrollPosition(edge: .bottom)
+    @State private var phase: ScrollPhase = .idle
+    @State private var tracker = ScrollTracker()
+
+    private struct Metrics: Equatable {
+        var offset: CGFloat = 0
+        var contentHeight: CGFloat = 0
+        var containerHeight: CGFloat = 0
+    }
+
+    // Loading earlier lines holds the line that was first on screen where it
+    // was until the reader scrolls or a new line arrives. Estimated heights of
+    // unloaded rows make content height deltas inexact, so this follows the
+    // line's own frame.
+    private struct LineAnchor {
+        var lineID: String
+        var minY: CGFloat
+        var lastLineID: String?
+    }
+
+    // Scroll metrics change every frame; a plain reference keeps them out of
+    // view updates.
+    private final class ScrollTracker {
+        var metrics = Metrics()
+        var lineMinY: [String: CGFloat] = [:]
+        var anchor: LineAnchor?
+    }
+
+    private var userScrolling: Bool {
+        phase == .tracking || phase == .interacting || phase == .decelerating
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            ScrollViewReader { proxy in
-                ScrollView {
+            ScrollView {
+                VStack(spacing: 0) {
                     LazyVStack(alignment: .leading, spacing: 16) {
                         if buffer.historyState != .complete {
                             Button("Load earlier messages") {
+                                if let first = buffer.lines.first, let minY = tracker.lineMinY[first.id] {
+                                    tracker.anchor = LineAnchor(lineID: first.id, minY: minY, lastLineID: buffer.lines.last?.id)
+                                }
                                 Task { await model.loadOlder(buffer.id) }
                             }
                             .disabled(model.loadingOlder || buffer.historyState == .loading)
                         }
                         ForEach(buffer.lines) { line in
                             MessageRow(line: line, model: model, bufferID: buffer.id)
-                                .id(line.id)
+                                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .scrollView).minY } action: { minY in
+                                    lineMoved(line.id, to: minY)
+                                }
                         }
-                        Color.clear.frame(height: 1)
-                            .id("transcript-bottom")
-                            .onScrollVisibilityChange { visible in
-                                bottomVisible = visible
-                                if visible { Task { await model.markRead(buffer.id) } }
-                            }
                     }
                     .scrollTargetLayout()
-                    .padding()
+                    .padding([.horizontal, .top])
+                    // The bottom marker stays outside the lazy stack, which
+                    // would otherwise drop it without reporting it hidden.
+                    Color.clear.frame(height: 16)
+                        .onScrollVisibilityChange { visible in
+                            model.transcriptBottomChanged(visible, byUser: userScrolling)
+                            followLatest()
+                        }
                 }
-                .defaultScrollAnchor(.bottom, for: .initialOffset)
-                .onScrollGeometryChange(for: Bool.self) { geometry in
-                    geometry.contentSize.height - geometry.visibleRect.maxY < 80
-                } action: { _, value in
-                    nearBottom = value
+            }
+            .scrollPosition($position)
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .onScrollPhaseChange { _, newPhase in
+                phase = newPhase
+                if userScrolling { tracker.anchor = nil }
+            }
+            .onScrollGeometryChange(for: Metrics.self) { geometry in
+                Metrics(
+                    offset: geometry.contentOffset.y + geometry.contentInsets.top,
+                    contentHeight: geometry.contentSize.height,
+                    containerHeight: geometry.containerSize.height
+                )
+            } action: { old, new in
+                tracker.metrics = new
+                if new.contentHeight != old.contentHeight || new.containerHeight != old.containerHeight {
+                    followLatest()
                 }
-                .onAppear { proxy.scrollTo("transcript-bottom", anchor: .bottom) }
-                .onChange(of: buffer.lines.last?.id) { _, _ in
-                    if nearBottom { proxy.scrollTo("transcript-bottom", anchor: .bottom) }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                Button {
+                    tracker.anchor = nil
+                    model.jumpToLatest()
+                    withAnimation { position.scrollTo(edge: .bottom) }
+                } label: {
+                    Image(systemName: "arrow.down")
+                        .padding(10)
+                        .background(.regularMaterial, in: Circle())
                 }
-                .onChange(of: buffer) { _, updated in
-                    if bottomVisible && (updated.unread > 0 || updated.mentions > 0) {
-                        Task { await model.markRead(buffer.id) }
-                    }
-                }
-                .overlay(alignment: .bottomTrailing) {
-                    Button {
-                        proxy.scrollTo("transcript-bottom", anchor: .bottom)
-                    } label: {
-                        Image(systemName: "arrow.down")
-                            .padding(10)
-                            .background(.regularMaterial, in: Circle())
-                    }
-                    .accessibilityLabel("Jump to latest message")
-                    .padding()
-                }
+                .accessibilityLabel("Jump to latest message")
+                .padding()
             }
             Divider()
             #if DEBUG
@@ -245,6 +287,28 @@ private struct TranscriptView: View {
                     Button("Leave channel", role: .destructive) { Task { await model.part() } }
                 }
             }
+        }
+    }
+
+    // Lazy rows replace estimated heights as they appear, so one scroll to the
+    // end can land short. Following re-pins until the end stays visible.
+    private func followLatest() {
+        guard activeAnchor() == nil, model.followsLatest, !model.transcriptAtBottom, !userScrolling else { return }
+        position.scrollTo(edge: .bottom)
+    }
+
+    private func activeAnchor() -> LineAnchor? {
+        if let anchor = tracker.anchor, anchor.lastLineID != model.selectedBuffer?.lines.last?.id {
+            tracker.anchor = nil
+        }
+        return tracker.anchor
+    }
+
+    private func lineMoved(_ lineID: String, to minY: CGFloat) {
+        tracker.lineMinY[lineID] = minY
+        guard let anchor = activeAnchor(), anchor.lineID == lineID, phase == .idle else { return }
+        if abs(minY - anchor.minY) > 0.5 {
+            position.scrollTo(y: tracker.metrics.offset + minY - anchor.minY)
         }
     }
 }

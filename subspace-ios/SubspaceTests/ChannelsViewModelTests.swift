@@ -209,6 +209,99 @@ final class ChannelsViewModelTests: XCTestCase {
         XCTAssertEqual(service.readBuffers, [general])
     }
 
+    func testVisibleBottomMarksSelectedConversationRead() async {
+        let (service, model, observation) = await observedGeneral()
+        defer { observation.cancel() }
+        XCTAssertTrue(model.followsLatest)
+        model.transcriptBottomChanged(true, byUser: false)
+        await waitUntil { service.snapshot.networks[0].buffers[0].unread == 0 }
+        XCTAssertEqual(service.snapshot.networks[0].buffers[0].mentions, 0)
+    }
+
+    func testNewLineAtBottomIsMarkedRead() async {
+        let (service, model, observation) = await observedGeneral()
+        defer { observation.cancel() }
+        model.transcriptBottomChanged(true, byUser: false)
+        await waitUntil { service.snapshot.networks[0].buffers[0].unread == 0 }
+        service.injectLine(in: general)
+        await waitUntil { model.selectedBuffer?.lines.last?.id == "incoming-1" }
+        await waitUntil { service.snapshot.networks[0].buffers[0].unread == 0 }
+        XCTAssertTrue(model.followsLatest)
+    }
+
+    func testScrollingUpStopsFollowingAndLeavesNewLinesUnread() async throws {
+        let (service, model, observation) = await observedGeneral()
+        defer { observation.cancel() }
+        model.transcriptBottomChanged(true, byUser: false)
+        await waitUntil { service.snapshot.networks[0].buffers[0].unread == 0 }
+        model.transcriptBottomChanged(false, byUser: true)
+        XCTAssertFalse(model.followsLatest)
+        service.injectLine(in: general)
+        service.injectLine(in: general)
+        await waitUntil { model.selectedBuffer?.unread == 2 }
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(service.snapshot.networks[0].buffers[0].unread, 2)
+
+        model.jumpToLatest()
+        XCTAssertTrue(model.followsLatest)
+        await waitUntil { service.snapshot.networks[0].buffers[0].unread == 0 }
+    }
+
+    func testGrowthBelowKeepsFollowingAndReadsWhenBottomReturns() async throws {
+        let (service, model, observation) = await observedGeneral()
+        defer { observation.cancel() }
+        model.transcriptBottomChanged(true, byUser: false)
+        await waitUntil { service.snapshot.networks[0].buffers[0].unread == 0 }
+        model.transcriptBottomChanged(false, byUser: false)
+        XCTAssertTrue(model.followsLatest)
+        service.injectLine(in: general)
+        await waitUntil { model.selectedBuffer?.unread == 1 }
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(service.snapshot.networks[0].buffers[0].unread, 1)
+        model.transcriptBottomChanged(true, byUser: false)
+        await waitUntil { service.snapshot.networks[0].buffers[0].unread == 0 }
+    }
+
+    func testReachingBottomByScrollingFollowsAgain() async {
+        let (_, model, observation) = await observedGeneral()
+        defer { observation.cancel() }
+        model.transcriptBottomChanged(false, byUser: true)
+        XCTAssertFalse(model.followsLatest)
+        model.transcriptBottomChanged(true, byUser: true)
+        XCTAssertTrue(model.followsLatest)
+        XCTAssertTrue(model.transcriptAtBottom)
+    }
+
+    func testOpeningAnotherConversationFollowsLatest() async {
+        let (_, model, observation) = await observedGeneral()
+        defer { observation.cancel() }
+        model.transcriptBottomChanged(true, byUser: false)
+        model.transcriptBottomChanged(false, byUser: true)
+        model.selection = member
+        XCTAssertTrue(model.followsLatest)
+        XCTAssertFalse(model.transcriptAtBottom)
+    }
+
+    func testReadConversationIsNotMarkedAgain() async throws {
+        let service = RecordingChannelsService()
+        let model = ChannelsViewModel(service: service)
+        await model.observe()
+        model.selection = member
+        model.transcriptBottomChanged(true, byUser: false)
+        model.jumpToLatest()
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(service.readBuffers, [])
+    }
+
+    private func observedGeneral() async -> (FakeChannelsService, ChannelsViewModel, Task<Void, Never>) {
+        let service = FakeChannelsService()
+        let model = ChannelsViewModel(service: service)
+        let observation = Task { await model.observe() }
+        await waitUntil { !model.snapshot.networks.isEmpty }
+        model.selection = general
+        return (service, model, observation)
+    }
+
     private func waitUntil(_ condition: () -> Bool) async {
         for _ in 0..<100 {
             if condition() { return }
