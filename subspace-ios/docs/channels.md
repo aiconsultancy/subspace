@@ -12,8 +12,10 @@ runtime.
 `ChannelsSnapshot` carries networks and buffer metadata only: topic, joined
 state, unread and mention counts, members, the newest line sequence and the
 history state. It never holds transcript lines. Call `snapshot()` for it.
-`newest_seq` is `None` when the buffer holds no lines, and otherwise a line
-identity, not a position.
+`newest_seq` is `None` when the buffer holds no visible lines, otherwise the
+last displayed line's identity, not a position. An arriving line's identity is
+always greater than the previous newest, so a coalesced change can keep the
+maximum.
 
 Every buffer state carries an opaque `id` from the core. Names are
 display-only: pass the `id` to `lines`, `mark_read`, `load_history`,
@@ -34,8 +36,10 @@ buffer with a new id, and the old buffer stays until the app forgets it.
 - `buffers` names the buffers whose lines changed, by opaque id, with each
   one's newest line identity (`None` when empty). Intermediate entries for a
   buffer are coalesced, so the newest identity wins. `reset` means lines were
-  inserted before the end (history, backfill or a replay), so refetch the
-  visible window instead of catching up with `After`.
+  inserted before the end (history, backfill or around), so refetch the
+  visible window instead of catching up with `After`. `changed_in_place`
+  means held lines changed without a new one arriving, such as a reaction, an
+  unread flag, members or a fold; refetch the visible window for that too.
 
 Typing notices are not part of the snapshot, so neither a typing update nor
 its expiry produces a change.
@@ -47,9 +51,10 @@ count up while history counts down and backfilled lines are merged by time.
 `anchor` is `newest` for the latest lines, `before: seq` to page older display
 lines, or `after: seq` to page newer ones. The window is sliced around the
 position of the anchor line in the buffer, so an insertion in the middle
-cannot shift it; an anchor no longer held returns `AnchorNotFound`. `limit` is
-capped at 500. Fetching a window on demand keeps the cost proportional to what
-the UI shows rather than to a buffer's retained history.
+cannot shift it; an anchor no longer held, including a folded anchor line,
+returns `AnchorNotFound`. `limit` is capped at 500. Fetching a window on
+demand keeps the cost proportional to what the UI shows rather than to a
+buffer's retained history.
 
 Callbacks run in order on one delivery thread, never on the caller's thread
 and never on the main thread; Swift callers must hop to `@MainActor` before

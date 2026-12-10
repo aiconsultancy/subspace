@@ -289,8 +289,9 @@ pub struct IrcBufferState {
     pub unread_count: u64,
     pub mention_count: u64,
     pub members: Vec<IrcMember>,
-    /// The newest line sequence held by the buffer, or `None` when empty.
-    /// Treat it as an opaque line identity, not a position.
+    /// The newest displayed line identity, or `None` when empty. Folded
+    /// lines are skipped, so it matches `lines(Newest).last()`. Treat it as
+    /// an identity, not a position.
     pub newest_seq: Option<i64>,
     pub history_state: IrcHistoryState,
 }
@@ -336,10 +337,13 @@ pub struct IrcBufferChange {
     /// The newest line sequence after the change, or `None` when empty.
     /// Treat it as an identity, not a position.
     pub newest_seq: Option<i64>,
-    /// Lines were inserted before the end (history, backfill or a replay), so
+    /// Lines were inserted before the end (history, backfill or around), so
     /// the app must refetch its visible window rather than catch up with
     /// [`IrcLineAnchor::After`].
     pub reset: bool,
+    /// Existing lines changed without a new one arriving (reactions, unread
+    /// flags, members or a fold), so the visible window must be refetched.
+    pub changed_in_place: bool,
 }
 
 /// What changed since the previous callback.
@@ -353,7 +357,8 @@ pub struct ChannelsChange {
     /// counts: refetch the snapshot.
     pub state_changed: bool,
     /// Buffers with new or restyled lines. Intermediate entries for a buffer
-    /// are coalesced: only its newest sequence remains.
+    /// are coalesced: only its newest sequence and the union of its flags
+    /// remain.
     pub buffers: Vec<IrcBufferChange>,
 }
 
@@ -437,6 +442,7 @@ struct PendingChanges {
 struct PendingBuffer {
     newest_seq: Option<i64>,
     reset: bool,
+    changed_in_place: bool,
 }
 
 impl Default for PendingChanges {
@@ -461,7 +467,13 @@ impl PendingChanges {
         }
     }
 
-    fn buffer(&mut self, buffer_id: u64, newest_seq: Option<i64>, reset: bool) {
+    fn buffer(
+        &mut self,
+        buffer_id: u64,
+        newest_seq: Option<i64>,
+        reset: bool,
+        changed_in_place: bool,
+    ) {
         if self.reload {
             return;
         }
@@ -472,6 +484,7 @@ impl PendingChanges {
         let pending = self.buffers.entry(buffer_id).or_default();
         pending.newest_seq = newest_of(pending.newest_seq, newest_seq);
         pending.reset |= reset;
+        pending.changed_in_place |= changed_in_place;
     }
 
     fn reload(&mut self) {
@@ -492,6 +505,7 @@ impl PendingChanges {
                 buffer_id,
                 newest_seq: pending.newest_seq,
                 reset: pending.reset,
+                changed_in_place: pending.changed_in_place,
             })
             .collect();
         Some(ChannelsChange {
@@ -519,6 +533,9 @@ struct DeliveryState {
     pending: PendingChanges,
 }
 
+#[cfg(test)]
+type SendHook = Arc<dyn Fn(&ClientInner) + Send + Sync>;
+
 struct ClientInner {
     runtime: Mutex<Option<Runtime>>,
     model: Mutex<ChannelsModel>,
@@ -530,6 +547,10 @@ struct ClientInner {
     delivery_wake: (Mutex<bool>, Condvar),
     pump: Mutex<Option<JoinHandle<()>>>,
     delivery_thread: Mutex<Option<JoinHandle<()>>>,
+    /// A test-only probe run after a command reaches the runtime, while the
+    /// caller decides what to do next.
+    #[cfg(test)]
+    send_hook: Mutex<Option<SendHook>>,
 }
 
 struct PendingSend {
@@ -751,7 +772,7 @@ impl ChannelsClient {
         if self.inner.stop.load(Ordering::SeqCst) {
             return Err(ChannelsError::RuntimeStopped);
         }
-        if text.contains('\r') || text.contains('\0') {
+        if text.contains('\0') || has_bare_cr(&text) {
             return Err(ChannelsError::InvalidText);
         }
         let key = self.buffer_key(buffer)?;
@@ -838,83 +859,69 @@ impl ChannelsClient {
 
     pub fn mark_read(&self, buffer: u64) -> Result<(), ChannelsError> {
         let key = self.buffer_key(buffer)?;
-        let (time, newest_seq, needed) = {
-            let Ok(model) = self.inner.model.lock() else {
-                return Err(ChannelsError::RuntimeStopped);
-            };
-            self.ensure_running()?;
-            let Some(buffer) = model.irc_state.buffer(&key) else {
-                return Err(ChannelsError::BufferNotFound);
-            };
-            let Some(time) = buffer.entries.back().map(|entry| entry.line.time) else {
-                return Ok(());
-            };
-            let known = model.read_markers.get(&key).copied();
-            let needed = buffer.unread > 0
-                || buffer.highlights > 0
-                || known.is_none_or(|marker| marker < time);
-            (time, newest_seq(buffer), needed)
+        let Ok(mut model) = self.inner.model.lock() else {
+            return Err(ChannelsError::RuntimeStopped);
         };
+        self.ensure_running()?;
+        let Some(held) = model.irc_state.buffer(&key) else {
+            return Err(ChannelsError::BufferNotFound);
+        };
+        let Some(time) = held.entries.back().map(|entry| entry.line.time) else {
+            return Ok(());
+        };
+        let known = model.read_markers.get(&key).copied();
+        let needed =
+            held.unread > 0 || held.highlights > 0 || known.is_none_or(|marker| marker < time);
         if !needed {
             return Ok(());
         }
-        // Send before recording, so a refused command leaves the buffer's
-        // read state untouched.
+        let newest = newest_seq(held);
+        // Model then runtime, as `configure_networks` does. Holding the
+        // model keeps a newer line from being marked by the older time sent.
         self.send_command(Command::MarkRead {
             buffer: key.clone(),
             time,
         })?;
-        if let Ok(mut model) = self.inner.model.lock() {
-            model.irc_state.mark_read(&key);
-            model.read_markers.insert(key, time);
-        }
-        record_buffer(&self.inner, buffer, newest_seq, false);
+        model.irc_state.mark_read(&key);
+        let marker = model.read_markers.entry(key).or_insert(time);
+        *marker = (*marker).max(time);
+        drop(model);
+        record_buffer(&self.inner, buffer, newest, false, true);
         record_state(&self.inner);
         Ok(())
     }
 
     pub fn load_history(&self, buffer: u64, limit: u16) -> Result<(), ChannelsError> {
         let key = self.buffer_key(buffer)?;
-        let (ready, command) = {
-            let Ok(model) = self.inner.model.lock() else {
-                return Err(ChannelsError::RuntimeStopped);
-            };
-            self.ensure_running()?;
-            let Some(buffer) = model.irc_state.buffer(&key) else {
-                return Err(ChannelsError::BufferNotFound);
-            };
-            let before = buffer.entries.front().map(|entry| entry.line.time);
-            (
-                buffer.history.state == HistoryState::Idle,
-                Command::LoadHistory {
-                    buffer: key.clone(),
-                    before,
-                    limit,
-                },
-            )
+        let Ok(mut model) = self.inner.model.lock() else {
+            return Err(ChannelsError::RuntimeStopped);
         };
-        if !ready {
+        self.ensure_running()?;
+        let Some(held) = model.irc_state.buffer(&key) else {
+            return Err(ChannelsError::BufferNotFound);
+        };
+        if held.history.state != HistoryState::Idle {
             return Ok(());
         }
-        // Send before recording the loading state, so a refused command
-        // leaves the buffer as it was.
-        self.send_command(command)?;
-        let changed = {
-            let Ok(mut model) = self.inner.model.lock() else {
-                return Err(ChannelsError::RuntimeStopped);
-            };
-            model.irc_state.older_history(&key, limit).is_some()
-        };
-        if changed {
-            record_state(&self.inner);
-        }
+        let before = held.entries.front().map(|entry| entry.line.time);
+        // Model then runtime. Holding the model until `Loading` is recorded
+        // stops the runtime's immediate answer from being applied first.
+        self.send_command(Command::LoadHistory {
+            buffer: key.clone(),
+            before,
+            limit,
+        })?;
+        model.irc_state.older_history(&key, limit);
+        drop(model);
+        record_state(&self.inner);
         Ok(())
     }
 
-    /// A window of styled transcript lines for `buffer`, ascending by
-    /// sequence. `limit` is clamped to 500. `Newest` returns the latest
-    /// lines, `Before` pages older history and `After` catches up from a
-    /// sequence the caller already holds.
+    /// A window of styled transcript lines for `buffer`, in display order.
+    /// `limit` is clamped to 500. `Newest` returns the latest lines,
+    /// `Before` pages older lines and `After` pages newer ones. The anchor
+    /// is a line identity; an anchor no longer held, including one folded
+    /// out of the window, returns `AnchorNotFound`.
     pub fn lines(
         &self,
         buffer: u64,
@@ -923,15 +930,15 @@ impl ChannelsClient {
     ) -> Result<Vec<IrcTranscriptLine>, ChannelsError> {
         let key = self.buffer_key(buffer)?;
         let limit = limit.min(MAX_LINE_WINDOW) as usize;
-        if limit == 0 {
-            return Ok(Vec::new());
-        }
         let Ok(model) = self.inner.model.lock() else {
             return Err(ChannelsError::RuntimeStopped);
         };
         let Some(buffer) = model.irc_state.buffer(&key) else {
             return Err(ChannelsError::BufferNotFound);
         };
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
         convert_window(
             &model.irc_state,
             &model.reactions,
@@ -974,6 +981,8 @@ impl ChannelsClient {
                 delivery_wake: (Mutex::new(false), Condvar::new()),
                 pump: Mutex::new(None),
                 delivery_thread: Mutex::new(None),
+                #[cfg(test)]
+                send_hook: Mutex::new(None),
             }),
         };
         let pump = match spawn_pump(Arc::clone(&client.inner)) {
@@ -1042,6 +1051,18 @@ impl ChannelsClient {
         };
         if !sent {
             return Err(ChannelsError::RuntimeStopped);
+        }
+        #[cfg(test)]
+        {
+            let hook = self
+                .inner
+                .send_hook
+                .lock()
+                .ok()
+                .and_then(|hook| hook.clone());
+            if let Some(hook) = hook {
+                hook(&self.inner);
+            }
         }
         wake_pump(&self.inner);
         Ok(())
@@ -1128,9 +1149,17 @@ fn record_state(inner: &ClientInner) {
     wake_delivery(inner);
 }
 
-fn record_buffer(inner: &ClientInner, buffer_id: u64, newest_seq: Option<i64>, reset: bool) {
+fn record_buffer(
+    inner: &ClientInner,
+    buffer_id: u64,
+    newest_seq: Option<i64>,
+    reset: bool,
+    changed_in_place: bool,
+) {
     if let Ok(mut state) = inner.delivery.lock() {
-        state.pending.buffer(buffer_id, newest_seq, reset);
+        state
+            .pending
+            .buffer(buffer_id, newest_seq, reset, changed_in_place);
     }
     wake_delivery(inner);
 }
@@ -1252,9 +1281,16 @@ fn process_updates(inner: &ClientInner, updates: Vec<(Option<u64>, Update)>) {
             changed
                 .buffers
                 .iter()
-                .map(|(key, reset)| {
-                    let newest_seq = irc_state.buffer(key).and_then(newest_seq);
-                    (ids.id(key), newest_seq, *reset)
+                .filter_map(|(key, changed)| {
+                    // A buffer that has already gone needs neither an id nor
+                    // a notification.
+                    let held = irc_state.buffer(key)?;
+                    Some((
+                        ids.id(key),
+                        newest_seq(held),
+                        changed.reset,
+                        changed.changed_in_place,
+                    ))
                 })
                 .collect::<Vec<_>>()
         };
@@ -1269,8 +1305,8 @@ fn process_updates(inner: &ClientInner, updates: Vec<(Option<u64>, Update)>) {
     if changed {
         record_state(inner);
     }
-    for (key, newest_seq, reset) in buffers {
-        record_buffer(inner, key, newest_seq, reset);
+    for (key, newest_seq, reset, changed_in_place) in buffers {
+        record_buffer(inner, key, newest_seq, reset, changed_in_place);
     }
 }
 
@@ -1332,8 +1368,15 @@ fn retire_pending_sends(inner: &ClientInner, configs: &BTreeMap<NetworkId, Netwo
 struct Changed {
     changed: bool,
     /// Changed buffers by key, with whether lines were inserted before the
-    /// end. Unique keys also keep a batch from scanning a buffer twice.
-    buffers: BTreeMap<BufferKey, bool>,
+    /// end and whether held lines changed. Unique keys also keep a batch
+    /// from scanning a buffer twice.
+    buffers: BTreeMap<BufferKey, ChangedBuffer>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct ChangedBuffer {
+    reset: bool,
+    changed_in_place: bool,
 }
 
 fn apply_updates(
@@ -1380,22 +1423,42 @@ fn apply_updates(
         );
         // A failed connection and our own nick change touch every buffer of
         // the network, so the app must refresh them too.
-        let touched_network = match &update {
+        let (touched_network, own_nick) = match &update {
             Update::Event(Event::Status {
                 network,
                 status:
                     ConnectionStatus::Disconnected
                     | ConnectionStatus::Reconnecting { .. }
                     | ConnectionStatus::Failed { .. },
-            })
-            | Update::Event(Event::OwnNick { network, .. }) => Some(network.clone()),
-            _ => None,
+            }) => (Some(network.clone()), false),
+            Update::Event(Event::OwnNick { network, .. }) => (Some(network.clone()), true),
+            _ => (None, false),
         };
+        let folded_before = buffer
+            .as_ref()
+            .and_then(|key| model.irc_state.buffer(key))
+            .map(|held| held.folded.len());
+        // Reactions, read markers, member lists and our own nick change held
+        // lines without adding one.
+        let mut changed_in_place = matches!(
+            &update,
+            Update::Reaction(_)
+                | Update::ReactionRefused { .. }
+                | Update::Event(
+                    Event::ReadMarker { .. }
+                        | Event::Members { .. }
+                        | Event::MemberJoined { .. }
+                        | Event::MemberLeft { .. }
+                        | Event::MemberChanged { .. }
+                        | Event::OwnNick { .. }
+                )
+        );
         let reactions = model.reactions.entry(network).or_default();
         let applied = match update {
             Update::Event(event) => {
                 if let Event::ReadMarker { buffer, time } = &event {
-                    model.read_markers.insert(buffer.clone(), *time);
+                    let marker = model.read_markers.entry(buffer.clone()).or_insert(*time);
+                    *marker = (*marker).max(*time);
                 }
                 reactions.observe(&event);
                 model.irc_state.apply(event, now);
@@ -1410,8 +1473,17 @@ fn apply_updates(
             continue;
         }
         changed.changed = true;
+        if let Some(key) = &buffer
+            && let Some(held) = model.irc_state.buffer(key)
+            && folded_before.is_some_and(|before| held.folded.len() > before)
+        {
+            // A line folded an earlier entry out of the visible window.
+            changed_in_place = true;
+        }
         if let Some(buffer) = buffer {
-            *changed.buffers.entry(buffer).or_insert(false) |= reset;
+            let entry = changed.buffers.entry(buffer).or_default();
+            entry.reset |= reset;
+            entry.changed_in_place |= changed_in_place;
         }
         if let Some(network) = touched_network {
             let buffers: Vec<BufferKey> = model
@@ -1421,7 +1493,9 @@ fn apply_updates(
                 .map(|(key, _)| key.clone())
                 .collect();
             for buffer in buffers {
-                *changed.buffers.entry(buffer).or_insert(false) |= reset;
+                let entry = changed.buffers.entry(buffer).or_default();
+                entry.reset |= reset;
+                entry.changed_in_place |= own_nick;
             }
         }
     }
@@ -1586,7 +1660,11 @@ fn convert_network_config(config: IrcNetworkConfig) -> Result<NetworkConfig, Cha
 /// Whether `host` names this device, where plaintext IRC stays local. The
 /// iOS test stub listens on loopback.
 fn is_loopback(host: &str) -> bool {
-    let host = host.trim_start_matches('[').trim_end_matches(']');
+    // Accept exactly one pair of brackets around an IPv6 literal.
+    let host = match host.strip_prefix('[') {
+        Some(inner) => inner.strip_suffix(']').unwrap_or(host),
+        None => host,
+    };
     host.eq_ignore_ascii_case("localhost")
         || host
             .parse::<std::net::IpAddr>()
@@ -1609,9 +1687,9 @@ fn valid_name(name: &str) -> bool {
 fn valid_key(key: &str) -> bool {
     !key.is_empty()
         && !key.starts_with(':')
-        && !key
-            .chars()
-            .any(|character| character.is_whitespace() || character.is_control())
+        && !key.chars().any(|character| {
+            character.is_whitespace() || character.is_control() || character == ','
+        })
 }
 
 /// A realname may contain spaces but not control characters.
@@ -1660,6 +1738,16 @@ fn valid_reason(reason: &str) -> bool {
         .any(|character| matches!(character, '\r' | '\n' | '\0'))
 }
 
+/// Whether `text` holds a bare carriage return: a CR not followed by LF.
+/// A CRLF pair is a line break, which message text may contain.
+fn has_bare_cr(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes
+        .iter()
+        .enumerate()
+        .any(|(at, byte)| *byte == b'\r' && bytes.get(at + 1) != Some(&b'\n'))
+}
+
 #[cfg(test)]
 fn convert_buffer_key(buffer: IrcBufferKey) -> Result<BufferKey, ChannelsError> {
     if buffer.network_id.trim().is_empty() {
@@ -1686,10 +1774,16 @@ fn convert_buffer_key(buffer: IrcBufferKey) -> Result<BufferKey, ChannelsError> 
     })
 }
 
-/// The newest line identity in `buffer`, in display order, or `None` when
-/// it holds no lines.
+/// The newest line identity held for display, skipping folded entries, or
+/// `None` when nothing visible is held. It always matches
+/// `lines(Newest).last()`.
 fn newest_seq(buffer: &Buffer) -> Option<i64> {
-    buffer.entries.back().map(|entry| entry.seq)
+    buffer
+        .entries
+        .iter()
+        .rev()
+        .find(|entry| !buffer.folded.contains(&entry.seq))
+        .map(|entry| entry.seq)
 }
 
 fn build_snapshot(model: &mut ChannelsModel) -> ChannelsSnapshot {
@@ -3216,17 +3310,21 @@ mod tests {
             limit: 1,
             ..super::PendingChanges::default()
         };
-        pending.buffer(1, Some(1), false);
-        pending.buffer(1, Some(5), false);
-        pending.buffer(1, Some(3), false);
+        pending.buffer(1, Some(1), false, false);
+        pending.buffer(1, Some(5), false, true);
+        pending.buffer(1, Some(3), false, false);
         let coalesced = pending.take().unwrap();
         assert!(!coalesced.reload);
         assert_eq!(coalesced.buffers.len(), 1);
         assert_eq!(coalesced.buffers[0].buffer_id, 1);
         assert_eq!(coalesced.buffers[0].newest_seq, Some(5));
+        assert!(
+            coalesced.buffers[0].changed_in_place,
+            "coalescing dropped an in-place change"
+        );
 
-        pending.buffer(2, Some(1), false);
-        pending.buffer(3, Some(1), false);
+        pending.buffer(2, Some(1), false, false);
+        pending.buffer(3, Some(1), false, false);
         let overflow = pending.take().unwrap();
         assert!(overflow.reload, "overflow must ask the observer to reload");
         assert!(overflow.state_changed);
@@ -3469,6 +3567,106 @@ mod tests {
             .part_channel(channel, "bye for now".to_owned())
             .unwrap();
         client.shutdown();
+    }
+
+    #[test]
+    fn newest_seq_skips_a_folded_tail() {
+        let line = |msgid: &str| -> subspace_client_irc::Line {
+            serde_json::from_value(serde_json::json!({
+                "buffer": {"network": "local", "target": {"Channel": "#general"}},
+                "id": msgid,
+                "time": "2026-12-09T10:00:00Z",
+                "kind": "Privmsg",
+                "from": "bob",
+                "account": null,
+                "text": msgid,
+                "highlight": false,
+                "own": false,
+            }))
+            .unwrap()
+        };
+        let mut buffer = subspace_irc_core::state::Buffer::default();
+        for (seq, msgid) in [(1, "m1"), (2, "m2")] {
+            buffer.entries.push_back(subspace_irc_core::state::Entry {
+                seq,
+                line: line(msgid),
+                highlight: false,
+            });
+        }
+        buffer.folded.insert(2);
+        assert_eq!(
+            super::newest_seq(&buffer),
+            Some(1),
+            "a folded tail must not be the newest visible line"
+        );
+        assert_eq!(
+            super::newest_seq(&subspace_irc_core::state::Buffer::default()),
+            None
+        );
+    }
+
+    #[test]
+    fn a_reaction_coalesced_with_a_new_line_marks_the_window_in_place() {
+        let (port, sender, server_thread) = spawn_sending_server();
+        let observer = Arc::new(TestObserver::new());
+        let client = ChannelsClient::new().unwrap();
+        client.set_observer(Some(Box::new(SharedObserver(Arc::clone(&observer)))));
+        client
+            .configure_networks(vec![local_network_config(port)], vec![])
+            .unwrap();
+        wait_for_connection(&client);
+        client
+            .join_channel("local".to_owned(), "#general".to_owned(), None)
+            .unwrap();
+        let id = wait_for_buffer_id(
+            &client,
+            IrcTarget::Channel {
+                name: "#general".to_owned(),
+            },
+            |buffer| buffer.newest_seq.is_some(),
+        );
+
+        sender
+            .send(
+                "@msgid=m1;time=2026-12-09T12:00:00.000Z :bob!bob@host PRIVMSG #general :hello\r\n"
+                    .to_owned(),
+            )
+            .unwrap();
+        observer.wait_for_lines(&client, id, |lines| {
+            lines.iter().any(|line| line.msgid.as_deref() == Some("m1"))
+        });
+
+        // A reaction and a new line together: the reaction must mark the
+        // window in place even though the line advances it.
+        sender
+            .send(
+                "@msgid=react-1;+draft/react=👍;+draft/reply=m1;time=2026-12-09T12:00:01.000Z :bob!bob@host TAGMSG #general\r\n\
+                 @msgid=m2;time=2026-12-09T12:00:02.000Z :bob!bob@host PRIVMSG #general :still here\r\n"
+                    .to_owned(),
+            )
+            .unwrap();
+        let lines = observer.wait_for_lines(&client, id, |lines| {
+            lines.iter().any(|line| line.msgid.as_deref() == Some("m2"))
+                && lines
+                    .iter()
+                    .any(|line| line.msgid.as_deref() == Some("m1") && !line.reactions.is_empty())
+        });
+        let newest = lines
+            .iter()
+            .find(|line| line.msgid.as_deref() == Some("m2"))
+            .unwrap()
+            .seq;
+        observer.wait_until(|change| {
+            change.buffers.iter().any(|buffer| {
+                buffer.buffer_id == id
+                    && buffer.changed_in_place
+                    && buffer.newest_seq == Some(newest)
+            })
+        });
+
+        client.shutdown();
+        drop(sender);
+        server_thread.join().unwrap();
     }
 
     #[test]
@@ -3767,7 +3965,15 @@ mod tests {
             .configure_networks(vec![config.clone()], vec![])
             .unwrap();
 
-        for key in ["", "has space", "has\ttab", "has\r", "has\0", ":colon"] {
+        for key in [
+            "",
+            "has space",
+            "has\ttab",
+            "has\r",
+            "has\0",
+            "has,comma",
+            ":colon",
+        ] {
             assert!(
                 matches!(
                     client.join_channel(
@@ -3845,6 +4051,7 @@ mod tests {
         for entry in [
             "#general se cret",
             "#general :bad",
+            "#general ke,y",
             "#gen\u{7}eral",
             "#general\0",
         ] {
@@ -3874,6 +4081,210 @@ mod tests {
                 ),
                 "send accepted text {text:?}"
             );
+        }
+        // A CRLF pair is a line break, not a bare carriage return.
+        assert!(!matches!(
+            client
+                .send_message(server, "one\r\ntwo".to_owned(), None)
+                .await,
+            Err(ChannelsError::InvalidText)
+        ));
+        client.shutdown();
+    }
+
+    #[test]
+    fn an_offline_history_answer_cannot_leave_loading() {
+        let client = ChannelsClient::new().unwrap();
+        let mut config = local_network_config(1);
+        config.auto_connect = false;
+        client.configure_networks(vec![config], vec![]).unwrap();
+        client
+            .open_query("local".to_owned(), "bob".to_owned())
+            .unwrap();
+        let target = IrcTarget::Query {
+            nick: "bob".to_owned(),
+        };
+        let id = wait_for_buffer_id(&client, target.clone(), |_| true);
+
+        let sends = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = Arc::clone(&sends);
+        *client.inner.send_hook.lock().unwrap() =
+            Some(Arc::new(move |inner: &super::ClientInner| {
+                counter.fetch_add(1, Ordering::SeqCst);
+                // The old split-lock order left the model free here: hold it
+                // until the runtime's immediate answer has been applied.
+                let Ok(mut model) = inner.model.try_lock() else {
+                    return;
+                };
+                let deadline = Instant::now() + Duration::from_secs(2);
+                loop {
+                    let updates = {
+                        let Ok(runtime) = inner.runtime.lock() else {
+                            return;
+                        };
+                        let Some(runtime) = runtime.as_ref() else {
+                            return;
+                        };
+                        runtime.drain_updates_with_generation()
+                    };
+                    if !updates.is_empty() {
+                        super::apply_updates(&mut model, updates, chrono::Utc::now());
+                        return;
+                    }
+                    if Instant::now() >= deadline {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }));
+
+        let history = |client: &ChannelsClient| {
+            client
+                .snapshot()
+                .buffers
+                .into_iter()
+                .find(|buffer| buffer.id == id)
+                .map(|buffer| buffer.history_state)
+        };
+        client.load_history(id, 50).unwrap();
+        let deadline = Instant::now() + WAIT;
+        while history(&client) != Some(super::IrcHistoryState::Idle) {
+            assert!(
+                Instant::now() < deadline,
+                "history stayed Loading: {:?}",
+                history(&client)
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        client.load_history(id, 50).unwrap();
+        let deadline = Instant::now() + WAIT;
+        while history(&client) != Some(super::IrcHistoryState::Idle) {
+            assert!(
+                Instant::now() < deadline,
+                "the second request stayed Loading"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            sends.load(Ordering::SeqCst),
+            2,
+            "the second request was not sent"
+        );
+        client.shutdown();
+    }
+
+    #[test]
+    fn a_line_during_mark_read_stays_unread() {
+        let client = ChannelsClient::new().unwrap();
+        let mut config = local_network_config(1);
+        config.auto_connect = false;
+        client.configure_networks(vec![config], vec![]).unwrap();
+        client
+            .open_query("local".to_owned(), "bob".to_owned())
+            .unwrap();
+        let target = IrcTarget::Query {
+            nick: "bob".to_owned(),
+        };
+        let id = wait_for_buffer_id(&client, target.clone(), |_| true);
+        let key = super::convert_buffer_key(IrcBufferKey {
+            network_id: "local".to_owned(),
+            target,
+        })
+        .unwrap();
+        let generation = client
+            .inner
+            .model
+            .lock()
+            .unwrap()
+            .configs
+            .values()
+            .next()
+            .unwrap()
+            .generation;
+        let line = |msgid: &str, time: &str| -> subspace_client_irc::Line {
+            serde_json::from_value(serde_json::json!({
+                "buffer": {"network": "local", "target": {"Query": "bob"}},
+                "id": msgid,
+                "time": time,
+                "kind": "Privmsg",
+                "from": "bob",
+                "account": null,
+                "text": msgid,
+                "highlight": false,
+                "own": false,
+            }))
+            .unwrap()
+        };
+        super::process_updates(
+            &client.inner,
+            vec![(
+                Some(generation),
+                subspace_client_irc::Update::Event(subspace_client_irc::Event::Line(line(
+                    "m0",
+                    "2026-12-09T10:00:00.000Z",
+                ))),
+            )],
+        );
+
+        // The old split-lock order left the model free while the send ran:
+        // a newer line could be applied before the read state was recorded.
+        let injected = line("m1", "2026-12-09T10:00:01.000Z");
+        *client.inner.send_hook.lock().unwrap() =
+            Some(Arc::new(move |inner: &super::ClientInner| {
+                let Ok(mut model) = inner.model.try_lock() else {
+                    return;
+                };
+                super::apply_updates(
+                    &mut model,
+                    vec![(
+                        Some(generation),
+                        subspace_client_irc::Update::Event(subspace_client_irc::Event::Line(
+                            injected.clone(),
+                        )),
+                    )],
+                    chrono::Utc::now(),
+                );
+            }));
+
+        client.mark_read(id).unwrap();
+        {
+            let model = client.inner.model.lock().unwrap();
+            let held = model.irc_state.buffer(&key).unwrap();
+            assert_eq!(
+                model.read_markers.get(&key).copied(),
+                held.entries.back().map(|entry| entry.line.time),
+                "the marker must cover the line held when the send happened"
+            );
+        }
+
+        // The newer line could not arrive while the model was held; once it
+        // does, it must stay unread.
+        super::process_updates(
+            &client.inner,
+            vec![(
+                Some(generation),
+                subspace_client_irc::Update::Event(subspace_client_irc::Event::Line(line(
+                    "m1",
+                    "2026-12-09T10:00:01.000Z",
+                ))),
+            )],
+        );
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let unread = client
+                .snapshot()
+                .buffers
+                .into_iter()
+                .find(|buffer| buffer.id == id)
+                .map(|buffer| buffer.unread_count);
+            if unread == Some(1) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "a line after mark_read was marked read: {unread:?}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
         }
         client.shutdown();
     }
@@ -4031,6 +4442,17 @@ mod tests {
                 .configure_networks(vec![loopback], vec![])
                 .unwrap_or_else(|error| panic!("{host}: {error:?}"));
         }
+        let mut doubled = local_network_config(1);
+        doubled.host = "[[::1]]".to_owned();
+        doubled.tls = false;
+        doubled.auto_connect = false;
+        assert!(
+            matches!(
+                client.configure_networks(vec![doubled], vec![]),
+                Err(ChannelsError::PlainTextRequiresLoopback)
+            ),
+            "only one bracket pair marks an IPv6 literal"
+        );
         client.shutdown();
     }
 
@@ -4295,6 +4717,13 @@ mod tests {
             client.lines(u64::MAX, IrcLineAnchor::Newest, 10),
             Err(ChannelsError::BufferNotFound)
         ));
+        assert!(
+            matches!(
+                client.lines(u64::MAX, IrcLineAnchor::Newest, 0),
+                Err(ChannelsError::BufferNotFound)
+            ),
+            "a zero limit must still check the buffer"
+        );
 
         client
             .send_message(channel, "hi bob".to_owned(), None)
