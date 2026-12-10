@@ -265,7 +265,7 @@ final class PairingModel {
 
         // A link from outside the app, or one that would replace the paired identity, shows its
         // destination and waits for the member to tap Pair or Replace.
-        if isPaired || source == .external {
+        if replacesStoredIdentity || source == .external {
             linkAwaitingApproval = parsed
             return
         }
@@ -290,6 +290,16 @@ final class PairingModel {
         }
         return startAttempt { model, token in
             await model.startPairing(with: link, token: token)
+        }
+    }
+
+    /// Whether pairing now would replace a confirmed identity in the store. Decided by the store,
+    /// not the screen; an unreadable record counts as present so it is never replaced silently.
+    var replacesStoredIdentity: Bool {
+        do {
+            return try store.loadConfirmedIdentity() != nil
+        } catch {
+            return true
         }
     }
 
@@ -783,8 +793,13 @@ final class PairingModel {
                 return .done
             }
             try? store.deletePendingRecord()
-            state = .inviteUnusable(
-                message: "This invite can no longer be used. Request a new pairing link from Desktop and try again."
+            // A replacement that fails returns to the identity still stored on this device.
+            restoreOrFailUnpaired(
+                PairingNotice(
+                    kind: .error,
+                    message: "This invite can no longer be used. Request a new pairing link from Desktop and try again."
+                ),
+                inviteUnusable: true
             )
             return .done
 

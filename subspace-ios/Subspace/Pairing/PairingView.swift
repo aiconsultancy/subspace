@@ -157,7 +157,11 @@ struct PairingView: View {
                 .multilineTextAlignment(.center)
                 .accessibilityIdentifier("pairing.approvalHost")
 
-            Text("Only pair with a deployment you recognise. This link was opened from outside the app.")
+            Text(
+                model.replacesStoredIdentity
+                    ? "Pairing replaces this device's current identity once the new pairing is confirmed."
+                    : "Only pair with a deployment you recognise. This link was opened from outside the app."
+            )
                 .font(.body)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

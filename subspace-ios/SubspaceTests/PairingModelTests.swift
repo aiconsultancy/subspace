@@ -207,6 +207,44 @@ final class PairingModelTests: XCTestCase {
         XCTAssertTrue(try store.loadAbandonedKeyReferences().isEmpty)
     }
 
+    func testUnusableReplacementInviteRestoresTheConfirmedSession() async throws {
+        let previous = pairingTestConfirmed(keyReference: "previous-key")
+        let store = InMemoryPairingIdentityStore(confirmedIdentity: previous)
+        let service = FakePairingService(
+            redeemOutcomes: [.inviteUnusable(apiDate: baseNow)],
+            confirmOutcomes: [.unauthorisedWithCheckedToken(apiDate: baseNow)]
+        )
+        let model = pairingTestModel(service: service, store: store)
+
+        await model.openLink(makeLink())
+        await model.approveLink(try XCTUnwrap(model.linkAwaitingApproval))?.value
+
+        XCTAssertEqual(model.state, .paired(previous))
+        XCTAssertTrue(model.transientBanner?.message.contains("can no longer be used") == true)
+        XCTAssertTrue(service.deletedKeyReferences.isEmpty)
+
+        // The next in-app link must still ask before replacing the stored identity.
+        await model.openLink(makeLink())
+        XCTAssertNotNil(model.linkAwaitingApproval)
+        XCTAssertEqual(service.profileCallCount, 1)
+    }
+
+    func testReplaceApprovalFollowsTheStoreNotTheScreen() async throws {
+        let previous = pairingTestConfirmed(keyReference: "previous-key")
+        let store = FailingPairingIdentityStore(inner: InMemoryPairingIdentityStore(confirmedIdentity: previous))
+        store.failConfirmedRead = true
+        let service = FakePairingService()
+        let model = pairingTestModel(service: service, store: store)
+        XCTAssertFalse(model.isPaired)
+
+        store.failConfirmedRead = false
+        await model.openLink(makeLink())
+
+        XCTAssertNotNil(model.linkAwaitingApproval)
+        XCTAssertEqual(service.profileCallCount, 0)
+        XCTAssertEqual(try store.loadConfirmedIdentity(), previous)
+    }
+
     func testInviteUnusableWithAPlain401OrTransportFailureNeverUnlocksANewLink() async throws {
         let service = FakePairingService(
             redeemOutcomes: [.inviteUnusable(apiDate: baseNow)],
