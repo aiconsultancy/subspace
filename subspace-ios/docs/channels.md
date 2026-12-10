@@ -25,9 +25,12 @@ following: new lines leave the reader's position unchanged and stay unread
 until the reader scrolls back to the bottom or uses "Jump to latest message".
 Loading earlier messages keeps the visible lines in place.
 
-A configured CA fingerprint works only when the IRC server sends its
-self-signed root certificate in the TLS chain. A missing or mismatched root
-fails closed, as does a hostname mismatch.
+TLS networks use the verified direct route from `subspace-client-route`, so
+certificate checks fetch nothing over the network (REQ-02). Without a CA
+fingerprint, system trust is evaluated offline: a server must send its whole
+chain. A configured CA fingerprint works only when the IRC server sends its
+self-signed root certificate in the TLS chain. A missing root and a different
+root fail closed with distinct errors, as does a hostname mismatch.
 Network updates carry a generation, so an event from a retired connection
 cannot restore state after its network ID is reconfigured.
 

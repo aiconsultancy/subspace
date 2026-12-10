@@ -1,24 +1,21 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use sha2::{Digest as _, Sha256};
 use subspace_client_irc::reactions::ReactionSummary;
 use subspace_client_irc::{
     BufferKey, COMMANDS, Command, ConnectionStatus, Event, LineKind, Member, NetworkConfig,
-    NetworkId, Runtime, Sasl, SendResult, Target, TlsVerifier, Update,
+    NetworkId, Runtime, Sasl, SendResult, Target, Update,
 };
+use subspace_client_route::{PrivateCa, Route};
 use subspace_irc_core::markup::{Mentions, Ref};
 use subspace_irc_core::reactions::{Reactions, react};
 use subspace_irc_core::state::{Buffer, Entry, HistoryState, IrcState, Network};
 use subspace_irc_core::styled::{self, Colour, RunStyle, Styled};
-use x509_parser::prelude::FromDer;
 
 const PUMP_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
@@ -923,12 +920,17 @@ fn convert_network_config(config: IrcNetworkConfig) -> Result<NetworkConfig, Cha
     if ca_fingerprint.is_some() && !tls {
         return Err(ChannelsError::CaFingerprintRequiresTls);
     }
-    let tls_verifier = match ca_fingerprint {
-        Some(pin) => {
-            let fingerprint = parse_ca_fingerprint(&pin)?;
-            Some(TlsVerifier(pinned_verifier(fingerprint)))
-        }
-        None => None,
+    // REQ-02: trust evaluation never fetches anything, so TLS always uses
+    // the verified direct route: the pinned root, or offline system trust.
+    let route = match (tls, ca_fingerprint) {
+        (false, _) => Route::Direct,
+        (true, None) => Route::DirectVerified { ca: None },
+        (true, Some(pin)) => Route::DirectVerified {
+            ca: Some(
+                PrivateCa::from_fingerprint(&pin)
+                    .map_err(|_| ChannelsError::InvalidCaFingerprint)?,
+            ),
+        },
     };
     match path {
         NetworkPath::ExistingNetwork => {}
@@ -959,133 +961,10 @@ fn convert_network_config(config: IrcNetworkConfig) -> Result<NetworkConfig, Cha
         ca_cert: None,
         client_cert: None,
         client_key: None,
-        route: Default::default(),
-        tls_verifier,
+        route,
         normalise_sasl_outcomes: true,
         generation: 0,
     })
-}
-
-fn parse_ca_fingerprint(pin: &str) -> Result<[u8; 32], ChannelsError> {
-    let bytes = pin.as_bytes();
-    if bytes.len() != 64 {
-        return Err(ChannelsError::InvalidCaFingerprint);
-    }
-    let mut out = [0u8; 32];
-    let (pairs, _) = bytes.as_chunks::<2>();
-    for (slot, pair) in out.iter_mut().zip(pairs) {
-        let hi = hex_nibble(pair[0]).ok_or(ChannelsError::InvalidCaFingerprint)?;
-        let lo = hex_nibble(pair[1]).ok_or(ChannelsError::InvalidCaFingerprint)?;
-        *slot = (hi << 4) | lo;
-    }
-    Ok(out)
-}
-
-fn hex_nibble(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
-}
-
-#[derive(Debug)]
-struct PinnedRootVerifier {
-    fingerprint: [u8; 32],
-    provider: Arc<rustls::crypto::CryptoProvider>,
-}
-
-fn pinned_verifier(fingerprint: [u8; 32]) -> Arc<PinnedRootVerifier> {
-    static VERIFIERS: OnceLock<Mutex<BTreeMap<[u8; 32], Weak<PinnedRootVerifier>>>> =
-        OnceLock::new();
-    let Ok(mut verifiers) = VERIFIERS.get_or_init(Mutex::default).lock() else {
-        return Arc::new(PinnedRootVerifier::new(fingerprint));
-    };
-    verifiers.retain(|_, verifier| verifier.strong_count() > 0);
-    if let Some(verifier) = verifiers.get(&fingerprint).and_then(Weak::upgrade) {
-        return verifier;
-    }
-    let verifier = Arc::new(PinnedRootVerifier::new(fingerprint));
-    verifiers.insert(fingerprint, Arc::downgrade(&verifier));
-    verifier
-}
-
-impl PinnedRootVerifier {
-    fn new(fingerprint: [u8; 32]) -> Self {
-        Self {
-            fingerprint,
-            provider: Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
-        }
-    }
-}
-
-impl ServerCertVerifier for PinnedRootVerifier {
-    fn verify_server_cert(
-        &self,
-        end_entity: &CertificateDer<'_>,
-        intermediates: &[CertificateDer<'_>],
-        server_name: &ServerName<'_>,
-        ocsp_response: &[u8],
-        now: UnixTime,
-    ) -> Result<ServerCertVerified, rustls::Error> {
-        let pinned = intermediates.last().unwrap_or(end_entity);
-        let parsed = x509_parser::certificate::X509Certificate::from_der(pinned.as_ref());
-        let valid_root = parsed.is_ok_and(|(remaining, cert)| {
-            remaining.is_empty()
-                && cert.is_ca()
-                && cert.subject() == cert.issuer()
-                && cert.verify_signature(None).is_ok()
-        });
-        if !valid_root || Sha256::digest(pinned.as_ref()).as_slice() != self.fingerprint {
-            return Err(rustls::Error::InvalidCertificate(
-                rustls::CertificateError::UnknownIssuer,
-            ));
-        }
-        let mut roots = rustls::RootCertStore::empty();
-        roots.add(pinned.clone())?;
-        let verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(
-            Arc::new(roots),
-            Arc::clone(&self.provider),
-        )
-        .build()
-        .map_err(|err| rustls::Error::General(err.to_string()))?;
-        verifier.verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        signature: &rustls::DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls12_signature(
-            message,
-            cert,
-            signature,
-            &self.provider.signature_verification_algorithms,
-        )
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        signature: &rustls::DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls13_signature(
-            message,
-            cert,
-            signature,
-            &self.provider.signature_verification_algorithms,
-        )
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        self.provider
-            .signature_verification_algorithms
-            .supported_schemes()
-    }
 }
 
 fn convert_buffer_key(buffer: IrcBufferKey) -> Result<BufferKey, ChannelsError> {
@@ -1675,30 +1554,28 @@ mod tests {
     }
 
     #[test]
-    fn a_pinned_non_self_signed_certificate_is_not_a_root() {
-        use rustls::client::danger::ServerCertVerifier;
+    fn tls_networks_use_the_verified_direct_route() {
+        use subspace_client_route::{PrivateCa, Route};
 
-        let ca_key = rcgen::KeyPair::generate().unwrap();
-        let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
-        ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        let issuer = rcgen::Issuer::from_params(&ca_params, &ca_key);
-        let leaf_key = rcgen::KeyPair::generate().unwrap();
-        let mut params = rcgen::CertificateParams::new(vec!["example.com".to_owned()]).unwrap();
-        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        let leaf = params.signed_by(&leaf_key, &issuer).unwrap();
-        let fingerprint: [u8; 32] = sha2::Sha256::digest(leaf.der().as_ref()).into();
-        let verifier = super::PinnedRootVerifier::new(fingerprint);
-        let name = rustls::pki_types::ServerName::try_from("example.com").unwrap();
-        assert!(
-            verifier
-                .verify_server_cert(
-                    leaf.der(),
-                    &[],
-                    &name,
-                    &[],
-                    rustls::pki_types::UnixTime::now()
-                )
-                .is_err()
+        let mut config = local_network_config(6697);
+        assert_eq!(
+            super::convert_network_config(config.clone()).unwrap().route,
+            Route::Direct,
+            "plain text has no TLS trust to evaluate"
+        );
+        config.tls = true;
+        assert_eq!(
+            super::convert_network_config(config.clone()).unwrap().route,
+            Route::DirectVerified { ca: None },
+            "system trust is evaluated offline"
+        );
+        let pin = "AB".repeat(32);
+        config.ca_fingerprint = Some(pin.clone());
+        assert_eq!(
+            super::convert_network_config(config).unwrap().route,
+            Route::DirectVerified {
+                ca: Some(PrivateCa::from_fingerprint(&pin).unwrap())
+            }
         );
     }
 
@@ -2276,6 +2153,13 @@ mod tests {
     fn spawn_tls_handshake_server(
         subject_alt_names: Vec<String>,
     ) -> (u16, String, std::thread::JoinHandle<()>) {
+        spawn_tls_server(subject_alt_names, true)
+    }
+
+    fn spawn_tls_server(
+        subject_alt_names: Vec<String>,
+        send_root: bool,
+    ) -> (u16, String, std::thread::JoinHandle<()>) {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader as TokioBufReader};
 
         let ca_key = rcgen::KeyPair::generate().unwrap();
@@ -2294,13 +2178,17 @@ mod tests {
             .map(|byte| format!("{byte:02x}"))
             .collect();
 
+        let chain = match send_root {
+            true => vec![leaf.der().clone(), ca.der().clone()],
+            false => vec![leaf.der().clone()],
+        };
         let server_config = rustls::ServerConfig::builder_with_provider(Arc::new(
             rustls::crypto::aws_lc_rs::default_provider(),
         ))
         .with_safe_default_protocol_versions()
         .unwrap()
         .with_no_client_auth()
-        .with_single_cert(vec![leaf.der().clone(), ca.der().clone()], key_der)
+        .with_single_cert(chain, key_der)
         .unwrap();
         let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_config));
 
@@ -2395,38 +2283,8 @@ mod tests {
         server_thread.join().unwrap();
     }
 
-    #[test]
-    fn pinned_ca_root_rejects_different_root() {
-        let (port, _actual_fingerprint, server_thread) =
-            spawn_tls_handshake_server(vec!["127.0.0.1".to_owned()]);
-        let observer = Arc::new(TestObserver::new());
-        let client = ChannelsClient::new();
-        client.set_observer(Some(Box::new(SharedObserver(Arc::clone(&observer)))));
-
-        let mut config = local_network_config(port);
-        config.tls = true;
-        config.ca_fingerprint = Some("0".repeat(64));
-        client.configure_networks(vec![config], vec![]).unwrap();
-
-        observer.wait_until(|snap| {
-            snap.networks.iter().any(|net| {
-                net.id == "local"
-                    && matches!(
-                        net.status,
-                        IrcConnectionStatus::Reconnecting { .. }
-                            | IrcConnectionStatus::Failed { .. }
-                    )
-            })
-        });
-
-        client.shutdown();
-        server_thread.join().unwrap();
-    }
-
-    #[test]
-    fn pinned_ca_root_rejects_wrong_host() {
-        let (port, fingerprint, server_thread) =
-            spawn_tls_handshake_server(vec!["wrong.example.com".to_owned()]);
+    /// The connection error after a pinned TLS handshake fails.
+    fn pinned_failure(port: u16, fingerprint: String) -> String {
         let observer = Arc::new(TestObserver::new());
         let client = ChannelsClient::new();
         client.set_observer(Some(Box::new(SharedObserver(Arc::clone(&observer)))));
@@ -2436,7 +2294,7 @@ mod tests {
         config.ca_fingerprint = Some(fingerprint);
         client.configure_networks(vec![config], vec![]).unwrap();
 
-        observer.wait_until(|snap| {
+        let snap = observer.wait_until(|snap| {
             snap.networks.iter().any(|net| {
                 net.id == "local"
                     && matches!(
@@ -2446,8 +2304,38 @@ mod tests {
                     )
             })
         });
-
         client.shutdown();
+        match &snap.networks[0].status {
+            IrcConnectionStatus::Reconnecting { error, .. }
+            | IrcConnectionStatus::Failed { error } => error.clone(),
+            other => panic!("not a failure: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn pinned_ca_root_rejects_different_root() {
+        let (port, _actual_fingerprint, server_thread) =
+            spawn_tls_handshake_server(vec!["127.0.0.1".to_owned()]);
+        let error = pinned_failure(port, "0".repeat(64));
+        assert!(error.contains("different root certificate"), "{error}");
+        server_thread.join().unwrap();
+    }
+
+    #[test]
+    fn pinned_ca_root_rejects_a_chain_without_its_root() {
+        let (port, fingerprint, server_thread) =
+            spawn_tls_server(vec!["127.0.0.1".to_owned()], false);
+        let error = pinned_failure(port, fingerprint);
+        assert!(error.contains("did not send a self-signed root"), "{error}");
+        server_thread.join().unwrap();
+    }
+
+    #[test]
+    fn pinned_ca_root_rejects_wrong_host() {
+        let (port, fingerprint, server_thread) =
+            spawn_tls_handshake_server(vec!["wrong.example.com".to_owned()]);
+        let error = pinned_failure(port, fingerprint);
+        assert!(!error.contains("root certificate"), "{error}");
         server_thread.join().unwrap();
     }
 

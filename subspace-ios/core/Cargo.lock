@@ -2679,12 +2679,12 @@ dependencies = [
  "sha2",
  "subspace-api-client",
  "subspace-client-irc",
+ "subspace-client-route",
  "subspace-irc-core",
  "thiserror",
  "tokio",
  "tokio-rustls",
  "uniffi",
- "x509-parser",
 ]
 
 [[package]]
