@@ -349,7 +349,7 @@ def publish(staged: List[Path], out_dir: Path) -> List[Path]:
 def main() -> int:
     out = os.environ.get("OUT", "")
     only = os.environ.get("ONLY", "")
-    appearance = os.environ.get("APPEARANCE", "") or "light"
+    appearance = os.environ.get("APPEARANCE", "") or "dark"
     if not out.strip():
         print("OUT must not be empty. Usage: make capture OUT=<dir> [ONLY=<filter>]", file=sys.stderr)
         return 2

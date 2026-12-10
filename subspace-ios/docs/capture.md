@@ -24,7 +24,7 @@ Options:
 
 - `ONLY=<filter>` — run one capture class (`ONLY=LaunchCaptureTests`) or one
   test method (`ONLY=test_capture_launch_shell`).
-- `APPEARANCE=dark` — capture in dark appearance instead of the default `light`.
+- `APPEARANCE=light` — capture in light appearance instead of the default `dark`.
 The script ([`scripts/capture.py`](../scripts/capture.py)) applies fixed status
 bar overrides (`9:41`, full battery, 4 cellular bars, 3 Wi-Fi bars), runs the
 `Capture` test plan on both simulators, exports attachments with `xcresulttool`,
