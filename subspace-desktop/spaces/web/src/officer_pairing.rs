@@ -166,38 +166,6 @@ pub(crate) fn crew(
     )
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn crew_is_scoped_to_the_selected_ship() {
-        let pairing = Pairing {
-            ships: [
-                ("Atlas", "https://atlas.example.test", "Aster"),
-                ("Beacon", "https://beacon.example.test", "Birch"),
-            ]
-            .into_iter()
-            .map(|(name, origin, member)| OpenCodePairingShip {
-                name: name.into(),
-                origin: origin.into(),
-                crew: vec![member.into()],
-            })
-            .collect(),
-            ..Pairing::default()
-        };
-        assert_eq!(
-            pairing.ship("https://atlas.example.test/").unwrap().crew,
-            ["Aster"]
-        );
-        assert_eq!(
-            pairing.ship("https://beacon.example.test").unwrap().crew,
-            ["Birch"]
-        );
-        assert!(pairing.ship("https://unavailable.example.test").is_none());
-    }
-}
-
 fn issue(board: &mut WebBoard, scope: Scope, cx: &mut Context<WebBoard>) {
     let pairing = &mut board.officer_pairing;
     if pairing.pending || !pairing.is_current(&scope) {
@@ -228,4 +196,36 @@ fn issue(board: &mut WebBoard, scope: Scope, cx: &mut Context<WebBoard>) {
         });
     })
     .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crew_is_scoped_to_the_selected_ship() {
+        let pairing = Pairing {
+            ships: [
+                ("Atlas", "https://atlas.example.test", "Aster"),
+                ("Beacon", "https://beacon.example.test", "Birch"),
+            ]
+            .into_iter()
+            .map(|(name, origin, member)| OpenCodePairingShip {
+                name: name.into(),
+                origin: origin.into(),
+                crew: vec![member.into()],
+            })
+            .collect(),
+            ..Pairing::default()
+        };
+        assert_eq!(
+            pairing.ship("https://atlas.example.test/").unwrap().crew,
+            ["Aster"]
+        );
+        assert_eq!(
+            pairing.ship("https://beacon.example.test").unwrap().crew,
+            ["Birch"]
+        );
+        assert!(pairing.ship("https://unavailable.example.test").is_none());
+    }
 }
