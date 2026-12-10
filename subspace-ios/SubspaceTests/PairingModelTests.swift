@@ -665,6 +665,18 @@ final class PairingModelTests: XCTestCase {
         XCTAssertTrue(model.isPaired)
     }
 
+    func testASecondSceneDoesNotRestoreAgain() async throws {
+        let (model, _, _, _, _, _) = makeHarness()
+        await model.restoreOnLaunch()
+        await model.openLink(makeLink(version: "2"))
+        let refused = model.state
+
+        // A second iPad scene runs the same launch task.
+        await model.restoreOnLaunch()
+
+        XCTAssertEqual(model.state, refused)
+    }
+
     func testCancelStopsTheAttemptBeforeAnyKeyOrRedemption() async throws {
         let gate = TestGate()
         let service = FakePairingService()

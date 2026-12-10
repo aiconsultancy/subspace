@@ -155,6 +155,8 @@ final class PairingModel {
 
     var pendingCleanup: PendingCleanup?
 
+    private var hasRestoredOnLaunch = false
+
     /// The one attempt allowed to change pairing state; reserved before its first `await`.
     private var activeAttempt: UUID?
     private var activeTask: Task<Void, Never>?
@@ -223,7 +225,11 @@ final class PairingModel {
     }
 
     /// Loads stored state and resumes any pending redemption with a fresh 15-minute budget on launch.
+    /// Runs once per process: every scene's launch task calls it, and a second scene must not
+    /// reset the state the first one is showing.
     func restoreOnLaunch() async {
+        guard !hasRestoredOnLaunch else { return }
+        hasRestoredOnLaunch = true
         await restoreStoredState()
     }
 
