@@ -2,7 +2,43 @@
 import argparse
 import json
 from pathlib import Path
+import re
 import sys
+
+
+def capture_classes(root: Path) -> set[str]:
+    """The CaptureTestCase subclasses in the UI test target, found by their superclass."""
+    target = root / "SubspaceUITests"
+    classes = set()
+    if not target.is_dir():
+        return classes
+    subclass = re.compile(r"\bclass\s+(\w+)\s*:\s*CaptureTestCase\b")
+    for path in target.rglob("*.swift"):
+        text = re.sub(r"/\*.*?\*/", "", path.read_text(), flags=re.DOTALL)
+        text = re.sub(r"//[^\n]*", "", text)
+        classes.update(subclass.findall(text))
+    return classes
+
+
+def plan_entries(plan: Path, key: str) -> set[str]:
+    data = json.loads(plan.read_text())
+    return {name for target in data["testTargets"] for name in target.get(key, [])}
+
+
+def check_capture_plans(root: Path) -> list[str]:
+    classes = capture_classes(root)
+    if not classes:
+        return []
+    try:
+        selected = plan_entries(root / "TestPlans" / "Capture.xctestplan", "selectedTests")
+        skipped = plan_entries(root / "TestPlans" / "Smoke.xctestplan", "skippedTests")
+    except (OSError, json.JSONDecodeError, KeyError, TypeError, AttributeError) as error:
+        return [f"Capture test plans are invalid: {error}"]
+    errors = [f"Capture class is missing from TestPlans/Capture.xctestplan: {name}"
+              for name in sorted(classes - selected)]
+    errors += [f"Capture class is not skipped in TestPlans/Smoke.xctestplan: {name}"
+               for name in sorted(classes - skipped)]
+    return errors
 
 
 def check_layout(root: Path) -> list[str]:
@@ -45,6 +81,7 @@ def check_layout(root: Path) -> list[str]:
                 errors.append(
                     f"Swift file has {lines} non-blank lines (limit 1,200): {path.relative_to(root)}"
                 )
+    errors.extend(check_capture_plans(root))
     return errors
 
 

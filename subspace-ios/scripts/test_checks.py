@@ -1,8 +1,16 @@
 #!/usr/bin/env python3
 from pathlib import Path
 from importlib.util import module_from_spec, spec_from_file_location
+import os
+import json
+import shutil
+import struct
+import subprocess
+import sys
 import tempfile
 import unittest
+import uuid
+import zlib
 from unittest.mock import patch
 
 SCRIPTS = Path(__file__).parent
@@ -19,10 +27,19 @@ def load_checker(name: str, filename: str):
 
 check_links = load_checker("check_doc_links", "check-doc-links.py").check_links
 check_layout = load_checker("check_layout", "check-layout.py").check_layout
+check_capture_classes = load_checker("check_layout", "check-layout.py").capture_classes
 select_simulator = load_checker(
     "simulator_destination", "simulator-destination.py"
 ).destination_for_devices
 capture = load_checker("capture", "capture.py")
+
+
+def write_png(path: Path, width: int, height: int) -> None:
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    rows = b"".join(b"\x00" + b"\xff\xff\xff" * width for _ in range(height))
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+                     + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 
 
 class CaptureChecks(unittest.TestCase):
@@ -50,6 +67,198 @@ class CaptureChecks(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 capture.resolve_only_filter(root, "test_capture_missing")
 
+    def run_capture(self, out: Path, failing_label=None, capture_one=None):
+        runtime = "com.apple.CoreSimulator.SimRuntime.iOS-26-5"
+        devices = {"devices": {runtime: [
+            {"name": "Subspace Capture iPhone", "udid": "phone", "isAvailable": True, "state": "Shutdown",
+             "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro"},
+            {"name": "Subspace Capture iPad", "udid": "pad", "isAvailable": True, "state": "Shutdown",
+             "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-12GB"},
+        ]}}
+        runtimes = {"runtimes": [{"identifier": runtime, "isAvailable": True}]}
+
+        def fake_capture(out_dir, device_label, **_):
+            if device_label == failing_label:
+                raise RuntimeError(f"{device_label} failed")
+            shot = out_dir / f"{device_label}-shot.png"
+            shot.write_bytes(b"png")
+            return [shot]
+
+        work = out.parent / "work"
+
+        def make_work_dir(prefix):
+            path = work / f"{prefix}{uuid.uuid4().hex}"
+            path.mkdir(parents=True)
+            return str(path)
+
+        with patch.dict(capture.os.environ, {"OUT": str(out)}), \
+                patch.object(capture.tempfile, "mkdtemp", side_effect=make_work_dir), \
+                patch.object(capture, "simctl_json", side_effect=[runtimes, devices]), \
+                patch.object(capture.subprocess, "check_output", return_value="26.5\n"), \
+                patch.object(capture, "capture_device", side_effect=capture_one or fake_capture) as device:
+            return capture.main(), device
+
+    def test_failed_device_leaves_out_untouched_and_a_retry_publishes_both(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            out = Path(temporary) / "evidence"
+            code, _ = self.run_capture(out, failing_label="ipad")
+            self.assertEqual(code, 1)
+            self.assertFalse(out.exists())
+            code, _ = self.run_capture(out)
+            self.assertEqual(code, 0)
+            self.assertEqual(sorted(path.name for path in out.iterdir()),
+                             ["ipad-shot.png", "iphone-shot.png"])
+
+    def test_out_holding_device_screenshots_is_refused_before_capturing(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            out = Path(temporary) / "evidence"
+            out.mkdir()
+            (out / "iphone-launch-shell.png").write_bytes(b"old")
+            code, device = self.run_capture(out)
+            self.assertEqual(code, 1)
+            device.assert_not_called()
+            self.assertEqual((out / "iphone-launch-shell.png").read_bytes(), b"old")
+
+    def test_capn_specs_beside_the_captures_do_not_block_a_capture(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            out = Path(temporary) / "after"
+            out.mkdir()
+            (out / "review.json").write_text("{}")
+            code, _ = self.run_capture(out)
+            self.assertEqual(code, 0)
+            self.assertEqual(sorted(path.name for path in out.iterdir()),
+                             ["ipad-shot.png", "iphone-shot.png", "review.json"])
+
+    def test_unwritable_out_is_refused_before_capturing(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            out = Path(temporary) / "missing" / "evidence"
+            with patch.object(capture.os, "access", return_value=False):
+                code, device = self.run_capture(out)
+            self.assertEqual(code, 1)
+            device.assert_not_called()
+            self.assertFalse(out.exists())
+
+    def test_publish_adds_the_staged_screenshots_and_keeps_other_files(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            staged = root / "staged"
+            staged.mkdir()
+            shot = staged / "iphone-launch.png"
+            shot.write_bytes(b"png")
+            out = root / "evidence"
+            out.mkdir()
+            (out / "review.json").write_text("{}")
+            self.assertEqual(capture.publish([shot], out), [out / "iphone-launch.png"])
+            self.assertEqual((out / "iphone-launch.png").read_bytes(), b"png")
+            self.assertTrue(shot.exists())
+            self.assertEqual(sorted(path.name for path in out.iterdir()), ["iphone-launch.png", "review.json"])
+
+    def test_capitalised_existing_screenshot_blocks_publishing_a_new_one(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            staged = root / "staged"
+            staged.mkdir()
+            shot = staged / "iphone-shot.png"
+            shot.write_bytes(b"new")
+            out = root / "evidence"
+            out.mkdir()
+            (out / "iPhone-shot.png").write_bytes(b"old")
+            with self.assertRaisesRegex(RuntimeError, "already holds device screenshots"):
+                capture.publish([shot], out)
+            self.assertEqual((out / "iPhone-shot.png").read_bytes(), b"old")
+            self.assertEqual(sorted(path.name for path in out.iterdir()), ["iPhone-shot.png"])
+            self.assertTrue(shot.exists())
+
+    def test_file_appearing_during_publishing_is_not_overwritten(self):
+        real_link = os.link
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            staged = root / "staged"
+            staged.mkdir()
+            new = [staged / "iphone-shot.png", staged / "ipad-shot.png"]
+            for path in new:
+                path.write_bytes(b"new " + path.name.encode())
+            out = root / "evidence"
+            out.mkdir()
+            calls = []
+
+            def racing_link(source, destination):
+                calls.append(destination)
+                if len(calls) == 2:
+                    Path(destination).parent.joinpath("ipad-shot.png").write_bytes(b"raced")
+                return real_link(source, destination)
+
+            with patch.object(capture.os, "link", side_effect=racing_link):
+                with self.assertRaisesRegex(RuntimeError, "removed 1 new file"):
+                    capture.publish(new, out)
+            self.assertEqual((out / "ipad-shot.png").read_bytes(), b"raced")
+            self.assertEqual(sorted(path.name for path in out.iterdir()), ["ipad-shot.png"])
+            self.assertTrue(all(path.exists() for path in new))
+
+    def test_failure_on_the_second_file_removes_only_the_first_new_file(self):
+        real_link = os.link
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            staged = root / "staged"
+            staged.mkdir()
+            new = [staged / "iphone-shot.png", staged / "ipad-shot.png"]
+            for path in new:
+                path.write_bytes(b"new")
+            out = root / "evidence"
+            out.mkdir()
+            (out / "review.json").write_text("{}")
+            calls = []
+
+            def failing_second_link(source, destination):
+                calls.append(destination)
+                if len(calls) == 2:
+                    raise OSError("disk full")
+                return real_link(source, destination)
+
+            with patch.object(capture.os, "link", side_effect=failing_second_link):
+                with self.assertRaisesRegex(RuntimeError, "removed 1 new file"):
+                    capture.publish(new, out)
+            self.assertEqual(sorted(path.name for path in out.iterdir()), ["review.json"])
+            self.assertTrue(all(path.exists() for path in new))
+
+    def test_publish_refuses_a_symlink_named_like_a_screenshot(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            staged = root / "staged"
+            staged.mkdir()
+            shot = staged / "ipad-shot.png"
+            shot.write_bytes(b"new")
+            out = root / "evidence"
+            out.mkdir()
+            (out / "IPAD-shot.PNG").symlink_to(root / "missing-target.png")
+            with self.assertRaisesRegex(RuntimeError, "already holds device screenshots"):
+                capture.publish([shot], out)
+
+    def test_capture_target_hands_options_to_the_script_literally(self):
+        makefile = (SCRIPTS.parent / "Makefile").read_text()
+        probe = ("/usr/bin/env python3 -c 'import json, os; json.dump({k: os.environ.get(k) for k in "
+                 "(\"OUT\", \"ONLY\", \"APPEARANCE\")}, open(\"probe.json\", \"w\"))'")
+        out = "it's $HOME $(PATH) a b"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "Makefile").write_text(makefile.replace("mise exec -- python3 scripts/capture.py", probe))
+            subprocess.run(["make", "-f", "Makefile", "-o", "project", "capture",
+                            f"OUT={out}", "ONLY=LaunchCaptureTests", "APPEARANCE=dark"],
+                           cwd=root, check=True, capture_output=True)
+            recorded = json.loads((root / "probe.json").read_text())
+        self.assertEqual(recorded, {"OUT": out, "ONLY": "LaunchCaptureTests", "APPEARANCE": "dark"})
+
+    def test_malformed_simctl_output_fails_with_a_clear_error(self):
+        with patch.object(capture.subprocess, "check_output", return_value="not json"):
+            with self.assertRaisesRegex(RuntimeError, "Could not read `xcrun simctl list runtimes -j`"):
+                capture.simctl_json(["list", "runtimes"])
+        with self.assertRaisesRegex(RuntimeError, "no valid `runtimes` list"):
+            capture.runtimes_of({"devices": {}})
+        with self.assertRaisesRegex(RuntimeError, "no valid `runtimes` list"):
+            capture.runtimes_of({"runtimes": [{"name": "iOS 26.5"}]})
+        with self.assertRaisesRegex(RuntimeError, "no valid `devices` map"):
+            capture.devices_of({"devices": ["not a map"]})
+
     def test_shot_name_removes_xcode_suffix_and_unsafe_characters(self):
         self.assertEqual(capture.shot_name({"suggestedHumanReadableName":
                                             "launch shell_1_ABCDEF12-3456.png"}), "launch-shell")
@@ -62,18 +271,51 @@ class CaptureChecks(unittest.TestCase):
 
     def test_orientation_check_rejects_wrong_shape(self):
         with patch.object(capture, "image_dimensions", return_value=(400, 800)):
-            with self.assertRaisesRegex(RuntimeError, "landscape"):
-                capture.verify_orientation(Path("ipad.png"), "ipad")
+            with self.assertRaisesRegex(RuntimeError, "landscapeLeft PNG is not landscape"):
+                capture.verify_orientation(Path("ipad.png"), "landscapeLeft")
         with patch.object(capture, "image_dimensions", return_value=(800, 400)):
-            with self.assertRaisesRegex(RuntimeError, "portrait"):
-                capture.verify_orientation(Path("iphone.png"), "iphone")
+            with self.assertRaisesRegex(RuntimeError, "portrait PNG is not portrait"):
+                capture.verify_orientation(Path("iphone.png"), "portrait")
 
-    def test_rotation_strips_exif_again_before_later_resizing(self):
+    def test_portrait_ipad_capture_rotates_to_landscape_left(self):
         with patch.object(capture, "strip_png_exif") as strip, \
                 patch.object(capture, "image_dimensions", side_effect=[(1000, 2000), (2000, 1000)]), \
-                patch.object(capture.subprocess, "run"):
-            capture.normalise_orientation(Path("ipad.png"), "ipad")
+                patch.object(capture.subprocess, "run") as run:
+            capture.normalise_orientation(Path("ipad.png"), "landscapeLeft")
+            run.assert_called_once_with(
+                ["sips", "--rotate", "270", "ipad.png"],
+                check=True, capture_output=True, text=True,
+            )
             self.assertEqual(strip.call_count, 2)
+
+    def test_landscape_sized_ipad_capture_is_not_rotated(self):
+        with patch.object(capture, "strip_png_exif"), \
+                patch.object(capture, "image_dimensions", return_value=(2000, 1000)), \
+                patch.object(capture.subprocess, "run") as run:
+            capture.normalise_orientation(Path("ipad.png"), "landscapeLeft")
+            run.assert_not_called()
+
+    def test_portrait_iphone_capture_is_not_rotated_and_unknown_orientation_fails(self):
+        with patch.object(capture, "strip_png_exif"), \
+                patch.object(capture, "image_dimensions", return_value=(1000, 2000)), \
+                patch.object(capture.subprocess, "run") as run:
+            capture.normalise_orientation(Path("iphone.png"), "portrait")
+            run.assert_not_called()
+        with self.assertRaisesRegex(RuntimeError, "Unknown device orientation"):
+            capture.normalise_orientation(Path("iphone.png"), "landscapeRight")
+
+    @unittest.skipUnless(sys.platform == "darwin" and shutil.which("sips"), "needs macOS sips")
+    def test_sips_turns_a_portrait_ipad_png_landscape_and_leaves_landscape_alone(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            portrait = root / "ipad-portrait.png"
+            write_png(portrait, 400, 800)
+            capture.normalise_orientation(portrait, "landscapeLeft")
+            self.assertEqual(capture.image_dimensions(portrait), (800, 400))
+            landscape = root / "ipad-landscape.png"
+            write_png(landscape, 800, 400)
+            capture.normalise_orientation(landscape, "landscapeLeft")
+            self.assertEqual(capture.image_dimensions(landscape), (800, 400))
 
 
 AREAS = ["App", "Core", "Pairing", "Network", "Issues", "Channels", "Settings"]
@@ -151,6 +393,47 @@ class ProjectChecks(unittest.TestCase):
                 "docs/guides/mobile/network.md: missing absent.md" in error
                 for error in check_links(root)
             ))
+
+    def test_capture_classes_must_be_selected_and_skipped_in_their_plans(self):
+        plans = {
+            "Capture.xctestplan": '{"testTargets":[{"selectedTests":%s}]}',
+            "Smoke.xctestplan": '{"testTargets":[{"skippedTests":%s}]}',
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            make_tree(root)
+            captures = root / "SubspaceUITests" / "Captures"
+            captures.mkdir(parents=True)
+            (captures / "LaunchCaptureTests.swift").write_text(
+                "final class LaunchCaptureTests: CaptureTestCase {}\n")
+            (root / "TestPlans" / "Capture.xctestplan").write_text(plans["Capture.xctestplan"] % '[]')
+            (root / "TestPlans" / "Smoke.xctestplan").write_text(plans["Smoke.xctestplan"] % '[]')
+            errors = check_layout(root)
+            self.assertIn("Capture class is missing from TestPlans/Capture.xctestplan: LaunchCaptureTests",
+                          errors)
+            self.assertIn("Capture class is not skipped in TestPlans/Smoke.xctestplan: LaunchCaptureTests",
+                          errors)
+            (root / "TestPlans" / "Capture.xctestplan").write_text(
+                plans["Capture.xctestplan"] % '["LaunchCaptureTests"]')
+            (root / "TestPlans" / "Smoke.xctestplan").write_text(
+                plans["Smoke.xctestplan"] % '["LaunchCaptureTests"]')
+            self.assertEqual(check_layout(root), [])
+
+    def test_capture_subclasses_are_found_by_superclass_in_the_ui_target_only(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            make_tree(root)
+            captures = root / "SubspaceUITests" / "Captures"
+            captures.mkdir(parents=True)
+            (captures / "Launch.swift").write_text(
+                "// final class CommentedOutCaptureTests: CaptureTestCase {}\n"
+                "/* final class BlockCommentedCaptureTests: CaptureTestCase {} */\n"
+                "final class ShellChecks: CaptureTestCase {}\n"
+                "final class NotACapture: XCTestCase {}\n")
+            unit = root / "SubspaceTests"
+            unit.mkdir()
+            (unit / "Stray.swift").write_text("final class StrayCaptureTests: CaptureTestCase {}\n")
+            self.assertEqual(check_capture_classes(root), {"ShellChecks"})
 
     def test_tier_and_subsystem_must_match(self):
         with tempfile.TemporaryDirectory() as temporary:

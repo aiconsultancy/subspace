@@ -13,11 +13,40 @@ import tempfile
 from typing import Any, Dict, List, Optional, Tuple
 
 MAX_WIDTH_PX = 1600
+ORIENTATION_ATTACHMENT = "capture-orientation"
+DEVICE_PREFIXES = ("iphone-", "ipad-")
+CAPTURE_ORIENTATION = {"iphone": "portrait", "ipad": "landscapeLeft"}
+# The iPad's simulator screenshot buffer is portrait; `sips --rotate` turns it to landscapeLeft.
+ROTATION_DEGREES = {"portrait": None, "landscapeLeft": 270}
 spec = importlib.util.spec_from_file_location("simulator_destination", Path(__file__).with_name("simulator-destination.py"))
 if spec is None or spec.loader is None:
     raise RuntimeError("Cannot load simulator destination helpers")
 simulator = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(simulator)
+
+
+def simctl_json(arguments: List[str]) -> Any:
+    command = ["xcrun", "simctl", *arguments, "-j"]
+    try:
+        return json.loads(subprocess.check_output(command, text=True))
+    except (OSError, subprocess.CalledProcessError, ValueError) as error:
+        raise RuntimeError(f"Could not read `{' '.join(command)}`: {error}") from error
+
+
+def runtimes_of(data: Any) -> List[Dict[str, Any]]:
+    runtimes = data.get("runtimes") if isinstance(data, dict) else None
+    if not isinstance(runtimes, list) or not all(
+        isinstance(runtime, dict) and isinstance(runtime.get("identifier"), str) for runtime in runtimes
+    ):
+        raise RuntimeError("simctl list runtimes returned no valid `runtimes` list")
+    return runtimes
+
+
+def devices_of(data: Any) -> Dict[str, Any]:
+    devices = data.get("devices") if isinstance(data, dict) else None
+    if not isinstance(devices, dict) or not all(isinstance(entries, list) for entries in devices.values()):
+        raise RuntimeError("simctl list devices returned no valid `devices` map")
+    return devices
 
 
 def find_simulator(
@@ -73,12 +102,12 @@ def image_dimensions(path: Path) -> Tuple[int, int]:
     return int(width.group(1)), int(height.group(1))
 
 
-def verify_orientation(path: Path, device_label: str) -> None:
+def verify_orientation(path: Path, orientation: str) -> None:
     width, height = image_dimensions(path)
-    if device_label == "ipad" and width <= height:
-        raise RuntimeError(f"iPad PNG is not landscape: {path}")
-    if device_label == "iphone" and height <= width:
-        raise RuntimeError(f"iPhone PNG is not portrait: {path}")
+    if orientation.startswith("landscape") and width <= height:
+        raise RuntimeError(f"{orientation} PNG is not landscape: {path}")
+    if orientation == "portrait" and height <= width:
+        raise RuntimeError(f"portrait PNG is not portrait: {path}")
 
 
 def strip_png_exif(path: Path) -> None:
@@ -99,14 +128,17 @@ def strip_png_exif(path: Path) -> None:
     path.write_bytes(b"".join(chunks))
 
 
-def normalise_orientation(path: Path, device_label: str) -> None:
+def normalise_orientation(path: Path, orientation: str) -> None:
+    if orientation not in ROTATION_DEGREES:
+        raise RuntimeError(f"Unknown device orientation: {orientation!r}")
     strip_png_exif(path)
+    degrees = ROTATION_DEGREES[orientation]
     width, height = image_dimensions(path)
-    if device_label == "ipad" and width < height:
-        subprocess.run(["sips", "--rotate", "270", str(path)], check=True, capture_output=True, text=True)
+    if degrees is not None and width < height:
+        subprocess.run(["sips", "--rotate", str(degrees), str(path)], check=True, capture_output=True, text=True)
         # sips writes EXIF orientation again; resizing must not apply it twice.
         strip_png_exif(path)
-    verify_orientation(path, device_label)
+    verify_orientation(path, orientation)
 
 
 def downscale_if_needed(path: Path) -> None:
@@ -130,6 +162,7 @@ def capture_device(
     udid: str,
     initial_state: str,
     appearance: str,
+    orientation: str,
     only_args: List[str],
     work_dir: Path,
 ) -> List[Path]:
@@ -195,6 +228,7 @@ def capture_device(
         ]
         env = os.environ.copy()
         env["TEST_RUNNER_SUBSPACE_CAPTURE_DEVICE"] = device_label
+        env["TEST_RUNNER_SUBSPACE_CAPTURE_ORIENTATION"] = orientation
         subprocess.run(cmd, cwd=ios_root, env=env, check=True)
 
         subprocess.run(
@@ -217,12 +251,19 @@ def capture_device(
         manifest = json.loads(manifest_path.read_text())
 
         written: List[Path] = []
+        reports = 0
         for test_entry in manifest:
             for attachment in test_entry.get("attachments", []):
                 exported_name = attachment.get("exportedFileName")
                 if not exported_name:
                     continue
                 src = export_dir / exported_name
+                if shot_name(attachment) == ORIENTATION_ATTACHMENT:
+                    reported = src.read_text().strip()
+                    if reported != orientation:
+                        raise RuntimeError(f"Device reported {reported!r}, expected {orientation!r}")
+                    reports += 1
+                    continue
                 if src.suffix.lower() != ".png" or not src.is_file():
                     continue
                 name = shot_name(attachment)
@@ -230,10 +271,12 @@ def capture_device(
                 if dest.exists():
                     raise RuntimeError(f"Duplicate screenshot name: {dest.name}")
                 shutil.copy2(src, dest)
-                normalise_orientation(dest, device_label)
+                normalise_orientation(dest, orientation)
                 downscale_if_needed(dest)
-                verify_orientation(dest, device_label)
+                verify_orientation(dest, orientation)
                 written.append(dest)
+        if not reports:
+            raise RuntimeError(f"No orientation reported for {device_label}.")
         if not written:
             raise RuntimeError(f"No PNG screenshots exported for {device_label}.")
         return written
@@ -255,6 +298,54 @@ def capture_device(
             subprocess.run(["xcrun", "simctl", "shutdown", udid], check=False)
 
 
+def check_out_dir(out_dir: Path) -> None:
+    """Refuses before any capture work: device screenshots already in OUT, or no writable place for it."""
+    if out_dir.exists() and not out_dir.is_dir():
+        raise RuntimeError(f"OUT is not a folder: {out_dir}")
+    if out_dir.is_dir():
+        held = sorted(path.name for path in out_dir.iterdir() if is_device_screenshot(path.name))
+        if held:
+            raise RuntimeError(f"OUT already holds device screenshots ({', '.join(held)}); "
+                               "choose another folder or move them away")
+        if not os.access(out_dir, os.W_OK):
+            raise RuntimeError(f"OUT is not writable: {out_dir}")
+        return
+    ancestor = out_dir.parent
+    while not ancestor.exists():
+        ancestor = ancestor.parent
+    if not ancestor.is_dir() or not os.access(ancestor, os.W_OK):
+        raise RuntimeError(f"OUT cannot be created: {out_dir}")
+
+
+def is_device_screenshot(name: str) -> bool:
+    lowered = name.lower()
+    return lowered.endswith(".png") and lowered.startswith(DEVICE_PREFIXES)
+
+
+def publish(staged: List[Path], out_dir: Path) -> List[Path]:
+    """Adds the staged screenshots to OUT and never overwrites a file.
+
+    Each file is linked into place, which fails if the name exists, so a file that appears during the run
+    is refused rather than replaced. On failure only the files this run created are removed; the staged
+    files stay where they are, and the caller removes the staging folder after a successful publish.
+    """
+    check_out_dir(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    created: List[Path] = []
+    try:
+        for path in staged:
+            destination = out_dir / path.name
+            os.link(path, destination)
+            created.append(destination)
+    except OSError as error:
+        for destination in created:
+            destination.unlink()
+        staged_folder = staged[0].parent if staged else out_dir
+        raise RuntimeError(f"Publishing stopped ({error}); removed {len(created)} new file(s) and kept "
+                           f"the staged screenshots in {staged_folder}") from error
+    return created
+
+
 def main() -> int:
     out = os.environ.get("OUT", "")
     only = os.environ.get("ONLY", "")
@@ -269,18 +360,19 @@ def main() -> int:
     out_dir = Path(out).expanduser()
     if not out_dir.is_absolute():
         out_dir = Path.cwd() / out_dir
-    out_dir.mkdir(parents=True, exist_ok=True)
-    if any(out_dir.iterdir()):
-        print(f"OUT must be empty: {out_dir}", file=sys.stderr)
+    try:
+        check_out_dir(out_dir)
+    except RuntimeError as error:
+        print(f"Capture refused: {error}", file=sys.stderr)
         return 1
     work_dir = Path(tempfile.mkdtemp(prefix="subspace-ios-capture-"))
+    staged_dir = work_dir / "staged"
+    staged_dir.mkdir()
     try:
         sdk_version = subprocess.check_output(
             ["xcrun", "--sdk", "iphonesimulator", "--show-sdk-version"], text=True
         ).strip()
-        runtimes = json.loads(subprocess.check_output(
-            ["xcrun", "simctl", "list", "runtimes", "-j"], text=True
-        ))["runtimes"]
+        runtimes = runtimes_of(simctl_json(["list", "runtimes"]))
         eligible = [r for r in runtimes if r.get("isAvailable") and
                     simulator.runtime_version(r["identifier"]) is not None and
                     simulator.compare_versions(simulator.runtime_version(r["identifier"]),
@@ -290,9 +382,8 @@ def main() -> int:
         if not eligible:
             raise RuntimeError("No compatible iOS simulator runtime is installed.")
         runtime = max(eligible, key=lambda r: simulator.version_key(simulator.runtime_version(r["identifier"])))["identifier"]
-        simctl_data = json.loads(subprocess.check_output(
-            ["xcrun", "simctl", "list", "devices", "available", "-j"], text=True
-        ))
+        simctl_data = simctl_json(["list", "devices", "available"])
+        devices_of(simctl_data)
         only_args = resolve_only_filter(ios_root, only) if only else []
         all_files: List[Path] = []
         for label, name, device_type in [
@@ -309,20 +400,22 @@ def main() -> int:
                 state = "Shutdown"
             files = capture_device(
                 ios_root=ios_root,
-                out_dir=out_dir,
+                out_dir=staged_dir,
                 device_label=label,
                 udid=udid,
                 initial_state=state,
                 appearance=appearance,
+                orientation=CAPTURE_ORIENTATION[label],
                 only_args=only_args,
                 work_dir=work_dir,
             )
             all_files.extend(files)
+        published = publish(all_files, out_dir)
     except (RuntimeError, subprocess.CalledProcessError, OSError, ValueError) as error:
         print(f"Capture failed: {error}. Results retained at {work_dir}", file=sys.stderr)
         return 1
     shutil.rmtree(work_dir)
-    for path in all_files:
+    for path in published:
         print(path)
     return 0
 

@@ -6,8 +6,6 @@ XCODEBUILD = xcodebuild -project Subspace.xcodeproj -scheme Subspace -derivedDat
 override OUT := $(value OUT)
 override ONLY := $(value ONLY)
 override APPEARANCE := $(value APPEARANCE)
-export OUT ONLY APPEARANCE
-
 core:
 	mise exec -- bash "$(CURDIR)/scripts/build-core.sh"
 core-test:
@@ -23,6 +21,9 @@ test: project
 	dest=$$(python3 scripts/simulator-destination.py) && $(XCODEBUILD) -destination "$$dest" -testPlan Unit test
 smoke: project
 	dest=$$(python3 scripts/simulator-destination.py) && $(XCODEBUILD) -destination "$$dest" -testPlan Smoke test
+capture: export OUT := $(value OUT)
+capture: export ONLY := $(value ONLY)
+capture: export APPEARANCE := $(value APPEARANCE)
 capture: project
 	mise exec -- python3 scripts/capture.py
 lint-checks:
