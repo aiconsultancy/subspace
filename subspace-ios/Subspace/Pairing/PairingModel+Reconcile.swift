@@ -33,10 +33,12 @@ extension PairingModel {
                 guard isCurrent(token) else { return }
 
                 switch redeemOutcome {
-                case .success, .definiteRefusal, .unauthorisedWithCheckedToken, .inviteUnusable:
+                case .success, .definiteRefusal, .unauthorisedWithCheckedToken, .inviteUnusable, .deviceRevoked:
                     // REQ-04: a definite answer settles the invite but not the device. Only
                     // pairing-invite-unusable can later unlock a new link; any other definite
                     // answer (such as 400 or 409) continues by confirming within the budget.
+                    // The redemption is not signed by the device key, so even device-revoked
+                    // says nothing about this key: only a signed /me revocation discards it.
                     pending.redemptionSettled = true
                     if case .inviteUnusable = redeemOutcome {
                         pending.inviteRefusedAsUnusable = true
@@ -48,10 +50,6 @@ extension PairingModel {
                             ? "Checking whether this device was already paired…"
                             : "Confirming device identity with \(pending.api)…"
                     )
-
-                case .deviceRevoked:
-                    await handlePendingRevoked(pending, token: token)
-                    return
 
                 case .certificateError(let certError):
                     enterCertificateFailure(certError, pending: pending)

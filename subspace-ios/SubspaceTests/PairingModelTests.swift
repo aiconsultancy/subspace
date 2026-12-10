@@ -1085,6 +1085,19 @@ final class PairingModelTests: XCTestCase {
         XCTAssertTrue(try store.loadAbandonedKeyReferences().isEmpty)
     }
 
+    func testRevocationAnswerToTheUnsignedRedemptionIsADefiniteRefusal() async throws {
+        let service = FakePairingService(redeemOutcomes: [.deviceRevoked(apiDate: baseNow)])
+        let (model, _, store, _, _, _) = makeHarness(service: service)
+
+        await model.openLink(makeLink())
+
+        // The redemption is unsigned, so it says nothing about this key: confirm instead.
+        XCTAssertTrue(service.deletedKeyReferences.isEmpty)
+        XCTAssertEqual(service.confirmCalls.count, 1)
+        XCTAssertTrue(model.isPaired)
+        XCTAssertNil(try store.loadPendingRecord())
+    }
+
     func testUnsignedProfileRevocationNeverWipes() async throws {
         let previous = pairingTestConfirmed(keyReference: "previous-key")
         let service = FakePairingService(profileOutcomes: [.deviceRevoked(apiDate: baseNow)])

@@ -116,7 +116,9 @@ retry or manage the lifecycle budget; `PairingModel` does.
   deleted, and keeps its record), and leaves the list only once the record is
   gone. A failed step keeps a reference on disk across restarts; the next
   confirmed pairing or **Unpair** deletes a listed key. With a confirmed
-  identity it stays paired. The unsigned profile call never wipes anything. **Unpair** in
+  identity it stays paired. The unsigned profile call and the unsigned redemption never wipe anything; a
+  revocation answer to the redemption is a definite refusal, and the app
+  continues by confirming. **Unpair** in
   Settings asks the API to revoke the device when reachable and removes local
   data either way.
 - Revocation and **Unpair** check that every key and record deletion
