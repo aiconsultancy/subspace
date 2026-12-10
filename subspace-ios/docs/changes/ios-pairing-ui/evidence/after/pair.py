@@ -6,7 +6,7 @@
 
 Capn takes one panel or a same-size before/after pair, so each screen is one panel.
 Run from the repository root:
-  uv run subspace-ios/docs/changes/ios-pairing-ui/evidence/pair.py subspace-ios/docs/changes/ios-pairing-ui/evidence
+  uv run subspace-ios/docs/changes/ios-pairing-ui/evidence/after/pair.py subspace-ios/docs/changes/ios-pairing-ui/evidence/after
   uv run tools/capn/capn.py <evidence>/<shot>.json <evidence>/card-<shot>.png
 """
 import json
