@@ -101,6 +101,11 @@ extension PairingModel {
             message = "This device's data was removed, but the deployment could not be reached. Revoke this device from Desktop when you can."
             advice = "The deployment could not be reached. Revoke this device from Desktop when you can."
         }
+        // Conclude any pending attempt first: a launch then removes its record instead of resuming
+        // it, and the raw invite is gone even if the cleanup below fails.
+        if let record = try? store.loadPendingRecord() {
+            markPendingRecord(record.identity.deviceKey.keyReference, concluded: .revoked, token: nil)
+        }
         await runCleanup(
             PendingCleanup(
                 scope: .everything,
@@ -154,6 +159,11 @@ extension PairingModel {
                     recordsReadable = false
                 }
             }
+        }
+
+        if !recordsReadable {
+            // A record that cannot be read is kept, so the keys it may refer to are kept too.
+            remaining.formUnion(references)
         }
 
         var deleted = Set<String>()

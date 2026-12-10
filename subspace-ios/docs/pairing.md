@@ -126,8 +126,9 @@ retry or manage the lifecycle budget; `PairingModel` does.
   Settings asks the API to revoke the device when reachable and removes local
   data either way.
 - Revocation and **Unpair** check that every key and record deletion
-  succeeded. **Unpair** keeps any record whose key references cannot be read,
-  so no key loses its only reference, and lists a key it could not delete as
+  succeeded. **Unpair** first marks any pending attempt revoked and scrubs its
+  raw link. It keeps any record whose key references cannot be read, and then
+  deletes no key at all, so no key loses its only reference, and lists a key it could not delete as
   abandoned before removing the identity records; the list empties only when
   nothing remains. Throughout, a key loses its last durable reference only
   after the key itself is deleted. If any failed, the app says so and keeps a **Try again** state
