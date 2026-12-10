@@ -289,29 +289,43 @@ final class NetworkModeTests: XCTestCase {
         XCTAssertLessThan(start.duration(to: .now), .milliseconds(350))
     }
 
-    func testSystemNetworkProberIrcProbeEnforcesDeadlineAndCancellation() async {
-        let prober = SystemNetworkProber(probeTimeout: .milliseconds(100))
-        let irc = RouteTarget.irc(id: "fleet", host: "192.0.2.1", port: 6697, tls: true)
-
+    func testIrcProbeEnforcesItsDeadlineAndHonoursCancellation() async {
+        let irc = RouteTarget.irc(id: "fleet", host: "irc.example.com", port: 6697, tls: true)
+        let silent = SystemNetworkProber(probeTimeout: .milliseconds(100), makeConnection: { _, _, _ in
+            .scripted(nil)
+        })
         let clock = ContinuousClock()
         let start = clock.now
-        let outcome = await prober.probe(irc)
-        let elapsed = start.duration(to: clock.now)
-
-        XCTAssertLessThan(elapsed, .seconds(1))
+        let outcome = await silent.probe(irc)
+        XCTAssertLessThan(start.duration(to: clock.now), .seconds(1))
         XCTAssertEqual(outcome, .unreachable(.timeout))
 
-        let cancelStart = clock.now
-        let task = Task {
-            await SystemNetworkProber(probeTimeout: .seconds(10)).probe(irc)
-        }
+        let waiting = SystemNetworkProber(probeTimeout: .seconds(10), makeConnection: { _, _, _ in
+            .scripted(nil)
+        })
+        let task = Task { await waiting.probe(irc) }
         try? await Task.sleep(for: .milliseconds(20))
+        let cancelStart = clock.now
         task.cancel()
-        let cancelledOutcome = await task.value
-        let cancelElapsed = cancelStart.duration(to: clock.now)
+        let cancelled = await task.value
+        XCTAssertLessThan(cancelStart.duration(to: clock.now), .seconds(1))
+        XCTAssertEqual(cancelled, .cancelled)
+    }
 
-        XCTAssertLessThan(cancelElapsed, .seconds(1))
-        XCTAssertEqual(cancelledOutcome, .cancelled)
+    func testIrcProbeClassifiesConnectionStates() async {
+        let irc = RouteTarget.irc(id: "fleet", host: "irc.example.com", port: 6697, tls: true)
+        let cases: [(NWConnection.State, ProbeOutcome)] = [
+            (.ready, .reachable),
+            (.waiting(.dns(-1)), .unreachable(.dns)),
+            (.failed(.posix(.ECONNREFUSED)), .unreachable(.connect)),
+        ]
+        for (state, expected) in cases {
+            let prober = SystemNetworkProber(probeTimeout: .seconds(10), makeConnection: { _, _, _ in
+                .scripted(state)
+            })
+            let outcome = await prober.probe(irc)
+            XCTAssertEqual(outcome, expected, "\(state)")
+        }
     }
 
     @MainActor
@@ -1250,5 +1264,17 @@ private actor TransientFakeEmbeddedNode: EmbeddedNode {
 
     func leave() async {
         currentState = .notJoined
+    }
+}
+
+private extension TCPProbeConnection {
+    /// A connection that reports one state when started, or none at all.
+    static func scripted(_ state: NWConnection.State?) -> TCPProbeConnection {
+        TCPProbeConnection(
+            start: { onState in
+                if let state { onState(state) }
+            },
+            cancel: {}
+        )
     }
 }

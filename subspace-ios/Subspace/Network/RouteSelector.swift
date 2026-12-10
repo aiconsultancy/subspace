@@ -127,8 +127,32 @@ final class SystemNetworkPathMonitor: NetworkPathMonitoring, @unchecked Sendable
     }
 }
 
+/// The TCP connection an IRC probe opens, so tests can script its states without a network.
+struct TCPProbeConnection: Sendable {
+    let start: @Sendable (_ onState: @escaping @Sendable (NWConnection.State) -> Void) -> Void
+    let cancel: @Sendable () -> Void
+
+    static func network(host: String, port: NWEndpoint.Port, timeout: Duration) -> TCPProbeConnection {
+        let options = NWProtocolTCP.Options()
+        options.connectionTimeout = max(1, Int(timeout.components.seconds))
+        let connection = NWConnection(
+            host: NWEndpoint.Host(host),
+            port: port,
+            using: NWParameters(tls: nil, tcp: options)
+        )
+        return TCPProbeConnection(
+            start: { onState in
+                connection.stateUpdateHandler = { onState($0) }
+                connection.start(queue: DispatchQueue(label: "com.example.subspace.irc-probe"))
+            },
+            cancel: { connection.cancel() }
+        )
+    }
+}
+
 struct SystemNetworkProber: NetworkProbing {
     var probeTimeout: Duration = .seconds(3)
+    var makeConnection: @Sendable (String, NWEndpoint.Port, Duration) -> TCPProbeConnection = TCPProbeConnection.network
 
     func probe(_ target: RouteTarget) async -> ProbeOutcome {
         switch target {
@@ -182,18 +206,19 @@ struct SystemNetworkProber: NetworkProbing {
     }
 
     private func probeTCP(host: String, port: NWEndpoint.Port) async -> ProbeOutcome {
-        let options = NWProtocolTCP.Options()
-        options.connectionTimeout = 3
-        let connection = NWConnection(
-            host: NWEndpoint.Host(host),
-            port: port,
-            using: NWParameters(tls: nil, tcp: options)
-        )
+        let connection = makeConnection(host, port, probeTimeout)
         let race = ProbeRace()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 race.install(continuation)
-                connection.stateUpdateHandler = { state in
+                race.add(Task {
+                    do {
+                        try await Task.sleep(for: probeTimeout)
+                        race.finish(.unreachable(.timeout))
+                        connection.cancel()
+                    } catch {}
+                })
+                connection.start { state in
                     switch state {
                     case .ready:
                         race.finish(.reachable)
@@ -207,14 +232,6 @@ struct SystemNetworkProber: NetworkProbing {
                         break
                     }
                 }
-                connection.start(queue: DispatchQueue(label: "com.example.subspace.irc-probe"))
-                race.add(Task {
-                    do {
-                        try await Task.sleep(for: probeTimeout)
-                        race.finish(.unreachable(.timeout))
-                        connection.cancel()
-                    } catch {}
-                })
             }
         } onCancel: {
             race.finish(.cancelled)
