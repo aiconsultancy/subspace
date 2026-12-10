@@ -4,6 +4,7 @@
  * what to show and what to send, and the server checks every answer again.
  */
 import {
+  type AnswerArguments,
   answerChannelLabels,
   approveDesign,
   approveDocument,
@@ -65,6 +66,8 @@ export type AnswerAction = {
   optionId: string | null;
   /** A required rule opens the notes field before the answer can be sent. */
   notes: NotesRule;
+  /** The answer field the notes are sent as: the requested changes, or a comment. */
+  notesField: "answerNotes" | "revisionNotes";
   /** The notes field's label and the send button's label when it opens. */
   notesLabel: string;
   sendLabel: string;
@@ -89,6 +92,7 @@ export function decisionActions(decision: Decision): AnswerAction[] {
         status: "accepted",
         optionId: approval.approveId,
         notes: null,
+        notesField: "answerNotes",
         notesLabel: "",
         sendLabel: "Approve",
       },
@@ -99,6 +103,7 @@ export function decisionActions(decision: Decision): AnswerAction[] {
         status: "rejected",
         optionId: requestDesignChanges,
         notes: "required",
+        notesField: "revisionNotes",
         notesLabel: "What should change?",
         sendLabel: "Send changes",
       },
@@ -113,6 +118,7 @@ export function decisionActions(decision: Decision): AnswerAction[] {
         status: "accepted",
         optionId: null,
         notes: null,
+        notesField: "answerNotes",
         notesLabel: "",
         sendLabel: "Accept",
       },
@@ -134,6 +140,7 @@ export function decisionActions(decision: Decision): AnswerAction[] {
         status: "accepted",
         optionId: option.id,
         notes: required ? "required" : null,
+        notesField: "answerNotes",
         notesLabel: required ? `Notes for option ${number} (required)` : "",
         sendLabel: required ? `Send option ${number}` : label,
       };
@@ -149,6 +156,7 @@ const rejectAction: AnswerAction = {
   status: "rejected",
   optionId: null,
   notes: null,
+  notesField: "answerNotes",
   notesLabel: "",
   sendLabel: "Reject",
 };
@@ -160,15 +168,19 @@ export function validateNotes(notes: string, rule: NotesRule): string | null {
   return null;
 }
 
-/** The `subspace_answer_decision` arguments for an answer. */
-export function answerArguments(decision: Decision, action: AnswerAction, notes = "") {
+/** The `subspace_answer_decision` arguments for an answer, with its notes in their field. */
+export function answerArguments(
+  decision: Decision,
+  action: AnswerAction,
+  notes = "",
+): AnswerArguments {
   const trimmed = notes.trim();
   return {
     decisionId: decision.id,
     version: decision.version,
     status: action.status,
     ...(action.optionId ? { selectedOptionId: action.optionId } : {}),
-    ...(action.notes && trimmed ? { notes: trimmed } : {}),
+    ...(action.notes && trimmed ? { [action.notesField]: trimmed } : {}),
   };
 }
 

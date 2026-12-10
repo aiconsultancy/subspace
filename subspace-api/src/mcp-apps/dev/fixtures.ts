@@ -5,6 +5,8 @@
 import {
   answerTool,
   type Envelope,
+  notesLimit,
+  requestDesignChanges,
   schemaVersion,
   type ShowQuery,
   showTool,
@@ -584,17 +586,23 @@ export class FixtureServer {
       return problemResult(409, "Read the current decision before resolving it.", found.version);
     const status = args.status;
     const optionId = typeof args.selectedOptionId === "string" ? args.selectedOptionId : null;
-    const notes = typeof args.notes === "string" ? args.notes.trim() : "";
-    if (notes.length > 2000) return problemResult(400, "Keep the notes to 2,000 characters.");
+    const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
+    const notes = text(args.answerNotes);
+    const changes = text(args.revisionNotes);
+    if (notes.length > notesLimit || changes.length > notesLimit)
+      return problemResult(400, "Keep the notes to 2,000 characters.");
     const choices = found.choices;
     const approval = choices?.designApproval ?? choices?.documentApproval;
     const option = choices?.options.find((item) => item.id === optionId);
     if (status !== "accepted" && status !== "rejected")
       return problemResult(400, "Choose accepted or rejected.");
+    const changeRequest = approval && status === "rejected" && optionId === requestDesignChanges;
+    if (changes && !changeRequest)
+      return problemResult(400, "Revision notes belong to an approval changes request.");
     if (approval) {
-      if (status === "rejected" && optionId === "request-changes") {
-        if (!notes) return problemResult(400, "Describe the requested changes.");
-        approval.revisionNotes = notes;
+      if (changeRequest) {
+        if (!changes) return problemResult(400, "Describe the requested changes.");
+        approval.revisionNotes = changes;
       } else if (status !== "accepted" || !option) {
         return problemResult(400, "Approve the document or request changes.");
       }

@@ -413,7 +413,7 @@ describe("decision card", () => {
       version: 1,
       status: "accepted",
       selectedOptionId: "something-else",
-      notes: "Use NATS",
+      answerNotes: "Use NATS",
     });
     expect(answerArguments(decision, reject!, "ignored")).toEqual({
       decisionId: "decision-D-00042-EXA",
@@ -427,7 +427,7 @@ describe("decision card", () => {
       version: 2,
       status: "rejected",
       selectedOptionId: "request-changes",
-      notes: "Move it lower",
+      revisionNotes: "Move it lower",
     });
   });
 

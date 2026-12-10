@@ -1151,8 +1151,9 @@ text. See the [MCP Apps contract](docs/changes/mcp-apps/README.md).
   redacted, as in the other general decision reads.
 - `subspace_answer_decision` is the decision view's own tool: a person
   answers from the card with `decisionId`, `version`, `status`, an optional
-  `selectedOptionId` and optional `notes`. Hosts that render views hide it
-  from the model, and its description sends agents to
+  `selectedOptionId`, and an optional comment as `answerNotes` or requested
+  design or document changes as `revisionNotes`. Hosts that render views
+  hide it from the model, and its description sends agents to
   `subspace_set_decision_status`. See
   [Decision questions](#decision-questions).
 

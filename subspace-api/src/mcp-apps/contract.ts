@@ -44,13 +44,28 @@ export type Envelope<Results extends Record<ViewName, unknown> = Record<ViewName
   };
 }[ViewName];
 
-/** The longest notes an answer takes, in UTF-16 code units. */
-export const notesLimit = 2000;
-
 /** The option IDs of a design or document approval. */
 export const approveDesign = "approve-design";
 export const approveDocument = "approve-document";
 export const requestDesignChanges = "request-changes";
+
+/** The longest notes an answer takes, in UTF-16 code units. */
+export const notesLimit = 2000;
+
+/**
+ * The `subspace_answer_decision` arguments: a subset of the decision's status change, at the
+ * version the view shows. The view sends its notes as the field they belong to.
+ */
+export type AnswerArguments = {
+  readonly decisionId: string;
+  readonly version: number;
+  readonly status: "accepted" | "rejected";
+  readonly selectedOptionId?: string;
+  /** The person's comment. */
+  readonly answerNotes?: string;
+  /** The changes the person asks of a design or document, with `requestDesignChanges`. */
+  readonly revisionNotes?: string;
+};
 
 /** Where a decision's answer came from. The server derives it; a client cannot claim one. */
 export const answerChannels = ["decisions", "slack", "irc", "mcpApp", "mcpAgent"] as const;

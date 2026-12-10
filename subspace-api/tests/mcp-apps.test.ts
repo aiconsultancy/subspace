@@ -7,17 +7,10 @@ import { Effect, Exit, Layer, Scope } from "effect";
 import { server } from "../src/api";
 import { mintDevToken } from "../src/auth";
 import { config, mcpApps } from "../src/config";
-import { type DecisionChoices } from "../src/decision-choices";
 import { openSqlite } from "../src/db/sqlite";
 import { organisations, users } from "../src/db/sqlite-schema";
-import {
-  decisionText,
-  issueListText,
-  issueText,
-  loadViews,
-  viewAnswer,
-  viewMimeType,
-} from "../src/mcp-apps";
+import { decisionText, issueListText, issueText, loadViews, viewMimeType } from "../src/mcp-apps";
+import { notesLimit } from "../src/mcp-apps/contract";
 import { mcpTools } from "../src/mcp-tools";
 import { storage } from "../src/storage";
 import { isolatedSqliteDatabase } from "./local-sqlite";
@@ -92,94 +85,6 @@ describe("the view bundle", () => {
       join(process.cwd(), "views.html"),
     );
     expect(mcpApps({}).bundlePath).toEndWith(join("dist", "mcp-apps", "subspace-views.html"));
-  });
-});
-
-describe("answers from the view", () => {
-  const approval: typeof DecisionChoices.Type = {
-    recommendedOptionId: "approve-design",
-    options: [
-      { id: "approve-design", label: "Approve" },
-      { id: "request-changes", label: "Request changes" },
-    ],
-    designApproval: {
-      issueId: "00000000-0000-4000-8000-000000000001",
-      documentId: "00000000-0000-4000-8000-000000000002",
-      documentRevision: 1,
-    },
-  };
-  const options: typeof DecisionChoices.Type = {
-    recommendedOptionId: "pilot",
-    options: [
-      { id: "pilot", label: "Pilot" },
-      { id: "request-changes", label: "An option that shares the ID" },
-    ],
-  };
-  const base = { decisionId: "D-00001-EXA", version: 3 } as const;
-
-  test("send notes as the requested changes of a design or document", () => {
-    expect(
-      viewAnswer(approval, {
-        ...base,
-        status: "rejected",
-        selectedOptionId: "request-changes",
-        notes: "Tighten the spacing.",
-      }),
-    ).toEqual({
-      status: "rejected",
-      version: 3,
-      selectedOptionId: "request-changes",
-      revisionNotes: "Tighten the spacing.",
-    });
-    const documentApproval = {
-      ...approval,
-      designApproval: undefined,
-      documentApproval: approval.designApproval,
-    };
-    expect(
-      viewAnswer(documentApproval, {
-        ...base,
-        status: "rejected",
-        selectedOptionId: "request-changes",
-        notes: "Cite the source.",
-      }),
-    ).toMatchObject({ revisionNotes: "Cite the source." });
-  });
-
-  test("send notes as the answer comment otherwise", () => {
-    expect(
-      viewAnswer(approval, {
-        ...base,
-        status: "accepted",
-        selectedOptionId: "approve-design",
-        notes: "Thanks.",
-      }),
-    ).toEqual({
-      status: "accepted",
-      version: 3,
-      selectedOptionId: "approve-design",
-      answerNotes: "Thanks.",
-    });
-    expect(
-      viewAnswer(options, {
-        ...base,
-        status: "accepted",
-        selectedOptionId: "request-changes",
-        notes: "Go.",
-      }),
-    ).toMatchObject({ answerNotes: "Go." });
-    expect(viewAnswer(null, { ...base, status: "rejected", notes: "Not now." })).toEqual({
-      status: "rejected",
-      version: 3,
-      answerNotes: "Not now.",
-    });
-  });
-
-  test("send no field the person left out", () => {
-    expect(viewAnswer(null, { ...base, status: "accepted" })).toEqual({
-      status: "accepted",
-      version: 3,
-    });
   });
 });
 
@@ -268,10 +173,20 @@ test("the view tools advertise one flat selector and their view metadata", () =>
   expect(mcpTools.subspace_show.annotations.readOnlyHint).toBe(true);
   expect(mcpTools.subspace_answer_decision.annotations.readOnlyHint).toBe(false);
   expect(mcpTools.subspace_answer_decision.description).toContain("subspace_set_decision_status");
-  expect(mcpTools.subspace_answer_decision.inputSchema).toMatchObject({
+  // One flat object, as Claude refuses a top-level union, with each note in its own field.
+  const answer = mcpTools.subspace_answer_decision.inputSchema;
+  expect(answer).toMatchObject({
+    type: "object",
     required: expect.arrayContaining(["decisionId", "version", "status"]),
-    properties: { notes: { maxLength: 2000 } },
+    additionalProperties: false,
+    properties: {
+      answerNotes: { maxLength: notesLimit },
+      revisionNotes: { maxLength: notesLimit },
+    },
   });
+  expect(answer).not.toHaveProperty("anyOf");
+  expect(answer).not.toHaveProperty("oneOf");
+  expect(answer).not.toHaveProperty("properties.notes");
 });
 
 // The whole path over MCP, on a SQLite API with the view built and the web app configured.
@@ -548,7 +463,7 @@ describe("MCP Apps over the API", () => {
       decisionId: identifier,
       version,
       status: "accepted",
-      notes: "Agreed.",
+      answerNotes: "Agreed.",
     });
     expect(answered.isError).toBe(false);
     expect(answered.structuredContent).toEqual({
@@ -609,6 +524,19 @@ describe("MCP Apps over the API", () => {
       ).json()) as Record<string, unknown>;
 
     const card = await propose("Pick the transport from the card");
+    // Requested changes belong to a design or document approval, never to a choice of options.
+    const misplaced = await tool<{ status: number; detail: string }>("subspace_answer_decision", {
+      decisionId: card.identifier,
+      version: card.version,
+      status: "accepted",
+      selectedOptionId: "streams",
+      revisionNotes: "Use Redis.",
+    });
+    expect(misplaced.isError).toBe(true);
+    expect(misplaced.structuredContent).toMatchObject({
+      status: 400,
+      detail: "Revision notes belong to an approval changes request.",
+    });
     const fromCard = await tool<Envelope>("subspace_answer_decision", {
       decisionId: card.identifier,
       version: card.version,
@@ -647,11 +575,14 @@ describe("MCP Apps over the API", () => {
     });
   });
 
-  test("an answer needs the decision's version and short notes", async () => {
+  test("an answer needs the decision's version and short notes in their own fields", async () => {
+    const long = "x".repeat(notesLimit + 1);
     for (const args of [
       { decisionId: "D-00001-EXA", status: "accepted" },
       { decisionId: "D-00001-EXA", version: 1, status: "withdrawn" },
-      { decisionId: "D-00001-EXA", version: 1, status: "rejected", notes: "x".repeat(2001) },
+      { decisionId: "D-00001-EXA", version: 1, status: "rejected", answerNotes: long },
+      { decisionId: "D-00001-EXA", version: 1, status: "rejected", revisionNotes: long },
+      { decisionId: "D-00001-EXA", version: 1, status: "rejected", notes: "Not now." },
     ]) {
       const refused = await tool<{ status: number }>("subspace_answer_decision", args);
       expect([args, refused.structuredContent.status]).toEqual([args, 400]);

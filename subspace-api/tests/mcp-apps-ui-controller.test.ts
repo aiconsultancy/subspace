@@ -277,7 +277,7 @@ describe("answering decisions", () => {
       version: 1,
       status: "accepted",
       selectedOptionId: "something-else",
-      notes: "Use NATS JetStream.",
+      answerNotes: "Use NATS JetStream.",
     });
     expect(decisionOf(controller).status).toBe("accepted");
     expect(frame(controller).decision.draft).toBeNull();
@@ -304,7 +304,7 @@ describe("answering decisions", () => {
       version: 2,
       status: "rejected",
       selectedOptionId: "request-changes",
-      notes: "Move the banner below the header.",
+      revisionNotes: "Move the banner below the header.",
     });
     expect(decisionOf(controller).status).toBe("rejected");
     expect(host.context).toEqual([

@@ -15,13 +15,13 @@ import {
   listDecisions,
   Query as DecisionQuery,
   redactDecisionComment,
-  type StatusChange,
 } from "./decisions";
 import { type Member, memberKind } from "./identity";
 import { Version } from "./initiative-contract";
 import { IssueQuery } from "./issue-contract";
 import { getIssue, listIssues, memberQueue } from "./issues";
 import {
+  type AnswerArguments,
   decisionUrl,
   type Envelope,
   issueUrl,
@@ -255,9 +255,11 @@ export const AnswerInput = Schema.Struct({
   version: Version.annotate({ description: "The decision version the view shows." }),
   status: Schema.Literals(["accepted", "rejected"]),
   selectedOptionId: ChoiceResolutionFields.selectedOptionId,
-  notes: Schema.optionalKey(Paragraph(notesLimit)).annotateKey({
-    description:
-      "The person's comment, or the changes requested of a document. Up to 2,000 characters.",
+  answerNotes: Schema.optionalKey(Paragraph(notesLimit)).annotateKey({
+    description: "The person's comment. Up to 2,000 characters.",
+  }),
+  revisionNotes: Schema.optionalKey(Paragraph(notesLimit)).annotateKey({
+    description: `The changes the person asks of a design or document, with ${requestDesignChanges}. Up to 2,000 characters.`,
   }),
 });
 
@@ -265,46 +267,16 @@ export const answerDescription =
   "The Subspace decision view's answer control, for the person using the view. Agents use subspace_set_decision_status instead.";
 
 /**
- * The status change for an answer from the view. Notes become the requested changes when the
- * person asks for changes to a design or document, and the answer comment otherwise.
- */
-export function viewAnswer(
-  choices: typeof DecisionChoices.Type | null | undefined,
-  input: typeof AnswerInput.Type,
-): typeof StatusChange.Type {
-  const { status, version, selectedOptionId, notes } = input;
-  const changeRequest = approvalTarget(choices) && selectedOptionId === requestDesignChanges;
-  return {
-    status,
-    version,
-    ...(selectedOptionId === undefined ? {} : { selectedOptionId }),
-    ...(notes === undefined
-      ? {}
-      : changeRequest
-        ? { revisionNotes: notes }
-        : { answerNotes: notes }),
-  };
-}
-
-/** Answers through the decision service, recorded as the view's channel. */
-function answerFromView(member: Member, decisionId: string, change: typeof StatusChange.Type) {
-  return changeDecision(member, decisionId, change, { channel: "mcpApp" });
-}
-
-/**
  * `subspace_answer_decision`: answers at the version the view showed, so an answer from an old
- * view is refused as stale, and returns the decision envelope read after the write.
+ * view is refused as stale, records the view's channel, and returns the decision envelope.
  */
-export function answerDecision(member: Member, input: typeof AnswerInput.Type) {
+export function answerDecision(member: Member, { decisionId, ...change }: AnswerArguments) {
   return Effect.gen(function* () {
-    const current = yield* getDecision(member, input.decisionId);
-    yield* answerFromView(member, input.decisionId, viewAnswer(current.choices, input));
-    const decision = redactDecisionComment(yield* getDecision(member, input.decisionId));
-    return yield* reply(
-      member,
-      { view: "decision", decisionId: input.decisionId },
-      decision,
-      (web) => decisionText(decision, web),
+    const decision = redactDecisionComment(
+      yield* changeDecision(member, decisionId, change, { channel: "mcpApp" }),
+    );
+    return yield* reply(member, { view: "decision", decisionId }, decision, (web) =>
+      decisionText(decision, web),
     );
   });
 }

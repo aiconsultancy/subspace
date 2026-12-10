@@ -108,12 +108,15 @@ The view's answer tool: `_meta.ui = { resourceUri, visibility: ["app"] }`,
 so rendering hosts hide it from the model. Its description tells agents to
 use `subspace_set_decision_status` instead.
 
-Input: `decisionId`, `version`, `status` (`accepted` or `rejected`),
-`selectedOptionId?` and `notes?` (at most 2,000 characters). The server
-sends `notes` as `revisionNotes` for a design or document change request,
-and as `answerNotes` otherwise. It records the answer channel `mcpApp` and
-returns the `decision` envelope read after the write, so the view can
-redraw. A stale version returns the existing 409 problem.
+Input: one flat object, a subset of the decision status change:
+`decisionId`, `version`, `status` (`accepted` or `rejected`),
+`selectedOptionId?`, `answerNotes?` and `revisionNotes?` (each at most 2,000
+characters). The view sends the changes requested of a design or document as
+`revisionNotes`, with `request-changes`, and any other comment as
+`answerNotes`. The server answers through the decision service in one write,
+records the answer channel `mcpApp` and returns the `decision` envelope of
+the decision it wrote, so the view can redraw. A stale version returns the
+existing 409 problem.
 
 ### `subspace_set_decision_status`
 
