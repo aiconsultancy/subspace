@@ -316,18 +316,25 @@ final class PairingModelTests: XCTestCase {
         XCTAssertEqual(service.profileCallCount, 1)
     }
 
-    func testReplaceApprovalFollowsTheStoreNotTheScreen() async throws {
+    func testAnUnreadableIdentityBlocksLinksUntilTryAgain() async throws {
         let previous = pairingTestConfirmed(keyReference: "previous-key")
         let store = FailingPairingIdentityStore(inner: InMemoryPairingIdentityStore(confirmedIdentity: previous))
         store.failConfirmedRead = true
         let service = FakePairingService()
         let model = pairingTestModel(service: service, store: store)
-        XCTAssertFalse(model.isPaired)
+
+        // An unreadable identity is never treated as absent, so no link can replace it.
+        await model.openLink(makeLink())
+        XCTAssertNil(model.linkAwaitingApproval)
+        XCTAssertEqual(service.profileCallCount, 0)
+        guard case .storageError = model.state else {
+            return XCTFail("Expected storage error, got \(model.state)")
+        }
 
         store.failConfirmedRead = false
+        await model.retryStorage()
         await model.openLink(makeLink())
-
-        XCTAssertNotNil(model.linkAwaitingApproval)
+        XCTAssertTrue(model.approvalReplacesIdentity)
         XCTAssertEqual(service.profileCallCount, 0)
         XCTAssertEqual(try store.loadConfirmedIdentity(), previous)
     }
@@ -619,6 +626,102 @@ final class PairingModelTests: XCTestCase {
         XCTAssertNil(try store.inner.loadPendingRecord())
     }
 
+    func testAnUnreadableConfirmedIdentityDuringConfirmationIsNeverOverwritten() async throws {
+        let previous = pairingTestConfirmed(keyReference: "previous-key")
+        let store = FailingPairingIdentityStore(inner: InMemoryPairingIdentityStore(confirmedIdentity: previous))
+        let service = FakePairingService()
+        let model = pairingTestModel(service: service, store: store)
+
+        await model.openLink(makeLink())
+        let link = try XCTUnwrap(model.linkAwaitingApproval)
+        store.failConfirmedRead = true
+        await model.approveLink(link)?.value
+
+        guard case .unresolved = model.state else {
+            return XCTFail("Expected unresolved state, got \(model.state)")
+        }
+        XCTAssertEqual(try store.inner.loadConfirmedIdentity(), previous)
+        XCTAssertTrue(service.deletedKeyReferences.isEmpty)
+        XCTAssertNotNil(try store.inner.loadPendingRecord())
+    }
+
+    func testAnUnreadableConfirmedIdentityAtLaunchIsAStorageError() async throws {
+        let store = FailingPairingIdentityStore(
+            inner: InMemoryPairingIdentityStore(confirmedIdentity: pairingTestConfirmed())
+        )
+        store.failConfirmedRead = true
+        let model = pairingTestModel(service: FakePairingService(), store: store)
+        await model.restoreOnLaunch()
+
+        guard case .storageError = model.state else {
+            return XCTFail("Expected storage error, got \(model.state)")
+        }
+        store.failConfirmedRead = false
+        await model.retryStorage()
+        XCTAssertTrue(model.isPaired)
+    }
+
+    func testAFailedAttemptWithAnUnreadableConfirmedIdentityIsAStorageError() async throws {
+        let store = FailingPairingIdentityStore(
+            inner: InMemoryPairingIdentityStore(confirmedIdentity: pairingTestConfirmed())
+        )
+        let service = FakePairingService(profileOutcomes: [.definiteRefusal(statusCode: 404, apiDate: nil)])
+        let model = pairingTestModel(service: service, store: store)
+
+        await model.openLink(makeLink())
+        let link = try XCTUnwrap(model.linkAwaitingApproval)
+        store.failConfirmedRead = true
+        await model.approveLink(link)?.value
+
+        guard case .storageError = model.state else {
+            return XCTFail("Expected storage error, got \(model.state)")
+        }
+    }
+
+    func testCheckAgainAndCancelTreatAnUnreadablePendingRecordAsAStorageError() async throws {
+        let service = FakePairingService(
+            defaultRedeemOutcome: .unknown(apiDate: nil),
+            defaultConfirmOutcome: .unknown(apiDate: nil)
+        )
+        let store = FailingPairingIdentityStore()
+        let monotonicClock = TestMonotonicClock()
+        let model = PairingModel(
+            service: service,
+            store: store,
+            wallClock: TestWallClock(now: baseNow),
+            monotonicClock: monotonicClock,
+            sleeper: TestSleeper(monotonicClock: monotonicClock, stepOverride: .seconds(500)),
+            pasteboard: TestPasteboard(value: nil),
+            deviceLabelProvider: TestDeviceLabelProvider(label: "iPhone (Test Phone)")
+        )
+        await model.openLink(makeLink())
+        guard case .unresolved = model.state else {
+            return XCTFail("Expected unresolved state, got \(model.state)")
+        }
+
+        store.failPendingRead = true
+        await model.checkAgain()
+        guard case .storageError = model.state else {
+            return XCTFail("Expected storage error after Check again, got \(model.state)")
+        }
+        XCTAssertNotNil(try store.inner.loadPendingRecord())
+
+        // Cancel during an attempt whose record cannot then be read.
+        store.failPendingRead = false
+        await model.retryStorage()
+        let gate = TestGate()
+        service.onRedeemInvite = { await gate.wait() }
+        let checking = Task { await model.checkAgain() }
+        await gate.waitForArrival()
+        store.failPendingRead = true
+        model.cancel()
+        guard case .storageError = model.state else {
+            return XCTFail("Expected storage error after cancel, got \(model.state)")
+        }
+        await gate.open()
+        await checking.value
+    }
+
     // MARK: - One attempt at a time (REQ-04)
 
     func testOverlappingOpensReserveOneAttemptAndRedeemOnlyItsOwnLink() async throws {
@@ -900,14 +1003,13 @@ final class PairingModelTests: XCTestCase {
     func testRevocationWithAnUnreadableConfirmedIdentityDiscardsOnlyThePendingIdentity() async throws {
         let previous = pairingTestConfirmed(keyReference: "previous-key")
         let store = FailingPairingIdentityStore(inner: InMemoryPairingIdentityStore(confirmedIdentity: previous))
-        store.failConfirmedRead = true
         let service = FakePairingService(confirmOutcomes: [.deviceRevoked(apiDate: baseNow)])
         let model = pairingTestModel(service: service, store: store)
 
         await model.openLink(makeLink())
-        if let link = model.linkAwaitingApproval {
-            await model.approveLink(link)?.value
-        }
+        let link = try XCTUnwrap(model.linkAwaitingApproval)
+        store.failConfirmedRead = true
+        await model.approveLink(link)?.value
 
         XCTAssertEqual(try store.inner.loadConfirmedIdentity(), previous)
         XCTAssertNil(try store.loadPendingRecord())

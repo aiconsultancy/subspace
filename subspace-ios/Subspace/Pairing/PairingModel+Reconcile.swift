@@ -146,7 +146,18 @@ extension PairingModel {
                 member: member,
                 pairedAt: wallClock.now()
             )
-            let previousConfirmed = try? store.loadConfirmedIdentity()
+            // An unreadable identity is not absent: never save over it, or its key is orphaned.
+            let previousConfirmed: ConfirmedPairingIdentity?
+            do {
+                previousConfirmed = try store.loadConfirmedIdentity()
+            } catch {
+                state = .unresolved(
+                    pending: pending,
+                    message: "Pairing was confirmed, but this device could not read its current identity from secure storage. Check again to retry.",
+                    certificateErrorMessage: nil
+                )
+                return .done
+            }
             let replacedKey = previousConfirmed.map(\.deviceKey.keyReference)
                 .flatMap { $0 == confirmed.deviceKey.keyReference ? nil : $0 }
             // Saving the new identity removes the replaced key's only record: list it first.

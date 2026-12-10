@@ -379,7 +379,8 @@ final class PairingModel {
     func checkAgain() async {
         transientBanner = nil
         guard activeAttempt == nil, !isUnpairing, pendingCleanup == nil else { return }
-        guard let record = try? store.loadPendingRecord(), !isConcluded(record) else {
+        guard case .success(let stored) = readPendingRecord() else { return }
+        guard let record = stored, !isConcluded(record) else {
             // The attempt ended while stopped; show what the store now holds.
             if case .unresolved = state {
                 restoreOrFailUnpaired(nil)
@@ -395,7 +396,8 @@ final class PairingModel {
     func cancel() {
         guard activeAttempt != nil else { return }
         stopActiveAttempt()
-        if let pending = try? store.loadPendingIdentity() {
+        guard case .success(let stored) = readPendingRecord() else { return }
+        if let pending = stored?.identity {
             state = .unresolved(
                 pending: pending,
                 message: "Stopped confirming pairing. Your pending device identity has been kept safely.",
@@ -445,12 +447,17 @@ final class PairingModel {
         do {
             return .success(try store.loadPendingRecord())
         } catch {
-            linkAwaitingApproval = nil
-            state = .storageError(
-                message: "This device could not read its pairing data from secure storage, so it will not start a new pairing that might overwrite it. Try again."
-            )
+            enterStorageError()
             return .failure(error)
         }
+    }
+
+    /// Blocks every new attempt until the store can be read again (**Try again**).
+    func enterStorageError() {
+        linkAwaitingApproval = nil
+        state = .storageError(
+            message: "This device could not read its pairing data from secure storage, so it will not start a new pairing that might overwrite it. Try again."
+        )
     }
 
     private func loadInitialStateSync() {
@@ -485,11 +492,7 @@ final class PairingModel {
                 return
             }
         }
-        if let confirmed = try? store.loadConfirmedIdentity() {
-            state = .paired(confirmed)
-            return
-        }
-        state = .unpaired(notice: nil)
+        restoreOrFailUnpaired(nil)
     }
 
     /// Deletes a key that no record refers to yet. If the deletion fails, the key is listed as
@@ -630,8 +633,16 @@ final class PairingModel {
     }
 
     /// Shows the stored confirmed identity with the notice as a banner, or the unpaired screen.
+    /// An unreadable confirmed identity is not absence: it shows the storage error instead.
     func restoreOrFailUnpaired(_ notice: PairingNotice?, inviteUnusable: Bool = false) {
-        if let confirmed = try? store.loadConfirmedIdentity() {
+        let confirmed: ConfirmedPairingIdentity?
+        do {
+            confirmed = try store.loadConfirmedIdentity()
+        } catch {
+            enterStorageError()
+            return
+        }
+        if let confirmed {
             state = .paired(confirmed)
             transientBanner = notice
         } else if inviteUnusable, let notice {
