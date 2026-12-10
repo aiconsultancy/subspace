@@ -1,0 +1,10 @@
+{
+  "title": "Subspace settings",
+  "description": "A signed-in account gets a Subspace section for managing fleets and initiatives.",
+  "background": "#212730",
+  "panels": [
+    { "image": "navigation-before.png" },
+    { "image": "navigation-after.png" }
+  ],
+  "layout": "side-by-side"
+}

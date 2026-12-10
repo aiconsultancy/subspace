@@ -9,6 +9,7 @@ mod embedded_network;
 mod enrolment;
 mod fonts;
 mod identity;
+mod initiative_settings;
 mod launch;
 mod new_install;
 mod pairing;
@@ -51,7 +52,9 @@ const SETTINGS_EXTENSIONS: &[subspace_framework::shell::SettingsExtension] = &[
         "Fleets",
         subspace_framework::lucide::IconName::Ship,
         subspace_client_fleet::settings::create,
-    ),
+    )
+    .in_product_group("Subspace", subspace_settings_connected),
+    initiative_settings::registration(),
 ];
 
 fn main() -> ExitCode {
@@ -178,6 +181,14 @@ fn headless_capture() -> bool {
     let capture_failure =
         cfg!(feature = "capture") && std::env::var_os("SUBSPACE_CAPTURE_STARTUP_FAILURE").is_some();
     capturing() && !capture_failure
+}
+
+fn subspace_settings_connected(cx: &gpui_kit::App) -> bool {
+    subspace_framework::shell::account_session(cx).is_some()
+        || (identity::uses_pairing() && subspace_api_client::signed_in_generation().is_some())
+        || (cfg!(feature = "capture")
+            && capturing()
+            && std::env::var_os("SUBSPACE_API_ACCESS_JWT_FILE").is_some())
 }
 
 /// The Settings extensions this build's backend offers.
@@ -614,9 +625,7 @@ mod tests {
         assert_eq!(described, registered);
     }
 
-    /// Subspace API and NETT builds register every Space and Settings page;
-    /// a build with no API backend leaves out those that need the API, and
-    /// lists exactly the rest.
+    /// Each build registers the Spaces and Settings pages its backend supports.
     #[test]
     fn each_backend_registers_its_spaces_and_settings_pages() {
         let ids = |backend| {
@@ -637,8 +646,12 @@ mod tests {
             .collect();
         for backend in [ApiBackend::Subspace, ApiBackend::Nett] {
             assert_eq!(ids(backend), all);
-            assert_eq!(pages(backend), ["web-boards", "fleets"]);
         }
+        assert_eq!(
+            pages(ApiBackend::Subspace),
+            ["web-boards", "fleets", "initiatives"]
+        );
+        assert_eq!(pages(ApiBackend::Nett), ["web-boards", "fleets"]);
         let none = ids(ApiBackend::None);
         let expected: Vec<_> = all
             .iter()

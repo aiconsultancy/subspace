@@ -7,10 +7,11 @@ still works.
 
 ## Sections
 
-The sidebar groups application settings separately from Spaces.
-General explains storage and credential priority. Each dashboard section holds
-its connection settings and token input. Save and Cancel stay in the footer;
-overflowing content has a vertical scrollbar.
+**Application** holds settings for the app. **Subspace** appears with a
+signed-in API connection and holds the service's settings, including
+**Fleets** and, on device-paired builds, **Headscale**. **Spaces** holds
+each Space's controls. General explains storage and credential priority.
+Save and Cancel stay in the footer. Overflowing content scrolls.
 
 Debug builds add **Developer** at the end of the application pages. Its
 **Developer mode** switch, on by default, shows the Developer menu, the
@@ -88,7 +89,7 @@ never saves them ([Networks from your account](irc.md#networks-from-your-account
 posts PR merge and deployment updates to matching initiative channels on
 the initiative's IRC connection while automatic board refresh is enabled. See [Channels](../spaces/irc/help.md#notify-ship-captains).
 
-**Settings > Application > Fleets** lists each fleet your initiatives belong
+**Settings > Subspace > Fleets** lists each fleet your initiatives belong
 to, with the Fleet API address the Subspace API records for it and its state
 (no token, address changed, live, token refused, unreachable and so on).
 Paste the fleet's token and choose **Save token**; **Test connection** reads
@@ -96,6 +97,14 @@ the fleet once; **Clear token** forgets it. These apply at once, outside Save
 and Cancel. The token is kept in the system keychain with the address it was
 saved for and only sent there: when the recorded address changes, paste the
 token again. See [Fleets and the Fleet API](fleet-api.md).
+
+**Settings > Subspace > Initiatives** lists initiatives and their fleets on
+a Subspace API connection. Open an initiative to see its fleet assignments
+and GitHub repositories. Organisation administrators can create initiatives,
+assign several fleets and choose a primary, or add and remove repositories
+using `owner/repository`. These changes apply through the buttons on the page.
+The active initiative in Channels, Issues, PRs and Actions follows its
+updated assignments.
 
 In a build with the terminal, **Settings > Terminal** (under Application) sets
 the terminal's font family and size for open and new sessions on Save, as

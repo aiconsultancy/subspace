@@ -26,8 +26,12 @@ fn reads_the_selected_initiatives_repository_catalogue() {
     });
     let client = Client::loopback(&format!("{}/api", mock.base_url()), None).unwrap();
     assert_eq!(
-        client.initiative_repositories("example"),
-        Ok(vec!["acme/web".into()])
+        client
+            .initiative_repository_catalogue("example")
+            .unwrap()
+            .items[0]
+            .repository,
+        "acme/web"
     );
 }
 

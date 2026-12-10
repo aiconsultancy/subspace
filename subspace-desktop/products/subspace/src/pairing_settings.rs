@@ -29,6 +29,7 @@ use uuid::Uuid;
 
 pub(crate) fn registration() -> SettingsExtension {
     SettingsExtension::new("headscale", "Headscale", IconName::KeyRound, retained_page)
+        .in_product_group("Subspace", crate::subspace_settings_connected)
 }
 
 #[derive(Clone)]

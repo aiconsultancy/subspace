@@ -1535,6 +1535,7 @@ class FixtureServer(ThreadingHTTPServer):
         self.fleet_initiative = fleet_initiative(fleet_api_url, fleet_irc_port)
         self.secondary_fleet = None
         self.member_management = False
+        self.initiative_settings = None
         self.irc_credential = irc_credential
         self.managed_irc = None
         self.issued_passphrase = None
@@ -1545,7 +1546,17 @@ class FixtureServer(ThreadingHTTPServer):
         self.initiatives_delay = initiatives_delay
         super().__init__(('127.0.0.1', port), Handler)
 
+    def seed_initiative_settings(self):
+        rows = self.member_initiatives()
+        self.initiative_settings = {
+            row['id']: (dict(row, version=1, archived=False, status='active'),
+                        self.initiative_repositories(row['id'])['items'])
+            for row in rows
+        }
+
     def member_initiatives(self):
+        if self.initiative_settings is not None:
+            return [row for row, _ in self.initiative_settings.values()]
         if not self.memberships:
             return []
         if self.managed_irc:
@@ -1561,6 +1572,9 @@ class FixtureServer(ThreadingHTTPServer):
         return items
 
     def initiative_repositories(self, initiative_id):
+        if self.initiative_settings is not None:
+            row, repos = self.settings_row(initiative_id)
+            return dict(version=row['version'], items=repos)
         item = next((item for item in self.member_initiatives() if item['id'] == initiative_id), None)
         if item is None:
             raise Problem(404, 'Initiative not found.')
@@ -1573,6 +1587,46 @@ class FixtureServer(ThreadingHTTPServer):
         return dict(version=1, items=[
             dict(repository=repository, fleetCheckoutEnabled=False) for repository in repositories
         ])
+
+    def settings_row(self, initiative_id):
+        if initiative_id not in self.initiative_settings:
+            raise Problem(404, 'Initiative not found.')
+        return self.initiative_settings[initiative_id]
+
+    def settings_fleets(self):
+        return [fleet for fleet in (self.fleet_initiative['fleet'], self.secondary_fleet) if fleet]
+
+    def add_settings_initiative(self, body):
+        name = body.get('name', '').strip()
+        if not name or body.get('ownerId') != ADA['userId']:
+            raise Problem(400, 'Enter a name and a valid owner.')
+        row = dict(id=str(uuid.uuid4()), name=name, channels='', status='planned',
+                   version=1, archived=False, fleetId=None, fleet=None, fleetIds=[], effectiveFleetIds=[])
+        self.initiative_settings[row['id']] = (row, [])
+        return row
+
+    def change_initiative_settings(self, row, repos, action, method, data):
+        if data.get('version') != row['version']:
+            raise Problem(409, 'The initiative version is stale.', dict(currentVersion=row['version']))
+        if action == 'fleets':
+            fleets = {fleet['id']: fleet for fleet in self.settings_fleets()}
+            ids = data.get('fleetIds', [])
+            if any(fleet not in fleets for fleet in ids):
+                raise Problem(404, 'Fleet not found.')
+            primary = ids[0] if ids else None
+            row.update(fleetIds=ids, effectiveFleetIds=ids, fleetId=primary,
+                       fleet=fleets.get(primary), version=row['version'] + 1)
+            return row
+        repo = data.get('repository', '').lower()
+        linked = row['id'] == self.fleet_initiative['id'] and repo == 'acme/api'
+        if method == 'DELETE' and linked:
+            raise Problem(409, 'Remove the repository from its projects first.')
+        repos[:] = [item for item in repos if item['repository'] != repo]
+        if method == 'PUT':
+            repos.append(dict(repository=repo, fleetCheckoutEnabled=data.get('fleetCheckoutEnabled', False)))
+            repos.sort(key=lambda item: item['repository'])
+        row['version'] += 1
+        return dict(version=row['version'], items=repos)
 
     def seed_named_approval_group(self):
         project = next(project for project in self.fixture.projects if project['key'] == 'SUB')
@@ -1775,7 +1829,8 @@ class Handler(AttachmentHandler, BaseHTTPRequestHandler):
             features = ['decisionLifecycle'] if self.server.decision_scenario == 'answer-notes' else []
             if self.server.member_management:
                 features.extend(['initiativeMembershipRoles', 'projectMembershipRoles'])
-            admin = self.server.headscale_settings or self.server.fleet_checkout or self.server.member_management
+            admin = (self.server.headscale_settings or self.server.fleet_checkout
+                     or self.server.member_management or self.server.initiative_settings is not None)
             return 200, dict(userId=ADA['userId'], kind='human', displayName=ADA['displayName'],
                              username=IRC_ACCOUNT, email='ada@example.test', agentName=None, agentRank=None,
                              fleet=None, ship=None,
@@ -1811,6 +1866,10 @@ class Handler(AttachmentHandler, BaseHTTPRequestHandler):
             time.sleep(self.server.initiatives_delay)
         if method == 'GET' and path == '/api/v1/me/initiatives':
             return 200, dict(items=self.server.member_initiatives())
+        if self.server.initiative_settings is not None:
+            settings = self.initiative_settings_route(method, path, query)
+            if settings is not None:
+                return settings
         catalogue = re.fullmatch(r'/api/v1/initiatives/([^/]+)/repositories', path)
         if method == 'GET' and catalogue:
             return 200, self.server.initiative_repositories(catalogue[1])
@@ -2116,6 +2175,28 @@ class Handler(AttachmentHandler, BaseHTTPRequestHandler):
             return 200, dict(id=invite_id)
         raise Problem(405, 'Method not allowed.')
 
+    def initiative_settings_route(self, method, path, query):
+        if path == '/api/v1/initiatives':
+            if method == 'GET':
+                return 200, page(self.server.member_initiatives(), query, 'initiatives')
+            if method == 'POST':
+                return 201, self.server.add_settings_initiative(self.read_json())
+        if path == '/api/v1/fleets' and method == 'GET':
+            return 200, page(self.server.settings_fleets(), query, 'fleets')
+        match = re.fullmatch(r'/api/v1/initiatives/([^/]+)(?:/(fleets|repositories))?', path)
+        if not match:
+            return None
+        row, repos = self.server.settings_row(match[1])
+        if method == 'GET' and match[2] is None:
+            return 200, row
+        if (match[2] and method == 'PUT') or (match[2] == 'repositories' and method == 'DELETE'):
+            data = self.read_json() if method == 'PUT' else dict(
+                repository=query.get('repository', [''])[0],
+                version=number(query, 'version', 0, high=2**31 - 1),
+            )
+            return 200, self.server.change_initiative_settings(row, repos, match[2], method, data)
+        return None
+
     def read_json(self):
         try:
             size = int(self.headers.get('Content-Length', '0'))
@@ -2181,6 +2262,8 @@ def main():
                         help='Issue fictional IRC sign-ins at POST /api/v1/me/irc-credential (404 without it).')
     parser.add_argument('--direct-project-role', choices=('viewer', 'contributor'),
                         help='Show the fictional account with access to one project and no initiative.')
+    parser.add_argument('--initiative-settings', action='store_true',
+                        help='Let the fixture person manage initiatives, fleet assignments and repositories.')
     parser.add_argument('--no-memberships', action='store_true',
                         help='The fixture person belongs to no initiative: GET /api/v1/me/initiatives lists none.')
     parser.add_argument('--headscale-settings', action='store_true',
@@ -2231,6 +2314,8 @@ def main():
                 server.secondary_fleet.update(ircHost='127.0.0.1',
                                               ircPort=args.secondary_fleet_irc_port,
                                               ircTls=False)
+        if args.initiative_settings:
+            server.seed_initiative_settings()
         print(f'Subspace API fixture on {server.origin}', flush=True)
         print(f'SUBSPACE_API_URL={server.origin}/api', flush=True)
         server.serve_forever()

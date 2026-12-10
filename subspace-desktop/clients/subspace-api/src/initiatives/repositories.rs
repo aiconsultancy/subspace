@@ -3,7 +3,6 @@
 use std::collections::HashSet;
 
 use gpui_kit::{App, AppContext as _, Context, Entity, Global, Subscription, Task};
-use serde::Deserialize;
 
 use super::Catalog;
 use crate::{Backend, Client, Error, native};
@@ -46,9 +45,12 @@ impl Selection {
             return Err(Error::SignInNeeded);
         }
         let client = Client::new()?;
-        let repositories = client.initiative_repositories(&self.initiative)?;
-        client.current()?;
-        Ok(repositories)
+        let result = client.initiative_repository_catalogue(&self.initiative)?;
+        Ok(result
+            .items
+            .into_iter()
+            .map(|item| item.repository)
+            .collect())
     }
 }
 
@@ -182,25 +184,21 @@ impl Repositories {
     }
 }
 
-#[derive(Deserialize)]
-struct Repository {
-    repository: String,
-}
-
-#[derive(Deserialize)]
-struct RepositoryList {
-    items: Vec<Repository>,
-}
-
-impl Client {
-    fn initiative_repositories(&self, initiative: &str) -> Result<Vec<String>, Error> {
-        let result: RepositoryList = self.get(&["initiatives", initiative, "repositories"], &[])?;
-        Ok(result
-            .items
-            .into_iter()
-            .map(|item| item.repository)
-            .collect())
-    }
+/// Retire an older read after Settings changes this initiative's repository links.
+pub fn refresh_after_edit(initiative: &str, cx: &mut App) {
+    let Some(shared) = cx.try_global::<Shared>().map(|shared| shared.0.clone()) else {
+        return;
+    };
+    shared.update(cx, |repos, cx| {
+        if repos
+            .selection
+            .as_ref()
+            .is_some_and(|selection| selection.initiative == initiative)
+        {
+            repos.fetch = None;
+            repos.load(true, cx);
+        }
+    });
 }
 
 /// Linked repositories first. Preserve the spelling of a configured

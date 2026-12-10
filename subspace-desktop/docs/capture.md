@@ -114,6 +114,10 @@ tile can be captured while it loads. `CAPTURE_KEEP_LOG=1` keeps the app and API 
 the output directory for diagnosis. A failed launch or render fails the
 command; inspect retained logs before using the evidence.
 
+`CAPTURE_INITIATIVE_SETTINGS=1` lets the fictional administrator create
+initiatives and edit fleet assignments and repository links. Add
+`CAPTURE_FLEET=1 CAPTURE_SHARED_FLEETS=1` for two assignable fleets.
+
 `CAPTURE_HEADSCALE_SETTINGS=1` serves fictional paired devices in Settings.
 `CAPTURE_PHONE_PAIRING=<state>` also serves **Pair a phone or tablet** in
 one of `creating`, `showing`, `expired`, `unconfirmed`, `paired`, `failed` or
