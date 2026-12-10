@@ -190,6 +190,39 @@ async fn a_reply_whose_socket_fails_after_a_prefix_is_uncertain_without_echo() {
 }
 
 #[tokio::test]
+async fn literal_text_whose_socket_fails_after_a_prefix_is_uncertain_without_echo() {
+    let wire = Arc::new(Mutex::new(Vec::new()));
+    let stream = Box::new(Failing {
+        failure: Failure::AfterBytes(10),
+        wire: wire.clone(),
+    });
+    let events = EventSink::default();
+    let mut link = Link::new(stream, welcomed(), events.clone());
+    let end = link
+        .command(Some(NetCommand::Session(Command::SendText {
+            buffer: BufferKey {
+                network: NetworkId("local".into()),
+                target: Target::Channel("#c".into()),
+            },
+            id: 20,
+            text: "/api/v1/me is returning 500".into(),
+            action: false,
+            reply_to: None,
+        })))
+        .await;
+    let reported = events.events();
+    assert!(matches!(end, Some(End::Lost { .. })), "{end:?}");
+    assert!(matches!(
+        reported.as_slice(),
+        [Event::Sent {
+            id: 20,
+            result: SendResult::Uncertain(_),
+            ..
+        }]
+    ));
+}
+
+#[tokio::test]
 async fn a_failed_flush_is_uncertain_and_echoes_nothing() {
     let wire = uncertain_without_echo(Failure::OnFlush).await;
     assert!(wire.contains("hello"), "the lines were written: {wire}");

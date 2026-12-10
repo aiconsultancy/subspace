@@ -91,6 +91,18 @@ pub(super) fn reply(
     text: &str,
     out: &mut Output,
 ) -> Result<Vec<Message>, String> {
+    reply_as(session, target, msgid, LineKind::Privmsg, text, out)
+}
+
+/// [`reply`] as a message of `kind`, such as an action.
+pub(super) fn reply_as(
+    session: &mut Session,
+    target: &Target,
+    msgid: &str,
+    kind: LineKind,
+    text: &str,
+    out: &mut Output,
+) -> Result<Vec<Message>, String> {
     if !session.has_cap("message-tags") || msgid.is_empty() {
         return Err("Replies require message-tags and a message ID".into());
     }
@@ -99,9 +111,9 @@ pub(super) fn reply(
     if msgid.contains('\0') || tag_bytes > crate::codec::CLIENT_TAGS_LIMIT {
         return Err("The reply message ID cannot be sent as an IRC tag".into());
     }
-    check_inline_text(text, batches(session))?;
+    check_inline_text(text, batches(session) && kind == LineKind::Privmsg)?;
     let start = out.events.len();
-    let messages = say(session, target, LineKind::Privmsg, text, out)?;
+    let messages = say(session, target, kind, text, out)?;
     out.events[start..].iter_mut().for_each(|event| {
         if let Event::Line(line) = event {
             line.reply_to = Some(msgid.to_string());

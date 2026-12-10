@@ -241,7 +241,8 @@ pub enum Event {
         buffer: BufferKey,
         time: DateTime<Utc>,
     },
-    /// The answer to [`Command::SendAll`] or [`Command::SendAllTogether`].
+    /// The answer to [`Command::SendAll`], [`Command::SendAllTogether`] or
+    /// [`Command::SendText`].
     Sent {
         buffer: BufferKey,
         id: u64,
@@ -302,6 +303,18 @@ pub enum Command {
         buffer: BufferKey,
         id: u64,
         lines: Vec<String>,
+        reply_to: Option<String>,
+    },
+    /// Literal text for the buffer's channel or nick, never read as a
+    /// `/command`, split or batched as composer text is. `action` sends it
+    /// as a CTCP `ACTION`. A reply target tags each logical message.
+    /// Answered like [`Command::SendAll`]: [`Event::Sent`] carrying `id`
+    /// once the write ended, with local echoes only after a full write.
+    SendText {
+        buffer: BufferKey,
+        id: u64,
+        text: String,
+        action: bool,
         reply_to: Option<String>,
     },
     /// Literal text replying to a server-provided `msgid`. Owners use

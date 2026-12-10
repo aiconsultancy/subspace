@@ -3,6 +3,7 @@ mod ctcp;
 mod echoes;
 mod oversized;
 mod paragraphs;
+mod send_text;
 
 use chrono::{TimeZone, Utc};
 

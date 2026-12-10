@@ -18,7 +18,9 @@ pub(super) fn handle(session: &mut Session, command: Command, out: &mut Output) 
             text,
             action,
         } => say(session, &buffer.target, &text, action, out),
-        command @ (Command::SendAll { .. } | Command::SendAllTogether { .. }) => {
+        command @ (Command::SendAll { .. }
+        | Command::SendAllTogether { .. }
+        | Command::SendText { .. }) => {
             super::send_all::command(session, command, out);
         }
         Command::Reply {
