@@ -13,7 +13,7 @@ struct PairingExpiryDeadline: Equatable, Sendable {
         wallNow: Date,
         monotonicNow: Duration
     ) {
-        let remainingSeconds = max(0, expiresAt.timeIntervalSince(referenceNow))
+        let remainingSeconds = Self.clampedSeconds(expiresAt.timeIntervalSince(referenceNow))
         self.wallDeadline = wallNow.addingTimeInterval(remainingSeconds)
         self.monotonicDeadline = monotonicNow + Self.duration(from: remainingSeconds)
     }
@@ -24,11 +24,27 @@ struct PairingExpiryDeadline: Equatable, Sendable {
         return min(wallRemaining, monotonicRemaining)
     }
 
+    /// Whole seconds for a countdown, rounded up; never traps on NaN, infinity or huge values.
+    static func countdownSeconds(_ remaining: TimeInterval) -> Int {
+        guard !remaining.isNaN, remaining > 0 else { return 0 }
+        let rounded = remaining.rounded(.up)
+        return rounded >= Double(Int.max) ? Int.max : Int(rounded)
+    }
+
+    /// Plausible links expire within days; this bound only keeps every conversion in range.
+    private static let maximumSeconds: TimeInterval = 100 * 365 * 24 * 60 * 60
+
+    private static func clampedSeconds(_ seconds: TimeInterval) -> TimeInterval {
+        guard !seconds.isNaN else { return 0 }
+        return min(max(0, seconds), maximumSeconds)
+    }
+
     func isExpired(wallNow: Date, monotonicNow: Duration) -> Bool {
         remainingSeconds(wallNow: wallNow, monotonicNow: monotonicNow) <= 0
     }
 
     private static func duration(from seconds: TimeInterval) -> Duration {
+        let seconds = clampedSeconds(seconds)
         let whole = Int64(seconds.rounded(.towardZero))
         let fractional = seconds - TimeInterval(whole)
         let attoseconds = Int64((fractional * 1_000_000_000_000_000_000).rounded())
@@ -79,6 +95,12 @@ final class PairingModel {
     static let expirySkewAllowanceSeconds: TimeInterval = 5 * 60
     static let sharedBudgetDuration: Duration = .seconds(15 * 60)
     static let systemTrustAdvice = "If the deployment uses a private root certificate, install it from your deployment's administrator, never from this failed connection. If you install it by hand, enable it under Settings › General › About › Certificate Trust Settings. A root installed by device management needs no separate trust step."
+    static func unixSeconds(_ date: Date) -> UInt64 {
+        let seconds = date.timeIntervalSince1970
+        guard !seconds.isNaN, seconds > 0 else { return 0 }
+        return seconds >= Double(UInt64.max) ? UInt64.max : UInt64(seconds)
+    }
+
     static let busyNotice = PairingNotice(
         kind: .info,
         message: "Pairing is already in progress. Wait for it to finish before opening another link."
@@ -238,6 +260,17 @@ final class PairingModel {
             parsed = try service.parseLink(rawLink)
         } catch {
             setUnpairedOrBannerNotice(PairingNotice(kind: .error, message: error.userMessage))
+            return
+        }
+
+        // REQ-02: refuse an expiry implausibly far ahead, by the same rule as Desktop.
+        guard parsed.core.isPlausible(now: Self.unixSeconds(wallClock.now())) else {
+            setUnpairedOrBannerNotice(
+                PairingNotice(
+                    kind: .error,
+                    message: "This pairing link's expiry is too far in the future. Request a new link from Desktop and try again."
+                )
+            )
             return
         }
 

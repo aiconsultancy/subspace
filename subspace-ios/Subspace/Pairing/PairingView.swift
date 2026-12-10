@@ -219,7 +219,7 @@ struct PairingView: View {
 
     private func expiryText(remaining: TimeInterval) -> String {
         guard remaining > 0 else { return "This link has expired." }
-        let formatted = Duration.seconds(Int(remaining.rounded(.up)))
+        let formatted = Duration.seconds(PairingExpiryDeadline.countdownSeconds(remaining))
             .formatted(.time(pattern: .minuteSecond))
         return "Link expires in \(formatted)"
     }

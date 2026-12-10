@@ -68,6 +68,9 @@ retry or manage the lifecycle budget; `PairingModel` does.
   confirmed identity, whatever the screen shows (an unreadable record counts as
   present); the prompt passes the link it showed straight to the model. A
   replacement that ends with an unusable invite returns to the stored identity.
+- Links whose expiry is implausibly far ahead (the core's `isPlausible`, the
+  rule Desktop uses) are refused, and every expiry conversion is clamped so no
+  link value can trap.
 - Links expired by more than 5 minutes on the device clock are refused before
   any request and store nothing. Links with a Headscale key are refused until
   embedded network support lands.

@@ -107,6 +107,35 @@ final class PairingModelTests: XCTestCase {
         XCTAssertNil(model.linkExpiryRemaining())
     }
 
+    func testRefusesAnImplausiblyDistantExpiryWithoutTrapping() async throws {
+        let (model, service, store, _, _, _) = makeHarness()
+
+        await model.openLink(makeLink(exp: UInt64.max))
+        await model.openLink(makeLink(exp: UInt64.max), source: .external)
+
+        XCTAssertEqual(service.profileCallCount, 0)
+        XCTAssertNil(model.linkAwaitingApproval)
+        XCTAssertNil(try store.loadPendingRecord())
+        guard case .unpaired(let notice) = model.state else {
+            return XCTFail("Expected unpaired state, got \(model.state)")
+        }
+        XCTAssertTrue(notice?.message.contains("too far in the future") == true)
+    }
+
+    func testExpiryDeadlineClampsHugeAndNegativeValues() {
+        let far = PairingExpiryDeadline(
+            expiresAt: Date(timeIntervalSince1970: 1e300),
+            referenceNow: baseNow,
+            wallNow: baseNow,
+            monotonicNow: .seconds(Int64.max / 2)
+        )
+        XCTAssertFalse(far.isExpired(wallNow: baseNow, monotonicNow: .seconds(Int64.max / 2)))
+        XCTAssertEqual(PairingExpiryDeadline.countdownSeconds(.infinity), Int.max)
+        XCTAssertEqual(PairingExpiryDeadline.countdownSeconds(-.infinity), 0)
+        XCTAssertEqual(PairingExpiryDeadline.countdownSeconds(.nan), 0)
+        XCTAssertEqual(PairingExpiryDeadline.countdownSeconds(299.2), 300)
+    }
+
     func testRefusesInvalidLinksAndStoresNothing() async throws {
         let (model, service, store, _, _, _) = makeHarness()
 
