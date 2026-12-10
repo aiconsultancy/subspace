@@ -335,6 +335,15 @@ def is_device_screenshot(name: str) -> bool:
     return lowered.endswith(".png") and lowered.startswith(DEVICE_PREFIXES)
 
 
+def remove_created(created: List[Path]) -> None:
+    """Removes only the links this run created, so a rollback leaves nothing of its own behind."""
+    for destination in created:
+        try:
+            destination.unlink()
+        except FileNotFoundError:
+            pass
+
+
 def publish(staged: List[Path], out_dir: Path) -> List[Path]:
     """Adds the staged screenshots to OUT and never overwrites a file.
 
@@ -351,11 +360,13 @@ def publish(staged: List[Path], out_dir: Path) -> List[Path]:
             os.link(path, destination)
             created.append(destination)
     except OSError as error:
-        for destination in created:
-            destination.unlink()
+        remove_created(created)
         staged_folder = staged[0].parent if staged else out_dir
         raise RuntimeError(f"Publishing stopped ({error}); removed {len(created)} new file(s) and kept "
                            f"the staged screenshots in {staged_folder}") from error
+    except BaseException:
+        remove_created(created)
+        raise
     return created
 
 

@@ -243,6 +243,31 @@ class CaptureChecks(unittest.TestCase):
             self.assertEqual(sorted(path.name for path in out.iterdir()), ["review.json"])
             self.assertTrue(all(path.exists() for path in new))
 
+    def test_interrupted_publishing_rolls_back_and_reraises(self):
+        real_link = os.link
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            staged = root / "staged"
+            staged.mkdir()
+            new = [staged / "iphone-shot.png", staged / "ipad-shot.png"]
+            for path in new:
+                path.write_bytes(b"new")
+            out = root / "evidence"
+            out.mkdir()
+            calls = []
+
+            def interrupted_second_link(source, destination):
+                calls.append(destination)
+                if len(calls) == 2:
+                    raise KeyboardInterrupt("cancelled")
+                return real_link(source, destination)
+
+            with patch.object(capture.os, "link", side_effect=interrupted_second_link):
+                with self.assertRaises(KeyboardInterrupt):
+                    capture.publish(new, out)
+            self.assertEqual(sorted(path.name for path in out.iterdir()), [])
+            self.assertTrue(all(path.exists() for path in new))
+
     def test_publish_refuses_a_symlink_named_like_a_screenshot(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
