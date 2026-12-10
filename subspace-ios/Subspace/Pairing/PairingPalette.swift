@@ -11,4 +11,18 @@ enum PairingPalette {
     }
 
     static var cardBackground: Color { Color(uiColor: cardBackgroundColor) }
+
+    /// Tinted background of an error or information notice.
+    static func noticeBackgroundColor(_ kind: PairingNotice.Kind) -> UIColor {
+        let tint = kind == .error ? UIColor.systemRed : .systemBlue
+        // A light wash reads on white; on black the same wash is nearly black, so dark is stronger.
+        return UIColor { traits in
+            tint.resolvedColor(with: traits)
+                .withAlphaComponent(traits.userInterfaceStyle == .dark ? 0.35 : 0.1)
+        }
+    }
+
+    static func noticeBackground(_ kind: PairingNotice.Kind) -> Color {
+        Color(uiColor: noticeBackgroundColor(kind))
+    }
 }

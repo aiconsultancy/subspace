@@ -446,7 +446,7 @@ struct PairingView: View {
         }
         .padding(14)
         .background(
-            (notice.kind == .error ? Color.red : Color.blue).opacity(0.1),
+            PairingPalette.noticeBackground(notice.kind),
             in: RoundedRectangle(cornerRadius: 12)
         )
         .accessibilityElement(children: .combine)

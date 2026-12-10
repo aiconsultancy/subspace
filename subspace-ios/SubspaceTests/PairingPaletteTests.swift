@@ -10,6 +10,15 @@ final class PairingPaletteTests: XCTestCase {
         }
     }
 
+    func testNoticesKeepTheirTintVisibleInBothAppearances() {
+        for kind in [PairingNotice.Kind.error, .info] {
+            for style in [UIUserInterfaceStyle.light, .dark] {
+                let ratio = contrast(of: PairingPalette.noticeBackgroundColor(kind), style: style)
+                XCTAssertGreaterThanOrEqual(ratio, style == .dark ? 1.4 : 1.05, "\(kind) notice in \(style.rawValue)")
+            }
+        }
+    }
+
     // MARK: - Helpers
 
     /// WCAG contrast of `color`, composited over the system background, against that background.
