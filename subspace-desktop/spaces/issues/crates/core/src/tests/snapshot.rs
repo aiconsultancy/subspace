@@ -265,3 +265,28 @@ fn the_next_page_is_followed_only_when_no_first_page_opens() {
 
 #[path = "snapshot_deferred.rs"]
 mod deferred;
+
+#[test]
+fn a_first_page_the_hub_declines_is_read_again_not_counted_as_read() {
+    let list = ListId {
+        generation: ScopeGeneration::default(),
+        installation: 1,
+    };
+    let unread = || {
+        let mut todo = group("s", "Todo", StateKind::Unstarted, 0);
+        todo.more = More::Unread;
+        snapshot(Some(list), 1, vec![todo])
+    };
+    let mut listing = Listing::default();
+    let opened = listing.apply_snapshot(unread(), "", |_| true, |_| None);
+    assert_eq!(opened.first_pages.len(), 1, "the first page opens");
+
+    listing.refuse_page("s", true, true);
+    let again = listing.apply_snapshot(unread(), "", |_| true, |_| None);
+
+    assert_eq!(
+        again.first_pages.len(),
+        1,
+        "a declined first page is read again"
+    );
+}
