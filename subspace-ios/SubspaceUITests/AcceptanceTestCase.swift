@@ -9,10 +9,14 @@ class AcceptanceTestCase: XCTestCase {
         continueAfterFailure = false
     }
 
+    /// `pairingFixture` selects a `PairingFixture` scenario; the app shell needs `paired`.
     @discardableResult
-    func launchFixtureApp() -> XCUIApplication {
+    func launchFixtureApp(pairingFixture: String? = nil) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["--uitesting-fixture"]
+        if let pairingFixture {
+            app.launchEnvironment["SUBSPACE_PAIRING_FIXTURE"] = pairingFixture
+        }
         app.launch()
         XCTAssertTrue(
             app.descendants(matching: .any)["subspace.fixture-mode"].waitForExistence(timeout: 5),

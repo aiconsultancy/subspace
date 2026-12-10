@@ -27,6 +27,13 @@ let project = Project(
                 with: [
                     "CFBundleDisplayName": "Subspace",
                     "UILaunchScreen": [:],
+                    "NSCameraUsageDescription": "Subspace uses the camera to scan pairing QR codes.",
+                    "CFBundleURLTypes": [
+                        [
+                            "CFBundleURLName": "$(PRODUCT_BUNDLE_IDENTIFIER).pairing",
+                            "CFBundleURLSchemes": ["subspace"],
+                        ]
+                    ],
                 ]
             ),
             sources: ["Subspace/**", "Generated/Swift/**"],

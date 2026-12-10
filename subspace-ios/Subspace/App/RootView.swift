@@ -2,9 +2,12 @@ import SwiftUI
 
 struct RootView: View {
     var channelsService: (any ChannelsService)?
+    @Bindable var pairingModel: PairingModel
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var selection: AppSection? = AppSection.defaultSelection
+    /// While a replacement is pending, whether the pairing screen or the paired shell shows.
+    @State private var showsPendingPairing = false
 
     var body: some View {
         #if DEBUG
@@ -15,41 +18,139 @@ struct RootView: View {
                     ? .accessibility3 : dynamicTypeSize
             )
         } else {
-            navigation
+            pairingGate
         }
         #else
-        navigation
+        pairingGate
         #endif
     }
 
-    @ViewBuilder private var navigation: some View {
+    @ViewBuilder private var pairingGate: some View {
+        Group {
+            // While pairing is unwired, show the shell rather than a pairing screen that always fails.
+            if pairingModel.isPaired || !pairingModel.isAvailable
+                || (pairingModel.replacedIdentity != nil && !showsPendingPairing)
+            {
+                pairedShell
+            } else {
+                PairingView(
+                    model: pairingModel,
+                    onReturnToApp: pairingModel.replacedIdentity == nil ? nil : { showsPendingPairing = false }
+                )
+            }
+        }
+        .alert(
+            "Replace paired device?",
+            isPresented: Binding(
+                get: { pairingModel.isPaired && pairingModel.linkAwaitingApproval != nil },
+                // The buttons own the outcome; dismissal must not clear the link before they run.
+                set: { _ in }
+            ),
+            presenting: pairingModel.linkAwaitingApproval
+        ) { link in
+            Button("Replace", role: .destructive) {
+                showsPendingPairing = true
+                pairingModel.approveLink(link)
+            }
+            Button("Cancel", role: .cancel) {
+                pairingModel.dismissLinkApproval()
+            }
+        } message: { link in
+            Text("Pairing with \(link.displayOrigin) will replace your current device identity once the new pairing is confirmed.")
+        }
+        .onChange(of: pairingModel.announcedNotice) { _, message in
+            if let message {
+                AccessibilityNotification.Announcement(message).post()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var pairedShell: some View {
         if sizeClass == .regular {
             NavigationSplitView {
-                List(AppSection.allCases, selection: $selection) { section in
+                List(AppSection.allCases, id: \.self, selection: $selection) { section in
                     Label(section.title, systemImage: section.symbol)
                         .tag(section as AppSection?)
                 }
                 .navigationTitle("Subspace")
             } detail: {
-                PlaceholderView(section: selection ?? AppSection.defaultSelection)
+                sectionView(for: selection ?? AppSection.defaultSelection)
+                    .safeAreaInset(edge: .top) { pairingBanner }
             }
         } else {
             TabView(selection: $selection) {
                 ForEach(AppSection.allCases) { section in
-                    PlaceholderView(section: section)
-                        .tabItem { Label(section.title, systemImage: section.symbol) }
-                        .tag(section as AppSection?)
+                    NavigationStack {
+                        sectionView(for: section)
+                            .safeAreaInset(edge: .top) { pairingBanner }
+                    }
+                    .tabItem { Label(section.title, systemImage: section.symbol) }
+                    .tag(section as AppSection?)
                 }
             }
+        }
+    }
+
+    /// A pairing notice, such as a failed replacement, shown in the content column.
+    @ViewBuilder
+    private var pairingBanner: some View {
+        if let message = pairingModel.shellAttentionMessage {
+            PendingPairingBanner(
+                message: message,
+                viewLabel: message == PairingModel.pendingAttentionMessage
+                    ? "View pending pairing" : "View pairing data"
+            ) {
+                showsPendingPairing = true
+            }
+            .padding(.horizontal)
+            .padding(.vertical, 8)
+        }
+        if let notice = pairingModel.transientBanner {
+            PairingNoticeBanner(notice: notice) {
+                pairingModel.dismissTransientBanner()
+            }
+            .padding(.horizontal)
+            .padding(.vertical, 8)
+        }
+    }
+
+    @ViewBuilder
+    private func sectionView(for section: AppSection) -> some View {
+        switch section {
+        case .channels, .issues:
+            PlaceholderView(
+                section: section,
+                memberName: pairingModel.confirmedIdentity?.member.displayName,
+                pairingAvailable: pairingModel.isAvailable
+            )
+        case .settings:
+            SettingsView(pairingModel: pairingModel)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("subspace.pane.settings")
         }
     }
 }
 
 private struct PlaceholderView: View {
     let section: AppSection
+    let memberName: String?
+    let pairingAvailable: Bool
+
     var body: some View {
-        ContentUnavailableView(section.title, systemImage: "link", description: Text("Not paired yet"))
-            .navigationTitle(section.title)
-            .accessibilityIdentifier("subspace.pane.\(section.rawValue.lowercased())")
+        ContentUnavailableView(
+            section.title,
+            systemImage: section.symbol,
+            description: Text(description)
+        )
+        .navigationTitle(section.title)
+        .accessibilityIdentifier("subspace.pane.\(section.rawValue.lowercased())")
+    }
+
+    private var description: String {
+        if let memberName {
+            return "Signed in as \(memberName)"
+        }
+        return pairingAvailable ? "Not paired yet" : "Pairing is not available in this build yet."
     }
 }

@@ -18,7 +18,8 @@
     {
       "selectedTests" : [
         "LaunchCaptureTests",
-        "ChannelsCaptureTests"
+        "ChannelsCaptureTests",
+        "PairingCaptureTests"
       ],
       "target" : {
         "containerPath" : "container:Subspace.xcodeproj",

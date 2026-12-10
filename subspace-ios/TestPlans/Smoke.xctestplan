@@ -15,7 +15,8 @@
         "NetworkAcceptanceTests",
         "PairingAcceptanceTests",
         "ShellAcceptanceTests",
-        "WorkspaceAcceptanceTests"
+        "WorkspaceAcceptanceTests",
+        "PairingCaptureTests"
       ],
       "target" : {
         "containerPath" : "container:Subspace.xcodeproj",

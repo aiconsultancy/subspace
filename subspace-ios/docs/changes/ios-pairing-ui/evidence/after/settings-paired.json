@@ -1,0 +1,10 @@
+{
+  "title": "Settings while paired",
+  "description": "Settings shows the member, deployment, trust and key storage, and offers Unpair. iPhone (left) and iPad in landscape (right), dark appearance, fixture data only.",
+  "background": "#212730",
+  "panels": [
+    {
+      "image": "pair-settings-paired.png"
+    }
+  ]
+}
