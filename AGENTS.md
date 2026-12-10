@@ -222,9 +222,10 @@ Each must run in a fresh, isolated reviewer session, a subagent or a restricted
 CLI process, under the same conditions as a third-party reviewer:
 
 - no context from the implementation or from the other review;
-- a clean checkout or snapshot of the PR head whenever the reviewer is given
-  file access, or the pinned diff alone when the reviewer is given no file
-  access (such as the helper's diff-only GPT-6.2 Sol reviewer); never the
+- a clean checkout or snapshot of the PR head whenever the review method can
+  read files, or the pinned diff alone only when the review method cannot read
+  files (for example the helper's diff-only GPT-6.2 Sol reviewer); never
+  withhold file access from a reviewer that can use it, and never use the
   implementation worktree;
 - read-only tools;
 - only the PR material, as set out below;
@@ -272,11 +273,12 @@ count, and any critical or high findings still need resolution.
 
 ### Run and record the reviews
 
-- Give each reviewer the pinned diff, and whenever the reviewer is given file
-  access provide a clean detached checkout or snapshot of the PR head alongside
+- Give each reviewer the pinned diff, and whenever the review method can read
+  files provide a clean detached checkout or snapshot of the PR head alongside
   it, even for small pull requests. Diff-only material is allowed only when the
-  reviewer is given no file access (for example the helper's inline-diff
-  GPT-6.2 Sol reviewer). Disable external diff tools
+  review method cannot read files (for example the helper's inline-diff
+  GPT-6.2 Sol reviewer); never withhold file access from a reviewer that can
+  use it. Disable external diff tools
   and text conversion when preparing a Git diff. Have a person inspect any binary or submodule changes the
   reviewers cannot read. Check for secrets before sharing review material.
 - Every review runs in a fresh, isolated, read-only session that runs no hooks
