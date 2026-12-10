@@ -3,6 +3,7 @@
 import base64
 from contextlib import contextmanager
 import json
+from http.client import IncompleteRead
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import os
@@ -15,6 +16,7 @@ import tempfile
 from threading import Thread
 import time
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import officer_code  # noqa: E402
@@ -34,6 +36,17 @@ def server(reply):
         def do_GET(self):
             code, body = reply(self.path, self.headers)
             self.send_response(code)
+            if code == 200 and self.path == "/api/global/event":
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                try:
+                    for _ in range(50):
+                        self.wfile.write(b"data: event\n\n")
+                        self.wfile.flush()
+                        time.sleep(0.1)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                return
             self.end_headers()
             self.wfile.write(body)
 
@@ -50,10 +63,12 @@ def server(reply):
             worker.join()
 
 
-def get(context, port, host, path="/api/session", cookie=None):
+def get(context, port, host, path="/api/session", cookie=None, authorization=None):
     headers = {"Host": host}
     if cookie:
         headers["Cookie"] = cookie
+    if authorization:
+        headers["Authorization"] = authorization
     connection = TLSConnection(port, host, context)
     try:
         connection.request("GET", path, headers=headers)
@@ -65,12 +80,18 @@ def get(context, port, host, path="/api/session", cookie=None):
 
 @unittest.skipUnless(CADDY, "This integration check needs Caddy on PATH.")
 class OfficerCodeGatewayTests(unittest.TestCase):
+    @patch.object(officer_code, "PAIRED_STREAM_LIMIT", "750ms")
     def test_only_a_verified_session_reaches_its_officer(self):
         grant_status = 204
         hits = []
+        checks = []
+        paired = "Basic " + base64.b64encode(b"opencode:atlas-paired-credential").decode()
+        pair_check = f"/api/v1/fleets/{FLEET}/opencode-pairings/check/officer-code-atlas"
 
         def authorise(path, headers):
-            matches = path == CHECK and headers.get("Authorization") == "Bearer fixture"
+            authorization = headers.get("Authorization")
+            checks.append((path, authorization))
+            matches = (path, authorization) in ((CHECK, "Bearer fixture"), (pair_check, paired))
             return (grant_status if matches else 403), b""
 
         def engine(officer):
@@ -95,9 +116,10 @@ class OfficerCodeGatewayTests(unittest.TestCase):
             crt, key = certificate(home, ["atlas.code.example.com", "cygnus.code.example.com"])
             context = ssl.create_default_context(cafile=str(crt))
             text = web.caddyfile(home / "caddy", [officer_code.caddyfile(
-                {"fleetId": FLEET, "apiOrigin": f"http://127.0.0.1:{api}", "address": "127.0.0.1"},
+                {"fleetId": FLEET, "apiOrigin": f"http://127.0.0.1:{api}", "address": "127.0.0.1",
+                 "openCodePairing": True},
                 routes, {"atlas": atlas, "cygnus": cygnus}, lambda officer: f"fixture-{officer}", web.tls(crt, key),
-            )])
+            )], pairing_listener=f"127.0.0.1:{port}")
             config = home / "caddy.json"
             config.write_text(json.dumps(web.adapt(CADDY, text)))
             with (home / "caddy.log").open("w") as log:
@@ -119,11 +141,36 @@ class OfficerCodeGatewayTests(unittest.TestCase):
                                      (200, f"atlas {sessions}".encode()))
                     self.assertEqual(get(context, port, "cygnus.code.example.com", cookie=COOKIE),
                                      (200, b"cygnus /api/session"))
-                    grant_status = 403
+                    self.assertEqual(get(context, port, "atlas.code.example.com", sessions, authorization=paired),
+                                     (200, f"atlas {sessions}".encode()), checks)
+                    self.assertEqual(get(context, port, "cygnus.code.example.com", authorization=paired)[0], 401)
+                    self.assertEqual(get(context, port, "atlas.code.example.com", "/api/session/example/shell",
+                                         authorization=paired)[0], 404)
+                    stream = TLSConnection(port, "atlas.code.example.com", context)
+                    try:
+                        start = time.monotonic()
+                        stream.request("GET", "/api/global/event",
+                                       headers={"Host": "atlas.code.example.com", "Authorization": paired})
+                        response = stream.getresponse()
+                        self.assertEqual(response.status, 200)
+                        self.assertEqual(response.readline(), b"data: event\n")
+                        grant_status = 403
+                        try:
+                            response.read()
+                        except IncompleteRead:
+                            pass
+                        except ssl.SSLError as error:
+                            self.assertIn(error.reason, {"RECORD_LAYER_FAILURE", "UNEXPECTED_EOF_WHILE_READING"})
+                        self.assertLess(time.monotonic() - start, 2)
+                    finally:
+                        stream.close()
+                    self.assertEqual(get(context, port, "atlas.code.example.com", "/api/global/event",
+                                         authorization=paired)[0], 401)
                     self.assertEqual(get(context, port, "atlas.code.example.com", cookie=COOKIE)[0], 303)
+                    self.assertEqual(get(context, port, "atlas.code.example.com", authorization=paired)[0], 401)
                     grant_status = 200
                     self.assertEqual(get(context, port, "atlas.code.example.com", cookie=COOKIE)[0], 503)
-                    self.assertEqual(hits, ["atlas", "cygnus"])
+                    self.assertEqual(hits, ["atlas", "cygnus", "atlas", "atlas"])
                 finally:
                     process.terminate()
                     process.wait(timeout=10)

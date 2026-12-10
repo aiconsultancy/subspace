@@ -1,0 +1,9 @@
+{
+  "title": "Switch ships to see their crew",
+  "crop": [8, 42, 330, 165],
+  "layout": "side-by-side",
+  "panels": [
+    {"image": "opencode-aster-crew.png"},
+    {"image": "opencode-birch-crew.png"}
+  ]
+}

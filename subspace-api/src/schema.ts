@@ -25,6 +25,23 @@ import { issuePriorityOrder, issueTimeOrder } from "./issue-order";
 const createdAt = () => timestamp("created_at", { withTimezone: true }).defaultNow().notNull();
 const updatedAt = () => timestamp("updated_at", { withTimezone: true }).defaultNow().notNull();
 const id = () => uuid().defaultRandom().primaryKey();
+
+export const openCodePairings = pgTable("opencode_fleet_pairings", {
+  id: uuid().primaryKey(),
+  fleetId: uuid("fleet_id")
+    .notNull()
+    .references(() => fleets.id, { onDelete: "cascade" }),
+  userId: uuid("user_id")
+    .notNull()
+    .references(() => users.id, { onDelete: "cascade" }),
+  deviceId: uuid("device_id")
+    .notNull()
+    .references(() => agentCredentials.id, { onDelete: "cascade" }),
+  codeDigest: text("code_digest").notNull().unique(),
+  inviteExpiresAt: bigint("invite_expires_at", { mode: "number" }).notNull(),
+  accessExpiresAt: bigint("access_expires_at", { mode: "number" }),
+  serverGrants: text("server_grants"),
+});
 const organisationId = () =>
   uuid("organisation_id")
     .notNull()

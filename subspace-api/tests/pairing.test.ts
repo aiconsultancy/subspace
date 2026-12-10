@@ -167,6 +167,13 @@ describe.skipIf(!testDatabase)("workstation pairing on the main listener", () =>
   let unpairing: Awaited<ReturnType<typeof startApi>>;
   const organisation = "example";
   const managedFleet = "3291e7b8-ae6e-4fce-abe1-1fbd16a359dd";
+  const pairingRoster = ["aster", "birch", "cedar", "dune", "elm"].map((name) => ({
+    id: `officer-code-${name}`,
+    name,
+    origin: `https://${name}.fleet.example.test`,
+    ...(name === "aster" && { crew: ["Aster Pilot", "Aster Engineer"] }),
+    ...(name === "birch" && { crew: ["Birch Navigator"] }),
+  }));
   const logged: string[] = [];
   const restore: (() => void)[] = [];
 
@@ -197,6 +204,7 @@ describe.skipIf(!testDatabase)("workstation pairing on the main listener", () =>
         IRC_AUTH_SERVERS: "irc.example.com:6697",
         FLEET_MANAGEMENT_FLEETS: managedFleet,
         FLEET_OFFICER_CODE_FLEETS: managedFleet,
+        FLEET_OPENCODE_PAIRING_ROSTERS: JSON.stringify({ [managedFleet]: pairingRoster }),
         FLEET_MANAGEMENT_SESSION_SECRET: "an example fleet session secret of at least 32 bytes",
       },
       tenant.fetchRemote,
@@ -1140,5 +1148,51 @@ describe.skipIf(!testDatabase)("workstation pairing on the main listener", () =>
     );
     expect((await api.call(`${path}/check`, session)).status).toBe(403);
     expect((await api.call(`${officerPath}/check`, officerSession)).status).toBe(403);
+  });
+
+  test("one OpenCode link enrols all officers, spends once and revokes each credential", async () => {
+    const { key, owner } = await pairDevice();
+    await database.client.query(
+      `INSERT INTO fleets (id, organisation_id, slug, name)
+       SELECT $1, organisation_id, 'managed', 'Managed Fleet' FROM users WHERE id = $2
+       ON CONFLICT (id) DO NOTHING`,
+      [managedFleet, owner.id],
+    );
+    const route = `/api/v1/fleets/${managedFleet}/opencode-pairings`;
+    const signed = () => deviceToken(key, deviceAudience);
+    const offer = await api.call(route, await signed());
+    expect(await offer.json()).toEqual({ officers: pairingRoster });
+    expect((await api.call(route, undefined, "POST", {})).status).toBe(401);
+    const expiring = await api.call(route, await signed(), "POST", {});
+    const expired = (await expiring.json()) as { code: string };
+    await database.client.query(
+      "UPDATE opencode_fleet_pairings SET invite_expires_at = 0 WHERE code_digest = $1",
+      [createHash("sha256").update(expired.code).digest("hex")],
+    );
+    expect((await api.call(`${route}/redeem`, undefined, "POST", expired)).status).toBe(404);
+    const issued = await api.call(route, await signed(), "POST", {});
+    expect(issued.headers.get("cache-control")).toContain("no-store");
+    const { code } = (await issued.json()) as { code: string };
+    const redeem = () => api.call(`${route}/redeem`, undefined, "POST", { code });
+    const attempts = await Promise.all([redeem(), redeem()]);
+    expect(attempts.map(({ status }) => status).sort()).toEqual([200, 404]);
+    const paired = (await attempts.find(({ ok }) => ok)!.json()) as {
+      pairingId: string;
+      servers: { id: string; password: string; crew?: string[] }[];
+    };
+    expect(paired.servers.map(({ id }) => id)).toEqual(pairingRoster.map(({ id }) => id));
+    expect(paired.servers.map(({ crew }) => crew)).toEqual(pairingRoster.map(({ crew }) => crew));
+    const check = (id: string, value: string) =>
+      api.call(`${route}/check/${id}`, undefined, "GET", undefined, {
+        Authorization: `Basic ${Buffer.from(`opencode:${value}`).toString("base64")}`,
+      });
+    for (const { id, password } of paired.servers)
+      expect((await check(id, password)).status).toBe(204);
+    const [first, second] = paired.servers;
+    expect((await check(second!.id, first!.password)).status).toBe(401);
+    expect((await api.call(`${route}/${paired.pairingId}`, await signed(), "DELETE")).status).toBe(
+      204,
+    );
+    expect((await check(first!.id, first!.password)).status).toBe(401);
   });
 });

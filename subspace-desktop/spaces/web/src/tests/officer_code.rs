@@ -62,7 +62,7 @@ fn officer_code_opens_and_switches_configured_fleets_without_an_initiative(
             "https://captain.atlas.example.com"
         );
         assert_eq!(window.find(FLEET).label(), Some("Fleet: atlas.example.com"));
-        assert_eq!(window.find(OFFICER).label(), Some("Officer: Atlas Captain"));
+        assert_eq!(window.find(OFFICER).label(), Some("Ship: Atlas Captain"));
 
         window.click(FLEET, cx);
         let menu = window.within("popup-menu");
@@ -79,10 +79,7 @@ fn officer_code_opens_and_switches_configured_fleets_without_an_initiative(
             "https://captain.beacon.example.com"
         );
         assert_eq!(board.read(cx).window_title(cx), None);
-        assert_eq!(
-            window.find(OFFICER).label(),
-            Some("Officer: Beacon Captain")
-        );
+        assert_eq!(window.find(OFFICER).label(), Some("Ship: Beacon Captain"));
     });
     cx.run_until_parked();
     cx.update(|window, cx| {
@@ -92,16 +89,13 @@ fn officer_code_opens_and_switches_configured_fleets_without_an_initiative(
             board.read(cx).start.url,
             "https://commander.beacon.example.com"
         );
-        assert_eq!(
-            window.find(OFFICER).label(),
-            Some("Officer: Beacon Commander")
-        );
+        assert_eq!(window.find(OFFICER).label(), Some("Ship: Beacon Commander"));
     });
     cx.update(|window, cx| {
         let command = board
             .update(cx, |board, cx| board.commands(cx))
             .into_iter()
-            .find(|command| command.label == "Switch OfficerCode to fleet atlas.example.com")
+            .find(|command| command.label == "Switch OpenCode to fleet atlas.example.com")
             .unwrap();
         let CommandRun::Callback(switch) = command.run else {
             panic!("the fleet command must switch OfficerCode's selection");

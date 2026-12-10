@@ -1,0 +1,8 @@
+{
+  "title": "OpenCode ship toolbar",
+  "crop": [8, 41, 630, 99],
+  "panels": [
+    {"image": "pairing-control.png"},
+    {"image": "opencode-ship.png"}
+  ]
+}

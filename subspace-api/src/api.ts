@@ -65,6 +65,13 @@ import type { SqliteError } from "./db/sqlite";
 import { sqliteRuntimeLayer } from "./db/sqlite-runtime";
 import { managementCheck, managementGroup, managementHandlers } from "./fleet-management";
 import {
+  openCodeGatewayCheck,
+  openCodePairingGroup,
+  openCodePairingHandlers,
+  openCodeRedemptionGroup,
+  openCodeRedemptionHandlers,
+} from "./opencode-pairings";
+import {
   FleetActivity,
   FleetActivityQuery,
   FleetActivityWrite,
@@ -509,6 +516,8 @@ const api = HttpApi.make("subspace")
     inviteGroup,
     linkedIdentityGroup,
     managementGroup,
+    openCodePairingGroup,
+    openCodeRedemptionGroup,
     auditGroup,
     notificationsGroup,
   )
@@ -935,6 +944,12 @@ function routes(
     ),
     HttpApiBuilder.group(api, "linkedIdentities", linkedIdentityHandlers(verify)),
     HttpApiBuilder.group(api, "fleetManagement", managementHandlers(options.fleetManagement)),
+    HttpApiBuilder.group(api, "openCodePairing", openCodePairingHandlers(options.fleetManagement)),
+    HttpApiBuilder.group(
+      api,
+      "openCodeRedemption",
+      openCodeRedemptionHandlers(options.fleetManagement),
+    ),
   );
   const services = Layer.mergeAll(
     auth,
@@ -977,6 +992,7 @@ function routes(
     endpoints,
     ircHook,
     managementCheck(options.fleetManagement).pipe(HttpRouter.provideRequest(resources)),
+    openCodeGatewayCheck(options.fleetManagement).pipe(HttpRouter.provideRequest(resources)),
     // The web app, behind every route above, and its sign-in settings, on this listener only.
     clientConfigRoute(options),
     options.web.directory

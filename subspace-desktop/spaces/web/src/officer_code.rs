@@ -1,4 +1,4 @@
-//! OfficerCode's own fleet and officer selection.
+//! OpenCode's fleet and ship selection.
 
 use std::collections::BTreeMap;
 
@@ -56,6 +56,12 @@ impl Officers {
         self.remembered.insert(fleet.to_owned(), id.to_owned());
         Some((fleet.to_owned(), officer.url.clone()))
     }
+
+    fn ship_origin(&self) -> Option<&str> {
+        let fleet = self.fleet.as_ref()?;
+        let (_, officer) = current(fleet_sites::officers(fleet)?, self.remembered.get(fleet))?;
+        Some(&officer.url)
+    }
 }
 
 fn fleet_choice(
@@ -90,6 +96,12 @@ pub(crate) fn toolbar(board: &WebBoard, cx: &mut Context<WebBoard>) -> Option<To
         fleet_menu(board, cx)
             .into_iter()
             .chain(picker(board, cx))
+            .chain(crate::officer_pairing::crew(
+                board,
+                board.officers.ship_origin(),
+                cx,
+            ))
+            .chain(crate::officer_pairing::control(board, cx))
             .fold(Toolbar::new("officer-code-toolbar"), Toolbar::leading)
     })
 }
@@ -145,9 +157,9 @@ fn picker(board: &WebBoard, cx: &mut Context<WebBoard>) -> Option<AnyElement> {
         "officer-code-officer",
         Intent::Neutral,
         Some(IconName::Ship),
-        officer.name.clone(),
+        format!("Ship: {}", officer.name),
     )
-    .accessibility_label(format!("Officer: {}", officer.name))
+    .accessibility_label(format!("Ship: {}", officer.name))
     .dropdown_caret(true);
     Some(
         anchored::dropdown_menu(button, move |menu, window, cx| {
@@ -185,7 +197,7 @@ pub(crate) fn commands(board: &WebBoard, cx: &Context<WebBoard>) -> Vec<PaletteC
         .map(|FleetChoice { id, label }| {
             let (owner, id) = (owner.clone(), *id);
             PaletteCommand::callback(
-                format!("Switch OfficerCode to fleet {label}"),
+                format!("Switch OpenCode to fleet {label}"),
                 move |window, cx| {
                     let _ = owner.update(cx, |board, cx| {
                         board.select_officer_fleet(id, window, cx);
@@ -196,7 +208,7 @@ pub(crate) fn commands(board: &WebBoard, cx: &Context<WebBoard>) -> Vec<PaletteC
     let officers = roster.iter().map(|(id, officer)| {
         let (owner, fleet, id) = (owner.clone(), fleet.clone(), id.clone());
         PaletteCommand::callback(
-            format!("Open OfficerCode for {}", officer.name),
+            format!("Open {} in OpenCode", officer.name),
             move |window, cx| {
                 let _ = owner.update(cx, |board, cx| {
                     board.select_officer(&fleet, &id, window, cx)

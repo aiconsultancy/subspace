@@ -580,6 +580,10 @@ export function config(env: NodeJS.ProcessEnv = process.env) {
           secret: Redacted.make(managementSecret),
           fleets: new Set(managementFleets),
           officerCodeFleets: new Set(officerCodeFleets),
+          openCodeRosters: openCodePairingRosters(
+            env.FLEET_OPENCODE_PAIRING_ROSTERS,
+            officerCodeFleets,
+          ),
           entraAdminRole: adminRole,
         }
       : null,
@@ -614,3 +618,4 @@ export function config(env: NodeJS.ProcessEnv = process.env) {
 }
 
 export type Config = ReturnType<typeof config>;
+import { openCodePairingRosters } from "./opencode-pairing-roster";

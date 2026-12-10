@@ -21,6 +21,8 @@ mod manifest;
 mod mirror;
 #[cfg(target_os = "macos")]
 mod officer_code;
+#[cfg(target_os = "macos")]
+mod officer_pairing;
 mod page;
 mod page_bridge;
 mod pages;
@@ -151,6 +153,8 @@ pub struct WebBoard {
     #[cfg(target_os = "macos")]
     officers: officer_code::Officers,
     #[cfg(target_os = "macos")]
+    officer_pairing: officer_pairing::Pairing,
+    #[cfg(target_os = "macos")]
     native_menu: Option<fleet_picker::OpenMenu>,
     #[cfg(target_os = "macos")]
     managed_session: officer_code::ManagedSession,
@@ -207,6 +211,8 @@ impl WebBoard {
             #[cfg(target_os = "macos")]
             officers: officer_code::Officers::default(),
             #[cfg(target_os = "macos")]
+            officer_pairing: officer_pairing::Pairing::default(),
+            #[cfg(target_os = "macos")]
             native_menu: None,
             #[cfg(target_os = "macos")]
             managed_session: |_, _| None,
@@ -224,6 +230,7 @@ impl WebBoard {
         let (fleet, address) = selected.as_ref().map_or((None, ""), |(fleet, address)| {
             (Some(fleet.as_str()), address.as_str())
         });
+        officer_pairing::refresh(self, fleet, cx);
         if self.selected_fleet.as_deref() == fleet
             && matches!(&self.config.source, WebBoardSource::Url(previous) if previous == address)
         {
@@ -326,7 +333,11 @@ impl WebBoard {
         mirror::refresh(self, cx);
         self.read_events(cx);
         #[cfg(target_os = "macos")]
-        self.tick_session(cx);
+        {
+            self.tick_session(cx);
+            let fleet = self.selected_fleet.clone();
+            officer_pairing::refresh(self, fleet.as_deref(), cx);
+        }
     }
 
     fn read_events(&mut self, cx: &mut Context<Self>) {
@@ -451,7 +462,7 @@ impl WebBoard {
         let tokens = Tokens::current(cx);
         if let Some(service) = self.fleet_site.filter(|_| self.start.url.is_empty()) {
             let hint = match service {
-                fleet_sites::Service::OfficerCode => "No OfficerCode routes are configured.",
+                fleet_sites::Service::OfficerCode => "No OpenCode ships are configured.",
                 fleet_sites::Service::AgentsView
                 | fleet_sites::Service::CliProxyApi
                 | fleet_sites::Service::Previews => {
