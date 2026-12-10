@@ -11,7 +11,8 @@
  * once, a `jti` is accepted once, a revoked device takes every descendant and pending invite it
  * issued with it and then refuses every token, and no expired token is accepted. Verification is
  * offered for recently revoked devices and for tokens minted before the clock moved, so those
- * last two invariants are exercised rather than vacuous.
+ * last two invariants are exercised rather than vacuous. One action advances twice before issuing
+ * and redeeming an invite, so the model also checks that a new invite keeps its full lifetime.
  */
 import { assert, choice, host, test, type Choice, type VirtualHostClock } from "@anomaly/tear/mbt";
 import { createHash, createPrivateKey, createPublicKey, type KeyObject } from "node:crypto";
@@ -90,6 +91,9 @@ function deterministicKey(seed: string): AgentKey & { readonly privateKey: KeyOb
 }
 
 const keys = Array.from({ length: keyCount }, (_, index) => deterministicKey(String(index)));
+/** A key reserved for the invite issued after two clock advances. */
+const freshKey = deterministicKey("fresh-after-advance");
+const freshKeyIndex = keyCount;
 
 const migrationsFolder = fileURLToPath(new URL("../../drizzle-sqlite", import.meta.url));
 
@@ -140,6 +144,7 @@ interface App {
   offsetMs: number;
   nextId: number;
   staleSeq: number;
+  freshStarted: boolean;
   invites: (SessionInvite | null)[];
   devices: (SessionDevice | null)[];
   tokens: Map<string, { readonly token: string; readonly expMs: number }>;
@@ -156,7 +161,8 @@ type Action =
     }
   | { readonly op: "revoke"; readonly device: number }
   | { readonly op: "advance"; readonly ms: number }
-  | { readonly op: "verifyStale"; readonly device: number };
+  | { readonly op: "verifyStale"; readonly device: number }
+  | { readonly op: "freshInvite" };
 
 type Reply =
   | {
@@ -192,7 +198,8 @@ type Reply =
       readonly devices: number;
       readonly invites: number;
     }
-  | { readonly op: "advance"; readonly ms: number };
+  | { readonly op: "advance"; readonly ms: number }
+  | { readonly op: "skipped"; readonly reason: string };
 
 interface InviteSnapshot {
   readonly id: string;
@@ -241,6 +248,7 @@ interface State {
   pairedKey: (string | null)[];
   acceptances: Acceptance[];
   revokes: RevokeEvent[];
+  freshTried: boolean;
 }
 
 const inviteUuid = (value: number) =>
@@ -311,6 +319,7 @@ const hostApp = host<App, Action, Reply, Snapshot>({
       offsetMs: 0,
       nextId: 1,
       staleSeq: 0,
+      freshStarted: false,
       invites: [],
       devices: [{ id: rootDeviceId, fingerprint: keys[0]!.fingerprint, key: 0, invite: null }],
       tokens: new Map(),
@@ -330,6 +339,8 @@ const hostApp = host<App, Action, Reply, Snapshot>({
         return advance(app, action);
       case "verifyStale":
         return verifyStale(app, action);
+      case "freshInvite":
+        return freshInvite(app);
     }
   },
   async observe(app) {
@@ -439,7 +450,7 @@ async function issue(app: App, action: Extract<Action, { op: "issue" }>): Promis
           createdById: memberId,
           createdByCredentialId: issuerDeviceId,
           now: new Date(app.dbNow),
-          expiresAt: new Date(app.dbNow + inviteLifetimeMs - app.offsetMs),
+          expiresAt: new Date(app.dbNow + inviteLifetimeMs),
         });
       }),
     ),
@@ -594,6 +605,9 @@ async function verify(app: App, action: Extract<Action, { op: "verify" }>): Prom
 async function revokeDevice(app: App, deviceIndex: number): Promise<Reply> {
   const device = app.devices[deviceIndex] ?? null;
   if (!device) return { op: "revoke", device: deviceIndex, devices: 0, invites: 0 };
+  // A planted bug that reports a revocation without marking the target.
+  if (app.bug === "revoke-noop")
+    return { op: "revoke", device: deviceIndex, devices: 0, invites: 0 };
   const [row] = await run(
     app.db.select().from(sqlite.agentCredentials).where(eq(sqlite.agentCredentials.id, device.id)),
   );
@@ -670,6 +684,73 @@ async function verifyStale(
   return checkDeviceToken(app, action.device, jti, "last", token, expMs);
 }
 
+/**
+ * Advances twice, then issues and redeems a fresh invite. Both the SQLite clock and the policy
+ * judge its lifetime from the real database clock, so a newly issued invite must still be valid;
+ * subtracting the accumulated offset here would spend its lifetime twice.
+ */
+async function freshInvite(app: App): Promise<Reply> {
+  // A concurrent round may draw this action twice; only the first may issue and redeem.
+  if (app.freshStarted) return { op: "skipped", reason: "fresh invite already running" };
+  app.freshStarted = true;
+  await advance(app, { op: "advance", ms: advanceMs });
+  await advance(app, { op: "advance", ms: advanceMs });
+  const id = inviteUuid(app.nextId);
+  const index = app.invites.length;
+  app.nextId += 1;
+  app.invites.push(null);
+  const { token } = await run(
+    app.db.transaction((tx) =>
+      issueInviteWith(pairingInviteEditsSqlite(tx), {
+        id,
+        organisationId,
+        userId: memberId,
+        createdById: memberId,
+        createdByCredentialId: null,
+        now: new Date(app.dbNow + app.offsetMs),
+        expiresAt: new Date(app.dbNow + inviteLifetimeMs),
+      }),
+    ),
+  );
+  app.invites[index] = { token, issuerDeviceId: null };
+  const result = await run(
+    Effect.result(
+      redeemWith(redemptionStoreSqlite(app.db), settings, {
+        invite: token,
+        certificate: freshKey.certificate,
+        label: "issued after two advances",
+      }),
+    ),
+  );
+  const paired = Result.isSuccess(result) ? result.success : undefined;
+  if (!paired)
+    return {
+      op: "redeem",
+      invite: index,
+      key: freshKeyIndex,
+      redeemed: false,
+      reason: problemType(Result.isFailure(result) ? result.failure : undefined),
+      fingerprint: null,
+      deviceIndex: null,
+    };
+  const deviceIndex = app.devices.length;
+  app.devices.push({
+    id: paired.credentialId,
+    fingerprint: freshKey.fingerprint,
+    key: freshKeyIndex,
+    invite: index,
+  });
+  return {
+    op: "redeem",
+    invite: index,
+    key: freshKeyIndex,
+    redeemed: true,
+    reason: "redeemed",
+    fingerprint: freshKey.fingerprint,
+    deviceIndex,
+  };
+}
+
 /** Moves the virtual clock, and ages pending invites the way the database's clock would. */
 async function advance(app: App, action: Extract<Action, { op: "advance" }>): Promise<Reply> {
   app.offsetMs += action.ms;
@@ -727,9 +808,10 @@ export default test<Action, State, { api: typeof hostApp }>({
     invites: [],
     devices: [{ fingerprint: keys[0]!.fingerprint, invite: null }],
     redemptions: [],
-    pairedKey: Array.from({ length: keyCount }, () => null),
+    pairedKey: Array.from({ length: keyCount + 1 }, () => null),
     acceptances: [],
     revokes: [],
+    freshTried: false,
   }),
   choices(w): Choice<Action>[] {
     const actions: Choice<Action>[] = [];
@@ -741,6 +823,7 @@ export default test<Action, State, { api: typeof hostApp }>({
     const verifyDevices = recentDeviceChoices(w.state);
 
     actions.push(choice({ op: "issue", byMember: true, device: null }, 2));
+    if (!w.state.freshTried) actions.push(choice({ op: "freshInvite" }));
     for (const device of activeDevices)
       actions.push(choice({ op: "issue", byMember: false, device }));
     for (const { index } of invites)
@@ -759,6 +842,7 @@ export default test<Action, State, { api: typeof hostApp }>({
     return actions;
   },
   act(w, action) {
+    if (action.op === "freshInvite") w.state.freshTried = true;
     w.hosts.api.send(action);
   },
   reply(w, sent, reply) {
@@ -774,6 +858,12 @@ export default test<Action, State, { api: typeof hostApp }>({
         return;
       }
       case "redeem": {
+        if (sent.action.op === "freshInvite")
+          assert(
+            answer.redeemed,
+            "invite-issued-after-advances-redeems",
+            `a fresh invite after two advances was refused: ${answer.reason}`,
+          );
         if (!answer.redeemed || answer.fingerprint === null || answer.deviceIndex === null) return;
         assert(
           (w.state.redemptions[answer.invite] ?? 0) === 0,
@@ -823,6 +913,8 @@ export default test<Action, State, { api: typeof hostApp }>({
         return;
       }
       case "advance":
+        return;
+      case "skipped":
         return;
     }
   },
@@ -878,14 +970,20 @@ export default test<Action, State, { api: typeof hostApp }>({
       }
     }
 
+    for (const event of w.state.revokes)
+      assert(
+        byDevice(snapshot, event.root)?.revoked === true,
+        "revoke-marked-target",
+        `revoke of ${event.root} returned without marking it revoked`,
+      );
+
     const revokedAt = new Map<string, number>();
     for (const event of w.state.revokes)
       for (const fingerprint of closure(event.root, snapshot.devices, snapshot.invites))
         revokedAt.set(fingerprint, Math.min(revokedAt.get(fingerprint) ?? event.step, event.step));
     for (const acceptance of w.state.acceptances) {
       const step = revokedAt.get(acceptance.fingerprint);
-      const device = byDevice(snapshot, acceptance.fingerprint);
-      if (step !== undefined && device?.revoked)
+      if (step !== undefined)
         assert(
           acceptance.step <= step,
           "revoked-device-token-refused",
