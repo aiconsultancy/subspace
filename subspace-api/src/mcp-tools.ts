@@ -108,6 +108,7 @@ import {
   ShowInput,
   ShowSchema,
   viewToolMeta,
+  type ViewVisibility,
 } from "./mcp-apps";
 import { answerTool, showTool } from "./mcp-apps/contract";
 import { listTypes as listProjectDocumentTypes, TypeQuery } from "./project-documents/types";
@@ -177,22 +178,29 @@ type ToolServices =
   | import("./stores/audit/contract").AuditReader
   | import("./stores/notifications/contract").Notifications;
 
+type ToolOptions = {
+  /** The schema `tools/list` advertises instead of the one that decodes calls. */
+  readonly advertisedSchema?: Schema.Decoder<unknown>;
+  /** For a tool of the MCP Apps view: who may call it, the model, the view or both. */
+  readonly view?: ViewVisibility;
+};
+
 function tool<S extends Schema.Decoder<unknown>, A, E>(
   description: string,
   readOnly: boolean,
   schema: S,
   run: (member: Member, args: S["Type"]) => Effect.Effect<A, E, ToolServices>,
-  advertisedSchema: Schema.Decoder<unknown> = schema,
-  meta?: () => Readonly<Record<string, unknown>> | undefined,
+  { advertisedSchema = schema, view }: ToolOptions = {},
 ) {
   const document = Schema.toJsonSchemaDocument(advertisedSchema, { onExcessProperty: "error" });
   return {
     description,
     inputSchema: { ...document.schema, type: "object", $defs: document.definitions },
     annotations: { readOnlyHint: readOnly, openWorldHint: false },
+    view,
     /** The tool's `_meta` in `tools/list`, such as the MCP Apps view it opens, read when listed. */
     get _meta() {
-      return meta?.();
+      return view && viewToolMeta(view)();
     },
     call: (member: Member, input: unknown): Effect.Effect<unknown, ToolProblem, ToolServices> =>
       Effect.flatMap(
@@ -579,15 +587,17 @@ export const mcpTools = {
       "document" in input
         ? documentReviewStatus(member, input.document, input.documentRevision)
         : issueReviewStatus(member, input.issue, input),
-    // Claude requires a plain object at the root of a tool schema. Keep the union for decoding calls.
-    Schema.Struct({
-      document: Schema.optional(Ref),
-      documentRevision: Schema.optional(Version),
-      issue: Schema.optional(Ref),
-      kind: Schema.optional(IssueReviewStatus.fields.kind),
-      subject: Schema.optional(IssueReviewStatus.fields.subject),
-      revision: Schema.optional(IssueReviewStatus.fields.revision),
-    }),
+    {
+      // Claude requires a plain object at the root of a tool schema. Keep the union for decoding.
+      advertisedSchema: Schema.Struct({
+        document: Schema.optional(Ref),
+        documentRevision: Schema.optional(Version),
+        issue: Schema.optional(Ref),
+        kind: Schema.optional(IssueReviewStatus.fields.kind),
+        subject: Schema.optional(IssueReviewStatus.fields.subject),
+        revision: Schema.optional(IssueReviewStatus.fields.revision),
+      }),
+    },
   ),
   subspace_list_fleets: tool("List fleets.", true, Pagination, listFleets),
   subspace_get_fleet: tool(
@@ -978,22 +988,11 @@ export const mcpTools = {
     Schema.Struct({ ...issue, ...Reorder.fields }),
     (member, { issue, todoIds }) => reorder(member, issue, todoIds),
   ),
-  [showTool]: tool(
-    showDescription,
-    true,
-    ShowInput,
-    show,
-    ShowSchema,
-    viewToolMeta(["model", "app"]),
-  ),
-  [answerTool]: tool(
-    answerDescription,
-    false,
-    AnswerInput,
-    answerDecision,
-    AnswerInput,
-    viewToolMeta(["app"]),
-  ),
+  [showTool]: tool(showDescription, true, ShowInput, show, {
+    advertisedSchema: ShowSchema,
+    view: ["model", "app"],
+  }),
+  [answerTool]: tool(answerDescription, false, AnswerInput, answerDecision, { view: ["app"] }),
 } as const;
 
 export const ToolName = Line(100);

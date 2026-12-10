@@ -121,8 +121,11 @@ export function readViewResource(uri: string) {
     : null;
 }
 
+/** Who may call a tool of the view: the model, the view or both. */
+export type ViewVisibility = readonly ("model" | "app")[];
+
 /** A tool's `_meta`, which names the view and who may call the tool, while the view is built. */
-export const viewToolMeta = (visibility: readonly ("model" | "app")[]) => () => {
+export const viewToolMeta = (visibility: ViewVisibility) => () => {
   const bundle = viewBundle();
   return bundle ? { ui: { resourceUri: bundle.uri, visibility } } : undefined;
 };
