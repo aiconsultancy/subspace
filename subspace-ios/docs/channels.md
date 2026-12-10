@@ -95,8 +95,8 @@ is joined. The server buffer is not a conversation, so sending to it is refused
 with `BufferNotJoined`. The async outcome is `Sent` after a full write, `Failed` for a
 refused send, or `Uncertain` if the connection fails while the result is
 unknown. A successful write does not prove the server delivered the message.
-When the outcome arrives, `snapshot()` already holds the send's local echo or
-error line.
+When the outcome arrives, the visible `lines()` window already holds the
+send's local echo or error line.
 
 The FFI rejects channel and nick names that are empty, start with `:` or
 contain whitespace, control characters or commas. A channel key or username is

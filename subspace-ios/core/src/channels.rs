@@ -1363,14 +1363,32 @@ fn apply_updates(
         }
         let buffer = update_buffer(&update).cloned();
         // Typing lives in the model but not in the snapshot or line windows,
-        // so its changes are not reported.
+        // so its changes are not reported. A notice that opens a buffer is
+        // reported, because the buffer list itself changed.
         let typing = matches!(&update, Update::Event(Event::Typing { .. }));
+        let typing_created = typing
+            && buffer
+                .as_ref()
+                .is_some_and(|key| model.irc_state.buffer(key).is_none());
         // History, backfill and a replay insert lines before the end, so an
         // existing window can no longer catch up with `After`.
         let reset = matches!(
             &update,
             Update::Event(Event::History { .. } | Event::Backfill { .. } | Event::Around { .. })
         );
+        // A failed connection and our own nick change touch every buffer of
+        // the network, so the app must refresh them too.
+        let touched_network = match &update {
+            Update::Event(Event::Status {
+                network,
+                status:
+                    ConnectionStatus::Disconnected
+                    | ConnectionStatus::Reconnecting { .. }
+                    | ConnectionStatus::Failed { .. },
+            })
+            | Update::Event(Event::OwnNick { network, .. }) => Some(network.clone()),
+            _ => None,
+        };
         let reactions = model.reactions.entry(network).or_default();
         let applied = match update {
             Update::Event(event) => {
@@ -1386,12 +1404,23 @@ fn apply_updates(
         if !applied {
             continue;
         }
-        if typing {
+        if typing && !typing_created {
             continue;
         }
         changed.changed = true;
         if let Some(buffer) = buffer {
             *changed.buffers.entry(buffer).or_insert(false) |= reset;
+        }
+        if let Some(network) = touched_network {
+            let buffers: Vec<BufferKey> = model
+                .irc_state
+                .buffers()
+                .filter(|(key, _)| key.network == network)
+                .map(|(key, _)| key.clone())
+                .collect();
+            for buffer in buffers {
+                *changed.buffers.entry(buffer).or_insert(false) |= reset;
+            }
         }
     }
     changed
@@ -3187,6 +3216,7 @@ mod tests {
         };
         pending.buffer(1, Some(1), false);
         pending.buffer(1, Some(5), false);
+        pending.buffer(1, Some(3), false);
         let coalesced = pending.take().unwrap();
         assert!(!coalesced.reload);
         assert_eq!(coalesced.buffers.len(), 1);
@@ -3436,6 +3466,188 @@ mod tests {
         client
             .part_channel(channel, "bye for now".to_owned())
             .unwrap();
+        client.shutdown();
+    }
+
+    #[test]
+    fn a_typing_notice_that_opens_a_buffer_reports_it() {
+        let client = ChannelsClient::new().unwrap();
+        let mut config = local_network_config(1);
+        config.auto_connect = false;
+        client.configure_networks(vec![config], vec![]).unwrap();
+        let generation = client
+            .inner
+            .model
+            .lock()
+            .unwrap()
+            .configs
+            .values()
+            .next()
+            .unwrap()
+            .generation;
+        let key = subspace_client_irc::BufferKey {
+            network: subspace_client_irc::NetworkId("local".into()),
+            target: subspace_client_irc::Target::Query("newbie".into()),
+        };
+        assert!(
+            client
+                .inner
+                .model
+                .lock()
+                .unwrap()
+                .irc_state
+                .buffer(&key)
+                .is_none()
+        );
+        let changed = {
+            let mut model = client.inner.model.lock().unwrap();
+            super::apply_updates(
+                &mut model,
+                vec![(
+                    Some(generation),
+                    subspace_client_irc::Update::Event(subspace_client_irc::Event::Typing {
+                        buffer: key.clone(),
+                        nick: "newbie".into(),
+                        state: subspace_client_irc::Typing::Active,
+                    }),
+                )],
+                chrono::Utc::now(),
+            )
+        };
+        assert!(changed.changed);
+        assert!(
+            changed.buffers.contains_key(&key),
+            "a typing notice that opened a buffer must report it"
+        );
+        client.shutdown();
+    }
+
+    #[test]
+    fn failed_status_and_own_nick_report_every_buffer() {
+        let client = ChannelsClient::new().unwrap();
+        let mut config = local_network_config(1);
+        config.auto_connect = false;
+        client.configure_networks(vec![config], vec![]).unwrap();
+        let generation = client
+            .inner
+            .model
+            .lock()
+            .unwrap()
+            .configs
+            .values()
+            .next()
+            .unwrap()
+            .generation;
+        let network = subspace_client_irc::NetworkId("local".into());
+        let channel = subspace_client_irc::BufferKey {
+            network: network.clone(),
+            target: subspace_client_irc::Target::Channel("#general".into()),
+        };
+        {
+            let mut model = client.inner.model.lock().unwrap();
+            super::apply_updates(
+                &mut model,
+                vec![(
+                    Some(generation),
+                    subspace_client_irc::Update::Event(subspace_client_irc::Event::Joined {
+                        buffer: channel.clone(),
+                    }),
+                )],
+                chrono::Utc::now(),
+            );
+        }
+        for event in [
+            subspace_client_irc::Event::Status {
+                network: network.clone(),
+                status: subspace_client_irc::ConnectionStatus::Failed {
+                    error: "lost".into(),
+                },
+            },
+            subspace_client_irc::Event::OwnNick {
+                network,
+                nick: "new-ada".into(),
+            },
+        ] {
+            let changed = {
+                let mut model = client.inner.model.lock().unwrap();
+                super::apply_updates(
+                    &mut model,
+                    vec![(Some(generation), subspace_client_irc::Update::Event(event))],
+                    chrono::Utc::now(),
+                )
+            };
+            assert!(changed.changed);
+            assert!(
+                changed.buffers.contains_key(&channel),
+                "the event touched a buffer without reporting it"
+            );
+        }
+        client.shutdown();
+    }
+
+    #[test]
+    fn one_batch_reports_each_buffer_once() {
+        let client = ChannelsClient::new().unwrap();
+        let mut config = local_network_config(1);
+        config.auto_connect = false;
+        client.configure_networks(vec![config], vec![]).unwrap();
+        let generation = client
+            .inner
+            .model
+            .lock()
+            .unwrap()
+            .configs
+            .values()
+            .next()
+            .unwrap()
+            .generation;
+        let key = subspace_client_irc::BufferKey {
+            network: subspace_client_irc::NetworkId("local".into()),
+            target: subspace_client_irc::Target::Channel("#general".into()),
+        };
+        let line = |id: &str| -> subspace_client_irc::Line {
+            serde_json::from_value(serde_json::json!({
+                "buffer": {"network": "local", "target": {"Channel": "#general"}},
+                "id": id,
+                "time": "2026-12-09T10:00:00Z",
+                "kind": "Privmsg",
+                "from": "bob",
+                "account": null,
+                "text": id,
+                "highlight": false,
+                "own": false,
+            }))
+            .unwrap()
+        };
+        let changed = {
+            let mut model = client.inner.model.lock().unwrap();
+            super::apply_updates(
+                &mut model,
+                vec![
+                    (
+                        Some(generation),
+                        subspace_client_irc::Update::Event(subspace_client_irc::Event::Joined {
+                            buffer: key.clone(),
+                        }),
+                    ),
+                    (
+                        Some(generation),
+                        subspace_client_irc::Update::Event(subspace_client_irc::Event::Line(line(
+                            "m1",
+                        ))),
+                    ),
+                    (
+                        Some(generation),
+                        subspace_client_irc::Update::Event(subspace_client_irc::Event::Line(line(
+                            "m2",
+                        ))),
+                    ),
+                ],
+                chrono::Utc::now(),
+            )
+        };
+        assert_eq!(changed.buffers.len(), 1, "a batch scanned a buffer twice");
+        assert!(changed.buffers.contains_key(&key));
         client.shutdown();
     }
 
