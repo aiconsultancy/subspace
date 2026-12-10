@@ -31,6 +31,15 @@ and routing settings and verifies an idempotent upgrade.
 
 ## Screenshot evidence
 
+- [OpenCode ship toolbar before and after](evidence/opencode-ship-review.png)
+- [Crew roster changes when switching ships](evidence/opencode-crew-review.png)
+- [One link for the fleet](evidence/opencode-pair-review.png)
+
+The captures use fictional ship and crew rosters. The fixture exercises the
+Subspace toolbar and menus without a live OpenCode engine.
+
+Earlier views of the Space and its pairing control:
+
 - [Spaces before OfficerCode](evidence/spaces-before.png)
 - [OfficerCode with a fictional officer selected](evidence/officer-code.png)
 - [Officer picker with the fictional roster](evidence/officer-picker.png)
