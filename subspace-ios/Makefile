@@ -3,6 +3,9 @@
 help:
 	@printf '%s\n' 'core         Build the Rust XCFramework and Swift bindings' 'project      Build the core and generate Subspace.xcodeproj' 'build        Build for iOS Simulator' 'test         Run Unit test tier' 'smoke        Run Smoke UI test tier' 'capture      Capture iPhone and iPad screenshots (OUT=<dir>)' 'lint-checks  Run layout, link and script checks' 'check        Run lint checks and build' 'clean        Remove generated outputs'
 XCODEBUILD = xcodebuild -project Subspace.xcodeproj -scheme Subspace -derivedDataPath DerivedData CODE_SIGNING_ALLOWED=NO ARCHS=arm64
+override OUT := $(value OUT)
+override ONLY := $(value ONLY)
+override APPEARANCE := $(value APPEARANCE)
 core:
 	mise exec -- bash "$(CURDIR)/scripts/build-core.sh"
 core-test:
@@ -18,8 +21,11 @@ test: project
 	dest=$$(python3 scripts/simulator-destination.py) && $(XCODEBUILD) -destination "$$dest" -testPlan Unit test
 smoke: project
 	dest=$$(python3 scripts/simulator-destination.py) && $(XCODEBUILD) -destination "$$dest" -testPlan Smoke test
+capture: export OUT := $(value OUT)
+capture: export ONLY := $(value ONLY)
+capture: export APPEARANCE := $(value APPEARANCE)
 capture: project
-	OUT='$(OUT)' ONLY='$(ONLY)' APPEARANCE='$(APPEARANCE)' mise exec -- python3 scripts/capture.py
+	mise exec -- python3 scripts/capture.py
 lint-checks:
 	@python3 scripts/check-layout.py
 	@python3 scripts/check-doc-links.py

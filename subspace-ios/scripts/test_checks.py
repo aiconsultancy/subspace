@@ -2,8 +2,10 @@
 from pathlib import Path
 from importlib.util import module_from_spec, spec_from_file_location
 import os
+import json
 import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -210,6 +212,20 @@ class CaptureChecks(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "non-regular file"):
                 capture.publish([shot], out)
             self.assertEqual(target.read_bytes(), b"keep")
+
+    def test_capture_target_hands_options_to_the_script_literally(self):
+        makefile = (SCRIPTS.parent / "Makefile").read_text()
+        probe = ("/usr/bin/env python3 -c 'import json, os; json.dump({k: os.environ.get(k) for k in "
+                 "(\"OUT\", \"ONLY\", \"APPEARANCE\")}, open(\"probe.json\", \"w\"))'")
+        out = "it's $HOME $(PATH) a b"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "Makefile").write_text(makefile.replace("mise exec -- python3 scripts/capture.py", probe))
+            subprocess.run(["make", "-f", "Makefile", "-o", "project", "capture",
+                            f"OUT={out}", "ONLY=LaunchCaptureTests", "APPEARANCE=dark"],
+                           cwd=root, check=True, capture_output=True)
+            recorded = json.loads((root / "probe.json").read_text())
+        self.assertEqual(recorded, {"OUT": out, "ONLY": "LaunchCaptureTests", "APPEARANCE": "dark"})
 
     def test_malformed_simctl_output_fails_with_a_clear_error(self):
         with patch.object(capture.subprocess, "check_output", return_value="not json"):
