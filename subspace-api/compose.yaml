@@ -78,6 +78,8 @@ services:
       AGENT_TOKEN_AUDIENCE: ${AGENT_TOKEN_AUDIENCE:-}
       REAR_ADMIRAL_DOCUMENT_WRITES: ${REAR_ADMIRAL_DOCUMENT_WRITES:-true}
       DEVICE_TOKEN_AUDIENCE: ${DEVICE_TOKEN_AUDIENCE:-}
+      # The web app's HTTPS origin, for links in MCP App views and summaries.
+      MCP_APPS_WEB_URL: ${MCP_APPS_WEB_URL:-}
       # Hosted MCP clients, off unless set: see docs/mcp-public-access.md at the repository root.
       MCP_ALLOWED_ORIGINS: ${MCP_ALLOWED_ORIGINS:-}
       MCP_RESOURCE_URL: ${MCP_RESOURCE_URL:-}
