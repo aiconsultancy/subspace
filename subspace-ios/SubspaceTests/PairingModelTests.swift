@@ -915,6 +915,48 @@ final class PairingModelTests: XCTestCase {
         XCTAssertTrue(try store.loadAbandonedKeyReferences().isEmpty)
     }
 
+    func testConfirmationKeepsAnUnreadableAbandonedListForLater() async throws {
+        let previous = pairingTestConfirmed(keyReference: "previous-key")
+        let inner = InMemoryPairingIdentityStore(confirmedIdentity: previous, abandonedKeyReferences: ["old-key"])
+        let store = FailingPairingIdentityStore(inner: inner)
+        store.failAbandonedRead = true
+        let service = FakePairingService()
+        let model = pairingTestModel(service: service, store: store)
+
+        await model.openLink(makeLink())
+        await model.approveLink(try XCTUnwrap(model.linkAwaitingApproval))?.value
+
+        XCTAssertTrue(model.isPaired)
+        XCTAssertTrue(service.deletedKeyReferences.isEmpty)
+        XCTAssertEqual(Set(try inner.loadAbandonedKeyReferences()), ["old-key", "previous-key"])
+
+        // Once the list is readable, the next confirmed pairing deletes both keys.
+        store.failAbandonedRead = false
+        await model.openLink(makeLink())
+        await model.approveLink(try XCTUnwrap(model.linkAwaitingApproval))?.value
+        XCTAssertTrue(Set(service.deletedKeyReferences).isSuperset(of: ["old-key", "previous-key"]))
+        XCTAssertFalse(try inner.loadAbandonedKeyReferences().contains("old-key"))
+        XCTAssertFalse(try inner.loadAbandonedKeyReferences().contains("previous-key"))
+    }
+
+    func testConfirmationInterruptedDuringKeyDeletionKeepsTheRestReferenced() async throws {
+        let previous = pairingTestConfirmed(keyReference: "previous-key")
+        let store = InMemoryPairingIdentityStore(confirmedIdentity: previous, abandonedKeyReferences: ["old-key"])
+        let service = FakePairingService()
+        // Stands in for termination partway: the replaced key's deletion never completes.
+        service.failingKeyDeletions = ["previous-key"]
+        let model = pairingTestModel(service: service, store: store)
+
+        await model.openLink(makeLink())
+        await model.approveLink(try XCTUnwrap(model.linkAwaitingApproval))?.value
+
+        let restarted = pairingTestModel(service: FakePairingService(), store: store)
+        await restarted.restoreOnLaunch()
+        XCTAssertTrue(restarted.isPaired)
+        XCTAssertEqual(service.deletedKeyReferences, ["old-key"])
+        XCTAssertEqual(try store.loadAbandonedKeyReferences(), ["previous-key"])
+    }
+
     func testTryAgainDeletesTheRevokedKeyAndItsDurableReference() async throws {
         let previous = pairingTestConfirmed(keyReference: "previous-key")
         let store = InMemoryPairingIdentityStore(confirmedIdentity: previous)
