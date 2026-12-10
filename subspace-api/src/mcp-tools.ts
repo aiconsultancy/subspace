@@ -231,7 +231,8 @@ export const mcpInstructions = `This is the Subspace tracker. The subspace-track
 2. Search before you create: subspace_list_issues with filters.q and includeArchived true, adding type "tracker" for trackers. With no stateType filter the search covers every state, open and closed, and includeArchived adds archived issues; filters combine, so use stateType only to narrow a search on purpose. Extend an issue or tracker that covers the work rather than filing a duplicate.
 3. Size an issue to one working session. Do not file one issue per small finding, review note or follow-up: add it as a comment (subspace_create_comment) or a to-do (subspace_add_todos) on the issue it belongs to, or batch small related items into one issue per area.
 4. Give every issue and tracker a one-line summary (required on create, at most 300 characters) that says in plain words what it is for, so a list of issues can be read without opening them; a tracker's summary says what it groups. Keep it current with subspace_update_issue when the scope changes, especially after folding or regrouping issues.
-5. Group related issues under a tracker (type "tracker", children by parentId). Reuse a suitable tracker. ${generalUpdatesGuidance} Keep trees shallow: state follows direct children.`;
+5. Group related issues under a tracker (type "tracker", children by parentId). Reuse a suitable tracker. ${generalUpdatesGuidance} Keep trees shallow: state follows direct children.
+6. With kind "human", ask the person about a choice of how the system works as a decision: subspace_log_decision (choices, assigneeId), then subspace_show. Ask small questions as usual.`;
 
 const { projectId: _projectId, ...decisionFields } = NewDecision.fields;
 const decision = { decisionId: DecisionRef };
@@ -670,7 +671,7 @@ export const mcpTools = {
       }),
   ),
   subspace_log_decision: tool(
-    "Record a project decision. For agent proposals, link the work issue and supply primaryIssueId when linking several. Its human owner is assigned automatically. For a multiple-choice proposal, supply choices with stable option IDs and a recommendation. To ask in chat, set chatAnswerWindowMinutes and publish the returned decision reference.",
+    "Record a project decision. For agent proposals, link the work issue and supply primaryIssueId when linking several. Its human owner is assigned automatically. For a multiple-choice proposal, supply choices with stable option IDs and a recommendation. To ask in chat, set chatAnswerWindowMinutes and publish the returned decision reference. A person's local agent asking them to decide sets assigneeId to their user ID and shows the proposal with subspace_show.",
     false,
     Schema.Struct({ ...project, ...decisionFields }),
     (member, { project, ...input }) =>

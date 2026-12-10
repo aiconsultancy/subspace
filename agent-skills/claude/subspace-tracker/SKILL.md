@@ -226,6 +226,46 @@ selector, never titles, text or outcomes. In a terminal, or any host that
 does not render views, its short text result is enough. Call it for what the
 person asked to see, not for your own background reads, searches or checks.
 
+## Ask the person to decide
+
+This applies to a person's local agent (`kind: "human"`). Sort a question for
+the person by what it decides:
+
+- **A decision for the log.** A choice about how the system should work: its
+  architecture, behaviour, data, interfaces, security, dependencies, scope or
+  delivery order, or anything a teammate could later ask "why does it work
+  this way?" about. Record it as a proposed decision and let the person answer
+  on its card, so the choice is shared and the record shows who made it.
+- **A plain question.** A small change, a missing fact, a clarification of
+  what the person asked for, or how to do something that does not change how
+  the system works. Ask it the host's usual way, such as its question prompt,
+  and record nothing.
+
+When unsure, treat a choice that someone would need to know about later as a
+decision. To ask for one:
+
+1. Search for an existing decision as in Decisions, and reuse a proposal that
+   covers the choice.
+2. Otherwise log it as in Decisions with `status: "proposed"`, a title that
+   states the question, the summary, recommendation and if-you-approve
+   paragraphs from Ask a human to decide at the top of `decision`,
+   `choices.options` (stable IDs, labels and short descriptions),
+   `choices.recommendedOptionId`, the work issue in `issueIds`, and
+   `assigneeId` set to the person's `id` from `subspace_whoami`. Start the
+   text with the on-behalf marker.
+3. Call `subspace_show` with `view: "decision"` and the returned
+   `identifier`, so a host that renders MCP Apps draws the card. Say in one
+   line what you need decided, then stop: do not start work that depends on
+   the answer.
+4. The person answers on the card, in Decisions or in Slack, or tells you.
+   When they tell you, record it as in Answer a decision for the person.
+5. Before you continue, read the decision with `subspace_get_decision`,
+   follow the recorded outcome, option and notes, and cite the decision's
+   identifier on the issue.
+
+Without a project to record it in, ask in chat and say that the decision is
+not recorded.
+
 ## Take over a captain-assigned issue locally
 
 Use this route when the human operator explicitly takes over the work and
@@ -347,9 +387,8 @@ the tracker when the choice applies to the whole work stream.
   comment. For approval in the current session, use `other` with a session
   and date reference and a short `evidenceExcerpt`. A local agent marks
   the decision text as on behalf of the person. If a local agent came up
-  with the choice, leave a marked proposal on the issue and ask the person
-  to confirm before recording it as theirs. Use the person's confirmation
-  as evidence.
+  with the choice, ask the person as in Ask the person to decide rather
+  than recording it as theirs.
 - **Edit or replace.** Use `subspace_update_decision` for a proposed
   decision with its current version in `changes`. Use
   `subspace_set_decision_status` with the version and authority needed to

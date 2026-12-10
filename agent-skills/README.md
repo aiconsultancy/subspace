@@ -76,6 +76,14 @@ evidence and shows them as its answer provenance (see
 [Decision questions](../subspace-api/README.md#decision-questions)). The
 card's own tool, `subspace_answer_decision`, is for the card alone.
 
+Your agent asks you to decide in the same way. When a choice decides how the
+system works, such as its architecture, behaviour or scope, your local agent
+records it as a proposed decision assigned to you, with the options and its
+recommendation, and shows you the card instead of asking in chat. Your answer
+is then shared with the team, with the reasons and who made the choice. Small
+questions, such as a missing detail or how to make a minor change, still come
+as the host's usual question.
+
 ## Install
 
 From the repository root, run the skills installer. For a hosted API,
