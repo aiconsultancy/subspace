@@ -268,13 +268,24 @@ public final class IssueDetailViewModel {
             stateId: stateChange,
             assigneeChange: assigneeChange
         )
+        let submittedTitle = draftTitle
+        let submittedDescription = draftDescription
+        let submittedState = draftStateId
+        let submittedAssignee = draftAssigneeId
 
         do {
             let updated = try await service.updateIssue(request)
             detail = updated
-            syncDraftsFromDetail(updated)
-            isEditing = false
-            editBase = nil
+            let editedDuringSave = draftTitle != submittedTitle
+                || draftDescription != submittedDescription
+                || draftStateId != submittedState
+                || draftAssigneeId != submittedAssignee
+            if draftTitle == submittedTitle { draftTitle = updated.fields.title }
+            if draftDescription == submittedDescription { draftDescription = updated.description ?? "" }
+            if draftStateId == submittedState { draftStateId = updated.fields.state.id }
+            if draftAssigneeId == submittedAssignee { draftAssigneeId = updated.fields.assignee?.userId }
+            isEditing = editedDuringSave
+            editBase = editedDuringSave ? updated : nil
             staleVersionNotice = nil
             onIssueUpdated?(updated)
             return true
@@ -378,13 +389,14 @@ public final class IssueDetailViewModel {
             body: validatedBody,
             expectedVersion: current.fields.version
         )
+        let submittedDraft = commentDraft
         do {
             let updated = try await service.addComment(request)
             detail = updated
             if !isEditing {
                 syncDraftsFromDetail(updated)
             }
-            commentDraft = ""
+            if commentDraft == submittedDraft { commentDraft = "" }
             staleVersionNotice = nil
             onIssueUpdated?(updated)
             return true

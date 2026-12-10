@@ -410,6 +410,7 @@ public final class IssuesListViewModel {
 
     public func updateQuickJumpQuery(_ query: String) async {
         quickJumpQuery = query
+        quickJumpRemoteMatches = nil
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             quickJumpRemoteMatches = nil

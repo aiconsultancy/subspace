@@ -48,8 +48,126 @@ private final class DelayedListService: IssuesService, @unchecked Sendable {
     }
 }
 
+private final class DelayedWriteService: IssuesService, @unchecked Sendable {
+    let base = FakeIssuesService.sample()
+    private let lock = NSLock()
+    private var pending: CheckedContinuation<Void, Never>?
+    var isWaiting: Bool { lock.withLock { pending != nil } }
+
+    func release() {
+        let continuation = lock.withLock {
+            let value = pending
+            pending = nil
+            return value
+        }
+        continuation?.resume()
+    }
+    private func wait() async {
+        await withCheckedContinuation { continuation in
+            lock.withLock { pending = continuation }
+        }
+    }
+    func listIssues(tab: IssueListTab, filters: IssueFilters) async throws -> IssueListResponse {
+        try await base.listIssues(tab: tab, filters: filters)
+    }
+    func loadMoreIssues(_ request: IssuePageRequest) async throws -> IssuePageResponse {
+        try await base.loadMoreIssues(request)
+    }
+    func readIssue(id: String) async throws -> IssueDetail { try await base.readIssue(id: id) }
+    func createIssue(_ request: IssueCreateRequest) async throws -> IssueDetail {
+        try await base.createIssue(request)
+    }
+    func updateIssue(_ request: IssueUpdateRequest) async throws -> IssueDetail {
+        let result = try await base.updateIssue(request)
+        await wait()
+        return result
+    }
+    func addComment(_ request: IssueCommentCreateRequest) async throws -> IssueDetail {
+        let result = try await base.addComment(request)
+        await wait()
+        return result
+    }
+    func updates(projectKeys: [String]) -> AsyncStream<IssueLiveEvent> {
+        base.updates(projectKeys: projectKeys)
+    }
+}
+
 @MainActor
 final class IssuesTests: XCTestCase {
+    func testTypingDuringEditSavePreservesNewDraft() async throws {
+        let service = DelayedWriteService()
+        let model = IssueDetailViewModel(issueId: "issue-sub-101", service: service)
+        await model.load()
+        model.beginEditing()
+        model.draftTitle = "Submitted title"
+        let task = Task { await model.saveEdits() }
+        for _ in 0..<100 where !service.isWaiting { try await Task.sleep(for: .milliseconds(10)) }
+        guard service.isWaiting else {
+            task.cancel()
+            return XCTFail("Timed out waiting for edit write")
+        }
+        model.draftTitle = "Later title"
+        service.release()
+        let saved = await task.value
+        XCTAssertTrue(saved)
+        XCTAssertTrue(model.isEditing)
+        XCTAssertEqual(model.draftTitle, "Later title")
+    }
+
+
+    func testTypingDuringCommentSendPreservesNewDraft() async throws {
+        let service = DelayedWriteService()
+        let model = IssueDetailViewModel(issueId: "issue-sub-101", service: service)
+        await model.load()
+        model.commentDraft = "First comment"
+        let task = Task { await model.submitComment() }
+        for _ in 0..<100 where !service.isWaiting { try await Task.sleep(for: .milliseconds(10)) }
+        guard service.isWaiting else {
+            task.cancel()
+            return XCTFail("Timed out waiting for comment write")
+        }
+        model.commentDraft = "Next comment"
+        service.release()
+        let sent = await task.value
+        XCTAssertTrue(sent)
+        XCTAssertEqual(model.commentDraft, "Next comment")
+    }
+
+
+    func testQuickJumpDoesNotOfferOldMatchWhileNewQueryLoads() async throws {
+        let service = DelayedListService()
+        let model = IssuesListViewModel(service: service, tab: .all)
+        await model.load()
+        await model.updateQuickJumpQuery("SUB-101")
+        let next = Task { await model.updateQuickJumpQuery("SUB-102") }
+        for _ in 0..<100 where !service.isWaiting {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        guard service.isWaiting else {
+            next.cancel()
+            return XCTFail("Timed out waiting for the new query")
+        }
+        XCTAssertFalse(model.quickJumpMatches.contains { $0.identifier == "SUB-101" })
+        service.release()
+        await next.value
+    }
+
+
+    func testStaleWriteReloadFailureReportsFailureAndKeepsDraft() async {
+        let service = FakeIssuesService.sample()
+        let model = IssueDetailViewModel(issueId: "issue-sub-101", service: service)
+        await model.load()
+        model.beginEditing()
+        model.draftTitle = "Unsent title"
+        service.setNextWriteError(.staleVersion(latest: nil))
+        service.setNextReadFailure(.network)
+        let saved = await model.saveEdits()
+        XCTAssertFalse(saved)
+        XCTAssertEqual(model.draftTitle, "Unsent title")
+        XCTAssertTrue(model.staleVersionNotice?.contains("Couldn't reload") == true)
+    }
+
+
     func testRevokedDuringLiveReadClearsContent() async {
         let service = FakeIssuesService.sample()
         let list = IssuesListViewModel(service: service)
