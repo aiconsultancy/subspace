@@ -119,6 +119,15 @@ class CaptureChecks(unittest.TestCase):
             device.assert_not_called()
             self.assertEqual((out / "iphone-launch-shell.png").read_bytes(), b"old")
 
+    def test_capture_defaults_to_dark_appearance(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            out = Path(temporary) / "evidence"
+            with patch.dict(capture.os.environ, {}):
+                capture.os.environ.pop("APPEARANCE", None)
+                code, device = self.run_capture(out)
+            self.assertEqual(code, 0)
+            self.assertEqual(device.call_args.kwargs["appearance"], "dark")
+
     def test_capn_specs_beside_the_captures_do_not_block_a_capture(self):
         with tempfile.TemporaryDirectory() as temporary:
             out = Path(temporary) / "after"
