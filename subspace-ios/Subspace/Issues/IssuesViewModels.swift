@@ -71,6 +71,8 @@ public final class IssuesListViewModel {
     private var detailViewModelsById: [String: IssueDetailViewModel] = [:]
     private var listRevision = 0
     private var accessGeneration = 0
+    private var displayedTab: IssueListTab?
+    private var displayedFilters: IssueFilters?
 
     public init(
         service: any IssuesService,
@@ -165,6 +167,8 @@ public final class IssuesListViewModel {
     public func load(now: Date = Date()) async {
         listRevision += 1
         let revision = listRevision
+        let requestedTab = tab
+        let requestedFilters = filters
         status = .loading
         do {
             let catalogue = try await service.catalogue()
@@ -172,9 +176,11 @@ public final class IssuesListViewModel {
             projects = catalogue.projects
             assignees = catalogue.assignees
             currentUser = catalogue.currentUser
-            let response = try await service.listIssues(tab: tab, filters: filters)
+            let response = try await service.listIssues(tab: requestedTab, filters: requestedFilters)
             guard revision == listRevision else { return }
             groups = response.groups
+            displayedTab = requestedTab
+            displayedFilters = requestedFilters
             myIssuesCount = response.myIssuesCount
             hiddenSubissuesCount = response.hiddenSubissuesCount
             lastReadAt = now
@@ -242,7 +248,7 @@ public final class IssuesListViewModel {
 
     /// Loads the first page of a folded terminal group (when `group.more == .unread`).
     public func loadFirstPage(forGroup groupKey: String) async {
-        guard status != .loading,
+        guard status != .loading, displayedTab == tab, displayedFilters == filters,
             let index = groups.firstIndex(where: { $0.key == groupKey }),
             groups[index].more == .unread
         else {
@@ -287,7 +293,8 @@ public final class IssuesListViewModel {
 
     /// Loads the next page for a group when `group.more` is `.available` or `.failed`.
     public func loadNextPage(forGroup groupKey: String) async {
-        guard let index = groups.firstIndex(where: { $0.key == groupKey }),
+        guard status != .loading, displayedTab == tab, displayedFilters == filters,
+            let index = groups.firstIndex(where: { $0.key == groupKey }),
             groups[index].more == .available || groups[index].more == .failed
         else {
             return

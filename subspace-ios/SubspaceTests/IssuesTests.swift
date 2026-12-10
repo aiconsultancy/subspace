@@ -8,7 +8,8 @@ private final class RecordingIssueOpener: IssueURLOpening {
 }
 
 private final class DelayedListService: IssuesService, @unchecked Sendable {
-    let base = FakeIssuesService.sample(pageSize: 10)
+    let base: FakeIssuesService
+    init(pageSize: Int = 10) { base = FakeIssuesService.sample(pageSize: pageSize) }
     private let lock = NSLock()
     private var pending: CheckedContinuation<Void, Never>?
     private var excludedProjectID: String?
@@ -168,6 +169,25 @@ private final class DelayedWriteService: IssuesService, @unchecked Sendable {
 
 @MainActor
 final class IssuesTests: XCTestCase {
+    func testPaginationCannotUseNewQueryWithOldSnapshot() async throws {
+        let service = DelayedListService(pageSize: 2)
+        let model = IssuesListViewModel(service: service, tab: .all)
+        await model.load()
+        let group = try XCTUnwrap(model.groups.first(where: { $0.kind == .started }))
+        XCTAssertEqual(group.more, .available)
+        let task = Task { await model.setSearchQuery("SUB-102") }
+        for _ in 0..<100 where !service.isWaiting { try await Task.sleep(for: .milliseconds(10)) }
+        guard service.isWaiting else {
+            task.cancel()
+            return XCTFail("Timed out waiting for the new list")
+        }
+        await model.loadNextPage(forGroup: group.key)
+        XCTAssertEqual(model.groups.first(where: { $0.key == group.key })?.more, .available)
+        service.release()
+        await task.value
+        XCTAssertEqual(model.allLoadedItems.map(\.identifier), ["SUB-102"])
+    }
+
     func testAccessChangeDiscardsInFlightWriteResponse() async throws {
         let service = DelayedWriteService()
         let list = IssuesListViewModel(service: service, tab: .all)
