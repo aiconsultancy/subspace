@@ -7,7 +7,7 @@ final class ChannelsViewModel {
     private let service: any ChannelsService
     private(set) var snapshot = ChannelsSnapshot(networks: [])
     private(set) var sendingBuffers: Set<String> = []
-    private(set) var loadingOlder = false
+    private(set) var loadingOlderBuffers: Set<String> = []
     // Opening a transcript follows the latest line. Only the user scrolling
     // away from the bottom stops following; content growing below the reader
     // does not.
@@ -19,6 +19,7 @@ final class ChannelsViewModel {
             guard selection != oldValue else { return }
             followsLatest = true
             transcriptAtBottom = false
+            replyingTo = nil
         }
     }
     var drafts: [String: String] = [:]
@@ -30,11 +31,15 @@ final class ChannelsViewModel {
     }
 
     var selectedBuffer: ChannelBuffer? {
-        snapshot.networks.lazy.flatMap(\.buffers).first { $0.id == selection }
+        selection.flatMap(buffer)
+    }
+
+    private func buffer(_ bufferID: String) -> ChannelBuffer? {
+        snapshot.networks.lazy.flatMap(\.buffers).first { $0.id == bufferID }
     }
 
     func canSend(_ bufferID: String) -> Bool {
-        guard let buffer = snapshot.networks.lazy.flatMap(\.buffers).first(where: { $0.id == bufferID }),
+        guard let buffer = self.buffer(bufferID),
               let network = snapshot.networks.first(where: { $0.id == buffer.key.networkID }),
               network.status == .connected else { return false }
         return buffer.kind == .directMessage || (buffer.kind == .channel && buffer.joined)
@@ -63,11 +68,15 @@ final class ChannelsViewModel {
         sendingBuffers.insert(bufferID)
         defer { sendingBuffers.remove(bufferID) }
         do {
-            let replyID = replyingTo?.messageID
+            // A reply target from another conversation is never sent.
+            let reply = replyingTo.flatMap { target in
+                buffer(bufferID)?.lines.contains { $0.id == target.id } == true ? target : nil
+            }
+            let replyID = reply?.messageID
             try await service.send(text, to: bufferID, replyTo: replyID)
             if drafts[bufferID] == draft {
                 drafts.removeValue(forKey: bufferID)
-                if replyingTo?.messageID == replyID { replyingTo = nil }
+                if let reply, replyingTo?.id == reply.id { replyingTo = nil }
             }
             error = nil
         } catch {
@@ -130,8 +139,8 @@ final class ChannelsViewModel {
         pendingConversation = nil
     }
 
-    func part() async {
-        guard let bufferID = selection, selectedBuffer?.kind == .channel else { return }
+    func part(_ bufferID: String) async {
+        guard buffer(bufferID)?.kind == .channel else { return }
         do {
             try await service.part(bufferID)
             if selection == bufferID { selection = nil }
@@ -155,9 +164,9 @@ final class ChannelsViewModel {
     }
 
     func loadOlder(_ bufferID: String) async {
-        guard !loadingOlder else { return }
-        loadingOlder = true
-        defer { loadingOlder = false }
+        guard !loadingOlderBuffers.contains(bufferID) else { return }
+        loadingOlderBuffers.insert(bufferID)
+        defer { loadingOlderBuffers.remove(bufferID) }
         do {
             try await service.loadOlder(in: bufferID)
         } catch {

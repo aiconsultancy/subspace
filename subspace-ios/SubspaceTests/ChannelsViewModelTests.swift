@@ -101,7 +101,7 @@ final class ChannelsViewModelTests: XCTestCase {
         XCTAssertNil(model.replyingTo)
     }
 
-    func testOpenAndJoinSelectConversationAndPartRemovesChannel() async {
+    func testOpenAndJoinSelectConversationAndPartRemovesChannel() async throws {
         let service = FakeChannelsService()
         let model = ChannelsViewModel(service: service)
         let observation = Task { await model.observe() }
@@ -115,8 +115,72 @@ final class ChannelsViewModelTests: XCTestCase {
         XCTAssertTrue(joined)
         await waitUntil { model.selectedBuffer?.name == "#new" }
         XCTAssertEqual(model.selectedBuffer?.name, "#new")
-        await model.part()
+        let joinedID = try XCTUnwrap(model.selection)
+        await model.part(joinedID)
         XCTAssertNil(model.selection)
+    }
+
+    func testPartLeavesTheGivenChannelOnly() async {
+        let service = FakeChannelsService()
+        let model = ChannelsViewModel(service: service)
+        let observation = Task { await model.observe() }
+        defer { observation.cancel() }
+        await waitUntil { !model.snapshot.networks.isEmpty }
+        model.selection = member
+        await model.part(general)
+        XCTAssertFalse(service.snapshot.networks[0].buffers.contains { $0.id == general })
+        XCTAssertEqual(model.selection, member)
+        await model.part(member)
+        XCTAssertTrue(service.snapshot.networks[0].buffers.contains { $0.id == member })
+    }
+
+    func testChangingConversationClearsReply() async throws {
+        let (_, model, observation) = await observedGeneral()
+        defer { observation.cancel() }
+        model.replyingTo = try XCTUnwrap(model.selectedBuffer?.lines.first)
+        model.selection = member
+        XCTAssertNil(model.replyingTo)
+    }
+
+    func testReplyTargetFromAnotherConversationIsNotSent() async throws {
+        let service = RecordingChannelsService()
+        let model = ChannelsViewModel(service: service)
+        await model.observe()
+        model.selection = general
+        model.replyingTo = try XCTUnwrap(model.selectedBuffer?.lines.first)
+        model.drafts[member] = "Private message"
+        let send = Task { await model.send(member) }
+        await waitUntil { service.pending[member] != nil }
+        service.pending[member]?.resume()
+        await send.value
+        XCTAssertEqual(service.messages[member], "Private message")
+        XCTAssertEqual(service.replies[member], .some(nil))
+        XCTAssertEqual(model.replyingTo?.messageID, "welcome")
+    }
+
+    func testLoadingOlderIsTrackedPerConversation() async {
+        let service = RecordingChannelsService()
+        let model = ChannelsViewModel(service: service)
+        let first = Task { await model.loadOlder(general) }
+        await waitUntil { service.pendingLoads[general] != nil }
+        XCTAssertTrue(model.loadingOlderBuffers.contains(general))
+        XCTAssertFalse(model.loadingOlderBuffers.contains(member))
+        let second = Task { await model.loadOlder(member) }
+        await waitUntil { service.pendingLoads[member] != nil }
+        service.pendingLoads[general]?.resume()
+        service.pendingLoads[member]?.resume()
+        await first.value
+        await second.value
+        XCTAssertTrue(model.loadingOlderBuffers.isEmpty)
+    }
+
+    func testReplyParentComesFromDisplayedConversation() {
+        let parent = ChannelLine(id: "1", author: "Alex", runs: [], messageID: "parent")
+        let reply = ChannelLine(id: "2", author: "Sam", runs: [], messageID: "reply", replyTo: "parent")
+        let buffer = ChannelBuffer(key: ChannelBufferKey(networkID: "example", kind: .channel, name: "#other"),
+                                   unread: 0, mentions: 0, lines: [parent, reply], historyState: .complete, joined: true)
+        XCTAssertEqual(MessageRow.replyParent(of: reply, in: buffer)?.author, "Alex")
+        XCTAssertNil(MessageRow.replyParent(of: parent, in: buffer))
     }
 
     func testNavigationWrapsAndFindsUnread() async {
@@ -350,6 +414,8 @@ final class ChannelsViewModelTests: XCTestCase {
 private final class RecordingChannelsService: ChannelsService {
     var messages: [String: String] = [:]
     var pending: [String: CheckedContinuation<Void, Never>] = [:]
+    var replies: [String: String?] = [:]
+    var pendingLoads: [String: CheckedContinuation<Void, Never>] = [:]
     var readBuffers: [String] = []
 
     func snapshots() -> AsyncStream<ChannelsSnapshot> {
@@ -360,6 +426,7 @@ private final class RecordingChannelsService: ChannelsService {
     }
     func send(_ text: String, to bufferID: String, replyTo: String?) async throws {
         messages[bufferID] = text
+        replies[bufferID] = .some(replyTo)
         await withCheckedContinuation { pending[bufferID] = $0 }
     }
     func markRead(_ bufferID: String) async throws { readBuffers.append(bufferID) }
@@ -368,5 +435,7 @@ private final class RecordingChannelsService: ChannelsService {
     func join(_ name: String, on networkID: String) async throws {}
     func openQuery(_ nick: String, on networkID: String) async throws {}
     func part(_ bufferID: String) async throws {}
-    func loadOlder(in bufferID: String) async throws {}
+    func loadOlder(in bufferID: String) async throws {
+        await withCheckedContinuation { pendingLoads[bufferID] = $0 }
+    }
 }

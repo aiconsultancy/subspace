@@ -72,7 +72,6 @@ struct ChannelsView: View {
                 }
             }
         }
-        .onChange(of: model.selection) { _, _ in model.replyingTo = nil }
         .onChange(of: model.error) { _, error in
             if let error { UIAccessibility.post(notification: .announcement, argument: error) }
         }
@@ -183,10 +182,10 @@ private struct TranscriptView: View {
                                 }
                                 Task { await model.loadOlder(buffer.id) }
                             }
-                            .disabled(model.loadingOlder || buffer.historyState == .loading)
+                            .disabled(model.loadingOlderBuffers.contains(buffer.id) || buffer.historyState == .loading)
                         }
                         ForEach(buffer.lines) { line in
-                            MessageRow(line: line, model: model, bufferID: buffer.id)
+                            MessageRow(line: line, buffer: buffer, model: model)
                                 .onGeometryChange(for: CGFloat.self) { $0.frame(in: .scrollView).minY } action: { minY in
                                     lineMoved(line.id, to: minY)
                                 }
@@ -291,7 +290,7 @@ private struct TranscriptView: View {
         .toolbar {
             if buffer.kind == .channel {
                 ToolbarItem(placement: .secondaryAction) {
-                    Button("Leave channel", role: .destructive) { Task { await model.part() } }
+                    Button("Leave channel", role: .destructive) { Task { await model.part(buffer.id) } }
                 }
             }
         }
@@ -322,16 +321,16 @@ private struct TranscriptView: View {
 
 struct MessageRow: View {
     let line: ChannelLine
+    let buffer: ChannelBuffer
     let model: ChannelsViewModel
-    let bufferID: String
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(line.author).font(.subheadline.weight(.semibold))
             Text(Self.attributedRuns(line.runs))
                 .textSelection(.enabled)
-            if let parentID = line.replyTo {
-                let parent = model.selectedBuffer?.lines.first { $0.messageID == parentID }
+            if line.replyTo != nil {
+                let parent = Self.replyParent(of: line, in: buffer)
                 Text(parent.map { "Reply to \($0.author)" } ?? "Reply to an earlier message")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -344,7 +343,7 @@ struct MessageRow: View {
                 HStack {
                     ForEach(line.reactions) { reaction in
                         Button {
-                            Task { await model.react(reaction, messageID: line.messageID, bufferID: bufferID) }
+                            Task { await model.react(reaction, messageID: line.messageID, bufferID: buffer.id) }
                         } label: {
                             Text("\(reaction.emoji) \(reaction.count)")
                                 .font(.caption)
@@ -358,6 +357,11 @@ struct MessageRow: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    static func replyParent(of line: ChannelLine, in buffer: ChannelBuffer) -> ChannelLine? {
+        guard let parentID = line.replyTo else { return nil }
+        return buffer.lines.first { $0.messageID == parentID }
     }
 
     static func attributedRuns(_ runs: [ChannelRun]) -> AttributedString {
