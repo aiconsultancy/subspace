@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -12,7 +12,7 @@ use sha2::{Digest as _, Sha256};
 use subspace_client_irc::reactions::ReactionSummary;
 use subspace_client_irc::{
     BufferKey, Command, ConnectionStatus, Event, LineKind, Member, NetworkConfig, NetworkId,
-    Runtime, Sasl, Target, TlsVerifier, Update,
+    Runtime, Sasl, SendResult, Target, TlsVerifier, Update,
 };
 use subspace_irc_core::markup::{Mentions, Ref};
 use subspace_irc_core::reactions::{Reactions, react};
@@ -48,6 +48,13 @@ pub enum ChannelsError {
     NetworkNotConnected,
     #[error("Conversation is not joined")]
     BufferNotJoined,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum IrcSendOutcome {
+    Sent,
+    Failed { reason: String },
+    Uncertain,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
@@ -297,9 +304,17 @@ struct ClientInner {
     runtime: Mutex<Option<Runtime>>,
     model: Mutex<ChannelsModel>,
     observer: Mutex<Option<Arc<dyn ChannelsObserver>>>,
+    pending_sends: Mutex<BTreeMap<u64, PendingSend>>,
+    next_send: AtomicU64,
     stop: AtomicBool,
     wake: (Mutex<bool>, Condvar),
     pump: Mutex<Option<JoinHandle<()>>>,
+}
+
+struct PendingSend {
+    network: NetworkId,
+    generation: u64,
+    sender: tokio::sync::oneshot::Sender<IrcSendOutcome>,
 }
 
 /// Owns the tokio-backed IRC runtime and Channels state for the iOS app.
@@ -323,6 +338,8 @@ impl ChannelsClient {
             runtime: Mutex::new(Some(runtime)),
             model: Mutex::new(ChannelsModel::default()),
             observer: Mutex::new(None),
+            pending_sends: Mutex::new(BTreeMap::new()),
+            next_send: AtomicU64::new(0),
             stop: AtomicBool::new(false),
             wake: (Mutex::new(false), Condvar::new()),
             pump: Mutex::new(None),
@@ -381,6 +398,7 @@ impl ChannelsClient {
                 .iter()
                 .map(|config| (config.id.clone(), config.clone()))
                 .collect();
+            retire_pending_sends(&self.inner, &model.configs);
             if model.configured {
                 model.irc_state.reconfigure(&converted, highlights);
             } else {
@@ -468,41 +486,65 @@ impl ChannelsClient {
         })
     }
 
-    pub fn send_message(
+    pub async fn send_message(
         &self,
         buffer: IrcBufferKey,
         text: String,
         reply_to: Option<String>,
-    ) -> Result<(), ChannelsError> {
+    ) -> Result<IrcSendOutcome, ChannelsError> {
         if self.inner.stop.load(Ordering::SeqCst) {
             return Err(ChannelsError::RuntimeStopped);
         }
         let key = convert_buffer_key(buffer)?;
-        let Ok(model) = self.inner.model.lock() else {
-            return Err(ChannelsError::RuntimeStopped);
-        };
-        let Some(network) = model.irc_state.network(&key.network) else {
-            return Err(ChannelsError::NetworkNotConfigured);
-        };
-        if !matches!(network.status, ConnectionStatus::Connected { .. }) {
-            return Err(ChannelsError::NetworkNotConnected);
-        }
-        if !model
-            .irc_state
-            .buffer(&key)
-            .is_some_and(|buffer| buffer.joined || !matches!(key.target, Target::Channel(_)))
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let id = self
+            .inner
+            .next_send
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |id| id.checked_add(1))
+            .map_err(|_| ChannelsError::RuntimeStopped)?;
         {
-            return Err(ChannelsError::BufferNotJoined);
-        }
-        let command = match reply_to {
-            Some(msgid) => Command::Reply {
+            let Ok(model) = self.inner.model.lock() else {
+                return Err(ChannelsError::RuntimeStopped);
+            };
+            let Some(network) = model.irc_state.network(&key.network) else {
+                return Err(ChannelsError::NetworkNotConfigured);
+            };
+            if !matches!(network.status, ConnectionStatus::Connected { .. }) {
+                return Err(ChannelsError::NetworkNotConnected);
+            }
+            if !model
+                .irc_state
+                .buffer(&key)
+                .is_some_and(|buffer| buffer.joined || !matches!(key.target, Target::Channel(_)))
+            {
+                return Err(ChannelsError::BufferNotJoined);
+            }
+            let Ok(mut pending) = self.inner.pending_sends.lock() else {
+                return Err(ChannelsError::RuntimeStopped);
+            };
+            let Some(config) = model.configs.get(&key.network) else {
+                return Err(ChannelsError::NetworkNotConfigured);
+            };
+            pending.insert(
+                id,
+                PendingSend {
+                    network: key.network.clone(),
+                    generation: config.generation,
+                    sender,
+                },
+            );
+            let command = Command::SendAllTogether {
                 buffer: key,
-                msgid,
-                text,
-            },
-            None => Command::Input { buffer: key, text },
+                id,
+                lines: vec![text],
+                reply_to,
+            };
+            if let Err(error) = self.send_command(command) {
+                pending.remove(&id);
+                return Err(error);
+            }
         };
-        self.send_command(command)
+        Ok(receiver.await.unwrap_or(IrcSendOutcome::Uncertain))
     }
 
     pub fn react(
@@ -617,6 +659,11 @@ fn shutdown_inner(inner: &ClientInner) {
     if let Ok(mut runtime) = inner.runtime.lock() {
         *runtime = None;
     }
+    if let Ok(mut pending) = inner.pending_sends.lock() {
+        for (_, send) in std::mem::take(&mut *pending) {
+            let _ = send.sender.send(IrcSendOutcome::Uncertain);
+        }
+    }
     if let Ok(mut observer) = inner.observer.lock() {
         *observer = None;
     }
@@ -665,6 +712,19 @@ fn drain_once(inner: &ClientInner) {
     if updates.is_empty() {
         return;
     }
+    for (generation, update) in &updates {
+        match update {
+            Update::Event(Event::Sent { id, result, .. }) => complete_send(inner, *id, result),
+            Update::Event(Event::Status {
+                network,
+                status:
+                    ConnectionStatus::Disconnected
+                    | ConnectionStatus::Reconnecting { .. }
+                    | ConnectionStatus::Failed { .. },
+            }) => fail_pending_network(inner, network, *generation),
+            _ => {}
+        }
+    }
     let snapshot = {
         let Ok(mut model) = inner.model.lock() else {
             return;
@@ -674,6 +734,59 @@ fn drain_once(inner: &ClientInner) {
     };
     if let Some(snapshot) = snapshot {
         notify_observer(inner, snapshot);
+    }
+}
+
+fn complete_send(inner: &ClientInner, id: u64, result: &SendResult) {
+    let Ok(mut pending) = inner.pending_sends.lock() else {
+        return;
+    };
+    let Some(send) = pending.remove(&id) else {
+        return;
+    };
+    let outcome = match result {
+        SendResult::Written => IrcSendOutcome::Sent,
+        SendResult::Refused(reason) => IrcSendOutcome::Failed {
+            reason: reason.clone(),
+        },
+        SendResult::Uncertain(_) => IrcSendOutcome::Uncertain,
+    };
+    let _ = send.sender.send(outcome);
+}
+
+fn fail_pending_network(inner: &ClientInner, network: &NetworkId, generation: Option<u64>) {
+    let Ok(mut pending) = inner.pending_sends.lock() else {
+        return;
+    };
+    let ids: Vec<u64> = pending
+        .iter()
+        .filter(|(_, send)| &send.network == network && Some(send.generation) == generation)
+        .map(|(id, _)| *id)
+        .collect();
+    for id in ids {
+        if let Some(send) = pending.remove(&id) {
+            let _ = send.sender.send(IrcSendOutcome::Uncertain);
+        }
+    }
+}
+
+fn retire_pending_sends(inner: &ClientInner, configs: &BTreeMap<NetworkId, NetworkConfig>) {
+    let Ok(mut pending) = inner.pending_sends.lock() else {
+        return;
+    };
+    let ids: Vec<u64> = pending
+        .iter()
+        .filter(|(_, send)| {
+            !configs
+                .get(&send.network)
+                .is_some_and(|config| config.generation == send.generation)
+        })
+        .map(|(id, _)| *id)
+        .collect();
+    for id in ids {
+        if let Some(send) = pending.remove(&id) {
+            let _ = send.sender.send(IrcSendOutcome::Uncertain);
+        }
     }
 }
 
@@ -695,6 +808,10 @@ fn apply_updates(
 ) -> bool {
     let mut changed = false;
     for (generation, update) in updates {
+        // Send answers are resolved by `complete_send`, not retained in IrcState.
+        if matches!(update, Update::Event(Event::Sent { .. })) {
+            continue;
+        }
         let network = match &update {
             Update::Event(event) => event_network(event),
             Update::Reaction(reaction) => &reaction.buffer.network,
@@ -1286,6 +1403,65 @@ mod tests {
 
     const WAIT: Duration = Duration::from_secs(15);
 
+    #[tokio::test]
+    async fn failed_write_completes_only_the_corresponding_send_as_uncertain() {
+        let client = ChannelsClient::new();
+        let (first, first_result) = tokio::sync::oneshot::channel();
+        let (second, mut second_result) = tokio::sync::oneshot::channel();
+        {
+            let mut pending = client.inner.pending_sends.lock().unwrap();
+            for (id, sender) in [(1, first), (2, second)] {
+                pending.insert(
+                    id,
+                    super::PendingSend {
+                        network: subspace_client_irc::NetworkId("local".into()),
+                        generation: 1,
+                        sender,
+                    },
+                );
+            }
+        }
+        super::complete_send(
+            &client.inner,
+            1,
+            &subspace_client_irc::SendResult::Uncertain("write failed".into()),
+        );
+        assert_eq!(
+            first_result.await.unwrap(),
+            super::IrcSendOutcome::Uncertain
+        );
+        assert!(second_result.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn removing_network_completes_accepted_send_as_uncertain() {
+        let client = ChannelsClient::new();
+        let mut config = local_network_config(1);
+        config.auto_connect = false;
+        client.configure_networks(vec![config], vec![]).unwrap();
+        let generation = client
+            .inner
+            .model
+            .lock()
+            .unwrap()
+            .configs
+            .values()
+            .next()
+            .unwrap()
+            .generation;
+        let (sender, result) = tokio::sync::oneshot::channel();
+        client.inner.pending_sends.lock().unwrap().insert(
+            1,
+            super::PendingSend {
+                network: subspace_client_irc::NetworkId("local".into()),
+                generation,
+                sender,
+            },
+        );
+        client.configure_networks(vec![], vec![]).unwrap();
+        assert_eq!(result.await.unwrap(), super::IrcSendOutcome::Uncertain);
+    }
+
     #[test]
     fn identical_pins_produce_equivalent_network_configuration() {
         let mut config = local_network_config(6697);
@@ -1356,8 +1532,8 @@ mod tests {
         assert!(debug.contains("***"), "{debug}");
     }
 
-    #[test]
-    fn removed_network_rejects_sends() {
+    #[tokio::test]
+    async fn removed_network_rejects_sends() {
         let client = ChannelsClient::new();
         let mut config = local_network_config(1);
         config.auto_connect = false;
@@ -1370,7 +1546,7 @@ mod tests {
             },
         };
         assert!(matches!(
-            client.send_message(buffer, "hello".to_owned(), None),
+            client.send_message(buffer, "hello".to_owned(), None).await,
             Err(ChannelsError::NetworkNotConfigured)
         ));
     }
@@ -1536,8 +1712,8 @@ mod tests {
         client.shutdown();
     }
 
-    #[test]
-    fn connects_joins_receives_formatted_message_and_reaction_and_sends() {
+    #[tokio::test]
+    async fn connects_joins_receives_formatted_message_and_reaction_and_sends() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
 
@@ -1645,7 +1821,7 @@ mod tests {
                         .any(|line| line.msgid.as_deref() == Some("dm-1"))
             })
         });
-        client
+        let outcome = client
             .send_message(
                 IrcBufferKey {
                     network_id: "local".to_owned(),
@@ -1656,7 +1832,13 @@ mod tests {
                 "private reply".to_owned(),
                 Some("dm-1".to_owned()),
             )
+            .await
             .unwrap();
+        assert_eq!(
+            format!("{outcome:?}"),
+            "Sent",
+            "an accepted send must report its correlated write outcome"
+        );
 
         let snap = observer.wait_until(|snap| {
             snap.buffers.iter().any(|buf| {
@@ -1723,6 +1905,7 @@ mod tests {
                 "hi bob".to_owned(),
                 None,
             )
+            .await
             .unwrap();
 
         let mut saw_privmsg = false;
@@ -1827,8 +2010,8 @@ mod tests {
         server_thread.join().unwrap();
     }
 
-    #[test]
-    fn shutdown_from_on_snapshot_on_pump_thread_stops_without_deadlock() {
+    #[tokio::test]
+    async fn shutdown_from_on_snapshot_on_pump_thread_stops_without_deadlock() {
         struct ShutdownOnConnectObserver {
             client: Weak<ChannelsClient>,
             done_tx: mpsc::Sender<Option<String>>,
@@ -1890,6 +2073,7 @@ mod tests {
                 "ping".to_owned(),
                 None,
             )
+            .await
             .unwrap_err();
         assert!(matches!(err, ChannelsError::RuntimeStopped));
 

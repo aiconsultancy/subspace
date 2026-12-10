@@ -86,7 +86,7 @@ final class ChannelsCoreTests: XCTestCase {
         }
     }
 
-    func testConnectsJoinsAndObservesFormattedMessageAndReaction() throws {
+    func testConnectsJoinsAndObservesFormattedMessageAndReaction() async throws {
         let server = try FakeIrcServer()
         defer { server.stop() }
 
@@ -128,7 +128,7 @@ final class ChannelsCoreTests: XCTestCase {
         )
         try client.configureNetworks(configs: [config], highlights: [])
 
-        wait(for: [receivedLine], timeout: 5.0)
+        await fulfillment(of: [receivedLine], timeout: 5.0)
 
         let snapshot = client.snapshot()
         let channel = try XCTUnwrap(snapshot.buffers.first(where: {
@@ -144,11 +144,12 @@ final class ChannelsCoreTests: XCTestCase {
         XCTAssertEqual(line.reactions.first?.reaction, "👍")
         XCTAssertEqual(line.reactions.first?.count, 1)
 
-        try client.sendMessage(
+        let outcome = try await client.sendMessage(
             buffer: IrcBufferKey(networkId: "local", target: .channel(name: "#general")),
             text: "hi from ios",
             replyTo: nil
         )
+        XCTAssertEqual(outcome, .sent)
         XCTAssertTrue(server.waitForLine("PRIVMSG #general :hi from ios", timeout: 5.0))
     }
 
@@ -194,7 +195,7 @@ final class ChannelsCoreTests: XCTestCase {
         XCTAssertTrue(server.waitForDisconnect(timeout: 5.0))
     }
 
-    func testShutdownFromOnSnapshotOnPumpThreadStopsWithoutCrash() throws {
+    func testShutdownFromOnSnapshotOnPumpThreadStopsWithoutCrash() async throws {
         let server = try FakeIrcServer()
         defer { server.stop() }
 
@@ -229,16 +230,17 @@ final class ChannelsCoreTests: XCTestCase {
             path: .existingNetwork
         )
         try client.configureNetworks(configs: [config], highlights: [])
-        wait(for: [shutDownOnConnect], timeout: 5.0)
+        await fulfillment(of: [shutDownOnConnect], timeout: 5.0)
 
         XCTAssertTrue(server.waitForDisconnect(timeout: 5.0))
-        XCTAssertThrowsError(
-            try client.sendMessage(
+        do {
+            _ = try await client.sendMessage(
                 buffer: IrcBufferKey(networkId: "local", target: .server),
                 text: "ping",
                 replyTo: nil
             )
-        ) { error in
+            XCTFail("Expected RuntimeStopped")
+        } catch {
             guard let channelsError = error as? ChannelsError,
                   case .RuntimeStopped = channelsError
             else {
