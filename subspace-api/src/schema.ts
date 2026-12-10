@@ -1,5 +1,6 @@
 import type { ApprovalProgress, HumanApprovalRules } from "./human-approval-rules";
-import type { AnswerProvenance, ChatAnswerSource, DecisionChoices } from "./decision-choices";
+import type { ChatAnswerSource, DecisionChoices } from "./decision-choices";
+import type { AnswerProvenance } from "./decision-provenance";
 import {
   bigint,
   boolean,

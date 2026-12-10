@@ -1,15 +1,14 @@
 import type { ApprovalProgress } from "../../human-approval-rules";
 import { Effect } from "effect";
 import {
-  type AnswerProvenanceInput,
   approvalTarget,
   approveDesign,
   approveDocument,
   requestDesignChanges,
-  resolveAnswerProvenance,
   resolveChoice,
   validateChoices,
 } from "../../decision-choices";
+import { type AnswerRoute, resolveAnswerProvenance } from "../../decision-provenance";
 import type { DecisionEdit, NewDecision, StatusChange } from "../../decisions";
 import { isAdministrator, type Member, memberKind } from "../../identity";
 import { problem } from "../../problems";
@@ -497,34 +496,62 @@ export function queueDocumentApprovalWith(
   });
 }
 
+/** The routes a caller of `changeDecisionWith` states. The Slack relay has its own entry point. */
+export type CallerAnswerRoute = Exclude<AnswerRoute, { readonly channel: "slack" }>;
+
 /**
- * Edits, answers or withdraws a decision. `answerProvenance` is for trusted server-side callers
- * only, such as the Slack relay and the MCP tools, to state the channel they serve. Without it the
- * channel is derived from the request.
+ * Edits, answers or withdraws a decision. An answer needs `route`, the way it arrived, which the
+ * server code serving that route states. Never pass a value decoded from a request body.
  */
 export function changeDecisionWith(
   store: DecisionWriteStore,
   member: Member,
   reference: string,
   input: DecisionChange,
-  answerProvenance?: AnswerProvenanceInput,
+  route?: CallerAnswerRoute,
+) {
+  return changeDecisionAs(store, member, reference, input, route, false);
+}
+
+/**
+ * Answers a decision through the Slack relay, for the person the relay links to a Slack user. Only
+ * the relay stores call this. It acts as that person's current record, accepts a Slack message as
+ * the chat answer source and records the `slack` channel.
+ */
+export function relaySlackAnswerWith(
+  store: DecisionWriteStore,
+  member: Member,
+  reference: string,
+  change: DecisionChange,
+) {
+  return changeDecisionAs(store, member, reference, change, { channel: "slack" }, true);
+}
+
+function changeDecisionAs(
+  store: DecisionWriteStore,
+  member: Member,
+  reference: string,
+  input: DecisionChange,
+  route: AnswerRoute | undefined,
+  slackRelay: boolean,
 ) {
   return Effect.gen(function* () {
     yield* store.lockIssues();
     const joined = yield* store.decision(reference);
     if (!joined) return yield* decisionMissingWith(store.authorisation, member, decisionNotFound);
     const writer = yield* store.authorisation.requireProjectWrite(member, joined.project);
-    const slack = answerProvenance?.channel === "slack";
-    const actor = slack ? yield* store.authorisation.currentActor(writer) : writer;
-    if (slack) {
-      if (actor.agentRank)
-        return yield* Effect.fail(problem(403, "The linked member is unavailable."));
-    }
+    const actor = slackRelay ? yield* store.authorisation.currentActor(writer) : writer;
+    if (slackRelay && actor.agentRank)
+      return yield* Effect.fail(problem(403, "The linked member is unavailable."));
     const prior = joined.decision;
     const { id } = prior;
     if (member.agentRank && prior.recordedById !== member.id)
       return yield* Effect.fail(problem(403, "Agents can change decisions they recorded."));
-    if ("chatAnswerSource" in input && input.chatAnswerSource?.kind === "slackMessage" && !slack)
+    if (
+      "chatAnswerSource" in input &&
+      input.chatAnswerSource?.kind === "slackMessage" &&
+      !slackRelay
+    )
       return yield* Effect.fail(problem(403, "Submit Slack answers through the Slack relay."));
     let status = "status" in input ? input.status : undefined;
     let progress: ApprovalProgress | null = null;
@@ -607,10 +634,9 @@ export function changeDecisionWith(
         },
       );
     }
-    const provenance =
-      "status" in input && input.status !== "withdrawn"
-        ? yield* resolveAnswerProvenance(actor, input.chatAnswerSource, answerProvenance)
-        : null;
+    const answering = "status" in input && input.status !== "withdrawn";
+    if (answering && !route) return yield* Effect.die("An answer needs the route it came by.");
+    const provenance = answering && route ? yield* resolveAnswerProvenance(actor, route) : null;
     let resolution: Partial<
       Pick<DecisionRecord, "selectedOptionId" | "chatAnswerSource" | "answerNotes" | "choices">
     > =

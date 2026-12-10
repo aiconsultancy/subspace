@@ -1,13 +1,8 @@
 import { ApprovalProgress } from "./human-approval-rules";
 import { Effect, Schema, SchemaGetter } from "effect";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
-import {
-  AnswerProvenance,
-  type AnswerProvenanceInput,
-  ChatAnswerSource,
-  ChoiceResolutionFields,
-  DecisionChoices,
-} from "./decision-choices";
+import { ChatAnswerSource, ChoiceResolutionFields, DecisionChoices } from "./decision-choices";
+import { AnswerProvenance } from "./decision-provenance";
 import { onBackend } from "./db/selected";
 import { sqliteReadSnapshot } from "./db/sqlite";
 import { AgentRank, CurrentMember, type Member } from "./identity";
@@ -37,6 +32,7 @@ import {
 } from "./stores/decision-reads/sqlite";
 import type { EarlierApproval } from "./stores/decision-writes/contract";
 import {
+  type CallerAnswerRoute,
   changeDecisionWith,
   createDecisionWith,
   queueDocumentApprovalWith,
@@ -381,33 +377,29 @@ export function supersedePendingApprovals(
 }
 
 /**
- * Edits, answers or withdraws a decision. A trusted server-side caller, such as an MCP tool or the
- * Slack relay, passes `answerProvenance` to state the channel it serves and, for a person's agent,
- * the agent's model and evidence. Never pass a value decoded from a client's request body.
- * Without it, an answer records `mcpAgent` for an MCP request, `irc` for an IRC chat answer
- * source and `decisions` otherwise.
+ * Edits, answers or withdraws a decision. An answer needs `route`, the way it arrived, which the
+ * server code serving that route states: the REST handler, an MCP tool or the MCP App view. Never
+ * pass a value decoded from a client's request body.
  */
 export function changeDecision(
   member: Member,
   reference: string,
   input: typeof DecisionEdit.Type | typeof StatusChange.Type,
-  answerProvenance?: AnswerProvenanceInput,
+  route?: CallerAnswerRoute,
 ) {
   return onBackend({
     postgres: (db) =>
       db.transaction((tx) =>
-        changeDecisionWith(
-          decisionWritesPostgres(tx, member),
-          member,
-          reference,
-          input,
-          answerProvenance,
-        ),
+        changeDecisionWith(decisionWritesPostgres(tx, member), member, reference, input, route),
       ),
-    sqlite: (activity) =>
-      changeDecisionSqlite(activity, member, reference, input, answerProvenance),
+    sqlite: (activity) => changeDecisionSqlite(activity, member, reference, input, route),
   });
 }
+
+/** The route of an answer through the REST API: IRC when it cites an IRC message, else Decisions. */
+const restAnswerRoute = (change: typeof StatusChange.Type): CallerAnswerRoute => ({
+  channel: change.chatAnswerSource?.kind === "ircMessage" ? "irc" : "decisions",
+});
 
 const decodeRevision = (item: RevisionItem) =>
   Effect.map(Schema.decodeUnknownEffect(DecisionMember)(item.savedBy), (savedBy) => ({
@@ -525,7 +517,9 @@ export const decisionHandlers = (
     )
     .handle("changeStatus", ({ params, payload }) =>
       handleDb(
-        Effect.flatMap(CurrentMember, (member) => changeDecision(member, params.id, payload)),
+        Effect.flatMap(CurrentMember, (member) =>
+          changeDecision(member, params.id, payload, restAnswerRoute(payload)),
+        ),
       ),
     )
     .handle("listRevisions", ({ params, query }) =>

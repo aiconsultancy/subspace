@@ -32,7 +32,7 @@ import { ChatUploadId, ChatUploadInput } from "./media-contract";
 import { Storage } from "./storage";
 import { TextPageInput, readTextPage } from "./text-page";
 import type { SelectedDatabase } from "./db/selected";
-import { OnBehalf } from "./decision-choices";
+import { OnBehalf } from "./decision-provenance";
 import {
   changeDecision,
   CountQuery as DecisionCountQuery,
@@ -711,7 +711,7 @@ export const mcpTools = {
       }),
     ),
     (member, { decisionId, onBehalf, ...input }) =>
-      changeDecision(member, decisionId, input, { ...onBehalf, channel: "mcpAgent" }).pipe(
+      changeDecision(member, decisionId, input, { channel: "mcpAgent", onBehalf }).pipe(
         Effect.map(redactDecisionComment),
       ),
   ),

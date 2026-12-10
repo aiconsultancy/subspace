@@ -1,8 +1,9 @@
 import { Effect, Schema } from "effect";
 import { approveDesign, approveDocument, requestDesignChanges } from "./mcp-apps/contract";
 import { problem } from "./problems";
-import { answerChannels, answerEvidenceKinds } from "./schema";
 import { Line, Paragraph, Uuid } from "./validation";
+
+export { answerChannels, answerEvidenceKinds } from "./decision-provenance";
 
 const OptionId = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9-]{0,39}$/u));
 const DecisionOption = Schema.Struct({
@@ -54,91 +55,6 @@ export const ChoiceResolutionFields = {
   chatAnswerSource: Schema.optional(ChatAnswerSource),
   revisionNotes: Schema.optional(Paragraph(2000)),
 };
-
-export type AnswerChannel = (typeof answerChannels)[number];
-export type AnswerEvidenceKind = (typeof answerEvidenceKinds)[number];
-
-/** How an answer reached the decision, as it is saved and returned. */
-export const AnswerProvenance = Schema.Struct({
-  channel: Schema.Literals(answerChannels),
-  agentModel: Schema.NullOr(Schema.String),
-  evidenceKind: Schema.NullOr(Schema.Literals(answerEvidenceKinds)),
-  evidenceReference: Schema.NullOr(Schema.String),
-  evidenceExcerpt: Schema.NullOr(Schema.String),
-}).annotate({
-  identifier: "DecisionAnswerProvenance",
-  description:
-    "How an answer reached the decision: its channel and, for a person's agent, the agent's model and evidence. A decision returns null until it is answered.",
-});
-export type AnswerProvenance = typeof AnswerProvenance.Type;
-
-/** What a person's agent states about itself when it answers for them over MCP. */
-export const OnBehalf = Schema.Struct({
-  agentModel: Line(100).annotate({
-    description: "Your model and version, such as Claude Opus 5.5.",
-  }),
-  evidenceKind: Schema.optional(Schema.Literals(answerEvidenceKinds)),
-  evidenceReference: Schema.optional(Paragraph(2000)).annotate({
-    description: "Where the person asked you, such as a session or thread.",
-  }),
-  evidenceExcerpt: Schema.optional(Paragraph(4000)).annotate({
-    description: "The person's words, quoted.",
-  }),
-});
-
-/**
- * The provenance a trusted server-side caller states for an answer it relays: the channel it
- * serves and, for a person's agent, the agent's model and evidence. Never decoded from a client's
- * request body.
- */
-export type AnswerProvenanceInput = {
-  readonly channel: AnswerChannel;
-  readonly agentModel?: string | null | undefined;
-  readonly evidenceKind?: AnswerEvidenceKind | null | undefined;
-  readonly evidenceReference?: string | null | undefined;
-  readonly evidenceExcerpt?: string | null | undefined;
-};
-
-type Answerer = {
-  readonly agentRank: string | null;
-  readonly agentModel: string | null;
-  readonly source?: "rest" | "mcp" | undefined;
-};
-
-/**
- * The provenance an answer saves. A trusted caller's channel wins. Otherwise an MCP request is a
- * person's agent, an IRC chat answer source is IRC, and anything else is Decisions. A fleet agent
- * answers as itself, with its registered model.
- */
-export function resolveAnswerProvenance(
-  answerer: Answerer,
-  chatAnswerSource: typeof ChatAnswerSource.Type | null | undefined,
-  trusted?: AnswerProvenanceInput,
-) {
-  const text = (value: string | null | undefined) => value?.trim() || null;
-  const agentModel = text(trusted?.agentModel);
-  const evidenceKind = trusted?.evidenceKind ?? null;
-  const evidenceReference = text(trusted?.evidenceReference);
-  const evidenceExcerpt = text(trusted?.evidenceExcerpt);
-  if (answerer.agentRank && (agentModel || evidenceKind || evidenceReference || evidenceExcerpt))
-    return Effect.fail(
-      problem(400, "A fleet agent answers as itself. Leave out on-behalf provenance."),
-    );
-  const channel: AnswerChannel =
-    trusted?.channel ??
-    (answerer.source === "mcp"
-      ? "mcpAgent"
-      : chatAnswerSource?.kind === "ircMessage"
-        ? "irc"
-        : "decisions");
-  return Effect.succeed({
-    channel,
-    agentModel: agentModel ?? (answerer.agentRank ? answerer.agentModel : null),
-    evidenceKind,
-    evidenceReference,
-    evidenceExcerpt,
-  } satisfies AnswerProvenance);
-}
 
 export function validateChoices(choices: typeof DecisionChoices.Type) {
   const ids = new Set(choices.options.map(({ id }) => id));

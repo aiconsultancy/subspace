@@ -15,7 +15,8 @@ import {
   unique,
   uniqueIndex,
 } from "drizzle-orm/sqlite-core";
-import type { AnswerProvenance, ChatAnswerSource, DecisionChoices } from "../decision-choices";
+import type { ChatAnswerSource, DecisionChoices } from "../decision-choices";
+import type { AnswerProvenance } from "../decision-provenance";
 
 // SQLite declarations of the final PostgreSQL schema, for the baseline in drizzle-sqlite/. Names
 // match PostgreSQL so tests/sqlite-schema.test.ts can compare them. The

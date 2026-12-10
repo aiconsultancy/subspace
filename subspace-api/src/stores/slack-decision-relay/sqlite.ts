@@ -3,7 +3,8 @@ import { Effect } from "effect";
 import { sqliteReadSnapshot } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
 import { getDecisionSqlite } from "../decision-reads/sqlite";
-import { changeDecisionSqlite } from "../decision-writes/sqlite";
+import { relaySlackAnswerWith } from "../decision-writes/policy";
+import { decisionWritesSqlite } from "../decision-writes/sqlite";
 import type { SqliteIssueActivity } from "../issue-activity/sqlite";
 import type { SlackDecisionStore } from "./contract";
 
@@ -28,6 +29,8 @@ export function slackDecisionStoreSqlite(activity: SqliteIssueActivity): SlackDe
     decision: (member, reference) =>
       sqliteReadSnapshot(activity.db.transaction((tx) => getDecisionSqlite(tx, member, reference))),
     answer: (member, decisionId, change) =>
-      changeDecisionSqlite(activity, member, decisionId, change, { channel: "slack" }),
+      activity.withIssueActivity((tx, append) =>
+        relaySlackAnswerWith(decisionWritesSqlite(tx, member, append), member, decisionId, change),
+      ),
   };
 }

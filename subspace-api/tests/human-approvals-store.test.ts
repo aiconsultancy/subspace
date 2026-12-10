@@ -1000,7 +1000,9 @@ function sqliteBackend(db: SqliteDatabase, published: string[] = []): Backend {
     answer: (id, voter, answer) =>
       Effect.gen(function* () {
         const [person] = yield* db.select().from(sqlite.users).where(eq(sqlite.users.id, voter));
-        return yield* changeDecision({ ...person!, source: "rest" }, id, answer).pipe(
+        return yield* changeDecision({ ...person!, source: "rest" }, id, answer, {
+          channel: "decisions",
+        }).pipe(
           Effect.provideService(SelectedDatabase, {
             backend: "sqlite",
             ...sqliteIssueActivity(db, () => Effect.void),
@@ -1301,9 +1303,9 @@ function postgresBackend(db: PgDb): Backend {
           .select()
           .from(postgres.users)
           .where(eq(postgres.users.id, voter));
-        return yield* changeDecision({ ...person!, source: "rest" }, id, answer).pipe(
-          Effect.provideService(SelectedDatabase, { backend: "postgres", db }),
-        );
+        return yield* changeDecision({ ...person!, source: "rest" }, id, answer, {
+          channel: "decisions",
+        }).pipe(Effect.provideService(SelectedDatabase, { backend: "postgres", db }));
       }),
     ready: (issueId, ready) =>
       db

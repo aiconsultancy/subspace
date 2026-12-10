@@ -9,7 +9,6 @@ import {
   supersedePendingApprovals,
 } from "../src/decisions";
 import { Database, databaseLayer } from "../src/db";
-import type { AnswerProvenanceInput } from "../src/decision-choices";
 import { SelectedDatabase } from "../src/db/selected";
 import type { SqliteDatabase } from "../src/db/sqlite";
 import { issueTextValues, workflowStateNameValues } from "../src/db/sqlite-issue-text";
@@ -22,6 +21,7 @@ import { getDecisionSqlite } from "../src/stores/decision-reads/sqlite";
 import { decisionWritesPostgres } from "../src/stores/decision-writes/postgres";
 import type { DecisionWriteStore } from "../src/stores/decision-writes/contract";
 import {
+  type CallerAnswerRoute,
   type DecisionChange,
   changeDecisionWith,
   createDecisionWith,
@@ -61,11 +61,12 @@ type Counts = {
 type Backend = {
   readonly member: (userId: string, source?: "rest" | "mcp") => Effect.Effect<Member, unknown>;
   readonly create: (member: Member, input: NewDecisionInput) => Effect.Effect<DecisionDto, unknown>;
+  /** Answers through Decisions, as the REST API does, unless the route is given. */
   readonly change: (
     member: Member,
     reference: string,
     input: DecisionChange,
-    answerProvenance?: AnswerProvenanceInput,
+    route?: CallerAnswerRoute,
   ) => Effect.Effect<DecisionDto, unknown>;
   readonly queue: (
     member: Member,
@@ -115,6 +116,7 @@ type Backend = {
   readonly setActive: (userId: string, active: boolean) => Effect.Effect<void, unknown>;
   readonly setRevision: (documentId: string, revision: number) => Effect.Effect<void, unknown>;
 };
+const throughDecisions = { channel: "decisions" } as const;
 type Harness = (
   use: (backend: Backend, published: string[]) => Effect.Effect<void, unknown>,
 ) => Promise<void>;
@@ -477,8 +479,8 @@ function sqliteBackend(db: SqliteDatabase, published: string[]): Backend {
     member: (userId, source = "rest") => load(userId, source),
     create: (member, input) =>
       createDecision(member, input).pipe(Effect.provideService(SelectedDatabase, selected)),
-    change: (member, reference, input, answerProvenance) =>
-      changeDecision(member, reference, input, answerProvenance).pipe(
+    change: (member, reference, input, route = throughDecisions) =>
+      changeDecision(member, reference, input, route).pipe(
         Effect.provideService(SelectedDatabase, selected),
       ),
     queue: (member, projectId, document) =>
@@ -503,6 +505,7 @@ function sqliteBackend(db: SqliteDatabase, published: string[]): Backend {
             member,
             reference,
             input,
+            throughDecisions,
           ).pipe(Effect.andThen(Effect.fail(forcedError()))),
         ),
       queue: (member, projectId, document) =>
@@ -647,8 +650,8 @@ function postgresBackend(db: PgDb): Backend {
     member: (userId, source = "rest") => load(userId, source),
     create: (member, input) =>
       createDecision(member, input).pipe(Effect.provideService(SelectedDatabase, selected)),
-    change: (member, reference, input, answerProvenance) =>
-      changeDecision(member, reference, input, answerProvenance).pipe(
+    change: (member, reference, input, route = throughDecisions) =>
+      changeDecision(member, reference, input, route).pipe(
         Effect.provideService(SelectedDatabase, selected),
       ),
     queue: (member, projectId, document) =>
@@ -668,9 +671,13 @@ function postgresBackend(db: PgDb): Backend {
         ),
       change: (member, reference, input) =>
         db.transaction((tx) =>
-          changeDecisionWith(decisionWritesPostgres(tx, member), member, reference, input).pipe(
-            Effect.andThen(Effect.fail(forcedError())),
-          ),
+          changeDecisionWith(
+            decisionWritesPostgres(tx, member),
+            member,
+            reference,
+            input,
+            throughDecisions,
+          ).pipe(Effect.andThen(Effect.fail(forcedError()))),
         ),
       queue: (member, projectId, document) =>
         db.transaction((tx) =>
@@ -1251,19 +1258,30 @@ function contract(harness: Harness) {
         const owner = yield* b.member(ids.owner, "mcp");
         const captain = yield* b.member(ids.captain);
         const mcpCaptain = yield* b.member(ids.captain, "mcp");
+        const forPerson = {
+          channel: "mcpAgent",
+          onBehalf: { agentModel: "Claude Opus 5.5" },
+        } as const;
+        const asItself = { channel: "mcpAgent" } as const;
         const choice = yield* b.create(captain, notesProposal);
         expect(
           yield* Effect.flip(
-            b.change(mcpCaptain, choice.id, {
-              status: "accepted",
-              selectedOptionId: "pilot",
-              version: 1,
-            }),
+            b.change(
+              mcpCaptain,
+              choice.id,
+              { status: "accepted", selectedOptionId: "pilot", version: 1 },
+              asItself,
+            ),
           ),
         ).toMatchObject({ status: 403, detail: "A person must resolve this decision." });
         expect(
           yield* Effect.flip(
-            b.change(owner, choice.id, { status: "accepted", selectedOptionId: "all", version: 9 }),
+            b.change(
+              owner,
+              choice.id,
+              { status: "accepted", selectedOptionId: "all", version: 9 },
+              forPerson,
+            ),
           ),
         ).toMatchObject({
           status: 409,
@@ -1272,16 +1290,26 @@ function contract(harness: Harness) {
         });
         expect(
           yield* Effect.flip(
-            b.change(owner, choice.id, { status: "accepted", selectedOptionId: "all", version: 1 }),
+            b.change(
+              owner,
+              choice.id,
+              { status: "accepted", selectedOptionId: "all", version: 1 },
+              forPerson,
+            ),
           ),
         ).toMatchObject({ status: 400, detail: "Add notes for this option." });
         expect(yield* b.decision(choice.id)).toMatchObject({ status: "proposed", version: 1 });
-        const accepted = yield* b.change(owner, choice.id, {
-          status: "accepted",
-          selectedOptionId: "all",
-          answerNotes: "Run every route.",
-          version: 1,
-        });
+        const accepted = yield* b.change(
+          owner,
+          choice.id,
+          {
+            status: "accepted",
+            selectedOptionId: "all",
+            answerNotes: "Run every route.",
+            version: 1,
+          },
+          forPerson,
+        );
         expect(accepted).toMatchObject({
           status: "accepted",
           selectedOptionId: "all",
@@ -1291,7 +1319,9 @@ function contract(harness: Harness) {
           version: 2,
         });
         expect(
-          yield* Effect.flip(b.change(owner, choice.id, { status: "rejected", version: 1 })),
+          yield* Effect.flip(
+            b.change(owner, choice.id, { status: "rejected", version: 1 }, forPerson),
+          ),
         ).toMatchObject({
           status: 409,
           detail: "The decision version is stale.",
@@ -1299,12 +1329,13 @@ function contract(harness: Harness) {
         });
         const plain = yield* b.create(captain, proposal({ title: "Keep the kiosk" }));
         expect(
-          yield* Effect.flip(b.change(mcpCaptain, plain.id, { status: "accepted", version: 1 })),
+          yield* Effect.flip(
+            b.change(mcpCaptain, plain.id, { status: "accepted", version: 1 }, asItself),
+          ),
         ).toMatchObject({ status: 403 });
-        expect(yield* b.change(owner, plain.id, { status: "rejected", version: 1 })).toMatchObject({
-          status: "rejected",
-          rejectedByUserId: ids.owner,
-        });
+        expect(
+          yield* b.change(owner, plain.id, { status: "rejected", version: 1 }, forPerson),
+        ).toMatchObject({ status: "rejected", rejectedByUserId: ids.owner });
       }),
     ));
 
@@ -1332,16 +1363,26 @@ function contract(harness: Harness) {
         });
 
         const chat = yield* b.create(captain, { ...choicesProposal, chatAnswerWindowMinutes: 15 });
-        yield* b.change(owner, chat.id, {
-          status: "accepted",
-          selectedOptionId: "pilot",
-          chatAnswerSource: { kind: "ircMessage", reference: "msg-7" },
-          version: 1,
-        });
+        yield* b.change(
+          owner,
+          chat.id,
+          {
+            status: "accepted",
+            selectedOptionId: "pilot",
+            chatAnswerSource: { kind: "ircMessage", reference: "msg-7" },
+            version: 1,
+          },
+          { channel: "irc" },
+        );
         expect(yield* answered(chat)).toEqual({ channel: "irc", ...none, evidenceExcerpt: null });
 
         const unstated = yield* plain("Answer through an agent without on-behalf details");
-        yield* b.change(ownerAgent, unstated.id, { status: "rejected", version: 1 });
+        yield* b.change(
+          ownerAgent,
+          unstated.id,
+          { status: "rejected", version: 1 },
+          { channel: "mcpAgent" },
+        );
         expect(yield* answered(unstated)).toEqual({
           channel: "mcpAgent",
           ...none,
@@ -1349,16 +1390,18 @@ function contract(harness: Harness) {
         });
 
         const choice = yield* b.create(captain, choicesProposal);
-        const onBehalf = {
+        const throughAgent = {
           channel: "mcpAgent",
-          agentModel: "Claude Opus 5.5",
-          evidenceKind: "agentConversation",
-          evidenceReference: "  Session 2026-12-10  ",
-          evidenceExcerpt: "  Go with all routes.  ",
+          onBehalf: {
+            agentModel: "Claude Opus 5.5",
+            evidenceKind: "agentConversation",
+            evidenceReference: "  Session 2026-12-10  ",
+            evidenceExcerpt: "  Go with all routes.  ",
+          },
         } as const;
         expect(
           yield* Effect.flip(
-            b.change(ownerAgent, choice.id, { status: "accepted", version: 1 }, onBehalf),
+            b.change(ownerAgent, choice.id, { status: "accepted", version: 1 }, throughAgent),
           ),
         ).toMatchObject({ status: 400, detail: "Choose an option to accept this proposal." });
         expect(yield* answered(choice)).toBeNull();
@@ -1366,7 +1409,7 @@ function contract(harness: Harness) {
           ownerAgent,
           choice.id,
           { status: "accepted", selectedOptionId: "all", version: 1 },
-          onBehalf,
+          throughAgent,
         );
         const recorded = {
           channel: "mcpAgent",
@@ -1412,7 +1455,7 @@ function contract(harness: Harness) {
         yield* b.markLegacyProposal(own.id);
         expect(
           yield* Effect.flip(
-            b.change(mcpCaptain, own.id, { status: "accepted", version: 1 }, onBehalf),
+            b.change(mcpCaptain, own.id, { status: "accepted", version: 1 }, throughAgent),
           ),
         ).toMatchObject({
           status: 400,

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
-import { DecisionChoices, resolveAnswerProvenance, resolveChoice } from "../src/decision-choices";
+import { DecisionChoices, resolveChoice } from "../src/decision-choices";
+import { resolveAnswerProvenance } from "../src/decision-provenance";
 import { type ApprovalReads, canAnswerDecisionWith } from "../src/stores/decision-access/policy";
 import { type DecisionJoin, decisionDto } from "../src/stores/decision-reads/contract";
 
@@ -245,42 +246,30 @@ describe("decision DTO answer notes", () => {
 describe("decision answer provenance", () => {
   const person = { agentRank: null, agentModel: null };
   const captain = { agentRank: "captain", agentModel: "example-model" };
-  const irc = { kind: "ircMessage", reference: "msg-1" } as const;
-  const slack = { kind: "slackMessage", reference: "C0123/1700000000.000100" } as const;
-  const empty = { agentModel: null, evidenceKind: null, evidenceReference: null };
+  const empty = {
+    agentModel: null,
+    evidenceKind: null,
+    evidenceReference: null,
+    evidenceExcerpt: null,
+  };
   const derive = (...args: Parameters<typeof resolveAnswerProvenance>) =>
     Effect.runPromise(resolveAnswerProvenance(...args));
 
-  test("derives Decisions, IRC or an agent's MCP session from the request", async () => {
-    expect(await derive({ ...person, source: "rest" }, undefined)).toEqual({
-      channel: "decisions",
-      ...empty,
-      evidenceExcerpt: null,
-    });
-    expect(await derive(person, irc)).toMatchObject({ channel: "irc" });
-    expect(await derive({ ...person, source: "mcp" }, undefined)).toMatchObject({
-      channel: "mcpAgent",
-      agentModel: null,
-    });
-    expect(await derive({ ...person, source: "mcp" }, irc)).toMatchObject({
-      channel: "mcpAgent",
-    });
+  test("records the channel of the route the server states", async () => {
+    for (const channel of ["decisions", "irc", "slack", "mcpApp", "mcpAgent"] as const)
+      expect(await derive(person, { channel })).toEqual({ channel, ...empty });
   });
 
-  test("lets a trusted server-side caller state the channel, model and evidence", async () => {
-    expect(await derive(person, slack, { channel: "slack" })).toMatchObject({ channel: "slack" });
-    expect(await derive({ ...person, source: "mcp" }, undefined, { channel: "mcpApp" })).toEqual({
-      channel: "mcpApp",
-      ...empty,
-      evidenceExcerpt: null,
-    });
+  test("records what a person's agent states about itself", async () => {
     expect(
-      await derive({ ...person, source: "mcp" }, undefined, {
+      await derive(person, {
         channel: "mcpAgent",
-        agentModel: "Claude Opus 5.5",
-        evidenceKind: "agentConversation",
-        evidenceReference: "  Session 42  ",
-        evidenceExcerpt: "   ",
+        onBehalf: {
+          agentModel: "Claude Opus 5.5",
+          evidenceKind: "agentConversation",
+          evidenceReference: "  Session 42  ",
+          evidenceExcerpt: "   ",
+        },
       }),
     ).toEqual({
       channel: "mcpAgent",
@@ -292,19 +281,18 @@ describe("decision answer provenance", () => {
   });
 
   test("records a fleet agent's registered model and refuses on-behalf details from it", async () => {
-    expect(await derive({ ...captain, source: "mcp" }, undefined, { channel: "mcpAgent" })).toEqual(
-      { channel: "mcpAgent", ...empty, agentModel: "example-model", evidenceExcerpt: null },
-    );
-    expect(await derive(captain, undefined)).toMatchObject({
-      channel: "decisions",
-      agentModel: "example-model",
-    });
+    for (const channel of ["decisions", "mcpAgent"] as const)
+      expect(await derive(captain, { channel })).toEqual({
+        ...empty,
+        channel,
+        agentModel: "example-model",
+      });
     expect(
       await Effect.runPromise(
         Effect.flip(
-          resolveAnswerProvenance(captain, undefined, {
+          resolveAnswerProvenance(captain, {
             channel: "mcpAgent",
-            agentModel: "Other model",
+            onBehalf: { agentModel: "Other model" },
           }),
         ),
       ),

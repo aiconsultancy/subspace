@@ -2,7 +2,6 @@ import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { decisionTextChanges, decisionTextValues } from "../../db/sqlite-decision-text";
 import * as sqlite from "../../db/sqlite-schema";
-import type { AnswerProvenanceInput } from "../../decision-choices";
 import type { Member } from "../../identity";
 import { recordAuditSqlite } from "../audit/sqlite";
 import { decisionApprovalReadsSqlite } from "../decision-access/sqlite";
@@ -30,6 +29,7 @@ import type {
   RevisionInsert,
 } from "./contract";
 import {
+  type CallerAnswerRoute,
   type DecisionChange,
   changeDecisionWith,
   createDecisionWith,
@@ -349,16 +349,10 @@ export function changeDecisionSqlite(
   member: Member,
   reference: string,
   input: DecisionChange,
-  answerProvenance?: AnswerProvenanceInput,
+  route?: CallerAnswerRoute,
 ) {
   return activity.withIssueActivity((tx, append) =>
-    changeDecisionWith(
-      decisionWritesSqlite(tx, member, append),
-      member,
-      reference,
-      input,
-      answerProvenance,
-    ),
+    changeDecisionWith(decisionWritesSqlite(tx, member, append), member, reference, input, route),
   );
 }
 
