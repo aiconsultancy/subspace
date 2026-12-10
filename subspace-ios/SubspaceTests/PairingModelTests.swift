@@ -185,6 +185,30 @@ final class PairingModelTests: XCTestCase {
         XCTAssertEqual(model.confirmedIdentity, confirmed)
     }
 
+    func testDeviceLabelFitsTheAPILineRule() async throws {
+        let service = FakePairingService()
+        let monotonicClock = TestMonotonicClock()
+        let model = PairingModel(
+            service: service,
+            store: InMemoryPairingIdentityStore(),
+            wallClock: TestWallClock(now: baseNow),
+            monotonicClock: monotonicClock,
+            sleeper: TestSleeper(monotonicClock: monotonicClock),
+            pasteboard: TestPasteboard(value: nil),
+            deviceLabelProvider: TestDeviceLabelProvider(
+                label: "  iPhone\u{0} (Corin\n\u{7F}\t" + String(repeating: "é👍", count: 100) + ")  "
+            )
+        )
+
+        await model.openLink(makeLink())
+
+        let label = try XCTUnwrap(service.redeemCalls.first?.deviceLabel)
+        XCTAssertTrue(label.hasPrefix("iPhone (Corin"))
+        XCTAssertLessThanOrEqual(label.utf16.count, 120)
+        XCTAssertFalse(label.unicodeScalars.contains { $0.value < 32 || $0.value == 127 })
+        XCTAssertEqual(label, label.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
     // MARK: - Invite unusable (A-03, A-15, REQ-04)
 
     func testInviteUnusableWithConfirmingMeSucceeds() async throws {

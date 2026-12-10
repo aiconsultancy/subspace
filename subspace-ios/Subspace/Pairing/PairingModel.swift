@@ -96,6 +96,22 @@ final class PairingModel {
     static let expirySkewAllowanceSeconds: TimeInterval = 5 * 60
     static let sharedBudgetDuration: Duration = .seconds(15 * 60)
     static let systemTrustAdvice = "Ask your deployment's administrator to check the server certificate chain first. If the deployment uses a private root certificate, install it from your deployment's administrator, never from this failed connection. If you install it by hand, enable it under Settings › General › About › Certificate Trust Settings. A root installed by device management needs no separate trust step."
+    /// Fits a device label to the API's `Line(120)`: no control characters, trimmed, non-empty
+    /// and at most 120 UTF-16 units, cut on a character boundary.
+    static func apiDeviceLabel(_ label: String) -> String {
+        let scalars = label.unicodeScalars.map { scalar -> Character in
+            scalar.value < 32 || scalar.value == 127 ? " " : Character(scalar)
+        }
+        let words = String(scalars).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        var fitted = ""
+        for character in words {
+            guard fitted.utf16.count + String(character).utf16.count <= 120 else { break }
+            fitted.append(character)
+        }
+        let trimmed = fitted.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "iOS Device" : trimmed
+    }
+
     static func unixSeconds(_ date: Date) -> UInt64 {
         let seconds = date.timeIntervalSince1970
         guard !seconds.isNaN, seconds > 0 else { return 0 }
@@ -526,7 +542,7 @@ final class PairingModel {
                 expiresAtUnixSeconds: link.expiresAtUnixSeconds,
                 deviceKey: deviceKey,
                 tokenProfile: tokenProfile,
-                deviceLabel: deviceLabelProvider.deviceLabel(),
+                deviceLabel: Self.apiDeviceLabel(deviceLabelProvider.deviceLabel()),
                 inviteRefusedAsUnusable: false,
                 redemptionSettled: false
             )
