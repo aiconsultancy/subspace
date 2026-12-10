@@ -15,8 +15,8 @@ from typing import Any, Dict, List, Optional, Tuple
 MAX_WIDTH_PX = 1600
 ORIENTATION_ATTACHMENT = "capture-orientation"
 CAPTURE_ORIENTATION = {"iphone": "portrait", "ipad": "landscapeLeft"}
-# The simulator's screenshot buffer is portrait; `sips --rotate` turns it to the device orientation.
-ROTATION_DEGREES = {"portrait": None, "landscapeLeft": 270, "landscapeRight": 90}
+# The iPad's simulator screenshot buffer is portrait; `sips --rotate` turns it to landscapeLeft.
+ROTATION_DEGREES = {"portrait": None, "landscapeLeft": 270}
 spec = importlib.util.spec_from_file_location("simulator_destination", Path(__file__).with_name("simulator-destination.py"))
 if spec is None or spec.loader is None:
     raise RuntimeError("Cannot load simulator destination helpers")
@@ -132,7 +132,8 @@ def normalise_orientation(path: Path, orientation: str) -> None:
         raise RuntimeError(f"Unknown device orientation: {orientation!r}")
     strip_png_exif(path)
     degrees = ROTATION_DEGREES[orientation]
-    if degrees is not None:
+    width, height = image_dimensions(path)
+    if degrees is not None and width < height:
         subprocess.run(["sips", "--rotate", str(degrees), str(path)], check=True, capture_output=True, text=True)
         # sips writes EXIF orientation again; resizing must not apply it twice.
         strip_png_exif(path)

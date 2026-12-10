@@ -17,7 +17,7 @@ class CaptureTestCase: XCTestCase {
         let device = environment["SUBSPACE_CAPTURE_DEVICE"]
         XCTAssertTrue(device == "ipad" || device == "iphone", "Capture device must be specified")
         guard let requested = Self.orientation(named: environment["SUBSPACE_CAPTURE_ORIENTATION"]) else {
-            XCTFail("Capture orientation must be portrait, landscapeLeft or landscapeRight")
+            XCTFail("Capture orientation must be portrait or landscapeLeft")
             return
         }
         XCUIDevice.shared.orientation = requested
@@ -45,7 +45,6 @@ class CaptureTestCase: XCTestCase {
         switch name {
         case "portrait": .portrait
         case "landscapeLeft": .landscapeLeft
-        case "landscapeRight": .landscapeRight
         default: nil
         }
     }
@@ -54,7 +53,6 @@ class CaptureTestCase: XCTestCase {
         switch orientation {
         case .portrait: "portrait"
         case .landscapeLeft: "landscapeLeft"
-        case .landscapeRight: "landscapeRight"
         default: "unknown"
         }
     }

@@ -36,8 +36,9 @@ folder and copied into `OUT` only when both succeed, so a failed run leaves
 `OUT` as it was and a retry works. `OUT` may already hold other evidence, such
 as Capn specs and cards; a capture replaces only the PNGs with the same names.
 Do not use these simulators for personal data. Each shot checks fixture mode and the iPad window's landscape
-orientation. The exporter strips PNG EXIF metadata, corrects a portrait-buffer
-iPad image, and rejects images with the wrong dimensions for their device.
+orientation. The exporter strips PNG EXIF metadata, rotates an iPad image to
+landscape only when it arrives portrait (the angle comes from the orientation the
+test reports), and rejects images with the wrong dimensions for their device.
 
 For an existing UI, capture before and after in the same appearance into the
 `before/` and `after/` folders shown above. Obtain the before images from an
