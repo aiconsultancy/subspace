@@ -243,8 +243,6 @@ actor RouteSelector {
     private let prober: NetworkProbing
     private let probeTimeout: Duration
     private let sleepForTimeout: @Sendable (Duration) async throws -> Void
-    private var ircRoutes: [String: (target: RouteTarget, route: SelectedRoute)] = [:]
-    private var generation: UInt64 = 0
 
     init(
         embeddedNode: EmbeddedNode,
@@ -263,11 +261,9 @@ actor RouteSelector {
     func selectRoutes(
         mode: NetworkMode,
         targets: [RouteTarget],
-        workingIrcIds: Set<String> = [],
+        workingRoutes: [RouteTarget: SelectedRoute] = [:],
         snapshot: EmbeddedNodeSnapshot? = nil
     ) async throws(CancellationError) -> RouteSelection {
-        generation &+= 1
-        let currentGeneration = generation
         var node = if let snapshot { snapshot } else { await embeddedNode.snapshot() }
         var startFailed = false
         switch mode {
@@ -277,7 +273,6 @@ actor RouteSelector {
                 next[target] = .existingNetwork
             }
             if Task.isCancelled { throw CancellationError() }
-            if generation == currentGeneration { save(next) }
             return RouteSelection(routes: next, node: node, startFailed: false)
 
         case .embedded:
@@ -292,7 +287,6 @@ actor RouteSelector {
                 }
             }
             if Task.isCancelled { throw CancellationError() }
-            if generation == currentGeneration { save(next) }
             return RouteSelection(routes: next, node: node, startFailed: startFailed)
 
         case .automatic:
@@ -301,16 +295,15 @@ actor RouteSelector {
             let runningEndpoint = node.readyEndpoint
             await withTaskGroup(of: (RouteTarget, ProbeOutcome).self) { group in
                 for target in targets {
-                    if case .irc(let id, _, _, _) = target,
-                       workingIrcIds.contains(id),
-                       let existing = ircRoutes[id], existing.target == target {
-                        switch existing.route {
+                    // A working IRC connection keeps the route it already uses.
+                    if case .irc = target, let existing = workingRoutes[target] {
+                        switch existing {
                         case .embedded(let previous) where previous != runningEndpoint:
                             break
                         case .unavailable:
                             break
                         default:
-                            next[target] = existing.route
+                            next[target] = existing
                             continue
                         }
                     }
@@ -337,7 +330,6 @@ actor RouteSelector {
                     next[target] = .existingNetwork
                 }
             }
-            if generation == currentGeneration { save(next) }
             return RouteSelection(routes: next, node: node, startFailed: startFailed)
         }
     }
@@ -358,16 +350,6 @@ actor RouteSelector {
         }
         if Task.isCancelled { throw CancellationError() }
         return (await embeddedNode.snapshot(), failed)
-    }
-
-    private func save(_ selected: [RouteTarget: SelectedRoute]) {
-        var next: [String: (target: RouteTarget, route: SelectedRoute)] = [:]
-        for (target, route) in selected {
-            if case .irc(let id, _, _, _) = target {
-                next[id] = (target, route)
-            }
-        }
-        ircRoutes = next
     }
 
     private func probeWithTimeout(_ target: RouteTarget) async -> ProbeOutcome {

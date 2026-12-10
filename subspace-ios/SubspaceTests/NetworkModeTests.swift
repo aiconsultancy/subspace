@@ -133,7 +133,7 @@ final class NetworkModeTests: XCTestCase {
         let afterForeground = try await selector.selectRoutes(
             mode: .automatic,
             targets: [api, ircWorking, ircDropped],
-            workingIrcIds: ["working"]
+            workingRoutes: [ircWorking: try XCTUnwrap(initial[ircWorking])]
         ).routes
         XCTAssertEqual(afterForeground[api], .embedded(endpoint))
         XCTAssertEqual(afterForeground[ircWorking], .existingNetwork)
@@ -146,7 +146,7 @@ final class NetworkModeTests: XCTestCase {
         let afterPathChange = try await selector.selectRoutes(
             mode: .automatic,
             targets: [api, ircWorking, ircDropped],
-            workingIrcIds: ["dropped"]
+            workingRoutes: [ircDropped: try XCTUnwrap(afterForeground[ircDropped])]
         ).routes
         XCTAssertEqual(afterPathChange[api], .existingNetwork)
         XCTAssertEqual(afterPathChange[ircWorking], .existingNetwork)
@@ -164,9 +164,33 @@ final class NetworkModeTests: XCTestCase {
         let initial = try await selector.selectRoutes(mode: .automatic, targets: [irc], snapshot: firstSnapshot).routes
         XCTAssertEqual(initial[irc], .embedded(first))
         let changed = try await selector.selectRoutes(
-            mode: .automatic, targets: [irc], workingIrcIds: ["fleet"], snapshot: secondSnapshot
+            mode: .automatic,
+            targets: [irc],
+            workingRoutes: [irc: try XCTUnwrap(initial[irc])],
+            snapshot: secondSnapshot
         ).routes
         XCTAssertEqual(changed[irc], .embedded(second))
+    }
+
+    func testSelectorPinsOnlyTheRouteTheCallerReports() async throws {
+        let irc = RouteTarget.irc(id: "fleet", host: "irc.example.com", port: 6697, tls: true)
+        let node = FakeEmbeddedNode(initialJoined: true)
+        let rawEndpoint = await node.snapshot().endpoint
+        let endpoint = try XCTUnwrap(rawEndpoint)
+        let selector = RouteSelector(embeddedNode: node, prober: StubProber(outcomes: [irc: .unreachable(.connect)]))
+
+        let pinned = try await selector.selectRoutes(
+            mode: .automatic,
+            targets: [irc],
+            workingRoutes: [irc: .existingNetwork]
+        ).routes
+        XCTAssertEqual(pinned[irc], .existingNetwork)
+
+        // A selection the caller never published does not pin the next one.
+        let unpinned = try await selector.selectRoutes(mode: .automatic, targets: [irc]).routes
+        XCTAssertEqual(unpinned[irc], .embedded(endpoint))
+        let again = try await selector.selectRoutes(mode: .automatic, targets: [irc]).routes
+        XCTAssertEqual(again[irc], .embedded(endpoint))
     }
 
     @MainActor

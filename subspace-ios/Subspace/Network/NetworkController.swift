@@ -112,13 +112,19 @@ final class NetworkController: NetworkServiceProtocol {
         guard generation == currentGeneration else { return }
         let targets = targetsProvider()
         let workingIrcIds = workingIrcIdsProvider()
+        var workingRoutes: [RouteTarget: SelectedRoute] = [:]
+        for target in targets {
+            if case .irc(let id, _, _, _) = target, workingIrcIds.contains(id), let route = routes.values[target] {
+                workingRoutes[target] = route
+            }
+        }
         let mode = requestedMode
         let selection: RouteSelection
         do {
             selection = try await selector.selectRoutes(
                 mode: mode,
                 targets: targets,
-                workingIrcIds: workingIrcIds,
+                workingRoutes: workingRoutes,
                 snapshot: snapshot
             )
         } catch {
