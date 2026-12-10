@@ -297,8 +297,8 @@ fn a_kept_or_unavailable_crew_detail_never_shows_as_live() {
 
 #[test]
 fn bidirectional_controls_are_stripped_from_untrusted_text() {
-    let name = "Ly\u{202E}ar\u{202C} \u{2067}x\u{2069}\u{200F}";
-    assert_eq!(bounded(name, MAX_NAME_CHARS), "Lyar x");
+    let name = "La\u{202E}kr\u{202C} \u{2067}x\u{2069}\u{200F}";
+    assert_eq!(bounded(name, MAX_NAME_CHARS), "Lakr x");
     let mut detail = lark_detail();
     detail.crew_members[1].name = "\u{202E}nerW".into();
     let mut snapshot = snapshot();
