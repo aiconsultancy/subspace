@@ -224,11 +224,12 @@ Both cases must restart the app while the identity is pending.
 
 1. Pair the iPhone over the embedded network, so an embedded route is available
    for fallback. Open Settings and select **Automatic**.
-2. Confirm the embedded node is stopped: Settings does not show the embedded
+2. Turn Wi-Fi on so the existing route is back, and let the app use it.
+3. Confirm the embedded node is stopped: Settings does not show the embedded
    node as connected.
-3. Turn on the controlled 401 on the existing route, so the API answers HTTP 401
+4. Turn on the controlled 401 on the existing route, so the API answers HTTP 401
    over the existing network. Keep the embedded route available.
-4. Trigger an API request from the app.
+5. Trigger an API request from the app.
    - **Pass criteria:** the app reports a sign-in failure. It does not start the
      embedded node: Settings does not show the embedded node as connected, and
      Headscale shows no new connection from the phone during the attempt. The
@@ -252,16 +253,17 @@ Both cases must restart the app while the identity is pending.
   3. Move the link without Universal Clipboard or any other syncing service.
      Paste it into a local-only note on the Mac, such as a note stored on that
      Mac rather than in a synced account, or a plain-text file in a temporary
-     folder. Type the link from that note into the iPhone's **Paste link**
-     field, or copy the plain-text file to the iPhone over a USB cable. Do not
-     send it through Messages, email, AirDrop or Handoff, and never photograph
-     or screenshot it.
+     folder on the Mac. If the iPhone needs the file, copy it to a temporary
+     folder on the iPhone over a USB cable. Do not send it through Messages,
+     email, AirDrop or Handoff, do not paste it into the app yet, and never
+     photograph or screenshot it.
   4. Close the Desktop pairing screen. This cancels the unused invite.
-  5. Within 4 minutes of the invite's creation, paste the link into the
-     iPhone's **Paste link** field and attempt redemption. Starting within the
-     window means expiry cannot explain a refusal.
-  6. Delete the local note, clear the clipboard on both devices, and turn
-     Universal Clipboard back on.
+  5. Within 4 minutes of the invite's creation, copy or type the link from the
+     local note or temporary text file into the iPhone's **Paste link** field
+     and attempt redemption. Starting within the window means expiry cannot
+     explain a refusal.
+  6. Delete the local note and the temporary text file on both devices, clear
+     the clipboard on both devices, and turn Universal Clipboard back on.
   - **Pass criteria:** the app reports that the invite can no longer be used, and
     stores no active identity.
 
