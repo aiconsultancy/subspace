@@ -54,15 +54,9 @@ struct ParsedPairingLink: Sendable, CustomStringConvertible, CustomDebugStringCo
         URLComponents(string: api)?.host ?? api
     }
 
-    /// Scheme, host and any port, as the member should see it before approving a link.
-    var displayOrigin: String {
-        guard let components = URLComponents(string: api), let scheme = components.scheme,
-              let host = components.host
-        else {
-            return api
-        }
-        return components.port.map { "\(scheme)://\(host):\($0)" } ?? "\(scheme)://\(host)"
-    }
+    /// Scheme, host and any port, as the member should see it before approving a link. The core
+    /// serialises the origin itself, bracketing an IPv6 host, so it is shown as it is.
+    var displayOrigin: String { api }
 
     var expiresAt: Date {
         Date(timeIntervalSince1970: TimeInterval(expiresAtUnixSeconds))
