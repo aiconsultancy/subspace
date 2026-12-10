@@ -1,6 +1,7 @@
 use p256::ecdsa::{Signature, SigningKey, signature::Signer};
 use subspace_proxy_fixture::{
-    tls_destination, tls_destination_stalling_with_root, tls_destination_with_root,
+    tls_destination, tls_destination_stalling_with_root, tls_destination_with_foreign_leaf,
+    tls_destination_with_root,
 };
 
 use super::{Outcome, PairingClient};
@@ -169,13 +170,25 @@ async fn absent_or_wrong_pinned_root_is_reported() {
 }
 
 #[tokio::test]
+async fn a_genuine_pinned_root_does_not_vouch_for_a_leaf_it_did_not_sign() {
+    let server = tls_destination_with_foreign_leaf("127.0.0.1", Some(PROBE)).await;
+    let client =
+        PairingClient::direct(&https(server.address), Some(&server.ca_fingerprint)).unwrap();
+    let answer = tokio::task::spawn_blocking(move || client.profile())
+        .await
+        .unwrap();
+    assert!(matches!(answer.outcome, Outcome::Unknown(Error::Network)));
+    assert!(answer.date.is_none());
+}
+
+#[tokio::test]
 async fn system_trust_does_not_accept_the_private_fixture_root() {
     let server = tls_destination_with_root("127.0.0.1", Some(PROBE)).await;
     let client = PairingClient::direct(&https(server.address), None).unwrap();
     let answer = tokio::task::spawn_blocking(move || client.profile())
         .await
         .unwrap();
-    assert!(matches!(answer.outcome, Outcome::Unknown(_)));
+    assert!(matches!(answer.outcome, Outcome::Unknown(Error::Network)));
     assert!(answer.date.is_none());
 }
 

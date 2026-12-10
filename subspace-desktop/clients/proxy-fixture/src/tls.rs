@@ -51,26 +51,36 @@ impl TlsDestination {
 /// read. Without one, the connection is drained until the client closes it.
 // qual:api — the client tests use this fixture as their TLS destination.
 pub async fn tls_destination(host: &str, reply: Option<&'static [u8]>) -> TlsDestination {
-    start(host, reply, false, false, false).await
+    start(host, reply, false, false, false, false).await
 }
 
 /// A loopback IPv6 destination for direct connection tests.
 // qual:test_helper
 pub async fn tls_destination_ipv6(host: &str) -> TlsDestination {
-    start(host, None, false, true, false).await
+    start(host, None, false, true, false, false).await
 }
 
 /// A destination that sends its self-signed root as part of the TLS chain.
 // qual:test_helper
 pub async fn tls_destination_with_root(host: &str, reply: Option<&'static [u8]>) -> TlsDestination {
-    start(host, reply, false, false, true).await
+    start(host, reply, false, false, true, false).await
 }
 
 /// Like [`tls_destination`], but after its `reply` the server keeps the
 /// connection open and sends nothing more, as a stalled stream would.
 // qual:api — the update stream test needs a server that goes silent.
 pub async fn tls_destination_stalling(host: &str, reply: &'static [u8]) -> TlsDestination {
-    start(host, Some(reply), true, false, false).await
+    start(host, Some(reply), true, false, false, false).await
+}
+
+/// A destination that presents its self-signed root, but a leaf another CA
+/// issued, so the root a client pins does not vouch for the leaf.
+// qual:test_helper
+pub async fn tls_destination_with_foreign_leaf(
+    host: &str,
+    reply: Option<&'static [u8]>,
+) -> TlsDestination {
+    start(host, reply, false, false, true, true).await
 }
 
 /// Like [`tls_destination_stalling`], but the chain includes the
@@ -80,7 +90,7 @@ pub async fn tls_destination_stalling_with_root(
     host: &str,
     reply: &'static [u8],
 ) -> TlsDestination {
-    start(host, Some(reply), true, false, true).await
+    start(host, Some(reply), true, false, true, false).await
 }
 
 // qual:allow(complexity, error_handling) reason: "Fixture setup panics on a bad harness, and it runs only in tests."
@@ -90,8 +100,9 @@ async fn start(
     hold: bool,
     ipv6: bool,
     send_root: bool,
+    foreign_leaf: bool,
 ) -> TlsDestination {
-    let (ca_pem, ca_der, leaf_der, acceptor) = tls_acceptor(host, send_root);
+    let (ca_pem, ca_der, leaf_der, acceptor) = tls_acceptor(host, send_root, foreign_leaf);
     let bind = if ipv6 { "[::1]:0" } else { "127.0.0.1:0" };
     let listener = TcpListener::bind(bind).await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -117,21 +128,33 @@ async fn start(
     }
 }
 
+/// A test certificate authority: its key and the parameters it issues with.
+fn authority() -> (rcgen::KeyPair, rcgen::CertificateParams) {
+    let key = rcgen::KeyPair::generate().unwrap();
+    let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    (key, params)
+}
+
 // qual:allow(complexity, error_handling) reason: "Fixture setup panics on a bad harness, and it runs only in tests."
 fn tls_acceptor(
     host: &str,
     send_root: bool,
+    foreign_leaf: bool,
 ) -> (
     String,
     CertificateDer<'static>,
     CertificateDer<'static>,
     TlsAcceptor,
 ) {
-    let ca_key = rcgen::KeyPair::generate().unwrap();
-    let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
-    ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    let (ca_key, ca_params) = authority();
     let ca = ca_params.self_signed(&ca_key).unwrap();
-    let issuer = rcgen::Issuer::from_params(&ca_params, &ca_key);
+    let (signer_key, signer_params) = if foreign_leaf {
+        authority()
+    } else {
+        (ca_key, ca_params)
+    };
+    let issuer = rcgen::Issuer::from_params(&signer_params, &signer_key);
     let leaf_key = rcgen::KeyPair::generate().unwrap();
     let leaf = rcgen::CertificateParams::new(vec![host.to_owned()])
         .unwrap()

@@ -57,6 +57,26 @@ async fn presented_root_is_pinned_and_the_host_is_checked() {
     );
 }
 
+#[tokio::test]
+async fn a_genuine_pinned_root_does_not_vouch_for_a_leaf_it_did_not_sign() {
+    let pinned = tls_destination_with_root("127.0.0.1", None).await;
+    let other = tls_destination("127.0.0.1", None).await;
+    let pin = crate::PrivateCa::from_fingerprint(&pinned.ca_fingerprint).unwrap();
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let verifier = super::server_verifier(Some(&pin), Vec::new(), provider).unwrap();
+    let name = super::server_name("127.0.0.1").unwrap();
+    let error = verifier
+        .verify_server_cert(
+            &other.leaf_der,
+            std::slice::from_ref(&pinned.ca_der),
+            &name,
+            &[],
+            rustls::pki_types::UnixTime::now(),
+        )
+        .unwrap_err();
+    assert_eq!(super::root_error(&error), None);
+}
+
 #[test]
 fn one_name_for_the_proxy_request_and_the_certificate_check() {
     let ip = |text: &str| ServerName::from(text.parse::<std::net::IpAddr>().unwrap());
