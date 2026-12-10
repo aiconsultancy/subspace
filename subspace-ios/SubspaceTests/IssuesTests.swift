@@ -175,6 +175,29 @@ private final class DelayedWriteService: IssuesService, @unchecked Sendable {
 
 @MainActor
 final class IssuesTests: XCTestCase {
+    func testRevocationDuringCreateStopsFurtherSubmissions() async throws {
+        let service = FakeIssuesService.sample()
+        let list = IssuesListViewModel(service: service)
+        await list.load()
+        let detail = list.detailViewModel(for: "issue-sub-101")
+        await detail.load()
+        list.isShowingCreateSheet = true
+        let model = IssueCreateViewModel(
+            service: service, projects: list.projects,
+            onDeviceRevoked: { list.handleDeviceRevoked() }
+        )
+        model.title = "New issue"
+        service.setNextWriteError(.failure(.deviceRevoked))
+        let created = await model.submit()
+        XCTAssertNil(created)
+        XCTAssertFalse(model.canSubmit)
+        XCTAssertEqual(list.fullScreenFailure, .deviceRevoked)
+        XCTAssertNil(detail.detail)
+        XCTAssertNil(list.cachedDetail(for: "issue-sub-101"))
+        XCTAssertFalse(list.isShowingCreateSheet)
+    }
+
+
     func testCoalescedLiveReadCatchesNewerHint() async throws {
         let service = DelayedListService()
         let model = IssuesListViewModel(service: service, tab: .all)

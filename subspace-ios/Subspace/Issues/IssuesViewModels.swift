@@ -640,7 +640,7 @@ public final class IssuesListViewModel {
         }
     }
 
-    private func handleDeviceRevoked() {
+    func handleDeviceRevoked() {
         accessGeneration += 1
         listRevision += 1
         groups = []
@@ -653,6 +653,8 @@ public final class IssuesListViewModel {
         detailViewModelsById.removeAll()
         activeDetailViewModelStorage = nil
         selectedIssueID = nil
+        isShowingCreateSheet = false
+        isShowingQuickJump = false
         hasLoadedContent = false
         status = .failed(.deviceRevoked)
     }

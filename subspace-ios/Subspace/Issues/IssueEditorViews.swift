@@ -10,13 +10,15 @@ public struct IssueCreateSheet: View {
         service: any IssuesService,
         projects: [IssueProject],
         defaultProjectScope: IssueProjectScope = .allProjects,
+        onDeviceRevoked: @escaping () -> Void = {},
         onCreated: @escaping (IssueDetail) -> Void
     ) {
         _viewModel = State(
             initialValue: IssueCreateViewModel(
                 service: service,
                 projects: projects,
-                defaultProjectScope: defaultProjectScope
+                defaultProjectScope: defaultProjectScope,
+                onDeviceRevoked: onDeviceRevoked
             )
         )
         self.onCreated = onCreated

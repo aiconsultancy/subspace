@@ -64,7 +64,8 @@ public struct IssuesWorkspaceView: View {
             IssueCreateSheet(
                 service: viewModel.service,
                 projects: viewModel.editableProjects,
-                defaultProjectScope: viewModel.filters.projectScope
+                defaultProjectScope: viewModel.filters.projectScope,
+                onDeviceRevoked: { viewModel.handleDeviceRevoked() }
             ) { created in
                 viewModel.recordUpdatedDetail(created)
                 selectIssue(id: created.id)

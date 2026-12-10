@@ -11,14 +11,18 @@ public final class IssueCreateViewModel {
     public var description: String = ""
     public private(set) var isSubmitting: Bool = false
     public private(set) var errorMessage: String?
+    private var isRevoked = false
+    private let onDeviceRevoked: () -> Void
 
     public init(
         service: any IssuesService,
         projects: [IssueProject],
-        defaultProjectScope: IssueProjectScope = .allProjects
+        defaultProjectScope: IssueProjectScope = .allProjects,
+        onDeviceRevoked: @escaping () -> Void = {}
     ) {
         let editable = projects.filter(\.isEditable)
         self.service = service
+        self.onDeviceRevoked = onDeviceRevoked
         self.projects = editable
         if case .project(let key) = defaultProjectScope,
             let matched = editable.first(where: { $0.key == key })
@@ -31,11 +35,13 @@ public final class IssueCreateViewModel {
 
     public var canSubmit: Bool {
         !isSubmitting
+            && !isRevoked
             && !selectedProjectId.isEmpty
             && !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     public func submit() async -> IssueDetail? {
+        guard !isRevoked else { return nil }
         guard !selectedProjectId.isEmpty else {
             errorMessage = "Choose an active project."
             return nil
@@ -72,6 +78,9 @@ public final class IssueCreateViewModel {
             return nil
         } catch let error as IssueServiceError {
             switch error {
+            case .failure(.deviceRevoked):
+                isRevoked = true
+                onDeviceRevoked()
             case .failure(let failure):
                 errorMessage = failure.screenMessage
             case .rejected(let message):
