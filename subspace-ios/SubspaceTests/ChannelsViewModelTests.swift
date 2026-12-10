@@ -1,10 +1,25 @@
 import XCTest
+import SwiftUI
 @testable import Subspace
 
 @MainActor
 final class ChannelsViewModelTests: XCTestCase {
     private let general = ChannelBufferKey(networkID: "example", kind: .channel, name: "#general").encoded
     private let member = ChannelBufferKey(networkID: "example", kind: .directMessage, name: "Member").encoded
+    func testUncolouredLinksInheritTintWhileExplicitColoursRemain() throws {
+        let url = try XCTUnwrap(URL(string: "https://example.test"))
+        let result = MessageRow.attributedRuns([
+            ChannelRun(text: "link", link: url),
+            ChannelRun(text: "red", colour: .red, link: url),
+            ChannelRun(text: "plain")
+        ])
+        let runs = Array(result.runs)
+        XCTAssertEqual(runs.count, 3)
+        XCTAssertEqual(runs[0].link, url)
+        XCTAssertNil(runs[0].foregroundColor)
+        XCTAssertEqual(runs[1].foregroundColor, .red)
+        XCTAssertEqual(runs[2].foregroundColor, .primary)
+    }
     func testSnapshotsAndSendingPreserveConversation() async throws {
         let service = FakeChannelsService()
         let model = ChannelsViewModel(service: service)

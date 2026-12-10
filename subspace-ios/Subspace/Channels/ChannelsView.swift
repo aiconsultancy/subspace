@@ -249,7 +249,7 @@ private struct TranscriptView: View {
     }
 }
 
-private struct MessageRow: View {
+struct MessageRow: View {
     let line: ChannelLine
     let model: ChannelsViewModel
     let bufferID: String
@@ -257,7 +257,7 @@ private struct MessageRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(line.author).font(.subheadline.weight(.semibold))
-            Text(attributedRuns)
+            Text(Self.attributedRuns(line.runs))
                 .textSelection(.enabled)
             if let parentID = line.replyTo {
                 let parent = model.selectedBuffer?.lines.first { $0.messageID == parentID }
@@ -289,11 +289,16 @@ private struct MessageRow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var attributedRuns: AttributedString {
+    static func attributedRuns(_ runs: [ChannelRun]) -> AttributedString {
         var result = AttributedString()
-        for run in line.runs {
+        for run in runs {
             var part = AttributedString(run.text)
-            part.foregroundColor = run.mention ? .accentColor : colour(run.colour)
+            let link = run.link.flatMap { ["http", "https"].contains($0.scheme?.lowercased() ?? "") ? $0 : nil }
+            if run.mention {
+                part.foregroundColor = .accentColor
+            } else if run.colour != nil || link == nil {
+                part.foregroundColor = colour(run.colour)
+            }
             if run.monospace && (run.bold || run.mention) {
                 part.font = .body.monospaced().bold()
             } else if run.monospace {
@@ -304,15 +309,13 @@ private struct MessageRow: View {
             if run.italic { part.inlinePresentationIntent = .emphasized }
             if run.underline { part.underlineStyle = .single }
             if run.strikethrough { part.strikethroughStyle = .single }
-            if let url = run.link, ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
-                part.link = url
-            }
+            part.link = link
             result.append(part)
         }
         return result
     }
 
-    private func colour(_ colour: ChannelColour?) -> Color {
+    private static func colour(_ colour: ChannelColour?) -> Color {
         switch colour {
         case .strong: .primary
         case .blue: .blue
