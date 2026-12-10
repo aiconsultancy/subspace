@@ -50,6 +50,21 @@ private final class DelayedListService: IssuesService, @unchecked Sendable {
 
 @MainActor
 final class IssuesTests: XCTestCase {
+    func testUnknownRefreshPreservesOpenDraft() async {
+        let service = FakeIssuesService.sample()
+        let list = IssuesListViewModel(service: service)
+        await list.load()
+        let detail = list.detailViewModel(for: "issue-sub-101")
+        await detail.load()
+        detail.commentDraft = "Keep this draft"
+        service.setNextListFailure(.unknown)
+        await list.refresh()
+        XCTAssertTrue(list.detailViewModel(for: "issue-sub-101") === detail)
+        XCTAssertEqual(list.detailViewModel(for: "issue-sub-101").commentDraft, "Keep this draft")
+        XCTAssertFalse(list.groups.isEmpty)
+    }
+
+
     func testTitleOnlyEditDoesNotRevertConcurrentStateOnRetry() async {
         let service = FakeIssuesService.sample()
         let model = IssueDetailViewModel(issueId: "issue-sub-101", service: service)

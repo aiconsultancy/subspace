@@ -558,8 +558,8 @@ public final class IssuesListViewModel {
             failure = .unexpected(status: nil)
         }
 
-        if (failure == .network || failure == .offline) && hasLoadedContent {
-            status = .failed(.offline)
+        if hasLoadedContent && !failure.isAccountLevel {
+            status = .failed((failure == .network || failure == .offline) ? .offline : failure)
         } else {
             groups = []
             cachedDetailsById.removeAll()
