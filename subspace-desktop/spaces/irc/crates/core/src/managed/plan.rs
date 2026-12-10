@@ -140,6 +140,8 @@ fn network(vouched: &Vouched<'_>, id: NetworkId, device: &str) -> NetworkConfig 
         client_cert: None,
         client_key: None,
         route: Default::default(),
+        normalise_sasl_outcomes: false,
+        generation: 0,
     }
 }
 

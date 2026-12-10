@@ -295,12 +295,12 @@ pub(super) fn sasl_failed(session: &mut Session, message: &Message, out: &mut Ou
 }
 
 fn sasl_result(session: &mut Session, message: &Message, kind: LineKind, out: &mut Output) {
-    if session.caps.issued.required {
-        // The server's words could echo the issued login: say it in ours.
+    if session.caps.issued.required || session.config.normalise_sasl_outcomes {
+        // The server's words could echo a login: say it in ours.
         let text = sign_in_outcome(&message.command);
         let line = lines::line(session, message, Target::Server, kind, text.clone());
         out.event(Event::Line(line));
-        if kind == LineKind::Error {
+        if kind == LineKind::Error && session.caps.issued.required {
             // Refused: leave now, so the login is dropped and retried later.
             session.caps.sasl = Authentication::Finished;
             refuse(&text, out);

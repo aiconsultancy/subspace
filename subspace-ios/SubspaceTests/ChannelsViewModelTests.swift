@@ -436,7 +436,7 @@ private final class RecordingChannelsService: ChannelsService {
     var pendingLoads: [String: CheckedContinuation<Void, Never>] = [:]
     var readBuffers: [String] = []
 
-    func snapshots() -> AsyncStream<ChannelsSnapshot> {
+    func snapshots() -> AsyncStream<ChannelSnapshot> {
         AsyncStream { continuation in
             continuation.yield(FakeChannelsService.example)
             continuation.finish()

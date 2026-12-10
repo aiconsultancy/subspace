@@ -1969,8 +1969,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "10b99e0098aa4082912d4c649628623db6aba77335e4f4569ff5083a6448b32e"
 dependencies = [
  "pem",
+ "ring",
  "rustls-pki-types",
  "time",
+ "x509-parser",
  "yasna",
 ]
 
@@ -2573,6 +2575,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "subspace-client-irc"
+version = "0.15.0"
+dependencies = [
+ "base64 0.23.1",
+ "chrono",
+ "rustls",
+ "rustls-platform-verifier",
+ "serde",
+ "subspace-client-route",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+]
+
+[[package]]
 name = "subspace-client-route"
 version = "0.15.0"
 dependencies = [
@@ -2636,14 +2653,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "subspace-irc-core"
+version = "0.15.0"
+dependencies = [
+ "chrono",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subspace-api-client",
+ "subspace-client-irc",
+ "subspace-framework",
+ "uuid",
+]
+
+[[package]]
 name = "subspace-mobile-core"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "log",
+ "rcgen",
+ "rustls",
  "serde_json",
+ "sha2",
  "subspace-api-client",
+ "subspace-client-irc",
+ "subspace-client-route",
+ "subspace-irc-core",
  "thiserror",
  "tokio",
+ "tokio-rustls",
  "uniffi",
 ]
 

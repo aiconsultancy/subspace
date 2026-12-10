@@ -5,7 +5,7 @@ import Observation
 @Observable
 final class ChannelsViewModel {
     private let service: any ChannelsService
-    private(set) var snapshot = ChannelsSnapshot(networks: [])
+    private(set) var snapshot = ChannelSnapshot(networks: [])
     private(set) var sendingBuffers: Set<String> = []
     private(set) var loadingOlderBuffers: Set<String> = []
     // Opening a transcript follows the latest line. Only the user scrolling

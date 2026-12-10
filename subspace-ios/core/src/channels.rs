@@ -1,0 +1,2868 @@
+use std::collections::BTreeMap;
+use std::ops::Range;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use subspace_client_irc::reactions::ReactionSummary;
+use subspace_client_irc::{
+    BufferKey, COMMANDS, Command, ConnectionStatus, Event, LineKind, Member, NetworkConfig,
+    NetworkId, Runtime, Sasl, SendResult, Target, Update,
+};
+use subspace_client_route::{PrivateCa, Route};
+use subspace_irc_core::markup::{Mentions, Ref};
+use subspace_irc_core::reactions::{Reactions, react};
+use subspace_irc_core::state::{Buffer, Entry, HistoryState, IrcState, Network};
+use subspace_irc_core::styled::{self, Colour, RunStyle, Styled};
+
+const PUMP_POLL_INTERVAL: Duration = Duration::from_millis(25);
+
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+pub enum ChannelsError {
+    #[error("Embedded network path is not supported yet")]
+    UnsupportedNetworkPath,
+    #[error("Channels runtime is shut down")]
+    RuntimeStopped,
+    #[error("Channels runtime could not start")]
+    RuntimeUnavailable,
+    #[error("Network ID must not be empty")]
+    EmptyNetworkId,
+    #[error("Host must not be empty")]
+    EmptyHost,
+    #[error("Nickname must not be empty")]
+    EmptyNickname,
+    #[error("Channel name must not be empty")]
+    EmptyChannel,
+    #[error("SASL credentials require TLS")]
+    SaslRequiresTls,
+    #[error("Invalid CA fingerprint")]
+    InvalidCaFingerprint,
+    #[error("A CA fingerprint requires TLS")]
+    CaFingerprintRequiresTls,
+    #[error("Network is not configured")]
+    NetworkNotConfigured,
+    #[error("Network is not connected")]
+    NetworkNotConnected,
+    #[error("Conversation is not joined")]
+    BufferNotJoined,
+    #[error("Only /me can be sent from here; send other text without a leading command")]
+    UnsupportedCommand,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum IrcSendOutcome {
+    Sent,
+    Failed { reason: String },
+    Uncertain,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum NetworkPath {
+    ExistingNetwork,
+    Embedded { socks_host: String, socks_port: u16 },
+}
+
+/// Secret-bearing SASL PLAIN credentials for one IRC network.
+///
+/// Never log or persist this record outside Keychain-backed storage.
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct IrcSaslCredentials {
+    pub username: String,
+    pub password: String,
+}
+
+impl std::fmt::Debug for IrcSaslCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IrcSaslCredentials")
+            .field("username", &self.username)
+            .field("password", &"***")
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct IrcNetworkConfig {
+    pub id: String,
+    pub name: String,
+    pub host: String,
+    pub port: u16,
+    pub tls: bool,
+    pub nickname: String,
+    pub alt_nicks: Vec<String>,
+    pub username: String,
+    pub realname: String,
+    pub sasl: Option<IrcSaslCredentials>,
+    pub channels: Vec<String>,
+    pub auto_connect: bool,
+    pub highlights: Vec<String>,
+    pub ca_fingerprint: Option<String>,
+    pub path: NetworkPath,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum IrcTarget {
+    Server,
+    Channel { name: String },
+    Query { nick: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Record)]
+pub struct IrcBufferKey {
+    pub network_id: String,
+    pub target: IrcTarget,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum IrcConnectionStatus {
+    Disconnected,
+    Connecting,
+    Registering,
+    Connected {
+        nick: String,
+    },
+    Reconnecting {
+        attempt: u32,
+        delay_secs: u64,
+        error: String,
+    },
+    Failed {
+        error: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum IrcHistoryState {
+    Idle,
+    Loading,
+    Complete,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum IrcLineKind {
+    Privmsg,
+    Notice,
+    Action,
+    Join,
+    Part,
+    Quit,
+    Kick,
+    Nick,
+    Topic,
+    Mode,
+    Invite,
+    Info,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum IrcColour {
+    Strong,
+    Blue,
+    Green,
+    Red,
+    Orange,
+    Magenta,
+    Yellow,
+    Cyan,
+    Muted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum IrcReference {
+    Channel {
+        name: String,
+    },
+    Nick {
+        nick: String,
+    },
+    Thread {
+        channel: String,
+        msgid: String,
+    },
+    Issue {
+        id: String,
+    },
+    Decision {
+        id: String,
+    },
+    Document {
+        identifier: String,
+        revision: Option<u32>,
+        url: String,
+    },
+    PullRequest {
+        key: String,
+        url: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct IrcStyledRun {
+    pub text: String,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub strikethrough: bool,
+    pub monospace: bool,
+    pub colour: Option<IrcColour>,
+    pub link_url: Option<String>,
+    pub reference: Option<IrcReference>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct IrcReactor {
+    pub nick: String,
+    pub account: Option<String>,
+    pub own: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct IrcReactionSummary {
+    pub reaction: String,
+    pub count: u64,
+    pub mine: bool,
+    pub stops_agent: bool,
+    pub reactors: Vec<IrcReactor>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct IrcTranscriptLine {
+    pub seq: i64,
+    pub msgid: Option<String>,
+    pub reply_to: Option<String>,
+    pub timestamp_epoch_secs: i64,
+    pub kind: IrcLineKind,
+    pub from: Option<String>,
+    pub account: Option<String>,
+    pub highlight: bool,
+    pub own: bool,
+    pub unread: bool,
+    pub plain_text: String,
+    pub runs: Vec<IrcStyledRun>,
+    pub reactions: Vec<IrcReactionSummary>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct IrcMember {
+    pub nick: String,
+    pub prefixes: String,
+    pub away: bool,
+    pub account: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct IrcBufferState {
+    pub key: IrcBufferKey,
+    pub topic: Option<String>,
+    pub joined: bool,
+    pub unread_count: u64,
+    pub mention_count: u64,
+    pub members: Vec<IrcMember>,
+    pub lines: Vec<IrcTranscriptLine>,
+    pub history_state: IrcHistoryState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct IrcNetworkState {
+    pub id: String,
+    pub name: String,
+    pub nick: String,
+    pub status: IrcConnectionStatus,
+    pub reactions_supported: bool,
+    pub caps: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
+pub struct ChannelsSnapshot {
+    pub networks: Vec<IrcNetworkState>,
+    pub buffers: Vec<IrcBufferState>,
+}
+
+/// Receives updated snapshots of IRC networks, buffers, transcript lines and
+/// reactions.
+///
+/// Callbacks are invoked only on the Channels pump thread, one at a time and
+/// in order, never on the caller's thread. Swift implementations must hop
+/// to `@MainActor` before mutating UI state. Never use `DispatchQueue.main.sync`
+/// from the callback: the main thread may join the pump on final release.
+/// Observers must not strongly retain their `ChannelsClient`.
+#[uniffi::export(callback_interface)]
+pub trait ChannelsObserver: Send + Sync {
+    fn on_snapshot(&self, snapshot: ChannelsSnapshot);
+}
+
+#[derive(Default)]
+struct ChannelsModel {
+    irc_state: IrcState,
+    /// Kept per network, so a removed network's reactions go with it.
+    reactions: BTreeMap<NetworkId, Reactions>,
+    configured: bool,
+    configs: BTreeMap<NetworkId, NetworkConfig>,
+    next_generation: u64,
+    /// The pump delivers a snapshot even without updates.
+    snapshot_needed: bool,
+}
+
+struct ClientInner {
+    runtime: Mutex<Option<Runtime>>,
+    model: Mutex<ChannelsModel>,
+    observer: Mutex<Option<Arc<dyn ChannelsObserver>>>,
+    pending_sends: Mutex<BTreeMap<u64, PendingSend>>,
+    next_send: AtomicU64,
+    stop: AtomicBool,
+    wake: (Mutex<bool>, Condvar),
+    pump: Mutex<Option<JoinHandle<()>>>,
+}
+
+struct PendingSend {
+    network: NetworkId,
+    generation: u64,
+    sender: tokio::sync::oneshot::Sender<IrcSendOutcome>,
+}
+
+/// Owns the tokio-backed IRC runtime and Channels state for the iOS app.
+#[derive(uniffi::Object)]
+pub struct ChannelsClient {
+    inner: Arc<ClientInner>,
+}
+
+impl Drop for ChannelsClient {
+    fn drop(&mut self) {
+        shutdown_inner(&self.inner);
+    }
+}
+
+#[uniffi::export]
+impl ChannelsClient {
+    #[uniffi::constructor]
+    pub fn new() -> Result<Arc<Self>, ChannelsError> {
+        Self::with_pump(|inner| {
+            std::thread::Builder::new()
+                .name("subspace-mobile-channels".to_owned())
+                .spawn(move || run_pump(&inner))
+        })
+    }
+
+    /// Registers or clears the observer. A new observer soon receives the
+    /// current snapshot from the pump thread.
+    pub fn set_observer(&self, observer: Option<Box<dyn ChannelsObserver>>) {
+        let observer: Option<Arc<dyn ChannelsObserver>> = observer.map(Arc::from);
+        let Ok(mut model) = self.inner.model.lock() else {
+            return;
+        };
+        if let Ok(mut slot) = self.inner.observer.lock() {
+            model.snapshot_needed |= observer.is_some();
+            *slot = observer;
+        }
+        drop(model);
+        wake_pump(&self.inner);
+    }
+
+    pub fn configure_networks(
+        &self,
+        configs: Vec<IrcNetworkConfig>,
+        highlights: Vec<String>,
+    ) -> Result<(), ChannelsError> {
+        let mut converted: Vec<NetworkConfig> = configs
+            .into_iter()
+            .map(convert_network_config)
+            .collect::<Result<Vec<_>, _>>()?;
+        {
+            let Ok(mut model) = self.inner.model.lock() else {
+                return Err(ChannelsError::RuntimeStopped);
+            };
+            let mut next_generation = model.next_generation;
+            for config in &mut converted {
+                if let Some(previous) = model.configs.get(&config.id) {
+                    config.generation = previous.generation;
+                    if *config == *previous {
+                        continue;
+                    }
+                }
+                next_generation = next_generation
+                    .checked_add(1)
+                    .ok_or(ChannelsError::RuntimeStopped)?;
+                config.generation = next_generation;
+            }
+            // The model changes only once the runtime has taken the networks.
+            self.send_command(Command::Configure(converted.clone()))?;
+            model.next_generation = next_generation;
+            model.configs = converted
+                .iter()
+                .map(|config| (config.id.clone(), config.clone()))
+                .collect();
+            retire_pending_sends(&self.inner, &model.configs);
+            let ChannelsModel {
+                reactions, configs, ..
+            } = &mut *model;
+            reactions.retain(|network, _| configs.contains_key(network));
+            if model.configured {
+                model.irc_state.reconfigure(&converted, highlights);
+            } else {
+                model.irc_state = IrcState::new(&converted, highlights);
+                model.configured = true;
+            }
+            model.snapshot_needed = true;
+        }
+        wake_pump(&self.inner);
+        Ok(())
+    }
+
+    pub fn connect_network(&self, network_id: String) -> Result<(), ChannelsError> {
+        if network_id.trim().is_empty() {
+            return Err(ChannelsError::EmptyNetworkId);
+        }
+        self.send_command(Command::Connect(NetworkId(network_id)))
+    }
+
+    pub fn disconnect_network(
+        &self,
+        network_id: String,
+        reason: String,
+    ) -> Result<(), ChannelsError> {
+        if network_id.trim().is_empty() {
+            return Err(ChannelsError::EmptyNetworkId);
+        }
+        self.send_command(Command::Disconnect {
+            network: NetworkId(network_id),
+            reason,
+        })
+    }
+
+    pub fn join_channel(
+        &self,
+        network_id: String,
+        channel: String,
+        key: Option<String>,
+    ) -> Result<(), ChannelsError> {
+        if network_id.trim().is_empty() {
+            return Err(ChannelsError::EmptyNetworkId);
+        }
+        if channel.trim().is_empty() {
+            return Err(ChannelsError::EmptyChannel);
+        }
+        self.send_command(Command::Join {
+            network: NetworkId(network_id),
+            channel,
+            key,
+        })
+    }
+
+    pub fn part_channel(
+        &self,
+        network_id: String,
+        channel: String,
+        reason: String,
+    ) -> Result<(), ChannelsError> {
+        if network_id.trim().is_empty() {
+            return Err(ChannelsError::EmptyNetworkId);
+        }
+        if channel.trim().is_empty() {
+            return Err(ChannelsError::EmptyChannel);
+        }
+        self.send_command(Command::Part {
+            buffer: BufferKey {
+                network: NetworkId(network_id),
+                target: Target::Channel(channel),
+            },
+            reason,
+        })
+    }
+
+    pub fn open_query(&self, network_id: String, nick: String) -> Result<(), ChannelsError> {
+        if network_id.trim().is_empty() {
+            return Err(ChannelsError::EmptyNetworkId);
+        }
+        if nick.trim().is_empty() {
+            return Err(ChannelsError::EmptyNickname);
+        }
+        self.send_command(Command::Query {
+            network: NetworkId(network_id),
+            nick,
+        })
+    }
+
+    pub async fn send_message(
+        &self,
+        buffer: IrcBufferKey,
+        text: String,
+        reply_to: Option<String>,
+    ) -> Result<IrcSendOutcome, ChannelsError> {
+        if self.inner.stop.load(Ordering::SeqCst) {
+            return Err(ChannelsError::RuntimeStopped);
+        }
+        let key = convert_buffer_key(buffer)?;
+        let (text, action) = outgoing_text(text)?;
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let id = self
+            .inner
+            .next_send
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |id| id.checked_add(1))
+            .map_err(|_| ChannelsError::RuntimeStopped)?;
+        {
+            let Ok(model) = self.inner.model.lock() else {
+                return Err(ChannelsError::RuntimeStopped);
+            };
+            let Some(network) = model.irc_state.network(&key.network) else {
+                return Err(ChannelsError::NetworkNotConfigured);
+            };
+            if !matches!(network.status, ConnectionStatus::Connected { .. }) {
+                return Err(ChannelsError::NetworkNotConnected);
+            }
+            // Only a private conversation may be written to without a join.
+            if !model
+                .irc_state
+                .buffer(&key)
+                .is_some_and(|buffer| match key.target {
+                    Target::Channel(_) => buffer.joined,
+                    Target::Query(_) => true,
+                    Target::Server => false,
+                })
+            {
+                return Err(ChannelsError::BufferNotJoined);
+            }
+            let Ok(mut pending) = self.inner.pending_sends.lock() else {
+                return Err(ChannelsError::RuntimeStopped);
+            };
+            let Some(config) = model.configs.get(&key.network) else {
+                return Err(ChannelsError::NetworkNotConfigured);
+            };
+            pending.insert(
+                id,
+                PendingSend {
+                    network: key.network.clone(),
+                    generation: config.generation,
+                    sender,
+                },
+            );
+            let command = Command::SendText {
+                buffer: key,
+                id,
+                text,
+                action,
+                reply_to,
+            };
+            if let Err(error) = self.send_command(command) {
+                pending.remove(&id);
+                return Err(error);
+            }
+        };
+        Ok(receiver.await.unwrap_or(IrcSendOutcome::Uncertain))
+    }
+
+    pub fn react(
+        &self,
+        buffer: IrcBufferKey,
+        msgid: String,
+        reaction: String,
+    ) -> Result<(), ChannelsError> {
+        let buffer = convert_buffer_key(buffer)?;
+        self.send_command(Command::React {
+            buffer,
+            msgid,
+            reaction,
+        })
+    }
+
+    pub fn unreact(
+        &self,
+        buffer: IrcBufferKey,
+        msgid: String,
+        reaction: String,
+    ) -> Result<(), ChannelsError> {
+        let buffer = convert_buffer_key(buffer)?;
+        self.send_command(Command::Unreact {
+            buffer,
+            msgid,
+            reaction,
+        })
+    }
+
+    pub fn mark_read(&self, buffer: IrcBufferKey) -> Result<(), ChannelsError> {
+        let key = convert_buffer_key(buffer)?;
+        let marker = {
+            let Ok(mut model) = self.inner.model.lock() else {
+                return Err(ChannelsError::RuntimeStopped);
+            };
+            self.ensure_running()?;
+            let marker = model.irc_state.mark_read(&key);
+            model.snapshot_needed |= marker.is_some();
+            marker
+        };
+        if let Some(time) = marker {
+            self.send_command(Command::MarkRead { buffer: key, time })?;
+        }
+        Ok(())
+    }
+
+    pub fn load_history(&self, buffer: IrcBufferKey, limit: u16) -> Result<(), ChannelsError> {
+        let key = convert_buffer_key(buffer)?;
+        let command = {
+            let Ok(mut model) = self.inner.model.lock() else {
+                return Err(ChannelsError::RuntimeStopped);
+            };
+            self.ensure_running()?;
+            let command = model.irc_state.older_history(&key, limit);
+            model.snapshot_needed |= command.is_some();
+            command
+        };
+        if let Some(command) = command {
+            self.send_command(command)?;
+        }
+        Ok(())
+    }
+
+    pub fn snapshot(&self) -> ChannelsSnapshot {
+        let Ok(model) = self.inner.model.lock() else {
+            return ChannelsSnapshot::default();
+        };
+        build_snapshot(&model.irc_state, &model.reactions)
+    }
+
+    pub fn shutdown(&self) {
+        shutdown_inner(&self.inner);
+    }
+}
+
+impl ChannelsClient {
+    fn with_pump(
+        spawn: impl FnOnce(Arc<ClientInner>) -> std::io::Result<JoinHandle<()>>,
+    ) -> Result<Arc<Self>, ChannelsError> {
+        let runtime = Runtime::start();
+        let client = Self {
+            inner: Arc::new(ClientInner {
+                runtime: Mutex::new(Some(runtime)),
+                model: Mutex::new(ChannelsModel::default()),
+                observer: Mutex::new(None),
+                pending_sends: Mutex::new(BTreeMap::new()),
+                next_send: AtomicU64::new(0),
+                stop: AtomicBool::new(false),
+                wake: (Mutex::new(false), Condvar::new()),
+                pump: Mutex::new(None),
+            }),
+        };
+        // Without a pump nothing is delivered; dropping the client stops the
+        // runtime again.
+        let handle =
+            spawn(Arc::clone(&client.inner)).map_err(|_| ChannelsError::RuntimeUnavailable)?;
+        if let Ok(mut pump) = client.inner.pump.lock() {
+            *pump = Some(handle);
+        }
+        Ok(Arc::new(client))
+    }
+
+    /// Checked before a change to the model that a command must follow, so
+    /// a stopped runtime leaves the model as it was.
+    fn ensure_running(&self) -> Result<(), ChannelsError> {
+        let running = !self.inner.stop.load(Ordering::SeqCst)
+            && self
+                .inner
+                .runtime
+                .lock()
+                .is_ok_and(|runtime| runtime.is_some());
+        running.then_some(()).ok_or(ChannelsError::RuntimeStopped)
+    }
+
+    fn send_command(&self, command: Command) -> Result<(), ChannelsError> {
+        let sent = {
+            let Ok(guard) = self.inner.runtime.lock() else {
+                return Err(ChannelsError::RuntimeStopped);
+            };
+            let Some(runtime) = guard.as_ref() else {
+                return Err(ChannelsError::RuntimeStopped);
+            };
+            runtime.try_send(command)
+        };
+        if !sent {
+            return Err(ChannelsError::RuntimeStopped);
+        }
+        wake_pump(&self.inner);
+        Ok(())
+    }
+}
+
+/// Composer text as IRC text, and whether it is an action. A leading slash
+/// is literal unless it names a known command: `/me` sends an action and the
+/// others are refused, since the app does not run IRC commands.
+fn outgoing_text(text: String) -> Result<(String, bool), ChannelsError> {
+    let Some(rest) = text.strip_prefix('/') else {
+        return Ok((text, false));
+    };
+    let (name, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+    let name = name.to_ascii_lowercase();
+    if name == "me" {
+        return Ok((args.to_owned(), true));
+    }
+    if COMMANDS.iter().any(|command| command.answers(&name)) {
+        return Err(ChannelsError::UnsupportedCommand);
+    }
+    Ok((text, false))
+}
+
+fn shutdown_inner(inner: &ClientInner) {
+    inner.stop.store(true, Ordering::SeqCst);
+    wake_pump(inner);
+    let current_thread = std::thread::current().id();
+    let handle = inner.pump.lock().ok().and_then(|mut pump| pump.take());
+    if let Some(handle) = handle
+        && handle.thread().id() != current_thread
+    {
+        let _ = handle.join();
+    }
+    if let Ok(mut runtime) = inner.runtime.lock() {
+        *runtime = None;
+    }
+    if let Ok(mut pending) = inner.pending_sends.lock() {
+        for (_, send) in std::mem::take(&mut *pending) {
+            let _ = send.sender.send(IrcSendOutcome::Uncertain);
+        }
+    }
+    if let Ok(mut observer) = inner.observer.lock() {
+        *observer = None;
+    }
+}
+
+fn wake_pump(inner: &ClientInner) {
+    let (lock, condvar) = &inner.wake;
+    if let Ok(mut pending) = lock.lock() {
+        *pending = true;
+        condvar.notify_all();
+    }
+}
+
+fn run_pump(inner: &ClientInner) {
+    let (lock, condvar) = &inner.wake;
+    while !inner.stop.load(Ordering::SeqCst) {
+        drain_once(inner);
+        if inner.stop.load(Ordering::SeqCst) {
+            break;
+        }
+        let Ok(mut guard) = lock.lock() else {
+            break;
+        };
+        if !*guard && !inner.stop.load(Ordering::SeqCst) {
+            let (next, _) = match condvar.wait_timeout(guard, PUMP_POLL_INTERVAL) {
+                Ok(result) => result,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            guard = next;
+        }
+        *guard = false;
+    }
+    drain_once(inner);
+}
+
+fn drain_once(inner: &ClientInner) {
+    let updates = {
+        let Ok(guard) = inner.runtime.lock() else {
+            return;
+        };
+        let Some(runtime) = guard.as_ref() else {
+            return;
+        };
+        runtime.drain_updates_with_generation()
+    };
+    process_updates(inner, updates);
+}
+
+/// What an update means for the pending sends.
+enum Answer {
+    Sent(u64, SendResult),
+    Lost(NetworkId, Option<u64>),
+}
+
+fn process_updates(inner: &ClientInner, updates: Vec<(Option<u64>, Update)>) {
+    let answers: Vec<Answer> = updates
+        .iter()
+        .filter_map(|(generation, update)| match update {
+            Update::Event(Event::Sent { id, result, .. }) => {
+                Some(Answer::Sent(*id, result.clone()))
+            }
+            Update::Event(Event::Status {
+                network,
+                status:
+                    ConnectionStatus::Disconnected
+                    | ConnectionStatus::Reconnecting { .. }
+                    | ConnectionStatus::Failed { .. },
+            }) => Some(Answer::Lost(network.clone(), *generation)),
+            _ => None,
+        })
+        .collect();
+    // Apply first, so a caller resuming after its send sees the send's
+    // echo or error line in `snapshot()`.
+    // Only this thread delivers snapshots, so they arrive in order.
+    let snapshot = inner.model.lock().ok().and_then(|mut model| {
+        let now = Utc::now();
+        let mut changed = apply_updates(&mut model, updates, now);
+        // As Desktop's update loop: expire typing on every pass, and drop
+        // the request endings it would keep for a store this app lacks.
+        changed |= model.irc_state.expire_typing(now);
+        model.irc_state.take_endings();
+        let needed = std::mem::take(&mut model.snapshot_needed);
+        (changed || needed).then(|| build_snapshot(&model.irc_state, &model.reactions))
+    });
+    for answer in answers {
+        match answer {
+            Answer::Sent(id, result) => complete_send(inner, id, &result),
+            Answer::Lost(network, generation) => fail_pending_network(inner, &network, generation),
+        }
+    }
+    if let Some(snapshot) = snapshot {
+        notify_observer(inner, snapshot);
+    }
+}
+
+fn complete_send(inner: &ClientInner, id: u64, result: &SendResult) {
+    let Ok(mut pending) = inner.pending_sends.lock() else {
+        return;
+    };
+    let Some(send) = pending.remove(&id) else {
+        return;
+    };
+    let outcome = match result {
+        SendResult::Written => IrcSendOutcome::Sent,
+        SendResult::Refused(reason) => IrcSendOutcome::Failed {
+            reason: reason.clone(),
+        },
+        SendResult::Uncertain(_) => IrcSendOutcome::Uncertain,
+    };
+    let _ = send.sender.send(outcome);
+}
+
+fn fail_pending_network(inner: &ClientInner, network: &NetworkId, generation: Option<u64>) {
+    let Ok(mut pending) = inner.pending_sends.lock() else {
+        return;
+    };
+    let ids: Vec<u64> = pending
+        .iter()
+        .filter(|(_, send)| &send.network == network && Some(send.generation) == generation)
+        .map(|(id, _)| *id)
+        .collect();
+    for id in ids {
+        if let Some(send) = pending.remove(&id) {
+            let _ = send.sender.send(IrcSendOutcome::Uncertain);
+        }
+    }
+}
+
+fn retire_pending_sends(inner: &ClientInner, configs: &BTreeMap<NetworkId, NetworkConfig>) {
+    let Ok(mut pending) = inner.pending_sends.lock() else {
+        return;
+    };
+    let ids: Vec<u64> = pending
+        .iter()
+        .filter(|(_, send)| {
+            !configs
+                .get(&send.network)
+                .is_some_and(|config| config.generation == send.generation)
+        })
+        .map(|(id, _)| *id)
+        .collect();
+    for id in ids {
+        if let Some(send) = pending.remove(&id) {
+            let _ = send.sender.send(IrcSendOutcome::Uncertain);
+        }
+    }
+}
+
+fn notify_observer(inner: &ClientInner, snapshot: ChannelsSnapshot) {
+    let observer = inner
+        .observer
+        .lock()
+        .ok()
+        .and_then(|slot| slot.as_ref().cloned());
+    if let Some(observer) = observer {
+        observer.on_snapshot(snapshot);
+    }
+}
+
+fn apply_updates(
+    model: &mut ChannelsModel,
+    updates: Vec<(Option<u64>, Update)>,
+    now: DateTime<Utc>,
+) -> bool {
+    let mut changed = false;
+    for (generation, update) in updates {
+        // Send answers are resolved by `complete_send`, not retained in IrcState.
+        if matches!(update, Update::Event(Event::Sent { .. })) {
+            continue;
+        }
+        let network = match &update {
+            Update::Event(event) => event_network(event),
+            Update::Reaction(reaction) => &reaction.buffer.network,
+            Update::ReactionRefused { buffer, .. } => &buffer.network,
+            Update::ReactionSupport { network, .. } => network,
+            // Unknown updates must not resurrect state for a retired network.
+            _ => continue,
+        }
+        .clone();
+        if !model
+            .configs
+            .get(&network)
+            .is_some_and(|config| Some(config.generation) == generation)
+        {
+            continue;
+        }
+        let reactions = model.reactions.entry(network).or_default();
+        match update {
+            Update::Event(event) => {
+                reactions.observe(&event);
+                model.irc_state.apply(event, now);
+                changed = true;
+            }
+            other => {
+                if react(reactions, &model.irc_state, other) {
+                    changed = true;
+                }
+            }
+        }
+    }
+    changed
+}
+
+fn event_network(event: &Event) -> &NetworkId {
+    match event {
+        Event::Status { network, .. }
+        | Event::Capabilities { network, .. }
+        | Event::OwnNick { network, .. }
+        | Event::NickStatus { network, .. }
+        | Event::ChannelList { network, .. } => network,
+        Event::Line(line) | Event::Replayed(line) => &line.buffer.network,
+        Event::AutojoinRetired(buffer)
+        | Event::History { buffer, .. }
+        | Event::Backfill { buffer, .. }
+        | Event::Around { buffer, .. }
+        | Event::Joined { buffer }
+        | Event::Left { buffer }
+        | Event::Topic { buffer, .. }
+        | Event::Members { buffer, .. }
+        | Event::MemberJoined { buffer, .. }
+        | Event::MemberLeft { buffer, .. }
+        | Event::MemberChanged { buffer, .. }
+        | Event::Typing { buffer, .. }
+        | Event::ReadMarker { buffer, .. }
+        | Event::Sent { buffer, .. } => &buffer.network,
+    }
+}
+
+fn convert_network_config(config: IrcNetworkConfig) -> Result<NetworkConfig, ChannelsError> {
+    let IrcNetworkConfig {
+        id,
+        name,
+        host,
+        port,
+        tls,
+        nickname,
+        alt_nicks,
+        username,
+        realname,
+        sasl,
+        channels,
+        auto_connect,
+        highlights,
+        ca_fingerprint,
+        path,
+    } = config;
+    if id.trim().is_empty() {
+        return Err(ChannelsError::EmptyNetworkId);
+    }
+    if host.trim().is_empty() {
+        return Err(ChannelsError::EmptyHost);
+    }
+    if nickname.trim().is_empty() {
+        return Err(ChannelsError::EmptyNickname);
+    }
+    if sasl.is_some() && !tls {
+        return Err(ChannelsError::SaslRequiresTls);
+    }
+    if ca_fingerprint.is_some() && !tls {
+        return Err(ChannelsError::CaFingerprintRequiresTls);
+    }
+    // REQ-02: trust evaluation never fetches anything, so TLS always uses
+    // the verified direct route: the pinned root, or offline system trust.
+    let route = match (tls, ca_fingerprint) {
+        (false, _) => Route::Direct,
+        (true, None) => Route::DirectVerified { ca: None },
+        (true, Some(pin)) => Route::DirectVerified {
+            ca: Some(
+                PrivateCa::from_fingerprint(&pin)
+                    .map_err(|_| ChannelsError::InvalidCaFingerprint)?,
+            ),
+        },
+    };
+    match path {
+        NetworkPath::ExistingNetwork => {}
+        NetworkPath::Embedded { .. } => return Err(ChannelsError::UnsupportedNetworkPath),
+    }
+    Ok(NetworkConfig {
+        id: NetworkId(id),
+        name,
+        host,
+        port,
+        tls,
+        accept_invalid_certs: false,
+        nickname,
+        alt_nicks,
+        username,
+        realname,
+        password: String::new(),
+        sasl: sasl.map(|creds| Sasl {
+            username: creds.username,
+            password: creds.password,
+            password_file: None,
+            external: false,
+            credential: None,
+        }),
+        channels,
+        auto_connect,
+        highlights,
+        ca_cert: None,
+        client_cert: None,
+        client_key: None,
+        route,
+        normalise_sasl_outcomes: true,
+        generation: 0,
+    })
+}
+
+fn convert_buffer_key(buffer: IrcBufferKey) -> Result<BufferKey, ChannelsError> {
+    if buffer.network_id.trim().is_empty() {
+        return Err(ChannelsError::EmptyNetworkId);
+    }
+    let target = match buffer.target {
+        IrcTarget::Server => Target::Server,
+        IrcTarget::Channel { name } => {
+            if name.trim().is_empty() {
+                return Err(ChannelsError::EmptyChannel);
+            }
+            Target::Channel(name)
+        }
+        IrcTarget::Query { nick } => {
+            if nick.trim().is_empty() {
+                return Err(ChannelsError::EmptyNickname);
+            }
+            Target::Query(nick)
+        }
+    };
+    Ok(BufferKey {
+        network: NetworkId(buffer.network_id),
+        target,
+    })
+}
+
+fn build_snapshot(
+    state: &IrcState,
+    reactions: &BTreeMap<NetworkId, Reactions>,
+) -> ChannelsSnapshot {
+    let networks = state
+        .networks()
+        .iter()
+        .map(|network| {
+            let supported = reactions
+                .get(&network.id)
+                .is_some_and(|reactions| reactions.supported(&network.id));
+            convert_network(network, supported)
+        })
+        .collect();
+    let buffers = state
+        .buffers()
+        .map(|(key, buffer)| {
+            let shown = reactions
+                .get(&key.network)
+                .map(|reactions| reactions.shown(key, buffer))
+                .unwrap_or_default();
+            convert_buffer(state, &shown, key, buffer)
+        })
+        .collect();
+    ChannelsSnapshot { networks, buffers }
+}
+
+fn convert_network(network: &Network, reactions_supported: bool) -> IrcNetworkState {
+    IrcNetworkState {
+        id: network.id.0.clone(),
+        name: network.name.clone(),
+        nick: network.nick.clone(),
+        status: convert_status(&network.status),
+        reactions_supported,
+        caps: network.caps.clone(),
+    }
+}
+
+fn convert_buffer(
+    state: &IrcState,
+    shown: &subspace_irc_core::reactions::Shown,
+    key: &BufferKey,
+    buffer: &Buffer,
+) -> IrcBufferState {
+    let unread = buffer.shown_unread();
+    let mentions = buffer_mentions(state, key, buffer);
+    let lines = buffer
+        .entries
+        .iter()
+        .filter(|entry| !buffer.folded.contains(&entry.seq))
+        .map(|entry| convert_entry(entry, unread.contains(&entry.seq), &mentions, shown))
+        .collect();
+    IrcBufferState {
+        key: IrcBufferKey {
+            network_id: key.network.0.clone(),
+            target: convert_target(&key.target),
+        },
+        topic: buffer.topic.as_ref().map(|topic| topic.text.clone()),
+        joined: buffer.joined,
+        unread_count: buffer.unread as u64,
+        mention_count: buffer.highlights as u64,
+        members: buffer.members.iter().map(convert_member).collect(),
+        lines,
+        history_state: convert_history_state(buffer.history.state),
+    }
+}
+
+fn buffer_mentions(state: &IrcState, key: &BufferKey, buffer: &Buffer) -> Mentions {
+    let mut nicks: Vec<&str> = buffer.members.iter().map(|m| m.nick.as_str()).collect();
+    if let Target::Query(nick) = &key.target {
+        nicks.push(nick.as_str());
+    }
+    if let Some(own) = state.nick(&key.network) {
+        nicks.push(own);
+    }
+    Mentions::new(nicks)
+}
+
+fn convert_entry(
+    entry: &Entry,
+    unread: bool,
+    mentions: &Mentions,
+    shown: &subspace_irc_core::reactions::Shown,
+) -> IrcTranscriptLine {
+    let styled = styled::with_refs(&entry.line.text, mentions);
+    let runs = build_styled_runs(&styled);
+    let reactions = shown
+        .get(&entry.seq)
+        .map(|list| list.iter().map(convert_reaction_summary).collect())
+        .unwrap_or_default();
+    IrcTranscriptLine {
+        seq: entry.seq,
+        msgid: entry.line.id.clone(),
+        reply_to: entry.line.reply_to.clone(),
+        timestamp_epoch_secs: entry.line.time.timestamp(),
+        kind: convert_line_kind(entry.line.kind),
+        from: entry.line.from.clone(),
+        account: entry.line.account.clone(),
+        highlight: entry.highlight,
+        own: entry.line.own,
+        unread,
+        plain_text: styled.text,
+        runs,
+        reactions,
+    }
+}
+
+fn build_styled_runs(styled: &Styled) -> Vec<IrcStyledRun> {
+    if styled.text.is_empty() {
+        return Vec::new();
+    }
+    let mut runs = Vec::new();
+    let mut cursor = 0;
+    for (range, style) in &styled.runs {
+        let start = range.start.min(styled.text.len());
+        let end = range.end.min(styled.text.len());
+        if start > cursor {
+            runs.push(plain_run(&styled.text[cursor..start]));
+        }
+        let clamped_start = start.max(cursor);
+        if clamped_start < end {
+            runs.push(styled_run(
+                &styled.text[clamped_start..end],
+                *style,
+                clamped_start..end,
+                &styled.links,
+                &styled.refs,
+            ));
+            cursor = end;
+        }
+    }
+    if cursor < styled.text.len() {
+        runs.push(plain_run(&styled.text[cursor..]));
+    }
+    runs
+}
+
+fn plain_run(text: &str) -> IrcStyledRun {
+    IrcStyledRun {
+        text: text.to_owned(),
+        bold: false,
+        italic: false,
+        underline: false,
+        strikethrough: false,
+        monospace: false,
+        colour: None,
+        link_url: None,
+        reference: None,
+    }
+}
+
+fn styled_run(
+    text: &str,
+    style: RunStyle,
+    range: Range<usize>,
+    links: &[(Range<usize>, String)],
+    refs: &[(Range<usize>, Ref)],
+) -> IrcStyledRun {
+    let link_url = style
+        .link
+        .then(|| {
+            links
+                .iter()
+                .find(|(r, _)| r.start <= range.start && range.end <= r.end)
+                .map(|(_, url)| url.clone())
+        })
+        .flatten();
+    let reference = style
+        .reference
+        .then(|| {
+            refs.iter()
+                .find(|(r, _)| r.start <= range.start && range.end <= r.end)
+                .map(|(_, found)| convert_reference(found))
+        })
+        .flatten();
+    IrcStyledRun {
+        text: text.to_owned(),
+        bold: style.bold,
+        italic: style.italic,
+        underline: style.underline,
+        strikethrough: style.strikethrough,
+        monospace: style.monospace,
+        colour: style.colour.map(convert_colour),
+        link_url,
+        reference,
+    }
+}
+
+fn convert_colour(colour: Colour) -> IrcColour {
+    match colour {
+        Colour::Strong => IrcColour::Strong,
+        Colour::Blue => IrcColour::Blue,
+        Colour::Green => IrcColour::Green,
+        Colour::Red => IrcColour::Red,
+        Colour::Orange => IrcColour::Orange,
+        Colour::Magenta => IrcColour::Magenta,
+        Colour::Yellow => IrcColour::Yellow,
+        Colour::Cyan => IrcColour::Cyan,
+        Colour::Muted => IrcColour::Muted,
+    }
+}
+
+fn convert_reference(found: &Ref) -> IrcReference {
+    match found {
+        Ref::Channel(name) => IrcReference::Channel { name: name.clone() },
+        Ref::Nick(nick) => IrcReference::Nick { nick: nick.clone() },
+        Ref::Thread(channel, msgid) => IrcReference::Thread {
+            channel: channel.clone(),
+            msgid: msgid.clone(),
+        },
+        Ref::Issue(id) => IrcReference::Issue { id: id.clone() },
+        Ref::Decision(id) => IrcReference::Decision { id: id.clone() },
+        Ref::Document(doc) => IrcReference::Document {
+            identifier: doc.identifier.clone(),
+            revision: doc.revision,
+            url: doc.url(),
+        },
+        Ref::PullRequest(pr) => IrcReference::PullRequest {
+            key: pr.key.clone(),
+            url: pr.url.clone(),
+        },
+    }
+}
+
+fn convert_reaction_summary(summary: &ReactionSummary) -> IrcReactionSummary {
+    IrcReactionSummary {
+        reaction: summary.reaction.clone(),
+        count: summary.count() as u64,
+        mine: summary.mine(),
+        stops_agent: summary.stops_agent,
+        reactors: summary
+            .reactors
+            .iter()
+            .map(|reactor| IrcReactor {
+                nick: reactor.nick.clone(),
+                account: reactor.account.clone(),
+                own: reactor.own,
+            })
+            .collect(),
+    }
+}
+
+fn convert_member(member: &Member) -> IrcMember {
+    IrcMember {
+        nick: member.nick.clone(),
+        prefixes: member.prefixes.clone(),
+        away: member.away,
+        account: member.account.clone(),
+    }
+}
+
+fn convert_target(target: &Target) -> IrcTarget {
+    match target {
+        Target::Server => IrcTarget::Server,
+        Target::Channel(name) => IrcTarget::Channel { name: name.clone() },
+        Target::Query(nick) => IrcTarget::Query { nick: nick.clone() },
+    }
+}
+
+fn convert_status(status: &ConnectionStatus) -> IrcConnectionStatus {
+    match status {
+        ConnectionStatus::Disconnected => IrcConnectionStatus::Disconnected,
+        ConnectionStatus::Connecting => IrcConnectionStatus::Connecting,
+        ConnectionStatus::Registering => IrcConnectionStatus::Registering,
+        ConnectionStatus::Connected { nick } => {
+            IrcConnectionStatus::Connected { nick: nick.clone() }
+        }
+        ConnectionStatus::Reconnecting {
+            attempt,
+            delay_secs,
+            error,
+        } => IrcConnectionStatus::Reconnecting {
+            attempt: *attempt,
+            delay_secs: *delay_secs,
+            error: error.clone(),
+        },
+        ConnectionStatus::Failed { error } => IrcConnectionStatus::Failed {
+            error: error.clone(),
+        },
+    }
+}
+
+fn convert_history_state(state: HistoryState) -> IrcHistoryState {
+    match state {
+        HistoryState::Idle => IrcHistoryState::Idle,
+        HistoryState::Loading => IrcHistoryState::Loading,
+        HistoryState::Complete => IrcHistoryState::Complete,
+    }
+}
+
+fn convert_line_kind(kind: LineKind) -> IrcLineKind {
+    match kind {
+        LineKind::Privmsg => IrcLineKind::Privmsg,
+        LineKind::Notice => IrcLineKind::Notice,
+        LineKind::Action => IrcLineKind::Action,
+        LineKind::Join => IrcLineKind::Join,
+        LineKind::Part => IrcLineKind::Part,
+        LineKind::Quit => IrcLineKind::Quit,
+        LineKind::Kick => IrcLineKind::Kick,
+        LineKind::Nick => IrcLineKind::Nick,
+        LineKind::Topic => IrcLineKind::Topic,
+        LineKind::Mode => IrcLineKind::Mode,
+        LineKind::Invite => IrcLineKind::Invite,
+        LineKind::Info => IrcLineKind::Info,
+        LineKind::Error => IrcLineKind::Error,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Condvar, Mutex, Weak, mpsc};
+    use std::time::{Duration, Instant};
+
+    use sha2::Digest as _;
+
+    use super::{
+        ChannelsClient, ChannelsError, ChannelsObserver, ChannelsSnapshot, IrcBufferKey, IrcColour,
+        IrcConnectionStatus, IrcNetworkConfig, IrcReference, IrcSaslCredentials, IrcTarget,
+        NetworkPath,
+    };
+
+    const WAIT: Duration = Duration::from_secs(15);
+
+    #[tokio::test]
+    async fn failed_write_completes_only_the_corresponding_send_as_uncertain() {
+        let client = ChannelsClient::new().unwrap();
+        let (first, first_result) = tokio::sync::oneshot::channel();
+        let (second, mut second_result) = tokio::sync::oneshot::channel();
+        {
+            let mut pending = client.inner.pending_sends.lock().unwrap();
+            for (id, sender) in [(1, first), (2, second)] {
+                pending.insert(
+                    id,
+                    super::PendingSend {
+                        network: subspace_client_irc::NetworkId("local".into()),
+                        generation: 1,
+                        sender,
+                    },
+                );
+            }
+        }
+        super::complete_send(
+            &client.inner,
+            1,
+            &subspace_client_irc::SendResult::Uncertain("write failed".into()),
+        );
+        assert_eq!(
+            first_result.await.unwrap(),
+            super::IrcSendOutcome::Uncertain
+        );
+        assert!(second_result.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn removing_network_completes_accepted_send_as_uncertain() {
+        let client = ChannelsClient::new().unwrap();
+        let mut config = local_network_config(1);
+        config.auto_connect = false;
+        client.configure_networks(vec![config], vec![]).unwrap();
+        let generation = client
+            .inner
+            .model
+            .lock()
+            .unwrap()
+            .configs
+            .values()
+            .next()
+            .unwrap()
+            .generation;
+        let (sender, result) = tokio::sync::oneshot::channel();
+        client.inner.pending_sends.lock().unwrap().insert(
+            1,
+            super::PendingSend {
+                network: subspace_client_irc::NetworkId("local".into()),
+                generation,
+                sender,
+            },
+        );
+        client.configure_networks(vec![], vec![]).unwrap();
+        assert_eq!(result.await.unwrap(), super::IrcSendOutcome::Uncertain);
+    }
+
+    #[test]
+    fn a_send_is_answered_only_after_its_updates_are_applied() {
+        let client = ChannelsClient::new().unwrap();
+        let mut config = local_network_config(1);
+        config.auto_connect = false;
+        client.configure_networks(vec![config], vec![]).unwrap();
+        let generation = client
+            .inner
+            .model
+            .lock()
+            .unwrap()
+            .configs
+            .values()
+            .next()
+            .unwrap()
+            .generation;
+        let (sender, mut answer) = tokio::sync::oneshot::channel();
+        let network = subspace_client_irc::NetworkId("local".into());
+        // Filed under another network, so the offline network's own status
+        // updates, which the pump may apply meanwhile, cannot answer it.
+        client.inner.pending_sends.lock().unwrap().insert(
+            1,
+            super::PendingSend {
+                network: subspace_client_irc::NetworkId("elsewhere".into()),
+                generation,
+                sender,
+            },
+        );
+        let updates = vec![(
+            Some(generation),
+            subspace_client_irc::Update::Event(subspace_client_irc::Event::Sent {
+                buffer: subspace_client_irc::BufferKey {
+                    network,
+                    target: subspace_client_irc::Target::Channel("#general".into()),
+                },
+                id: 1,
+                result: subspace_client_irc::SendResult::Written,
+            }),
+        )];
+
+        let model = client.inner.model.lock().unwrap();
+        let inner = Arc::clone(&client.inner);
+        let drain = std::thread::spawn(move || super::process_updates(&inner, updates));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(
+            answer.try_recv().is_err(),
+            "answered before the model took the updates"
+        );
+        drop(model);
+        drain.join().unwrap();
+        assert_eq!(answer.try_recv(), Ok(super::IrcSendOutcome::Sent));
+    }
+
+    #[test]
+    fn a_stopped_runtime_leaves_the_configuration_unchanged() {
+        let client = ChannelsClient::new().unwrap();
+        let mut config = local_network_config(1);
+        config.auto_connect = false;
+        client.configure_networks(vec![config], vec![]).unwrap();
+        let before = client.snapshot();
+        client.shutdown();
+        assert!(matches!(
+            client.configure_networks(vec![], vec![]),
+            Err(ChannelsError::RuntimeStopped)
+        ));
+        assert_eq!(client.snapshot(), before);
+        assert_eq!(client.inner.model.lock().unwrap().configs.len(), 1);
+    }
+
+    #[test]
+    fn removing_a_network_clears_its_reactions() {
+        let client = ChannelsClient::new().unwrap();
+        let mut config = local_network_config(1);
+        config.auto_connect = false;
+        client
+            .configure_networks(vec![config.clone()], vec![])
+            .unwrap();
+        {
+            let mut model = client.inner.model.lock().unwrap();
+            let generation = model.configs.values().next().unwrap().generation;
+            super::apply_updates(
+                &mut model,
+                vec![(
+                    Some(generation),
+                    subspace_client_irc::Update::ReactionSupport {
+                        network: subspace_client_irc::NetworkId("local".into()),
+                        supported: true,
+                    },
+                )],
+                chrono::Utc::now(),
+            );
+        }
+        assert!(client.snapshot().networks[0].reactions_supported);
+        client.configure_networks(vec![], vec![]).unwrap();
+        client.configure_networks(vec![config], vec![]).unwrap();
+        assert!(!client.snapshot().networks[0].reactions_supported);
+    }
+
+    #[test]
+    fn identical_pins_produce_equivalent_network_configuration() {
+        let mut config = local_network_config(6697);
+        config.tls = true;
+        config.ca_fingerprint = Some("ab".repeat(32));
+        let first = super::convert_network_config(config.clone()).unwrap();
+        let second = super::convert_network_config(config.clone()).unwrap();
+        assert_eq!(first, second);
+        config.ca_fingerprint = Some("cd".repeat(32));
+        assert_ne!(first, super::convert_network_config(config).unwrap());
+    }
+
+    struct TestObserver {
+        latest: Mutex<ChannelsSnapshot>,
+        changed: Condvar,
+    }
+
+    impl TestObserver {
+        fn new() -> Self {
+            Self {
+                latest: Mutex::new(ChannelsSnapshot::default()),
+                changed: Condvar::new(),
+            }
+        }
+
+        fn wait_until(&self, predicate: impl Fn(&ChannelsSnapshot) -> bool) -> ChannelsSnapshot {
+            let deadline = Instant::now() + WAIT;
+            let mut guard = self.latest.lock().unwrap();
+            while !predicate(&guard) {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                assert!(
+                    !remaining.is_zero(),
+                    "timed out waiting for snapshot: {guard:?}"
+                );
+                let (next, _) = self.changed.wait_timeout(guard, remaining).unwrap();
+                guard = next;
+            }
+            guard.clone()
+        }
+    }
+
+    impl ChannelsObserver for TestObserver {
+        fn on_snapshot(&self, snapshot: ChannelsSnapshot) {
+            if let Ok(mut guard) = self.latest.lock() {
+                *guard = snapshot;
+                self.changed.notify_all();
+            }
+        }
+    }
+
+    struct SharedObserver(Arc<TestObserver>);
+
+    impl ChannelsObserver for SharedObserver {
+        fn on_snapshot(&self, snapshot: ChannelsSnapshot) {
+            self.0.on_snapshot(snapshot);
+        }
+    }
+
+    /// Every delivery, with the name of the thread that made it.
+    #[derive(Default)]
+    struct DeliveryLog(Mutex<Vec<(Option<String>, ChannelsSnapshot)>>);
+
+    impl DeliveryLog {
+        fn deliveries(&self) -> Vec<(Option<String>, ChannelsSnapshot)> {
+            self.0.lock().unwrap().clone()
+        }
+
+        fn wait_until(&self, predicate: impl Fn(&[(Option<String>, ChannelsSnapshot)]) -> bool) {
+            let deadline = Instant::now() + WAIT;
+            while !predicate(&self.deliveries()) {
+                assert!(
+                    Instant::now() < deadline,
+                    "timed out: {:?}",
+                    self.deliveries()
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
+    struct LoggingObserver(Arc<DeliveryLog>);
+
+    impl ChannelsObserver for LoggingObserver {
+        fn on_snapshot(&self, snapshot: ChannelsSnapshot) {
+            let thread = std::thread::current().name().map(str::to_owned);
+            self.0.0.lock().unwrap().push((thread, snapshot));
+        }
+    }
+
+    fn bob() -> IrcBufferKey {
+        IrcBufferKey {
+            network_id: "local".to_owned(),
+            target: IrcTarget::Query {
+                nick: "bob".to_owned(),
+            },
+        }
+    }
+
+    fn history_state(snapshot: &ChannelsSnapshot) -> Option<super::IrcHistoryState> {
+        snapshot
+            .buffers
+            .iter()
+            .find(|buffer| buffer.key == bob())
+            .map(|buffer| buffer.history_state)
+    }
+
+    #[test]
+    fn a_pump_that_cannot_start_is_an_error() {
+        let failed = ChannelsClient::with_pump(|_| Err(std::io::Error::other("no threads")));
+        assert!(matches!(failed, Err(ChannelsError::RuntimeUnavailable)));
+    }
+
+    #[test]
+    fn the_pump_expires_typing_and_takes_request_endings() {
+        use subspace_irc_core::test_support::fixtures::at;
+        use subspace_irc_core::test_support::requests::{
+            joined, live, progress, request, room, ship,
+        };
+
+        let client = ChannelsClient::new().unwrap();
+        {
+            let mut model = client.inner.model.lock().unwrap();
+            let mut state = joined(vec![ship()]);
+            live(
+                &mut state,
+                [
+                    request(&room(), "first", 1),
+                    progress(&room(), "first", "completed", 2),
+                ],
+            );
+            state.apply(
+                subspace_client_irc::Event::Typing {
+                    buffer: room(),
+                    nick: "astra".into(),
+                    state: subspace_client_irc::Typing::Active,
+                },
+                at(3),
+            );
+            model.irc_state = state;
+        }
+        super::wake_pump(&client.inner);
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let mut model = client.inner.model.lock().unwrap();
+            let typing = model
+                .irc_state
+                .buffer(&room())
+                .is_some_and(|buffer| !buffer.typing.is_empty());
+            if !typing {
+                // The pump expires typing and takes endings in one pass.
+                assert!(model.irc_state.take_endings().is_empty());
+                break;
+            }
+            drop(model);
+            assert!(Instant::now() < deadline, "typing never expired");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        client.shutdown();
+    }
+
+    #[test]
+    fn a_stopped_runtime_leaves_history_and_read_state_unchanged() {
+        let client = ChannelsClient::new().unwrap();
+        let mut config = local_network_config(1);
+        config.auto_connect = false;
+        client.configure_networks(vec![config], vec![]).unwrap();
+        client
+            .open_query("local".to_owned(), "bob".to_owned())
+            .unwrap();
+        let deadline = Instant::now() + WAIT;
+        while history_state(&client.snapshot()).is_none() {
+            assert!(Instant::now() < deadline, "no query buffer");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let line: subspace_client_irc::Line = serde_json::from_value(serde_json::json!({
+            "buffer": {"network": "local", "target": {"Query": "bob"}},
+            "id": "m1",
+            "time": "2026-12-09T12:00:00Z",
+            "kind": "Privmsg",
+            "from": "bob",
+            "account": null,
+            "text": "hello",
+            "highlight": false,
+            "own": false,
+        }))
+        .unwrap();
+        {
+            let mut model = client.inner.model.lock().unwrap();
+            let generation = model.configs.values().next().unwrap().generation;
+            super::apply_updates(
+                &mut model,
+                vec![(
+                    Some(generation),
+                    subspace_client_irc::Update::Event(subspace_client_irc::Event::Line(line)),
+                )],
+                chrono::Utc::now(),
+            );
+        }
+        client.shutdown();
+        let before = client.snapshot();
+        assert!(matches!(
+            client.load_history(bob(), 50),
+            Err(ChannelsError::RuntimeStopped)
+        ));
+        assert!(matches!(
+            client.mark_read(bob()),
+            Err(ChannelsError::RuntimeStopped)
+        ));
+        assert_eq!(client.snapshot(), before);
+        let buffer = before.buffers.iter().find(|buffer| buffer.key == bob());
+        assert_eq!(buffer.map(|buffer| buffer.unread_count), Some(1));
+    }
+
+    #[test]
+    fn only_the_pump_delivers_snapshots_and_they_arrive_in_order() {
+        let log = Arc::new(DeliveryLog::default());
+        let client = ChannelsClient::new().unwrap();
+        client.set_observer(Some(Box::new(LoggingObserver(Arc::clone(&log)))));
+        log.wait_until(|deliveries| deliveries.len() == 1);
+
+        let mut config = local_network_config(1);
+        config.auto_connect = false;
+        client.configure_networks(vec![config], vec![]).unwrap();
+        client
+            .open_query("local".to_owned(), "bob".to_owned())
+            .unwrap();
+        log.wait_until(|deliveries| {
+            deliveries
+                .last()
+                .is_some_and(|(_, last)| history_state(last).is_some())
+        });
+        // Offline, the runtime answers at once with an incomplete history,
+        // racing the "Loading" snapshot this request produces.
+        client.load_history(bob(), 50).unwrap();
+        client.mark_read(bob()).unwrap();
+        log.wait_until(|deliveries| {
+            let loading = deliveries.iter().rposition(|(_, snapshot)| {
+                history_state(snapshot) == Some(super::IrcHistoryState::Loading)
+            });
+            loading.is_some_and(|at| at + 1 < deliveries.len())
+                && deliveries.last().is_some_and(|(_, last)| {
+                    history_state(last) == Some(super::IrcHistoryState::Idle)
+                })
+        });
+        std::thread::sleep(Duration::from_millis(100));
+
+        let deliveries = log.deliveries();
+        assert!(
+            deliveries
+                .iter()
+                .all(|(thread, _)| thread.as_deref() == Some("subspace-mobile-channels")),
+            "delivered off the pump: {:?}",
+            deliveries
+                .iter()
+                .map(|(thread, _)| thread)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(deliveries[0].1, ChannelsSnapshot::default());
+        assert_eq!(
+            deliveries.last().map(|(_, last)| last),
+            Some(&client.snapshot())
+        );
+        client.shutdown();
+    }
+
+    #[test]
+    fn sasl_credentials_redact_password_in_debug() {
+        let creds = IrcSaslCredentials {
+            username: "ada@mobile".to_owned(),
+            password: "super-secret-password".to_owned(),
+        };
+        let debug = format!("{creds:?}");
+        assert!(debug.contains("ada@mobile"), "{debug}");
+        assert!(!debug.contains("super-secret-password"), "{debug}");
+        assert!(debug.contains("***"), "{debug}");
+    }
+
+    #[tokio::test]
+    async fn removed_network_rejects_sends() {
+        let client = ChannelsClient::new().unwrap();
+        let mut config = local_network_config(1);
+        config.auto_connect = false;
+        client.configure_networks(vec![config], vec![]).unwrap();
+        client.configure_networks(vec![], vec![]).unwrap();
+        let buffer = IrcBufferKey {
+            network_id: "local".to_owned(),
+            target: IrcTarget::Channel {
+                name: "#general".to_owned(),
+            },
+        };
+        assert!(matches!(
+            client.send_message(buffer, "hello".to_owned(), None).await,
+            Err(ChannelsError::NetworkNotConfigured)
+        ));
+    }
+
+    #[test]
+    fn late_events_cannot_restore_removed_network_buffers() {
+        let client = ChannelsClient::new().unwrap();
+        let mut config = local_network_config(1);
+        config.auto_connect = false;
+        client.configure_networks(vec![config], vec![]).unwrap();
+        client.configure_networks(vec![], vec![]).unwrap();
+        let buffer = IrcBufferKey {
+            network_id: "local".to_owned(),
+            target: IrcTarget::Channel {
+                name: "#general".to_owned(),
+            },
+        };
+        let mut model = client.inner.model.lock().unwrap();
+        let event = subspace_client_irc::Event::Joined {
+            buffer: super::convert_buffer_key(buffer).unwrap(),
+        };
+        assert!(!super::apply_updates(
+            &mut model,
+            vec![(Some(1), subspace_client_irc::Update::Event(event))],
+            chrono::Utc::now()
+        ));
+        assert!(model.irc_state.buffers().next().is_none());
+    }
+
+    #[test]
+    fn queued_old_generation_event_cannot_restore_buffer_after_readd() {
+        let client = ChannelsClient::new().unwrap();
+        let mut config = local_network_config(1);
+        config.auto_connect = false;
+        client
+            .configure_networks(vec![config.clone()], vec![])
+            .unwrap();
+        let old_generation = client
+            .inner
+            .model
+            .lock()
+            .unwrap()
+            .configs
+            .values()
+            .next()
+            .unwrap()
+            .generation;
+        client
+            .configure_networks(vec![config.clone()], vec![])
+            .unwrap();
+        assert_eq!(
+            client
+                .inner
+                .model
+                .lock()
+                .unwrap()
+                .configs
+                .values()
+                .next()
+                .unwrap()
+                .generation,
+            old_generation
+        );
+        let key = super::convert_buffer_key(IrcBufferKey {
+            network_id: "local".to_owned(),
+            target: IrcTarget::Channel {
+                name: "#old".to_owned(),
+            },
+        })
+        .unwrap();
+        let old_update = subspace_client_irc::Update::Event(subspace_client_irc::Event::Joined {
+            buffer: key.clone(),
+        });
+        client.configure_networks(vec![], vec![]).unwrap();
+        client.configure_networks(vec![config], vec![]).unwrap();
+
+        let mut model = client.inner.model.lock().unwrap();
+        let new_generation = model.configs.values().next().unwrap().generation;
+        assert_ne!(old_generation, new_generation);
+        super::apply_updates(
+            &mut model,
+            vec![(Some(old_generation), old_update.clone())],
+            chrono::Utc::now(),
+        );
+        assert!(model.irc_state.buffer(&key).is_none());
+        super::apply_updates(
+            &mut model,
+            vec![(Some(new_generation), old_update)],
+            chrono::Utc::now(),
+        );
+        assert!(model.irc_state.buffer(&key).unwrap().joined);
+    }
+
+    #[test]
+    fn fingerprint_without_tls_is_rejected() {
+        let client = ChannelsClient::new().unwrap();
+        let mut config = local_network_config(1);
+        config.tls = false;
+        config.ca_fingerprint = Some("00".repeat(32));
+        assert!(matches!(
+            client.configure_networks(vec![config], vec![]),
+            Err(ChannelsError::CaFingerprintRequiresTls)
+        ));
+    }
+
+    #[test]
+    fn tls_networks_use_the_verified_direct_route() {
+        use subspace_client_route::{PrivateCa, Route};
+
+        let mut config = local_network_config(6697);
+        assert_eq!(
+            super::convert_network_config(config.clone()).unwrap().route,
+            Route::Direct,
+            "plain text has no TLS trust to evaluate"
+        );
+        config.tls = true;
+        assert_eq!(
+            super::convert_network_config(config.clone()).unwrap().route,
+            Route::DirectVerified { ca: None },
+            "system trust is evaluated offline"
+        );
+        let pin = "AB".repeat(32);
+        config.ca_fingerprint = Some(pin.clone());
+        assert_eq!(
+            super::convert_network_config(config).unwrap().route,
+            Route::DirectVerified {
+                ca: Some(PrivateCa::from_fingerprint(&pin).unwrap())
+            }
+        );
+    }
+
+    #[test]
+    fn embedded_network_path_is_rejected() {
+        let client = ChannelsClient::new().unwrap();
+        let err = client
+            .configure_networks(
+                vec![IrcNetworkConfig {
+                    id: "fleet".to_owned(),
+                    name: "Fleet".to_owned(),
+                    host: "irc.example.com".to_owned(),
+                    port: 6697,
+                    tls: true,
+                    nickname: "ada".to_owned(),
+                    alt_nicks: vec![],
+                    username: "ada".to_owned(),
+                    realname: "Ada".to_owned(),
+                    sasl: None,
+                    channels: vec!["#general".to_owned()],
+                    auto_connect: false,
+                    highlights: vec![],
+                    ca_fingerprint: None,
+                    path: NetworkPath::Embedded {
+                        socks_host: "127.0.0.1".to_owned(),
+                        socks_port: 1080,
+                    },
+                }],
+                vec![],
+            )
+            .unwrap_err();
+        assert!(matches!(err, ChannelsError::UnsupportedNetworkPath));
+        client.shutdown();
+    }
+
+    #[tokio::test]
+    async fn connects_joins_receives_formatted_message_and_reaction_and_sends() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let (sent_tx, sent_rx) = mpsc::channel::<String>();
+        let server_thread = std::thread::spawn(move || {
+            let (mut write_half, _) = listener.accept().unwrap();
+            let read_half = write_half.try_clone().unwrap();
+            let mut reader = BufReader::new(read_half);
+            let mut line = String::new();
+            let mut welcomed = false;
+            let mut joined = false;
+            loop {
+                line.clear();
+                let n = reader.read_line(&mut line).unwrap();
+                if n == 0 {
+                    break;
+                }
+                let trimmed = line.trim_end_matches(['\r', '\n']).to_owned();
+                let _ = sent_tx.send(trimmed.clone());
+
+                if trimmed == "CAP LS 302" {
+                    write_half
+                        .write_all(b":irc.test CAP * LS :message-tags echo-message\r\n")
+                        .unwrap();
+                } else if trimmed.starts_with("CAP REQ ") {
+                    let req = trimmed.strip_prefix("CAP REQ :").unwrap_or("");
+                    write_half
+                        .write_all(format!(":irc.test CAP * ACK :{req}\r\n").as_bytes())
+                        .unwrap();
+                } else if trimmed == "CAP END" && !welcomed {
+                    welcomed = true;
+                    write_half
+                        .write_all(
+                            b":irc.test 001 ada :Welcome to irc.test\r\n:irc.test 376 ada :End of MOTD\r\n",
+                        )
+                        .unwrap();
+                } else if trimmed.starts_with("JOIN #general") && !joined {
+                    joined = true;
+                    write_half
+                        .write_all(
+                            concat!(
+                                ":ada!ada@host JOIN #general\r\n",
+                                ":irc.test 353 ada = #general :ada @bob\r\n",
+                                ":irc.test 366 ada #general :End of /NAMES list.\r\n",
+                                "@msgid=msg-1;time=2026-12-09T12:00:00.000Z :bob!bob@host PRIVMSG #general :Hello @ada \x02bold\x02 \x0304red\x03 https://example.com\r\n",
+                                "@msgid=react-1;+draft/react=👍;+draft/reply=msg-1;time=2026-12-09T12:00:01.000Z :bob!bob@host TAGMSG #general\r\n",
+                                "@msgid=dm-1 :bob!bob@host PRIVMSG ada :hello privately\r\n",
+                            )
+                            .as_bytes(),
+                        )
+                        .unwrap();
+                } else if trimmed.starts_with("PRIVMSG #general :") {
+                    break;
+                }
+            }
+        });
+
+        let observer = Arc::new(TestObserver::new());
+        let client = ChannelsClient::new().unwrap();
+        client.set_observer(Some(Box::new(SharedObserver(Arc::clone(&observer)))));
+
+        client
+            .configure_networks(
+                vec![IrcNetworkConfig {
+                    id: "local".to_owned(),
+                    name: "Local".to_owned(),
+                    host: "127.0.0.1".to_owned(),
+                    port,
+                    tls: false,
+                    nickname: "ada".to_owned(),
+                    alt_nicks: vec![],
+                    username: "ada".to_owned(),
+                    realname: "Ada".to_owned(),
+                    sasl: None,
+                    channels: vec![],
+                    auto_connect: true,
+                    highlights: vec![],
+                    ca_fingerprint: None,
+                    path: NetworkPath::ExistingNetwork,
+                }],
+                vec![],
+            )
+            .unwrap();
+
+        observer.wait_until(|snap| {
+            snap.networks.iter().any(|net| {
+                net.id == "local"
+                    && matches!(net.status, IrcConnectionStatus::Connected { ref nick } if nick == "ada")
+            })
+        });
+
+        client
+            .join_channel("local".to_owned(), "#general".to_owned(), None)
+            .unwrap();
+
+        observer.wait_until(|snap| {
+            snap.buffers.iter().any(|buffer| {
+                buffer.key.target
+                    == (IrcTarget::Query {
+                        nick: "bob".to_owned(),
+                    })
+                    && buffer
+                        .lines
+                        .iter()
+                        .any(|line| line.msgid.as_deref() == Some("dm-1"))
+            })
+        });
+        let outcome = client
+            .send_message(
+                IrcBufferKey {
+                    network_id: "local".to_owned(),
+                    target: IrcTarget::Query {
+                        nick: "bob".to_owned(),
+                    },
+                },
+                "private reply".to_owned(),
+                Some("dm-1".to_owned()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            format!("{outcome:?}"),
+            "Sent",
+            "an accepted send must report its correlated write outcome"
+        );
+
+        let snap = observer.wait_until(|snap| {
+            snap.buffers.iter().any(|buf| {
+                buf.key.network_id == "local"
+                    && buf.key.target
+                        == (IrcTarget::Channel {
+                            name: "#general".to_owned(),
+                        })
+                    && buf.lines.iter().any(|line| {
+                        line.msgid.as_deref() == Some("msg-1") && !line.reactions.is_empty()
+                    })
+            })
+        });
+
+        let channel = snap
+            .buffers
+            .iter()
+            .find(|buf| {
+                buf.key.network_id == "local"
+                    && buf.key.target
+                        == (IrcTarget::Channel {
+                            name: "#general".to_owned(),
+                        })
+            })
+            .unwrap();
+        assert!(channel.joined);
+        assert_eq!(channel.unread_count, 1);
+        assert_eq!(channel.mention_count, 1);
+
+        let line = channel
+            .lines
+            .iter()
+            .find(|l| l.msgid.as_deref() == Some("msg-1"))
+            .unwrap();
+        assert_eq!(line.from.as_deref(), Some("bob"));
+        assert!(line.highlight);
+        assert!(line.unread);
+        assert_eq!(line.plain_text, "Hello @ada bold red https://example.com");
+        assert!(line.runs.iter().any(|r| {
+            r.text == "@ada"
+                && matches!(r.reference, Some(IrcReference::Nick { ref nick }) if nick == "ada")
+        }));
+        assert!(line.runs.iter().any(|r| r.text == "bold" && r.bold));
+        assert!(
+            line.runs
+                .iter()
+                .any(|r| r.text == "red" && r.colour == Some(IrcColour::Red))
+        );
+        assert!(line.runs.iter().any(|r| {
+            r.text == "https://example.com" && r.link_url.as_deref() == Some("https://example.com")
+        }));
+        assert_eq!(line.reactions.len(), 1);
+        assert_eq!(line.reactions[0].reaction, "👍");
+        assert_eq!(line.reactions[0].count, 1);
+
+        client
+            .send_message(
+                IrcBufferKey {
+                    network_id: "local".to_owned(),
+                    target: IrcTarget::Channel {
+                        name: "#general".to_owned(),
+                    },
+                },
+                "hi bob".to_owned(),
+                None,
+            )
+            .await
+            .unwrap();
+
+        let mut saw_privmsg = false;
+        let mut saw_reply = false;
+        while let Ok(cmd) = sent_rx.recv_timeout(WAIT) {
+            if cmd.contains("+draft/reply=dm-1") && cmd.contains("PRIVMSG bob :private reply") {
+                saw_reply = true;
+            }
+            if cmd == "PRIVMSG #general :hi bob" {
+                saw_privmsg = true;
+                break;
+            }
+        }
+        assert!(saw_privmsg);
+        assert!(saw_reply);
+
+        client.shutdown();
+        server_thread.join().unwrap();
+    }
+
+    #[test]
+    fn composer_text_is_literal_unless_it_names_a_command() {
+        let literal = |text: &str| Ok((text.to_owned(), false));
+        assert_eq!(
+            super::outgoing_text("/api/v1/me is returning 500".into()).map_err(|e| e.to_string()),
+            literal("/api/v1/me is returning 500")
+        );
+        assert_eq!(
+            super::outgoing_text("// TODO".into()).map_err(|e| e.to_string()),
+            literal("// TODO")
+        );
+        assert_eq!(
+            super::outgoing_text("/me waves".into()).map_err(|e| e.to_string()),
+            Ok(("waves".to_owned(), true))
+        );
+        assert!(matches!(
+            super::outgoing_text("/join #ops".into()),
+            Err(ChannelsError::UnsupportedCommand)
+        ));
+    }
+
+    /// A server without `draft/multiline` or `echo-message` that joins
+    /// `#general` and reports every line it reads.
+    fn spawn_channel_server() -> (u16, mpsc::Receiver<String>, std::thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (lines_tx, lines_rx) = mpsc::channel::<String>();
+        let handle = std::thread::spawn(move || {
+            let (mut write_half, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(write_half.try_clone().unwrap());
+            let mut line = String::new();
+            let mut welcomed = false;
+            loop {
+                line.clear();
+                match reader.read_line(&mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+                let trimmed = line.trim_end_matches(['\r', '\n']).to_owned();
+                if trimmed == "CAP LS 302" {
+                    let _ = write_half.write_all(b":irc.test CAP * LS :message-tags\r\n");
+                } else if trimmed.starts_with("CAP REQ ") {
+                    let req = trimmed.strip_prefix("CAP REQ :").unwrap_or("");
+                    let _ =
+                        write_half.write_all(format!(":irc.test CAP * ACK :{req}\r\n").as_bytes());
+                } else if trimmed == "CAP END" && !welcomed {
+                    welcomed = true;
+                    let _ = write_half.write_all(
+                        b":irc.test 001 ada :Welcome to irc.test\r\n:irc.test 376 ada :End of MOTD\r\n",
+                    );
+                } else if trimmed.starts_with("JOIN #general") {
+                    let _ = write_half.write_all(
+                        concat!(
+                            ":ada!ada@host JOIN #general\r\n",
+                            ":irc.test 353 ada = #general :ada bob\r\n",
+                            ":irc.test 366 ada #general :End of /NAMES list.\r\n",
+                        )
+                        .as_bytes(),
+                    );
+                }
+                let _ = lines_tx.send(trimmed);
+            }
+        });
+        (port, lines_rx, handle)
+    }
+
+    fn connect_to_general(port: u16) -> (Arc<ChannelsClient>, Arc<TestObserver>) {
+        let observer = Arc::new(TestObserver::new());
+        let client = ChannelsClient::new().unwrap();
+        client.set_observer(Some(Box::new(SharedObserver(Arc::clone(&observer)))));
+        let mut config = local_network_config(port);
+        config.channels = vec!["#general".to_owned()];
+        client.configure_networks(vec![config], vec![]).unwrap();
+        observer.wait_until(|snap| {
+            snap.buffers
+                .iter()
+                .any(|buffer| buffer.key == general() && buffer.joined)
+        });
+        (client, observer)
+    }
+
+    fn general() -> IrcBufferKey {
+        IrcBufferKey {
+            network_id: "local".to_owned(),
+            target: IrcTarget::Channel {
+                name: "#general".to_owned(),
+            },
+        }
+    }
+
+    fn privmsgs(lines: &mpsc::Receiver<String>, count: usize) -> Vec<String> {
+        let mut found = Vec::new();
+        while found.len() < count {
+            let line = lines.recv_timeout(WAIT).expect("more PRIVMSG lines");
+            if line.starts_with("PRIVMSG ") {
+                found.push(line);
+            }
+        }
+        found
+    }
+
+    #[tokio::test]
+    async fn plain_text_is_sent_literally_and_split_without_multiline() {
+        let (port, lines, server) = spawn_channel_server();
+        let (client, _observer) = connect_to_general(port);
+        let send = |text: &str| client.send_message(general(), text.to_owned(), None);
+
+        assert_eq!(
+            send("/api/v1/me is returning 500").await.unwrap(),
+            super::IrcSendOutcome::Sent
+        );
+        assert_eq!(
+            privmsgs(&lines, 1),
+            ["PRIVMSG #general :/api/v1/me is returning 500"]
+        );
+        assert_eq!(send("// TODO").await.unwrap(), super::IrcSendOutcome::Sent);
+        assert_eq!(privmsgs(&lines, 1), ["PRIVMSG #general :// TODO"]);
+
+        let long = "word ".repeat(200);
+        assert_eq!(
+            send(long.trim_end()).await.unwrap(),
+            super::IrcSendOutcome::Sent
+        );
+        let split = privmsgs(&lines, 2);
+        assert!(
+            split
+                .iter()
+                .all(|line| line.starts_with("PRIVMSG #general :word"))
+        );
+
+        assert_eq!(
+            send("/me waves").await.unwrap(),
+            super::IrcSendOutcome::Sent
+        );
+        let action = loop {
+            let line = privmsgs(&lines, 1).remove(0);
+            if !line.starts_with("PRIVMSG #general :word") {
+                break line;
+            }
+        };
+        assert_eq!(action, "PRIVMSG #general :\u{1}ACTION waves\u{1}");
+
+        assert!(matches!(
+            send("/join #ops").await,
+            Err(ChannelsError::UnsupportedCommand)
+        ));
+
+        client.shutdown();
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_server_buffer_is_refused_before_the_runtime() {
+        let (port, _lines, server) = spawn_channel_server();
+        let (client, _observer) = connect_to_general(port);
+        let server_buffer = IrcBufferKey {
+            network_id: "local".to_owned(),
+            target: IrcTarget::Server,
+        };
+        assert!(matches!(
+            client
+                .send_message(server_buffer, "hello".to_owned(), None)
+                .await,
+            Err(ChannelsError::BufferNotJoined)
+        ));
+        client.shutdown();
+        server.join().unwrap();
+    }
+
+    fn spawn_handshake_server() -> (u16, mpsc::Receiver<()>, std::thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (eof_tx, eof_rx) = mpsc::channel::<()>();
+
+        let handle = std::thread::spawn(move || {
+            let (mut write_half, _) = listener.accept().unwrap();
+            let read_half = write_half.try_clone().unwrap();
+            let mut reader = BufReader::new(read_half);
+            let mut line = String::new();
+            let mut welcomed = false;
+            loop {
+                line.clear();
+                match reader.read_line(&mut line) {
+                    Ok(0) | Err(_) => {
+                        let _ = eof_tx.send(());
+                        break;
+                    }
+                    Ok(_) => {}
+                }
+                let trimmed = line.trim_end_matches(['\r', '\n']);
+                if trimmed == "CAP LS 302" {
+                    let _ = write_half.write_all(b":irc.test CAP * LS :message-tags\r\n");
+                } else if trimmed.starts_with("CAP REQ ") {
+                    let req = trimmed.strip_prefix("CAP REQ :").unwrap_or("");
+                    let _ =
+                        write_half.write_all(format!(":irc.test CAP * ACK :{req}\r\n").as_bytes());
+                } else if trimmed == "CAP END" && !welcomed {
+                    welcomed = true;
+                    let _ = write_half.write_all(
+                        b":irc.test 001 ada :Welcome to irc.test\r\n:irc.test 376 ada :End of MOTD\r\n",
+                    );
+                }
+            }
+        });
+
+        (port, eof_rx, handle)
+    }
+
+    fn local_network_config(port: u16) -> IrcNetworkConfig {
+        IrcNetworkConfig {
+            id: "local".to_owned(),
+            name: "Local".to_owned(),
+            host: "127.0.0.1".to_owned(),
+            port,
+            tls: false,
+            nickname: "ada".to_owned(),
+            alt_nicks: vec![],
+            username: "ada".to_owned(),
+            realname: "Ada".to_owned(),
+            sasl: None,
+            channels: vec![],
+            auto_connect: true,
+            highlights: vec![],
+            ca_fingerprint: None,
+            path: NetworkPath::ExistingNetwork,
+        }
+    }
+
+    #[test]
+    fn dropping_client_without_shutdown_closes_irc_socket() {
+        let (port, eof_rx, server_thread) = spawn_handshake_server();
+        let observer = Arc::new(TestObserver::new());
+        let client = ChannelsClient::new().unwrap();
+        client.set_observer(Some(Box::new(SharedObserver(Arc::clone(&observer)))));
+        client
+            .configure_networks(vec![local_network_config(port)], vec![])
+            .unwrap();
+
+        observer.wait_until(|snap| {
+            snap.networks.iter().any(|net| {
+                net.id == "local"
+                    && matches!(net.status, IrcConnectionStatus::Connected { ref nick } if nick == "ada")
+            })
+        });
+
+        drop(client);
+
+        eof_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("server should observe socket EOF when ChannelsClient is dropped");
+        server_thread.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn shutdown_from_on_snapshot_on_pump_thread_stops_without_deadlock() {
+        struct ShutdownOnConnectObserver {
+            client: Weak<ChannelsClient>,
+            done_tx: mpsc::Sender<Option<String>>,
+            triggered: Mutex<bool>,
+        }
+
+        impl ChannelsObserver for ShutdownOnConnectObserver {
+            fn on_snapshot(&self, snapshot: ChannelsSnapshot) {
+                let connected = snapshot.networks.iter().any(|net| {
+                    net.id == "local" && matches!(net.status, IrcConnectionStatus::Connected { .. })
+                });
+                if !connected {
+                    return;
+                }
+                let Ok(mut triggered) = self.triggered.lock() else {
+                    return;
+                };
+                if *triggered {
+                    return;
+                }
+                *triggered = true;
+                drop(triggered);
+
+                let thread_name = std::thread::current().name().map(str::to_owned);
+                if let Some(client) = self.client.upgrade() {
+                    client.shutdown();
+                }
+                let _ = self.done_tx.send(thread_name);
+            }
+        }
+
+        let (port, eof_rx, server_thread) = spawn_handshake_server();
+        let client = ChannelsClient::new().unwrap();
+        let (done_tx, done_rx) = mpsc::channel();
+        client.set_observer(Some(Box::new(ShutdownOnConnectObserver {
+            client: Arc::downgrade(&client),
+            done_tx,
+            triggered: Mutex::new(false),
+        })));
+        client
+            .configure_networks(vec![local_network_config(port)], vec![])
+            .unwrap();
+
+        let thread_name = done_rx
+            .recv_timeout(WAIT)
+            .expect("observer should invoke shutdown on connect");
+        assert_eq!(thread_name.as_deref(), Some("subspace-mobile-channels"));
+
+        eof_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("server should observe socket EOF after shutdown from on_snapshot");
+
+        let err = client
+            .send_message(
+                IrcBufferKey {
+                    network_id: "local".to_owned(),
+                    target: IrcTarget::Server,
+                },
+                "ping".to_owned(),
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ChannelsError::RuntimeStopped));
+
+        server_thread.join().unwrap();
+    }
+
+    #[test]
+    fn sasl_without_tls_is_rejected_without_connecting() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let client = ChannelsClient::new().unwrap();
+        let mut config = local_network_config(port);
+        config.tls = false;
+        config.sasl = Some(IrcSaslCredentials {
+            username: "ada".to_owned(),
+            password: "secret".to_owned(),
+        });
+
+        let err = client.configure_networks(vec![config], vec![]).unwrap_err();
+        assert!(matches!(err, ChannelsError::SaslRequiresTls));
+        assert!(listener.accept().is_err());
+        client.shutdown();
+    }
+
+    fn spawn_tls_handshake_server(
+        subject_alt_names: Vec<String>,
+    ) -> (u16, String, std::thread::JoinHandle<()>) {
+        spawn_tls_server(subject_alt_names, true)
+    }
+
+    fn spawn_tls_server(
+        subject_alt_names: Vec<String>,
+        send_root: bool,
+    ) -> (u16, String, std::thread::JoinHandle<()>) {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader as TokioBufReader};
+
+        let ca_key = rcgen::KeyPair::generate().unwrap();
+        let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+        ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let ca = ca_params.self_signed(&ca_key).unwrap();
+        let issuer = rcgen::Issuer::from_params(&ca_params, &ca_key);
+        let leaf_key = rcgen::KeyPair::generate().unwrap();
+        let leaf = rcgen::CertificateParams::new(subject_alt_names)
+            .unwrap()
+            .signed_by(&leaf_key, &issuer)
+            .unwrap();
+        let key_der = rustls::pki_types::PrivateKeyDer::Pkcs8(leaf_key.serialize_der().into());
+        let fingerprint: String = sha2::Sha256::digest(ca.der().as_ref())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+
+        let chain = match send_root {
+            true => vec![leaf.der().clone(), ca.der().clone()],
+            false => vec![leaf.der().clone()],
+        };
+        let server_config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(chain, key_der)
+        .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_config));
+
+        let std_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = std_listener.local_addr().unwrap().port();
+        std_listener.set_nonblocking(true).unwrap();
+
+        let handle = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async move {
+                let listener = tokio::net::TcpListener::from_std(std_listener).unwrap();
+                let Ok((stream, _)) = listener.accept().await else {
+                    return;
+                };
+                let Ok(tls_stream) = acceptor.accept(stream).await else {
+                    return;
+                };
+                let (read_half, mut write_half) = tokio::io::split(tls_stream);
+                let mut reader = TokioBufReader::new(read_half);
+                let mut line = String::new();
+                let mut welcomed = false;
+                loop {
+                    line.clear();
+                    match reader.read_line(&mut line).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
+                    }
+                    let trimmed = line.trim_end_matches(['\r', '\n']);
+                    if trimmed == "CAP LS 302" {
+                        let _ = write_half
+                            .write_all(b":irc.test CAP * LS :message-tags\r\n")
+                            .await;
+                    } else if trimmed.starts_with("CAP REQ ") {
+                        let req = trimmed
+                            .strip_prefix("CAP REQ ")
+                            .unwrap_or("")
+                            .trim_start_matches(':');
+                        let _ = write_half
+                            .write_all(format!(":irc.test CAP * ACK :{req}\r\n").as_bytes())
+                            .await;
+                    } else if trimmed == "CAP END" && !welcomed {
+                        welcomed = true;
+                        let _ = write_half
+                            .write_all(
+                                b":irc.test 001 ada :Welcome to irc.test\r\n:irc.test 376 ada :End of MOTD\r\n",
+                            )
+                            .await;
+                    }
+                }
+            });
+        });
+
+        (port, fingerprint, handle)
+    }
+
+    #[test]
+    fn invalid_ca_fingerprint_is_rejected() {
+        let client = ChannelsClient::new().unwrap();
+        let mut config = local_network_config(6697);
+        config.tls = true;
+        config.ca_fingerprint = Some("not-a-sha256-hex".to_owned());
+
+        let err = client.configure_networks(vec![config], vec![]).unwrap_err();
+        assert!(matches!(err, ChannelsError::InvalidCaFingerprint));
+        client.shutdown();
+    }
+
+    #[test]
+    fn pinned_ca_root_accepts_matching_tls_server() {
+        let (port, fingerprint, server_thread) =
+            spawn_tls_handshake_server(vec!["127.0.0.1".to_owned()]);
+        let observer = Arc::new(TestObserver::new());
+        let client = ChannelsClient::new().unwrap();
+        client.set_observer(Some(Box::new(SharedObserver(Arc::clone(&observer)))));
+
+        let mut config = local_network_config(port);
+        config.tls = true;
+        config.ca_fingerprint = Some(fingerprint);
+        client.configure_networks(vec![config], vec![]).unwrap();
+
+        observer.wait_until(|snap| {
+            snap.networks.iter().any(|net| {
+                net.id == "local"
+                    && matches!(net.status, IrcConnectionStatus::Connected { ref nick } if nick == "ada")
+            })
+        });
+
+        client.shutdown();
+        server_thread.join().unwrap();
+    }
+
+    /// The connection error after a pinned TLS handshake fails.
+    fn pinned_failure(port: u16, fingerprint: String) -> String {
+        let observer = Arc::new(TestObserver::new());
+        let client = ChannelsClient::new().unwrap();
+        client.set_observer(Some(Box::new(SharedObserver(Arc::clone(&observer)))));
+
+        let mut config = local_network_config(port);
+        config.tls = true;
+        config.ca_fingerprint = Some(fingerprint);
+        client.configure_networks(vec![config], vec![]).unwrap();
+
+        let snap = observer.wait_until(|snap| {
+            snap.networks.iter().any(|net| {
+                net.id == "local"
+                    && matches!(
+                        net.status,
+                        IrcConnectionStatus::Reconnecting { .. }
+                            | IrcConnectionStatus::Failed { .. }
+                    )
+            })
+        });
+        client.shutdown();
+        match &snap.networks[0].status {
+            IrcConnectionStatus::Reconnecting { error, .. }
+            | IrcConnectionStatus::Failed { error } => error.clone(),
+            other => panic!("not a failure: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn pinned_ca_root_rejects_different_root() {
+        let (port, _actual_fingerprint, server_thread) =
+            spawn_tls_handshake_server(vec!["127.0.0.1".to_owned()]);
+        let error = pinned_failure(port, "0".repeat(64));
+        assert!(error.contains("different root certificate"), "{error}");
+        server_thread.join().unwrap();
+    }
+
+    #[test]
+    fn pinned_ca_root_rejects_a_chain_without_its_root() {
+        let (port, fingerprint, server_thread) =
+            spawn_tls_server(vec!["127.0.0.1".to_owned()], false);
+        let error = pinned_failure(port, fingerprint);
+        assert!(error.contains("did not send a self-signed root"), "{error}");
+        server_thread.join().unwrap();
+    }
+
+    #[test]
+    fn pinned_ca_root_rejects_wrong_host() {
+        let (port, fingerprint, server_thread) =
+            spawn_tls_handshake_server(vec!["wrong.example.com".to_owned()]);
+        let error = pinned_failure(port, fingerprint);
+        assert!(!error.contains("root certificate"), "{error}");
+        server_thread.join().unwrap();
+    }
+
+    #[test]
+    fn sasl_failure_echoing_password_is_normalised_in_snapshot() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader as TokioBufReader};
+
+        let ca_key = rcgen::KeyPair::generate().unwrap();
+        let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+        ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let ca = ca_params.self_signed(&ca_key).unwrap();
+        let issuer = rcgen::Issuer::from_params(&ca_params, &ca_key);
+        let leaf_key = rcgen::KeyPair::generate().unwrap();
+        let leaf = rcgen::CertificateParams::new(vec!["127.0.0.1".to_owned()])
+            .unwrap()
+            .signed_by(&leaf_key, &issuer)
+            .unwrap();
+        let key_der = rustls::pki_types::PrivateKeyDer::Pkcs8(leaf_key.serialize_der().into());
+        let fingerprint: String = sha2::Sha256::digest(ca.der().as_ref())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+
+        let server_config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![leaf.der().clone(), ca.der().clone()], key_der)
+        .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_config));
+
+        let std_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = std_listener.local_addr().unwrap().port();
+        std_listener.set_nonblocking(true).unwrap();
+
+        let server_thread = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async move {
+                let listener = tokio::net::TcpListener::from_std(std_listener).unwrap();
+                let Ok((stream, _)) = listener.accept().await else {
+                    return;
+                };
+                let Ok(tls_stream) = acceptor.accept(stream).await else {
+                    return;
+                };
+                let (read_half, mut write_half) = tokio::io::split(tls_stream);
+                let mut reader = TokioBufReader::new(read_half);
+                let mut line = String::new();
+                let mut authed = false;
+                loop {
+                    line.clear();
+                    match reader.read_line(&mut line).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
+                    }
+                    let trimmed = line.trim_end_matches(['\r', '\n']);
+                    if trimmed == "CAP LS 302" {
+                        let _ = write_half
+                            .write_all(b":irc.test CAP * LS :sasl=PLAIN\r\n")
+                            .await;
+                    } else if trimmed.starts_with("CAP REQ ") {
+                        let req = trimmed
+                            .strip_prefix("CAP REQ ")
+                            .unwrap_or("")
+                            .trim_start_matches(':');
+                        let _ = write_half
+                            .write_all(format!(":irc.test CAP * ACK :{req}\r\n").as_bytes())
+                            .await;
+                    } else if trimmed == "AUTHENTICATE PLAIN" {
+                        let _ = write_half.write_all(b"AUTHENTICATE +\r\n").await;
+                    } else if trimmed.starts_with("AUTHENTICATE ") && !authed {
+                        authed = true;
+                        let _ = write_half
+                            .write_all(
+                                b":irc.test 904 ada :Authentication failed for super-secret-password\r\n",
+                            )
+                            .await;
+                    }
+                }
+            });
+        });
+
+        let observer = Arc::new(TestObserver::new());
+        let client = ChannelsClient::new().unwrap();
+        client.set_observer(Some(Box::new(SharedObserver(Arc::clone(&observer)))));
+
+        let mut config = local_network_config(port);
+        config.tls = true;
+        config.ca_fingerprint = Some(fingerprint);
+        config.sasl = Some(IrcSaslCredentials {
+            username: "ada".to_owned(),
+            password: "super-secret-password".to_owned(),
+        });
+        client.configure_networks(vec![config], vec![]).unwrap();
+
+        let snap = observer.wait_until(|snap| {
+            snap.buffers.iter().any(|buf| {
+                buf.key.network_id == "local"
+                    && buf.key.target == IrcTarget::Server
+                    && buf
+                        .lines
+                        .iter()
+                        .any(|line| line.kind == super::IrcLineKind::Error)
+            })
+        });
+
+        let server_buf = snap
+            .buffers
+            .iter()
+            .find(|buf| buf.key.network_id == "local" && buf.key.target == IrcTarget::Server)
+            .unwrap();
+        for line in &server_buf.lines {
+            assert!(
+                !line.plain_text.contains("super-secret-password"),
+                "password leaked into snapshot: {}",
+                line.plain_text
+            );
+        }
+        assert!(
+            server_buf
+                .lines
+                .iter()
+                .any(|line| line.plain_text == "The server did not accept the sign-in (904)")
+        );
+
+        client.shutdown();
+        server_thread.join().unwrap();
+    }
+}

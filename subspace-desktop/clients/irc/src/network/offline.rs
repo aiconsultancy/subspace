@@ -60,13 +60,13 @@ fn describe(command: &Command, name: &str) -> Option<Reply> {
             buffer: buffer.clone(),
             text: format!("Not connected to {name}"),
         },
-        Command::SendAll { buffer, id, .. } | Command::SendAllTogether { buffer, id, .. } => {
-            Reply::Event(refused_send(
-                buffer,
-                *id,
-                format!("Not connected to {name}"),
-            ))
-        }
+        Command::SendAll { buffer, id, .. }
+        | Command::SendAllTogether { buffer, id, .. }
+        | Command::SendText { buffer, id, .. } => Reply::Event(refused_send(
+            buffer,
+            *id,
+            format!("Not connected to {name}"),
+        )),
         Command::Join {
             network, channel, ..
         } => Reply::Error {
@@ -110,13 +110,13 @@ fn describe(command: &Command, name: &str) -> Option<Reply> {
 /// A command the runtime could not deliver to a network task.
 pub(crate) fn refuse_unrouted(command: &Command) -> Option<Update> {
     match command {
-        Command::SendAll { buffer, id, .. } | Command::SendAllTogether { buffer, id, .. } => {
-            Some(Update::Event(refused_send(
-                buffer,
-                *id,
-                "This IRC network is no longer available.".into(),
-            )))
-        }
+        Command::SendAll { buffer, id, .. }
+        | Command::SendAllTogether { buffer, id, .. }
+        | Command::SendText { buffer, id, .. } => Some(Update::Event(refused_send(
+            buffer,
+            *id,
+            "This IRC network is no longer available.".into(),
+        ))),
         _ => refuse_reaction(command),
     }
 }

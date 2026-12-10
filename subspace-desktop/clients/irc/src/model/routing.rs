@@ -19,6 +19,7 @@ impl Command {
             | Command::Say { buffer, .. }
             | Command::SendAll { buffer, .. }
             | Command::SendAllTogether { buffer, .. }
+            | Command::SendText { buffer, .. }
             | Command::Part { buffer, .. }
             | Command::Forget { buffer }
             | Command::LoadHistory { buffer, .. }

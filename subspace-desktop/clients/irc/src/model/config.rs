@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use super::NetworkId;
 
 /// SASL credentials. Only `PLAIN` and `EXTERNAL` are offered.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Sasl {
     pub username: String,
@@ -23,6 +23,19 @@ pub struct Sasl {
     /// settings file.
     #[serde(skip)]
     pub credential: Option<super::CredentialSource>,
+}
+
+impl std::fmt::Debug for Sasl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let password = if self.password.is_empty() { "" } else { "***" };
+        f.debug_struct("Sasl")
+            .field("username", &self.username)
+            .field("password", &password)
+            .field("password_file", &self.password_file)
+            .field("external", &self.external)
+            .field("credential", &self.credential)
+            .finish()
+    }
 }
 
 /// One network from `networks` in the Channels Space's settings file.
@@ -77,6 +90,12 @@ pub struct NetworkConfig {
     /// the owner configures the network again.
     #[serde(skip)]
     pub route: subspace_client_route::Route,
+    /// Replace SASL server text with fixed outcomes for secret-bearing clients.
+    #[serde(skip)]
+    pub normalise_sasl_outcomes: bool,
+    /// Owner-assigned identity for updates from this network task.
+    #[serde(skip)]
+    pub generation: u64,
 }
 
 pub(super) fn default_port() -> u16 {

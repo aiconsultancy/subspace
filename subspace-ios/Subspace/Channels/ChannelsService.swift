@@ -88,7 +88,7 @@ struct ChannelNetwork: Identifiable, Sendable, Equatable {
     var status: ChannelConnectionStatus
 }
 
-struct ChannelsSnapshot: Sendable, Equatable {
+struct ChannelSnapshot: Sendable, Equatable {
     var networks: [ChannelNetwork]
 }
 
@@ -98,7 +98,7 @@ protocol ChannelsService: AnyObject {
     // into this stream. Consumers always apply snapshots on the main actor.
     // The consumer needs the latest complete state, not an event backlog.
     // Adapters and fakes use bufferingNewest(1).
-    func snapshots() -> AsyncStream<ChannelsSnapshot>
+    func snapshots() -> AsyncStream<ChannelSnapshot>
     func send(_ text: String, to bufferID: String, replyTo: String?) async throws
     func addReaction(_ emoji: String, messageID: String, in bufferID: String) async throws
     func removeReaction(_ emoji: String, messageID: String, in bufferID: String) async throws

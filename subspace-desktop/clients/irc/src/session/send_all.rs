@@ -1,5 +1,5 @@
-//! `Command::SendAll`: every line is checked before any is written, and
-//! only once registered.
+//! `Command::SendAll`, `Command::SendAllTogether` and `Command::SendText`:
+//! every line is checked before any is written, and only once registered.
 
 use super::input::{Input, parse_input};
 use super::{Output, Session, commands, send};
@@ -7,12 +7,22 @@ use crate::model::{BufferKey, Command, Event, LineKind, SendResult};
 
 /// Why a `SendAll` waits for registration.
 pub(super) const NOT_REGISTERED: &str = "Not connected yet. Your message is kept.";
+/// Why a `SendText` has nothing to send.
+pub(super) const EMPTY_TEXT: &str = "There is no text to send.";
 /// Why a `SendAll` may have partly gone.
 pub(super) const WRITE_FAILED: &str = "Connection lost while sending; some lines may have gone. Check the channel before sending again.";
 
 enum SendLines<'a> {
     Separate(&'a [String]),
     Together(&'a [String], Option<&'a str>),
+    Text(LiteralText<'a>),
+}
+
+/// A `SendText`'s text, never read as a command.
+struct LiteralText<'a> {
+    text: &'a str,
+    action: bool,
+    reply: Option<&'a str>,
 }
 
 pub(super) fn command(session: &mut Session, command: Command, out: &mut Output) {
@@ -24,6 +34,21 @@ pub(super) fn command(session: &mut Session, command: Command, out: &mut Output)
             lines,
             reply_to,
         } => (buffer, *id, SendLines::Together(lines, reply_to.as_deref())),
+        Command::SendText {
+            buffer,
+            id,
+            text,
+            action,
+            reply_to,
+        } => (
+            buffer,
+            *id,
+            SendLines::Text(LiteralText {
+                text,
+                action: *action,
+                reply: reply_to.as_deref(),
+            }),
+        ),
         _ => return,
     };
     send_all(session, buffer, id, lines, out);
@@ -47,6 +72,7 @@ fn send_all(
         SendLines::Together(lines, reply) => {
             prepare_together(session, buffer, lines, reply, &mut prepared)
         }
+        SendLines::Text(text) => prepare_text(session, buffer, text, &mut prepared),
     });
     let sent = |result| Event::Sent {
         buffer: buffer.clone(),
@@ -92,6 +118,34 @@ fn prepare_all(
         prepared.send.extend(messages);
         Ok(())
     })
+}
+
+/// Literal text, never a command, checked and split as composer text is.
+fn prepare_text(
+    session: &mut Session,
+    buffer: &BufferKey,
+    LiteralText {
+        text,
+        action,
+        reply,
+    }: LiteralText<'_>,
+    prepared: &mut Output,
+) -> Result<(), String> {
+    let text = text.trim_end_matches(['\r', '\n']);
+    if text.is_empty() {
+        return Err(EMPTY_TEXT.into());
+    }
+    let kind = match action {
+        true => LineKind::Action,
+        false => LineKind::Privmsg,
+    };
+    send::check_inline_text(text, send::batches(session) && !action)?;
+    let messages = match reply {
+        Some(root) => send::reply_as(session, &buffer.target, root, (kind, text), prepared)?,
+        None => send::say(session, &buffer.target, kind, text, prepared)?,
+    };
+    prepared.send.extend(messages);
+    Ok(())
 }
 
 fn literal(line: &str) -> Result<String, String> {

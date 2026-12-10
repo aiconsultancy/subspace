@@ -5,17 +5,17 @@ import Foundation
 final class FakeChannelsService: ChannelsService {
     enum Failure: Error { case send }
 
-    private(set) var snapshot: ChannelsSnapshot
+    private(set) var snapshot: ChannelSnapshot
     var failSend = false
-    private var observers: [UUID: AsyncStream<ChannelsSnapshot>.Continuation] = [:]
+    private var observers: [UUID: AsyncStream<ChannelSnapshot>.Continuation] = [:]
 
-    init(snapshot: ChannelsSnapshot = FakeChannelsService.example) {
+    init(snapshot: ChannelSnapshot = FakeChannelsService.example) {
         self.snapshot = snapshot
     }
 
-    func snapshots() -> AsyncStream<ChannelsSnapshot> {
+    func snapshots() -> AsyncStream<ChannelSnapshot> {
         let id = UUID()
-        let (stream, continuation) = AsyncStream<ChannelsSnapshot>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let (stream, continuation) = AsyncStream<ChannelSnapshot>.makeStream(bufferingPolicy: .bufferingNewest(1))
         observers[id] = continuation
         continuation.yield(snapshot)
         continuation.onTermination = { [weak self] _ in
@@ -24,7 +24,7 @@ final class FakeChannelsService: ChannelsService {
         return stream
     }
 
-    func publish(_ snapshot: ChannelsSnapshot) {
+    func publish(_ snapshot: ChannelSnapshot) {
         self.snapshot = snapshot
         for observer in observers.values { observer.yield(snapshot) }
     }
@@ -122,7 +122,7 @@ final class FakeChannelsService: ChannelsService {
         }
     }
 
-    static var scrollExample: ChannelsSnapshot {
+    static var scrollExample: ChannelSnapshot {
         var snapshot = example
         snapshot.networks[0].buffers[0].lines = (1...60).map { number in
             ChannelLine(id: "history-\(number)", author: "Member",
@@ -142,7 +142,7 @@ final class FakeChannelsService: ChannelsService {
         }
     }
 
-    static let example = ChannelsSnapshot(networks: [
+    static let example = ChannelSnapshot(networks: [
         ChannelNetwork(id: "example", name: "example.test", buffers: [
             ChannelBuffer(key: ChannelBufferKey(networkID: "example", kind: .channel, name: "#general"), unread: 3, mentions: 1, lines: [
                 ChannelLine(id: "welcome", author: "Member", runs: [
