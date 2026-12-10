@@ -123,28 +123,47 @@ class CaptureChecks(unittest.TestCase):
 
     def test_orientation_check_rejects_wrong_shape(self):
         with patch.object(capture, "image_dimensions", return_value=(400, 800)):
-            with self.assertRaisesRegex(RuntimeError, "landscape"):
-                capture.verify_orientation(Path("ipad.png"), "ipad")
+            with self.assertRaisesRegex(RuntimeError, "landscapeLeft PNG is not landscape"):
+                capture.verify_orientation(Path("ipad.png"), "landscapeLeft")
         with patch.object(capture, "image_dimensions", return_value=(800, 400)):
-            with self.assertRaisesRegex(RuntimeError, "portrait"):
-                capture.verify_orientation(Path("iphone.png"), "iphone")
+            with self.assertRaisesRegex(RuntimeError, "portrait PNG is not portrait"):
+                capture.verify_orientation(Path("iphone.png"), "portrait")
 
     def test_rotation_strips_exif_again_before_later_resizing(self):
         with patch.object(capture, "strip_png_exif") as strip, \
-                patch.object(capture, "image_dimensions", side_effect=[(1000, 2000), (2000, 1000)]), \
+                patch.object(capture, "image_dimensions", return_value=(2000, 1000)), \
                 patch.object(capture.subprocess, "run"):
-            capture.normalise_orientation(Path("ipad.png"), "ipad")
+            capture.normalise_orientation(Path("ipad.png"), "landscapeLeft")
             self.assertEqual(strip.call_count, 2)
 
-    def test_rotation_passes_the_expected_sips_arguments(self):
+    def test_rotation_follows_the_reported_orientation(self):
+        expected = {"landscapeLeft": "270", "landscapeRight": "90"}
+        for orientation, degrees in expected.items():
+            with self.subTest(orientation=orientation), \
+                    patch.object(capture, "strip_png_exif"), \
+                    patch.object(capture, "image_dimensions", return_value=(2000, 1000)), \
+                    patch.object(capture.subprocess, "run") as run:
+                capture.normalise_orientation(Path("ipad.png"), orientation)
+                run.assert_called_once_with(
+                    ["sips", "--rotate", degrees, "ipad.png"],
+                    check=True, capture_output=True, text=True,
+                )
+
+    def test_portrait_capture_is_not_rotated_and_unknown_orientation_fails(self):
         with patch.object(capture, "strip_png_exif"), \
-                patch.object(capture, "image_dimensions", side_effect=[(1000, 2000), (2000, 1000)]), \
+                patch.object(capture, "image_dimensions", return_value=(1000, 2000)), \
                 patch.object(capture.subprocess, "run") as run:
-            capture.normalise_orientation(Path("ipad.png"), "ipad")
-            run.assert_called_once_with(
-                ["sips", "--rotate", "270", "ipad.png"],
-                check=True, capture_output=True, text=True,
-            )
+            capture.normalise_orientation(Path("iphone.png"), "portrait")
+            run.assert_not_called()
+        with self.assertRaisesRegex(RuntimeError, "Unknown device orientation"):
+            capture.normalise_orientation(Path("iphone.png"), "portraitUpsideDown")
+
+    def test_rotated_capture_that_is_still_portrait_fails_the_aspect_check(self):
+        with patch.object(capture, "strip_png_exif"), \
+                patch.object(capture, "image_dimensions", return_value=(1000, 2000)), \
+                patch.object(capture.subprocess, "run"):
+            with self.assertRaisesRegex(RuntimeError, "landscapeRight PNG is not landscape"):
+                capture.normalise_orientation(Path("ipad.png"), "landscapeRight")
 
 
 AREAS = ["App", "Core", "Pairing", "Network", "Issues", "Channels", "Settings"]

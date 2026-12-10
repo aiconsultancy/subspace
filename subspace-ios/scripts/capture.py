@@ -13,6 +13,10 @@ import tempfile
 from typing import Any, Dict, List, Optional, Tuple
 
 MAX_WIDTH_PX = 1600
+ORIENTATION_ATTACHMENT = "capture-orientation"
+CAPTURE_ORIENTATION = {"iphone": "portrait", "ipad": "landscapeLeft"}
+# The simulator's screenshot buffer is portrait; `sips --rotate` turns it to the device orientation.
+ROTATION_DEGREES = {"portrait": None, "landscapeLeft": 270, "landscapeRight": 90}
 spec = importlib.util.spec_from_file_location("simulator_destination", Path(__file__).with_name("simulator-destination.py"))
 if spec is None or spec.loader is None:
     raise RuntimeError("Cannot load simulator destination helpers")
@@ -97,12 +101,12 @@ def image_dimensions(path: Path) -> Tuple[int, int]:
     return int(width.group(1)), int(height.group(1))
 
 
-def verify_orientation(path: Path, device_label: str) -> None:
+def verify_orientation(path: Path, orientation: str) -> None:
     width, height = image_dimensions(path)
-    if device_label == "ipad" and width <= height:
-        raise RuntimeError(f"iPad PNG is not landscape: {path}")
-    if device_label == "iphone" and height <= width:
-        raise RuntimeError(f"iPhone PNG is not portrait: {path}")
+    if orientation.startswith("landscape") and width <= height:
+        raise RuntimeError(f"{orientation} PNG is not landscape: {path}")
+    if orientation == "portrait" and height <= width:
+        raise RuntimeError(f"portrait PNG is not portrait: {path}")
 
 
 def strip_png_exif(path: Path) -> None:
@@ -123,14 +127,16 @@ def strip_png_exif(path: Path) -> None:
     path.write_bytes(b"".join(chunks))
 
 
-def normalise_orientation(path: Path, device_label: str) -> None:
+def normalise_orientation(path: Path, orientation: str) -> None:
+    if orientation not in ROTATION_DEGREES:
+        raise RuntimeError(f"Unknown device orientation: {orientation!r}")
     strip_png_exif(path)
-    width, height = image_dimensions(path)
-    if device_label == "ipad" and width < height:
-        subprocess.run(["sips", "--rotate", "270", str(path)], check=True, capture_output=True, text=True)
+    degrees = ROTATION_DEGREES[orientation]
+    if degrees is not None:
+        subprocess.run(["sips", "--rotate", str(degrees), str(path)], check=True, capture_output=True, text=True)
         # sips writes EXIF orientation again; resizing must not apply it twice.
         strip_png_exif(path)
-    verify_orientation(path, device_label)
+    verify_orientation(path, orientation)
 
 
 def downscale_if_needed(path: Path) -> None:
@@ -154,6 +160,7 @@ def capture_device(
     udid: str,
     initial_state: str,
     appearance: str,
+    orientation: str,
     only_args: List[str],
     work_dir: Path,
 ) -> List[Path]:
@@ -219,6 +226,7 @@ def capture_device(
         ]
         env = os.environ.copy()
         env["TEST_RUNNER_SUBSPACE_CAPTURE_DEVICE"] = device_label
+        env["TEST_RUNNER_SUBSPACE_CAPTURE_ORIENTATION"] = orientation
         subprocess.run(cmd, cwd=ios_root, env=env, check=True)
 
         subprocess.run(
@@ -241,12 +249,19 @@ def capture_device(
         manifest = json.loads(manifest_path.read_text())
 
         written: List[Path] = []
+        reports = 0
         for test_entry in manifest:
             for attachment in test_entry.get("attachments", []):
                 exported_name = attachment.get("exportedFileName")
                 if not exported_name:
                     continue
                 src = export_dir / exported_name
+                if shot_name(attachment) == ORIENTATION_ATTACHMENT:
+                    reported = src.read_text().strip()
+                    if reported != orientation:
+                        raise RuntimeError(f"Device reported {reported!r}, expected {orientation!r}")
+                    reports += 1
+                    continue
                 if src.suffix.lower() != ".png" or not src.is_file():
                     continue
                 name = shot_name(attachment)
@@ -254,10 +269,12 @@ def capture_device(
                 if dest.exists():
                     raise RuntimeError(f"Duplicate screenshot name: {dest.name}")
                 shutil.copy2(src, dest)
-                normalise_orientation(dest, device_label)
+                normalise_orientation(dest, orientation)
                 downscale_if_needed(dest)
-                verify_orientation(dest, device_label)
+                verify_orientation(dest, orientation)
                 written.append(dest)
+        if not reports:
+            raise RuntimeError(f"No orientation reported for {device_label}.")
         if not written:
             raise RuntimeError(f"No PNG screenshots exported for {device_label}.")
         return written
@@ -344,6 +361,7 @@ def main() -> int:
                 udid=udid,
                 initial_state=state,
                 appearance=appearance,
+                orientation=CAPTURE_ORIENTATION[label],
                 only_args=only_args,
                 work_dir=work_dir,
             )
