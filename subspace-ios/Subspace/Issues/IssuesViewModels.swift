@@ -185,6 +185,10 @@ public final class IssuesListViewModel {
                 status = .idle
             }
         } catch let error as IssueServiceError {
+            if error == .failure(.deviceRevoked) {
+                handleDeviceRevoked()
+                return
+            }
             guard revision == listRevision else { return }
             applyReadError(error)
         } catch {
@@ -274,6 +278,8 @@ public final class IssuesListViewModel {
             {
                 groups[targetIndex].more = .unread
             }
+        } catch let error as IssueServiceError where error == .failure(.deviceRevoked) {
+            handleDeviceRevoked()
         } catch {
             guard revision == listRevision else { return }
             if let targetIndex = groups.firstIndex(where: { $0.key == groupKey }) {
@@ -316,6 +322,8 @@ public final class IssuesListViewModel {
             if let targetIndex = groups.firstIndex(where: { $0.key == groupKey }) {
                 groups[targetIndex].more = group.rows.isEmpty ? .unread : .available
             }
+        } catch let error as IssueServiceError where error == .failure(.deviceRevoked) {
+            handleDeviceRevoked()
         } catch {
             guard revision == listRevision else { return }
             if let targetIndex = groups.firstIndex(where: { $0.key == groupKey }) {
@@ -351,6 +359,8 @@ public final class IssuesListViewModel {
             } catch .notFound(let missingID) as IssueServiceError {
                 cachedDetailsById.removeValue(forKey: missingID)
                 removeRowFromGroups(issueId: missingID)
+            } catch IssueServiceError.failure(.deviceRevoked) {
+                handleDeviceRevoked()
             } catch {
                 // Transient failure during a background live hint leaves existing content intact.
             }
@@ -571,5 +581,21 @@ public final class IssuesListViewModel {
             hasLoadedContent = false
             status = .failed(failure)
         }
+    }
+
+    private func handleDeviceRevoked() {
+        listRevision += 1
+        groups = []
+        projects = []
+        assignees = []
+        currentUser = nil
+        quickJumpRemoteMatches = nil
+        cachedDetailsById.removeAll()
+        for model in detailViewModelsById.values { model.invalidateForRevocation() }
+        detailViewModelsById.removeAll()
+        activeDetailViewModelStorage = nil
+        selectedIssueID = nil
+        hasLoadedContent = false
+        status = .failed(.deviceRevoked)
     }
 }

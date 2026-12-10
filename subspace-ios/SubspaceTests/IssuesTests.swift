@@ -50,6 +50,22 @@ private final class DelayedListService: IssuesService, @unchecked Sendable {
 
 @MainActor
 final class IssuesTests: XCTestCase {
+    func testRevokedDuringLiveReadClearsContent() async {
+        let service = FakeIssuesService.sample()
+        let list = IssuesListViewModel(service: service)
+        await list.load()
+        let detail = list.detailViewModel(for: "issue-sub-101")
+        await detail.load()
+        service.setNextReadFailure(.deviceRevoked)
+        await list.handleLiveEvent(.issueChanged(IssueChangedEvent(
+            projectKey: "SUB", issueId: "issue-sub-101", identifier: "SUB-101", version: 4
+        )))
+        XCTAssertEqual(list.fullScreenFailure, .deviceRevoked)
+        XCTAssertTrue(list.groups.isEmpty)
+        XCTAssertNil(list.cachedDetail(for: "issue-sub-101"))
+    }
+
+
     func testSwitchingIssuesRestoresEditAndCommentDrafts() async {
         let service = FakeIssuesService.sample()
         let list = IssuesListViewModel(service: service)

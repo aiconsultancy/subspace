@@ -183,6 +183,18 @@ public final class IssueDetailViewModel {
         writeErrorMessage = nil
     }
 
+    func invalidateForRevocation() {
+        detail = nil
+        draftTitle = ""
+        draftDescription = ""
+        draftStateId = ""
+        draftAssigneeId = nil
+        commentDraft = ""
+        editBase = nil
+        isEditing = false
+        status = .failed(.deviceRevoked)
+    }
+
     /// Saves edits to the issue's title, description, state and assignee.
     /// Never reports success before the service confirms the write.
     /// On a stale-version conflict, reloads the issue while keeping the user's unsent drafts.
