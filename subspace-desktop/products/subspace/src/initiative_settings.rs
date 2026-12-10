@@ -149,11 +149,6 @@ impl Page {
         if self.busy.is_some() {
             return;
         }
-        let recovering = self.reload_needed;
-        let edited = match &self.screen {
-            Screen::Detail { id, .. } if recovering => Some(id.clone()),
-            _ => None,
-        };
         self.screen = Screen::List;
         self.catalogue = None;
         self.catalogue_stale = false;
@@ -171,11 +166,7 @@ impl Page {
         self.run(
             "Loading initiatives…",
             Catalogue::load,
-            move |_, cx| {
-                if recovering {
-                    refresh_after_reload(edited.as_deref(), cx);
-                }
-            },
+            |_, cx| refresh_after_reload(None, cx),
             |page, catalogue, _| page.catalogue = Some(catalogue),
             cx,
         );
@@ -195,13 +186,24 @@ impl Page {
         };
         self.run(
             "Loading initiative…",
-            move |client| client.initiative_settings(&id),
-            move |(initiative, _), cx| {
+            move |client| {
+                let detail = client.initiative_settings(&id)?;
+                let fleets = refresh_spaces
+                    .then(|| client.settings_fleets())
+                    .transpose()?;
+                Ok((detail, fleets))
+            },
+            move |((initiative, _), _), cx| {
                 if refresh_spaces {
                     refresh_after_reload(Some(&initiative.id), cx);
                 }
             },
-            move |page, result, _| {
+            move |page, (result, fleets), _| {
+                if let Some(fleets) = fleets
+                    && let Some(catalogue) = &mut page.catalogue
+                {
+                    catalogue.fleets = fleets;
+                }
                 page.catalogue_stale |= refresh_spaces;
                 page.remember(&result.0);
                 if let Screen::Detail { data, .. } = &mut page.screen {
@@ -307,8 +309,15 @@ fn refresh_assignments(cx: &mut App) {
 }
 
 fn refresh_after_reload(initiative: Option<&str>, cx: &mut App) {
-    refresh_assignments(cx);
+    let catalogue = Catalog::shared(cx);
+    let initiative = initiative.map(str::to_owned).or_else(|| {
+        catalogue
+            .read(cx)
+            .selected()
+            .map(|selected| selected.id.clone())
+    });
+    catalogue.update(cx, Catalog::refresh_after_edit);
     if let Some(initiative) = initiative {
-        repositories::refresh_after_edit(initiative, cx);
+        repositories::refresh_after_edit(&initiative, cx);
     }
 }
