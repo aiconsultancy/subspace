@@ -291,12 +291,15 @@ final class NetworkModeTests: XCTestCase {
     }
 
     @MainActor
-    func testCancelledRefreshDoesNotPublishOrCacheFallback() async {
+    func testCancelledRefreshDoesNotPublishOrCacheFallback() async throws {
         let irc = RouteTarget.irc(id: "fleet", host: "irc.example.com", port: 6697, tls: true)
-        let prober = SuspendingProber()
+        let node = FakeEmbeddedNode(initialJoined: true)
+        let rawEndpoint = await node.snapshot().endpoint
+        let endpoint = try XCTUnwrap(rawEndpoint)
+        let prober = SuspendingProber(afterSuspension: .unreachable(.connect))
         let controller = NetworkController(
             store: UserDefaultsNetworkModeStore(defaults: defaults, key: "mode"),
-            embeddedNode: FakeEmbeddedNode(initialJoined: true),
+            embeddedNode: node,
             prober: prober,
             pathMonitor: FakeNetworkPathMonitor(),
             targetsProvider: { [irc] },
@@ -306,11 +309,14 @@ final class NetworkModeTests: XCTestCase {
         await prober.waitUntilSuspended()
         refresh.cancel()
         await refresh.value
-        XCTAssertEqual(controller.routes[irc], .existingNetwork)
+        XCTAssertTrue(controller.routes.values.isEmpty, "A cancelled refresh published \(controller.routes.values)")
         XCTAssertEqual(controller.effectiveMode, .automaticExisting)
-        await prober.resume(with: .reachable)
+
+        // Had the cancelled probe been published or cached, the working connection would stay pinned to it.
         await controller.refresh()
-        XCTAssertEqual(controller.routes[irc], .existingNetwork)
+        XCTAssertEqual(controller.routes[irc], .embedded(endpoint))
+        XCTAssertEqual(controller.effectiveMode, .automaticEmbedded)
+        await prober.resume(with: .reachable)
         controller.stopMonitoring()
     }
 
@@ -939,6 +945,11 @@ private actor SuspendingProber: NetworkProbing {
     private var continuation: CheckedContinuation<ProbeOutcome, Never>?
     private var waitContinuation: CheckedContinuation<Void, Never>?
     private var hasSuspended = false
+    private let afterSuspension: ProbeOutcome
+
+    init(afterSuspension: ProbeOutcome = .reachable) {
+        self.afterSuspension = afterSuspension
+    }
 
     func waitUntilSuspended() async {
         if continuation != nil {
@@ -956,7 +967,7 @@ private actor SuspendingProber: NetworkProbing {
     }
 
     func probe(_ target: RouteTarget) async -> ProbeOutcome {
-        if hasSuspended { return .reachable }
+        if hasSuspended { return afterSuspension }
         hasSuspended = true
         return await withCheckedContinuation { cont in
             continuation = cont
