@@ -1,5 +1,6 @@
 use super::server_name;
 use rustls::pki_types::ServerName;
+use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use subspace_proxy_fixture::{tls_destination, tls_destination_with_root};
 
@@ -75,6 +76,29 @@ async fn a_genuine_pinned_root_does_not_vouch_for_a_leaf_it_did_not_sign() {
         )
         .unwrap_err();
     assert_eq!(super::root_error(&error), None);
+}
+
+#[tokio::test]
+async fn a_pinned_certificate_that_is_not_a_root_is_a_mismatch() {
+    let destination = tls_destination_with_root("127.0.0.1", None).await;
+    let fingerprint: String = Sha256::digest(&destination.leaf_der)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let pin = crate::PrivateCa::from_fingerprint(&fingerprint).unwrap();
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let verifier = super::server_verifier(Some(&pin), Vec::new(), provider).unwrap();
+    let name = super::server_name("127.0.0.1").unwrap();
+    let error = verifier
+        .verify_server_cert(
+            &destination.leaf_der,
+            &[],
+            &name,
+            &[],
+            rustls::pki_types::UnixTime::now(),
+        )
+        .unwrap_err();
+    assert_eq!(super::root_error(&error), Some(super::RootError::Mismatch));
 }
 
 #[test]

@@ -113,11 +113,12 @@ impl ServerCertVerifier for PresentedRootVerifier {
             .find(|(_, digest)| **digest == self.fingerprint)
             .map(|(cert, _)| *cert);
         let Some(root) = pinned.filter(|cert| is_self_signed_root(cert)) else {
-            let error = if presented.iter().any(|cert| is_self_signed_root(cert)) {
-                RootError::Mismatch
-            } else {
-                RootError::Missing
-            };
+            let error =
+                if pinned.is_some() || presented.iter().any(|cert| is_self_signed_root(cert)) {
+                    RootError::Mismatch
+                } else {
+                    RootError::Missing
+                };
             return Err(rustls::Error::Other(rustls::OtherError(Arc::new(error))));
         };
         let mut store = rustls::RootCertStore::empty();
