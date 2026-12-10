@@ -1,0 +1,10 @@
+{
+  "title": "Pairing: unpaired start",
+  "description": "The pairing screen offers Scan QR code and Paste link. iPhone (left) and iPad in landscape (right), fixture data only.",
+  "background": "#f3f5f8",
+  "panels": [
+    {
+      "image": "pair-pairing-unpaired.png"
+    }
+  ]
+}
