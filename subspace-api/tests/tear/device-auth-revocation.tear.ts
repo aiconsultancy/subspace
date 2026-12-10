@@ -8,8 +8,10 @@
  * device tokens with fresh and repeated `jti` values, revokes devices while other actions run,
  * and moves the clock past token expiry. Its invariants are facts the API promises rather than a
  * second implementation of its policy: an invite pairs one device, a certificate is registered
- * once, a `jti` is accepted once, and a revoked device takes every descendant and pending invite
- * it issued with it.
+ * once, a `jti` is accepted once, a revoked device takes every descendant and pending invite it
+ * issued with it and then refuses every token, and no expired token is accepted. Verification is
+ * offered for recently revoked devices and for tokens minted before the clock moved, so those
+ * last two invariants are exercised rather than vacuous.
  */
 import { assert, choice, host, test, type Choice, type VirtualHostClock } from "@anomaly/tear/mbt";
 import { createHash, createPrivateKey, createPublicKey, type KeyObject } from "node:crypto";
@@ -137,6 +139,7 @@ interface App {
   readonly dbNow: number;
   offsetMs: number;
   nextId: number;
+  staleSeq: number;
   invites: (SessionInvite | null)[];
   devices: (SessionDevice | null)[];
   tokens: Map<string, { readonly token: string; readonly expMs: number }>;
@@ -152,7 +155,8 @@ type Action =
       readonly mode: "fresh" | "last";
     }
   | { readonly op: "revoke"; readonly device: number }
-  | { readonly op: "advance"; readonly ms: number };
+  | { readonly op: "advance"; readonly ms: number }
+  | { readonly op: "verifyStale"; readonly device: number };
 
 type Reply =
   | {
@@ -306,6 +310,7 @@ const hostApp = host<App, Action, Reply, Snapshot>({
       dbNow: now,
       offsetMs: 0,
       nextId: 1,
+      staleSeq: 0,
       invites: [],
       devices: [{ id: rootDeviceId, fingerprint: keys[0]!.fingerprint, key: 0, invite: null }],
       tokens: new Map(),
@@ -323,6 +328,8 @@ const hostApp = host<App, Action, Reply, Snapshot>({
         return revoke(app, action);
       case "advance":
         return advance(app, action);
+      case "verifyStale":
+        return verifyStale(app, action);
     }
   },
   async observe(app) {
@@ -500,6 +507,58 @@ async function redeem(app: App, action: Extract<Action, { op: "redeem" }>): Prom
   };
 }
 
+async function checkDeviceToken(
+  app: App,
+  deviceIndex: number,
+  jti: string,
+  mode: "fresh" | "last",
+  token: string,
+  expMs: number,
+): Promise<Reply> {
+  const device = app.devices[deviceIndex] ?? null;
+  const nowMs = Date.now();
+  const store = keyTokenStoreSqlite(app.db);
+  const buggyStore =
+    app.bug === "allow-jti-replay"
+      ? {
+          ...store,
+          // The token is still recorded, but a second use is announced as accepted.
+          claim: (claim: { credentialId: string; jti: string; expiresAt: Date }) =>
+            claimTokenSqlite(app.db, claim).pipe(Effect.as("accepted" as const)),
+        }
+      : app.bug === "accept-revoked-device-token"
+        ? {
+            ...store,
+            // A revoked credential is announced as active, so its still-valid token verifies.
+            findCredentials: (fingerprint: string) =>
+              store
+                .findCredentials(fingerprint)
+                .pipe(
+                  Effect.flatMap((rows) =>
+                    rows.length > 0
+                      ? Effect.succeed(rows)
+                      : store.findRevokedCredentials(fingerprint),
+                  ),
+                ),
+          }
+        : store;
+  const result = await run(Effect.result(verifyKeyTokenWith(buggyStore, token, policy)));
+  const accepted = Result.isSuccess(result);
+  return {
+    op: "verify",
+    device: deviceIndex,
+    jti,
+    mode,
+    accepted,
+    reason: accepted
+      ? "accepted"
+      : problemType(Result.isFailure(result) ? result.failure : undefined),
+    fingerprint: accepted && device ? device.fingerprint : null,
+    expMs,
+    nowMs,
+  };
+}
+
 async function verify(app: App, action: Extract<Action, { op: "verify" }>): Promise<Reply> {
   const device = app.devices[action.device] ?? null;
   const key = device ? keys[device.key] : undefined;
@@ -515,8 +574,7 @@ async function verify(app: App, action: Extract<Action, { op: "verify" }>): Prom
       expMs: 0,
       nowMs: app.dbNow,
     };
-  const nowMs = Date.now();
-  const issuedAt = Math.floor(nowMs / 1000);
+  const issuedAt = Math.floor(Date.now() / 1000);
   const tokenKey = `${action.device}:${action.jti}`;
   const stored = app.tokens.get(tokenKey);
   const token =
@@ -530,30 +588,7 @@ async function verify(app: App, action: Extract<Action, { op: "verify" }>): Prom
   const expMs =
     stored && action.mode === "last" ? stored.expMs : (issuedAt + tokenLifetimeSeconds) * 1000;
   app.tokens.set(tokenKey, { token, expMs });
-  const store =
-    app.bug === "allow-jti-replay"
-      ? {
-          ...keyTokenStoreSqlite(app.db),
-          // The token is still recorded, but a second use is announced as accepted.
-          claim: (claim: { credentialId: string; jti: string; expiresAt: Date }) =>
-            claimTokenSqlite(app.db, claim).pipe(Effect.as("accepted" as const)),
-        }
-      : keyTokenStoreSqlite(app.db);
-  const result = await run(Effect.result(verifyKeyTokenWith(store, token, policy)));
-  const accepted = Result.isSuccess(result);
-  return {
-    op: "verify",
-    device: action.device,
-    jti: action.jti,
-    mode: action.mode,
-    accepted,
-    reason: accepted
-      ? "accepted"
-      : problemType(Result.isFailure(result) ? result.failure : undefined),
-    fingerprint: accepted ? device.fingerprint : null,
-    expMs,
-    nowMs,
-  };
+  return checkDeviceToken(app, action.device, action.jti, action.mode, token, expMs);
 }
 
 async function revokeDevice(app: App, deviceIndex: number): Promise<Reply> {
@@ -600,6 +635,41 @@ async function revokeDevice(app: App, deviceIndex: number): Promise<Reply> {
 const revoke = (app: App, action: Extract<Action, { op: "revoke" }>) =>
   revokeDevice(app, action.device);
 
+/**
+ * Mints a token, advances past its expiry, then verifies it. A verifier that ignores `exp` accepts
+ * a token this model has already recorded as expired; the real one refuses it.
+ */
+async function verifyStale(
+  app: App,
+  action: Extract<Action, { op: "verifyStale" }>,
+): Promise<Reply> {
+  const device = app.devices[action.device] ?? null;
+  const key = device ? keys[device.key] : undefined;
+  if (!device || !key)
+    return {
+      op: "verify",
+      device: action.device,
+      jti: "missing",
+      mode: "last",
+      accepted: false,
+      reason: "missing",
+      fingerprint: null,
+      expMs: 0,
+      nowMs: app.dbNow,
+    };
+  const jti = `stale-${app.staleSeq}`;
+  app.staleSeq += 1;
+  const issuedAt = Math.floor(Date.now() / 1000);
+  const expMs = (issuedAt + tokenLifetimeSeconds) * 1000;
+  const token = await deviceToken(key, audience, {
+    issuedAt,
+    lifetime: tokenLifetimeSeconds,
+    claims: { jti },
+  });
+  await advance(app, { op: "advance", ms: advanceMs });
+  return checkDeviceToken(app, action.device, jti, "last", token, expMs);
+}
+
 /** Moves the virtual clock, and ages pending invites the way the database's clock would. */
 async function advance(app: App, action: Extract<Action, { op: "advance" }>): Promise<Reply> {
   app.offsetMs += action.ms;
@@ -637,11 +707,15 @@ function closure(
 const byDevice = (snapshot: Snapshot, fingerprint: string) =>
   snapshot.devices.find((device) => device.fingerprint === fingerprint);
 
-const deviceChoices = (state: State, snapshot: Snapshot) =>
+const activeDeviceChoices = (state: State, snapshot: Snapshot) =>
   state.devices.flatMap((device, index) => {
     const stored = device ? byDevice(snapshot, device.fingerprint) : undefined;
     return stored && !stored.revoked ? [index] : [];
   });
+
+/** Recently seen devices, revoked or not, so verification keeps testing withdrawal. */
+const recentDeviceChoices = (state: State) =>
+  state.devices.flatMap((device, index) => (device ? [index] : [])).slice(-4);
 
 export default test<Action, State, { api: typeof hostApp }>({
   id: "device-auth-revocation",
@@ -663,22 +737,25 @@ export default test<Action, State, { api: typeof hostApp }>({
       .map((invite, index) => ({ invite, index }))
       .filter((entry): entry is { invite: InviteState; index: number } => entry.invite !== null)
       .slice(-3);
-    const devices = deviceChoices(w.state, w.snapshots.api).slice(-4);
+    const activeDevices = activeDeviceChoices(w.state, w.snapshots.api).slice(-4);
+    const verifyDevices = recentDeviceChoices(w.state);
 
     actions.push(choice({ op: "issue", byMember: true, device: null }, 2));
-    for (const device of devices) actions.push(choice({ op: "issue", byMember: false, device }));
+    for (const device of activeDevices)
+      actions.push(choice({ op: "issue", byMember: false, device }));
     for (const { index } of invites)
       for (let key = 0; key < keyCount; key += 1)
         actions.push(choice({ op: "redeem", invite: index, key }, 2));
-    for (const device of devices) {
+    for (const device of verifyDevices) {
       for (const jti of ["j1", "j2"])
         actions.push(choice({ op: "verify", device, jti, mode: "fresh" }, 2));
       for (const jti of ["j1", "j2"])
         if (w.apps.api.tokens.has(`${device}:${jti}`))
           actions.push(choice({ op: "verify", device, jti, mode: "last" }, 2));
-      actions.push(choice({ op: "revoke", device }));
+      actions.push(choice({ op: "verifyStale", device }, 2));
     }
-    actions.push(choice({ op: "advance", ms: advanceMs }));
+    for (const device of activeDevices) actions.push(choice({ op: "revoke", device }));
+    actions.push(choice({ op: "advance", ms: advanceMs }, 2));
     return actions;
   },
   act(w, action) {
