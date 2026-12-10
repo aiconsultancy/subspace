@@ -30,13 +30,16 @@ impl Pairing {
     fn is_current(&self, scope: &Scope) -> bool {
         self.scope.as_ref() == Some(scope) && signed_in_generation() == Some(scope.account)
     }
+}
 
-    fn ship(&self, address: &str) -> Option<&OpenCodePairingShip> {
-        let origin = Url::parse(address).ok()?.origin();
-        self.ships
-            .iter()
-            .find(|ship| Url::parse(&ship.origin).is_ok_and(|url| url.origin() == origin))
-    }
+fn ship_at_origin<'a>(
+    ships: &'a [OpenCodePairingShip],
+    address: &str,
+) -> Option<&'a OpenCodePairingShip> {
+    let origin = Url::parse(address).ok()?.origin();
+    ships
+        .iter()
+        .find(|ship| Url::parse(&ship.origin).is_ok_and(|url| url.origin() == origin))
 }
 
 pub(crate) fn refresh(board: &mut WebBoard, fleet: Option<&str>, cx: &mut Context<WebBoard>) {
@@ -141,7 +144,7 @@ pub(crate) fn crew(
         return None;
     }
     let origin = ship_origin?;
-    let ship = pairing.ship(origin)?;
+    let ship = ship_at_origin(&pairing.ships, origin)?;
     if ship.crew.is_empty() {
         return None;
     }
@@ -204,28 +207,27 @@ mod tests {
 
     #[test]
     fn crew_is_scoped_to_the_selected_ship() {
-        let pairing = Pairing {
-            ships: [
-                ("Atlas", "https://atlas.example.test", "Aster"),
-                ("Beacon", "https://beacon.example.test", "Birch"),
-            ]
-            .into_iter()
-            .map(|(name, origin, member)| OpenCodePairingShip {
-                name: name.into(),
-                origin: origin.into(),
-                crew: vec![member.into()],
-            })
-            .collect(),
-            ..Pairing::default()
-        };
+        let ships = [
+            ("Atlas", "https://atlas.example.test", "Aster"),
+            ("Beacon", "https://beacon.example.test", "Birch"),
+        ]
+        .map(|(name, origin, member)| OpenCodePairingShip {
+            name: name.into(),
+            origin: origin.into(),
+            crew: vec![member.into()],
+        });
         assert_eq!(
-            pairing.ship("https://atlas.example.test/").unwrap().crew,
+            ship_at_origin(&ships, "https://atlas.example.test/")
+                .unwrap()
+                .crew,
             ["Aster"]
         );
         assert_eq!(
-            pairing.ship("https://beacon.example.test").unwrap().crew,
+            ship_at_origin(&ships, "https://beacon.example.test")
+                .unwrap()
+                .crew,
             ["Birch"]
         );
-        assert!(pairing.ship("https://unavailable.example.test").is_none());
+        assert!(ship_at_origin(&ships, "https://unavailable.example.test").is_none());
     }
 }
