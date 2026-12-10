@@ -86,12 +86,13 @@ extension PairingModel {
     /// record (and with it the raw invite). A failed deletion keeps a retryable cleanup state.
     func concludePendingRecord(
         _ record: PendingPairingRecord,
+        conclusion: PendingConclusion,
         notice: PairingNotice?,
         inviteUnusable: Bool,
         token: UUID
     ) async {
         var concluded = record
-        concluded.identity.concluded = true
+        concluded.identity.conclusion = conclusion
         try? store.savePendingRecord(concluded)
         await runCleanup(
             PendingCleanup(
@@ -110,7 +111,7 @@ extension PairingModel {
     /// An attempt is over once it is marked so, or once its key is the confirmed key or listed as
     /// abandoned, which covers a marker that could not be saved.
     func isConcluded(_ record: PendingPairingRecord) -> Bool {
-        if record.identity.concluded {
+        if record.identity.conclusion != nil {
             return true
         }
         let reference = record.identity.deviceKey.keyReference
@@ -148,10 +149,28 @@ extension PairingModel {
                 pairedAt: wallClock.now()
             )
             let previousConfirmed = try? store.loadConfirmedIdentity()
+            let replacedKey = previousConfirmed.map(\.deviceKey.keyReference)
+                .flatMap { $0 == confirmed.deviceKey.keyReference ? nil : $0 }
+            // Saving the new identity removes the replaced key's only record: list it first.
+            if let replacedKey {
+                do {
+                    try store.addAbandonedKeyReference(replacedKey)
+                } catch {
+                    state = .unresolved(
+                        pending: pending,
+                        message: "Pairing was confirmed, but this device could not update secure storage. Check again to retry.",
+                        certificateErrorMessage: nil
+                    )
+                    return .done
+                }
+            }
             // The confirmed identity must be saved before the pending record or any older key goes.
             do {
                 try store.saveConfirmedIdentity(confirmed)
             } catch {
+                if let replacedKey {
+                    try? store.removeAbandonedKeyReference(replacedKey)
+                }
                 state = .unresolved(
                     pending: pending,
                     message: "Pairing was confirmed, but this device's identity could not be saved to secure storage. Check again to retry.",
@@ -160,22 +179,17 @@ extension PairingModel {
                 return .done
             }
             // REQ-04: delete abandoned pending keys and the replaced key only once a later
-            // pairing is confirmed. A key that cannot be deleted stays listed for the next try.
-            var obsolete = (try? store.loadAbandonedKeyReferences()) ?? []
-            if let previous = previousConfirmed {
-                obsolete.append(previous.deviceKey.keyReference)
-            }
-            try? store.clearAbandonedKeyReferences()
+            // pairing is confirmed. Each key stays listed until its own deletion succeeds.
+            let obsolete = (try? store.loadAbandonedKeyReferences()) ?? []
             for reference in Set(obsolete) where reference != confirmed.deviceKey.keyReference {
-                do {
-                    try await service.deleteDeviceKey(reference: reference)
-                } catch {
-                    try? store.addAbandonedKeyReference(reference)
+                if (try? await service.deleteDeviceKey(reference: reference)) != nil {
+                    try? store.removeAbandonedKeyReference(reference)
                 }
             }
 
             await concludePendingRecord(
                 PendingPairingRecord(identity: pending, rawLink: link.rawLink),
+                conclusion: .confirmed,
                 notice: nil,
                 inviteUnusable: false,
                 token: token
@@ -203,6 +217,7 @@ extension PairingModel {
             // A replacement that fails returns to the identity still stored on this device.
             await concludePendingRecord(
                 PendingPairingRecord(identity: pending, rawLink: link.rawLink),
+                conclusion: .abandoned,
                 notice: PairingNotice(
                     kind: .error,
                     message: "This invite can no longer be used. Request a new pairing link from Desktop and try again."

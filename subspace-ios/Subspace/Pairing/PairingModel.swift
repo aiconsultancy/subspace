@@ -375,14 +375,21 @@ final class PairingModel {
                 )
                 return
             }
-            // A concluded attempt is never resumed: finish removing its record instead.
+            // A concluded attempt is never resumed: finish removing its record instead. A revoked
+            // attempt's key is listed for deletion first, so it keeps a reference on disk.
+            let revokedKeys: Set<String> = record.identity.conclusion == .revoked
+                ? [record.identity.deviceKey.keyReference]
+                : []
             do {
+                for reference in revokedKeys {
+                    try store.addAbandonedKeyReference(reference)
+                }
                 try store.deletePendingRecord()
             } catch {
                 enterCleanupFailed(
                     PendingCleanup(
                         scope: .pendingRecord,
-                        references: [],
+                        references: revokedKeys,
                         notice: nil,
                         advice: Self.concludedCleanupAdvice
                     )

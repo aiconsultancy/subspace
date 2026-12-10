@@ -87,8 +87,11 @@ retry or manage the lifecycle budget; `PairingModel` does.
 - After `GET /api/v1/me` succeeds, the confirmed identity is saved before the
   pending record or any earlier key is deleted. If that save fails, the app
   keeps the pending identity, says so and offers **Check again**.
-- Once an attempt is confirmed or abandoned, its pending record is marked
-  concluded and then deleted, which discards the raw invite. If the deletion
+- Once an attempt is confirmed, abandoned or revoked, its pending record is
+  marked with that conclusion and then deleted, which discards the raw invite.
+  On confirmation the replaced key is listed as abandoned before the new
+  identity is saved, and every obsolete key leaves the list only after its own
+  deletion succeeds. If the deletion
   fails, the app keeps the confirmed identity and a **Try again** cleanup state.
   Launch never resumes a concluded record: one that is marked, or whose key is
   the confirmed key or an abandoned key.
@@ -100,10 +103,12 @@ retry or manage the lifecycle budget; `PairingModel` does.
   later pairing is confirmed.
 - A `device-revoked` answer while pairing concerns only the pending key: the
   app deletes that key and the pending record, and never the confirmed
-  identity, even when the confirmed record cannot be read. The key is listed
-  as abandoned before the record goes and unlisted once its deletion succeeds,
-  so a failed deletion keeps a reference on disk across restarts; the next
-  confirmed pairing or **Unpair** deletes it. With a confirmed
+  identity, even when the confirmed record cannot be read. The record is first
+  marked revoked, so a launch removes it instead of resuming it. The key is
+  listed as abandoned before it is deleted (a key that cannot be listed is not
+  deleted, and keeps its record), and leaves the list only once the record is
+  gone. A failed step keeps a reference on disk across restarts; the next
+  confirmed pairing or **Unpair** deletes a listed key. With a confirmed
   identity it stays paired. The unsigned profile call never wipes anything. **Unpair** in
   Settings asks the API to revoke the device when reachable and removes local
   data either way.

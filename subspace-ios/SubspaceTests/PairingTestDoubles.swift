@@ -190,6 +190,7 @@ final class FailingPairingIdentityStore: PairingIdentityStore, @unchecked Sendab
     var failConfirmedSave = false
     var failConfirmedRead = false
     var failPendingDelete = false
+    var failAbandonedAdd = false
     var failWipe = false
 
     init(inner: InMemoryPairingIdentityStore = InMemoryPairingIdentityStore()) {
@@ -216,7 +217,10 @@ final class FailingPairingIdentityStore: PairingIdentityStore, @unchecked Sendab
         try inner.deletePendingRecord()
     }
     func loadAbandonedKeyReferences() throws -> [String] { try inner.loadAbandonedKeyReferences() }
-    func addAbandonedKeyReference(_ reference: String) throws { try inner.addAbandonedKeyReference(reference) }
+    func addAbandonedKeyReference(_ reference: String) throws {
+        if failAbandonedAdd { throw Failure() }
+        try inner.addAbandonedKeyReference(reference)
+    }
     func removeAbandonedKeyReference(_ reference: String) throws { try inner.removeAbandonedKeyReference(reference) }
     func clearAbandonedKeyReferences() throws { try inner.clearAbandonedKeyReferences() }
 

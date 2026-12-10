@@ -15,7 +15,8 @@ protocol PairingService: Sendable {
 
     func createDeviceKey() async throws -> DeviceKeyMaterial
 
-    /// Throws when the Keychain did not confirm the deletion.
+    /// Throws when the Keychain did not confirm the deletion. A key that no longer exists counts
+    /// as deleted, since a cleanup retry may delete the same key again.
     func deleteDeviceKey(reference: String) async throws
 
     func redeemInvite(

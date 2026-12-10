@@ -28,6 +28,13 @@ extension PairingModel {
         } else {
             message = "This device has been revoked. Pair again with a new invite link to continue."
         }
+        // Mark the attempt revoked first, so a launch removes the record instead of resuming it.
+        if var record = try? store.loadPendingRecord(),
+           record.identity.deviceKey.keyReference == pending.deviceKey.keyReference
+        {
+            record.identity.conclusion = .revoked
+            try? store.savePendingRecord(record)
+        }
         await runCleanup(
             PendingCleanup(
                 scope: .pendingRecord,
@@ -108,25 +115,27 @@ extension PairingModel {
             } catch {
                 recordsReadable = false
             }
-        } else {
-            // The pending record is these keys' only other reference: list them durably first,
-            // so a failed deletion still leaves a reference on disk after the record goes.
+        }
+
+        var remaining = Set<String>()
+        if cleanup.scope == .pendingRecord {
+            // The pending record is these keys' only other reference: list each key durably
+            // before deleting it. A key that cannot be listed is not deleted, and its record kept.
             for reference in references {
                 do {
                     try store.addAbandonedKeyReference(reference)
                 } catch {
+                    remaining.insert(reference)
                     recordsReadable = false
                 }
             }
         }
 
-        var remaining = Set<String>()
-        for reference in references {
+        var deleted = Set<String>()
+        for reference in references.subtracting(remaining) {
             do {
                 try await service.deleteDeviceKey(reference: reference)
-                if cleanup.scope == .pendingRecord {
-                    try? store.removeAbandonedKeyReference(reference)
-                }
+                deleted.insert(reference)
             } catch {
                 remaining.insert(reference)
             }
@@ -143,6 +152,17 @@ extension PairingModel {
                 recordsRemoved = true
             } catch {
                 recordsRemoved = false
+            }
+        }
+        if cleanup.scope == .pendingRecord {
+            if recordsRemoved {
+                // Only now is the list the keys' last reference; deleted keys leave it.
+                for reference in deleted {
+                    try? store.removeAbandonedKeyReference(reference)
+                }
+            } else {
+                // The record remains: retry the deleted keys too, so they leave the list with it.
+                remaining.formUnion(deleted)
             }
         }
 

@@ -11,8 +11,8 @@ struct PendingPairingIdentity: Codable, Equatable, Sendable {
     let deviceLabel: String
     var inviteRefusedAsUnusable: Bool
     var redemptionSettled: Bool
-    /// Set once the attempt has been confirmed or abandoned, so no launch ever resumes it.
-    var concluded = false
+    /// Set once the attempt is over, so no launch ever resumes it.
+    var conclusion: PendingConclusion?
 
     var trustMode: PairingTrustMode {
         PairingTrustMode(caFingerprint: caFingerprint)
@@ -21,6 +21,14 @@ struct PendingPairingIdentity: Codable, Equatable, Sendable {
     var expiresAt: Date {
         Date(timeIntervalSince1970: TimeInterval(expiresAtUnixSeconds))
     }
+}
+
+/// How a pending attempt ended. A revoked attempt's key must still be deleted; a confirmed
+/// attempt's key is the confirmed key, and an abandoned one waits for a later pairing (REQ-04).
+enum PendingConclusion: String, Codable, Sendable {
+    case confirmed
+    case abandoned
+    case revoked
 }
 
 /// The single pending Keychain item: the pending identity and the raw pairing link it redeems.
