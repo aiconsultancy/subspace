@@ -281,7 +281,8 @@ pub struct ChannelsSnapshot {
 /// Receives updated snapshots of IRC networks, buffers, transcript lines and
 /// reactions.
 ///
-/// Callbacks are invoked off the main thread. Swift implementations must hop
+/// Callbacks are invoked only on the Channels pump thread, one at a time and
+/// in order, never on the caller's thread. Swift implementations must hop
 /// to `@MainActor` before mutating UI state. Never use `DispatchQueue.main.sync`
 /// from the callback: the main thread may join the pump on final release.
 /// Observers must not strongly retain their `ChannelsClient`.
@@ -298,6 +299,8 @@ struct ChannelsModel {
     configured: bool,
     configs: BTreeMap<NetworkId, NetworkConfig>,
     next_generation: u64,
+    /// The pump delivers a snapshot even without updates.
+    snapshot_needed: bool,
 }
 
 struct ClientInner {
@@ -355,17 +358,19 @@ impl ChannelsClient {
         Arc::new(Self { inner })
     }
 
-    /// Registers or clears the observer. If an observer is provided, it is
-    /// immediately notified off the main thread with the current snapshot.
+    /// Registers or clears the observer. A new observer soon receives the
+    /// current snapshot from the pump thread.
     pub fn set_observer(&self, observer: Option<Box<dyn ChannelsObserver>>) {
         let observer: Option<Arc<dyn ChannelsObserver>> = observer.map(Arc::from);
+        let Ok(mut model) = self.inner.model.lock() else {
+            return;
+        };
         if let Ok(mut slot) = self.inner.observer.lock() {
-            *slot = observer.clone();
+            model.snapshot_needed |= observer.is_some();
+            *slot = observer;
         }
-        if let Some(observer) = observer {
-            let snapshot = self.snapshot();
-            observer.on_snapshot(snapshot);
-        }
+        drop(model);
+        wake_pump(&self.inner);
     }
 
     pub fn configure_networks(
@@ -377,7 +382,7 @@ impl ChannelsClient {
             .into_iter()
             .map(convert_network_config)
             .collect::<Result<Vec<_>, _>>()?;
-        let snapshot = {
+        {
             let Ok(mut model) = self.inner.model.lock() else {
                 return Err(ChannelsError::RuntimeStopped);
             };
@@ -412,9 +417,9 @@ impl ChannelsClient {
                 model.irc_state = IrcState::new(&converted, highlights);
                 model.configured = true;
             }
-            build_snapshot(&model.irc_state, &model.reactions)
-        };
-        notify_observer(&self.inner, snapshot);
+            model.snapshot_needed = true;
+        }
+        wake_pump(&self.inner);
         Ok(())
     }
 
@@ -590,40 +595,32 @@ impl ChannelsClient {
 
     pub fn mark_read(&self, buffer: IrcBufferKey) -> Result<(), ChannelsError> {
         let key = convert_buffer_key(buffer)?;
-        let (marker, snapshot) = {
+        let marker = {
             let Ok(mut model) = self.inner.model.lock() else {
                 return Err(ChannelsError::RuntimeStopped);
             };
             let marker = model.irc_state.mark_read(&key);
-            let snapshot = marker.map(|_| build_snapshot(&model.irc_state, &model.reactions));
-            (marker, snapshot)
+            model.snapshot_needed |= marker.is_some();
+            marker
         };
         if let Some(time) = marker {
             self.send_command(Command::MarkRead { buffer: key, time })?;
-        }
-        if let Some(snapshot) = snapshot {
-            notify_observer(&self.inner, snapshot);
         }
         Ok(())
     }
 
     pub fn load_history(&self, buffer: IrcBufferKey, limit: u16) -> Result<(), ChannelsError> {
         let key = convert_buffer_key(buffer)?;
-        let (command, snapshot) = {
+        let command = {
             let Ok(mut model) = self.inner.model.lock() else {
                 return Err(ChannelsError::RuntimeStopped);
             };
             let command = model.irc_state.older_history(&key, limit);
-            let snapshot = command
-                .as_ref()
-                .map(|_| build_snapshot(&model.irc_state, &model.reactions));
-            (command, snapshot)
+            model.snapshot_needed |= command.is_some();
+            command
         };
         if let Some(command) = command {
             self.send_command(command)?;
-        }
-        if let Some(snapshot) = snapshot {
-            notify_observer(&self.inner, snapshot);
         }
         Ok(())
     }
@@ -740,9 +737,6 @@ fn drain_once(inner: &ClientInner) {
         };
         runtime.drain_updates_with_generation()
     };
-    if updates.is_empty() {
-        return;
-    }
     process_updates(inner, updates);
 }
 
@@ -771,9 +765,11 @@ fn process_updates(inner: &ClientInner, updates: Vec<(Option<u64>, Update)>) {
         .collect();
     // Apply first, so a caller resuming after its send sees the send's
     // echo or error line in `snapshot()`.
+    // Only this thread delivers snapshots, so they arrive in order.
     let snapshot = inner.model.lock().ok().and_then(|mut model| {
-        apply_updates(&mut model, updates, Utc::now())
-            .then(|| build_snapshot(&model.irc_state, &model.reactions))
+        let changed = apply_updates(&mut model, updates, Utc::now());
+        let needed = std::mem::take(&mut model.snapshot_needed);
+        (changed || needed).then(|| build_snapshot(&model.irc_state, &model.reactions))
     });
     for answer in answers {
         match answer {
@@ -1426,10 +1422,12 @@ mod tests {
             .generation;
         let (sender, mut answer) = tokio::sync::oneshot::channel();
         let network = subspace_client_irc::NetworkId("local".into());
+        // Filed under another network, so the offline network's own status
+        // updates, which the pump may apply meanwhile, cannot answer it.
         client.inner.pending_sends.lock().unwrap().insert(
             1,
             super::PendingSend {
-                network: network.clone(),
+                network: subspace_client_irc::NetworkId("elsewhere".into()),
                 generation,
                 sender,
             },
@@ -1560,6 +1558,106 @@ mod tests {
         fn on_snapshot(&self, snapshot: ChannelsSnapshot) {
             self.0.on_snapshot(snapshot);
         }
+    }
+
+    /// Every delivery, with the name of the thread that made it.
+    #[derive(Default)]
+    struct DeliveryLog(Mutex<Vec<(Option<String>, ChannelsSnapshot)>>);
+
+    impl DeliveryLog {
+        fn deliveries(&self) -> Vec<(Option<String>, ChannelsSnapshot)> {
+            self.0.lock().unwrap().clone()
+        }
+
+        fn wait_until(&self, predicate: impl Fn(&[(Option<String>, ChannelsSnapshot)]) -> bool) {
+            let deadline = Instant::now() + WAIT;
+            while !predicate(&self.deliveries()) {
+                assert!(
+                    Instant::now() < deadline,
+                    "timed out: {:?}",
+                    self.deliveries()
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
+    struct LoggingObserver(Arc<DeliveryLog>);
+
+    impl ChannelsObserver for LoggingObserver {
+        fn on_snapshot(&self, snapshot: ChannelsSnapshot) {
+            let thread = std::thread::current().name().map(str::to_owned);
+            self.0.0.lock().unwrap().push((thread, snapshot));
+        }
+    }
+
+    fn bob() -> IrcBufferKey {
+        IrcBufferKey {
+            network_id: "local".to_owned(),
+            target: IrcTarget::Query {
+                nick: "bob".to_owned(),
+            },
+        }
+    }
+
+    fn history_state(snapshot: &ChannelsSnapshot) -> Option<super::IrcHistoryState> {
+        snapshot
+            .buffers
+            .iter()
+            .find(|buffer| buffer.key == bob())
+            .map(|buffer| buffer.history_state)
+    }
+
+    #[test]
+    fn only_the_pump_delivers_snapshots_and_they_arrive_in_order() {
+        let log = Arc::new(DeliveryLog::default());
+        let client = ChannelsClient::new();
+        client.set_observer(Some(Box::new(LoggingObserver(Arc::clone(&log)))));
+        log.wait_until(|deliveries| deliveries.len() == 1);
+
+        let mut config = local_network_config(1);
+        config.auto_connect = false;
+        client.configure_networks(vec![config], vec![]).unwrap();
+        client
+            .open_query("local".to_owned(), "bob".to_owned())
+            .unwrap();
+        log.wait_until(|deliveries| {
+            deliveries
+                .last()
+                .is_some_and(|(_, last)| history_state(last).is_some())
+        });
+        // Offline, the runtime answers at once with an incomplete history,
+        // racing the "Loading" snapshot this request produces.
+        client.load_history(bob(), 50).unwrap();
+        client.mark_read(bob()).unwrap();
+        log.wait_until(|deliveries| {
+            let loading = deliveries.iter().rposition(|(_, snapshot)| {
+                history_state(snapshot) == Some(super::IrcHistoryState::Loading)
+            });
+            loading.is_some_and(|at| at + 1 < deliveries.len())
+                && deliveries.last().is_some_and(|(_, last)| {
+                    history_state(last) == Some(super::IrcHistoryState::Idle)
+                })
+        });
+        std::thread::sleep(Duration::from_millis(100));
+
+        let deliveries = log.deliveries();
+        assert!(
+            deliveries
+                .iter()
+                .all(|(thread, _)| thread.as_deref() == Some("subspace-mobile-channels")),
+            "delivered off the pump: {:?}",
+            deliveries
+                .iter()
+                .map(|(thread, _)| thread)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(deliveries[0].1, ChannelsSnapshot::default());
+        assert_eq!(
+            deliveries.last().map(|(_, last)| last),
+            Some(&client.snapshot())
+        );
+        client.shutdown();
     }
 
     #[test]

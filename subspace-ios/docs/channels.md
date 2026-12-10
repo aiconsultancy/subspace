@@ -7,7 +7,8 @@ and `ChannelsObserver` through UniFFI over `subspace-client-irc` and
 `subspace-irc-core`. `ChannelsClient` owns a dedicated tokio-backed IRC
 runtime and delivers `ChannelsSnapshot` updates (networks, buffers with unread
 and mention counts, markup-rendered `IrcStyledRun` transcript lines and
-reactions) to `ChannelsObserver` off the main thread; Swift callers must hop to
+reactions) to `ChannelsObserver`. Only its pump thread delivers snapshots, in
+order, including the first one for a new observer; Swift callers must hop to
 `@MainActor` before updating UI state. `NetworkPath.ExistingNetwork` maps to
 direct networking; `NetworkPath.Embedded` is rejected until embedded proxy
 routing is wired.
