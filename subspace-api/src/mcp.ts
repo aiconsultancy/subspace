@@ -3,6 +3,7 @@ import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import { MediaImage } from "./media";
 import { CurrentMember } from "./identity";
+import { McpAllowedOrigins } from "./mcp-access";
 import { readViewResource, ToolText, viewCapabilities, viewResources } from "./mcp-apps";
 import { mcpInstructions, mcpTools, ToolName } from "./mcp-tools";
 import { BearerAuth } from "./middleware";
@@ -54,17 +55,23 @@ const call = Schema.decodeUnknownResult(
   }),
 );
 
+/**
+ * Refuses a request with an Origin, unless the main listener lists it in MCP_ALLOWED_ORIGINS for
+ * hosted clients, and a protocol version this server does not speak.
+ */
 function admitted(
   request: HttpServerRequest.HttpServerRequest,
 ): Effect.Effect<void, (typeof endpointErrors)[number]["Type"]> {
-  if (request.headers.origin !== undefined) {
-    return Effect.fail(problem(403, "This MCP endpoint accepts native clients."));
-  }
-  const protocol = request.headers["mcp-protocol-version"];
-  if (protocol !== undefined && !protocols.includes(protocol)) {
-    return Effect.fail(problem(400, "The MCP protocol version is unsupported."));
-  }
-  return Effect.void;
+  return Effect.gen(function* () {
+    const origin = request.headers.origin;
+    if (origin !== undefined && !(yield* McpAllowedOrigins).has(origin)) {
+      return yield* Effect.fail(problem(403, "This MCP endpoint accepts native clients."));
+    }
+    const protocol = request.headers["mcp-protocol-version"];
+    if (protocol !== undefined && !protocols.includes(protocol)) {
+      return yield* Effect.fail(problem(400, "The MCP protocol version is unsupported."));
+    }
+  });
 }
 
 function receive(request: HttpServerRequest.HttpServerRequest, hidden: ReadonlySet<string>) {

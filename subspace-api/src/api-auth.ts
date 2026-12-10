@@ -6,13 +6,22 @@ import type { Config } from "./config";
 import { SelectedDatabase } from "./db/selected";
 import { CurrentMember, otherSignInRoleSource, signedInAs, type Member } from "./identity";
 import { recordActiveMember, recordActiveMemberSqlite } from "./initiative-people";
+import { isMcpRequest, type McpTokenVerifier } from "./mcp-access";
 import { BearerAuth, databaseFailure } from "./middleware";
 import { problem } from "./problems";
 import { signedInMember, type SignInPolicy } from "./registration";
 
 const noStore = HttpServerResponse.setHeader("Cache-Control", "private, no-store");
 
-export function bearerAuthLayer(config: Config, verify: ReturnType<typeof jwtVerifiers>) {
+/**
+ * The bearer middleware. `verifyMcp`, while hosted MCP clients' OAuth is on (`mcp-access.ts`),
+ * also accepts their AuthKit access tokens, on `/mcp` only and after `verify` refuses a token.
+ */
+export function bearerAuthLayer(
+  config: Config,
+  verify: ReturnType<typeof jwtVerifiers>,
+  verifyMcp: McpTokenVerifier | null = null,
+) {
   const keyTokens: KeyTokenPolicy = {
     agentAudience: config.agentTokenAudience,
     deviceAudience: config.deviceTokenAudience,
@@ -57,7 +66,11 @@ export function bearerAuthLayer(config: Config, verify: ReturnType<typeof jwtVer
                 Effect.map(noStore),
               );
             }
-            const identity = yield* Effect.promise(() => verify(token));
+            const identity =
+              (yield* Effect.promise(() => verify(token))) ??
+              (verifyMcp && isMcpRequest(request)
+                ? yield* Effect.promise(() => verifyMcp(token))
+                : null);
             if (!identity)
               return yield* Effect.fail(
                 problem(401, "The bearer access token is invalid or expired."),
