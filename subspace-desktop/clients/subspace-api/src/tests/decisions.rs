@@ -253,6 +253,7 @@ fn all_filters_encode_repeated_status_and_escaped_text() {
         ],
         made_by_type: Some(DecisionMakerType::Human),
         assigned_to_me: false,
+        assignee_id: Some("fixture-person".into()),
         tag: Some("a&b".into()),
         q: Some("why this?".into()),
     };
@@ -262,7 +263,7 @@ fn all_filters_encode_repeated_status_and_escaped_text() {
         .finish();
     assert_eq!(
         encoded,
-        "issue=SUB-7&project=SUB&tag=a%26b&q=why+this%3F&status=proposed&status=accepted&status=rejected&status=superseded&madeByType=human&limit=50"
+        "issue=SUB-7&project=SUB&tag=a%26b&q=why+this%3F&assigneeId=fixture-person&status=proposed&status=accepted&status=rejected&status=superseded&madeByType=human&limit=50"
     );
     let agent = DecisionQuery {
         made_by_type: Some(DecisionMakerType::Agent),

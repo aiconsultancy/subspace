@@ -1309,6 +1309,7 @@ def decision_list(fixture, query):
     project_ref = value('project').upper()
     statuses = set(query.get('status', []))
     maker = value('madeByType')
+    assignee = ADA['userId'] if value('assignedToMe') == 'true' else value('assigneeId')
     if statuses - {'proposed', 'accepted', 'rejected', 'superseded'} or maker not in ('', 'human', 'agent'):
         raise Problem(400, 'Invalid decision status or maker type.')
     tag = value('tag')
@@ -1320,6 +1321,8 @@ def decision_list(fixture, query):
         if project_ref and project_ref not in (row['projectKey'], row['projectId'].upper()):
             continue
         if (statuses and row['status'] not in statuses) or (maker and row['madeByType'] != maker):
+            continue
+        if assignee and row.get('assigneeId') != assignee:
             continue
         if tag and tag not in row['tags']:
             continue

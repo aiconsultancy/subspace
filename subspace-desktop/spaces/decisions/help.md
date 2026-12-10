@@ -27,7 +27,7 @@ Issues; you do not enter a token.
 When you switch account or organisation, or sign out, the Space at once
 drops everything it read for the previous account: the list, the selection,
 an open decision and its tab, the account's projects, people and tags, the
-chosen tag and the search. A read still in progress for the previous account
+chosen tag and the search. The Assignee filter resets to **Assigned to me**. A read still in progress for the previous account
 is discarded when it finishes. The Space then reads the list for the new
 account, or shows **Sign-in required** after a sign-out. The view, maker and
 project you chose stay. **Back** from another Space no longer returns to a
@@ -37,11 +37,14 @@ decision shown before the switch.
 
 The navigator on the left is titled **Decisions**. Under **Views**, choose
 **All decisions**, **Proposed**, **Accepted**, **Rejected**,
-**Superseded**, **Withdrawn** or **Assigned to me**. **Assigned to me** shows
-your pending proposals. Under **Made by**, choose **Anyone**, **People** or
+**Superseded** or **Withdrawn**. Under **Made by**, choose **Anyone**, **People** or
 **Agents**. Under **Projects**, choose **All projects** or one project you
 can see. Each choice reads the list again, and the Space remembers the view,
 the maker and the project.
+
+With decision assignment support, the toolbar starts on **Me**.
+Open the assignee menu to choose **All assignees** or to find a person.
+The filter applies to stored decision assignments.
 
 While a section is on its first row, every row in it shows how many of the
 listed decisions it holds. Otherwise only the chosen row shows its count. A
@@ -55,8 +58,8 @@ Superseded, Rejected and Withdrawn start folded; a search opens every group. Wit
 recently recorded come first. A row shows the decision reference, such as
 `D-00042-EXA`, the title, a
 **supersedes** or **superseded** mark, the number of linked issues, who made
-the decision (a person's name, or an agent's name and rank) and the date it
-was decided. Superseded and rejected titles read quietly. The detail page
+the decision (a person's name, or an agent's name and rank), the assignee
+or required approver when available, and the date it was decided. Superseded and rejected titles read quietly. The detail page
 also shows the reference. Paste it into a Channels message to share the
 decision. **Back** returns to the channel or direct message it came from, or
 to the Decisions list when opened there.
@@ -67,7 +70,7 @@ already listed under an **Offline** message. While searching, the current
 list stays visible and the toolbar shows **Searching…**. The results replace
 it when they arrive. If the search fails, **Previous results** identifies the
 rows still on screen. Use **Refresh** to retry.
-If a matching decision is hidden by a view, maker, project or tag, use the
+If a matching decision is hidden by a view, maker, project, tag or assignee, use the
 action in the list to clear the blocking choices and keep your search.
 
 ## Toolbar and filters

@@ -1,25 +1,28 @@
-//! The toolbar's two menus: the view menu, which stands in for the
-//! navigator while it is hidden, and the Tag filter. Both use the shared
-//! filterable menu. Their options and what a pick means are pure.
+//! The toolbar's view, tag and assignee menus. All use the shared filterable menu.
 
 use std::collections::BTreeSet;
 
-use gpui_kit::{AnyElement, ClickEvent, Context, SharedString, Window};
+use gpui_kit::{AnyElement, ClickEvent, Context, SharedString, Styled as _, Window, px};
 use subspace_api_client::model::Project;
-use subspace_framework::dashboard::action::menu_button;
+use subspace_framework::dashboard::action::{filter_button, menu_button};
 use subspace_framework::dashboard::menu::{MenuContents, MenuEvent, MenuOption};
 use subspace_framework::lucide::IconName;
 
 use crate::Decisions;
-use crate::model::{Choice, Maker, ProjectChoice, View};
+use crate::model::{Assignee, Choice, Maker, ProjectChoice, View};
 use crate::words;
 
 const VIEW_ANCHOR: &str = "decisions-view";
 const TAG_ANCHOR: &str = "decisions-tag";
+const ASSIGNEE_ANCHOR: &str = "decisions-assignee";
 const VIEW_PREFIX: &str = "view:";
 const MAKER_PREFIX: &str = "maker:";
 const PROJECT_PREFIX: &str = "projects:";
 const TAG_PREFIX: &str = "tag:";
+const ASSIGNEE_PREFIX: &str = "assignee:";
+const ASSIGNEE_ME: &str = "assignee-me";
+const ASSIGNEE_ALL: &str = "assignee-all";
+const FILTER_MAX_WIDTH_PX: f32 = 132.;
 /// The Tag menu's first option, which clears the tag.
 const ANY_TAG: &str = "any-tag";
 
@@ -27,6 +30,7 @@ const ANY_TAG: &str = "any-tag";
 pub(crate) enum Kind {
     View,
     Tag,
+    Assignee,
 }
 
 /// What a menu option chooses.
@@ -36,10 +40,19 @@ pub(crate) enum Pick {
     Maker(Maker),
     Project(ProjectChoice),
     Tag(Option<String>),
+    Assignee(Assignee),
 }
 
 /// The choice an option's value stands for.
 pub(crate) fn pick(value: &str) -> Option<Pick> {
+    match value {
+        ASSIGNEE_ME => return Some(Pick::Assignee(Assignee::Me)),
+        ASSIGNEE_ALL => return Some(Pick::Assignee(Assignee::All)),
+        _ => (),
+    }
+    if let Some(id) = value.strip_prefix(ASSIGNEE_PREFIX) {
+        return Some(Pick::Assignee(Assignee::Person(id.to_owned())));
+    }
     if value == ANY_TAG {
         return Some(Pick::Tag(None));
     }
@@ -55,6 +68,59 @@ pub(crate) fn pick(value: &str) -> Option<Pick> {
     value
         .strip_prefix(PROJECT_PREFIX)
         .map(|key| Pick::Project(ProjectChoice::from_key(key)))
+}
+
+fn assignee_options(
+    selected: &Assignee,
+    people: &[(String, String)],
+    my_id: Option<&str>,
+) -> Vec<MenuOption> {
+    [
+        MenuOption::new(ASSIGNEE_ME, "Assigned to me").checked(*selected == Assignee::Me),
+        MenuOption::new(ASSIGNEE_ALL, "All assignees").checked(*selected == Assignee::All),
+    ]
+    .into_iter()
+    .chain(
+        people
+            .iter()
+            .filter(|(id, _)| Some(id.as_str()) != my_id)
+            .map(|(id, name)| {
+                MenuOption::new(format!("{ASSIGNEE_PREFIX}{id}"), name.clone())
+                    .checked(matches!(selected, Assignee::Person(chosen) if chosen == id))
+            }),
+    )
+    .collect()
+}
+
+pub(crate) fn assignee_button(this: &Decisions, cx: &mut Context<Decisions>) -> Option<AnyElement> {
+    if !this.session.supports_lifecycle() {
+        return None;
+    }
+    let assignee = &this.choice.assignee;
+    let (label, selection) = match assignee {
+        Assignee::Me => ("Me", "Assigned to me"),
+        Assignee::All => ("Assignee", "All assignees"),
+        Assignee::Person(id) => {
+            let name = this
+                .session
+                .people
+                .get(id)
+                .map_or("Assignee", String::as_str);
+            (name, name)
+        }
+    };
+    let button = filter_button(
+        "decisions-assignee-button",
+        label.to_owned(),
+        *assignee != Assignee::All,
+    )
+    .max_w(px(FILTER_MAX_WIDTH_PX))
+    .accessibility_label(format!("Assignee: {selection}"))
+    .tooltip(selection.to_owned())
+    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+        open(this, Kind::Assignee, window, cx);
+    }));
+    Some(this.menu_anchors.trigger(ASSIGNEE_ANCHOR, button, cx))
 }
 
 fn option(section: &'static str, value: String, label: String, checked: bool) -> MenuOption {
@@ -135,7 +201,9 @@ pub(crate) fn tag_button(this: &Decisions, cx: &mut Context<Decisions>) -> Optio
     let spoken = chosen.map_or_else(|| "Tag: any".to_owned(), |tag| format!("Tag: {tag}"));
     let active = this.choice.tag.is_some();
     let button = menu_button("decisions-tag-button", IconName::Tag, label, active)
-        .accessibility_label(spoken)
+        .max_w(px(FILTER_MAX_WIDTH_PX))
+        .accessibility_label(spoken.clone())
+        .tooltip(spoken)
         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
             open(this, Kind::Tag, window, cx);
         }));
@@ -154,28 +222,38 @@ pub(crate) fn open(
         this.tidy(window, cx);
         return;
     }
-    let (anchor, contents) = match kind {
+    let (anchor, label, placeholder, options) = match kind {
         Kind::View => (
             VIEW_ANCHOR,
-            MenuContents::new(
-                "View",
-                "Find a view",
-                view_options(
-                    &this.choice,
-                    &this.session.projects,
-                    this.session.supports_lifecycle(),
-                ),
+            "View",
+            "Find a view",
+            view_options(
+                &this.choice,
+                &this.session.projects,
+                this.session.supports_lifecycle(),
             ),
         ),
         Kind::Tag => (
             TAG_ANCHOR,
-            MenuContents::new(
-                "Tag",
-                "Find a tag",
-                tag_options(this.choice.tag.as_deref(), &this.session.tags),
+            "Tag",
+            "Find a tag",
+            tag_options(this.choice.tag.as_deref(), &this.session.tags),
+        ),
+        Kind::Assignee => (
+            ASSIGNEE_ANCHOR,
+            "Assignee",
+            "Find a person",
+            assignee_options(
+                &this.choice.assignee,
+                &this.session.human_makers,
+                this.session
+                    .account
+                    .as_ref()
+                    .map(|account| account.user_id.as_str()),
             ),
         ),
     };
+    let contents = MenuContents::new(label, placeholder, options);
     let anchor = this.menu_anchors.anchor(anchor, cx);
     let Some(menu) = this.menu_anchors.open(anchor, contents, window, cx) else {
         return;
@@ -204,6 +282,7 @@ impl Decisions {
             Pick::Maker(maker) => self.choose_maker(maker, cx),
             Pick::Project(project) => self.choose_project(project, cx),
             Pick::Tag(tag) => self.choose_tag(tag, cx),
+            Pick::Assignee(assignee) => self.choose_assignee(assignee, cx),
         }
     }
 }
@@ -214,9 +293,9 @@ mod tests {
 
     use subspace_framework::dashboard::menu::MenuOption;
 
-    use super::{Pick, pick, tag_options, view_options};
+    use super::{Pick, assignee_options, pick, tag_options, view_options};
     use crate::fixtures;
-    use crate::model::{Choice, Maker, ProjectChoice, View};
+    use crate::model::{Assignee, Choice, Maker, ProjectChoice, View};
 
     fn labels(options: &[MenuOption]) -> Vec<&str> {
         options.iter().map(|option| option.label.as_ref()).collect()
@@ -254,7 +333,6 @@ mod tests {
                 "Rejected",
                 "Superseded",
                 "Withdrawn",
-                "Assigned to me",
                 "Anyone",
                 "People",
                 "Agents",
@@ -267,7 +345,7 @@ mod tests {
             checked(&options),
             ["view:all", "maker:people", "projects:all"]
         );
-        assert_eq!(options[7].section.as_deref(), Some("Made by"));
+        assert_eq!(options[6].section.as_deref(), Some("Made by"));
     }
 
     #[test]
@@ -289,6 +367,22 @@ mod tests {
         assert_eq!(pick("any-tag"), Some(Pick::Tag(None)));
         assert_eq!(pick("view:unknown"), None);
         assert_eq!(pick("something"), None);
+    }
+
+    #[test]
+    fn the_assignee_menu_keeps_me_and_all_above_the_named_people() {
+        let people = [
+            ("mine".into(), "Pat".into()),
+            ("colleague".into(), "Riley".into()),
+        ];
+        let selected = Assignee::Person("colleague".into());
+        let options = assignee_options(&selected, &people, Some("mine"));
+        assert_eq!(
+            labels(&options),
+            ["Assigned to me", "All assignees", "Riley"]
+        );
+        assert_eq!(checked(&options), ["assignee:colleague"]);
+        assert_eq!(pick(&options[2].value), Some(Pick::Assignee(selected)));
     }
 
     #[test]

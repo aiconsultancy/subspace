@@ -11,7 +11,7 @@ use subspace_api_client::model::DecisionListItem;
 use subspace_framework::dashboard::{ListState, Row, Tokens, list, prefs, workspace};
 
 use crate::load::{self, Answer, Directory, Failure, Found, Leased, Plan, Stop};
-use crate::model::{self, Choice, Maker, ProjectChoice, View};
+use crate::model::{self, Assignee, Choice, Maker, ProjectChoice, View};
 use crate::state::{self, Listing, Session, Status, Turn};
 use crate::{Decisions, listing, search, words};
 
@@ -73,7 +73,7 @@ pub(crate) fn new(window: &mut Window, cx: &mut Context<Decisions>) -> Decisions
     }
 }
 
-/// The view, maker and project chosen last time. The tag starts clear.
+/// The saved view, maker and project. The assignee starts at Me and the tag starts clear.
 fn saved_choice(cx: &App) -> Choice {
     Choice {
         view: prefs::get(cx, VIEW_PREF)
@@ -86,6 +86,7 @@ fn saved_choice(cx: &App) -> Choice {
             .map(|key| ProjectChoice::from_key(&key))
             .unwrap_or_default(),
         tag: None,
+        assignee: Assignee::Me,
     }
 }
 
@@ -206,6 +207,9 @@ impl Decisions {
             return;
         };
         self.session.account = Some(directory.me);
+        if !self.session.supports_lifecycle() {
+            self.choice.assignee = Assignee::All;
+        }
         if !self
             .choice
             .view
@@ -344,6 +348,16 @@ impl Decisions {
         self.select_choice(
             Choice {
                 tag,
+                ..self.choice.clone()
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn choose_assignee(&mut self, assignee: Assignee, cx: &mut Context<Self>) {
+        self.select_choice(
+            Choice {
+                assignee,
                 ..self.choice.clone()
             },
             cx,

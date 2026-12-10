@@ -1,7 +1,7 @@
 //! The pane's tab strip and toolbar. The tab strip names what is open: the
 //! current view and, beside it, an opened decision. The toolbar leads with
-//! the view menu while the navigator is hidden, then search and the Tag
-//! filter. The count and actions trail. The dock switches are
+//! the view menu while the navigator is hidden, then search and filters
+//! together on one line. The count and actions trail. The dock switches are
 //! the status bar's (`Dashboard::docks`).
 
 use gpui_kit::component::{Icon, Sizable as _, h_flex, spinner::Spinner};
@@ -21,8 +21,7 @@ use subspace_framework::lucide::IconName;
 
 use crate::{Decisions, keys, menus, state};
 
-/// The search field's width, as the Issues Space's toolbar has it.
-const SEARCH_WIDTH_PX: f32 = 260.;
+const SEARCH_MAX_WIDTH_PX: f32 = 260.;
 
 /// The list's tab, then the open decision's, which closes.
 pub(crate) fn open_tabs(this: &Decisions, cx: &mut Context<Decisions>) -> TabBar {
@@ -52,10 +51,14 @@ pub(crate) fn render(this: &Decisions, cx: &mut Context<Decisions>) -> workspace
     if !this.docks.navigator {
         toolbar = toolbar.leading(menus::view_button(this, cx));
     }
-    toolbar = toolbar.leading(search_field(this, cx));
-    if let Some(tag) = menus::tag_button(this, cx) {
-        toolbar = toolbar.leading(tag);
-    }
+    let filters = h_flex()
+        .flex_1()
+        .min_w_0()
+        .gap_1()
+        .child(search_field(this, cx))
+        .children(menus::tag_button(this, cx))
+        .children(menus::assignee_button(this, cx));
+    toolbar = toolbar.leading(filters);
     if let Some(status) = list_status(this, cx) {
         toolbar = toolbar.trailing(status);
     }
@@ -149,6 +152,8 @@ fn search_field(this: &Decisions, cx: &Context<Decisions>) -> impl IntoElement {
     let search = fields::toolbar_search(&this.search, "Search decisions", cx);
     div()
         .key_context(keys::SEARCH_CONTEXT)
-        .w(px(SEARCH_WIDTH_PX))
+        .flex_1()
+        .min_w_0()
+        .max_w(px(SEARCH_MAX_WIDTH_PX))
         .child(search.id("decisions-search"))
 }

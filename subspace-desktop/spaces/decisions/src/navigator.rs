@@ -61,14 +61,10 @@ pub(crate) fn views(
         .map(|view| Entry {
             value: view,
             label: view.label().to_owned(),
-            count: mark(
-                loaded,
-                (every && view != View::AssignedToMe) || view == current,
-                |items| {
-                    view.status()
-                        .map_or(items.len(), |status| listing::count_status(items, status))
-                },
-            ),
+            count: mark(loaded, every || view == current, |items| {
+                view.status()
+                    .map_or(items.len(), |status| listing::count_status(items, status))
+            }),
             selected: view == current,
         })
         .collect()

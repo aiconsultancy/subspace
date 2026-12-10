@@ -18,7 +18,7 @@ Issues crate.
 
 | Module | Holds |
 | --- | --- |
-| `model` | The navigator's choices (view, maker, project, tag) and the `DecisionQuery` they and the search build. |
+| `model` | The navigator's choices (view, maker, project, tag, assignee) and the `DecisionQuery` they and the search build. |
 | `load` | The `Reader`: a list read (account, projects, people, then the first batch of decisions), a detail read and the `Lease` each read returns on the account of the client that made it, run with `cx.background_spawn`. A list read carries a `Stop` that a newer read sets. Tests replace the reader with fixture answers. |
 | `account` | Following the signed-in account: the watch that notices an account or organisation change, and what the Space drops when it does. |
 | `state`, `listing`, `words`, `peek` | Pure: what the Space holds between reads, the status groups and their first folds, the counts, the wording and the inspector's facts. |
@@ -30,8 +30,8 @@ Issues crate.
 ## Reads
 
 A read builds a `DecisionQuery` from the view (one status, or none), the
-maker (`human` or `agent`), the project key, the tag and the committed search
-text (`q`, at most 200 characters). Each batch shows up to 100 decisions.
+maker (`human` or `agent`), the project key, the tag, the assignee and the
+committed search text (`q`, at most 200 characters). Each batch shows up to 100 decisions.
 **Next** follows the continuation. **Previous** reads from the saved start of
 the previous page. Only the current page is rendered, even after browsing
 many pages. A new search, filter or refresh starts at Page 1.
