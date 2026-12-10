@@ -25,6 +25,10 @@ following: new lines leave the reader's position unchanged and stay unread
 until the reader scrolls back to the bottom or uses "Jump to latest message".
 Loading earlier messages keeps the visible lines in place.
 
+A configured CA fingerprint works only when the IRC server sends its
+self-signed root certificate in the TLS chain. A missing or mismatched root
+fails closed, as does a hostname mismatch.
+
 Sending checks that the network is configured and connected and that the
 conversation is joined. A successful return only means the request was
 accepted for processing; delivery remains uncertain if the connection fails.

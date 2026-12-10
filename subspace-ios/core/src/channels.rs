@@ -1,6 +1,7 @@
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -758,7 +759,7 @@ fn convert_network_config(config: IrcNetworkConfig) -> Result<NetworkConfig, Cha
     let tls_verifier = match ca_fingerprint {
         Some(pin) => {
             let fingerprint = parse_ca_fingerprint(&pin)?;
-            Some(TlsVerifier(Arc::new(PinnedRootVerifier::new(fingerprint))))
+            Some(TlsVerifier(pinned_verifier(fingerprint)))
         }
         None => None,
     };
@@ -825,6 +826,21 @@ fn hex_nibble(byte: u8) -> Option<u8> {
 struct PinnedRootVerifier {
     fingerprint: [u8; 32],
     provider: Arc<rustls::crypto::CryptoProvider>,
+}
+
+fn pinned_verifier(fingerprint: [u8; 32]) -> Arc<PinnedRootVerifier> {
+    static VERIFIERS: OnceLock<Mutex<BTreeMap<[u8; 32], Weak<PinnedRootVerifier>>>> =
+        OnceLock::new();
+    let Ok(mut verifiers) = VERIFIERS.get_or_init(Mutex::default).lock() else {
+        return Arc::new(PinnedRootVerifier::new(fingerprint));
+    };
+    verifiers.retain(|_, verifier| verifier.strong_count() > 0);
+    if let Some(verifier) = verifiers.get(&fingerprint).and_then(Weak::upgrade) {
+        return verifier;
+    }
+    let verifier = Arc::new(PinnedRootVerifier::new(fingerprint));
+    verifiers.insert(fingerprint, Arc::downgrade(&verifier));
+    verifier
 }
 
 impl PinnedRootVerifier {
@@ -1241,6 +1257,18 @@ mod tests {
     };
 
     const WAIT: Duration = Duration::from_secs(15);
+
+    #[test]
+    fn identical_pins_produce_equivalent_network_configuration() {
+        let mut config = local_network_config(6697);
+        config.tls = true;
+        config.ca_fingerprint = Some("ab".repeat(32));
+        let first = super::convert_network_config(config.clone()).unwrap();
+        let second = super::convert_network_config(config.clone()).unwrap();
+        assert_eq!(first, second);
+        config.ca_fingerprint = Some("cd".repeat(32));
+        assert_ne!(first, super::convert_network_config(config).unwrap());
+    }
 
     struct TestObserver {
         latest: Mutex<ChannelsSnapshot>,
