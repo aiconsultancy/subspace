@@ -15,12 +15,14 @@ private final class DelayedListService: IssuesService, @unchecked Sendable {
     private var excludedProjectID: String?
     private var shouldDelayRead = false
     private var pendingRead: CheckedContinuation<Void, Never>?
+    private var listCalls = 0
     private var cancelList = false
     var isWaiting: Bool { lock.withLock { pending != nil } }
     func excludeProject(_ id: String) { lock.withLock { excludedProjectID = id } }
     func delayNextRead() { lock.withLock { shouldDelayRead = true } }
     func cancelNextList() { lock.withLock { cancelList = true } }
     var isReadWaiting: Bool { lock.withLock { pendingRead != nil } }
+    var listCallCount: Int { lock.withLock { listCalls } }
     func releaseRead() {
         let continuation = lock.withLock {
             let value = pendingRead
@@ -50,6 +52,7 @@ private final class DelayedListService: IssuesService, @unchecked Sendable {
     }
 
     func listIssues(tab: IssueListTab, filters: IssueFilters) async throws -> IssueListResponse {
+        lock.withLock { listCalls += 1 }
         let cancelled = lock.withLock {
             let value = cancelList
             cancelList = false
@@ -169,6 +172,42 @@ private final class DelayedWriteService: IssuesService, @unchecked Sendable {
 
 @MainActor
 final class IssuesTests: XCTestCase {
+    func testQuickJumpDebouncesRapidQueries() async throws {
+        let service = DelayedListService()
+        let model = IssuesListViewModel(service: service, tab: .all)
+        await model.load()
+        let first = Task { await model.updateQuickJumpQuery("SUB") }
+        for _ in 0..<100 where model.quickJumpQuery != "SUB" {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        guard model.quickJumpQuery == "SUB" else {
+            first.cancel()
+            return XCTFail("Timed out waiting for the first Quick Jump query")
+        }
+        await model.updateQuickJumpQuery("SUB-101")
+        await first.value
+        XCTAssertEqual(service.listCallCount, 2)
+        XCTAssertEqual(model.quickJumpMatches.first?.identifier, "SUB-101")
+    }
+
+    func testSearchDebouncesRapidQueries() async throws {
+        let service = DelayedListService()
+        let model = IssuesListViewModel(service: service, tab: .all)
+        await model.load()
+        let first = Task { await model.setSearchQuery("SUB") }
+        for _ in 0..<100 where model.filters.searchQuery != "SUB" {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        guard model.filters.searchQuery == "SUB" else {
+            first.cancel()
+            return XCTFail("Timed out waiting for the first search")
+        }
+        await model.setSearchQuery("SUB-101")
+        await first.value
+        XCTAssertEqual(service.listCallCount, 2)
+        XCTAssertEqual(model.allLoadedItems.map(\.identifier), ["SUB-101"])
+    }
+
     func testPaginationCannotUseNewQueryWithOldSnapshot() async throws {
         let service = DelayedListService(pageSize: 2)
         let model = IssuesListViewModel(service: service, tab: .all)

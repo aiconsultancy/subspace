@@ -73,6 +73,8 @@ public final class IssuesListViewModel {
     private var accessGeneration = 0
     private var displayedTab: IssueListTab?
     private var displayedFilters: IssueFilters?
+    private var searchTask: Task<Void, Never>?
+    private var quickJumpTask: Task<Void, Never>?
 
     public init(
         service: any IssuesService,
@@ -237,7 +239,15 @@ public final class IssuesListViewModel {
     public func setSearchQuery(_ query: String) async {
         guard filters.searchQuery != query else { return }
         filters.searchQuery = query
-        await load()
+        listRevision += 1
+        searchTask?.cancel()
+        let task = Task {
+            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+            guard !Task.isCancelled else { return }
+            await load()
+        }
+        searchTask = task
+        await task.value
     }
 
     public func clearFilters() async {
@@ -438,12 +448,14 @@ public final class IssuesListViewModel {
     }
 
     public func openQuickJump() {
+        quickJumpTask?.cancel()
         quickJumpQuery = ""
         quickJumpRemoteMatches = nil
         isShowingQuickJump = true
     }
 
     public func updateQuickJumpQuery(_ query: String) async {
+        quickJumpTask?.cancel()
         quickJumpQuery = query
         quickJumpRemoteMatches = nil
         let generation = accessGeneration
@@ -452,18 +464,23 @@ public final class IssuesListViewModel {
             quickJumpRemoteMatches = nil
             return
         }
-        do {
-            let response = try await service.listIssues(
-                tab: .all,
-                filters: IssueFilters(searchQuery: trimmed)
-            )
-            guard quickJumpQuery == query, generation == accessGeneration else { return }
-            quickJumpRemoteMatches = response.groups.flatMap(\.rows)
-        } catch {
-            if quickJumpQuery == query {
-                quickJumpRemoteMatches = nil
+        let task = Task {
+            do {
+                try await Task.sleep(for: .milliseconds(250))
+                let response = try await service.listIssues(
+                    tab: .all,
+                    filters: IssueFilters(searchQuery: trimmed)
+                )
+                guard !Task.isCancelled, quickJumpQuery == query, generation == accessGeneration else { return }
+                quickJumpRemoteMatches = response.groups.flatMap(\.rows)
+            } catch {
+                if !Task.isCancelled, quickJumpQuery == query {
+                    quickJumpRemoteMatches = nil
+                }
             }
         }
+        quickJumpTask = task
+        await task.value
     }
 
     public func selectQuickJumpIssue(_ item: IssueListItem) {
