@@ -50,7 +50,8 @@ impl Client {
         if base.scheme() != "https" || audience.is_empty() {
             return Err(Error::InvalidRequest);
         }
-        if !matches!(route, Route::DirectVerified { .. } | Route::Socks5 { .. }) {
+        // A SOCKS route is accepted once it passes the route gate (task 10).
+        if !matches!(route, Route::DirectVerified { .. }) {
             return Err(Error::InvalidRequest);
         }
         let fingerprint = device_token::fingerprint_pem(certificate)?;
@@ -333,6 +334,26 @@ mod tests {
             })
             .collect();
         assert_ne!(jtis[0], jtis[1]);
+    }
+
+    #[test]
+    fn a_socks_route_is_refused_until_it_is_gated() {
+        let key = Arc::new(Key(SigningKey::from_slice(&[7; 32]).unwrap()));
+        let certificate = device_token::certificate(key.as_ref()).unwrap();
+        let proxy = subspace_client_route::Socks5::new(
+            "127.0.0.1:1080".parse().unwrap(),
+            "ada",
+            "fixture-password",
+        )
+        .unwrap();
+        let client = Client::with_device(
+            "https://api.example.test",
+            key,
+            &certificate,
+            "aud",
+            Route::Socks5 { proxy, ca: None },
+        );
+        assert!(matches!(client, Err(Error::InvalidRequest)));
     }
 
     #[test]
