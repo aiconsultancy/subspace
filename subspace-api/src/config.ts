@@ -5,6 +5,7 @@ import { databaseSettings } from "./db/settings";
 import { webOrigin } from "./mcp-apps/contract";
 import { canonicalName } from "./usernames";
 import { githubConfig } from "./github-app";
+import { mcpAccess } from "./mcp-access";
 import { slackDecisionRelayConfig } from "./slack-decision-relay";
 import { organisations } from "./schema";
 import { isUuid } from "./validation";
@@ -568,6 +569,7 @@ export function config(env: NodeJS.ProcessEnv = process.env) {
   }
 
   const officerAudience = agentTokenAudience(env);
+  const workosEnabled = providers.has("workos") && workosSignIn === "true";
   return {
     database: databaseSettings(env),
     updates: {
@@ -620,15 +622,14 @@ export function config(env: NodeJS.ProcessEnv = process.env) {
           ircPort,
         }
       : null,
-    workos:
-      providers.has("workos") && workosSignIn === "true"
-        ? {
-            clientId: workosClientId(env),
-            issuer: env.WORKOS_ISSUER?.trim() || "https://api.workos.com/",
-            audience: env.WORKOS_AUDIENCE?.trim() || undefined,
-            jwksUrl: env.WORKOS_JWKS_URL?.trim() || undefined,
-          }
-        : null,
+    workos: workosEnabled
+      ? {
+          clientId: workosClientId(env),
+          issuer: env.WORKOS_ISSUER?.trim() || "https://api.workos.com/",
+          audience: env.WORKOS_AUDIENCE?.trim() || undefined,
+          jwksUrl: env.WORKOS_JWKS_URL?.trim() || undefined,
+        }
+      : null,
     entra: providers.has("entra")
       ? {
           tenantId: requiredUuid(env, "ENTRA_TENANT_ID"),
@@ -639,6 +640,8 @@ export function config(env: NodeJS.ProcessEnv = process.env) {
           registerGuests: entraRegisterGuests(env),
         }
       : null,
+    /** Hosted MCP clients' origins and OAuth for `/mcp`, on the main listener only; off when unset. */
+    mcpAccess: mcpAccess(env, workosEnabled),
   };
 }
 

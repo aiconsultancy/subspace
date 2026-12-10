@@ -44,14 +44,7 @@ import { devTokenLifetime, jwtVerifiers, mintDevToken, type RemoteFetch } from "
 import { commentGroup, commentHandlers } from "./comment-mutations";
 import { type Config } from "./config";
 import { appHeaders, clientConfigRoute, webAppRoutes } from "./web";
-import {
-  type McpAccess,
-  mcpAccessOff,
-  McpAllowedOrigins,
-  mcpChallenge,
-  mcpMetadataRoutes,
-  mcpTokenVerifier,
-} from "./mcp-access";
+import { McpAllowedOrigins, mcpChallenge, mcpMetadataRoutes, mcpTokenVerifier } from "./mcp-access";
 import { documentGroup, documentHandlers } from "./documents";
 import { projectDocumentGroup, projectDocumentHandlers } from "./project-documents";
 import { reviewGroup, reviewHandlers } from "./reviews";
@@ -914,13 +907,14 @@ function routes(
   devKey: Uint8Array | null,
   resources: Resources,
   fetchRemote?: RemoteFetch,
-  mcp: McpAccess = mcpAccessOff,
 ) {
   const workosSignInDisabled = options.providers.has("workos") && !options.workos;
   const verify = jwtVerifiers(options, devKey, fetchRemote);
-  const auth = bearerAuthLayer(options, verify, mcpTokenVerifier(mcp, fetchRemote)).pipe(
-    Layer.provide(resources),
-  );
+  const auth = bearerAuthLayer(
+    options,
+    verify,
+    mcpTokenVerifier(options.mcpAccess, fetchRemote),
+  ).pipe(Layer.provide(resources));
 
   // Groups the main listener alone serves: IRC credentials, agents' key credentials, fleet
   // enrolment, workstation pairing, people's devices and their linked provider accounts.
@@ -985,7 +979,7 @@ function routes(
   ).pipe(
     HttpRouter.provideRequest(resources),
     // Hosted MCP clients' origins, on this listener only: the agent listener admits none.
-    HttpRouter.provideRequest(Layer.succeed(McpAllowedOrigins, mcp.allowedOrigins)),
+    HttpRouter.provideRequest(Layer.succeed(McpAllowedOrigins, options.mcpAccess.allowedOrigins)),
     // The MCP Apps views, read once at start, on this listener only.
     HttpRouter.provideRequest(Layer.effect(McpViews, loadViews(options.mcpApps))),
   );
@@ -1012,8 +1006,8 @@ function routes(
     managementCheck(options.fleetManagement).pipe(HttpRouter.provideRequest(resources)),
     openCodeGatewayCheck(options.fleetManagement).pipe(HttpRouter.provideRequest(resources)),
     // Hosted MCP clients' OAuth discovery, unauthenticated, on this listener only.
-    mcpMetadataRoutes(mcp),
-    mcpChallenge(mcp),
+    mcpMetadataRoutes(options.mcpAccess),
+    mcpChallenge(options.mcpAccess),
     // The web app, behind every route above, and its sign-in settings, on this listener only.
     clientConfigRoute(options),
     options.web.directory
@@ -1059,15 +1053,13 @@ export function agentRoutes(
 
 /**
  * What a test may replace in `server`: the shared resources, the agent directory and the fetch
- * that reaches identity providers' discovery documents and keys. `mcpAccess` holds the hosted
- * MCP client settings that `main.ts` reads with `mcpAccess` (`mcp-access.ts`); off when omitted.
+ * that reaches identity providers' discovery documents and keys.
  */
 export interface ServerOverrides {
   readonly store?: (typeof Storage)["Service"];
   readonly shared?: Resources;
   readonly directory?: Layer.Layer<AgentDirectory, unknown>;
   readonly fetchRemote?: RemoteFetch;
-  readonly mcpAccess?: McpAccess;
 }
 
 export function server(
@@ -1077,10 +1069,9 @@ export function server(
 ) {
   const resources =
     overrides.shared ?? resourceLayer(options, overrides.store ?? storage(process.env));
-  const main = HttpRouter.serve(
-    routes(options, devKey, resources, overrides.fetchRemote, overrides.mcpAccess),
-    { disableLogger: true },
-  ).pipe(
+  const main = HttpRouter.serve(routes(options, devKey, resources, overrides.fetchRemote), {
+    disableLogger: true,
+  }).pipe(
     Layer.provide(
       BunHttpServer.layer({
         hostname: options.hostname,

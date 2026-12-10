@@ -32,7 +32,7 @@ const clientId = "client_example";
 const organisation = "org_example";
 const subject = "user_example";
 const databaseUrl = "postgresql://subspace@127.0.0.1/subspace";
-const workos = { workos: config({ DATABASE_URL: databaseUrl, WORKOS_CLIENT_ID: clientId }).workos };
+const workosSignIn = true;
 
 const { privateKey, publicKey } = await generateKeyPair("RS256");
 const jwk = { ...(await exportJWK(publicKey)), kid: "example" };
@@ -85,14 +85,14 @@ const sessionToken = (who = subject) =>
 
 describe("hosted MCP client settings", () => {
   test("are off unless configured", () => {
-    expect(mcpAccess({}, workos)).toEqual({ allowedOrigins: new Set(), oauth: null });
-    expect(mcpAccess({ MCP_ALLOWED_ORIGINS: " " }, { workos: null }).allowedOrigins.size).toBe(0);
+    expect(mcpAccess({}, workosSignIn)).toEqual({ allowedOrigins: new Set(), oauth: null });
+    expect(mcpAccess({ MCP_ALLOWED_ORIGINS: " " }, false).allowedOrigins.size).toBe(0);
   });
 
   test("admit only exact HTTPS origins", () => {
     const access = mcpAccess(
       { MCP_ALLOWED_ORIGINS: "https://claude.ai, https://chat.example.com:8443," },
-      workos,
+      workosSignIn,
     );
     expect([...access.allowedOrigins]).toEqual([
       "https://claude.ai",
@@ -110,7 +110,7 @@ describe("hosted MCP client settings", () => {
       "https://user@claude.ai",
       "https://claude.ai,null",
     ]) {
-      expect(() => mcpAccess({ MCP_ALLOWED_ORIGINS: value }, workos)).toThrow(
+      expect(() => mcpAccess({ MCP_ALLOWED_ORIGINS: value }, workosSignIn)).toThrow(
         "MCP_ALLOWED_ORIGINS must list exact HTTPS origins",
       );
     }
@@ -128,7 +128,7 @@ describe("hosted MCP client settings", () => {
       "https://mcp.example.com/mcp?x=1",
       "https://mcp.example.com/mcp#x",
     ]) {
-      expect(() => mcpAccess({ MCP_RESOURCE_URL: value }, workos)).toThrow(
+      expect(() => mcpAccess({ MCP_RESOURCE_URL: value }, workosSignIn)).toThrow(
         "MCP_RESOURCE_URL must be the public HTTPS URL of /mcp",
       );
     }
@@ -140,37 +140,67 @@ describe("hosted MCP client settings", () => {
       "https://*.example.com",
       "auth.example.com",
     ]) {
-      expect(() => mcpAccess({ MCP_AUTHORIZATION_SERVERS: value }, workos)).toThrow(
+      expect(() => mcpAccess({ MCP_AUTHORIZATION_SERVERS: value }, workosSignIn)).toThrow(
         "MCP_AUTHORIZATION_SERVERS must list HTTPS issuer URLs",
       );
     }
   });
 
   test("turn on OAuth only with both a resource and an authorisation server, and WorkOS", () => {
-    expect(mcpAccess({ MCP_RESOURCE_URL: resource }, workos).oauth).toBeNull();
-    expect(mcpAccess({ MCP_AUTHORIZATION_SERVERS: authkit }, workos).oauth).toBeNull();
+    expect(mcpAccess({ MCP_RESOURCE_URL: resource }, workosSignIn).oauth).toBeNull();
+    expect(mcpAccess({ MCP_AUTHORIZATION_SERVERS: authkit }, workosSignIn).oauth).toBeNull();
     const env = {
       MCP_RESOURCE_URL: "https://mcp.example.com:8443/mcp",
       MCP_AUTHORIZATION_SERVERS: `${authkit}, https://login.example.com/tenant`,
     };
-    expect(mcpAccess(env, workos).oauth).toEqual({
+    expect(mcpAccess(env, workosSignIn).oauth).toEqual({
       resource: "https://mcp.example.com:8443/mcp",
       authorizationServers: [authkit, "https://login.example.com/tenant"],
       metadataUrl: "https://mcp.example.com:8443/.well-known/oauth-protected-resource/mcp",
     });
-    expect(() => mcpAccess(env, { workos: null })).toThrow("need WorkOS sign-in");
+    expect(() => mcpAccess(env, false)).toThrow("need WorkOS sign-in");
+  });
+
+  test("are read by config(), which refuses invalid values at start", () => {
+    const base = { DATABASE_URL: databaseUrl, WORKOS_CLIENT_ID: clientId };
+    expect(config(base).mcpAccess).toEqual({ allowedOrigins: new Set(), oauth: null });
+    const env = {
+      ...base,
+      MCP_ALLOWED_ORIGINS: hostedOrigin,
+      MCP_RESOURCE_URL: resource,
+      MCP_AUTHORIZATION_SERVERS: authkit,
+    };
+    expect(config(env).mcpAccess).toEqual({
+      allowedOrigins: new Set([hostedOrigin]),
+      oauth: { resource, authorizationServers: [authkit], metadataUrl },
+    });
+    expect(() => config({ ...env, MCP_RESOURCE_URL: "https://mcp.example.com/" })).toThrow(
+      "MCP_RESOURCE_URL must be the public HTTPS URL of /mcp",
+    );
+    expect(() => config({ ...env, MCP_ALLOWED_ORIGINS: "*" })).toThrow(
+      "MCP_ALLOWED_ORIGINS must list exact HTTPS origins",
+    );
+    // WorkOS listed but its sign-in turned off, so only paired devices sign in.
+    const pairingOnly = {
+      ...env,
+      AUTH_PROVIDERS: "workos,pairing",
+      WORKOS_SIGN_IN_ENABLED: "false",
+      DEVICE_TOKEN_AUDIENCE: "https://api.example.com",
+    };
+    expect(() => config(pairingOnly)).toThrow("need WorkOS sign-in");
+    expect(config({ ...pairingOnly, MCP_RESOURCE_URL: "" }).mcpAccess.oauth).toBeNull();
   });
 });
 
 describe("hosted MCP client tokens", () => {
   const access = mcpAccess(
     { MCP_RESOURCE_URL: resource, MCP_AUTHORIZATION_SERVERS: authkit },
-    workos,
+    workosSignIn,
   );
   const verify = mcpTokenVerifier(access, fetchRemote)!;
 
   test("are not accepted while OAuth is off", () => {
-    expect(mcpTokenVerifier(mcpAccess({}, workos), fetchRemote)).toBeNull();
+    expect(mcpTokenVerifier(mcpAccess({}, workosSignIn), fetchRemote)).toBeNull();
   });
 
   test("verify with the AuthKit domain's keys for exactly the resource", async () => {
@@ -276,7 +306,7 @@ async function start(env: Record<string, string>) {
       }),
     ),
   );
-  const settings = {
+  const options = config({
     DATABASE_BACKEND: "sqlite",
     SQLITE_DATABASE_PATH: fixture.path,
     NODE_ENV: "development",
@@ -286,14 +316,12 @@ async function start(env: Record<string, string>) {
     WEB_DIR: webDirectory,
     PORT: String(freePort()),
     ...env,
-  };
-  const options = config(settings);
+  });
   await Effect.runPromise(
     Layer.buildWithScope(
       server(options, null, {
         store: storage({ STORAGE_PATH: join(dirname(fixture.path), "blobs") }),
         fetchRemote,
-        mcpAccess: mcpAccess(settings, options),
       }),
       scope,
     ),

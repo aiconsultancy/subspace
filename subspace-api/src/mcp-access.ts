@@ -2,13 +2,12 @@ import { Context, Effect, Layer, type Types } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { createRemoteJWKSet, customFetch, decodeJwt, jwtVerify, type JWTPayload } from "jose";
 import { externalClockTolerance, type RemoteFetch, type VerifiedIdentity } from "./auth";
-import type { Config } from "./config";
 
 /**
  * Hosted MCP clients, such as claude.ai, Claude mobile and ChatGPT, which reach `/mcp` from their
  * own servers through a published route (see `docs/mcp-public-access.md` at the repository root).
- * Everything here is off unless configured, and only the main listener applies it: the agent
- * listener keeps refusing every Origin and serves no OAuth metadata.
+ * Everything here is off unless configured, as `config().mcpAccess`, and only the main listener
+ * applies it: the agent listener keeps refusing every Origin and serves no OAuth metadata.
  */
 export interface McpAccess {
   /** MCP_ALLOWED_ORIGINS: exact HTTPS origins admitted to `/mcp` beside clients that send none. */
@@ -25,8 +24,6 @@ export interface McpOAuth {
   /** The RFC 9728 metadata URL for the resource: its origin, the well-known path, then `/mcp`. */
   readonly metadataUrl: string;
 }
-
-export const mcpAccessOff: McpAccess = { allowedOrigins: new Set(), oauth: null };
 
 const mcpPath = "/mcp";
 const metadataPath = "/.well-known/oauth-protected-resource";
@@ -94,16 +91,17 @@ function authorizationServers(env: NodeJS.ProcessEnv) {
 }
 
 /**
- * The hosted MCP client settings from the environment, refusing invalid values at start. OAuth is
- * on only when both MCP_RESOURCE_URL and MCP_AUTHORIZATION_SERVERS are set, and then needs WorkOS
- * sign-in, because the API verifies hosted clients' tokens as WorkOS AuthKit access tokens.
+ * The hosted MCP client settings from the environment, which `config()` reads, refusing invalid
+ * values at start. OAuth is on only when both MCP_RESOURCE_URL and MCP_AUTHORIZATION_SERVERS are
+ * set, and then needs WorkOS sign-in, because the API verifies hosted clients' tokens as WorkOS
+ * AuthKit access tokens.
  */
-export function mcpAccess(env: NodeJS.ProcessEnv, options: Pick<Config, "workos">): McpAccess {
+export function mcpAccess(env: NodeJS.ProcessEnv, workosSignIn: boolean): McpAccess {
   const origins = allowedOrigins(env);
   const resource = resourceUrl(env);
   const issuers = authorizationServers(env);
   if (!resource || issuers.length === 0) return { allowedOrigins: origins, oauth: null };
-  if (!options.workos) {
+  if (!workosSignIn) {
     throw new Error(
       "MCP_RESOURCE_URL and MCP_AUTHORIZATION_SERVERS need WorkOS sign-in, workos in AUTH_PROVIDERS with WORKOS_SIGN_IN_ENABLED not false: the API verifies hosted clients' tokens as WorkOS AuthKit access tokens",
     );
