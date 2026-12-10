@@ -38,7 +38,7 @@ the checkbox and update the evidence after reviewing the new diff.
 
 ## Reviews
 
-Both reviews must clear the final head before merging. Fresh, isolated read-only
+Both independent reviews must clear the final head before merging. Fresh, isolated read-only
 subagents and restricted CLI reviewers count, under the conditions in
 [Pull request review clearance](https://github.com/aiconsultancy/subspace/blob/main/AGENTS.md#pull-request-review-clearance).
 Record the model, method and effort actually used.

@@ -223,7 +223,7 @@ process, under the same conditions as a third-party reviewer:
 
 The helper's two reviewers meet these conditions.
 
-Each reviewer must actually run the named model at a supported effort of
+Each reviewer must actually run an allowed model at a supported effort of
 medium or higher and inspect the PR diff. A fresh, isolated read-only subagent
 or restricted CLI reviewer counts.
 

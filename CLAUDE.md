@@ -11,9 +11,9 @@ screenshots with its shell anatomy image before asking for review.
 
 Before merge, obtain and record the two independent reviews described in
 [Pull request review clearance](AGENTS.md#pull-request-review-clearance).
-Use high effort for both. A subagent counts when it runs the named model and
-reviews read-only. Use an isolated reviewer if the current session would run
-hooks or settings from the change under review.
+Use high effort for both. A fresh, isolated read-only subagent or restricted CLI
+reviewer counts when it runs an allowed model under the conditions in
+[Pull request review clearance](AGENTS.md#pull-request-review-clearance).
 
 The repository's review script is optional. If its launcher cannot start a
 model, use another read-only route for that model and record the actual review

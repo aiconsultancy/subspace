@@ -42,7 +42,7 @@ while [ $# -gt 0 ]; do
         --effort) effort="${2:?}"; shift 2 ;;
         --keep) keep=1; shift ;;
         --bootstrap) bootstrap=1; shift ;;
-        -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
+        -h|--help) awk 'NR > 1 && /^#/ { print; next } NR > 1 { exit }' "$0"; exit 0 ;;
         *) die "unknown argument: $1" ;;
     esac
 done
