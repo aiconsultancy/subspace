@@ -117,6 +117,9 @@ function problemMessage(problem: Problem, fallback: string) {
   return problem.detail || fallback;
 }
 
+/** What `latest` resolves with when a newer request started while the call ran. */
+const stale = Symbol("stale");
+
 export class Controller {
   state: State = { screen: { kind: "loading", label: "Loading…" }, back: [], refreshing: false };
   private listeners = new Set<(state: State) => void>();
@@ -188,26 +191,38 @@ export class Controller {
     return { screen: { kind: "empty" } as Screen };
   }
 
-  // Reading.
-
-  private async show(query: ShowQuery): Promise<Parsed | null> {
+  /**
+   * Calls a tool and resolves with its result, null when the host couldn't reach Subspace, or
+   * `stale` when a newer request started meanwhile, so a late result never replaces newer content.
+   * Each call makes older ones stale, except a page load, which passes `supersede: false` so that
+   * it never cancels the read it extends.
+   */
+  private async latest(
+    name: string,
+    args: Record<string, unknown>,
+    { supersede = true } = {},
+  ): Promise<Parsed | null | typeof stale> {
+    const generation = supersede ? ++this.generation : this.generation;
+    let parsed: Parsed | null;
     try {
-      return parseToolResult(await this.host.callTool(showTool, query));
+      parsed = parseToolResult(await this.host.callTool(name, args));
     } catch {
-      return null;
+      parsed = null;
     }
+    return generation === this.generation ? parsed : stale;
   }
+
+  // Reading.
 
   /** Open an issue or decision from a list or a card, with Back to return. */
   async open(query: ShowQuery) {
     const current = this.frame;
-    const generation = ++this.generation;
     this.set({
       screen: { kind: "loading", label: loadingLabel(query) },
       back: current ? [...this.state.back, { ...current, focus: null }] : this.state.back,
     });
-    const parsed = await this.show(query);
-    if (generation !== this.generation) return;
+    const parsed = await this.latest(showTool, query);
+    if (parsed === stale) return;
     if (!parsed) {
       this.set({
         screen: {
@@ -261,20 +276,18 @@ export class Controller {
     const screen = this.state.screen;
     if (screen.kind === "problem" && screen.retry) {
       const retry = screen.retry;
-      const generation = ++this.generation;
       this.set({ screen: { kind: "loading", label: loadingLabel(retry) } });
-      const parsed = await this.show(retry);
-      if (generation !== this.generation) return;
+      const parsed = await this.latest(showTool, retry);
+      if (parsed === stale) return;
       this.set(parsed ? this.screenFor(parsed, retry, "heading") : { screen });
       return;
     }
     const frame = this.frame;
     if (!frame || this.state.refreshing) return;
     const query = firstPageQuery(frame.envelope.query);
-    const generation = ++this.generation;
     this.set({ refreshing: true });
-    const parsed = await this.show(query);
-    if (generation !== this.generation) return;
+    const parsed = await this.latest(showTool, query);
+    if (parsed === stale) return;
     if (parsed?.kind === "view") {
       this.set({
         screen: { kind: "frame", frame: frameOf(parsed.envelope, "refresh") },
@@ -301,11 +314,10 @@ export class Controller {
     if (!frame || frame.loadingMore || !this.canCallTools()) return;
     const page = listPage(frame.envelope);
     if (!page?.nextCursor) return;
-    const generation = this.generation;
     const query = nextPageQuery(frame.envelope.query, page.nextCursor);
     this.setFrame((current) => ({ ...current, loadingMore: true, error: null }));
-    const parsed = await this.show(query);
-    if (generation !== this.generation) return;
+    const parsed = await this.latest(showTool, query, { supersede: false });
+    if (parsed === stale) return;
     const envelope = parsed?.kind === "view" ? withNextPage(frame.envelope, parsed.envelope) : null;
     if (envelope) {
       this.setFrame((current) => ({
@@ -429,17 +441,9 @@ export class Controller {
         return;
       }
     }
-    const generation = ++this.generation;
     this.setDecisionUi(() => ({ sending: action.key, error: null, notice: null }));
-    let parsed: Parsed | null;
-    try {
-      parsed = parseToolResult(
-        await this.host.callTool(answerTool, answerArguments(decision, action, notes)),
-      );
-    } catch {
-      parsed = null;
-    }
-    if (generation !== this.generation) return;
+    const parsed = await this.latest(answerTool, answerArguments(decision, action, notes));
+    if (parsed === stale) return;
     if (parsed?.kind === "view" && parsed.envelope.view === "decision") {
       const answered = parsed.envelope.result;
       const line = modelContextLine(answered);
@@ -492,9 +496,8 @@ export class Controller {
       frame?.envelope.view === "decision"
         ? frame.envelope.query
         : { view: "decision", decisionId: decision.id };
-    const generation = ++this.generation;
-    const parsed = await this.show(query);
-    if (generation !== this.generation) return;
+    const parsed = await this.latest(showTool, query);
+    if (parsed === stale) return;
     if (parsed?.kind === "view") {
       this.set({
         screen: {
