@@ -289,6 +289,8 @@ struct ChannelsModel {
     irc_state: IrcState,
     reactions: Reactions,
     configured: bool,
+    configs: BTreeMap<NetworkId, NetworkConfig>,
+    next_generation: u64,
 }
 
 struct ClientInner {
@@ -354,7 +356,7 @@ impl ChannelsClient {
         configs: Vec<IrcNetworkConfig>,
         highlights: Vec<String>,
     ) -> Result<(), ChannelsError> {
-        let converted: Vec<NetworkConfig> = configs
+        let mut converted: Vec<NetworkConfig> = configs
             .into_iter()
             .map(convert_network_config)
             .collect::<Result<Vec<_>, _>>()?;
@@ -362,6 +364,23 @@ impl ChannelsClient {
             let Ok(mut model) = self.inner.model.lock() else {
                 return Err(ChannelsError::RuntimeStopped);
             };
+            for config in &mut converted {
+                if let Some(previous) = model.configs.get(&config.id) {
+                    config.generation = previous.generation;
+                    if *config == *previous {
+                        continue;
+                    }
+                }
+                model.next_generation = model
+                    .next_generation
+                    .checked_add(1)
+                    .ok_or(ChannelsError::RuntimeStopped)?;
+                config.generation = model.next_generation;
+            }
+            model.configs = converted
+                .iter()
+                .map(|config| (config.id.clone(), config.clone()))
+                .collect();
             if model.configured {
                 model.irc_state.reconfigure(&converted, highlights);
             } else {
@@ -641,7 +660,7 @@ fn drain_once(inner: &ClientInner) {
         let Some(runtime) = guard.as_ref() else {
             return;
         };
-        runtime.drain_updates()
+        runtime.drain_updates_with_generation()
     };
     if updates.is_empty() {
         return;
@@ -669,9 +688,13 @@ fn notify_observer(inner: &ClientInner, snapshot: ChannelsSnapshot) {
     }
 }
 
-fn apply_updates(model: &mut ChannelsModel, updates: Vec<Update>, now: DateTime<Utc>) -> bool {
+fn apply_updates(
+    model: &mut ChannelsModel,
+    updates: Vec<(Option<u64>, Update)>,
+    now: DateTime<Utc>,
+) -> bool {
     let mut changed = false;
-    for update in updates {
+    for (generation, update) in updates {
         let network = match &update {
             Update::Event(event) => event_network(event),
             Update::Reaction(reaction) => &reaction.buffer.network,
@@ -680,7 +703,11 @@ fn apply_updates(model: &mut ChannelsModel, updates: Vec<Update>, now: DateTime<
             // Unknown updates must not resurrect state for a retired network.
             _ => continue,
         };
-        if model.irc_state.network(network).is_none() {
+        if !model
+            .configs
+            .get(network)
+            .is_some_and(|config| Some(config.generation) == generation)
+        {
             continue;
         }
         match update {
@@ -796,6 +823,7 @@ fn convert_network_config(config: IrcNetworkConfig) -> Result<NetworkConfig, Cha
         route: Default::default(),
         tls_verifier,
         normalise_sasl_outcomes: true,
+        generation: 0,
     })
 }
 
@@ -1366,10 +1394,74 @@ mod tests {
         };
         assert!(!super::apply_updates(
             &mut model,
-            vec![subspace_client_irc::Update::Event(event)],
+            vec![(Some(1), subspace_client_irc::Update::Event(event))],
             chrono::Utc::now()
         ));
         assert!(model.irc_state.buffers().next().is_none());
+    }
+
+    #[test]
+    fn queued_old_generation_event_cannot_restore_buffer_after_readd() {
+        let client = ChannelsClient::new();
+        let mut config = local_network_config(1);
+        config.auto_connect = false;
+        client
+            .configure_networks(vec![config.clone()], vec![])
+            .unwrap();
+        let old_generation = client
+            .inner
+            .model
+            .lock()
+            .unwrap()
+            .configs
+            .values()
+            .next()
+            .unwrap()
+            .generation;
+        client
+            .configure_networks(vec![config.clone()], vec![])
+            .unwrap();
+        assert_eq!(
+            client
+                .inner
+                .model
+                .lock()
+                .unwrap()
+                .configs
+                .values()
+                .next()
+                .unwrap()
+                .generation,
+            old_generation
+        );
+        let key = super::convert_buffer_key(IrcBufferKey {
+            network_id: "local".to_owned(),
+            target: IrcTarget::Channel {
+                name: "#old".to_owned(),
+            },
+        })
+        .unwrap();
+        let old_update = subspace_client_irc::Update::Event(subspace_client_irc::Event::Joined {
+            buffer: key.clone(),
+        });
+        client.configure_networks(vec![], vec![]).unwrap();
+        client.configure_networks(vec![config], vec![]).unwrap();
+
+        let mut model = client.inner.model.lock().unwrap();
+        let new_generation = model.configs.values().next().unwrap().generation;
+        assert_ne!(old_generation, new_generation);
+        super::apply_updates(
+            &mut model,
+            vec![(Some(old_generation), old_update.clone())],
+            chrono::Utc::now(),
+        );
+        assert!(model.irc_state.buffer(&key).is_none());
+        super::apply_updates(
+            &mut model,
+            vec![(Some(new_generation), old_update)],
+            chrono::Utc::now(),
+        );
+        assert!(model.irc_state.buffer(&key).unwrap().joined);
     }
 
     #[test]

@@ -142,6 +142,7 @@ fn network(vouched: &Vouched<'_>, id: NetworkId, device: &str) -> NetworkConfig 
         route: Default::default(),
         tls_verifier: None,
         normalise_sasl_outcomes: false,
+        generation: 0,
     }
 }
 

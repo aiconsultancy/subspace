@@ -70,6 +70,7 @@ fn from_args(args: &[String]) -> NetworkConfig {
         route: Default::default(),
         tls_verifier: None,
         normalise_sasl_outcomes: false,
+        generation: 0,
     }
 }
 

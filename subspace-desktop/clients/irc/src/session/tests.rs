@@ -58,6 +58,7 @@ pub(super) fn config() -> NetworkConfig {
         route: Default::default(),
         tls_verifier: None,
         normalise_sasl_outcomes: false,
+        generation: 0,
     }
 }
 

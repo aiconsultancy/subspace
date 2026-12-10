@@ -116,6 +116,9 @@ pub struct NetworkConfig {
     /// Replace SASL server text with fixed outcomes for secret-bearing clients.
     #[serde(skip)]
     pub normalise_sasl_outcomes: bool,
+    /// Owner-assigned identity for updates from this network task.
+    #[serde(skip)]
+    pub generation: u64,
 }
 
 pub(super) fn default_port() -> u16 {

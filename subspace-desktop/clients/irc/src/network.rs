@@ -44,8 +44,14 @@ pub(crate) enum NetCommand {
 }
 
 /// Everything reported to owners, in order: events and reaction updates.
+#[derive(Clone)]
+pub(crate) struct QueuedUpdate {
+    pub generation: Option<u64>,
+    pub update: Update,
+}
+
 #[derive(Clone, Default)]
-pub(crate) struct EventSink(pub Arc<Mutex<VecDeque<Update>>>);
+pub(crate) struct EventSink(pub Arc<Mutex<VecDeque<QueuedUpdate>>>, pub Option<u64>);
 
 impl EventSink {
     pub fn extend(&self, events: impl IntoIterator<Item = Event>) {
@@ -54,7 +60,10 @@ impl EventSink {
 
     pub fn extend_updates(&self, updates: impl IntoIterator<Item = Update>) {
         if let Ok(mut queue) = self.0.lock() {
-            queue.extend(updates);
+            queue.extend(updates.into_iter().map(|update| QueuedUpdate {
+                generation: self.1,
+                update,
+            }));
         }
     }
 
@@ -63,7 +72,13 @@ impl EventSink {
     pub fn events(&self) -> Vec<Event> {
         self.0
             .lock()
-            .map(|queue| queue.iter().cloned().filter_map(into_event).collect())
+            .map(|queue| {
+                queue
+                    .iter()
+                    .cloned()
+                    .filter_map(|queued| into_event(queued.update))
+                    .collect()
+            })
             .unwrap_or_default()
     }
 }

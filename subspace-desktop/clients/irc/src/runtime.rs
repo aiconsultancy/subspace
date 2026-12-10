@@ -58,10 +58,23 @@ impl Runtime {
     /// Every event and reaction update reported since the last drain,
     /// oldest first, in one order.
     pub fn drain_updates(&self) -> Vec<Update> {
+        self.drain_updates_with_generation()
+            .into_iter()
+            .map(|(_, update)| update)
+            .collect()
+    }
+
+    /// Drain updates with the owner's generation for the producing network.
+    pub fn drain_updates_with_generation(&self) -> Vec<(Option<u64>, Update)> {
         self.events
             .0
             .lock()
-            .map(|mut updates| updates.drain(..).collect())
+            .map(|mut updates| {
+                updates
+                    .drain(..)
+                    .map(|queued| (queued.generation, queued.update))
+                    .collect()
+            })
             .unwrap_or_default()
     }
 }
@@ -185,7 +198,7 @@ fn spawn(config: NetworkConfig, events: &EventSink) -> Handle {
     let task = tokio::spawn(network::run(
         config.clone(),
         receiver,
-        events.clone(),
+        EventSink(events.0.clone(), Some(config.generation)),
         route.clone(),
     ));
     Handle {
@@ -205,11 +218,35 @@ fn stop(handle: Handle) -> JoinHandle<()> {
 mod tests {
     use std::collections::BTreeMap;
 
-    use super::forward;
+    use super::{Runtime, forward};
     use crate::model::{
         BufferKey, Command, Event, NetworkId, ReactionError, SendResult, Target, Update,
     };
     use crate::network::EventSink;
+
+    #[test]
+    fn network_generation_is_available_without_changing_the_ordinary_drain() {
+        let events = EventSink::default();
+        let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
+        let runtime = Runtime {
+            commands,
+            events: events.clone(),
+        };
+        let scoped = EventSink(events.0.clone(), Some(42));
+        let event = Event::Joined {
+            buffer: BufferKey {
+                network: NetworkId("local".into()),
+                target: Target::Channel("#test".into()),
+            },
+        };
+        scoped.extend([event.clone()]);
+        assert_eq!(
+            runtime.drain_updates_with_generation(),
+            [(Some(42), Update::Event(event.clone()))]
+        );
+        scoped.extend([event.clone()]);
+        assert_eq!(runtime.drain_updates(), [Update::Event(event)]);
+    }
 
     #[test]
     fn a_reaction_no_network_takes_is_refused() {
@@ -229,7 +266,13 @@ mod tests {
             Command::Connect(buffer.network.clone()),
             &events,
         );
-        let reported: Vec<Update> = events.0.lock().unwrap().drain(..).collect();
+        let reported: Vec<Update> = events
+            .0
+            .lock()
+            .unwrap()
+            .drain(..)
+            .map(|queued| queued.update)
+            .collect();
         assert_eq!(
             reported,
             [Update::ReactionRefused {
