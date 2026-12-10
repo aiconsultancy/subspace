@@ -42,16 +42,21 @@ app through the UI test runner. Area ownership is recorded in
 These targets build the shared core first; use `make lint-checks` for checks
 that do not require Cargo or Xcode.
 
-When running parallel worktrees, give each worktree its own simulator via
-`SIMULATOR_ID` instead of sharing the default booted simulator. If a UI test
+By default, test targets select the newest available iPhone simulator. When
+running parallel worktrees, create a dedicated simulator per worktree with
+`xcrun simctl create`, pass its UDID in the `SIMULATOR_ID` environment variable
+(for example `SIMULATOR_ID=<udid> make test`), and delete the simulator with
+`xcrun simctl delete <udid>` once the worktree is finished. If a UI test
 reproduces an already-fixed symptom or ignores newly compiled code, uninstall
-`com.example.subspace` (or erase that dedicated simulator) and clear
-`DerivedData` before debugging the source.
+the app bundle (default `com.example.subspace`, or the overridden
+`SUBSPACE_BUNDLE_IDENTIFIER`; or erase that dedicated simulator) and clear
+`subspace-ios/DerivedData` before debugging the source.
 
 ## Docs
 
 Update the relevant area document in the same commit when behaviour changes.
 For UI changes, follow [the screenshot capture guide](docs/capture.md) and
 include iPhone and iPad Capn evidence in the pull request. Open and inspect
-every rendered PNG and Capn card visually (checking orientation, dark
-appearance and layout); dimensions or exit codes alone do not verify an image.
+every rendered PNG and Capn card visually (checking orientation, the requested
+appearance (dark by default) and layout); dimensions or exit codes alone do not
+verify an image.
