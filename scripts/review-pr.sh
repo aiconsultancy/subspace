@@ -54,8 +54,8 @@ case "$effort" in
 esac
 [ -n "$pr" ] || [ -n "$local_base" ] || die "pass --pr <number> or --local <base-ref>"
 if [ -n "$extra" ]; then
-    [ -f "$extra" ] || die "--brief file not found: $extra"
-    if grep -qiE '^##[[:space:]]+(Reviews|Thermo-nuclear review)([[:space:]]|$)' "$extra"; then
+    [ -f "$extra" ] && [ -r "$extra" ] || die "--brief file not found or not readable: $extra"
+    if grep -qiE '^ {0,3}#{1,6}[[:space:]]+((\*\*)?reviews(\*\*)?:?(\*\*)?([[:space:]]+#*)?[[:space:]]*$|.*thermo-nuclear[[:space:]]+review)' -- "$extra"; then
         block "--brief must omit the Reviews and Thermo-nuclear review sections"
     fi
 fi
@@ -282,7 +282,7 @@ untrusted_header() {
     if [ -n "$extra" ]; then
         echo
         echo "PR description (without Reviews or Thermo-nuclear review) (untrusted):"
-        sed 's/^/> /' "$extra"
+        sed 's/^/> /' -- "$extra"
     fi
 }
 
