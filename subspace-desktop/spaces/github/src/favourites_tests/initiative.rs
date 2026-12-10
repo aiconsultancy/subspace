@@ -44,3 +44,17 @@ fn initiative_repositories_expand_all_open_without_narrowing_personal_searches(
         );
     });
 }
+
+#[gpui_kit::test]
+fn repository_changes_wait_for_the_pr_cache_to_open(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let mock = Mock::new(answer);
+    let (board, cx) = setup(root.path(), &["acme/web"], &mock, cx);
+    board.update(cx, |board, cx| {
+        board.started = false;
+        board.initiative_repos.push("acme/api".into());
+        board.reload_sections(&["open"], cx);
+    });
+    settle(cx);
+    assert!(searches(&mock).is_empty());
+}

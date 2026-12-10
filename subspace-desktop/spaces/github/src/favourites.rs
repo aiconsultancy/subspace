@@ -181,7 +181,8 @@ impl Github {
                 self.favourites.pending = None;
                 self.favourites.list = repositories::favourites(cx);
                 self.refresh_picker(cx);
-                self.rebuild(cx);
+                let sections = scoped_sections(self.favourites.only);
+                self.reload_sections(&sections, cx);
                 let message = format!("Favourites not saved: {error}");
                 cx.emit(DashboardEvent::Toast(Toast::error(message)));
             }
@@ -215,7 +216,9 @@ impl Github {
 
     /// Loads `sections` again for the account, with the current scope.
     pub(crate) fn reload_sections(&mut self, sections: &[&'static str], cx: &mut Context<Self>) {
-        if let (Some(client), Some(login)) = (self.client.clone(), self.account.clone()) {
+        if self.started
+            && let (Some(client), Some(login)) = (self.client.clone(), self.account.clone())
+        {
             crate::references::refreshing(self);
             for section in sections {
                 self.load_section(client.clone(), login.clone(), section, cx);
