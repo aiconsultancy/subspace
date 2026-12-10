@@ -39,22 +39,29 @@ const rpcError = (
     { jsonrpc: "2.0", id, error: { code, message, ...(data === undefined ? {} : { data }) } },
     { status },
   );
-const toolResult = (data: unknown, isError = false) =>
-  data instanceof MediaImage
-    ? { content: [{ type: "image", mimeType: data.mimeType, data: data.data }], isError: false }
-    : data instanceof ToolText
-      ? {
-          content: [{ type: "text", text: data.text }],
-          structuredContent: data.structuredContent,
-          isError,
-        }
-      : {
-          content: [{ type: "text", text: JSON.stringify(data) }],
-          ...(typeof data === "object" && data !== null && !Array.isArray(data)
-            ? { structuredContent: data }
-            : {}),
-          isError,
-        };
+const imageResult = (image: MediaImage) => ({
+  content: [{ type: "image", mimeType: image.mimeType, data: image.data }],
+  isError: false,
+});
+const textResult = (text: ToolText, isError: boolean) => ({
+  content: [{ type: "text", text: text.text }],
+  structuredContent: text.structuredContent,
+  isError,
+});
+/** Any other value as JSON text, and as structured content when it is an object. */
+const jsonResult = (data: unknown, isError: boolean) => ({
+  content: [{ type: "text", text: JSON.stringify(data) }],
+  ...(typeof data === "object" && data !== null && !Array.isArray(data)
+    ? { structuredContent: data }
+    : {}),
+  isError,
+});
+/** A tool's value or failure as an MCP tool result, by the kind of value it is. */
+function toolResult(data: unknown, isError = false) {
+  if (data instanceof MediaImage) return imageResult(data);
+  if (data instanceof ToolText) return textResult(data, isError);
+  return jsonResult(data, isError);
+}
 const call = Schema.decodeUnknownResult(
   Schema.Struct({
     name: ToolName,
