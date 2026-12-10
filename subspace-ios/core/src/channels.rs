@@ -3606,6 +3606,50 @@ mod tests {
     }
 
     #[test]
+    fn a_buffer_that_is_not_held_gets_no_id_or_buffer_change() {
+        let client = ChannelsClient::new().unwrap();
+        let mut config = local_network_config(1);
+        config.auto_connect = false;
+        client.configure_networks(vec![config], vec![]).unwrap();
+        let generation = client
+            .inner
+            .model
+            .lock()
+            .unwrap()
+            .configs
+            .values()
+            .next()
+            .unwrap()
+            .generation;
+        let before = client.snapshot();
+        super::process_updates(
+            &client.inner,
+            vec![(
+                Some(generation),
+                subspace_client_irc::Update::ReactionRefused {
+                    buffer: subspace_client_irc::BufferKey {
+                        network: subspace_client_irc::NetworkId("local".into()),
+                        target: subspace_client_irc::Target::Query("ghost".into()),
+                    },
+                    msgid: "m1".into(),
+                    error: subspace_client_irc::ReactionError::NotConnected,
+                },
+            )],
+        );
+        assert_eq!(
+            client.snapshot(),
+            before,
+            "an unheld buffer must not allocate an id or appear"
+        );
+        let pending = client.inner.delivery.lock().unwrap().pending.take();
+        assert!(
+            pending.is_none_or(|change| change.buffers.is_empty()),
+            "an unheld buffer must not report a buffer change"
+        );
+        client.shutdown();
+    }
+
+    #[test]
     fn a_reaction_coalesced_with_a_new_line_marks_the_window_in_place() {
         let (port, sender, server_thread) = spawn_sending_server();
         let observer = Arc::new(TestObserver::new());
