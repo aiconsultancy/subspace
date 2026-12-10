@@ -30,11 +30,11 @@ answer a decision that needs a person.
 `extensions["io.modelcontextprotocol/ui"]`. Every client receives the same
 tool list; hosts without the extension ignore the UI metadata.
 
-| Method | Result |
-| --- | --- |
-| `resources/list` | The one view resource. |
-| `resources/templates/list` | An empty list. |
-| `resources/read` | The resource's HTML, or JSON-RPC error `-32002` for any other URI. |
+| Method                     | Result                                                             |
+| -------------------------- | ------------------------------------------------------------------ |
+| `resources/list`           | The one view resource.                                             |
+| `resources/templates/list` | An empty list.                                                     |
+| `resources/read`           | The resource's HTML, or JSON-RPC error `-32002` for any other URI. |
 
 The resource:
 
@@ -63,12 +63,12 @@ or outcomes.
 The input is one flat object, because some hosts refuse a top-level union.
 `view` is required; the server rejects fields that do not belong to it.
 
-| `view` | Other fields | Read |
-| --- | --- | --- |
-| `issue` | `issue` (as `subspace_get_issue`) | `getIssue` |
-| `queue` | `limit?`, `cursor?` | `memberQueue` |
-| `issues` | `filters?` (as `subspace_list_issues`) | `listIssues` |
-| `decision` | `decisionId` | `getDecision`, comment redacted |
+| `view`      | Other fields                              | Read                               |
+| ----------- | ----------------------------------------- | ---------------------------------- |
+| `issue`     | `issue` (as `subspace_get_issue`)         | `getIssue`                         |
+| `queue`     | `limit?`, `cursor?`                       | `memberQueue`                      |
+| `issues`    | `filters?` (as `subspace_list_issues`)    | `listIssues`                       |
+| `decision`  | `decisionId`                              | `getDecision`, comment redacted    |
 | `decisions` | `filters?` (as `subspace_list_decisions`) | `listDecisions`, comments redacted |
 
 The result:
@@ -113,12 +113,12 @@ redraw. A stale version returns the existing 409 problem.
 
 Gains `answerNotes?` and an optional `onBehalf` object:
 
-| Field | Meaning |
-| --- | --- |
-| `agentModel` | Required inside `onBehalf`: the model and version, such as `Claude Opus 5.5`. |
-| `evidenceKind?` | One of the decision evidence kinds, plus `agentConversation`. |
-| `evidenceReference?` | Where the instruction was given, such as a session or thread. |
-| `evidenceExcerpt?` | The person's words, quoted. |
+| Field                | Meaning                                                                       |
+| -------------------- | ----------------------------------------------------------------------------- |
+| `agentModel`         | Required inside `onBehalf`: the model and version, such as `Claude Opus 5.5`. |
+| `evidenceKind?`      | One of the decision evidence kinds, plus `agentConversation`.                 |
+| `evidenceReference?` | Where the instruction was given, such as a session or thread.                 |
+| `evidenceExcerpt?`   | The person's words, quoted.                                                   |
 
 Its answers record the channel `mcpAgent`, with or without `onBehalf`.
 
