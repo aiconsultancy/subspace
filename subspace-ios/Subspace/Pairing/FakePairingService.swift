@@ -36,6 +36,7 @@ final class FakePairingService: PairingService, @unchecked Sendable {
     /// Awaited at the start of the call, so a test can hold the call open.
     var onFetchProfile: (@Sendable () async -> Void)?
     var onRedeemInvite: (@Sendable () async -> Void)?
+    var onDeleteDeviceKey: (@Sendable (String) async -> Void)?
     /// Key references whose deletion the Keychain does not confirm.
     var failingKeyDeletions: Set<String> = []
 
@@ -93,6 +94,9 @@ final class FakePairingService: PairingService, @unchecked Sendable {
     struct DeletionFailure: Error {}
 
     func deleteDeviceKey(reference: String) async throws {
+        if let hook = lock.withLock({ onDeleteDeviceKey }) {
+            await hook(reference)
+        }
         try lock.withLock {
             if failingKeyDeletions.contains(reference) {
                 throw DeletionFailure()

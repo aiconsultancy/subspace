@@ -539,6 +539,45 @@ final class PairingModelTests: XCTestCase {
         }
     }
 
+    func testAStoppedAttemptWritesNoStateAfterItsKeyDeletions() async throws {
+        let previous = pairingTestConfirmed(keyReference: "previous-key")
+        let store = InMemoryPairingIdentityStore(confirmedIdentity: previous)
+        let gate = TestGate()
+        let service = FakePairingService()
+        service.onDeleteDeviceKey = { _ in await gate.wait() }
+        let model = pairingTestModel(service: service, store: store)
+
+        await model.openLink(makeLink())
+        let pairing = model.approveLink(try XCTUnwrap(model.linkAwaitingApproval))
+        await gate.waitForArrival()
+        model.cancel()
+        let stateAfterCancel = model.state
+        await gate.open()
+        await pairing?.value
+
+        XCTAssertEqual(model.state, stateAfterCancel)
+    }
+
+    func testAStoppedRevocationWritesNoStateAfterItsKeyDeletion() async throws {
+        let previous = pairingTestConfirmed(keyReference: "previous-key")
+        let store = InMemoryPairingIdentityStore(confirmedIdentity: previous)
+        let gate = TestGate()
+        let service = FakePairingService(confirmOutcomes: [.deviceRevoked(apiDate: baseNow)])
+        service.onDeleteDeviceKey = { _ in await gate.wait() }
+        let model = pairingTestModel(service: service, store: store)
+
+        await model.openLink(makeLink())
+        let pairing = model.approveLink(try XCTUnwrap(model.linkAwaitingApproval))
+        await gate.waitForArrival()
+        model.cancel()
+        let stateAfterCancel = model.state
+        await gate.open()
+        await pairing?.value
+
+        XCTAssertEqual(model.state, stateAfterCancel)
+        XCTAssertNil(model.transientBanner)
+    }
+
     func testUnpairStopsAnInFlightRedemptionLoop() async throws {
         let gate = TestGate()
         let service = FakePairingService()

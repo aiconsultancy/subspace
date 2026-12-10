@@ -310,9 +310,12 @@ final class PairingModel {
     /// Starts a fresh 15-minute monotonic budget and resumes reconciling the pending identity (REQ-04).
     func checkAgain() async {
         transientBanner = nil
-        guard activeAttempt == nil, !isUnpairing, pendingCleanup == nil,
-              let record = try? store.loadPendingRecord(), !isConcluded(record)
-        else {
+        guard activeAttempt == nil, !isUnpairing, pendingCleanup == nil else { return }
+        guard let record = try? store.loadPendingRecord(), !isConcluded(record) else {
+            // The attempt ended while stopped; show what the store now holds.
+            if case .unresolved = state {
+                restoreOrFailUnpaired(nil)
+            }
             return
         }
         await startAttempt { model, token in
@@ -322,7 +325,7 @@ final class PairingModel {
 
     /// A revocation while confirming concerns only the pending key (REQ-09). It never touches the
     /// confirmed identity, whose key is a different one, even when that identity cannot be read.
-    private func handlePendingRevoked(_ pending: PendingPairingIdentity) async {
+    private func handlePendingRevoked(_ pending: PendingPairingIdentity, token: UUID) async {
         linkAwaitingApproval = nil
         transientBanner = nil
         let message: String
@@ -337,7 +340,8 @@ final class PairingModel {
                 references: [pending.deviceKey.keyReference],
                 notice: PairingNotice(kind: .error, message: message),
                 advice: "The deployment revoked the device being paired."
-            )
+            ),
+            token: token
         )
     }
 
@@ -392,7 +396,9 @@ final class PairingModel {
 
     /// Deletes the cleanup's keys and records and checks that each deletion succeeded (REQ-09).
     /// Anything left behind keeps a retryable cleanup state instead of claiming success.
-    private func runCleanup(_ cleanup: PendingCleanup) async {
+    /// An attempt's cleanup passes its token: once the attempt is stopped, the storage work still
+    /// finishes but the state belongs to whoever stopped it.
+    private func runCleanup(_ cleanup: PendingCleanup, token: UUID? = nil) async {
         var references = cleanup.references
         var recordsReadable = true
         if cleanup.scope == .everything {
@@ -433,6 +439,9 @@ final class PairingModel {
             }
         }
 
+        if let token, !isCurrent(token) {
+            return
+        }
         if remaining.isEmpty && recordsRemoved {
             pendingCleanup = nil
             restoreOrFailUnpaired(cleanup.notice, inviteUnusable: cleanup.inviteUnusable)
@@ -697,7 +706,7 @@ final class PairingModel {
                     )
 
                 case .deviceRevoked:
-                    await handlePendingRevoked(pending)
+                    await handlePendingRevoked(pending, token: token)
                     return
 
                 case .certificateError(let certError):
@@ -739,7 +748,8 @@ final class PairingModel {
     private func concludePendingRecord(
         _ record: PendingPairingRecord,
         notice: PairingNotice?,
-        inviteUnusable: Bool
+        inviteUnusable: Bool,
+        token: UUID
     ) async {
         var concluded = record
         concluded.identity.concluded = true
@@ -751,7 +761,8 @@ final class PairingModel {
                 notice: notice,
                 inviteUnusable: inviteUnusable,
                 advice: Self.concludedCleanupAdvice
-            )
+            ),
+            token: token
         )
     }
 
@@ -827,12 +838,13 @@ final class PairingModel {
             await concludePendingRecord(
                 PendingPairingRecord(identity: pending, rawLink: link.rawLink),
                 notice: nil,
-                inviteUnusable: false
+                inviteUnusable: false,
+                token: token
             )
             return .done
 
         case .deviceRevoked:
-            await handlePendingRevoked(pending)
+            await handlePendingRevoked(pending, token: token)
             return .done
 
         case .unauthorisedWithCheckedToken where pending.inviteRefusedAsUnusable:
@@ -856,7 +868,8 @@ final class PairingModel {
                     kind: .error,
                     message: "This invite can no longer be used. Request a new pairing link from Desktop and try again."
                 ),
-                inviteUnusable: true
+                inviteUnusable: true,
+                token: token
             )
             return .done
 
