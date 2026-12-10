@@ -50,6 +50,52 @@ class CaptureChecks(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 capture.resolve_only_filter(root, "test_capture_missing")
 
+    def test_failed_device_leaves_out_untouched_and_a_retry_publishes_both(self):
+        runtime = "com.apple.CoreSimulator.SimRuntime.iOS-26-5"
+        devices = {"devices": {runtime: [
+            {"name": "Subspace Capture iPhone", "udid": "phone", "isAvailable": True, "state": "Shutdown",
+             "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro"},
+            {"name": "Subspace Capture iPad", "udid": "pad", "isAvailable": True, "state": "Shutdown",
+             "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-12GB"},
+        ]}}
+        runtimes = {"runtimes": [{"identifier": runtime, "isAvailable": True}]}
+
+        def fake_capture(failing_label):
+            def capture_one(out_dir, device_label, **_):
+                if device_label == failing_label:
+                    raise RuntimeError(f"{device_label} failed")
+                shot = out_dir / f"{device_label}-shot.png"
+                shot.write_bytes(b"png")
+                return [shot]
+            return capture_one
+
+        def run_main(failing_label):
+            with patch.dict(capture.os.environ, {"OUT": str(out)}), \
+                    patch.object(capture, "simctl_json", side_effect=[runtimes, devices]), \
+                    patch.object(capture.subprocess, "check_output", return_value="26.5\n"), \
+                    patch.object(capture, "capture_device", side_effect=fake_capture(failing_label)):
+                return capture.main()
+
+        with tempfile.TemporaryDirectory() as temporary:
+            out = Path(temporary) / "evidence"
+            self.assertEqual(run_main("ipad"), 1)
+            self.assertFalse(out.exists())
+            self.assertEqual(run_main(None), 0)
+            self.assertEqual(sorted(path.name for path in out.iterdir()),
+                             ["ipad-shot.png", "iphone-shot.png"])
+
+    def test_publish_moves_staged_files_and_creates_out_only_then(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            staged = root / "staged"
+            staged.mkdir()
+            shot = staged / "iphone-launch.png"
+            shot.write_bytes(b"png")
+            out = root / "evidence"
+            self.assertEqual(capture.publish([shot], out), [out / "iphone-launch.png"])
+            self.assertFalse(shot.exists())
+            self.assertEqual((out / "iphone-launch.png").read_bytes(), b"png")
+
     def test_malformed_simctl_output_fails_with_a_clear_error(self):
         with patch.object(capture.subprocess, "check_output", return_value="not json"):
             with self.assertRaisesRegex(RuntimeError, "Could not read `xcrun simctl list runtimes -j`"):

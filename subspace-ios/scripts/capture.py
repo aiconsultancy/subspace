@@ -279,6 +279,17 @@ def capture_device(
             subprocess.run(["xcrun", "simctl", "shutdown", udid], check=False)
 
 
+def publish(staged: List[Path], out_dir: Path) -> List[Path]:
+    """Moves the staged screenshots into OUT. Called only after every device succeeded."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    published = []
+    for path in staged:
+        destination = out_dir / path.name
+        shutil.move(str(path), destination)
+        published.append(destination)
+    return published
+
+
 def main() -> int:
     out = os.environ.get("OUT", "")
     only = os.environ.get("ONLY", "")
@@ -293,11 +304,12 @@ def main() -> int:
     out_dir = Path(out).expanduser()
     if not out_dir.is_absolute():
         out_dir = Path.cwd() / out_dir
-    out_dir.mkdir(parents=True, exist_ok=True)
-    if any(out_dir.iterdir()):
+    if out_dir.is_dir() and any(out_dir.iterdir()):
         print(f"OUT must be empty: {out_dir}", file=sys.stderr)
         return 1
     work_dir = Path(tempfile.mkdtemp(prefix="subspace-ios-capture-"))
+    staged_dir = work_dir / "staged"
+    staged_dir.mkdir()
     try:
         sdk_version = subprocess.check_output(
             ["xcrun", "--sdk", "iphonesimulator", "--show-sdk-version"], text=True
@@ -330,7 +342,7 @@ def main() -> int:
                 state = "Shutdown"
             files = capture_device(
                 ios_root=ios_root,
-                out_dir=out_dir,
+                out_dir=staged_dir,
                 device_label=label,
                 udid=udid,
                 initial_state=state,
@@ -342,8 +354,9 @@ def main() -> int:
     except (RuntimeError, subprocess.CalledProcessError, OSError, ValueError) as error:
         print(f"Capture failed: {error}. Results retained at {work_dir}", file=sys.stderr)
         return 1
+    published = publish(all_files, out_dir)
     shutil.rmtree(work_dir)
-    for path in all_files:
+    for path in published:
         print(path)
     return 0
 
