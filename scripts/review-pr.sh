@@ -53,6 +53,12 @@ case "$effort" in
     *) die "--effort must be medium, high, xhigh or max" ;;
 esac
 [ -n "$pr" ] || [ -n "$local_base" ] || die "pass --pr <number> or --local <base-ref>"
+if [ -n "$extra" ]; then
+    [ -f "$extra" ] || die "--brief file not found: $extra"
+    if grep -qiE '^##[[:space:]]+(Reviews|Thermo-nuclear review)([[:space:]]|$)' "$extra"; then
+        block "--brief must omit the Reviews and Thermo-nuclear review sections"
+    fi
+fi
 for tool in git gh codex claude python3 gitleaks; do command -v "$tool" >/dev/null || die "$tool is not installed"; done
 clone="$(git rev-parse --show-toplevel)"
 receipts="$(git -C "$clone" rev-parse --path-format=absolute --git-common-dir)/review-receipts"
