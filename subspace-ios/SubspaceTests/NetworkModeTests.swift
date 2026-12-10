@@ -60,7 +60,7 @@ final class NetworkModeTests: XCTestCase {
                 irc: .unreachable(reason),
             ])
             let selector = RouteSelector(embeddedNode: node, prober: prober)
-            let routes = await selector.selectRoutes(mode: .automatic, targets: [api, irc])
+            let routes = try await selector.selectRoutes(mode: .automatic, targets: [api, irc])
             XCTAssertEqual(routes[api], .embedded(endpoint))
             XCTAssertEqual(routes[irc], .embedded(endpoint))
         }
@@ -82,13 +82,13 @@ final class NetworkModeTests: XCTestCase {
             }
         )
 
-        let routes = await selector.selectRoutes(mode: .automatic, targets: [api])
+        let routes = try await selector.selectRoutes(mode: .automatic, targets: [api])
         let recorded = await clock.recordedDurations
         XCTAssertEqual(recorded, [.seconds(3)])
         XCTAssertEqual(routes[api], .embedded(endpoint))
     }
 
-    func testAutomaticNeverSwitchesOnAuthOrCertificateFailure() async {
+    func testAutomaticNeverSwitchesOnAuthOrCertificateFailure() async throws {
         let api = RouteTarget.api(URL(string: "https://api.example.com")!)
         let irc = RouteTarget.irc(id: "fleet", host: "irc.example.com", port: 6697, tls: true)
         let node = FakeEmbeddedNode(initialJoined: true)
@@ -96,7 +96,7 @@ final class NetworkModeTests: XCTestCase {
         for failure in [ProbeOutcome.authFailure, .certificateError, .otherFailure("bad status")] {
             let prober = StubProber(outcomes: [api: failure, irc: failure])
             let selector = RouteSelector(embeddedNode: node, prober: prober)
-            let routes = await selector.selectRoutes(mode: .automatic, targets: [api, irc])
+            let routes = try await selector.selectRoutes(mode: .automatic, targets: [api, irc])
             XCTAssertEqual(routes[api], .existingNetwork)
             XCTAssertEqual(routes[irc], .existingNetwork)
         }
@@ -117,7 +117,7 @@ final class NetworkModeTests: XCTestCase {
         ])
         let selector = RouteSelector(embeddedNode: node, prober: prober)
 
-        let initial = await selector.selectRoutes(
+        let initial = try await selector.selectRoutes(
             mode: .automatic,
             targets: [api, ircWorking, ircDropped]
         )
@@ -130,7 +130,7 @@ final class NetworkModeTests: XCTestCase {
         await prober.setOutcome(.unreachable(.connect), for: ircWorking)
         await prober.setOutcome(.unreachable(.connect), for: ircDropped)
 
-        let afterForeground = await selector.selectRoutes(
+        let afterForeground = try await selector.selectRoutes(
             mode: .automatic,
             targets: [api, ircWorking, ircDropped],
             workingIrcIds: ["working"]
@@ -143,7 +143,7 @@ final class NetworkModeTests: XCTestCase {
         await prober.setOutcome(.reachable, for: api)
         await prober.setOutcome(.reachable, for: ircWorking)
         await prober.setOutcome(.reachable, for: ircDropped)
-        let afterPathChange = await selector.selectRoutes(
+        let afterPathChange = try await selector.selectRoutes(
             mode: .automatic,
             targets: [api, ircWorking, ircDropped],
             workingIrcIds: ["dropped"]
@@ -153,7 +153,7 @@ final class NetworkModeTests: XCTestCase {
         XCTAssertEqual(afterPathChange[ircDropped], .embedded(endpoint))
     }
 
-    func testWorkingIrcRouteIsRecheckedWhenProxyEndpointChanges() async {
+    func testWorkingIrcRouteIsRecheckedWhenProxyEndpointChanges() async throws {
         let irc = RouteTarget.irc(id: "fleet", host: "irc.example.com", port: 6697, tls: true)
         let first = Socks5Endpoint(host: "127.0.0.1", port: 1080, username: "u", password: "p")
         let second = Socks5Endpoint(host: "127.0.0.1", port: 1081, username: "u", password: "p")
@@ -161,9 +161,9 @@ final class NetworkModeTests: XCTestCase {
         let selector = RouteSelector(embeddedNode: FakeEmbeddedNode(), prober: prober)
         let firstSnapshot = EmbeddedNodeSnapshot(state: .joined, membership: .joined, endpoint: first)
         let secondSnapshot = EmbeddedNodeSnapshot(state: .joined, membership: .joined, endpoint: second)
-        let initial = await selector.selectRoutes(mode: .automatic, targets: [irc], snapshot: firstSnapshot)
+        let initial = try await selector.selectRoutes(mode: .automatic, targets: [irc], snapshot: firstSnapshot)
         XCTAssertEqual(initial[irc], .embedded(first))
-        let changed = await selector.selectRoutes(
+        let changed = try await selector.selectRoutes(
             mode: .automatic, targets: [irc], workingIrcIds: ["fleet"], snapshot: secondSnapshot
         )
         XCTAssertEqual(changed[irc], .embedded(second))
@@ -241,7 +241,7 @@ final class NetworkModeTests: XCTestCase {
 
         let clock = ContinuousClock()
         let start = clock.now
-        let routes = await selector.selectRoutes(mode: .automatic, targets: [irc, api])
+        let routes = try await selector.selectRoutes(mode: .automatic, targets: [irc, api])
         let elapsed = start.duration(to: clock.now)
 
         await prober.release()
@@ -250,7 +250,7 @@ final class NetworkModeTests: XCTestCase {
         XCTAssertEqual(routes[api], .existingNetwork)
     }
 
-    func testAutomaticProbesTargetsConcurrently() async {
+    func testAutomaticProbesTargetsConcurrently() async throws {
         let selector = RouteSelector(
             embeddedNode: FakeEmbeddedNode(),
             prober: DelayedProber(),
@@ -261,7 +261,7 @@ final class NetworkModeTests: XCTestCase {
             .irc(id: "fleet", host: "irc.example.com", port: 6697, tls: true),
         ]
         let start = ContinuousClock.now
-        _ = await selector.selectRoutes(mode: .automatic, targets: targets)
+        _ = try await selector.selectRoutes(mode: .automatic, targets: targets)
         XCTAssertLessThan(start.duration(to: .now), .milliseconds(350))
     }
 
@@ -287,7 +287,31 @@ final class NetworkModeTests: XCTestCase {
         let cancelElapsed = cancelStart.duration(to: clock.now)
 
         XCTAssertLessThan(cancelElapsed, .seconds(1))
-        XCTAssertTrue(cancelledOutcome == .unreachable(.timeout) || cancelledOutcome == .unreachable(.connect))
+        XCTAssertEqual(cancelledOutcome, .cancelled)
+    }
+
+    @MainActor
+    func testCancelledRefreshDoesNotPublishOrCacheFallback() async {
+        let irc = RouteTarget.irc(id: "fleet", host: "irc.example.com", port: 6697, tls: true)
+        let prober = SuspendingProber()
+        let controller = NetworkController(
+            store: UserDefaultsNetworkModeStore(defaults: defaults, key: "mode"),
+            embeddedNode: FakeEmbeddedNode(initialJoined: true),
+            prober: prober,
+            pathMonitor: FakeNetworkPathMonitor(),
+            targetsProvider: { [irc] },
+            workingIrcIdsProvider: { ["fleet"] }
+        )
+        let refresh = Task { await controller.refresh() }
+        await prober.waitUntilSuspended()
+        refresh.cancel()
+        await refresh.value
+        XCTAssertEqual(controller.routes[irc], .existingNetwork)
+        XCTAssertEqual(controller.effectiveMode, .automaticExisting)
+        await prober.resume(with: .reachable)
+        await controller.refresh()
+        XCTAssertEqual(controller.routes[irc], .existingNetwork)
+        controller.stopMonitoring()
     }
 
     @MainActor
@@ -362,14 +386,14 @@ final class NetworkModeTests: XCTestCase {
         controller.stopMonitoring()
     }
 
-    func testEmbeddedModeWithoutEndpointReturnsUnavailableNeverDirect() async {
+    func testEmbeddedModeWithoutEndpointReturnsUnavailableNeverDirect() async throws {
         let api = RouteTarget.api(URL(string: "https://api.example.com")!)
         let irc = RouteTarget.irc(id: "fleet", host: "irc.example.com", port: 6697, tls: true)
         let node = FakeEmbeddedNode(initialJoined: false)
         let prober = StubProber(outcomes: [api: .reachable, irc: .reachable])
         let selector = RouteSelector(embeddedNode: node, prober: prober)
 
-        let routes = await selector.selectRoutes(mode: .embedded, targets: [api, irc])
+        let routes = try await selector.selectRoutes(mode: .embedded, targets: [api, irc])
         XCTAssertEqual(routes[api], .unavailable)
         XCTAssertEqual(routes[irc], .unavailable)
 
@@ -417,7 +441,7 @@ final class NetworkModeTests: XCTestCase {
         controller.stopMonitoring()
     }
 
-    func testConnectionDroppedAfterEstablishedIsNotConnectFailureAndDoesNotSwitch() async {
+    func testConnectionDroppedAfterEstablishedIsNotConnectFailureAndDoesNotSwitch() async throws {
         let api = RouteTarget.api(URL(string: "https://api.example.com")!)
         let outcome = SystemNetworkProber.classifyURLError(URLError(.networkConnectionLost))
         XCTAssertFalse(outcome.allowsEmbeddedFallback)
@@ -425,7 +449,7 @@ final class NetworkModeTests: XCTestCase {
         let node = FakeEmbeddedNode(initialJoined: true)
         let prober = StubProber(outcomes: [api: outcome])
         let selector = RouteSelector(embeddedNode: node, prober: prober)
-        let routes = await selector.selectRoutes(mode: .automatic, targets: [api])
+        let routes = try await selector.selectRoutes(mode: .automatic, targets: [api])
         XCTAssertEqual(routes[api], .existingNetwork)
     }
 

@@ -18,12 +18,13 @@ enum ProbeOutcome: Equatable, Sendable {
     case authFailure
     case certificateError
     case otherFailure(String)
+    case cancelled
 
     var allowsEmbeddedFallback: Bool {
         switch self {
         case .unreachable(.dns), .unreachable(.connect), .unreachable(.timeout):
             true
-        case .reachable, .authFailure, .certificateError, .otherFailure:
+        case .reachable, .authFailure, .certificateError, .otherFailure, .cancelled:
             false
         }
     }
@@ -157,6 +158,8 @@ struct SystemNetworkProber: NetworkProbing {
 
     static func classifyURLError(_ error: URLError) -> ProbeOutcome {
         switch error.code {
+        case .cancelled:
+            .cancelled
         case .timedOut:
             .unreachable(.timeout)
         case .cannotFindHost, .dnsLookupFailed:
@@ -214,7 +217,7 @@ struct SystemNetworkProber: NetworkProbing {
                 })
             }
         } onCancel: {
-            race.finish(.unreachable(.timeout))
+            race.finish(.cancelled)
             connection.cancel()
         }
     }
@@ -255,7 +258,7 @@ actor RouteSelector {
         targets: [RouteTarget],
         workingIrcIds: Set<String> = [],
         snapshot: EmbeddedNodeSnapshot? = nil
-    ) async -> [RouteTarget: SelectedRoute] {
+    ) async throws(CancellationError) -> [RouteTarget: SelectedRoute] {
         generation &+= 1
         let currentGeneration = generation
         let node = if let snapshot { snapshot } else { await embeddedNode.snapshot() }
@@ -265,6 +268,7 @@ actor RouteSelector {
             for target in targets {
                 next[target] = .existingNetwork
             }
+            if Task.isCancelled { throw CancellationError() }
             if generation == currentGeneration { save(next) }
             return next
 
@@ -278,13 +282,15 @@ actor RouteSelector {
                     next[target] = .unavailable
                 }
             }
+            if Task.isCancelled { throw CancellationError() }
             if generation == currentGeneration { save(next) }
             return next
 
         case .automatic:
             let endpoint = node.endpoint
             var next: [RouteTarget: SelectedRoute] = [:]
-            await withTaskGroup(of: (RouteTarget, SelectedRoute).self) { group in
+            var outcomes: [(RouteTarget, ProbeOutcome)] = []
+            await withTaskGroup(of: (RouteTarget, ProbeOutcome).self) { group in
                 for target in targets {
                     if case .irc(let id, _, _, _) = target,
                        workingIrcIds.contains(id),
@@ -300,15 +306,20 @@ actor RouteSelector {
                         }
                     }
                     group.addTask {
-                        let outcome = await self.probeWithTimeout(target)
-                        if outcome.allowsEmbeddedFallback, let endpoint {
-                            return (target, .embedded(endpoint))
-                        }
-                        return (target, .existingNetwork)
+                        (target, await self.probeWithTimeout(target))
                     }
                 }
-                for await (target, route) in group {
-                    next[target] = route
+                for await result in group {
+                    outcomes.append(result)
+                }
+            }
+            if Task.isCancelled { throw CancellationError() }
+            for (target, outcome) in outcomes {
+                if outcome == .cancelled { throw CancellationError() }
+                if outcome.allowsEmbeddedFallback, let endpoint {
+                    next[target] = .embedded(endpoint)
+                } else {
+                    next[target] = .existingNetwork
                 }
             }
             if generation == currentGeneration { save(next) }
@@ -345,7 +356,7 @@ actor RouteSelector {
                 })
             }
         } onCancel: {
-            race.finish(.unreachable(.timeout))
+            race.finish(.cancelled)
         }
     }
 }

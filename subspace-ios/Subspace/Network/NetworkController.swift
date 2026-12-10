@@ -109,12 +109,17 @@ final class NetworkController: NetworkServiceProtocol {
         let targets = targetsProvider()
         let workingIrcIds = workingIrcIdsProvider()
         let mode = requestedMode
-        let selected = await selector.selectRoutes(
-            mode: mode,
-            targets: targets,
-            workingIrcIds: workingIrcIds,
-            snapshot: snapshot
-        )
+        let selected: [RouteTarget: SelectedRoute]
+        do {
+            selected = try await selector.selectRoutes(
+                mode: mode,
+                targets: targets,
+                workingIrcIds: workingIrcIds,
+                snapshot: snapshot
+            )
+        } catch {
+            return
+        }
         guard generation == currentGeneration else { return }
         nodeState = snapshot.state
         membership = snapshot.membership
