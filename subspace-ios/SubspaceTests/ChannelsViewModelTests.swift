@@ -183,6 +183,24 @@ final class ChannelsViewModelTests: XCTestCase {
         XCTAssertNil(MessageRow.replyParent(of: parent, in: buffer))
     }
 
+    func testEditingDuringSendPreservesNewDraft() async {
+        let service = RecordingChannelsService()
+        let model = ChannelsViewModel(service: service)
+        await model.observe()
+        model.drafts[member] = "First message"
+        let send = Task { await model.send(member) }
+        await waitUntil { service.pending[member] != nil }
+        guard let pending = service.pending[member] else {
+            send.cancel()
+            return
+        }
+        model.drafts[member] = "Next message"
+        pending.resume()
+        await send.value
+        XCTAssertEqual(service.messages[member], "First message")
+        XCTAssertEqual(model.drafts[member], "Next message")
+    }
+
     func testNavigationWrapsAndFindsUnread() async {
         let model = ChannelsViewModel(service: FakeChannelsService())
         let observation = Task { await model.observe() }
