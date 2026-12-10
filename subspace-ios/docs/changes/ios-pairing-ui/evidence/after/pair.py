@@ -18,12 +18,13 @@ from PIL import Image
 EVIDENCE = Path(sys.argv[1])
 SHOTS = {
     "pairing-unpaired": ("Pairing: unpaired start", "The pairing screen offers Scan QR code and Paste link."),
-    "pairing-external-link": ("Pairing: external link awaiting Pair", "A link opened from outside the app shows its host and waits for an in-app Pair tap."),
+    "pairing-external-link": ("Pairing: external link awaiting Pair", "A link opened from outside the app shows its full origin and waits for an in-app Pair tap."),
     "pairing-countdown": ("Pairing: reading the profile", "While the profile is fetched, the card shows the link's countdown and Cancel."),
-    "pairing-recovery": ("Pairing: recovery", "When the budget runs out, the pending identity is kept and the card offers Check again with the administrator recovery text."),
+    "pairing-recovery": ("Pairing: recovery", "When the budget runs out, the pending identity is kept; the card offers Check again and, once an administrator has confirmed, a new link."),
     "pairing-certificate": ("Pairing: certificate advice", "A pinned link whose servers omit the private root names that cause and says a new link will not help."),
     "pairing-storage-error": ("Pairing: storage error", "When the pending record cannot be read, the app starts no new pairing that might overwrite it and offers Try again."),
     "shell-replacement-banner": ("Paired shell: failed replacement", "A replacement the deployment refused returns to the paired shell, where its notice stays until dismissed."),
+    "shell-pending-replacement": ("Paired shell: replacement pending", "While a replacement is pending, the paired shell, Settings and Unpair stay reachable; View returns to the pending pairing."),
     "settings-paired": ("Settings while paired", "Settings shows the member, deployment, trust and key storage, and offers Unpair."),
 }
 GAP = 48

@@ -1,6 +1,6 @@
 {
   "title": "Pairing: recovery",
-  "description": "When the budget runs out, the pending identity is kept and the card offers Check again with the administrator recovery text. iPhone (left) and iPad in landscape (right), fixture data only.",
+  "description": "When the budget runs out, the pending identity is kept; the card offers Check again and, once an administrator has confirmed, a new link. iPhone (left) and iPad in landscape (right), fixture data only.",
   "background": "#f3f5f8",
   "panels": [
     {
