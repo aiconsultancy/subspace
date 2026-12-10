@@ -154,5 +154,7 @@ retry or manage the lifecycle budget; `PairingModel` does.
   banner and **View**, as for a pending replacement. Both cards also offer
   **Remove pairing data** behind a confirmation: it lists every key it can still
   read as abandoned, deletes the three stored items even when they cannot be
-  decoded (replacing an undecodable abandoned-key list), then deletes the
-  listed keys.
+  decoded (replacing an undecodable abandoned-key list), then deletes every
+  key it collected. A key it could not list has no durable reference once the
+  records are gone, so it is deleted at once; one that cannot be deleted stays
+  in the cleanup for **Try again**.

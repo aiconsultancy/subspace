@@ -210,7 +210,7 @@ extension PairingModel {
 
     /// The confirmed way out of a storage error or a stuck cleanup: lists every key it can still
     /// read as abandoned, deletes the stored records even when they cannot be decoded, then
-    /// deletes the listed keys. A key named only by an undecodable item cannot be found.
+    /// deletes every collected key. A key named only by an undecodable item cannot be found.
     func removeStoredPairingData() async {
         isUnpairing = true
         defer { isUnpairing = false }
@@ -230,8 +230,13 @@ extension PairingModel {
             // An undecodable list names no key that can be found; replace it with a fresh one.
             try? store.clearAbandonedKeyReferences()
         }
+        var unlisted = Set<String>()
         for reference in references {
-            try? store.addAbandonedKeyReference(reference)
+            do {
+                try store.addAbandonedKeyReference(reference)
+            } catch {
+                unlisted.insert(reference)
+            }
         }
         do {
             try store.deleteConfirmedIdentity()
@@ -248,11 +253,21 @@ extension PairingModel {
             return
         }
         pendingCleanup = nil
+        // With the records gone, a key that could not be listed has no durable reference left:
+        // delete it now. One that cannot be deleted either stays in the cleanup for Try again.
+        var retained = references.subtracting(unlisted)
+        for reference in unlisted {
+            do {
+                try await service.deleteDeviceKey(reference: reference)
+            } catch {
+                retained.insert(reference)
+            }
+        }
         isUnpairing = false
         await runCleanup(
             PendingCleanup(
                 scope: .everything,
-                references: [],
+                references: retained,
                 notice: Self.removedNotice,
                 advice: "This device's pairing data was removed, but some device keys remain."
             )

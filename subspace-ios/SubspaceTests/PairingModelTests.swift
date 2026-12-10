@@ -827,6 +827,52 @@ final class PairingModelTests: XCTestCase {
         XCTAssertTrue(model.isPaired)
     }
 
+    func testRemovePairingDataDeletesAKeyItCannotList() async throws {
+        let store = FailingPairingIdentityStore(inner: InMemoryPairingIdentityStore(confirmedIdentity: pairingTestConfirmed()))
+        store.failAbandonedAdd = true
+        let service = FakePairingService()
+        let model = pairingTestModel(service: service, store: store)
+        await model.unpair()
+        guard case .cleanupFailed = model.state else {
+            return XCTFail("Expected cleanup state, got \(model.state)")
+        }
+
+        await model.removePairingData()
+
+        // The record is gone and the key could not be listed, so it is deleted at once.
+        XCTAssertEqual(service.deletedKeyReferences, ["confirmed-key"])
+        XCTAssertNil(try store.inner.loadConfirmedIdentity())
+        guard case .unpaired = model.state else {
+            return XCTFail("Expected unpaired state, got \(model.state)")
+        }
+    }
+
+    func testRemovePairingDataKeepsAKeyItCanNeitherListNorDeleteForRetry() async throws {
+        let store = FailingPairingIdentityStore(inner: InMemoryPairingIdentityStore(confirmedIdentity: pairingTestConfirmed()))
+        store.failAbandonedAdd = true
+        let service = FakePairingService()
+        service.failingKeyDeletions = ["confirmed-key"]
+        let model = pairingTestModel(service: service, store: store)
+        await model.unpair()
+
+        await model.removePairingData()
+
+        guard case .cleanupFailed = model.state else {
+            return XCTFail("Expected cleanup state, got \(model.state)")
+        }
+        XCTAssertNil(try store.inner.loadConfirmedIdentity())
+
+        // Try again still knows the key.
+        store.failAbandonedAdd = false
+        service.failingKeyDeletions = []
+        await model.retryCleanup()
+        XCTAssertEqual(service.deletedKeyReferences, ["confirmed-key"])
+        XCTAssertTrue(try store.inner.loadAbandonedKeyReferences().isEmpty)
+        guard case .unpaired = model.state else {
+            return XCTFail("Expected unpaired state, got \(model.state)")
+        }
+    }
+
     func testRemovePairingDataReplacesAnAbandonedListThatCannotBeDecoded() async throws {
         let backing = FakeKeychainBacking()
         let store = KeychainPairingIdentityStore(service: "com.example.subspace.tests", backing: backing)
