@@ -13,7 +13,7 @@ struct SubspaceApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView()
+            RootView(channelsService: environment.channelsService)
                 #if DEBUG
                 .overlay(alignment: .topLeading) {
                     if environment.isFixture {
@@ -31,14 +31,18 @@ struct SubspaceApp: App {
 // All app services belong in this composition root, never constructed by views.
 struct AppEnvironment {
     var isFixture = false
+    var channelsService: (any ChannelsService)?
 }
 
 #if DEBUG
 enum FixtureEnvironment {
     // Feature services added to AppEnvironment must be replaced with in-memory
     // fakes here; fixture construction must never open a network or Keychain.
-    static func make() -> AppEnvironment {
-        AppEnvironment(isFixture: true)
+    @MainActor static func make() -> AppEnvironment {
+        AppEnvironment(
+            isFixture: true,
+            channelsService: ProcessInfo.processInfo.arguments.contains("--channels-fixture") ? FakeChannelsService() : nil
+        )
     }
 }
 #endif
