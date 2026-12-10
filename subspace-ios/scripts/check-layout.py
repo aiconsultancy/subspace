@@ -7,12 +7,16 @@ import sys
 
 
 def capture_classes(root: Path) -> set[str]:
-    folder = root / "SubspaceUITests" / "Captures"
-    if not folder.is_dir():
-        return set()
+    """The CaptureTestCase subclasses in the UI test target, found by their superclass."""
+    target = root / "SubspaceUITests"
     classes = set()
-    for path in folder.glob("*.swift"):
-        classes.update(re.findall(r"\bclass\s+(\w+CaptureTests)\b", path.read_text()))
+    if not target.is_dir():
+        return classes
+    subclass = re.compile(r"\bclass\s+(\w+)\s*:\s*CaptureTestCase\b")
+    for path in target.rglob("*.swift"):
+        text = re.sub(r"/\*.*?\*/", "", path.read_text(), flags=re.DOTALL)
+        text = re.sub(r"//[^\n]*", "", text)
+        classes.update(subclass.findall(text))
     return classes
 
 

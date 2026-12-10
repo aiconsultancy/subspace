@@ -26,6 +26,7 @@ def load_checker(name: str, filename: str):
 
 check_links = load_checker("check_doc_links", "check-doc-links.py").check_links
 check_layout = load_checker("check_layout", "check-layout.py").check_layout
+check_capture_classes = load_checker("check_layout", "check-layout.py").capture_classes
 select_simulator = load_checker(
     "simulator_destination", "simulator-destination.py"
 ).destination_for_devices
@@ -397,6 +398,22 @@ class ProjectChecks(unittest.TestCase):
             (root / "TestPlans" / "Smoke.xctestplan").write_text(
                 plans["Smoke.xctestplan"] % '["LaunchCaptureTests"]')
             self.assertEqual(check_layout(root), [])
+
+    def test_capture_subclasses_are_found_by_superclass_in_the_ui_target_only(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            make_tree(root)
+            captures = root / "SubspaceUITests" / "Captures"
+            captures.mkdir(parents=True)
+            (captures / "Launch.swift").write_text(
+                "// final class CommentedOutCaptureTests: CaptureTestCase {}\n"
+                "/* final class BlockCommentedCaptureTests: CaptureTestCase {} */\n"
+                "final class ShellChecks: CaptureTestCase {}\n"
+                "final class NotACapture: XCTestCase {}\n")
+            unit = root / "SubspaceTests"
+            unit.mkdir()
+            (unit / "Stray.swift").write_text("final class StrayCaptureTests: CaptureTestCase {}\n")
+            self.assertEqual(check_capture_classes(root), {"ShellChecks"})
 
     def test_tier_and_subsystem_must_match(self):
         with tempfile.TemporaryDirectory() as temporary:
