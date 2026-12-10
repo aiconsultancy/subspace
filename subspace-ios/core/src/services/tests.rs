@@ -189,7 +189,7 @@ async fn lists_and_loads_a_group_continuation() {
 
 #[tokio::test]
 async fn revocation_is_distinct_from_an_ordinary_refusal() {
-    let response = b"HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n{\"type\":\"urn:subspace:problem:device-revoked\"}";
+    let response = b"HTTP/1.1 401 Unauthorized\r\nContent-Type: application/problem+json\r\nConnection: close\r\n\r\n{\"type\":\"urn:subspace:problem:device-revoked\"}";
     let (client, _) = client(response).await;
     assert!(matches!(
         client.list_issues(filters(), Cancellation::new()).await,
