@@ -96,7 +96,10 @@ retry or manage the lifecycle budget; `PairingModel` does.
   pending record or any earlier key is deleted. If that save fails, the app
   keeps the pending identity, says so and offers **Check again**.
 - Once an attempt is confirmed, abandoned or revoked, its pending record is
-  marked with that conclusion and then deleted, which discards the raw invite.
+  marked with that conclusion, its raw link is scrubbed, and it is then
+  deleted. The mark, the scrub and the deletion apply only to the record with
+  that attempt's key, and the mark only while the attempt is current, so a
+  stopped attempt that resumes never touches a newer attempt's record.
   On confirmation the replaced key is listed as abandoned before the new
   identity is saved, and every obsolete key leaves the list only after its own
   deletion succeeds. If the deletion

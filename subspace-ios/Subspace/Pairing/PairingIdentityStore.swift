@@ -37,7 +37,9 @@ enum PendingConclusion: String, Codable, Sendable {
 /// (REQ-04, REQ-12). The raw link never appears in `description` or `dump`.
 struct PendingPairingRecord: Codable, Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
     var identity: PendingPairingIdentity
-    let rawLink: String
+    /// Emptied once the attempt is concluded, so the invite is not kept for a record that waits
+    /// only to be deleted.
+    var rawLink: String
 
     var description: String {
         "PendingPairingRecord(api: \(identity.api))"

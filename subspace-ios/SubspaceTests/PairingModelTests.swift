@@ -7,11 +7,12 @@ final class PairingModelTests: XCTestCase {
 
     private func makeLink(
         api: String = "https%3A%2F%2Fapi.example.com",
+        invite: String = pairingTestInvite,
         exp: UInt64 = 1_800_000_300,
         version: String = "1",
         extra: String = ""
     ) -> String {
-        pairingTestLink(api: api, exp: exp, version: version, extra: extra)
+        pairingTestLink(api: api, invite: invite, exp: exp, version: version, extra: extra)
     }
 
     private func makeHarness(
@@ -816,6 +817,43 @@ final class PairingModelTests: XCTestCase {
         await pairing?.value
 
         XCTAssertEqual(model.state, stateAfterCancel)
+    }
+
+    func testAStaleCleanupNeverTouchesANewerAttemptsRecord() async throws {
+        let store = InMemoryPairingIdentityStore()
+        let firstDeletion = TestGate()
+        let redemption = TestGate()
+        let service = FakePairingService(confirmOutcomes: [.deviceRevoked(apiDate: baseNow)])
+        let heldOnce = HeldOnce()
+        service.onDeleteDeviceKey = { reference in
+            if reference == "fake-key-1", await heldOnce.claim() {
+                await firstDeletion.wait()
+            }
+        }
+        let model = pairingTestModel(service: service, store: store)
+
+        // Attempt A is revoked; its cleanup is held while deleting its key.
+        let attemptA = Task { await model.openLink(makeLink()) }
+        await firstDeletion.waitForArrival()
+        XCTAssertEqual(try store.loadPendingRecord()?.identity.conclusion, .revoked)
+        XCTAssertEqual(try store.loadPendingRecord()?.rawLink, "")
+
+        // Unpair stops A; attempt B then saves its own pending record.
+        await model.unpair()
+        service.onRedeemInvite = { await redemption.wait() }
+        let attemptB = Task { await model.openLink(makeLink(invite: pairingTestOtherInvite)) }
+        await redemption.waitForArrival()
+        let recordB = try XCTUnwrap(try store.loadPendingRecord())
+        XCTAssertEqual(recordB.identity.deviceKey.keyReference, "fake-key-2")
+
+        // A resumes: it must neither delete nor overwrite B's record.
+        await firstDeletion.open()
+        await attemptA.value
+        XCTAssertEqual(try store.loadPendingRecord(), recordB)
+
+        await redemption.open()
+        await attemptB.value
+        XCTAssertTrue(model.isPaired)
     }
 
     func testAStoppedRevocationWritesNoStateAfterItsKeyDeletion() async throws {

@@ -15,6 +15,35 @@ extension PairingModel {
         let notice: PairingNotice?
         var inviteUnusable = false
         let advice: String
+        /// For `.pendingRecord`: the key of the record this cleanup may delete. A newer attempt's
+        /// record, with another key, is never touched.
+        var pendingKeyReference: String?
+    }
+
+    /// Marks the stored pending record concluded and scrubs its raw link, but only while the
+    /// attempt is current and the stored record is still the one for `keyReference`.
+    func markPendingRecord(_ keyReference: String, concluded conclusion: PendingConclusion, token: UUID?) {
+        if let token, !isCurrent(token) {
+            return
+        }
+        guard var record = try? store.loadPendingRecord(),
+              record.identity.deviceKey.keyReference == keyReference
+        else {
+            return
+        }
+        record.identity.conclusion = conclusion
+        record.rawLink = ""
+        try? store.savePendingRecord(record)
+    }
+
+    /// Deletes the pending record only if it is still the one for `keyReference`.
+    private func deletePendingRecord(matching keyReference: String?) throws {
+        guard let stored = try store.loadPendingRecord(),
+              stored.identity.deviceKey.keyReference == keyReference
+        else {
+            return
+        }
+        try store.deletePendingRecord()
     }
 
     /// A revocation while confirming concerns only the pending key (REQ-09). It never touches the
@@ -29,18 +58,14 @@ extension PairingModel {
             message = "This device has been revoked. Pair again with a new invite link to continue."
         }
         // Mark the attempt revoked first, so a launch removes the record instead of resuming it.
-        if var record = try? store.loadPendingRecord(),
-           record.identity.deviceKey.keyReference == pending.deviceKey.keyReference
-        {
-            record.identity.conclusion = .revoked
-            try? store.savePendingRecord(record)
-        }
+        markPendingRecord(pending.deviceKey.keyReference, concluded: .revoked, token: token)
         await runCleanup(
             PendingCleanup(
                 scope: .pendingRecord,
                 references: [pending.deviceKey.keyReference],
                 notice: PairingNotice(kind: .error, message: message),
-                advice: "The deployment revoked the device being paired."
+                advice: "The deployment revoked the device being paired.",
+                pendingKeyReference: pending.deviceKey.keyReference
             ),
             token: token
         )
@@ -156,7 +181,7 @@ extension PairingModel {
                         try store.removeAbandonedKeyReference(reference)
                     }
                 case .pendingRecord:
-                    try store.deletePendingRecord()
+                    try deletePendingRecord(matching: cleanup.pendingKeyReference)
                 }
                 recordsRemoved = true
             } catch {

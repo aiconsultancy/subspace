@@ -486,7 +486,8 @@ final class PairingModel {
                         scope: .pendingRecord,
                         references: revokedKeys,
                         notice: nil,
-                        advice: Self.concludedCleanupAdvice
+                        advice: Self.concludedCleanupAdvice,
+                        pendingKeyReference: record.identity.deviceKey.keyReference
                     )
                 )
                 return

@@ -89,16 +89,16 @@ extension PairingModel {
         inviteUnusable: Bool,
         token: UUID
     ) async {
-        var concluded = record
-        concluded.identity.conclusion = conclusion
-        try? store.savePendingRecord(concluded)
+        let keyReference = record.identity.deviceKey.keyReference
+        markPendingRecord(keyReference, concluded: conclusion, token: token)
         await runCleanup(
             PendingCleanup(
                 scope: .pendingRecord,
                 references: [],
                 notice: notice,
                 inviteUnusable: inviteUnusable,
-                advice: Self.concludedCleanupAdvice
+                advice: Self.concludedCleanupAdvice,
+                pendingKeyReference: keyReference
             ),
             token: token
         )

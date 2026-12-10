@@ -257,3 +257,13 @@ func pairingTestModel(
         deviceLabelProvider: TestDeviceLabelProvider(label: "iPhone (Test Phone)")
     )
 }
+
+/// Lets exactly one caller through.
+actor HeldOnce {
+    private var claimed = false
+
+    func claim() -> Bool {
+        defer { claimed = true }
+        return !claimed
+    }
+}
