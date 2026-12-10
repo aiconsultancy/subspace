@@ -6,7 +6,10 @@ import { Line, Paragraph } from "./validation";
 
 /** How an answer reached the decision, as it is saved and returned. */
 export const AnswerProvenance = Schema.Struct({
-  channel: Schema.Literals(answerChannels),
+  channel: Schema.Literals(answerChannels).annotate({
+    description:
+      "decisions: the web app, desktop or REST. slack: the Slack relay. irc: an answer citing an IRC message. mcpApp: subspace_answer_decision, the MCP App view's answer tool, as the host reports it; any MCP client can call that tool, so it does not prove the person used the view. mcpAgent: subspace_set_decision_status.",
+  }),
   agentModel: Schema.NullOr(Schema.String),
   evidenceKind: Schema.NullOr(Schema.Literals(answerEvidenceKinds)),
   evidenceReference: Schema.NullOr(Schema.String),
@@ -14,7 +17,7 @@ export const AnswerProvenance = Schema.Struct({
 }).annotate({
   identifier: "DecisionAnswerProvenance",
   description:
-    "How an answer reached the decision: its channel and, for a person's agent, the agent's model and evidence. A decision returns null until it is answered.",
+    "How an answer reached the decision: its channel and, for a person's agent, the agent's model and evidence. An mcpApp answer is as the MCP host reported it, not proof that the person used the view. A decision returns null until it is answered.",
 });
 export type AnswerProvenance = typeof AnswerProvenance.Type;
 

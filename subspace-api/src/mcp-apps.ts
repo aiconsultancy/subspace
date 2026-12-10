@@ -259,7 +259,7 @@ export const AnswerInput = Schema.Struct({
 });
 
 export const answerDescription =
-  "The Subspace decision view's answer control, for the person using the view. Agents use subspace_set_decision_status instead.";
+  "The Subspace decision view's own answer tool, for the person using the view. An agent answering for a person uses subspace_set_decision_status with onBehalf instead. The server cannot tell a call to this tool from the person's answer in the view, so it records the answer as reported by the host.";
 
 /**
  * `subspace_answer_decision`: answers at the version the view showed, so an answer from an old

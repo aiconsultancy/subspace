@@ -323,6 +323,17 @@ export function answerNotes(decision: Decision): { label: string; text: string }
 const channelLabel = (channel: string) =>
   isAnswerChannel(channel) ? answerChannelLabels[channel] : humanise(channel);
 
+/**
+ * "Answered in Slack by Jonah". The server cannot tell a card answer from another client's call to
+ * the card's tool, so that answer reads as the host reported it.
+ */
+function channelLine(channel: string, who: string | null) {
+  const by = who ? ` by ${who}` : "";
+  return channel === "mcpApp"
+    ? `Answered with ${channelLabel(channel)}${by}, as reported by the host`
+    : `Answered in ${channelLabel(channel)}${by}`;
+}
+
 /** "Answered through Claude Opus 5.5 for George", with the quoted evidence if any. */
 export function provenance(decision: Decision): { text: string; evidence: string | null } | null {
   const record = decision.answerProvenance;
@@ -330,10 +341,9 @@ export function provenance(decision: Decision): { text: string; evidence: string
   // Answering a proposal with options makes the person who answered its decision maker.
   const who = decision.selectedOptionId ? decision.madeBy?.displayName?.trim() || null : null;
   const model = record.agentModel?.trim() || null;
-  const channel = record.channel ? channelLabel(record.channel) : null;
   let text: string | null = null;
   if (model) text = `Answered through ${model}${who ? ` for ${who}` : ""}`;
-  else if (channel) text = `Answered in ${channel}${who ? ` by ${who}` : ""}`;
+  else if (record.channel) text = channelLine(record.channel, who);
   else if (who) text = `Answered by ${who}`;
   if (!text) return null;
   const evidence = record.evidenceExcerpt?.trim();

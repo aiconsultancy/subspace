@@ -900,7 +900,11 @@ approver rules are unchanged. There are two ways:
 - **In the decision card.** Hosts that render [MCP Apps](#mcp-apps) show a
   decision from `subspace_show` as a card with the options and the
   recommendation. The person answers there, with a comment where the option
-  needs one. The card needs no evidence: the person answered it directly.
+  needs one, and the card asks for no evidence. The card answers through its
+  own tool, `subspace_answer_decision`, which any MCP client can also call
+  directly. The server cannot tell a card answer from such a call, so the
+  record says the answer came through the card's tool, as the host reported
+  it. The tracker skills forbid agents from calling that tool.
 - **Through their local agent.** A person's local agent answers only when
   the person asks it to, with `subspace_set_decision_status`. It sends the
   current `version`, any `answerNotes` and an `onBehalf` object with
@@ -913,10 +917,10 @@ approver rules are unchanged. There are two ways:
 
 The server derives the answer channel from the route: `decisions` (web app,
 desktop and REST), `slack` (the relay), `irc` (an answer with an IRC
-`chatAnswerSource`), `mcpApp` (the card) or `mcpAgent`
-(`subspace_set_decision_status`). A client cannot claim a channel. The
-channel, agent model and evidence are saved with the outcome, its revision
-and the audit event, and every decision returns them as
+`chatAnswerSource`), `mcpApp` (the card's tool, as the host reported it)
+or `mcpAgent` (`subspace_set_decision_status`). A client cannot claim a
+channel. The channel, agent model and evidence are saved with the outcome,
+its revision and the audit event, and every decision returns them as
 `answerProvenance`, which is `null` until it is answered. So the record
 shows who answered, through which channel and on what evidence, and a model
 that answers outside its remit can be identified. Fleet agents keep their
@@ -1154,9 +1158,11 @@ text. See the [MCP Apps contract](docs/changes/mcp-apps/README.md).
   answers from the card with `decisionId`, `version`, `status`, an optional
   `selectedOptionId`, and an optional comment as `answerNotes` or requested
   design or document changes as `revisionNotes`. Hosts that render views
-  hide it from the model, and its description sends agents to
-  `subspace_set_decision_status`. See
-  [Decision questions](#decision-questions).
+  hide it from the model, but the server offers it to every MCP client and
+  cannot tell a card answer from a direct call, so the answer is recorded as
+  coming through the card's tool, as the host reported it. Its description
+  sends an agent answering for a person to `subspace_set_decision_status`
+  with `onBehalf`. See [Decision questions](#decision-questions).
 
 Claude Desktop renders the views for a server in its
 `claude_desktop_config.json`, which `./install.sh skills --agents

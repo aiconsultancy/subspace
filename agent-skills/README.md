@@ -67,14 +67,19 @@ show cards whose buttons do not work yet
 Terminals show the same result as a short text summary.
 
 You can answer a proposed decision in its card, and that answer is yours: it
-needs nothing from your agent. You can also ask your agent to answer for you,
-for example "accept option A for me". It answers only when you ask, never on
-its own initiative and never for a decision assigned to someone else, through
+needs nothing from your agent. The card answers through its own tool,
+`subspace_answer_decision`, which any MCP client could also call directly.
+The server cannot tell your click from such a call, so the decision records
+that the answer came through the card's tool, as your host reported it. The
+tracker skills forbid agents from calling that tool.
+
+You can also ask your agent to answer for you, for example "accept option A
+for me". It answers only when you ask, never on its own initiative and never
+for a decision assigned to someone else, through
 `subspace_set_decision_status` with its exact model and version and your
 words as evidence. The decision records the channel, the model and the
 evidence and shows them as its answer provenance (see
-[Decision questions](../subspace-api/README.md#decision-questions)). The
-card's own tool, `subspace_answer_decision`, is for the card alone.
+[Decision questions](../subspace-api/README.md#decision-questions)).
 
 Your agent asks you to decide in the same way. When a choice decides how the
 system works, such as its architecture, behaviour or scope, your local agent

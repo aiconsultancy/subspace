@@ -506,6 +506,14 @@ describe("decision card", () => {
     const later = { ...fixtureDecision("D-00031-EXA"), answerProvenance: { channel: "teamsCard" } };
     expect(provenance(later)?.text).toBe("Answered in Teams card by Jonah Mbeki");
     expect([isAnswerChannel("slack"), isAnswerChannel("teamsCard")]).toEqual([true, false]);
+    // The server cannot tell a card answer from another client's call to the card's tool.
+    const card = { ...fixtureDecision("D-00031-EXA"), answerProvenance: { channel: "mcpApp" } };
+    expect(provenance(card)?.text).toBe(
+      "Answered with the MCP app's answer tool by Jonah Mbeki, as reported by the host",
+    );
+    expect(provenance({ ...card, selectedOptionId: null })?.text).toBe(
+      "Answered with the MCP app's answer tool, as reported by the host",
+    );
   });
 
   test("writes one line for the model's context", () => {

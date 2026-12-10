@@ -105,8 +105,13 @@ the existing `isError` result.
 ### `subspace_answer_decision`
 
 The view's answer tool: `_meta.ui = { resourceUri, visibility: ["app"] }`,
-so rendering hosts hide it from the model. Its description tells agents to
-use `subspace_set_decision_status` instead.
+so rendering hosts hide it from the model. The server is stateless and
+serves the tool to every client of the main listener, so any MCP client can
+call it directly, and the server cannot tell a card answer from such a call.
+The record therefore says the answer came through the card's tool, as the
+host reported it, not that the person used the view. Its description tells
+an agent answering for a person to use `subspace_set_decision_status` with
+`onBehalf` instead, and the tracker skills forbid agents from calling it.
 
 Input: one flat object, a subset of the decision status change:
 `decisionId`, `version`, `status` (`accepted` or `rejected`),
@@ -141,8 +146,9 @@ Its answers record the channel `mcpAgent`.
   versions, chat windows, required notes and document approver rules are
   unchanged.
 - The server derives the answer channel: `decisions` (web app, desktop and
-  REST), `slack` (relay), `irc` (an IRC chat answer source), `mcpApp` and
-  `mcpAgent`. A client cannot claim a channel.
+  REST), `slack` (relay), `irc` (an IRC chat answer source), `mcpApp` (the
+  card's tool, as the host reported it) and `mcpAgent`. A client cannot
+  claim a channel.
 - The channel, agent model and evidence are saved with the outcome, its
   revision and the audit event, and are returned on the decision as
   `answerProvenance` (`null` until answered).

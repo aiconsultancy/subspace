@@ -61,12 +61,15 @@ export type AnswerArguments = {
   readonly revisionNotes?: string;
 };
 
-/** How a view names each answer channel, as in "Answered in an MCP app". */
+/**
+ * How a view names each answer channel, as in "Answered in Slack". `mcpApp` is the view's answer
+ * tool, whose answers are as the host reports them: any MCP client can call that tool.
+ */
 export const answerChannelLabels: Readonly<Record<AnswerChannel, string>> = {
   decisions: "Decisions",
   slack: "Slack",
   irc: "IRC",
-  mcpApp: "an MCP app",
+  mcpApp: "the MCP app's answer tool",
   mcpAgent: "an MCP client",
 };
 
