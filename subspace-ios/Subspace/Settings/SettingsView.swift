@@ -92,6 +92,7 @@ struct SettingsView: View {
                     } label: {
                         Text("Leave tailnet")
                     }
+                    .disabled(networkService.isLeaving)
                     .accessibilityIdentifier("leave-tailnet-button")
                 }
             } header: {
@@ -138,7 +139,7 @@ struct SettingsView: View {
     @ViewBuilder
     private func modeRow(for mode: NetworkMode) -> some View {
         let isSelected = networkService.requestedMode == mode
-        let isDisabled = mode == .embedded && !networkService.isTailnetMember
+        let isDisabled = networkService.isLeaving || (mode == .embedded && !networkService.isTailnetMember)
 
         Button {
             Task {

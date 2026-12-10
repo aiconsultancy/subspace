@@ -777,6 +777,38 @@ final class NetworkModeTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testSuccessfulLeaveDowngradesEmbeddedChosenDuringTheLeave() async {
+        let store = UserDefaultsNetworkModeStore(defaults: defaults, key: "mode")
+        let api = RouteTarget.api(URL(string: "https://api.example.com")!)
+        let node = GatedLeaveNode()
+        let controller = NetworkController(
+            store: store,
+            embeddedNode: node,
+            prober: StubProber(outcomes: [:]),
+            pathMonitor: FakeNetworkPathMonitor(),
+            targetsProvider: { [api] }
+        )
+        await controller.refresh()
+        XCTAssertFalse(controller.isLeaving)
+
+        let leave = Task { await controller.leaveTailnet() }
+        await node.waitUntilLeaving()
+        XCTAssertTrue(controller.isLeaving)
+        await controller.selectMode(.embedded)
+        XCTAssertEqual(controller.requestedMode, .embedded)
+
+        await node.finishLeave()
+        await leave.value
+        XCTAssertFalse(controller.isLeaving)
+        XCTAssertFalse(controller.isTailnetMember)
+        XCTAssertEqual(controller.requestedMode, .automatic)
+        XCTAssertEqual(store.loadMode(), .automatic)
+        XCTAssertEqual(controller.routes[api], .existingNetwork)
+        XCTAssertNil(controller.lastError)
+        controller.stopMonitoring()
+    }
+
     func testUnavailableEmbeddedNodeIsAlwaysUnjoined() async {
         let node = UnavailableEmbeddedNode()
         let snapshot = node.snapshot()
@@ -1002,6 +1034,50 @@ private actor StuckMemberNode: EmbeddedNode {
 
     func leave() async {
         membership = .notJoined
+    }
+}
+
+/// A running, joined node whose `leave()` waits until the test finishes it.
+private actor GatedLeaveNode: EmbeddedNode {
+    private var joined = true
+    private var leaving: CheckedContinuation<Void, Never>?
+    private var waiter: CheckedContinuation<Void, Never>?
+
+    func waitUntilLeaving() async {
+        if leaving != nil { return }
+        await withCheckedContinuation { waiter = $0 }
+    }
+
+    func finishLeave() {
+        joined = false
+        let pending = leaving
+        leaving = nil
+        pending?.resume()
+    }
+
+    func snapshot() -> EmbeddedNodeSnapshot {
+        EmbeddedNodeSnapshot(
+            state: joined ? .joined : .notJoined,
+            membership: joined ? .joined : .notJoined,
+            endpoint: joined ? CountingEmbeddedNode.endpoint : nil
+        )
+    }
+
+    func changes() -> AsyncStream<EmbeddedNodeSnapshot> {
+        AsyncStream { $0.finish() }
+    }
+
+    func start() async throws {}
+
+    func join(controlURL: URL, preAuthKey: String) async throws {}
+
+    func leave() async {
+        await withCheckedContinuation { cont in
+            leaving = cont
+            let pending = waiter
+            waiter = nil
+            pending?.resume()
+        }
     }
 }
 

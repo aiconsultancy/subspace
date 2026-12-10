@@ -8,6 +8,7 @@ protocol NetworkServiceProtocol: AnyObject {
     var nodeState: EmbeddedNodeState { get }
     var membership: EmbeddedMembership { get }
     var lastError: String? { get }
+    var isLeaving: Bool { get }
 
     func start() async
     func refresh() async
@@ -43,6 +44,7 @@ final class NetworkController: NetworkServiceProtocol {
     private(set) var membership: EmbeddedMembership = .notJoined
     private(set) var isNodeJoined = false
     private(set) var lastError: String?
+    private(set) var isLeaving = false
     private(set) var routes: SelectedRoutes
 
     init(
@@ -166,20 +168,21 @@ final class NetworkController: NetworkServiceProtocol {
 
     func leaveTailnet() async {
         intentGeneration &+= 1
-        let currentIntent = intentGeneration
         generation &+= 1
+        isLeaving = true
+        defer { isLeaving = false }
         do {
             try await embeddedNode.leave()
         } catch {
-            guard intentGeneration == currentIntent else { return }
-            lastError = "Could not leave the tailnet."
             await refresh()
+            lastError = "Could not leave the tailnet."
             return
         }
-        guard intentGeneration == currentIntent else { return }
+        // The node has gone, so no choice made during the leave may keep Embedded or its routes.
+        intentGeneration &+= 1
         generation &+= 1
         lastError = nil
-        if requestedMode == .embedded {
+        if requestedMode == .embedded || store.loadMode() == .embedded {
             requestedMode = .automatic
             store.saveMode(.automatic)
         }
