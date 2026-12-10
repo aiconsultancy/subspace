@@ -325,6 +325,7 @@ public struct IssueDetailView: View {
 
     private var saveChangesButton: some View {
         Button("Save changes") {
+            focusedField = nil
             Task { await viewModel.saveEdits() }
         }
         .buttonStyle(.borderedProminent)

@@ -20,7 +20,7 @@ final class IssuesSmokeTests: XCTestCase {
 
     func testDebugLaunchOpensIssuesListDetailAndPostsComment() {
         let app = XCUIApplication()
-        app.launchArguments.append("-issues-ui-testing")
+        app.launchArguments = ["--uitesting-fixture", "--fixture-issues"]
         app.launch()
 
         let issueRow = app.buttons["issues.row.SUB-101"].firstMatch

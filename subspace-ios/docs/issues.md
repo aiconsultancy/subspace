@@ -23,8 +23,9 @@ unverified.
 
 `Subspace/Issues` owns the Swift value models, `IssuesService` protocol, `FakeIssuesService` fixture (`example.com` identities only), Markdown preparation and block views (`IssueMarkdownRenderer` and `IssueMarkdownView`), observable view models (`IssuesListViewModel`, `IssueDetailViewModel` and `IssueCreateViewModel`), and adaptive SwiftUI views (`IssuesWorkspaceView`, `IssueDetailView`, `IssueCreateSheet` and `IssueQuickJumpSheet`).
 
-`FakeIssuesService`, its preview and the `-issues-ui-testing` launch argument
-are compiled only in DEBUG. Markdown links are discarded unless an
+`FakeIssuesService` and its preview are compiled only in DEBUG. The fixture
+environment injects it when `--uitesting-fixture --fixture-issues` is set.
+Markdown links are discarded unless an
 `IssueURLOpening` service is injected; only HTTP and HTTPS URLs with a host
 are passed to it.
 

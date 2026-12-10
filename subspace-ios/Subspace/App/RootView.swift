@@ -12,19 +12,22 @@ struct RootView: View {
     /// While a replacement is pending, whether the pairing screen or the paired shell shows.
     @State private var showsPendingPairing = false
     @State private var foregroundReturn = ForegroundReturnDetector()
+    var issuesService: (any IssuesService)?
 
     init(
         channelsService: (any ChannelsService)? = nil,
         liveChannels: LiveChannels? = nil,
         pairingModel: PairingModel,
         networkService: NetworkServiceProtocol,
-        initialSection: AppSection = .defaultSelection
+        initialSection: AppSection = .defaultSelection,
+        issuesService: (any IssuesService)? = nil
     ) {
         self.channelsService = channelsService
         self.liveChannels = liveChannels
         self._pairingModel = Bindable(pairingModel)
         self.networkService = networkService
         self._selection = State(initialValue: initialSection)
+        self.issuesService = issuesService
     }
 
     var body: some View {
@@ -35,8 +38,8 @@ struct RootView: View {
                 ProcessInfo.processInfo.arguments.contains("-channels-accessibility-testing")
                     ? .accessibility3 : dynamicTypeSize
             )
-        } else if ProcessInfo.processInfo.arguments.contains("-issues-ui-testing") {
-            IssuesWorkspaceView(service: FakeIssuesService.sample())
+        } else if let service = issuesService {
+            IssuesWorkspaceView(service: service)
         } else {
             pairingGate
         }
