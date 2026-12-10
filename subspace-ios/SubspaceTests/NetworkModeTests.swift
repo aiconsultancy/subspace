@@ -374,6 +374,34 @@ final class NetworkModeTests: XCTestCase {
     }
 
     @MainActor
+    func testSwitchToAutomaticNeverPublishesUnavailableRoutes() async {
+        let store = UserDefaultsNetworkModeStore(defaults: defaults, key: "mode")
+        store.saveMode(.embedded)
+        let api = RouteTarget.api(URL(string: "https://api.example.com")!)
+        let node = GatedSnapshotNode(running: false)
+        let controller = NetworkController(
+            store: store,
+            embeddedNode: node,
+            prober: StubProber(outcomes: [:]),
+            pathMonitor: FakeNetworkPathMonitor(),
+            targetsProvider: { [api] }
+        )
+        await controller.refresh()
+        XCTAssertEqual(controller.routes[api], .unavailable)
+
+        await node.holdNextSnapshot()
+        let select = Task { await controller.selectMode(.automatic) }
+        await node.waitUntilHeld()
+        XCTAssertEqual(controller.routes[api], .existingNetwork)
+        XCTAssertEqual(controller.effectiveMode, .automaticExisting)
+
+        await node.releaseSnapshot()
+        await select.value
+        XCTAssertEqual(controller.routes[api], .existingNetwork)
+        controller.stopMonitoring()
+    }
+
+    @MainActor
     func testLeaveTailnetDropsEmbeddedRoutesBeforeRefreshFinishes() async {
         let api = RouteTarget.api(URL(string: "https://api.example.com")!)
         for mode in [NetworkMode.embedded, .automatic] {
@@ -1118,6 +1146,7 @@ private actor GatedLeaveNode: EmbeddedNode {
 
 private actor GatedSnapshotNode: EmbeddedNode {
     private var joined = true
+    private let running: Bool
     private var holdNext = false
     private var held: CheckedContinuation<Void, Never>?
     private var waiter: CheckedContinuation<Void, Never>?
@@ -1127,6 +1156,11 @@ private actor GatedSnapshotNode: EmbeddedNode {
         username: "subspace",
         password: "fake-socks-password"
     )
+
+    /// A node that is not running reports `.joining` with no endpoint while the device stays joined.
+    init(running: Bool = true) {
+        self.running = running
+    }
 
     func holdNextSnapshot() {
         holdNext = true
@@ -1154,9 +1188,9 @@ private actor GatedSnapshotNode: EmbeddedNode {
             }
         }
         return EmbeddedNodeSnapshot(
-            state: joined ? .joined : .notJoined,
+            state: joined ? (running ? .joined : .joining) : .notJoined,
             membership: joined ? .joined : .notJoined,
-            endpoint: joined ? endpoint : nil
+            endpoint: joined && running ? endpoint : nil
         )
     }
 

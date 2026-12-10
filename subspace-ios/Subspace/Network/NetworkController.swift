@@ -165,9 +165,10 @@ final class NetworkController: NetworkServiceProtocol {
             routes = SelectedRoutes(mode: .embedded, values: [:])
             effectiveMode = .embeddedUnavailable
         case .automatic:
-            // The node is unchanged, so current routes remain valid Automatic choices.
-            routes = SelectedRoutes(mode: .automatic, values: routes.values)
-            effectiveMode = Self.effectiveMode(for: .automatic, routes: routes.values, nodeReady: isNodeJoined)
+            // Embedded routes stay valid while the node runs; Automatic never publishes `.unavailable`.
+            let carried = routes.values.mapValues { $0 == .unavailable ? SelectedRoute.existingNetwork : $0 }
+            routes = SelectedRoutes(mode: .automatic, values: carried)
+            effectiveMode = Self.effectiveMode(for: .automatic, routes: carried, nodeReady: isNodeJoined)
         }
         await refresh()
     }
