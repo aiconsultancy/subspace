@@ -145,6 +145,13 @@ fn always_allowed(url: &str) -> bool {
     url.starts_with("data:") || url.starts_with("about:")
 }
 
+/// A URL for a log line: its scheme, authority and path, without the query
+/// string or fragment, which can carry a secret.
+#[cfg_attr(not(feature = "webview"), allow(dead_code))]
+fn redacted_url(url: &str) -> &str {
+    url.split(['?', '#']).next().unwrap_or_default()
+}
+
 #[cfg(not(feature = "webview"))]
 mod placeholder {
     use std::rc::Rc;
@@ -207,7 +214,9 @@ mod imp {
     #[cfg(windows)]
     use raw_window_handle::HasWindowHandle;
 
-    use super::{BRIDGE, Navigation, STATE, after_content, always_allowed, post_message};
+    use super::{
+        BRIDGE, Navigation, STATE, after_content, always_allowed, post_message, redacted_url,
+    };
     use crate::{
         native::{Emitter, Geometry, Host, error},
         render::DrawCx,
@@ -628,7 +637,11 @@ mod imp {
                 if access.is_none_or(|a| a.allows_webview_with(&url, origin.as_ref())) {
                     return true;
                 }
-                log::warn!(target: "js", "web view navigation to {url} is not granted");
+                log::warn!(
+                    target: "js",
+                    "web view navigation to {} is not granted",
+                    redacted_url(&url)
+                );
                 let message = format!("navigation to {url} is not granted");
                 emitter.emit(EventKind::Error, || {
                     EventPayload::Map(vec![
@@ -1136,5 +1149,25 @@ mod tests {
         assert!(always_allowed("data:text/html,hi"));
         assert!(always_allowed("about:blank"));
         assert!(!always_allowed("https://example.com"));
+    }
+
+    #[test]
+    fn log_lines_keep_no_query_string_or_fragment() {
+        assert_eq!(
+            redacted_url("https://example.com/path?token=secret"),
+            "https://example.com/path"
+        );
+        assert_eq!(
+            redacted_url("https://example.com/path#access_token"),
+            "https://example.com/path"
+        );
+        assert_eq!(
+            redacted_url("https://example.com/path?token=secret#fragment"),
+            "https://example.com/path"
+        );
+        assert_eq!(
+            redacted_url("https://example.com/path"),
+            "https://example.com/path"
+        );
     }
 }
