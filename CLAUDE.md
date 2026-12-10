@@ -17,7 +17,7 @@ subagent or restricted CLI reviewer counts when it runs an allowed model under
 the conditions there, and it starts outside the PR's checkout so that no
 `AGENTS.md`, `CLAUDE.md`, rules, skills, hooks, MCP configuration or settings
 from the change load. A subagent of a session running in the PR's checkout does
-not qualify; launch the reviewer from a session started elsewhere.
+not qualify; launch the reviewer from a session or process started outside the PR's checkout.
 
 The repository's review script is optional. If its launcher cannot start a
 model, run that model or another allowed model under the pairing rules through
