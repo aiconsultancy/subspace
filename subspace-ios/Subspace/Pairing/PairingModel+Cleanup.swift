@@ -217,16 +217,29 @@ extension PairingModel {
         linkAwaitingApproval = nil
         transientBanner = nil
 
+        // Only undecodable data counts as absent. Any other read failure may be transient and
+        // the item intact, so nothing is removed.
         var references = pendingCleanup?.references ?? []
-        if let confirmed = try? store.loadConfirmedIdentity() {
-            references.insert(confirmed.deviceKey.keyReference)
-        }
-        if let pending = try? store.loadPendingIdentity() {
-            references.insert(pending.deviceKey.keyReference)
-        }
+        let abandoned: [String]?
         do {
-            references.formUnion(try store.loadAbandonedKeyReferences())
+            if let confirmed = try readForRemoval(store.loadConfirmedIdentity) {
+                references.insert(confirmed.deviceKey.keyReference)
+            }
+            if let pending = try readForRemoval(store.loadPendingIdentity) {
+                references.insert(pending.deviceKey.keyReference)
+            }
+            abandoned = try readForRemoval { try store.loadAbandonedKeyReferences() }
         } catch {
+            if pendingCleanup == nil {
+                enterStorageError()
+            } else {
+                transientBanner = PairingNotice(kind: .error, message: Self.storageErrorMessage)
+            }
+            return
+        }
+        if let abandoned {
+            references.formUnion(abandoned)
+        } else {
             // An undecodable list names no key that can be found; replace it with a fresh one.
             try? store.clearAbandonedKeyReferences()
         }
@@ -272,6 +285,15 @@ extension PairingModel {
                 advice: "This device's pairing data was removed, but some device keys remain."
             )
         )
+    }
+
+    /// Reads an item for removal: undecodable data is nil, any other failure is thrown.
+    private func readForRemoval<Value>(_ read: () throws -> Value?) throws -> Value? {
+        do {
+            return try read()
+        } catch PairingIdentityStoreError.decodingFailed {
+            return nil
+        }
     }
 
     static let removedNotice = PairingNotice(

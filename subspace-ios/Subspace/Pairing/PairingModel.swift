@@ -555,10 +555,10 @@ final class PairingModel {
     /// Blocks every new attempt until the store can be read again (**Try again**).
     func enterStorageError() {
         linkAwaitingApproval = nil
-        state = .storageError(
-            message: "This device could not read its pairing data from secure storage, so it will not start a new pairing that might overwrite it. Try again."
-        )
+        state = .storageError(message: Self.storageErrorMessage)
     }
+
+    static let storageErrorMessage = "This device could not read its pairing data from secure storage, so it will not start a new pairing that might overwrite it. Try again."
 
     private func loadInitialStateSync() {
         guard case .success(let storedPending) = readPendingRecord() else { return }

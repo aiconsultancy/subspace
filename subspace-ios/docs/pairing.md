@@ -157,4 +157,6 @@ retry or manage the lifecycle budget; `PairingModel` does.
   decoded (replacing an undecodable abandoned-key list), then deletes every
   key it collected. A key it could not list has no durable reference once the
   records are gone, so it is deleted at once; one that cannot be deleted stays
-  in the cleanup for **Try again**.
+  in the cleanup for **Try again**. Only undecodable data counts as absent: any
+  other read failure, which may be transient, stops the removal before anything
+  is deleted and shows the storage error again.

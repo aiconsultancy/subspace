@@ -913,6 +913,36 @@ final class PairingModelTests: XCTestCase {
         }
     }
 
+    func testRemovePairingDataStopsOnAReadErrorThatIsNotUndecodableData() async throws {
+        for failing in ["confirmed", "pending", "abandoned"] {
+            let inner = InMemoryPairingIdentityStore(confirmedIdentity: pairingTestConfirmed())
+            try inner.savePendingRecord(pairingTestPendingRecord(keyReference: "pending-key"))
+            try inner.addAbandonedKeyReference("old-key")
+            let store = FailingPairingIdentityStore(inner: inner)
+            store.failPendingRead = true
+            let service = FakePairingService()
+            let model = pairingTestModel(service: service, store: store)
+            await model.restoreOnLaunch()
+            guard case .storageError = model.state else {
+                return XCTFail("\(failing): expected storage error, got \(model.state)")
+            }
+            // A transient Keychain failure, not undecodable data.
+            store.failPendingRead = failing == "pending"
+            store.failConfirmedRead = failing == "confirmed"
+            store.failAbandonedRead = failing == "abandoned"
+
+            await model.removePairingData()
+
+            guard case .storageError = model.state else {
+                return XCTFail("\(failing): expected storage error, got \(model.state)")
+            }
+            XCTAssertNotNil(try inner.loadConfirmedIdentity(), failing)
+            XCTAssertNotNil(try inner.loadPendingRecord(), failing)
+            XCTAssertEqual(try inner.loadAbandonedKeyReferences(), ["old-key"], failing)
+            XCTAssertTrue(service.deletedKeyReferences.isEmpty, failing)
+        }
+    }
+
     func testRemovePairingDataReplacesAnAbandonedListThatCannotBeDecoded() async throws {
         let backing = FakeKeychainBacking()
         let store = KeychainPairingIdentityStore(service: "com.example.subspace.tests", backing: backing)
