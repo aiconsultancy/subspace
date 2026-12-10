@@ -879,6 +879,40 @@ final class PairingModelTests: XCTestCase {
         XCTAssertNil(model.linkAwaitingApproval)
     }
 
+    func testPasteDoesNotReadTheClipboardWhilePairingIsPending() async throws {
+        let store = InMemoryPairingIdentityStore()
+        try store.savePendingRecord(pairingTestPendingRecord(keyReference: "pending-key"))
+        let pasteboard = CountingPasteboard(value: makeLink())
+        let model = pairingTestModel(service: FakePairingService(), store: store, pasteboard: pasteboard)
+
+        await model.pasteLinkFromClipboard()
+
+        XCTAssertEqual(pasteboard.reads, 0)
+        XCTAssertEqual(
+            model.transientBanner?.message,
+            "Pairing is still confirming for https://api.example.com. A new link cannot replace it until this attempt is resolved."
+        )
+    }
+
+    func testPasteDoesNotReadTheClipboardDuringACleanup() async throws {
+        let store = FailingPairingIdentityStore(inner: InMemoryPairingIdentityStore(confirmedIdentity: pairingTestConfirmed()))
+        store.failConfirmedDelete = true
+        let pasteboard = CountingPasteboard(value: makeLink())
+        let model = pairingTestModel(service: FakePairingService(), store: store, pasteboard: pasteboard)
+        await model.unpair()
+        guard case .cleanupFailed = model.state else {
+            return XCTFail("Expected cleanup state, got \(model.state)")
+        }
+
+        await model.pasteLinkFromClipboard()
+
+        XCTAssertEqual(pasteboard.reads, 0)
+        XCTAssertEqual(
+            model.transientBanner?.message,
+            "Finish removing this device's old pairing data before opening a new link."
+        )
+    }
+
     // MARK: - One attempt at a time (REQ-04)
 
     func testOverlappingOpensReserveOneAttemptAndRedeemOnlyItsOwnLink() async throws {

@@ -300,6 +300,10 @@ final class PairingModel {
 
     /// Reads the pasteboard through the injected service and opens the link if present.
     func pasteLinkFromClipboard() async {
+        guard isAvailable else { return }
+        transientBanner = nil
+        // Refuse before touching the clipboard, which may prompt the member.
+        guard !refusesNewLink() else { return }
         guard let raw = pasteboard.readString()?.trimmingCharacters(in: .whitespacesAndNewlines),
               !raw.isEmpty
         else {
@@ -316,28 +320,7 @@ final class PairingModel {
     func openLink(_ rawLink: String, source: PairingLinkSource = .inApp) async {
         guard isAvailable else { return }
         transientBanner = nil
-
-        if pendingCleanup != nil {
-            transientBanner = PairingNotice(
-                kind: .info,
-                message: "Finish removing this device's old pairing data before opening a new link."
-            )
-            return
-        }
-        // While a pending identity is unresolved, a new link never overwrites it (REQ-04). A record
-        // that cannot be read is not absent: refuse rather than risk overwriting it.
-        guard case .success(let storedPending) = readPendingRecord() else { return }
-        if let existingPending = storedPending?.identity ?? pendingIdentity {
-            transientBanner = PairingNotice(
-                kind: .info,
-                message: "Pairing is still confirming for \(existingPending.api). A new link cannot replace it until this attempt is resolved."
-            )
-            return
-        }
-        if isBusy {
-            transientBanner = Self.busyNotice
-            return
-        }
+        guard !refusesNewLink() else { return }
 
         let parsed: ParsedPairingLink
         do {
@@ -390,6 +373,33 @@ final class PairingModel {
         await startAttempt { model, token in
             await model.startPairing(with: parsed, token: token)
         }.value
+    }
+
+    /// Whether a new link must be refused now; if so, says why. Paste and open share it, so
+    /// paste refuses before reading the clipboard.
+    private func refusesNewLink() -> Bool {
+        if pendingCleanup != nil {
+            transientBanner = PairingNotice(
+                kind: .info,
+                message: "Finish removing this device's old pairing data before opening a new link."
+            )
+            return true
+        }
+        // While a pending identity is unresolved, a new link never overwrites it (REQ-04). A record
+        // that cannot be read is not absent: refuse rather than risk overwriting it.
+        guard case .success(let storedPending) = readPendingRecord() else { return true }
+        if let existingPending = storedPending?.identity ?? pendingIdentity {
+            transientBanner = PairingNotice(
+                kind: .info,
+                message: "Pairing is still confirming for \(existingPending.api). A new link cannot replace it until this attempt is resolved."
+            )
+            return true
+        }
+        if isBusy {
+            transientBanner = Self.busyNotice
+            return true
+        }
+        return false
     }
 
     /// Starts pairing with a link the member approved. The view passes the link it showed, so the
