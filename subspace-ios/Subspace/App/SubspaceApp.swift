@@ -7,7 +7,10 @@ struct SubspaceApp: App {
         #if DEBUG
         let arguments = ProcessInfo.processInfo.arguments
         if arguments.contains("--uitesting-fixture") || arguments.contains("--uitesting-joined-node") {
-            return FixtureEnvironment.make(joined: arguments.contains("--uitesting-joined-node"))
+            return FixtureEnvironment.make(
+                joined: arguments.contains("--uitesting-joined-node"),
+                settings: arguments.contains("--uitesting-settings")
+            )
         }
         #endif
         return AppEnvironment.live()
@@ -19,7 +22,8 @@ struct SubspaceApp: App {
                 channelsService: environment.channelsService,
                 liveChannels: environment.liveChannels,
                 pairingModel: environment.pairingModel,
-                networkService: environment.networkService
+                networkService: environment.networkService,
+                initialSection: environment.initialSection
             )
                 .task {
                     await environment.pairingModel.restoreOnLaunch()
@@ -59,6 +63,7 @@ struct AppEnvironment {
     var liveChannels: LiveChannels?
     var pairingModel: PairingModel
     var networkService: NetworkServiceProtocol = NetworkController()
+    var initialSection: AppSection = .defaultSelection
 
     static func live() -> AppEnvironment {
         AppEnvironment(
@@ -72,12 +77,11 @@ struct AppEnvironment {
 }
 
 #if DEBUG
-@MainActor
 enum FixtureEnvironment {
     // Feature services added to AppEnvironment must be replaced with in-memory
     // fakes here; fixture construction must never open a network or Keychain.
     @MainActor
-    static func make(joined: Bool = false) -> AppEnvironment {
+    static func make(joined: Bool = false, settings: Bool = false) -> AppEnvironment {
         let arguments = ProcessInfo.processInfo.arguments
         var channels: FakeChannelsService?
         if arguments.contains("--channels-fixture") {
@@ -93,7 +97,8 @@ enum FixtureEnvironment {
                 store: FixtureNetworkModeStore(),
                 embeddedNode: FakeEmbeddedNode(initialJoined: joined),
                 pathMonitor: FixtureNetworkPathMonitor()
-            )
+            ),
+            initialSection: settings ? .settings : .defaultSelection
         )
     }
 }

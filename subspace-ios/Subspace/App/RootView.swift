@@ -8,9 +8,23 @@ struct RootView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.scenePhase) private var scenePhase
-    @State private var selection: AppSection? = AppSection.defaultSelection
+    @State private var selection: AppSection?
     /// While a replacement is pending, whether the pairing screen or the paired shell shows.
     @State private var showsPendingPairing = false
+
+    init(
+        channelsService: (any ChannelsService)? = nil,
+        liveChannels: LiveChannels? = nil,
+        pairingModel: PairingModel,
+        networkService: NetworkServiceProtocol,
+        initialSection: AppSection = .defaultSelection
+    ) {
+        self.channelsService = channelsService
+        self.liveChannels = liveChannels
+        self._pairingModel = Bindable(pairingModel)
+        self.networkService = networkService
+        self._selection = State(initialValue: initialSection)
+    }
 
     var body: some View {
         #if DEBUG
