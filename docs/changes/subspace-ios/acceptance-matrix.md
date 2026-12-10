@@ -9,59 +9,97 @@ related:
 # Acceptance matrix: Subspace on iPhone and iPad
 
 Maps every acceptance example in [`spec.md`](spec.md) (`A-01` to `A-19`) to its
-verification method, current automation status, and physical-device runbook.
+verification method, its status, its owning task, and the physical-device
+runbook. Results are recorded in [task 14](task-14-device-acceptance.md).
 
-"Planned" means the named test does not exist yet and belongs to the task in
-brackets. "Merged" means present on `main` at the time of writing. The status
-column tracks the shell that is on `main` today: the feature screens (tasks 09
-to 13) are still drafts.
+## Status and owners
+
+Each check is one of:
+
+- **Merged:** automated and on `main`. CI or the named command runs it.
+- **Planned:** not written yet. The owner is the task whose acceptance list
+  must add it. A skipped scenario is a planned check that is already named in
+  the test suite.
+- **Device:** needs a physical device run from the [runbook](#device-only-runbook).
+  Results are recorded in task 14.
+
+Owners are the tasks in `docs/changes/subspace-ios/`: 09 pairing, 10 network,
+11 issues, 12 channels, 13 iPad, 14 device acceptance, 15 API pairing.
+
+## Evidence available now
+
+- **A-03 and A-04 (merged, CI):** the Swift tests `PairingLinkTests` run the
+  shared pairing-link vectors in the Unit plan (`make test`, run by
+  `ios.yml`). The vectors cover the five-minute skew, an expired link, an
+  unknown version, and `api=http`. No simulator UI check exists yet: the
+  scenarios are skipped until task 09.
+- **A-07 (not covered):** no merged check. The stale-version reload and the
+  unsent text belong to task 11, whose work list names stale-version handling.
+  Task 04 (shared issue logic) does not name it.
+- **A-13 (partial):** `make check` and `make quality` in `subspace-desktop/` and
+  `subspace-framework/` run in pre-push only when a push changes those
+  projects. No CI workflow in this repository runs them. This is not full
+  acceptance. Full acceptance needs both commands run on the tree after the
+  shared Rust changes. No task file owns that run yet.
 
 ## Summary matrix
 
-| ID | REQ | Verification tiers | Current status | Notes / why device-only |
+| ID | REQ | Verification | Status and owner | Notes |
 | --- | --- | --- | --- | --- |
-| A-01 | 01, 02, 04, 05 | Device-only (full flow); Rust (`PairingLinkTests`, shared link vectors) for parsing | Device-only for the flow; parsing automated | Needs a real cellular radio (Wi-Fi off), a camera scan of Desktop's QR code, a Secure Enclave P-256 key, and an embedded Tailscale node that raises no VPN prompt. The embedded node is task 10. |
-| A-02 | 01, 04, 05 | Device-only (full flow); Unit (route selection, planned in task 10) | Device-only | Needs the third-party Tailscale app running on the device beside the app, and a sign-in invite from a Desktop on the existing private network. |
-| A-03 | 02, 04 | Rust (`PairingLinkTests`, vectors `one second past the skew is expired` and `exactly five minutes past expiry is still accepted`); Unit (used-invite state, planned in task 09 as `PairingModelTests`); Simulator UI (`PairingAcceptanceTests`, skipped) | Rust merged; UI skipped (task 09) | Expired link refused before any request. Used invite reports that it can no longer be used and leaves no active identity. |
-| A-04 | 02 | Rust (`PairingLinkTests`, vectors `unknown version` and `API over plain HTTP`); Simulator UI (`PairingAcceptanceTests`, skipped) | Rust merged; UI skipped (task 09) | Link with `v=2` or `api=http://…` refused, with nothing stored. |
-| A-05 | 05 | Unit (network mode, planned in task 10); Simulator UI (`NetworkAcceptanceTests`, skipped); Device check, as task 10 requires | UI skipped (task 10) | Automatic mode receives HTTP 401 over the existing network, reports sign-in failure, and never starts the embedded node. A fake API can cover this on the simulator; the device check stays because task 10 lists A-05 on a device. |
-| A-06 | 06 | Rust (shared issues core, task 04, in progress); Simulator UI (`WorkspaceAcceptanceTests`, skipped); Device spot-check | UI skipped (task 11) | Comment, create, and change issue state with live updates. The device check verifies live sync against Desktop. |
-| A-07 | 06 | Rust (stale-version handling, task 04); Simulator UI (`WorkspaceAcceptanceTests`, skipped) | UI skipped (task 11) | Stale-version conflict reloads the issue and keeps the unsent description text. |
-| A-08 | 07 | Rust (shared IRC core, task 03, merged); Simulator UI (`WorkspaceAcceptanceTests`, skipped); Device spot-check | UI skipped (task 12) | Send a message in a fleet channel. The device check confirms it is visible on a second client. |
-| A-09 | 08 | Rust (`draft/chathistory` ordering and de-duplication, planned in task 12; `clients/irc` history tests exist but do not assert this); Device-only (lock and background) | Device-only for lock and resume | Needs a real 10-minute screen lock and iOS background suspension. The simulator cannot reproduce either, so only the catch-up logic is tested there. |
-| A-10 | 08 | Device-only | Device-only | Needs a real Wi-Fi to cellular interface handoff (`NWPathMonitor` path change) with an IRC channel open. The simulator cannot switch radios. |
-| A-11 | 09 | Unit (`PairingModelTests`, task 09); Simulator UI (`PairingAcceptanceTests`, skipped); Device check for Keychain and cache wipe | UI skipped (task 09) | Revocation from Desktop returns the app to pairing with its data removed, and Desktop keeps working. The API's `urn:subspace:problem:device-revoked` is merged in `subspace-api/src/problems.ts`. |
-| A-12 | 10 | Simulator UI (`ShellAcceptanceTests`, active baseline; `WorkspaceAcceptanceTests` shortcut test, skipped); Device check | Baseline active; shortcut test skipped (task 13) | Physical iPad check: hardware keyboard `⌘K` and `⌘↩` in Split View and Stage Manager. Task 13 requires this on an iPad. |
-| A-13 | 11 | Automated Rust: `make check` and `make quality` in `subspace-framework/` and `subspace-desktop/` | Automated | Runs in CI and the pre-push hook after every shared Rust change. Nothing in `subspace-ios` is needed. |
-| A-14 | 12 | Rust/Unit (`PairingLinkTests`, `DeviceKeyTests` redaction tests); Simulator UI (`ShellAcceptanceTests`, unpaired shell has no secret markers); Device check of OS logs and crash reports | Automated in Unit and the shell; device check pending | The device check searches Console.app logs and crash reports for the invite prefix, a pre-auth key, the IRC password and a device token. |
-| A-15 | 04 | Unit (`PairingModelTests`, task 09); Simulator UI (`PairingAcceptanceTests`, skipped, with a fake that drops the response and returns 401 once); Device check for Keychain persistence | UI skipped (task 09) | Lost redemption response, one transient `GET /api/v1/me` 401, restart preserving the pending identity, and the 15-minute budget with **Check again** and the administrator path. |
-| A-16 | 09 | Unit (`PairingModelTests`, task 09); Unit (IRC credential refresh, task 12); Simulator UI (`PairingAcceptanceTests`, skipped; the IRC leg also waits for task 12); Device check | UI skipped (tasks 09, 12) | Offline expiry of the IRC password and device token keeps identity and data, and reconnects with fresh credentials. |
-| A-17 | 02 | Unit (trust evaluation, task 09); Simulator UI (`PairingAcceptanceTests`, skipped); Device check | UI skipped (task 09) | A pinned `ca` against servers that omit the private root stops before any credential is sent. Owned by task 09. |
-| A-18 | 01, 03 | API integration tests (`subspace-api/tests/invite-authority.test.ts` and `pairing.test.ts`, task 15); Desktop tests (task 06); Device check | API automated; device check pending | Closing Desktop's pairing screen cancels the unused invite, so the phone's later redemption is refused. |
-| A-19 | 09 | Unit (`PairingModelTests`, task 09); Simulator UI (`PairingAcceptanceTests`, skipped, needs task 10 too); Device check | UI skipped (tasks 09, 10) | Embedded-only device revoked while offline shows the unreachable state and keeps its data. Local **Unpair** removes the data without the network. |
+| A-01 | 01, 02, 04, 05 | Device: full pairing flow. Merged: Swift `PairingLinkTests` for link parsing | Device (runbook §1). Flow planned in task 09 (redeem) and task 10 (embedded node) | Needs a real cellular radio (Wi-Fi off), a scan of Desktop's on-screen QR code, a Secure Enclave key, and an embedded Tailscale node with no VPN prompt. The Secure Enclave check is observable: Settings shows a **Key storage** field, which task 09 adds for this check, with the value **Secure Enclave**. |
+| A-02 | 01, 04, 05 | Device: sign-in invite over the existing network. Planned: route selection unit test | Device (runbook §2). Planned in task 10 | Needs the third-party Tailscale app running beside the app, and a sign-in invite from a Desktop on the existing private network. |
+| A-03 | 02, 04 | Merged: `PairingLinkTests` vectors. Planned: `PairingModelTests` (used invite) and skipped UI scenario | Merged for the link; planned in task 09 for the used-invite state and the UI | The expired link is refused before any request. The used invite reports that it can no longer be used and leaves no active identity. |
+| A-04 | 02 | Merged: `PairingLinkTests` vectors (unknown version, `api=http`). Planned: skipped UI scenario | Merged for the link; UI planned in task 09 | `v=2` or `api=http://…` is refused with nothing stored. |
+| A-05 | 05 | Planned: network-mode unit test and skipped UI scenario (task 10). Device: runbook §6 | Planned in task 10 (simulator with fakes and device) | Automatic mode, with an embedded fallback available, gets a controlled HTTP 401 over the existing route. The app reports the sign-in failure and the embedded node never starts. |
+| A-06 | 06 | Planned: shared issue logic and skipped UI scenario. Device: live sync against Desktop (runbook §6) | Planned in task 11 (UI) and task 04 (core) | Comment, create, and change state, with live updates in both clients. |
+| A-07 | 06 | Planned: stale-version reload and unsent text (skipped UI scenario) | Planned in task 11 | A stale write reloads the issue and keeps the unsent description. Not covered by merged evidence. |
+| A-08 | 07 | Merged: shared IRC core (task 03). Planned: skipped UI scenario. Device: second-client check (runbook §6) | Core merged; app planned in task 12 | Send a message in a fleet channel; a second client shows it. |
+| A-09 | 08 | Planned: `draft/chathistory` catch-up ordering and de-duplication (unit, task 12). Device: 10-minute lock (runbook §4) | Planned in task 12 (unit); device in task 14 | The simulator cannot reproduce a real lock or background suspension. Only the catch-up logic is tested there. |
+| A-10 | 08 | Planned: unit tests for reconnect without loss or repeats (task 12). Device: Wi-Fi to cellular handoff (runbook §4) | Planned in task 12 (unit); device in task 14 | The simulator cannot switch radios, so the handoff is device-only. |
+| A-11 | 09 | Planned: `PairingModelTests` and skipped UI scenario (task 09). Device: online revocation (runbook §5) | Planned in task 09; device in task 14. Merged: the API's `urn:subspace:problem:device-revoked` (`subspace-api/src/problems.ts`) | Revocation returns the app to pairing with its data removed. Desktop keeps working. |
+| A-12 | 10 | Device: iPad, hardware keyboard, Split View and Stage Manager (runbook §7). Planned: skipped scenario `WorkspaceAcceptanceTests.testA12…`, which needs an iPad destination | Device in task 14; scenario and iPad layout in task 13 | The acceptance tier runs on iPhone, so the iPad layout is not covered by that tier. |
+| A-13 | 11 | Partial: pre-push runs `make check` and `make quality` for changed projects only (see Evidence). Full run planned | Planned; no task file owns the full run yet | Desktop's existing checks, run on the tree after each shared Rust change. |
+| A-14 | 12 | Merged: Swift `PairingLinkTests` and `DeviceKeyTests` redaction tests. Planned: skipped scenario `PairingAcceptanceTests.testA14…` (task 09). Device: fresh log and crash-report audit (runbook §8) | Unit redaction tests only; device audit pending (task 14) | The unit tests check redaction in Swift values and errors. They do not audit logs or crash reports, so the device run must produce a fresh report. |
+| A-15 | 04 | Planned: `PairingModelTests` and skipped UI scenario (task 09). Device: restart while pending (runbook §3) | Planned in task 09; device in task 14 | Two cases, both with a restart while pending: a 401 before the commit, and an unknown response after `exp`. |
+| A-16 | 09 | Planned: `PairingModelTests` (task 09); IRC refresh unit test (task 12); skipped UI scenario (task 09, IRC leg waits for task 12). Device: runbook §5 step 3 | Planned in tasks 09 and 12; device in task 14 | Offline expiry of the IRC password and device token keeps identity and data, and reconnects with fresh credentials. |
+| A-17 | 02 | Planned: trust evaluation unit tests, REQ-02 (task 09). Skipped UI scenario (task 09). Device: runbook §6 | Planned in task 09 | With `ca` set against servers that omit the private root, pairing stops before any credential is sent. |
+| A-18 | 01, 03 | Merged: `subspace-api/tests/devices.test.ts:429` (the issuer cancels a pending invite; another member's or a revoked one is refused). Planned: Desktop close-screen cancellation test (task 06). Device: runbook §6 | API merged (task 15); Desktop planned; device in task 14 | Closing Desktop's pairing screen cancels the unused invite, so the later redemption is refused. |
+| A-19 | 09 | Planned: `PairingModelTests` and skipped UI scenario (tasks 09 and 10). Device: runbook §5 step 2 | Planned in tasks 09 and 10; device in task 14 | An embedded-only device revoked while offline shows the unreachable state and keeps its data. Local **Unpair** removes the data without the network. |
 
 ## Verification tier definitions
 
-- **Rust / Unit (`make core-test`, `make test`, `make check` in the Rust
-  projects):** pure domain logic, link parsing and encoding (against the shared
+- **Rust and Swift unit (`make core-test`, `make test`):** pure domain logic,
+  link parsing and encoding (the Swift tests `PairingLinkTests` run the shared
   vectors in `subspace-desktop/clients/subspace-api/tests/pairing_link_vectors.json`),
   device signing, the Keychain abstraction, and state machines with injected
-  clocks and fakes.
-- **Simulator Acceptance UI (`make acceptance`):** `SubspaceUITests` scenarios
-  selected by `TestPlans/Acceptance.xctestplan`. Every scenario derives from
-  `AcceptanceTestCase`, which launches the app with `--uitesting-fixture` and
-  asserts the `subspace.fixture-mode` marker, the DEBUG seam in `SubspaceApp`
-  (see `FixtureEnvironment`). Feature lanes wire their in-memory fakes into that
-  seam. Scenarios that wait for an unmerged feature still launch in fixture mode,
-  then `XCTSkip` with the owning task and the fixture hook they must fill, so a
-  broken seam fails the suite and the suite stays green while it tracks readiness. The Smoke plan skips these classes (see
-  `TestPlans/Smoke.xctestplan`), so `make smoke` never runs them.
-- **Device-only (task 14):** behaviour that needs physical Apple hardware: the
+  clocks and fakes. `make test` runs in CI.
+- **Simulator acceptance UI (`make acceptance`, run in CI after smoke):**
+  `SubspaceUITests` scenarios selected by `TestPlans/Acceptance.xctestplan`.
+  The tier runs on iPhone. Every scenario derives from `AcceptanceTestCase`,
+  which launches the app with `--uitesting-fixture` and asserts the
+  `subspace.fixture-mode` marker, the DEBUG seam in `SubspaceApp` (see
+  `FixtureEnvironment`). Feature lanes wire their in-memory fakes into that
+  seam. A scenario that waits for an unmerged feature still launches in fixture
+  mode, then `XCTSkip`s with the owning task, so a broken seam fails the suite.
+  The Smoke plan skips these classes, so `make smoke` never runs them.
+- **Device (task 14):** behaviour that needs physical Apple hardware: the
   Secure Enclave, a Keychain that persists across reboots, cellular and Wi-Fi
-  radios, iOS lock and background suspension, third-party Tailscale coexistence,
-  and a real Desktop with a Headscale deployment.
+  radios, iOS lock and background suspension, third-party Tailscale
+  coexistence, and a real Desktop with a Headscale deployment.
 
 ## Device-only runbook
+
+### Rules for every run
+
+- **Never photograph or screenshot a live pairing QR code or pairing link.** The
+  code and the link each carry a redeemable invite, and the code can carry a
+  Headscale pre-auth key. Photos can sync to other devices. Scan the code from
+  the Desktop screen, and transfer links only as described in §6 (A-18). Do not
+  capture the screen during any pairing step, and do not paste a link anywhere
+  except the app's **Paste link** field.
+- Use only the test deployment, with fictional identities.
+- Record each result in [task 14](task-14-device-acceptance.md), with the date,
+  the build, and the report locations.
 
 ### Prerequisites
 
@@ -75,21 +113,37 @@ to 13) are still drafts.
 - Mac connected via USB for Console.app log streaming and crash-report
   inspection (`Window › Devices and Simulators`).
 
-### 1. Pairing a real iPhone from Desktop on cellular (A-01, Secure Enclave, embedded Tailscale)
+### Test rigs
+
+- **Response-dropping proxy (A-15):** a proxy on the phone's route to the API.
+  It drops the redemption response after the API commits it, or returns HTTP
+  401 once for `GET /api/v1/me` before the redemption commits.
+- **Short-lifetime deployment (A-16):** a test deployment whose IRC password and
+  device token lifetimes are set by the operator, short enough to pass during
+  an Airplane Mode window and long enough to pair first.
+- **Private-root TLS listener (A-17):** a listener whose certificate chain omits
+  the private root, with the link's `ca` set to that root's SHA-256
+  fingerprint.
+- **Controlled 401 on the existing route (A-05):** a proxy on the existing
+  network path that answers the API with HTTP 401, while the embedded route
+  stays available.
+
+### 1. Pairing a real iPhone from Desktop on cellular (A-01)
 
 1. Confirm the iPhone has a fresh install of Subspace (no prior Keychain items)
    and does **not** have the Tailscale app connected.
 2. Turn **Wi-Fi off** on the iPhone so only cellular data is active.
 3. On Desktop, open **Pair a phone or tablet** and wait for the QR code and
    expiry countdown to appear.
-4. On the iPhone, open Subspace and scan Desktop's QR code with the in-app
-   scanner (grant camera permission when asked). Paste link is the fallback.
+4. On the iPhone, open Subspace and scan the QR code on Desktop's screen with the
+   in-app scanner (grant camera permission when asked). Do not photograph it.
 5. **Pass criteria:**
    - No iOS VPN configuration prompt appears and the Tailscale app is not used.
-   - Subspace joins Headscale as an embedded node, generates a P-256 key in
-     the Secure Enclave, redeems the invite, and confirms via `GET /api/v1/me`.
-   - Subspace shows the member's name, and Settings shows **Embedded** as the
-     network in use.
+   - Subspace joins Headscale as an embedded node, redeems the invite, and
+     confirms via `GET /api/v1/me`.
+   - Settings shows a **Key storage** field with the value **Secure Enclave**,
+     and shows **Embedded** as the network in use.
+   - Subspace shows the member's name.
    - Desktop updates to **Paired** with the iPhone's `<device model> (<device name>)`
      label.
 
@@ -98,24 +152,31 @@ to 13) are still drafts.
 1. Unpair the iPhone (or use a fresh install), connect the third-party
    Tailscale app to the test tailnet, and turn Wi-Fi back on.
 2. From a Desktop that does not use managed Headscale (so it issues a sign-in
-   invite without `key`), open **Pair a phone or tablet** and scan the QR code
-   shown on Desktop with the iPhone.
+   invite without `key`), open **Pair a phone or tablet**, then scan the QR code
+   on Desktop's screen with the iPhone. Do not photograph it.
 3. **Pass criteria:**
    - Pairing completes without starting an embedded Tailscale node.
    - Settings shows **Existing network** in use.
 
-### 3. Keychain persistence across app kill and device reboot (A-15)
+### 3. Restart while pending, and Keychain persistence (A-15)
 
-1. Pair the iPhone (either confirmed, or with the redemption response dropped
-   by a proxy or firewall, so the app says it is still confirming pairing).
-2. Force-quit Subspace from the iOS app switcher and relaunch it.
-3. Power the iPhone completely off, boot it back up, unlock it, and open
-   Subspace.
-4. **Pass criteria:**
-   - A confirmed identity stays signed in across force-quit and reboot.
-   - A pending identity stays in the still-confirming state across force-quit
-     and reboot, starts a fresh 15-minute budget on launch, and completes once
-     the API responds.
+Both cases must restart the app while the identity is pending.
+
+- **Case a: a 401 before the commit.** Put the response-dropping proxy in the
+  path so `GET /api/v1/me` returns 401 once before the redemption commits. Let
+  the app show that it is still confirming, then force-quit it from the app
+  switcher and relaunch.
+  - **Pass criteria:** the pending identity survives the restart, the app retries
+    with the same invite, and pairing completes.
+- **Case b: an unknown response after `exp`.** Drop the redemption response
+  after the API commits it, and let the link's `exp` pass while the app is still
+  pending. Force-quit and relaunch the app.
+  - **Pass criteria:** the app shows no expiry message. Pairing is confirmed by
+    `GET /api/v1/me`. If the budget runs out first, the app offers **Check again**.
+- **Reboot, for both cases:** power the iPhone off, boot it, unlock it and open
+  Subspace.
+  - **Pass criteria:** a confirmed identity stays signed in. A pending identity
+    stays pending and starts a fresh 15-minute budget on launch.
 
 ### 4. Background / 10-minute lock catch-up and Wi-Fi → cellular handoff (A-09, A-10)
 
@@ -130,15 +191,19 @@ to 13) are still drafts.
 6. **Pass criteria (A-10):** Subspace reconnects over cellular without losing or
    duplicating messages, and the iPhone's reply appears on Desktop.
 
-### 5. Revocation wipe and offline recovery — online, offline embedded-only (A-11, A-16, A-19)
+### 5. Revocation wipe and offline recovery (A-11, A-16, A-19)
 
-1. **Online revocation (A-11):** On a paired iPhone with active connectivity,
-   revoke the iPhone from Desktop's device list. Trigger an API request on the
-   iPhone (for example, refresh Issues or return to foreground).
+1. **Online revocation (A-11):** pair the iPhone over the embedded network first
+   (Wi-Fi off, cellular on), so it has joined Headscale. Then turn Wi-Fi on and
+   check that the phone reaches the API over its own existing route: an
+   `GET /api/v1/me` from the app succeeds with the embedded route not in use.
+   Only then revoke the iPhone from Desktop's device list. Headscale removes the
+   node, so the typed revocation must arrive over the existing route. Trigger an
+   API request on the iPhone (refresh Issues or return to the foreground).
    - **Pass criteria:** Subspace receives `urn:subspace:problem:device-revoked`,
      deletes the Secure Enclave/Keychain identity and cached data, leaves the
      embedded tailnet, and returns to the pairing screen. Desktop keeps working.
-2. **Offline embedded-only revocation (A-19):** Pair the iPhone over the
+2. **Offline embedded-only revocation (A-19):** pair the iPhone over the
    embedded network (Wi-Fi off, cellular on). Enable Airplane Mode on the iPhone,
    then revoke the iPhone from Desktop (which removes its Headscale node). Turn
    Airplane Mode off so cellular returns.
@@ -147,28 +212,49 @@ to 13) are still drafts.
      **Settings**, tap **Unpair**, and confirm. Local data and Keychain items
      are removed immediately without network access, and Subspace returns to
      pairing with guidance to revoke the device from Desktop.
-3. **Offline credential expiry (A-16):** On a test deployment configured with
-   short IRC password and device token lifetimes, pair the iPhone and then put
-   it in Airplane Mode until both lifetimes have passed. Turn Airplane Mode off.
+3. **Offline credential expiry (A-16):** on the short-lifetime deployment, pair
+   the iPhone and then put it in Airplane Mode until both lifetimes have passed.
+   Turn Airplane Mode off.
    - **Pass criteria:** Subspace keeps its identity and cached data, then
      reconnects to the API and to IRC with fresh credentials, without asking for
-     a new link. The lifetimes come from the test deployment's configuration.
+     a new link.
 
-### 6. Live Desktop interoperability checks (A-06, A-08, A-17, A-18)
+### 6. Automatic network mode, with a controlled 401 (A-05)
+
+1. Pair the iPhone over the embedded network, so an embedded route is available
+   for fallback. Open Settings and select **Automatic**.
+2. Turn on the controlled 401 on the existing route, so the API answers HTTP 401
+   over the existing network. Keep the embedded route available.
+3. Trigger an API request from the app.
+   - **Pass criteria:** the app reports a sign-in failure. It does not start the
+     embedded node: Settings does not show the embedded node as connected, and
+     Headscale shows no new connection from the phone during the attempt. The
+     app does not switch networks on a 401.
+
+### 7. Live Desktop interoperability checks (A-06, A-08, A-17, A-18)
 
 - **A-06 / A-08:** On a paired iPhone, comment on an issue, create an issue,
   change its state, and post in a fleet channel while Desktop is open; verify
   live updates on Desktop.
-- **A-17:** Point a test deployment with `ca` set at a TLS listener that omits
-  the private root from its chain; attempt to pair on the iPhone and verify
-  pairing stops before sending credentials with the administrator message
-  ("configure the servers to send it; a new pairing link will not help") and no
-  root-installation prompt.
-- **A-18:** Open **Pair a phone or tablet** on Desktop, note or photograph the
-  QR code, close the Desktop pairing screen before scanning, then scan on the
-  iPhone; verify the redemption is refused as unusable.
+- **A-17:** Point a test deployment with `ca` set at the private-root TLS
+  listener. Attempt to pair on the iPhone and verify pairing stops before
+  sending credentials, with the administrator message ("configure the servers to
+  send it; a new pairing link will not help") and no root-installation prompt.
+- **A-18:** use a sign-in-only invite on the test deployment, so the link carries
+  no pre-auth key.
+  1. Turn off Universal Clipboard on the Mac and on the iPhone for this run, so
+     the link does not sync to other devices.
+  2. On Desktop, open **Pair a phone or tablet** and choose **Copy link**. Do not
+     photograph or screenshot the screen.
+  3. Close the Desktop pairing screen. This cancels the unused invite.
+  4. Within 4 minutes of the invite's creation, paste the link into the
+     iPhone's **Paste link** field and attempt redemption. Starting within the
+     window means expiry cannot explain a refusal.
+  5. Clear the clipboard on both devices and turn Universal Clipboard back on.
+  - **Pass criteria:** the app reports that the invite can no longer be used, and
+    stores no active identity.
 
-### 7. iPad layout and hardware keyboard shortcuts (A-12)
+### 8. iPad layout and hardware keyboard shortcuts (A-12)
 
 1. Pair the physical iPad with an external keyboard attached.
 2. Open Subspace in full screen, in **Split View** (1/2 and 1/3 widths), and in
@@ -178,12 +264,20 @@ to 13) are still drafts.
 4. **Pass criteria:** Sidebar, list, and detail panes adapt cleanly and both
    `⌘K` and `⌘↩` work in Split View and Stage Manager.
 
-### 8. Log and crash-report secret audit (A-14)
+### 9. Log and crash-report secret audit (A-14)
 
-1. Attach the paired iPhone to a Mac and stream unified logs in Console.app for
-   the `Subspace` process while completing a full pairing flow and sending an
-   IRC message.
-2. Capture a crash/diagnostic report (or inspect `~/Library/Logs/CrashReporter/MobileDevice/`).
-3. Search both the captured logs and crash report for the exact invite string
-   (`spair1.`), Headscale pre-auth key, IRC password, and device JWT.
-4. **Pass criteria:** Zero matches for any secret material.
+1. Before the run, note the time. Attach the paired iPhone to a Mac and stream
+   unified logs in Console.app for the `Subspace` process.
+2. Complete a full pairing flow and send an IRC message from the phone.
+3. Collect a **fresh** crash or diagnostic report, from this run or from after
+   the note: check `~/Library/Logs/CrashReporter/MobileDevice/` and the device's
+   sysdiagnose. Do not reuse older reports.
+4. Search the captured logs and the new report for the invite prefix (`spair1.`),
+   the Headscale pre-auth key, the IRC password, and the device JWT.
+5. **Pass criteria:** zero matches for any secret material. Record the report
+   names and their times in task 14.
+
+## Open items
+
+None. Each planned check above names its owning task, and each task's acceptance
+list names the scenarios it must enable.
