@@ -3,6 +3,7 @@ import type { SqliteDatabase } from "../../db/sqlite";
 import * as schema from "../../db/sqlite-schema";
 import { keyTokenStoreSqlite } from "../key-token/sqlite";
 import type { IrcSignInStore } from "./contract";
+import { type HqRow, hqRoster, hqRosterReply } from "./hq";
 import { ircQueries } from "../sign-in-queries";
 
 export function ircSignInStoreSqlite(db: SqliteDatabase): IrcSignInStore {
@@ -30,6 +31,7 @@ export function ircSignInStoreSqlite(db: SqliteDatabase): IrcSignInStore {
         .from(users)
         .innerJoin(organisations, query.accountJoin)
         .where(query.administrators(org.provider, org.externalOrganisation)),
+    headquarters: (org) => db.all<HqRow>(hqRoster(schema, org)).pipe(Effect.map(hqRosterReply)),
     activeScopes: (organisationId, userId, credentialId) =>
       db
         .select(query.scopeFields)

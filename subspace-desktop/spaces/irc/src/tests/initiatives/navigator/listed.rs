@@ -18,13 +18,7 @@ fn listed_channels_regroup_when_fleet_details_arrive(cx: &mut TestAppContext) {
     list_channels(&hub, cx);
     assert_titles(
         &board,
-        [
-            "Server",
-            "#aurora-lyra",
-            "#aurora-starbase",
-            "#aurora-vega",
-            "#lobby",
-        ],
+        ["#aurora-lyra", "#aurora-starbase", "#aurora-vega", "#lobby"],
         cx,
     );
 
@@ -34,18 +28,14 @@ fn listed_channels_regroup_when_fleet_details_arrive(cx: &mut TestAppContext) {
     let mut changed = with_two_ships();
     changed[0].fleet.as_mut().unwrap().ships[1].channel = Some("#lobby".into());
     publish_fleet(&hub, changed, cx);
-    assert_titles(
-        &board,
-        ["starbase", "lobby", "lyra", "#aurora-vega", "Server"],
-        cx,
-    );
+    assert_titles(&board, ["starbase", "lobby", "lyra"], cx);
 }
 
 #[gpui_kit::test]
 fn the_first_channel_list_uses_already_loaded_fleet_details(cx: &mut TestAppContext) {
     let (board, hub, cx) = mount(cx, settings());
     publish_fleet(&hub, with_two_ships(), cx);
-    assert_titles(&board, ["Server"], cx);
+    assert_titles(&board, [], cx);
     list_channels(&hub, cx);
     assert_grouped(&board, &hub, cx);
 }
@@ -115,7 +105,7 @@ fn assert_titles<const N: usize>(
 }
 
 fn assert_grouped(board: &Entity<Irc>, hub: &Entity<Hub>, cx: &mut VisualTestContext) {
-    assert_titles(board, ["starbase", "lyra", "vega", "#lobby", "Server"], cx);
+    assert_titles(board, ["starbase", "lyra", "vega"], cx);
     let listed_key = |name: &str| rows::listed_key(&channel(name));
     board.read_with(cx, |board, cx| {
         let group = &board.list().groups()[0];
@@ -135,6 +125,7 @@ fn assert_grouped(board: &Entity<Irc>, hub: &Entity<Hub>, cx: &mut VisualTestCon
             found[0].1.key, vega.key,
             "search keeps the full channel name"
         );
+        assert_eq!(board.search.search("#lobby", 5)[0].1.title, "#lobby");
     });
     hub.read_with(cx, |hub, _| {
         assert!(

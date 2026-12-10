@@ -26,9 +26,16 @@ pub(crate) struct Api {
 impl Api {
     /// Ada, with the username `ada`, on an API that vouches for `vouched`.
     pub fn new(vouched: &'static [&'static str]) -> Self {
+        Self::with_headquarters(vouched, None)
+    }
+
+    pub fn with_headquarters(
+        vouched: &'static [&'static str],
+        headquarters: Option<&'static str>,
+    ) -> Self {
         let me = Arc::new(Mutex::new((200, person("user-ada", Some("ada")))));
         let answer = Arc::clone(&me);
-        let mock = Mock::new(move |request| respond(request, &answer, vouched));
+        let mock = Mock::new(move |request| respond(request, &answer, vouched, headquarters));
         Self {
             mock: Arc::new(mock),
             me,
@@ -57,10 +64,22 @@ pub(crate) fn person(id: &str, username: Option<&str>) -> Value {
     json!({"userId": id, "kind": "human", "displayName": "Ada Fixture", "username": username})
 }
 
-fn respond(request: &Request, me: &Mutex<(u16, Value)>, vouched: &[&str]) -> (u16, String) {
+fn respond(
+    request: &Request,
+    me: &Mutex<(u16, Value)>,
+    vouched: &[&str],
+    headquarters: Option<&str>,
+) -> (u16, String) {
     if request.path == "/api/v1/me" {
         let (status, body) = me.lock().unwrap().clone();
         return (status, body.to_string());
+    }
+    if request.path == "/api/v1/me/irc-headquarters" {
+        return (
+            200,
+            json!({"server": headquarters.map(|host| json!({"host": host, "port": 6697}))})
+                .to_string(),
+        );
     }
     let body: Value = serde_json::from_str(&request.body).unwrap_or_default();
     let host = body["host"].as_str().unwrap_or_default();

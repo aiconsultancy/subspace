@@ -161,6 +161,13 @@ const IrcServer = Schema.Struct({ host: Host, port: Port }).annotate({ identifie
  */
 export const ircCredentialGroup = HttpApiGroup.make("ircCredentials")
   .add(
+    HttpApiEndpoint.get("ircHeadquarters", "/me/irc-headquarters", {
+      success: Schema.Struct({ server: Schema.NullOr(IrcServer) }),
+      error: endpointErrors,
+    }).annotate(
+      OpenApi.Description,
+      "The shared IRC headquarters server for an eligible member in a multi-fleet organisation. A null server means the organisation has no HQ or this member has no grant.",
+    ),
     HttpApiEndpoint.post("ircCredential", "/me/irc-credential", {
       payload: IrcServer,
       success: IrcCredential,
@@ -188,45 +195,67 @@ export function listedServer(
 }
 
 export const ircCredentialHandlers =
-  (secret: Secret | null, servers: readonly { host: string; port: number | null }[]) =>
+  ({ credentialSecret: secret, servers, headquartersServer, hook }: Config["irc"]) =>
   (
     handlers: import("effect/http-api/HttpApiBuilder").Handlers.FromGroup<
       typeof ircCredentialGroup
     >,
   ) =>
-    handlers.handle("ircCredential", ({ payload }) =>
-      Effect.gen(function* () {
-        if (!secret)
-          return yield* Effect.fail(problem(404, "This server does not issue IRC credentials."));
-        if (!listedServer(servers, payload.host, payload.port))
-          return yield* Effect.fail(problem(404, "No account sign-in for this server"));
-        const member = yield* CurrentMember;
-        // A member signed in with a key credential reaches IRC only if that credential may.
-        if (member.keyCredential && !member.keyCredential.scopes.includes("irc"))
-          return yield* Effect.fail(
-            problem(403, "This key credential does not have the irc scope."),
+    handlers
+      .handle("ircHeadquarters", () =>
+        Effect.gen(function* () {
+          const member = yield* CurrentMember;
+          if (
+            !hook ||
+            !headquartersServer ||
+            !member.username ||
+            (member.keyCredential && !member.keyCredential.scopes.includes("irc"))
+          ) {
+            return { server: null };
+          }
+          const roster = yield* headquarters(hook).pipe(
+            Effect.mapError(() => problem(503, "The IRC headquarters roster is unavailable.")),
           );
-        if (!member.username)
-          return yield* Effect.fail(
-            problem(
-              409,
-              member.agentRank
-                ? `Agent '${member.displayName}' has no IRC nick. Ask an administrator to set one.`
-                : "This account has no username yet. Sign in again shortly.",
-            ),
+          const eligible =
+            roster.organisationId === member.organisationId &&
+            roster.multipleFleets &&
+            roster.accounts.includes(member.username);
+          return { server: eligible ? headquartersServer : null };
+        }),
+      )
+      .handle("ircCredential", ({ payload }) =>
+        Effect.gen(function* () {
+          if (!secret)
+            return yield* Effect.fail(problem(404, "This server does not issue IRC credentials."));
+          if (!listedServer(servers, payload.host, payload.port))
+            return yield* Effect.fail(problem(404, "No account sign-in for this server"));
+          const member = yield* CurrentMember;
+          // A member signed in with a key credential reaches IRC only if that credential may.
+          if (member.keyCredential && !member.keyCredential.scopes.includes("irc"))
+            return yield* Effect.fail(
+              problem(403, "This key credential does not have the irc scope."),
+            );
+          if (!member.username)
+            return yield* Effect.fail(
+              problem(
+                409,
+                member.agentRank
+                  ? `Agent '${member.displayName}' has no IRC nick. Ask an administrator to set one.`
+                  : "This account has no username yet. Sign in again shortly.",
+              ),
+            );
+          // A password issued to a key credential is bound to it, so revoking the device or key
+          // stops its passwords at the next IRC sign-in.
+          const { password, expiresAt } = mintIrcCredential(
+            secret,
+            member.id,
+            payload.host,
+            Date.now(),
+            member.keyCredential?.id,
           );
-        // A password issued to a key credential is bound to it, so revoking the device or key
-        // stops its passwords at the next IRC sign-in.
-        const { password, expiresAt } = mintIrcCredential(
-          secret,
-          member.id,
-          payload.host,
-          Date.now(),
-          member.keyCredential?.id,
-        );
-        return { account: member.username, password, expiresAt: utcSeconds(expiresAt) };
-      }),
-    );
+          return { account: member.username, password, expiresAt: utcSeconds(expiresAt) };
+        }),
+      );
 
 export const ircAuthenticatePath = "/api/v1/irc/authenticate";
 
@@ -384,6 +413,39 @@ function orgHqAdministratorsRoute(hook: Hook) {
   );
 }
 
+function headquarters(hook: Hook) {
+  return onBackend({
+    postgres: (db) => ircSignInStorePostgres(db).headquarters(hook),
+    sqlite: ({ db }) => ircSignInStoreSqlite(db).headquarters(hook),
+  });
+}
+
+function orgHqRosterRoute(hook: Hook, server: Config["irc"]["headquartersServer"]) {
+  return HttpRouter.add("GET", "/api/v1/irc/org-hq/roster", (request) =>
+    Effect.gen(function* () {
+      if (!hookAuthorized(request.headers.authorization, hook)) return hookUnauthorized();
+      const roster = yield* headquarters(hook).pipe(Effect.option);
+      return roster._tag === "None"
+        ? HttpServerResponse.jsonUnsafe(
+            problem(503, "The IRC headquarters roster is unavailable."),
+            {
+              status: 503,
+              contentType: "application/problem+json",
+              headers: noStore,
+            },
+          )
+        : HttpServerResponse.jsonUnsafe(
+            {
+              server,
+              multipleFleets: roster.value.multipleFleets,
+              accounts: roster.value.accounts,
+            },
+            { headers: noStore },
+          );
+    }),
+  );
+}
+
 /**
  * `POST /api/v1/irc/authenticate`, for Ergo's auth-script only: on the main listener, outside the
  * OpenAPI document, the MCP tools and the bearer middleware. Only the hook token authorises it.
@@ -428,12 +490,13 @@ export function ircAuthenticateRoute(hook: Hook, secret: Secret, hosts: readonly
 /** The hook's route when the hook token, organisation, credential secret and servers are set. */
 export const ircAuthenticateLayer = (irc: Config["irc"]) =>
   irc.hook && irc.credentialSecret && irc.servers.length > 0
-    ? Layer.merge(
+    ? Layer.mergeAll(
         ircAuthenticateRoute(
           irc.hook,
           irc.credentialSecret,
           irc.servers.map((server) => server.host),
         ),
         orgHqAdministratorsRoute(irc.hook),
+        orgHqRosterRoute(irc.hook, irc.headquartersServer),
       )
     : Layer.empty;

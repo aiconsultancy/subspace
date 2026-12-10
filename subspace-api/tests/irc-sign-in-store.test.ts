@@ -70,6 +70,21 @@ function fixture() {
         role: "admin" as const,
       },
     ],
+    fleets: [
+      { organisationId: org, slug: "example", name: "Example" },
+      { organisationId: org, slug: "other", name: "Other" },
+    ],
+    rearAdmiral: {
+      organisationId: org,
+      subject: "rear-admiral",
+      ...agentNameValues({ name: "Rear Admiral" }),
+      agentRank: "rearAdmiral" as const,
+      agentFleet: "other",
+      agentModel: "example-model",
+      agentIrcNick: "rear-admiral",
+      username: "rear-admiral",
+      registeredById: human,
+    },
     agent: {
       id: agent,
       organisationId: org,
@@ -106,6 +121,11 @@ function verify(store: IrcSignInStore, data: ReturnType<typeof fixture>, writes:
 
   return Effect.gen(function* () {
     expect(yield* store.administrators(hook)).toEqual([{ username: "ada" }]);
+    expect(yield* store.headquarters(hook)).toEqual({
+      organisationId: data.organisations[0]!.id,
+      multipleFleets: true,
+      accounts: ["ada", "rear-admiral"],
+    });
     expect(yield* decide({ certfp: agentFp.toUpperCase() })).toEqual({
       ok: true,
       accountName: "agent",
@@ -152,7 +172,10 @@ test("SQLite IRC sign-in checks scoped identities and updates last use", () =>
       const data = fixture();
       yield* db.insert(sqlite.organisations).values(data.organisations);
       yield* db.insert(sqlite.users).values(data.people);
-      yield* db.insert(sqlite.users).values(data.agent);
+      yield* db.insert(sqlite.fleets).values(data.fleets);
+      yield* db
+        .insert(sqlite.users)
+        .values([data.agent, { id: crypto.randomUUID(), ...data.rearAdmiral }]);
       yield* db.insert(sqlite.agentCredentials).values(data.credentials);
       yield* verify(ircSignInStoreSqlite(db), data, {
         lastUsed: (id) =>
@@ -180,7 +203,10 @@ describe.skipIf(!testDatabase)("PostgreSQL IRC hook store", () => {
           const data = fixture();
           yield* db.insert(postgres.organisations).values(data.organisations);
           yield* db.insert(postgres.users).values(data.people);
-          yield* db.insert(postgres.users).values(data.agent);
+          yield* db.insert(postgres.fleets).values(data.fleets);
+          yield* db
+            .insert(postgres.users)
+            .values([data.agent, { id: crypto.randomUUID(), ...data.rearAdmiral }]);
           yield* db.insert(postgres.agentCredentials).values(data.credentials);
           yield* verify(ircSignInStorePostgres(db), data, {
             lastUsed: (id) =>

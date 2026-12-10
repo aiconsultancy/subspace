@@ -1,9 +1,5 @@
-//! A network's navigator groups. A network that holds one fleet is one
-//! fleet group followed by a separate **Other** group for the
-//! network's channels no fleet claims, with the Server row last; then
-//! `People`. A network that holds several keeps a group per fleet,
-//! `People`, then its own group, named so it cannot read as a fleet. A
-//! network with no fleet keeps its one group.
+//! Each network contributes its fleets, people and joined extra channels.
+//! Server logs and the channel directory are reachable from the menu and search.
 
 use std::collections::HashMap;
 
@@ -12,8 +8,8 @@ use subspace_framework::dashboard::{Glyph, Group, Row, Tone};
 
 use super::sections::{Entry, Sections};
 use super::{
-    Layout, activity, arrange, fleet_group_key, headquarters_group_key, listed_row,
-    people_group_key, row, status_label, status_tone, title,
+    Layout, activity, fleet_group_key, group_key, headquarters_group_key, listed_row,
+    other_group_key, people_group_key, row, status_label, status_tone, title,
 };
 use crate::fleet::{ChannelKind, FleetPlace, Roster, short_name};
 use crate::live::{FleetLive, Lives};
@@ -38,36 +34,94 @@ pub(super) fn network(
     state: &IrcState,
     network: &Network,
     (roster, lives): (&Roster, &Lives),
+    headquarters: bool,
     layout: &mut Layout,
 ) {
-    let sections = Sections::of(state, network, roster);
-    let fleets = fleet_groups(network, (roster, lives), sections.fleets, layout);
-    let rest = sections
-        .rest
+    let fleet_network = managed_network(roster, network);
+    let sections = Sections::of(state, network, roster, (fleet_network, headquarters));
+    let mut groups = fleet_groups(network, (roster, lives), sections.fleets, layout);
+    groups.extend(people_group(state, network, sections.people, layout));
+    record_headquarters(layout, network, sections.headquarters);
+    groups.extend(extra_channels(
+        network,
+        fleet_network,
+        &sections.rest,
+        layout,
+    ));
+    push_groups(layout, network, groups);
+}
+
+fn managed_network(roster: &Roster, network: &Network) -> bool {
+    !roster.fleets().is_empty() || subspace_irc_core::managed::ids::reserved(&network.id.0)
+}
+
+fn record_headquarters(layout: &mut Layout, network: &Network, entry: Option<Entry<'_>>) {
+    let Some(entry) = entry else { return };
+    let row = entry_row(&entry, layout);
+    layout.headquarters.push(row.clone());
+    record_hidden(
+        layout,
+        network,
+        quiet_group(headquarters_group_key(&network.id), "HQ", vec![row]),
+    );
+}
+
+fn extra_channels(
+    network: &Network,
+    fleet_network: bool,
+    rest: &[Entry<'_>],
+    layout: &mut Layout,
+) -> Option<Group> {
+    let (visible, hidden): (Vec<_>, Vec<_>) = rest.iter().partition(|entry| {
+        !matches!(entry.key().target, subspace_client_irc::Target::Server)
+            && (!fleet_network || matches!(entry, Entry::Buffer(..)))
+    });
+    let rows: Vec<_> = visible
         .iter()
         .map(|entry| entry_row(entry, layout))
         .collect();
-    let people = people_group(state, network, sections.people, layout);
-    let parts = arrange::Parts {
-        fleets,
-        people,
-        rest,
-    };
-    let headquarters = sections.headquarters.as_ref().map(|entry| {
-        let row = entry_row(entry, layout);
-        Group {
-            key: headquarters_group_key(&network.id),
-            icon: Glyph::new("", Tone::Muted),
-            count: None,
-            name: "HQ".into(),
-            rows: vec![row],
-        }
-    });
-    let groups = headquarters
-        .into_iter()
-        .chain(arrange::groups(network, roster.fleets(), parts))
-        .collect();
-    push_groups(layout, network, groups);
+    if !hidden.is_empty() {
+        let rows = hidden
+            .iter()
+            .map(|entry| entry_row(entry, layout))
+            .collect();
+        record_hidden(
+            layout,
+            network,
+            quiet_group(group_key(&network.id), &network.name, rows),
+        );
+    }
+    match fleet_network {
+        false => Some(status_group(
+            group_key(&network.id),
+            &network.name,
+            network,
+            rows,
+        )),
+        true if rows.is_empty() => None,
+        true => Some(quiet_group(
+            other_group_key(&network.id),
+            "Other channels",
+            rows,
+        )),
+    }
+}
+
+fn quiet_group(key: SharedString, name: &str, rows: Vec<Row>) -> Group {
+    Group {
+        key,
+        icon: Glyph::new("", Tone::Muted),
+        count: None,
+        name: name.to_owned().into(),
+        rows,
+    }
+}
+
+fn record_hidden(layout: &mut Layout, network: &Network, group: Group) {
+    layout
+        .networks
+        .insert(group.key.clone(), network.id.clone());
+    layout.hidden.push(group);
 }
 
 /// Adds `groups`, all of `network`, to `layout`, with the network's name

@@ -5,7 +5,9 @@ use std::rc::Rc;
 
 use gpui_kit::SharedString;
 use subspace_api_client::model::MemberInitiative;
-use subspace_client_irc::{BufferKey, ConnectionStatus, ListedChannel, NetworkId, Target};
+use subspace_client_irc::{
+    BufferKey, ConnectionStatus, ListedChannel, NetworkConfig, NetworkId, Target,
+};
 use subspace_framework::dashboard::{Glyph, Group, ItemSearch, Row, SearchDoc, Tone};
 
 use crate::fleet::{NO_ROSTER, Roster};
@@ -13,7 +15,6 @@ use crate::live::Lives;
 use crate::state::{Buffer, IrcState};
 
 pub(crate) mod activity;
-mod arrange;
 mod groups;
 mod sections;
 
@@ -36,6 +37,9 @@ pub(crate) type Rosters = HashMap<NetworkId, Rc<Roster>>;
 #[derive(Debug, Default)]
 pub(crate) struct Layout {
     pub groups: Vec<Group>,
+    pub headquarters: Vec<Row>,
+    /// Buffers that can be found through search without a navigator row.
+    hidden: Vec<Group>,
     pub buffers: HashMap<SharedString, BufferKey>,
     pub listed: HashMap<SharedString, BufferKey>,
     /// The network each group header stands for.
@@ -65,8 +69,15 @@ impl Layout {
                     .is_none_or(|id| initiative.includes_fleet(id))
             });
         self.groups = visible;
-        for group in hidden {
-            self.keep_channel_buffers(group, state);
+        for mut group in hidden {
+            group.rows.retain(|row| {
+                self.listed.contains_key(&row.key)
+                    || self
+                        .buffers
+                        .get(&row.key)
+                        .is_some_and(|buffer| !state.is_retired(buffer))
+            });
+            self.hidden.push(group);
         }
         self.fleets.retain(|_, id| initiative.includes_fleet(id));
         for fleet in initiative.assigned_fleets() {
@@ -86,47 +97,26 @@ impl Layout {
             });
         }
     }
-
-    /// Keep existing channel buffers accessible through reconnects. Listed
-    /// channels belong to the fleet, and retired auto-joins stay hidden.
-    fn keep_channel_buffers(&mut self, group: Group, state: &IrcState) {
-        let Some(network) = self.networks.get(&group.key) else {
-            return;
-        };
-        let other = other_group_key(network);
-        let server = group_key(network);
-        let Some(destination) = self
-            .groups
-            .iter_mut()
-            .find(|group| group.key == other || group.key == server)
-        else {
-            return;
-        };
-        destination
-            .rows
-            .extend(group.rows.into_iter().filter_map(|mut row| {
-                let buffer = self.buffers.get(&row.key)?;
-                if state.is_retired(buffer) {
-                    return None;
-                }
-                row.title = title(buffer).to_owned().into();
-                Some(row)
-            }));
-    }
 }
 
-/// The navigator: on each network, one group per fleet holding its
-/// channels (including those listed by the server), then `People` with
-/// the private conversations with people, then the network's own group
-/// with its server, channels of no fleet and older agent conversations.
-/// A network that serves no fleet keeps one group, as before.
-/// A ship's dot follows its crew where `lives`, the Fleet API's word on
-/// each fleet the board shows, has them.
-pub(crate) fn layout(state: &IrcState, rosters: &Rosters, lives: &Lives) -> Layout {
+/// The fleet navigator and its destinations outside the fleet groups.
+pub(crate) fn layout(
+    state: &IrcState,
+    rosters: &Rosters,
+    lives: &Lives,
+    configured: &[NetworkConfig],
+) -> Layout {
     let mut layout = Layout::default();
     for network in state.networks() {
         let roster = roster_of(rosters, &network.id);
-        groups::network(state, network, (roster, lives), &mut layout);
+        let headquarters = configured.iter().any(|config| {
+            config.id == network.id
+                && config
+                    .channels
+                    .iter()
+                    .any(|entry| crate::initiatives::is_org_hq(entry))
+        });
+        groups::network(state, network, (roster, lives), headquarters, &mut layout);
     }
     layout
 }
@@ -165,26 +155,32 @@ pub(crate) fn unjoined<'a>(state: &'a IrcState, network: &NetworkId) -> Vec<&'a 
 /// `People`.
 pub(crate) fn search(layout: &Layout) -> ItemSearch {
     let networks = &layout.network_names;
-    ItemSearch::new(layout.groups.iter().flat_map(move |group| {
-        let parent = search_parent(
-            &group.name,
-            layout
-                .networks
-                .get(&group.key)
-                .and_then(|id| networks.get(id)),
-        );
-        group.rows.iter().map(move |row| {
-            let name = layout
-                .buffers
-                .get(&row.key)
-                .or_else(|| layout.listed.get(&row.key))
-                .map_or_else(|| row.title.to_string(), |key| title(key).to_owned());
-            let doc = SearchDoc::new(row.key.to_string(), name)
-                .parent(parent.clone())
-                .meta(kind_name(&row.key));
-            (doc, row.clone())
-        })
-    }))
+    ItemSearch::new(
+        layout
+            .groups
+            .iter()
+            .chain(&layout.hidden)
+            .flat_map(move |group| {
+                let parent = search_parent(
+                    &group.name,
+                    layout
+                        .networks
+                        .get(&group.key)
+                        .and_then(|id| networks.get(id)),
+                );
+                group.rows.iter().map(move |row| {
+                    let name = layout
+                        .buffers
+                        .get(&row.key)
+                        .or_else(|| layout.listed.get(&row.key))
+                        .map_or_else(|| row.title.to_string(), |key| title(key).to_owned());
+                    let doc = SearchDoc::new(row.key.to_string(), name)
+                        .parent(parent.clone())
+                        .meta(kind_name(&row.key));
+                    (doc, row.clone())
+                })
+            }),
+    )
 }
 
 /// A search document's parent: its group, and its network when the group
@@ -239,7 +235,7 @@ pub(crate) fn group_key(network: &NetworkId) -> SharedString {
     format!("irc{SEPARATOR}{}", network.0).into()
 }
 
-/// Other channels and the Server row on a network that holds one fleet.
+/// Joined channels outside the fleets on a managed network.
 pub(crate) fn other_group_key(network: &NetworkId) -> SharedString {
     format!("irc{SEPARATOR}{}{SEPARATOR}o", network.0).into()
 }

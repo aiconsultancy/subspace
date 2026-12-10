@@ -6,8 +6,12 @@ use crate::{Irc, rows};
 /// Other starts folded. Fleet disclosures keep the state the person chose.
 pub(super) fn apply(board: &mut Irc, layout: &rows::Layout) {
     let holding = holding_group(&layout.groups, board.list.selected());
-    for (key, network) in &layout.networks {
-        if rows::other_group_key(network) == *key
+    for group in &layout.groups {
+        let key = &group.key;
+        if layout
+            .networks
+            .get(key)
+            .is_some_and(|network| rows::other_group_key(network) == *key)
             && board.seen_groups.insert(key.clone())
             && !board.list.is_folded(key)
         {

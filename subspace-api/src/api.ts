@@ -905,11 +905,7 @@ function routes(
   // enrolment, workstation pairing, people's devices and their linked provider accounts.
   const common = Layer.mergeAll(
     handlerLayers(new Set()),
-    HttpApiBuilder.group(
-      api,
-      "ircCredentials",
-      ircCredentialHandlers(options.irc.credentialSecret, options.irc.servers),
-    ),
+    HttpApiBuilder.group(api, "ircCredentials", ircCredentialHandlers(options.irc)),
     HttpApiBuilder.group(api, "agentCredentials", agentCredentialHandlers),
     HttpApiBuilder.group(api, "enrolmentTokens", enrolmentTokenHandlers),
     HttpApiBuilder.group(api, "enrolment", enrolmentHandlers),

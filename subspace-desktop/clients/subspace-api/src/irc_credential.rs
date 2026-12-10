@@ -59,8 +59,32 @@ struct Wire {
     expires_at: String,
 }
 
+#[derive(Deserialize)]
+struct Headquarters {
+    server: Option<HeadquartersServer>,
+}
+
+#[derive(Deserialize)]
+pub struct HeadquartersServer {
+    pub host: String,
+    pub port: u16,
+}
+
 // qual:allow(coupling, oi) reason: "The HTTP boundary composes the endpoint, single-attempt transport and safe response checks."
 impl Client {
+    /// The account's organisation HQ, even on a server with no visible fleet.
+    /// Older APIs and builds without Subspace account networks have no route.
+    pub fn irc_headquarters(&self) -> Result<Option<HeadquartersServer>, Error> {
+        if self.backend != Backend::Subspace {
+            return Ok(None);
+        }
+        match self.get::<Headquarters>(&["me", "irc-headquarters"], &[]) {
+            Ok(reply) => Ok(reply.server),
+            Err(Error::NotFound) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Asks the API, once, for an IRC sign-in valid only on the server at
     /// `host` and `port`. Blocking: call it on a background task.
     /// [`Error::NotFound`] means this API does not vouch for that server or

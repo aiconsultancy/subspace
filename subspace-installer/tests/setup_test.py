@@ -5255,24 +5255,161 @@ class IrcServerTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
-            answers = {"authApiUrl": "https://subspace.example.com", "hqEnabled": True}
+            endpoint = {"host": "irc.example.com", "port": 6697}
+            answers = {"authApiUrl": "https://subspace.example.com", "hqEnabled": True,
+                       "serverName": endpoint["host"], "port": endpoint["port"]}
             fleet_setup.write_json(path / "answers.json", answers)
             fleet_setup.write_json(path / "accounts.json", [{"name": "local"}])
-            fleet_setup.write_json(path / "channels.json", [
-                {"name": "#org-hq", "apiAccounts": ["unchanged", "demoted"]},
-            ])
+            old_seed = {"name": "#org-hq", "apiAccounts": ["unchanged", "demoted"]}
+            fleet_setup.write_json(path / "channels.json", [old_seed])
+            fleet_setup.write_json(path / "hq-applied.json", old_seed)
             with patch.object(irc_server, "STATE", path), patch.object(irc_server, "ETC", path), \
-                    patch.object(irc_server, "api_administrators", return_value={"unchanged", "demoted"}), \
+                    patch.object(irc_server, "read_api_roster",
+                                 return_value={"server": endpoint, "multipleFleets": True,
+                                               "accounts": ["unchanged", "demoted"]}), \
                     patch.object(irc_server, "running_account_collisions", return_value={"colliding"}), \
                     patch.object(irc_server, "database", return_value=None), \
                     patch.object(irc_server, "render") as render, patch.object(irc_server, "restart") as restart:
                 irc_server.refresh_hq()
                 restart.assert_not_called()
-                with patch.object(irc_server, "api_administrators",
-                                  return_value={"unchanged", "local", "colliding"}):
+                with patch.object(irc_server, "read_api_roster", return_value={
+                    "server": endpoint, "multipleFleets": True, "accounts": ["unchanged", "local", "colliding"],
+                }):
                     irc_server.refresh_hq()
                 render.assert_called_once_with(answers, None, {"unchanged"})
                 restart.assert_called_once()
+
+    def test_hq_refresh_provisions_only_on_the_nominated_server(self):
+        import irc_server
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            primary = "headquarters.example.com"
+            answers = {"authApiUrl": "https://subspace.example.com", "serverName": primary, "port": 6697}
+            fleet_setup.write_json(path / "answers.json", answers)
+            fleet_setup.write_json(path / "accounts.json", [])
+
+            def restart():
+                saved = fleet_setup.read_json(path / "answers.json")
+                self.assertTrue(saved["hqEnabled"])
+                with patch.object(irc_server, "read_api_roster", return_value={"server": None}), \
+                        patch.object(irc_server, "api_administrators", return_value={"admin"}):
+                    self.assertEqual(irc_server.hq_access(saved, 1), {"admin"})
+
+            with patch.object(irc_server, "STATE", path), patch.object(irc_server, "ETC", path), \
+                    patch.object(irc_server, "read_api_roster",
+                                 return_value={"server": {"host": primary, "port": 6697},
+                                               "multipleFleets": True, "accounts": ["initiative-member"]}), \
+                    patch.object(irc_server, "running_account_collisions", return_value=set()), \
+                    patch.object(irc_server, "database", return_value=None), \
+                    patch.object(irc_server, "render") as render, patch.object(irc_server, "restart", side_effect=restart):
+                self.assertIsNone(irc_server.hq_access({**answers, "serverName": "fleet.example.com"}, 2))
+                self.assertIsNone(irc_server.hq_access({**answers, "port": 6700}, 2))
+                irc_server.refresh_hq()
+            render.assert_called_once_with({**answers, "hqEnabled": True}, None, {"initiative-member"})
+            self.assertTrue(fleet_setup.read_json(path / "answers.json")["hqEnabled"])
+
+    def test_hq_refresh_reapplies_the_seed_after_an_interrupted_activation(self):
+        import irc_server
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            etc = path / "etc"
+            etc.mkdir()
+            endpoint = {"host": "irc.example.com", "port": 6697}
+            answers = {"authApiUrl": "https://subspace.example.com", "hqEnabled": True,
+                       "serverName": endpoint["host"], "port": endpoint["port"]}
+            new_seed = {"name": "#org-hq", "apiAccounts": ["current"]}
+            fleet_setup.write_json(path / "answers.json", answers)
+            fleet_setup.write_json(etc / "accounts.json", [])
+            fleet_setup.write_json(etc / "channels.json", [new_seed])
+            receipt = path / "hq-applied.json"
+            fleet_setup.write_json(receipt, new_seed)
+            with patch.object(irc_server, "STATE", path), patch.object(irc_server, "ETC", etc), \
+                    patch.object(irc_server, "read_api_roster",
+                                 return_value={"server": endpoint, "multipleFleets": True,
+                                               "accounts": ["current"]}), \
+                    patch.object(irc_server, "running_account_collisions", return_value=set()), \
+                    patch.object(irc_server, "database", return_value=None), \
+                    patch.object(irc_server, "render"), patch.object(irc_server, "restart") as restart:
+                # The files can revert to their old contents before Ergo's grants do.
+                with self.assertRaisesRegex(fleet_setup.SetupError, "Interrupted"):
+                    with irc_server.update_service():
+                        self.assertFalse(receipt.exists())
+                        raise fleet_setup.SetupError("Interrupted")
+                self.assertEqual(irc_server.hq_seed(), new_seed)
+                self.assertFalse(receipt.exists())
+                irc_server.refresh_hq()
+                self.assertEqual(fleet_setup.read_json(receipt), new_seed)
+                irc_server.refresh_hq()
+                restart.assert_called_once()
+
+    def test_a_legacy_hq_without_a_nomination_only_grants_api_administrators(self):
+        import irc_server
+
+        with patch.object(irc_server, "read_api_roster",
+                          return_value={"server": None, "multipleFleets": True, "accounts": ["member"]}), \
+                patch.object(irc_server, "api_administrators", return_value={"admin"}):
+            answers = {"authApiUrl": "https://subspace.example.com"}
+            self.assertIsNone(irc_server.hq_access(answers, 1))
+            self.assertEqual(irc_server.hq_access(answers, 2), {"admin"})
+
+    def test_a_failed_restart_keeps_hq_marked_for_the_next_refresh(self):
+        import irc_server
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            etc = path / "etc"
+            etc.mkdir()
+            override = etc / "override.yaml"
+            override.write_text("Previous service")
+            saved = path / "answers.json"
+            answers = {"authApiUrl": "https://subspace.example.com"}
+            fleet_setup.write_json(saved, answers)
+            failure = fleet_setup.SetupError("Restart interrupted")
+            with patch.object(irc_server, "STATE", path), patch.object(irc_server, "ETC", etc), \
+                    patch.object(irc_server, "check_running_accounts"), \
+                    patch.object(irc_server, "restart", side_effect=[failure, failure]):
+                with self.assertRaisesRegex(fleet_setup.SetupError, "Restart interrupted"):
+                    with irc_server.update_service() as activate:
+                        override.write_text("New service may hold HQ grants")
+                        activate({**answers, "hqEnabled": True})
+            self.assertTrue(fleet_setup.read_json(saved)["hqEnabled"])
+            self.assertEqual(override.read_text(), "Previous service")
+            self.assertFalse((path / "hq-applied.json").exists())
+
+    def test_refresh_removes_api_grants_after_interrupted_api_disablement(self):
+        import irc_server
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            etc = path / "etc"
+            etc.mkdir()
+            answers = {"hqEnabled": True, "hqAdmins": ["admin"]}
+            fleet_setup.write_json(path / "answers.json", answers)
+            fleet_setup.write_json(etc / "channels.json", [{"name": "#org-hq", "apiAccounts": ["member"]}])
+
+            def render(answers, db, accounts):
+                self.assertEqual(accounts, set())
+                fleet_setup.write_json(etc / "channels.json", [{"name": "#org-hq", "privateAccounts": ["admin"]}])
+
+            with patch.object(irc_server, "STATE", path), patch.object(irc_server, "ETC", etc), \
+                    patch.object(irc_server, "database", return_value=None), \
+                    patch.object(irc_server, "render", side_effect=render), patch.object(irc_server, "restart") as restart:
+                irc_server.refresh_hq()
+                irc_server.refresh_hq()
+                restart.assert_called_once()
+            self.assertEqual(fleet_setup.read_json(path / "hq-applied.json")["privateAccounts"], ["admin"])
+
+    def test_api_outage_does_not_block_installing_the_first_fleet(self):
+        import irc_server
+
+        answers = {"authApiUrl": "https://subspace.example.com"}
+        with patch.object(irc_server, "read_api_roster",
+                          side_effect=fleet_setup.SetupError("Roster unavailable")):
+            self.assertIsNone(irc_server.hq_access(answers, 1))
+            with self.assertRaisesRegex(fleet_setup.SetupError, "Roster unavailable"):
+                irc_server.hq_access(answers, 2)
 
     def test_the_timer_runs_the_shared_server_refresh_command(self):
         import irc_server

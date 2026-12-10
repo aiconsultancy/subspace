@@ -56,15 +56,15 @@ fn an_unjoined_channel_is_greyed_and_its_menu_joins_and_opens_it(cx: &mut TestAp
         let board = board.read(cx);
         let rows = &board.list().groups()[0].rows;
         let titles: Vec<&str> = rows.iter().map(|row| row.title.as_ref()).collect();
-        assert_eq!(titles, ["Server", "#subspace", "#aurora-lyra", "#rust"]);
+        assert_eq!(titles, ["#subspace", "#aurora-lyra", "#rust"]);
         assert!(
             board
                 .group_captions(&board.list().groups()[0], cx)
                 .is_empty()
         );
-        assert!(rows[3].done, "greyed");
+        assert!(rows[2].done, "greyed");
         assert_eq!(
-            board.row_accessible_label(&rows[3], cx).as_ref(),
+            board.row_accessible_label(&rows[2], cx).as_ref(),
             "#rust, not joined, 7 users"
         );
     });

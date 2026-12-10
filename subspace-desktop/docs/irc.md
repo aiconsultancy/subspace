@@ -308,10 +308,11 @@ the Starbase. An initiative joins its fleet's recorded channels, then its own
 (`initiative_channels`); a guessed standard name is never joined. Choosing
 an initiative on the fleet currently being browsed shows its own first channel, else its fleet's recorded
 Starbase, else the first channel it joins (`focus_channel`), so two
-initiatives of one fleet each land in their own place. The navigator keeps
-fleet and initiative choices independent. Fleet is offered when the account
-has at least two distinct fleets. A configured `#org-hq` stays in autojoin
-on its network and appears in an **HQ** group.
+initiatives of one fleet each land in their own place. The navigator shows
+a collapsible section for each fleet assigned to the selected initiative.
+Account networks discover the shared headquarters from the API and join it
+on its own server. A locally configured `#org-hq` also stays in autojoin
+when the initiative changes.
 
 Nothing is guessed. A nick or channel that two roles claim, such as the rear
 admiral and a captain with one nick, or a ship whose channel is the
@@ -351,24 +352,15 @@ fleets on one network claim belongs to neither.
   The group is visible before its channels are listed or joined. Expand it
   to see listed channels and join them individually. The header carries the
   network's connection state.
-- **A network that holds one fleet is one group** (`rows/arrange.rs`): the
-  fleet's, named after the fleet, which also holds, under an `Other`
-  caption, the network's channels no fleet claims and its older private
-  conversations with agents, with the Server row last. So one IRC server
-  for an organisation that holds one fleet shows one heading, not the
-  fleet's and the network's.
-- **People**, keyed `irc␟<network>␟p`, follows the fleets on a network that
-  serves one and holds the private conversations with people. A private
-  conversation with a nick the roster knows as an agent stays in the
-  network's group, so history stays reachable but `People` never offers an
-  agent. With more than one network it reads `People · <network>`.
-- **The network's group**, on a network that holds several fleets, comes
-  last, keeps its key and holds the server row, the channels of no fleet and
-  those older private conversations. It is named
-  after the network, or `<name> network` when a fleet has the same name
-  ignoring case, so the same heading never shows twice. A network that
-  serves no fleet has only this group, as before. Search finds a row by its
-  group and its network (`Layout::network_names`), merged or not.
+- **HQ** is a row immediately below **Comms** when the headquarters
+  channel is available.
+- **People**, keyed `irc␟<network>␟p`, holds private conversations on each
+  managed network. With more than one network it reads `People · <network>`.
+- **Other channels** starts collapsed and appears once a channel outside
+  the fleets has been joined. Search can find the server's directory and
+  buffers from fleets outside the current initiative. The navigator's
+  **+** menu opens the server console or joins a channel on the chosen
+  network. A standalone IRC network keeps its own channel list.
 - Row keys are the buffers' own (`rows::row_key`), so selection, the dock
   layout (`dock/layout.rs`, which stores buffers) and search results restore
   as before; only group keys are new. `Irc::group_networks` maps each group

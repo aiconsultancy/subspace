@@ -12,7 +12,7 @@ fn a_fleet_group_captions_its_ships_and_the_channels_after_them() {
         channel("#aurora-lyra"),
         channel("#aurora-starbase"),
     ]);
-    let layout = super::super::layout(&state, &aurora(), &Default::default());
+    let layout = super::super::layout(&state, &aurora(), &Default::default(), &[]);
     let fleet = fleet_group_key(&network_id(), "aurora");
     assert_eq!(
         layout.captions.get(&fleet),
@@ -22,7 +22,7 @@ fn a_fleet_group_captions_its_ships_and_the_channels_after_them() {
         ])
     );
     let plain = joined([channel("#aurora-starbase"), channel("#aurora-nav")]);
-    let layout = super::super::layout(&plain, &aurora(), &Default::default());
+    let layout = super::super::layout(&plain, &aurora(), &Default::default(), &[]);
     assert_eq!(
         layout.captions.get(&fleet),
         None,

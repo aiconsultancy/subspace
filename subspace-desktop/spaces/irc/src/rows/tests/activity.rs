@@ -34,7 +34,7 @@ fn crew(member: Member) -> Event {
 
 /// The ship row's trailing marks and whether its dot says working.
 fn note(state: &IrcState) -> (Vec<String>, Option<bool>) {
-    let layout = super::super::layout(state, &aurora(), &Default::default());
+    let layout = super::super::layout(state, &aurora(), &Default::default(), &[]);
     let row = &layout.groups[0].rows[0];
     let marks = row.trailing.iter().map(|glyph| glyph.text.to_string());
     let working = layout.ships.get(&row.key).map(Activity::is_working);
@@ -117,7 +117,7 @@ fn a_person_s_presence_comes_from_the_channels_we_share() {
         },
         at(1),
     );
-    let layout = super::super::layout(&state, &aurora(), &Default::default());
+    let layout = super::super::layout(&state, &aurora(), &Default::default(), &[]);
     let presence = |nick: &str| layout.people.get(&row_key(&query(nick))).copied();
     assert_eq!(presence("mira"), Some(Presence::Here), "ignoring case");
     assert_eq!(presence("tavi"), Some(Presence::Away));
@@ -137,7 +137,7 @@ fn lives(state: subspace_client_fleet::FleetState) -> crate::live::Lives {
 
 /// Lyra's row's dot with `lives`.
 fn lyra_dot(state: &IrcState, lives: &crate::live::Lives) -> Option<Activity> {
-    let layout = super::super::layout(state, &aurora(), lives);
+    let layout = super::super::layout(state, &aurora(), lives, &[]);
     layout
         .ships
         .get(&row_key(&channel("#aurora-lyra")))
@@ -163,7 +163,7 @@ fn with_live_data_a_ship_s_dot_follows_its_crew_and_names_who_works_on_what() {
          Juniper · Course correction preview (NAV-2)"
     );
     // Orion's detail has not come: its totals still say one is working.
-    let layout = super::super::layout(&state, &aurora(), &live);
+    let layout = super::super::layout(&state, &aurora(), &live, &[]);
     let orion = layout
         .ships
         .get(&row_key(&channel("#aurora-orion")))

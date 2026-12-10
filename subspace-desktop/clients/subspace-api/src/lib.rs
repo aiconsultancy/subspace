@@ -54,7 +54,7 @@ pub use embedded_proxy::{
     private_root_fingerprint, system_pairing_agent,
 };
 pub use fixture::fixture_from_env;
-pub use irc_credential::IrcCredential;
+pub use irc_credential::{HeadquartersServer, IrcCredential};
 pub use list::{ListQuery, ListTab};
 pub use management::ManagementSession;
 #[cfg(feature = "gpui")]

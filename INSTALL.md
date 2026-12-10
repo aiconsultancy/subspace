@@ -891,27 +891,29 @@ fleet restarts Ergo for a moment; agents reconnect on their own.
 
 Use one managed shared IRC server per organisation. The installer creates
 the private `#org-hq` room when that organisation adds its second fleet.
-The fleet bundles supply the rear admirals. A configured Subspace IRC auth
-hook supplies the active organisation administrators who have IRC usernames.
-Update the API to a release with the HQ admin roster before upgrading the
-managed IRC server. The shared server checks API administrator roles every
-five minutes. When the roster changes, Ergo restarts briefly and applies the
-new grants. A demoted administrator can still sign in with their ordinary
-IRC access. After an API outage, the next successful check applies updated
-roles. To apply role changes sooner, run
+The fleet bundles supply the rear admirals' IRC accounts. A configured
+Subspace IRC auth hook also grants access to active
+organisation administrators, rear admirals and people named on unarchived
+initiative branches. It counts fleets across the organisation, including
+fleets on another server. Set the API's `IRC_HQ_SERVER` to the managed shared
+server's hostname and TLS port, using an address in `IRC_AUTH_SERVERS`.
+The managed server checks the API roster every five
+minutes. Ergo restarts briefly when the grants change. After an API outage,
+the next successful check applies the current roster. To apply role changes sooner, run
 `sudo subspace-setup irc-server refresh-hq` on the shared server.
 
 On a server with local sign-in, supplying `irc-server --admin` replaces
 the list of local administrators admitted to HQ. Previously provisioned
 accounts can still sign in. When upgrading a local server that predates
 HQ, supply its administrator accounts again.
-If an API administrator's IRC name matches a retained account with local
+If an API member's IRC name matches a retained account with local
 password or certificate credentials, resolve the name conflict before
 granting that account access. Run shared server setup with
 `--hq-all-operators` to also admit all human IRC accounts provisioned by
 the installer. Use `--no-hq-all-operators` to return to the default. Desktop
-shows the room under **HQ** and preserves its configured autojoin across
-initiative changes.
+shows **HQ** below **Comms**. It autojoins through the eligible signed-in
+account's connection to the nominated server. For a manually configured
+connection, add `#org-hq` to its autojoin list.
 
 An IRC server the installer does not manage works too, such as one in a
 container; see the next section.

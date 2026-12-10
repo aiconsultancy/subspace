@@ -87,15 +87,17 @@ fn fleet_channels(fleet: &Fleet) -> impl Iterator<Item = &str> {
 
 /// A locally configured HQ stays joined while its network follows an initiative.
 pub(super) fn keep_org_hq(channels: &mut Vec<String>, local: &[String]) {
-    let is_hq = |entry: &String| {
-        entry
-            .split_whitespace()
-            .next()
-            .is_some_and(|name| name.eq_ignore_ascii_case(ORG_HQ))
-    };
-    if local.iter().any(is_hq) && !channels.iter().any(is_hq) {
+    if local.iter().any(|entry| is_org_hq(entry)) && !channels.iter().any(|entry| is_org_hq(entry))
+    {
         channels.push(ORG_HQ.into());
     }
+}
+
+pub(crate) fn is_org_hq(entry: &str) -> bool {
+    entry
+        .split_whitespace()
+        .next()
+        .is_some_and(|name| name.eq_ignore_ascii_case(ORG_HQ))
 }
 
 /// The channel to show when `initiative` is chosen: its own first channel,

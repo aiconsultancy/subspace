@@ -133,20 +133,10 @@ fn a_channel_from_another_fleet_stays_available_through_reconnect(cx: &mut TestA
         cx,
     );
     settle(cx);
-    let assert_visible = |board: &Irc| {
-        let other = rows::other_group_key(&secondary());
-        let group = board
-            .list
-            .groups()
-            .iter()
-            .find(|group| group.key == other)
-            .unwrap();
-        assert!(
-            group
-                .rows
-                .iter()
-                .any(|row| row.key == rows::row_key(&room) && row.title == "#borealis-starbase")
-        );
+    let assert_searchable = |board: &Irc| {
+        let key = rows::row_key(&room);
+        assert!(board.list.rows().all(|row| row.key != key));
+        assert_eq!(board.search.search("#borealis-starbase", 5)[0].1.key, key);
         assert!(
             !board
                 .list
@@ -155,7 +145,7 @@ fn a_channel_from_another_fleet_stays_available_through_reconnect(cx: &mut TestA
                 .any(|group| group.key == rows::fleet_group_key(&secondary(), "borealis"))
         );
     };
-    board.read_with(cx, |board, _| assert_visible(board));
+    board.read_with(cx, |board, _| assert_searchable(board));
     inject(
         &hub,
         vec![Event::Status {
@@ -169,7 +159,7 @@ fn a_channel_from_another_fleet_stays_available_through_reconnect(cx: &mut TestA
         cx,
     );
     settle(cx);
-    board.read_with(cx, |board, _| assert_visible(board));
+    board.read_with(cx, |board, _| assert_searchable(board));
 }
 
 #[gpui_kit::test]

@@ -17,7 +17,7 @@ pub(super) enum Entry<'a> {
 }
 
 impl Entry<'_> {
-    fn joined(&self) -> bool {
+    pub(super) fn joined(&self) -> bool {
         matches!(self, Self::Buffer(_, buffer) if buffer.joined)
     }
 
@@ -38,15 +38,19 @@ pub(super) struct Sections<'a> {
     pub people: Vec<Entry<'a>>,
     /// A shared organisation channel belongs to the network.
     pub headquarters: Option<Entry<'a>>,
-    /// The server, the channels of no fleet and, on a network that serves
-    /// no fleet, every private conversation; on one that does, those with
-    /// an agent, which stay where they were.
+    /// The server and channels of no fleet. An IRC-only network also
+    /// keeps its private conversations here.
     pub rest: Vec<Entry<'a>>,
 }
 
 impl<'a> Sections<'a> {
     /// `network`'s buffers and listed channels, grouped by `roster`.
-    pub(super) fn of(state: &'a IrcState, network: &Network, roster: &Roster) -> Self {
+    pub(super) fn of(
+        state: &'a IrcState,
+        network: &Network,
+        roster: &Roster,
+        (fleet_network, headquarters): (bool, bool),
+    ) -> Self {
         let mut held: Vec<_> = state
             .buffers()
             .filter(|(key, _)| key.network == network.id)
@@ -79,14 +83,26 @@ impl<'a> Sections<'a> {
             .collect();
         let channels = (&available, &joined, &joined_aliases);
         for (key, buffer) in held {
-            sections.place(Entry::Buffer(key, buffer), roster, channels);
+            let entry = Entry::Buffer(key, buffer);
+            if headquarters
+                && matches!(&key.target, Target::Channel(name) if name.eq_ignore_ascii_case(ORG_HQ))
+            {
+                sections.headquarters = Some(entry);
+            } else {
+                sections.place(entry, roster, fleet_network, channels);
+            }
         }
         for channel in listed {
             let key = BufferKey {
                 network: network.id.clone(),
                 target: Target::Channel(channel.name.clone()),
             };
-            sections.place(Entry::Listed(key, channel.users), roster, channels);
+            sections.place(
+                Entry::Listed(key, channel.users),
+                roster,
+                fleet_network,
+                channels,
+            );
         }
         for (fleet, rows) in roster.fleets().iter().zip(&mut sections.fleets) {
             rows.sort_by_cached_key(|entry| fleet_order(entry.key(), fleet, roster));
@@ -98,13 +114,9 @@ impl<'a> Sections<'a> {
         &mut self,
         entry: Entry<'a>,
         roster: &Roster,
+        fleet_network: bool,
         (available, joined, joined_aliases): (&HashSet<String>, &HashSet<String>, &HashSet<&str>),
     ) {
-        if matches!(&entry.key().target, Target::Channel(name) if name.eq_ignore_ascii_case(ORG_HQ))
-        {
-            self.headquarters = Some(entry);
-            return;
-        }
         let fleets = roster.fleets();
         let section = match &entry.key().target {
             Target::Channel(name) => {
@@ -127,9 +139,7 @@ impl<'a> Sections<'a> {
                 };
                 owner.and_then(|index| self.fleets.get_mut(index))
             }
-            Target::Query(nick) if !fleets.is_empty() && roster.agent(nick).is_none() => {
-                Some(&mut self.people)
-            }
+            Target::Query(_) if fleet_network => Some(&mut self.people),
             _ => None,
         };
         section.unwrap_or(&mut self.rest).push(entry);

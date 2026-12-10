@@ -95,14 +95,10 @@ fn a_fleet_appears_before_its_channels_are_listed_or_joined() {
         initiative("borealis", "Borealis", &[], "")
     ]));
     let state = joined([channel("#aurora-starbase")]);
-    let layout = super::super::layout(&state, &rosters, &Default::default());
+    let layout = super::super::layout(&state, &rosters, &Default::default(), &[]);
     assert_eq!(
         outline(&layout),
-        owned(&[
-            ("Aurora", &["starbase"]),
-            ("Borealis", &[]),
-            ("Acme IRC", &["Server"])
-        ]),
+        owned(&[("Aurora", &["starbase"]), ("Borealis", &[]),]),
     );
 }
 
@@ -117,7 +113,7 @@ fn fleet_audit_sorts_after_command_and_before_ships() {
         channel("#aurora-starbase"),
         channel("#lounge"),
     ]);
-    let layout = super::super::layout(&state, &aurora(), &Default::default());
+    let layout = super::super::layout(&state, &aurora(), &Default::default(), &[]);
     assert_eq!(
         outline(&layout),
         owned(&[
@@ -125,7 +121,7 @@ fn fleet_audit_sorts_after_command_and_before_ships() {
                 "Aurora",
                 &["starbase", "command", "fleet-audit", "lyra", "orion", "nav"]
             ),
-            ("Other", &["#lounge", "Server"]),
+            ("Other channels", &["#lounge"]),
         ])
     );
     let fleet = fleet_group_key(&network_id(), "aurora");
@@ -161,7 +157,7 @@ fn fleet_audit_sorts_after_command_and_before_ships() {
 }
 
 #[test]
-fn a_one_fleet_network_has_one_connection_state_and_the_server_in_other() {
+fn a_one_fleet_network_has_one_connection_state() {
     let mut state = joined([channel("#aurora-lyra")]);
     state.apply(
         Event::Status {
@@ -170,15 +166,13 @@ fn a_one_fleet_network_has_one_connection_state_and_the_server_in_other() {
         },
         at(1),
     );
-    let layout = super::super::layout(&state, &aurora(), &Default::default());
+    let layout = super::super::layout(&state, &aurora(), &Default::default(), &[]);
     let counts: Vec<Option<String>> = layout
         .groups
         .iter()
         .map(|group| group.count.as_ref().map(ToString::to_string))
         .collect();
-    assert_eq!(counts, [Some("Connected".to_owned()), None], "named once");
-    let rows = &layout.groups[1].rows;
-    assert_eq!(rows.last().map(|row| row.title.as_ref()), Some("Server"));
+    assert_eq!(counts, [Some("Connected".to_owned())], "named once");
     assert_eq!(
         layout.networks.get(&layout.groups[0].key),
         Some(&network_id())
@@ -197,13 +191,13 @@ fn two_fleets_on_one_network_each_have_a_group_and_a_shared_channel_has_none() {
         channel("#shared"),
         channel("#borealis-starbase"),
     ]);
-    let layout = super::super::layout(&state, &rosters, &Default::default());
+    let layout = super::super::layout(&state, &rosters, &Default::default(), &[]);
     assert_eq!(
         outline(&layout),
         owned(&[
             ("Aurora", &["lyra"]),
             ("Borealis", &["starbase", "vega"]),
-            ("Acme IRC", &["Server", "#shared"]),
+            ("Other channels", &["#shared"]),
         ])
     );
     assert_ne!(layout.groups[0].key, layout.groups[1].key);
@@ -212,35 +206,34 @@ fn two_fleets_on_one_network_each_have_a_group_and_a_shared_channel_has_none() {
 #[test]
 fn a_one_fleet_network_with_no_fleet_channel_open_is_still_named_after_its_fleet() {
     let state = joined([channel("#lounge")]);
-    let layout = super::super::layout(&state, &aurora(), &Default::default());
+    let layout = super::super::layout(&state, &aurora(), &Default::default(), &[]);
     assert_eq!(
         outline(&layout),
-        owned(&[("Aurora", &[]), ("Other", &["#lounge", "Server"])])
+        owned(&[("Aurora", &[]), ("Other channels", &["#lounge"])])
     );
     assert_eq!(layout.fleets.len(), 1);
 }
 
 #[test]
-fn people_hold_private_conversations_with_people_only() {
+fn people_hold_private_conversations() {
     let state = joined([
         query("mira"),
         query("aurora-lyra"),
         query("Anna"),
         channel("#aurora-lyra"),
     ]);
-    let layout = super::super::layout(&state, &aurora(), &Default::default());
+    let layout = super::super::layout(&state, &aurora(), &Default::default(), &[]);
     assert_eq!(
         outline(&layout),
         owned(&[
             ("Aurora", &["lyra"]),
-            ("Other", &["aurora-lyra", "Server"]),
-            ("People", &["Anna", "mira"]),
+            ("People", &["Anna", "aurora-lyra", "mira"]),
         ]),
-        "an older conversation with an agent stays with the network's rows"
+        "older private conversations remain accessible"
     );
-    assert_eq!(layout.groups[2].key, people_group_key(&network_id()));
+    assert_eq!(layout.groups[1].key, people_group_key(&network_id()));
     assert_eq!(
-        layout.networks.get(&layout.groups[2].key),
+        layout.networks.get(&layout.groups[1].key),
         Some(&network_id())
     );
 }
@@ -252,20 +245,17 @@ fn a_network_that_serves_no_fleet_uses_the_raw_audit_channel_name() {
         channel("#aurora-lyra"),
         channel("#aurora-audit"),
     ]);
-    let layout = super::super::layout(&state, &Rosters::default(), &Default::default());
+    let layout = super::super::layout(&state, &Rosters::default(), &Default::default(), &[]);
     assert_eq!(
         outline(&layout),
-        owned(&[(
-            "Acme IRC",
-            &["Server", "#aurora-audit", "#aurora-lyra", "mira"]
-        )])
+        owned(&[("Acme IRC", &["#aurora-audit", "#aurora-lyra", "mira"])])
     );
 }
 
 #[test]
 fn search_finds_a_fleet_channel_by_its_full_name() {
     let state = joined([channel("#aurora-lyra")]);
-    let layout = super::super::layout(&state, &aurora(), &Default::default());
+    let layout = super::super::layout(&state, &aurora(), &Default::default(), &[]);
     let index = super::super::search(&layout);
     let found = index.search("aurora-lyra", 5);
     assert_eq!(found.first().map(|hit| hit.1.title.as_ref()), Some("lyra"));
@@ -274,7 +264,7 @@ fn search_finds_a_fleet_channel_by_its_full_name() {
 #[test]
 fn search_still_finds_a_fleet_channel_and_a_person_by_their_network() {
     let state = joined([channel("#aurora-lyra"), query("mira")]);
-    let layout = super::super::layout(&state, &aurora(), &Default::default());
+    let layout = super::super::layout(&state, &aurora(), &Default::default(), &[]);
     let index = super::super::search(&layout);
     for (query, title) in [("Acme IRC lyra", "lyra"), ("Acme IRC mira", "mira")] {
         let found = index.search(query, 5);
@@ -300,7 +290,7 @@ fn channels_whose_short_names_clash_keep_their_full_names() {
         channel("#lyra"),
         channel("#aurora-nav"),
     ]);
-    let layout = super::super::layout(&state, &rosters, &Default::default());
+    let layout = super::super::layout(&state, &rosters, &Default::default(), &[]);
     let (_, titles) = outline(&layout)
         .into_iter()
         .find(|(name, _)| name == "Aurora")

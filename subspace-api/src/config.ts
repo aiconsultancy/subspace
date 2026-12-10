@@ -278,7 +278,24 @@ function ircSignIn(env: NodeJS.ProcessEnv, providers: ReadonlySet<string>) {
     throw new Error("IRC_AUTH_HOOK_TOKEN and IRC_CREDENTIAL_SECRET must be different secrets");
   }
   const secret = credentialSecret === null ? null : Redacted.make(credentialSecret);
-  if (!hookToken || !organisation) return { credentialSecret: secret, servers, hook: null };
+  const headquarters = ircServers(env.IRC_HQ_SERVER ?? "");
+  const nominated = headquarters[0];
+  const headquartersServer = nominated && { host: nominated.host, port: nominated.port ?? 6697 };
+  if (
+    headquartersServer &&
+    (headquarters.length !== 1 ||
+      !hookToken ||
+      !servers.some(
+        ({ host, port }) =>
+          host === headquartersServer.host && (port === null || port === headquartersServer.port),
+      ))
+  ) {
+    throw new Error(
+      "IRC_HQ_SERVER must name one managed IRC server in IRC_AUTH_SERVERS with the auth hook enabled",
+    );
+  }
+  if (!hookToken || !organisation)
+    return { credentialSecret: secret, servers, headquartersServer: null, hook: null };
   if (!/^[\x21-\x7e]+$/u.test(hookToken)) {
     throw new Error("IRC_AUTH_HOOK_TOKEN must be printable ASCII without spaces");
   }
@@ -300,6 +317,7 @@ function ircSignIn(env: NodeJS.ProcessEnv, providers: ReadonlySet<string>) {
   return {
     credentialSecret: secret,
     servers,
+    headquartersServer: headquartersServer ?? null,
     hook: {
       token: Redacted.make(hookToken),
       provider: provider as Provider,
