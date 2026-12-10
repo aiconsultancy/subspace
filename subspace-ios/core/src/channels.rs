@@ -11,8 +11,8 @@ use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use sha2::{Digest as _, Sha256};
 use subspace_client_irc::reactions::ReactionSummary;
 use subspace_client_irc::{
-    BufferKey, Command, ConnectionStatus, Event, LineKind, Member, NetworkConfig, NetworkId,
-    Runtime, Sasl, SendResult, Target, TlsVerifier, Update,
+    BufferKey, COMMANDS, Command, ConnectionStatus, Event, LineKind, Member, NetworkConfig,
+    NetworkId, Runtime, Sasl, SendResult, Target, TlsVerifier, Update,
 };
 use subspace_irc_core::markup::{Mentions, Ref};
 use subspace_irc_core::reactions::{Reactions, react};
@@ -48,6 +48,8 @@ pub enum ChannelsError {
     NetworkNotConnected,
     #[error("Conversation is not joined")]
     BufferNotJoined,
+    #[error("Only /me can be sent from here; send other text without a leading command")]
+    UnsupportedCommand,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
@@ -496,6 +498,7 @@ impl ChannelsClient {
             return Err(ChannelsError::RuntimeStopped);
         }
         let key = convert_buffer_key(buffer)?;
+        let (text, action) = outgoing_text(text)?;
         let (sender, receiver) = tokio::sync::oneshot::channel();
         let id = self
             .inner
@@ -533,10 +536,11 @@ impl ChannelsClient {
                     sender,
                 },
             );
-            let command = Command::SendAllTogether {
+            let command = Command::SendText {
                 buffer: key,
                 id,
-                lines: vec![text],
+                text,
+                action,
                 reply_to,
             };
             if let Err(error) = self.send_command(command) {
@@ -644,6 +648,24 @@ impl ChannelsClient {
         wake_pump(&self.inner);
         Ok(())
     }
+}
+
+/// Composer text as IRC text, and whether it is an action. A leading slash
+/// is literal unless it names a known command: `/me` sends an action and the
+/// others are refused, since the app does not run IRC commands.
+fn outgoing_text(text: String) -> Result<(String, bool), ChannelsError> {
+    let Some(rest) = text.strip_prefix('/') else {
+        return Ok((text, false));
+    };
+    let (name, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+    let name = name.to_ascii_lowercase();
+    if name == "me" {
+        return Ok((args.to_owned(), true));
+    }
+    if COMMANDS.iter().any(|command| command.answers(&name)) {
+        return Err(ChannelsError::UnsupportedCommand);
+    }
+    Ok((text, false))
 }
 
 fn shutdown_inner(inner: &ClientInner) {
@@ -1924,6 +1946,157 @@ mod tests {
 
         client.shutdown();
         server_thread.join().unwrap();
+    }
+
+    #[test]
+    fn composer_text_is_literal_unless_it_names_a_command() {
+        let literal = |text: &str| Ok((text.to_owned(), false));
+        assert_eq!(
+            super::outgoing_text("/api/v1/me is returning 500".into()).map_err(|e| e.to_string()),
+            literal("/api/v1/me is returning 500")
+        );
+        assert_eq!(
+            super::outgoing_text("// TODO".into()).map_err(|e| e.to_string()),
+            literal("// TODO")
+        );
+        assert_eq!(
+            super::outgoing_text("/me waves".into()).map_err(|e| e.to_string()),
+            Ok(("waves".to_owned(), true))
+        );
+        assert!(matches!(
+            super::outgoing_text("/join #ops".into()),
+            Err(ChannelsError::UnsupportedCommand)
+        ));
+    }
+
+    /// A server without `draft/multiline` or `echo-message` that joins
+    /// `#general` and reports every line it reads.
+    fn spawn_channel_server() -> (u16, mpsc::Receiver<String>, std::thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (lines_tx, lines_rx) = mpsc::channel::<String>();
+        let handle = std::thread::spawn(move || {
+            let (mut write_half, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(write_half.try_clone().unwrap());
+            let mut line = String::new();
+            let mut welcomed = false;
+            loop {
+                line.clear();
+                match reader.read_line(&mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+                let trimmed = line.trim_end_matches(['\r', '\n']).to_owned();
+                if trimmed == "CAP LS 302" {
+                    let _ = write_half.write_all(b":irc.test CAP * LS :message-tags\r\n");
+                } else if trimmed.starts_with("CAP REQ ") {
+                    let req = trimmed.strip_prefix("CAP REQ :").unwrap_or("");
+                    let _ =
+                        write_half.write_all(format!(":irc.test CAP * ACK :{req}\r\n").as_bytes());
+                } else if trimmed == "CAP END" && !welcomed {
+                    welcomed = true;
+                    let _ = write_half.write_all(
+                        b":irc.test 001 ada :Welcome to irc.test\r\n:irc.test 376 ada :End of MOTD\r\n",
+                    );
+                } else if trimmed.starts_with("JOIN #general") {
+                    let _ = write_half.write_all(
+                        concat!(
+                            ":ada!ada@host JOIN #general\r\n",
+                            ":irc.test 353 ada = #general :ada bob\r\n",
+                            ":irc.test 366 ada #general :End of /NAMES list.\r\n",
+                        )
+                        .as_bytes(),
+                    );
+                }
+                let _ = lines_tx.send(trimmed);
+            }
+        });
+        (port, lines_rx, handle)
+    }
+
+    fn connect_to_general(port: u16) -> (Arc<ChannelsClient>, Arc<TestObserver>) {
+        let observer = Arc::new(TestObserver::new());
+        let client = ChannelsClient::new();
+        client.set_observer(Some(Box::new(SharedObserver(Arc::clone(&observer)))));
+        let mut config = local_network_config(port);
+        config.channels = vec!["#general".to_owned()];
+        client.configure_networks(vec![config], vec![]).unwrap();
+        observer.wait_until(|snap| {
+            snap.buffers
+                .iter()
+                .any(|buffer| buffer.key == general() && buffer.joined)
+        });
+        (client, observer)
+    }
+
+    fn general() -> IrcBufferKey {
+        IrcBufferKey {
+            network_id: "local".to_owned(),
+            target: IrcTarget::Channel {
+                name: "#general".to_owned(),
+            },
+        }
+    }
+
+    fn privmsgs(lines: &mpsc::Receiver<String>, count: usize) -> Vec<String> {
+        let mut found = Vec::new();
+        while found.len() < count {
+            let line = lines.recv_timeout(WAIT).expect("more PRIVMSG lines");
+            if line.starts_with("PRIVMSG ") {
+                found.push(line);
+            }
+        }
+        found
+    }
+
+    #[tokio::test]
+    async fn plain_text_is_sent_literally_and_split_without_multiline() {
+        let (port, lines, server) = spawn_channel_server();
+        let (client, _observer) = connect_to_general(port);
+        let send = |text: &str| client.send_message(general(), text.to_owned(), None);
+
+        assert_eq!(
+            send("/api/v1/me is returning 500").await.unwrap(),
+            super::IrcSendOutcome::Sent
+        );
+        assert_eq!(
+            privmsgs(&lines, 1),
+            ["PRIVMSG #general :/api/v1/me is returning 500"]
+        );
+        assert_eq!(send("// TODO").await.unwrap(), super::IrcSendOutcome::Sent);
+        assert_eq!(privmsgs(&lines, 1), ["PRIVMSG #general :// TODO"]);
+
+        let long = "word ".repeat(200);
+        assert_eq!(
+            send(long.trim_end()).await.unwrap(),
+            super::IrcSendOutcome::Sent
+        );
+        let split = privmsgs(&lines, 2);
+        assert!(
+            split
+                .iter()
+                .all(|line| line.starts_with("PRIVMSG #general :word"))
+        );
+
+        assert_eq!(
+            send("/me waves").await.unwrap(),
+            super::IrcSendOutcome::Sent
+        );
+        let action = loop {
+            let line = privmsgs(&lines, 1).remove(0);
+            if !line.starts_with("PRIVMSG #general :word") {
+                break line;
+            }
+        };
+        assert_eq!(action, "PRIVMSG #general :\u{1}ACTION waves\u{1}");
+
+        assert!(matches!(
+            send("/join #ops").await,
+            Err(ChannelsError::UnsupportedCommand)
+        ));
+
+        client.shutdown();
+        server.join().unwrap();
     }
 
     fn spawn_handshake_server() -> (u16, mpsc::Receiver<()>, std::thread::JoinHandle<()>) {

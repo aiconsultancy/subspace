@@ -35,3 +35,9 @@ Sending checks that the network is configured and connected and that a channel
 is joined. The async outcome is `Sent` after a full write, `Failed` for a
 refused send, or `Uncertain` if the connection fails while the result is
 unknown. A successful write does not prove the server delivered the message.
+
+Message text is sent as written, including a leading `/` or `//`, unless it
+starts with a known IRC command. `/me` sends an action; other commands, such
+as `/join`, are refused with `UnsupportedCommand`. Long or multi-line text is
+split as Desktop's composer splits it, or sent as one `draft/multiline` batch
+where the server offers it.
