@@ -35,7 +35,10 @@ final class PairingScannerTests: XCTestCase {
 
     func testOnlyPairingLinksAreAcceptedFromAScannedCode() {
         XCTAssertTrue(PairingScanner.isPairingLink(pairingTestLink()))
-        XCTAssertTrue(PairingScanner.isPairingLink("  SUBSPACE://PAIR#v=2&api=https%3A%2F%2Fapi.example.test"))
+        XCTAssertTrue(PairingScanner.isPairingLink("  subspace://pair#v=2&api=https%3A%2F%2Fapi.example.test\n"))
+        // The Rust parser matches the scheme and host with exact case, so the scanner does too.
+        XCTAssertFalse(PairingScanner.isPairingLink("SUBSPACE://PAIR#v=1&api=https%3A%2F%2Fapi.example.test"))
+        XCTAssertFalse(PairingScanner.isPairingLink("Subspace://pair#v=1"))
         XCTAssertFalse(PairingScanner.isPairingLink("https://www.example.test/menu"))
         XCTAssertFalse(PairingScanner.isPairingLink("subspace://other#x"))
         XCTAssertFalse(PairingScanner.isPairingLink(""))

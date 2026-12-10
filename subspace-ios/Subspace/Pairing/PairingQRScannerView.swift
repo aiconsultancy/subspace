@@ -35,7 +35,6 @@ enum PairingScanner {
     /// Whether a scanned code is a Subspace pairing link; anything else keeps the scanner open.
     static func isPairingLink(_ payload: String) -> Bool {
         payload.trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
             .hasPrefix("subspace://pair#")
     }
 }
