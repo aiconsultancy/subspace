@@ -1,7 +1,7 @@
 {
   "title": "Pairing: reading the profile",
-  "description": "While the profile is fetched, the card shows the link's countdown and Cancel. iPhone (left) and iPad in landscape (right), fixture data only.",
-  "background": "#f3f5f8",
+  "description": "While the profile is fetched, the card shows the link's countdown and Cancel. iPhone (left) and iPad in landscape (right), dark appearance, fixture data only.",
+  "background": "#212730",
   "panels": [
     {
       "image": "pair-pairing-countdown.png"

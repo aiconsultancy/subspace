@@ -1,7 +1,7 @@
 {
   "title": "Pairing: external link awaiting Pair",
-  "description": "A link opened from outside the app shows its full origin and waits for an in-app Pair tap. iPhone (left) and iPad in landscape (right), fixture data only.",
-  "background": "#f3f5f8",
+  "description": "A link opened from outside the app shows its full origin and waits for an in-app Pair tap. iPhone (left) and iPad in landscape (right), dark appearance, fixture data only.",
+  "background": "#212730",
   "panels": [
     {
       "image": "pair-pairing-external-link.png"

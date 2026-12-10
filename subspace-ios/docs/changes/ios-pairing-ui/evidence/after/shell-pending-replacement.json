@@ -1,7 +1,7 @@
 {
   "title": "Paired shell: replacement pending",
-  "description": "While a replacement is pending, the paired shell, Settings and Unpair stay reachable; View returns to the pending pairing. iPhone (left) and iPad in landscape (right), fixture data only.",
-  "background": "#f3f5f8",
+  "description": "While a replacement is pending, the paired shell, Settings and Unpair stay reachable; View returns to the pending pairing. iPhone (left) and iPad in landscape (right), dark appearance, fixture data only.",
+  "background": "#212730",
   "panels": [
     {
       "image": "pair-shell-pending-replacement.png"

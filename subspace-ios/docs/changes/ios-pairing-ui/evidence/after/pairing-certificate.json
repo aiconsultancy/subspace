@@ -1,7 +1,7 @@
 {
   "title": "Pairing: certificate advice",
-  "description": "A pinned link whose servers omit the private root names that cause and says a new link will not help. iPhone (left) and iPad in landscape (right), fixture data only.",
-  "background": "#f3f5f8",
+  "description": "A pinned link whose servers omit the private root names that cause and says a new link will not help. iPhone (left) and iPad in landscape (right), dark appearance, fixture data only.",
+  "background": "#212730",
   "panels": [
     {
       "image": "pair-pairing-certificate.png"

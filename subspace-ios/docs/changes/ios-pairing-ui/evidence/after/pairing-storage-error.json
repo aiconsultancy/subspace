@@ -1,7 +1,7 @@
 {
   "title": "Pairing: storage error",
-  "description": "When the pending record cannot be read, the app starts no new pairing that might overwrite it and offers Try again. iPhone (left) and iPad in landscape (right), fixture data only.",
-  "background": "#f3f5f8",
+  "description": "When the pending record cannot be read, the app starts no new pairing that might overwrite it and offers Try again or, behind a confirmation, Remove pairing data. iPhone (left) and iPad in landscape (right), dark appearance, fixture data only.",
+  "background": "#212730",
   "panels": [
     {
       "image": "pair-pairing-storage-error.png"
