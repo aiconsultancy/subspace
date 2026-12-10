@@ -24,6 +24,7 @@ const TIMEOUT: &[u8] = b"HTTP/1.1 408 Request Timeout\r\nConnection: close\r\n\r
 const RATE: &[u8] = b"HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n";
 const SERVER_ERROR: &[u8] = b"HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n";
 const PROXY_UNAUTHORIZED: &[u8] = b"HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n";
+const UNAUTHORIZED: &[u8] = b"HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n";
 const PROXY_FORBIDDEN: &[u8] = b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n";
 
 struct Key(SigningKey);
@@ -140,6 +141,12 @@ async fn a_proxy_access_challenge_is_unknown_not_a_refusal() {
             Outcome::Unknown(Error::SignInNeeded)
         ));
     }
+}
+
+#[tokio::test]
+async fn a_plain_unauthorised_confirmation_is_unknown_not_a_revocation() {
+    let answer = confirmation(UNAUTHORIZED).await;
+    assert!(matches!(answer.outcome, Outcome::Unknown(_)));
 }
 
 #[tokio::test]
