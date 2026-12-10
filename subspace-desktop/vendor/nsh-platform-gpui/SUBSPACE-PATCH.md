@@ -19,3 +19,9 @@ launcher and the embedding test await the same API.
 The [Pacifico test font](tests/fonts/Pacifico-Regular.ttf) and its [OFL](tests/fonts/OFL.txt)
 come from `examples/gallery/fonts` at the same commit. The font is only
 compiled into the vendored crate’s tests.
+
+The web view's `redacted_url` (`src/native/web.rs`) logs only a URL's scheme
+and host. Anything after the host, including its path, query, fragment and
+userinfo, becomes `<redacted>`, since any of them can carry a secret. Opaque
+URLs keep only their scheme and no-scheme strings are replaced entirely, as
+upstream does.

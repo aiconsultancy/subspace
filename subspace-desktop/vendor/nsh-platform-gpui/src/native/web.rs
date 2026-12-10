@@ -157,9 +157,9 @@ fn is_scheme(scheme: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
 }
 
-/// A URL for a log line: its scheme, host and path, without the query
-/// string, fragment, userinfo or opaque body, any of which can carry a
-/// secret. A URL with no authority (`javascript:`, `data:`, a custom
+/// A URL for a log line: its scheme and host. Whatever follows the host (a
+/// path, query, fragment or userinfo) can carry a secret, so it becomes
+/// `<redacted>`. A URL with no authority (`javascript:`, `data:`, a custom
 /// scheme) keeps only its lowercased scheme, and a string with no valid
 /// scheme is replaced entirely.
 #[cfg_attr(not(feature = "webview"), allow(dead_code))]
@@ -177,7 +177,11 @@ fn redacted_url(url: &str) -> String {
     let end = after.find(['/', '\\']).unwrap_or(after.len());
     let (authority, path) = after.split_at(end);
     let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
-    format!("{scheme}://{host}{path}")
+    if path.is_empty() {
+        format!("{scheme}://{host}")
+    } else {
+        format!("{scheme}://{host}/{REDACTED}")
+    }
 }
 
 #[cfg(not(feature = "webview"))]
@@ -1182,39 +1186,50 @@ mod tests {
     #[test]
     fn redacted_url_drops_secrets() {
         let cases = [
-            // query and fragment
+            // everything after the host
             (
                 "https://example.com/path?token=secret",
-                "https://example.com/path",
+                "https://example.com/<redacted>",
             ),
             (
                 "https://example.com/path#access_token",
-                "https://example.com/path",
+                "https://example.com/<redacted>",
             ),
             (
                 "https://example.com/path?token=secret#fragment",
-                "https://example.com/path",
+                "https://example.com/<redacted>",
             ),
-            ("https://example.com/path", "https://example.com/path"),
+            ("https://example.com/path", "https://example.com/<redacted>"),
+            ("https://example.com", "https://example.com"),
+            ("https://example.com?token=secret", "https://example.com"),
             // userinfo, however it is written
             (
                 "https://alice:secret@example.com/p",
-                "https://example.com/p",
+                "https://example.com/<redacted>",
             ),
             ("https://ghp_token@example.com", "https://example.com"),
-            ("https://a%40b:p%40ss@example.com/x", "https://example.com/x"),
+            (
+                "https://a%40b:p%40ss@example.com/x",
+                "https://example.com/<redacted>",
+            ),
             // several `@`: the last one starts the host
-            ("https://one@two@example.com/a", "https://example.com/a"),
+            (
+                "https://one@two@example.com/a",
+                "https://example.com/<redacted>",
+            ),
             // an `@` in the path is not userinfo
-            ("https://example.com/@user", "https://example.com/@user"),
+            (
+                "https://example.com/@user",
+                "https://example.com/<redacted>",
+            ),
             (
                 "https://example.com/@user?token=secret",
-                "https://example.com/@user",
+                "https://example.com/<redacted>",
             ),
             // an authority ends at a backslash too
             (
                 "https://user:secret@example.com\\path",
-                "https://example.com\\path",
+                "https://example.com/<redacted>",
             ),
             // opaque URLs keep their scheme alone
             (
