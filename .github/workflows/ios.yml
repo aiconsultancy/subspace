@@ -57,3 +57,5 @@ jobs:
         run: make test
       - name: Run Smoke UI test plan
         run: make smoke
+      - name: Run Acceptance UI test plan
+        run: make acceptance
