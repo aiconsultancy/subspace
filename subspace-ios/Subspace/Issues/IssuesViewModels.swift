@@ -70,6 +70,7 @@ public final class IssuesListViewModel {
     private var activeDetailViewModelStorage: IssueDetailViewModel?
     private var detailViewModelsById: [String: IssueDetailViewModel] = [:]
     private var listRevision = 0
+    private var accessGeneration = 0
 
     public init(
         service: any IssuesService,
@@ -140,6 +141,7 @@ public final class IssuesListViewModel {
             activeDetailViewModelStorage = existing
             return existing
         }
+        let generation = accessGeneration
         let created = IssueDetailViewModel(
             issueId: issueId,
             service: service,
@@ -147,6 +149,7 @@ public final class IssuesListViewModel {
             projects: projects,
             assignees: assignees,
             onIssueUpdated: { [weak self] updated in
+                guard self?.accessGeneration == generation else { return }
                 self?.recordUpdatedDetail(updated)
             }
         )
@@ -346,15 +349,46 @@ public final class IssuesListViewModel {
     public func handleLiveEvent(_ event: IssueLiveEvent) async {
         switch event {
         case .accessChanged:
+            accessGeneration += 1
+            let generation = accessGeneration
+            quickJumpRemoteMatches = nil
+            for model in detailViewModelsById.values { model.invalidatePendingAccess() }
             await refresh()
+            guard generation == accessGeneration, status == .idle else { return }
+            let allowed = Set(projects.map(\.id))
+            for (id, model) in detailViewModelsById
+            where model.detail.map({ allowed.contains($0.fields.projectId) }) != true {
+                model.invalidateAccess()
+                detailViewModelsById.removeValue(forKey: id)
+                cachedDetailsById.removeValue(forKey: id)
+                if selectedIssueID == id { selectedIssueID = nil }
+                if activeDetailViewModelStorage?.issueId == id { activeDetailViewModelStorage = nil }
+            }
+            for (id, detail) in cachedDetailsById where !allowed.contains(detail.fields.projectId) {
+                cachedDetailsById.removeValue(forKey: id)
+                detailViewModelsById.removeValue(forKey: id)?.invalidateAccess()
+                if selectedIssueID == id { selectedIssueID = nil }
+                if activeDetailViewModelStorage?.issueId == id { activeDetailViewModelStorage = nil }
+            }
+            for model in detailViewModelsById.values {
+                model.onIssueUpdated = { [weak self] updated in
+                    guard self?.accessGeneration == generation else { return }
+                    self?.recordUpdatedDetail(updated)
+                }
+            }
+            if let active = activeDetailViewModelStorage {
+                await active.refresh()
+            }
         case .resyncRequired:
             await refresh()
             if let active = activeDetailViewModelStorage {
                 await active.refresh()
             }
         case .issueChanged(let changed):
+            let generation = accessGeneration
             do {
                 let latest = try await service.readIssue(id: changed.issueId)
+                guard generation == accessGeneration else { return }
                 recordUpdatedDetail(latest)
             } catch .notFound(let missingID) as IssueServiceError {
                 cachedDetailsById.removeValue(forKey: missingID)
@@ -411,6 +445,7 @@ public final class IssuesListViewModel {
     public func updateQuickJumpQuery(_ query: String) async {
         quickJumpQuery = query
         quickJumpRemoteMatches = nil
+        let generation = accessGeneration
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             quickJumpRemoteMatches = nil
@@ -421,7 +456,7 @@ public final class IssuesListViewModel {
                 tab: .all,
                 filters: IssueFilters(searchQuery: trimmed)
             )
-            guard quickJumpQuery == query else { return }
+            guard quickJumpQuery == query, generation == accessGeneration else { return }
             quickJumpRemoteMatches = response.groups.flatMap(\.rows)
         } catch {
             if quickJumpQuery == query {
@@ -585,6 +620,7 @@ public final class IssuesListViewModel {
     }
 
     private func handleDeviceRevoked() {
+        accessGeneration += 1
         listRevision += 1
         groups = []
         projects = []

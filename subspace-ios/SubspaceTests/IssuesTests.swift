@@ -11,7 +11,21 @@ private final class DelayedListService: IssuesService, @unchecked Sendable {
     let base = FakeIssuesService.sample(pageSize: 10)
     private let lock = NSLock()
     private var pending: CheckedContinuation<Void, Never>?
+    private var excludedProjectID: String?
+    private var shouldDelayRead = false
+    private var pendingRead: CheckedContinuation<Void, Never>?
     var isWaiting: Bool { lock.withLock { pending != nil } }
+    func excludeProject(_ id: String) { lock.withLock { excludedProjectID = id } }
+    func delayNextRead() { lock.withLock { shouldDelayRead = true } }
+    var isReadWaiting: Bool { lock.withLock { pendingRead != nil } }
+    func releaseRead() {
+        let continuation = lock.withLock {
+            let value = pendingRead
+            pendingRead = nil
+            return value
+        }
+        continuation?.resume()
+    }
 
     func release() {
         let continuation = lock.withLock {
@@ -28,12 +42,37 @@ private final class DelayedListService: IssuesService, @unchecked Sendable {
                 lock.withLock { pending = continuation }
             }
         }
-        return try await base.listIssues(tab: tab, filters: filters)
+        let response = try await base.listIssues(tab: tab, filters: filters)
+        let excluded = lock.withLock { excludedProjectID }
+        guard let excluded else { return response }
+        let groups = response.groups.map { group in
+            var group = group
+            group.rows.removeAll { $0.projectId == excluded }
+            return group
+        }
+        return IssueListResponse(
+            groups: groups, projects: response.projects.filter { $0.id != excluded },
+            assignees: response.assignees, currentUser: response.currentUser,
+            myIssuesCount: response.myIssuesCount, hiddenSubissuesCount: response.hiddenSubissuesCount
+        )
     }
     func loadMoreIssues(_ request: IssuePageRequest) async throws -> IssuePageResponse {
         try await base.loadMoreIssues(request)
     }
-    func readIssue(id: String) async throws -> IssueDetail { try await base.readIssue(id: id) }
+    func readIssue(id: String) async throws -> IssueDetail {
+        let detail = try await base.readIssue(id: id)
+        let delay = lock.withLock {
+            let result = shouldDelayRead
+            shouldDelayRead = false
+            return result
+        }
+        if delay {
+            await withCheckedContinuation { continuation in
+                lock.withLock { pendingRead = continuation }
+            }
+        }
+        return detail
+    }
     func createIssue(_ request: IssueCreateRequest) async throws -> IssueDetail {
         try await base.createIssue(request)
     }
@@ -94,6 +133,46 @@ private final class DelayedWriteService: IssuesService, @unchecked Sendable {
 
 @MainActor
 final class IssuesTests: XCTestCase {
+    func testAccessChangeDiscardsInFlightDetailRead() async throws {
+        let service = DelayedListService()
+        let model = IssuesListViewModel(service: service, tab: .all)
+        await model.load()
+        let detail = model.detailViewModel(for: "issue-sub-101")
+        service.delayNextRead()
+        let task = Task { await detail.load() }
+        for _ in 0..<100 where !service.isReadWaiting {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        guard service.isReadWaiting else {
+            task.cancel()
+            return XCTFail("Timed out waiting for the issue read")
+        }
+        service.excludeProject("project-sub")
+        await model.handleLiveEvent(.accessChanged)
+        service.releaseRead()
+        await task.value
+        XCTAssertNil(detail.detail)
+        XCTAssertNil(model.cachedDetail(for: "issue-sub-101"))
+    }
+
+    func testAccessChangeEvictsOpenAndCachedDetailsFromLostProject() async {
+        let service = DelayedListService()
+        let model = IssuesListViewModel(service: service, tab: .all)
+        await model.load()
+        let detail = model.detailViewModel(for: "issue-sub-101")
+        await detail.load()
+        model.selectedIssueID = "issue-sub-101"
+        XCTAssertNotNil(model.cachedDetail(for: "issue-sub-101"))
+        service.excludeProject("project-sub")
+        await model.handleLiveEvent(.accessChanged)
+        XCTAssertNil(model.cachedDetail(for: "issue-sub-101"))
+        XCTAssertNil(detail.detail)
+        XCTAssertNil(model.selectedIssueID)
+        model.openQuickJump()
+        await model.updateQuickJumpQuery("SUB-101")
+        XCTAssertFalse(model.quickJumpMatches.contains { $0.id == "issue-sub-101" })
+    }
+
     func testTypingDuringEditSavePreservesNewDraft() async throws {
         let service = DelayedWriteService()
         let model = IssueDetailViewModel(issueId: "issue-sub-101", service: service)
@@ -114,7 +193,6 @@ final class IssuesTests: XCTestCase {
         XCTAssertEqual(model.draftTitle, "Later title")
     }
 
-
     func testTypingDuringCommentSendPreservesNewDraft() async throws {
         let service = DelayedWriteService()
         let model = IssueDetailViewModel(issueId: "issue-sub-101", service: service)
@@ -133,56 +211,19 @@ final class IssuesTests: XCTestCase {
         XCTAssertEqual(model.commentDraft, "Next comment")
     }
 
-
-    func testQuickJumpDoesNotOfferOldMatchWhileNewQueryLoads() async throws {
-        let service = DelayedListService()
-        let model = IssuesListViewModel(service: service, tab: .all)
-        await model.load()
-        await model.updateQuickJumpQuery("SUB-101")
-        let next = Task { await model.updateQuickJumpQuery("SUB-102") }
-        for _ in 0..<100 where !service.isWaiting {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        guard service.isWaiting else {
-            next.cancel()
-            return XCTFail("Timed out waiting for the new query")
-        }
-        XCTAssertFalse(model.quickJumpMatches.contains { $0.identifier == "SUB-101" })
-        service.release()
-        await next.value
-    }
-
-
-    func testStaleWriteReloadFailureReportsFailureAndKeepsDraft() async {
-        let service = FakeIssuesService.sample()
-        let model = IssueDetailViewModel(issueId: "issue-sub-101", service: service)
-        await model.load()
-        model.beginEditing()
-        model.draftTitle = "Unsent title"
-        service.setNextWriteError(.staleVersion(latest: nil))
-        service.setNextReadFailure(.network)
-        let saved = await model.saveEdits()
-        XCTAssertFalse(saved)
-        XCTAssertEqual(model.draftTitle, "Unsent title")
-        XCTAssertTrue(model.staleVersionNotice?.contains("Couldn't reload") == true)
-    }
-
-
-    func testRevokedDuringLiveReadClearsContent() async {
+    func testUnknownRefreshPreservesOpenDraft() async {
         let service = FakeIssuesService.sample()
         let list = IssuesListViewModel(service: service)
         await list.load()
         let detail = list.detailViewModel(for: "issue-sub-101")
         await detail.load()
-        service.setNextReadFailure(.deviceRevoked)
-        await list.handleLiveEvent(.issueChanged(IssueChangedEvent(
-            projectKey: "SUB", issueId: "issue-sub-101", identifier: "SUB-101", version: 4
-        )))
-        XCTAssertEqual(list.fullScreenFailure, .deviceRevoked)
-        XCTAssertTrue(list.groups.isEmpty)
-        XCTAssertNil(list.cachedDetail(for: "issue-sub-101"))
+        detail.commentDraft = "Keep this draft"
+        service.setNextListFailure(.unknown)
+        await list.refresh()
+        XCTAssertTrue(list.detailViewModel(for: "issue-sub-101") === detail)
+        XCTAssertEqual(list.detailViewModel(for: "issue-sub-101").commentDraft, "Keep this draft")
+        XCTAssertFalse(list.groups.isEmpty)
     }
-
 
     func testSwitchingIssuesRestoresEditAndCommentDrafts() async {
         let service = FakeIssuesService.sample()
@@ -201,21 +242,52 @@ final class IssuesTests: XCTestCase {
         XCTAssertEqual(restored.commentDraft, "Unsent comment")
     }
 
-
-    func testUnknownRefreshPreservesOpenDraft() async {
+    func testRevokedDuringLiveReadClearsContent() async {
         let service = FakeIssuesService.sample()
         let list = IssuesListViewModel(service: service)
         await list.load()
         let detail = list.detailViewModel(for: "issue-sub-101")
         await detail.load()
-        detail.commentDraft = "Keep this draft"
-        service.setNextListFailure(.unknown)
-        await list.refresh()
-        XCTAssertTrue(list.detailViewModel(for: "issue-sub-101") === detail)
-        XCTAssertEqual(list.detailViewModel(for: "issue-sub-101").commentDraft, "Keep this draft")
-        XCTAssertFalse(list.groups.isEmpty)
+        service.setNextReadFailure(.deviceRevoked)
+        await list.handleLiveEvent(.issueChanged(IssueChangedEvent(
+            projectKey: "SUB", issueId: "issue-sub-101", identifier: "SUB-101", version: 4
+        )))
+        XCTAssertEqual(list.fullScreenFailure, .deviceRevoked)
+        XCTAssertTrue(list.groups.isEmpty)
+        XCTAssertNil(list.cachedDetail(for: "issue-sub-101"))
     }
 
+    func testStaleWriteReloadFailureReportsFailureAndKeepsDraft() async {
+        let service = FakeIssuesService.sample()
+        let model = IssueDetailViewModel(issueId: "issue-sub-101", service: service)
+        await model.load()
+        model.beginEditing()
+        model.draftTitle = "Unsent title"
+        service.setNextWriteError(.staleVersion(latest: nil))
+        service.setNextReadFailure(.network)
+        let saved = await model.saveEdits()
+        XCTAssertFalse(saved)
+        XCTAssertEqual(model.draftTitle, "Unsent title")
+        XCTAssertTrue(model.staleVersionNotice?.contains("Couldn't reload") == true)
+    }
+
+    func testQuickJumpDoesNotOfferOldMatchWhileNewQueryLoads() async throws {
+        let service = DelayedListService()
+        let model = IssuesListViewModel(service: service, tab: .all)
+        await model.load()
+        await model.updateQuickJumpQuery("SUB-101")
+        let next = Task { await model.updateQuickJumpQuery("SUB-102") }
+        for _ in 0..<100 where !service.isWaiting {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        guard service.isWaiting else {
+            next.cancel()
+            return XCTFail("Timed out waiting for the new query")
+        }
+        XCTAssertFalse(model.quickJumpMatches.contains { $0.identifier == "SUB-101" })
+        service.release()
+        await next.value
+    }
 
     func testTitleOnlyEditDoesNotRevertConcurrentStateOnRetry() async {
         let service = FakeIssuesService.sample()
@@ -237,7 +309,6 @@ final class IssuesTests: XCTestCase {
         XCTAssertEqual(saved?.fields.title, "A local title")
         XCTAssertEqual(saved?.fields.state.id, "sub-done")
     }
-
 
     func testConcurrentEditToSameFieldNeedsExplicitResolution() async {
         let service = FakeIssuesService.sample()
@@ -585,6 +656,7 @@ final class IssuesTests: XCTestCase {
         XCTAssertEqual(detailVM.draftTitle, "Unsent local title edit")
         XCTAssertEqual(detailVM.draftDescription, "Unsent local markdown body")
 
+        // Keeping the conflicting local edits requires an explicit decision.
         detailVM.keepMyConflictingChanges()
         // Saving again succeeds against the reloaded version.
         let savedSecondAttempt = await detailVM.saveEdits()

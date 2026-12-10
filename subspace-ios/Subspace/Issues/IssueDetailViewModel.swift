@@ -25,6 +25,7 @@ public final class IssueDetailViewModel {
     public private(set) var writeErrorMessage: String?
     public private(set) var requiresConflictResolution = false
     private var editBase: IssueDetail?
+    private var accessGeneration = 0
     public var onIssueUpdated: ((IssueDetail) -> Void)?
 
     public init(
@@ -127,9 +128,11 @@ public final class IssueDetailViewModel {
     }
 
     public func load(now: Date = Date()) async {
+        let generation = accessGeneration
         status = .loading
         do {
             let loaded = try await service.readIssue(id: issueId)
+            guard generation == accessGeneration else { return }
             detail = loaded
             lastReadAt = now
             status = .idle
@@ -138,12 +141,15 @@ public final class IssueDetailViewModel {
             }
             onIssueUpdated?(loaded)
         } catch is CancellationError {
+            guard generation == accessGeneration else { return }
             if detail != nil {
                 status = .idle
             }
         } catch let error as IssueServiceError {
+            guard generation == accessGeneration else { return }
             applyReadError(error)
         } catch {
+            guard generation == accessGeneration else { return }
             applyReadError(.failure(.unexpected(status: nil)))
         }
     }
@@ -184,6 +190,16 @@ public final class IssueDetailViewModel {
     }
 
     func invalidateForRevocation() {
+        invalidateAccess(failure: .deviceRevoked)
+    }
+
+    func invalidatePendingAccess() {
+        accessGeneration += 1
+        if status == .loading { status = .idle }
+    }
+
+    func invalidateAccess(failure: IssueFailure = .forbidden) {
+        accessGeneration += 1
         detail = nil
         draftTitle = ""
         draftDescription = ""
@@ -192,7 +208,7 @@ public final class IssueDetailViewModel {
         commentDraft = ""
         editBase = nil
         isEditing = false
-        status = .failed(.deviceRevoked)
+        status = .failed(failure)
     }
 
     /// Saves edits to the issue's title, description, state and assignee.
