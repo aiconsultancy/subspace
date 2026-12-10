@@ -78,6 +78,7 @@ fn an_exact_match_in_done_replaces_other_results_once_its_page_loads(cx: &mut Te
     assert!(requests(&board, cx).contains(&Request::Group(PageRead {
         group: "state-done".into(),
         index: 2,
+        list: None,
     })));
     let done = &mut groups[2];
     done.rows.push(issue(
@@ -142,6 +143,7 @@ fn identifier_search_checks_later_pages_once_while_text_search_keeps_normal_pagi
         [Request::More(PageRead {
             group: "state-todo".into(),
             index: 1,
+            list: None,
         })]
     );
     board.update(cx, |board, cx| super::show_groups(board, groups, cx));

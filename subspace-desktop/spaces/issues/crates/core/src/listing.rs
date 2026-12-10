@@ -5,6 +5,8 @@
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
+use subspace_api_client::hub::ScopeGeneration;
+
 pub use crate::list_parts::{
     Content, Failure, IssueGroup, ListId, More, exact_search_match, prepare_search_groups, updated,
 };
@@ -38,7 +40,17 @@ pub struct Listing {
     request_revision: u64,
     paged_for: Option<ListId>,
     /// A next page asked for while the list was read, read once it settles.
-    deferred_more: Option<String>,
+    deferred_more: Option<DeferredMore>,
+}
+
+/// A next page asked for while its list was read, and the scope it belongs
+/// to. The scope, not the list installation, decides whether a successful
+/// load of the same query keeps the request: every load replaces the
+/// installation, even one that reads no new query.
+#[derive(Debug, Clone)]
+struct DeferredMore {
+    scope: ScopeGeneration,
+    group: String,
 }
 
 impl Default for Listing {
@@ -82,6 +94,12 @@ impl Listing {
         self.my_issues_count
     }
 
+    /// Whether a next page waits for the list to settle.
+    #[cfg(test)]
+    pub(crate) fn more_deferred(&self) -> bool {
+        self.deferred_more.is_some()
+    }
+
     pub fn start_read(&mut self) {
         self.status = Status::Loading;
     }
@@ -99,7 +117,10 @@ impl Listing {
         }
         self.paged.clear();
         self.pending.clear();
-        self.deferred_more = None;
+        self.deferred_more = self
+            .deferred_more
+            .take()
+            .filter(|deferred| list.is_some_and(|list| list.generation == deferred.scope));
         self.paged_for = list;
         true
     }
@@ -107,6 +128,7 @@ impl Listing {
     pub(crate) fn follow_request(&mut self, revision: u64) {
         if self.request_revision != revision {
             self.pending.clear();
+            self.deferred_more = None;
             self.request_revision = revision;
         }
     }
@@ -243,6 +265,7 @@ impl Listing {
         Some(PageRead {
             group: key.to_owned(),
             index,
+            list: self.paged_for.map(|list| list.installation),
         })
     }
 
@@ -258,7 +281,10 @@ impl Listing {
             return None;
         }
         if self.status == Status::Loading {
-            self.deferred_more = Some(key.to_owned());
+            self.deferred_more = Some(DeferredMore {
+                scope: self.paged_for?.generation,
+                group: key.to_owned(),
+            });
             return None;
         }
         let group = self.group_mut(key)?;
@@ -266,13 +292,14 @@ impl Listing {
         Some(PageRead {
             group: key.to_owned(),
             index: group.index,
+            list: self.paged_for.map(|list| list.installation),
         })
     }
 
     /// The next page a request kept while the list was read, if it still waits.
     fn deferred_read(&mut self) -> Option<PageRead> {
-        let key = self.deferred_more.take()?;
-        self.read_more(&key)
+        let group = self.deferred_more.take()?.group;
+        self.read_more(&group)
     }
 
     /// Store the groups the hub read, shaped for `query`: empty groups during a
@@ -296,6 +323,7 @@ impl Listing {
                 first_pages.push(PageRead {
                     group: group.key.clone(),
                     index: group.index,
+                    list: self.paged_for.map(|list| list.installation),
                 });
             }
         }

@@ -257,9 +257,15 @@ impl Hub {
         Ok(())
     }
 
-    pub fn load_more(&self, group: usize) -> Result<(), HubError> {
+    /// Reads a group's next page for list installation `list`. A request for
+    /// a list another load has replaced is ignored, so it cannot page a group
+    /// the caller never saw.
+    pub fn load_more(&self, group: usize, list: Option<u64>) -> Result<(), HubError> {
         let mut state = lock(&self.0.state);
         state.running()?;
+        let Some(list) = list.filter(|list| state.snapshot.list_id() == Some(*list)) else {
+            return Ok(());
+        };
         if state.snapshot.list_loading || state.snapshot.page_loading.contains(&group) {
             return Ok(());
         }
@@ -284,7 +290,6 @@ impl Hub {
         state.snapshot.page_loading.push(group);
         state.snapshot.page_errors.retain(|index| *index != group);
         state.changed();
-        let list = state.snapshot.list_id;
         self.0.enqueue(
             &mut state,
             Task::Page {

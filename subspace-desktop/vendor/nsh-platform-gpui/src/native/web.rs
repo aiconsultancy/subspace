@@ -145,6 +145,41 @@ fn always_allowed(url: &str) -> bool {
     url.starts_with("data:") || url.starts_with("about:")
 }
 
+/// What a URL with no valid scheme becomes in a log line.
+#[cfg_attr(not(feature = "webview"), allow(dead_code))]
+const REDACTED: &str = "<redacted>";
+
+/// True for a URL scheme: a letter, then letters, digits, `+`, `-` or `.`.
+#[cfg_attr(not(feature = "webview"), allow(dead_code))]
+fn is_scheme(scheme: &str) -> bool {
+    let mut chars = scheme.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+}
+
+/// A URL for a log line: its scheme, host and path, without the query
+/// string, fragment, userinfo or opaque body, any of which can carry a
+/// secret. A URL with no authority (`javascript:`, `data:`, a custom
+/// scheme) keeps only its lowercased scheme, and a string with no valid
+/// scheme is replaced entirely.
+#[cfg_attr(not(feature = "webview"), allow(dead_code))]
+fn redacted_url(url: &str) -> String {
+    let head = url.split(['?', '#']).next().unwrap_or_default();
+    let Some((scheme, rest)) = head.split_once(':') else {
+        return REDACTED.into();
+    };
+    if !is_scheme(scheme) {
+        return REDACTED.into();
+    }
+    let Some(after) = rest.strip_prefix("//") else {
+        return format!("{}:{REDACTED}", scheme.to_ascii_lowercase());
+    };
+    let end = after.find(['/', '\\']).unwrap_or(after.len());
+    let (authority, path) = after.split_at(end);
+    let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    format!("{scheme}://{host}{path}")
+}
+
 #[cfg(not(feature = "webview"))]
 mod placeholder {
     use std::rc::Rc;
@@ -207,7 +242,9 @@ mod imp {
     #[cfg(windows)]
     use raw_window_handle::HasWindowHandle;
 
-    use super::{BRIDGE, Navigation, STATE, after_content, always_allowed, post_message};
+    use super::{
+        BRIDGE, Navigation, STATE, after_content, always_allowed, post_message, redacted_url,
+    };
     use crate::{
         native::{Emitter, Geometry, Host, error},
         render::DrawCx,
@@ -628,7 +665,11 @@ mod imp {
                 if access.is_none_or(|a| a.allows_webview_with(&url, origin.as_ref())) {
                     return true;
                 }
-                log::warn!(target: "js", "web view navigation to {url} is not granted");
+                log::warn!(
+                    target: "js",
+                    "web view navigation to {} is not granted",
+                    redacted_url(&url)
+                );
                 let message = format!("navigation to {url} is not granted");
                 emitter.emit(EventKind::Error, || {
                     EventPayload::Map(vec![
@@ -1136,5 +1177,64 @@ mod tests {
         assert!(always_allowed("data:text/html,hi"));
         assert!(always_allowed("about:blank"));
         assert!(!always_allowed("https://example.com"));
+    }
+
+    #[test]
+    fn redacted_url_drops_secrets() {
+        let cases = [
+            // query and fragment
+            (
+                "https://example.com/path?token=secret",
+                "https://example.com/path",
+            ),
+            (
+                "https://example.com/path#access_token",
+                "https://example.com/path",
+            ),
+            (
+                "https://example.com/path?token=secret#fragment",
+                "https://example.com/path",
+            ),
+            ("https://example.com/path", "https://example.com/path"),
+            // userinfo, however it is written
+            (
+                "https://alice:secret@example.com/p",
+                "https://example.com/p",
+            ),
+            ("https://ghp_token@example.com", "https://example.com"),
+            ("https://a%40b:p%40ss@example.com/x", "https://example.com/x"),
+            // several `@`: the last one starts the host
+            ("https://one@two@example.com/a", "https://example.com/a"),
+            // an `@` in the path is not userinfo
+            ("https://example.com/@user", "https://example.com/@user"),
+            (
+                "https://example.com/@user?token=secret",
+                "https://example.com/@user",
+            ),
+            // an authority ends at a backslash too
+            (
+                "https://user:secret@example.com\\path",
+                "https://example.com\\path",
+            ),
+            // opaque URLs keep their scheme alone
+            (
+                "javascript:fetch('https://x.test/?Bearer=secret')",
+                "javascript:<redacted>",
+            ),
+            ("DATA:text/html,<p>hi", "data:<redacted>"),
+            ("blob:https://user:secret@example.com/id", "blob:<redacted>"),
+            ("myapp:access_token=secret&x=1", "myapp:<redacted>"),
+            ("myapp:access_token=secret#f", "myapp:<redacted>"),
+            // no valid authority separator: the body is opaque
+            ("https:\\\\host", "https:<redacted>"),
+            // no valid scheme: nothing is kept
+            ("example.com/path?token=secret", "<redacted>"),
+            ("/relative/path?token=secret", "<redacted>"),
+            ("1http://example.com", "<redacted>"),
+            ("", "<redacted>"),
+        ];
+        for (url, want) in cases {
+            assert_eq!(redacted_url(url), want, "{url}");
+        }
     }
 }
