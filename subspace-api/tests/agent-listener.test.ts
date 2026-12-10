@@ -7,6 +7,7 @@ import {
   adminOnlyEndpoints,
   agentLookup,
   adminOnlyTools,
+  agentHiddenTools,
   AgentDirectory,
   chooseAgent,
   adminRoutes,
@@ -16,6 +17,7 @@ import { config } from "../src/config";
 import { Database } from "../src/db";
 import { type Member } from "../src/identity";
 import { fleetAgentOf } from "../src/stores/initiative-reads/reads";
+import { viewTools } from "../src/mcp-apps";
 import { mcpInstructions, mcpTools } from "../src/mcp-tools";
 import { organisations } from "../src/schema";
 import { stubResources } from "./stub-resources";
@@ -446,14 +448,17 @@ describe("requests on the agent listener", () => {
     await refused(await send("/nowhere", "Ouzel", "GET", undefined, { Origin: "null" }), 403);
   });
 
-  test("lists and calls MCP tools as the agent, without administrator tools", async () => {
+  test("lists and calls MCP tools as the agent, without administrator or view tools", async () => {
     const list = await rpc("Ouzel", "tools/list");
     expect(list.status).toBe(200);
     const names = (
       (await list.json()) as { result: { tools: { name: string }[] } }
     ).result.tools.map(({ name }) => name);
     expect(names).toContain("subspace_create_issue");
-    for (const name of adminOnlyTools) {
+    expect([...viewTools]).toEqual(["subspace_show", "subspace_answer_decision"]);
+    expect(agentHiddenTools).toEqual(new Set([...adminOnlyTools, ...viewTools]));
+    // A fleet agent's harness cannot render an MCP Apps view, so the listener offers neither tool.
+    for (const name of agentHiddenTools) {
       expect(Object.hasOwn(mcpTools, name)).toBe(true);
       expect(names).not.toContain(name);
       const call = await rpc("Ouzel", "tools/call", { name, arguments: {} });

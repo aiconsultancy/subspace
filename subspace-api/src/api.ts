@@ -158,10 +158,10 @@ import { issueGroup, issuesHandlers, projectGroup, projectsHandlers } from "./is
 
 import { mcpGroup, mcpHandlersWithout } from "./mcp";
 import {
-  adminOnlyTools,
   agentAuth,
   agentDirectory,
   AgentDirectory,
+  agentHiddenTools,
   agentRequestGuard,
   withoutAdminEndpoints,
   type AgentListener,
@@ -1003,9 +1003,12 @@ function routes(
   );
 }
 
-/** The agent listener's handlers: every group's, without the administrator endpoints or tools. */
+/**
+ * The agent listener's handlers: every group's, without the administrator endpoints, the
+ * administrator tools or the MCP Apps view tools.
+ */
 export const agentHandlerLayers = () =>
-  withoutAdminEndpoints(handlerLayers(adminOnlyTools), agentApi.groups);
+  withoutAdminEndpoints(handlerLayers(agentHiddenTools), agentApi.groups);
 
 /**
  * The agent listener's routes: the same handlers and rules as the main listener, with the agent

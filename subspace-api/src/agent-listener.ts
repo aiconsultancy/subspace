@@ -5,6 +5,7 @@ import { type Config } from "./config";
 import type { Database } from "./db";
 import { onBackend, SelectedDatabase } from "./db/selected";
 import { CurrentMember, type Member, signedInAs } from "./identity";
+import { viewTools } from "./mcp-apps";
 import { BearerAuth } from "./middleware";
 import { problem } from "./problems";
 import { fleets, organisations, ships, users } from "./schema";
@@ -61,6 +62,12 @@ export const adminOnlyTools: ReadonlySet<string> = new Set([
   "subspace_set_project_member",
   "subspace_remove_project_member",
 ]);
+
+/**
+ * MCP tools the agent listener does not offer: the administrator tools, and the MCP Apps view
+ * tools, which need a host that renders the view, as a fleet agent's harness does not.
+ */
+export const agentHiddenTools: ReadonlySet<string> = new Set([...adminOnlyTools, ...viewTools]);
 
 export type AgentListener = NonNullable<Config["agent"]>;
 
