@@ -32,6 +32,8 @@ and routing settings and verifies an idempotent upgrade.
 - [Spaces before OfficerCode](evidence/spaces-before.png)
 - [OfficerCode with a fictional officer selected](evidence/officer-code.png)
 - [Officer picker with the fictional roster](evidence/officer-picker.png)
+- [Pairing toolbar before and after](evidence/pairing-control-review.png)
+- [One link for the fictional five-officer roster](evidence/pairing-menu-review.png)
 
 ## Tasks
 

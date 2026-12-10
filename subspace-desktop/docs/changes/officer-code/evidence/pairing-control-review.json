@@ -1,0 +1,8 @@
+{
+  "title": "OpenCode Desktop pairing control",
+  "crop": [8, 41, 444, 99],
+  "panels": [
+    {"image": "pairing-before.png"},
+    {"image": "pairing-control.png"}
+  ]
+}
