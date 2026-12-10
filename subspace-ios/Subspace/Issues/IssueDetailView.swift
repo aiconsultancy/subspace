@@ -78,10 +78,11 @@ public struct IssueDetailView: View {
                 if let notice = viewModel.staleVersionNotice {
                     noticeBanner(text: notice, isWarning: true)
                         .accessibilityIdentifier("issueDetail.staleVersionBanner")
-                    if viewModel.requiresConflictResolution {
-                        Button("Keep my changes") {
-                            viewModel.keepMyConflictingChanges()
-                        }
+                }
+
+                if viewModel.requiresConflictResolution {
+                    Button("Keep my changes") {
+                        viewModel.keepMyConflictingChanges()
                     }
                 }
 

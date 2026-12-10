@@ -583,6 +583,38 @@ final class IssuesTests: XCTestCase {
         XCTAssertEqual(resolvedIssue?.fields.title, "My title")
     }
 
+    func testDismissingConflictNoticeStillAllowsResolutionAndSave() async {
+        let service = FakeIssuesService.sample()
+        let model = IssueDetailViewModel(issueId: "issue-sub-101", service: service)
+        await model.load()
+        model.beginEditing()
+        model.draftTitle = "My title"
+        let remote = service.simulateServerEdit(issueId: "issue-sub-101", title: "Their title")!
+        model.applyLiveUpdate(remote)
+
+        let first = await model.saveEdits()
+        XCTAssertFalse(first)
+        XCTAssertTrue(model.requiresConflictResolution)
+        XCTAssertNotNil(model.staleVersionNotice)
+
+        model.dismissNotices()
+        XCTAssertNil(model.staleVersionNotice)
+        XCTAssertTrue(model.requiresConflictResolution)
+
+        let blocked = await model.saveEdits()
+        XCTAssertFalse(blocked)
+        XCTAssertNotNil(model.writeErrorMessage, "Saving before resolving a conflict must surface a visible error")
+
+        model.keepMyConflictingChanges()
+        XCTAssertFalse(model.requiresConflictResolution)
+        XCTAssertNil(model.writeErrorMessage)
+
+        let resolved = await model.saveEdits()
+        XCTAssertTrue(resolved)
+        let saved = try? await service.readIssue(id: "issue-sub-101")
+        XCTAssertEqual(saved?.fields.title, "My title")
+    }
+
     func testLatestFilterWinsWhenEarlierRequestCompletesLast() async throws {
         let service = DelayedListService()
         let model = IssuesListViewModel(service: service, tab: .all)

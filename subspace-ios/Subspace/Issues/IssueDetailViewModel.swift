@@ -178,6 +178,7 @@ public final class IssueDetailViewModel {
     public func keepMyConflictingChanges() {
         requiresConflictResolution = false
         staleVersionNotice = nil
+        writeErrorMessage = nil
     }
 
     public func dismissNotices() {
@@ -224,7 +225,10 @@ public final class IssueDetailViewModel {
     @discardableResult
     public func saveEdits() async -> Bool {
         guard let current = detail, let base = editBase, canEdit else { return false }
-        guard !requiresConflictResolution else { return false }
+        guard !requiresConflictResolution else {
+            writeErrorMessage = "Review the updated fields and tap Keep my changes before saving."
+            return false
+        }
 
         let validatedTitle: String
         switch IssueWriteValidation.validateTitle(draftTitle) {

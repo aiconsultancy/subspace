@@ -48,4 +48,41 @@ final class IssuesSmokeTests: XCTestCase {
 
         XCTAssertTrue(app.staticTexts["Checked on simulator"].firstMatch.waitForExistence(timeout: 5))
     }
+
+    func testDismissingConflictNoticeStillAllowsResolutionAndSave() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--uitesting-fixture", "--fixture-issues", "--fixture-issues-conflict"]
+        app.launch()
+
+        let issueRow = app.buttons["issues.row.DEMO-12"].firstMatch
+        XCTAssertTrue(issueRow.waitForExistence(timeout: 5))
+        issueRow.tap()
+
+        let editButton = app.buttons["issueDetail.editButton"].firstMatch
+        XCTAssertTrue(editButton.waitForExistence(timeout: 5))
+        editButton.tap()
+
+        let titleField = app.textFields["issueDetail.titleField"].firstMatch
+        XCTAssertTrue(titleField.waitForExistence(timeout: 5))
+        titleField.tap()
+        titleField.typeText(" local")
+
+        let saveButton = app.buttons["issueDetail.saveButton"].firstMatch
+        saveButton.tap()
+
+        let keepButton = app.buttons["Keep my changes"].firstMatch
+        XCTAssertTrue(keepButton.waitForExistence(timeout: 10))
+
+        let dismissButton = app.buttons["Dismiss notice"].firstMatch
+        XCTAssertTrue(dismissButton.waitForExistence(timeout: 5))
+        dismissButton.tap()
+
+        XCTAssertTrue(keepButton.waitForExistence(timeout: 5))
+        saveButton.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["issueDetail.writeErrorBanner"].firstMatch.waitForExistence(timeout: 5))
+
+        keepButton.tap()
+        saveButton.tap()
+        XCTAssertTrue(editButton.waitForExistence(timeout: 5))
+    }
 }
