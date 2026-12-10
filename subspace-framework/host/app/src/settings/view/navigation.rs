@@ -22,7 +22,6 @@ use gpui_kit::{
 use subspace_lucide::IconName;
 
 use super::{Settings, SettingsPage};
-use model::app_items;
 
 const TREE_ROW_HEIGHT_REM: f32 = 2.;
 const TREE_DEPTH_INDENT_REM: f32 = 0.875;
@@ -39,6 +38,10 @@ enum NavIcon {
 pub(in crate::settings) struct Navigation {
     pub(in crate::settings) state: Entity<TreeState>,
     pub(in crate::settings) board_state: Entity<TreeState>,
+    product_state: Entity<TreeState>,
+    product_title: Option<&'static str>,
+    app_count: usize,
+    product_count: usize,
     pages: HashMap<String, SettingsPage>,
     icons: HashMap<String, NavIcon>,
 }
@@ -49,10 +52,16 @@ impl Navigation {
     }
 
     pub(in crate::settings) fn select_general(&self, cx: &mut App) {
-        self.board_state
-            .update(cx, |tree, cx| tree.set_selected_index(None, cx));
-        self.state
-            .update(cx, |tree, cx| tree.set_selected_index(Some(0), cx));
+        self.select(&self.state, "app:general", cx);
+    }
+
+    fn select(&self, destination: &Entity<TreeState>, id: &str, cx: &mut App) {
+        for state in self.states().filter(|state| *state != destination) {
+            state.update(cx, |tree, cx| tree.set_selected_index(None, cx));
+        }
+        destination.update(cx, |tree, cx| {
+            tree.set_selected_item(Some(&TreeItem::new(id.to_owned(), "")), cx);
+        });
     }
 
     pub(in crate::settings) fn reconcile(
@@ -63,7 +72,7 @@ impl Navigation {
     ) {
         let model = model::with_extensions(
             boards,
-            crate::settings::extensions::registrations(cx),
+            &crate::settings::extensions::visible(cx),
             crate::terminal::registration(cx).is_some(),
             account_page(boards, cx),
         );
@@ -72,12 +81,19 @@ impl Navigation {
             .iter()
             .find(|(_, destination)| *destination == page)
             .map(|(id, _)| id.clone());
-        self.board_state.update(cx, |tree, cx| {
-            tree.set_items(model.board_items, cx);
-            if let Some(id) = selected.as_ref().filter(|id| id.starts_with("board:")) {
-                tree.set_selected_item(Some(&TreeItem::new(id.clone(), "")), cx);
-            }
-        });
+        self.product_title = model.product_title;
+        self.app_count = model.app_items.len();
+        self.product_count = model.product_items.len();
+        for (tree, items) in
+            self.states()
+                .zip([model.app_items, model.product_items, model.board_items])
+        {
+            tree.update(cx, |tree, cx| {
+                tree.set_items(items, cx);
+                let item = selected.as_ref().map(|id| TreeItem::new(id.clone(), ""));
+                tree.set_selected_item(item.as_ref(), cx);
+            });
+        }
         self.pages = model.pages;
         self.icons = model.icons;
     }
@@ -87,10 +103,12 @@ impl Navigation {
     ) -> Self {
         let model = model::with_extensions(
             boards,
-            crate::settings::extensions::registrations(cx),
+            &crate::settings::extensions::visible(cx),
             crate::terminal::registration(cx).is_some(),
             account_page(boards, cx),
         );
+        let app_count = model.app_items.len();
+        let product_count = model.product_items.len();
         let state = cx.new(|cx| {
             let mut state = TreeState::new(cx).items(model.app_items);
             state.set_selected_index(Some(0), cx);
@@ -99,6 +117,10 @@ impl Navigation {
         Self {
             state,
             board_state: cx.new(|cx| TreeState::new(cx).items(model.board_items)),
+            product_state: cx.new(|cx| TreeState::new(cx).items(model.product_items)),
+            product_title: model.product_title,
+            app_count,
+            product_count,
             pages: model.pages,
             icons: model.icons,
         }
@@ -112,7 +134,7 @@ impl Navigation {
     }
 
     pub(in crate::settings) fn states(&self) -> impl Iterator<Item = &Entity<TreeState>> {
-        [&self.state, &self.board_state].into_iter()
+        [&self.state, &self.product_state, &self.board_state].into_iter()
     }
 
     pub(in crate::settings) fn activate(
@@ -132,22 +154,36 @@ impl Navigation {
     /// Only cross-group arrows are intercepted. Each native tree retains its
     /// own expansion, selection and scroll-to-item behavior within the group.
     fn cross_boundary(&self, down: bool, window: &mut Window, cx: &mut App) {
-        let (source, target) = if self.state.read(cx).selected_index().is_some() {
-            (&self.state, &self.board_state)
-        } else {
-            (&self.board_state, &self.state)
-        };
-        let Some(index) = source.read(cx).selected_index() else {
+        let trees = [&self.state, &self.product_state, &self.board_state];
+        let Some((active, index)) = trees
+            .iter()
+            .enumerate()
+            .find_map(|(active, tree)| tree.read(cx).selected_index().map(|index| (active, index)))
+        else {
             return;
         };
+        let source = trees[active];
         let at_boundary = if down {
             source.read(cx).entry(index + 1).is_none()
         } else {
             index == 0
         };
-        if !at_boundary || target.read(cx).entry(0).is_none() {
+        if !at_boundary {
             return;
         }
+        let target = if down {
+            trees[active + 1..]
+                .iter()
+                .find(|tree| tree.read(cx).entry(0).is_some())
+        } else {
+            trees[..active]
+                .iter()
+                .rev()
+                .find(|tree| tree.read(cx).entry(0).is_some())
+        };
+        let Some(target) = target else {
+            return;
+        };
         let index = if down { 0 } else { last_entry(target.read(cx)) };
         source.update(cx, |tree, cx| tree.set_selected_index(None, cx));
         target.update(cx, |tree, cx| {
@@ -164,12 +200,8 @@ impl Settings {
     pub(crate) fn select_initial_board(&mut self, id: &str, cx: &mut Context<Self>) {
         if let Some(board) = self.boards.iter().find(|board| board.id == id) {
             self.page = SettingsPage::Board(board.id);
-            self.navigation.state.update(cx, |tree, cx| {
-                tree.set_selected_index(None, cx);
-            });
-            self.navigation.board_state.update(cx, |tree, cx| {
-                tree.set_selected_item(Some(&TreeItem::new(format!("board:{id}"), "")), cx);
-            });
+            self.navigation
+                .select(&self.navigation.board_state, &format!("board:{id}"), cx);
             cx.notify();
         }
     }
@@ -199,12 +231,7 @@ impl Settings {
     /// Show an Application page and select its row in the tree.
     fn select_app_page(&mut self, page: SettingsPage, item: &'static str, cx: &mut Context<Self>) {
         self.page = page;
-        self.navigation.board_state.update(cx, |tree, cx| {
-            tree.set_selected_index(None, cx);
-        });
-        self.navigation.state.update(cx, |tree, cx| {
-            tree.set_selected_item(Some(&TreeItem::new(item, "")), cx);
-        });
+        self.navigation.select(&self.navigation.state, item, cx);
         cx.notify();
     }
 
@@ -231,12 +258,24 @@ impl Settings {
             .child(
                 navigation_tree(&self.navigation.state, self.navigation.icons.clone())
                     .min_h_0()
-                    .h(rems(
-                        (app_rows(account_page(&self.boards, cx), self.terminal.is_some())
-                            + self.extensions.len()) as f32
-                            * TREE_ROW_HEIGHT_REM,
-                    )),
+                    .h(rems(self.navigation.app_count as f32 * TREE_ROW_HEIGHT_REM)),
             )
+            .children(self.navigation.product_title.map(|title| {
+                v_flex()
+                    .min_h_0()
+                    .pt_3()
+                    .child(group_heading("settings-product-heading", title, &tokens))
+                    .child(
+                        navigation_tree(
+                            &self.navigation.product_state,
+                            self.navigation.icons.clone(),
+                        )
+                        .min_h_0()
+                        .h(rems(
+                            self.navigation.product_count as f32 * TREE_ROW_HEIGHT_REM,
+                        )),
+                    )
+            }))
             .children((!self.boards.is_empty()).then(|| {
                 v_flex()
                     .flex_1()
@@ -264,8 +303,9 @@ pub(in crate::settings) fn account_page(boards: &[crate::BoardRegistration], cx:
 }
 
 /// The Application pages the tree lists before any extension.
+#[cfg(test)]
 pub(in crate::settings) fn app_rows(account: bool, terminal: bool) -> usize {
-    app_items(account).len() + usize::from(terminal)
+    model::app_items(account).len() + usize::from(terminal)
 }
 
 fn group_heading(

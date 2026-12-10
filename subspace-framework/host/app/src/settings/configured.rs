@@ -60,7 +60,7 @@ impl Settings {
         boards
     }
 
-    fn reconcile_navigation(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn reconcile_navigation(&mut self, cx: &mut Context<Self>) {
         self.navigation.reconcile(&self.boards, &self.page, cx);
         if !self.navigation.contains(&self.page) {
             self.page = SettingsPage::General;

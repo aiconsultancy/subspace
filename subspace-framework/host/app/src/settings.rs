@@ -267,13 +267,24 @@ impl Settings {
         ));
         settings
             ._subscriptions
-            .extend(Self::account_subscription(cx));
+            .extend(Self::account_subscription(window, cx));
         settings.initial_draft = Some(settings.draft_snapshot(cx));
         settings
     }
 
-    fn account_subscription(cx: &mut Context<Self>) -> Option<Subscription> {
-        crate::account::shared(cx).map(|account| cx.observe(&account, |_, _, cx| cx.notify()))
+    fn account_subscription(window: &mut Window, cx: &mut Context<Self>) -> Option<Subscription> {
+        crate::account::shared(cx).map(|account| {
+            cx.observe_in(&account, window, |settings, _, window, cx| {
+                settings.reconcile_extensions(window, cx);
+                cx.notify();
+            })
+        })
+    }
+
+    fn reconcile_extensions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if extensions::reconcile(&mut self.extensions, window, cx) {
+            self.reconcile_navigation(cx);
+        }
     }
 
     /// Redraws as the shared sign-in moves on, and lists accounts again when

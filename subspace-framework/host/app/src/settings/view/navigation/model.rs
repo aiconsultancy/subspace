@@ -10,6 +10,8 @@ use super::{NavIcon, SettingsPage};
 
 pub(super) struct NavigationModel {
     pub(super) app_items: Vec<TreeItem>,
+    pub(super) product_items: Vec<TreeItem>,
+    pub(super) product_title: Option<&'static str>,
     pub(super) board_items: Vec<TreeItem>,
     pub(super) pages: HashMap<String, SettingsPage>,
     pub(super) icons: HashMap<String, NavIcon>,
@@ -36,6 +38,8 @@ pub(super) fn with_extensions(
 ) -> NavigationModel {
     let mut model = NavigationModel {
         app_items: Vec::new(),
+        product_items: Vec::new(),
+        product_title: None,
         board_items: Vec::new(),
         pages: HashMap::new(),
         icons: HashMap::new(),
@@ -48,9 +52,13 @@ pub(super) fn with_extensions(
     }
     for extension in extensions {
         let id = format!("extension:{}", extension.id);
-        model
-            .app_items
-            .push(TreeItem::new(id.clone(), extension.title));
+        let items = if let Some(title) = extension.group() {
+            model.product_title.get_or_insert(title);
+            &mut model.product_items
+        } else {
+            &mut model.app_items
+        };
+        items.push(TreeItem::new(id.clone(), extension.title));
         model
             .pages
             .insert(id.clone(), SettingsPage::Extension(extension.id));

@@ -28,13 +28,14 @@ pub(in crate::settings) fn page_trail(
             trail.extend(section_titles(sections, path));
         }
         SettingsPage::Extension(id) => {
-            trail.push("Application".into());
-            trail.extend(
-                extensions
-                    .iter()
-                    .find(|extension| extension.id == *id)
-                    .map(|extension| SharedString::from(extension.title)),
+            let extension = extensions.iter().find(|extension| extension.id == *id);
+            trail.push(
+                extension
+                    .and_then(crate::SettingsExtension::group)
+                    .unwrap_or("Application")
+                    .into(),
             );
+            trail.extend(extension.map(|extension| SharedString::from(extension.title)));
         }
         page => {
             trail.push("Application".into());
