@@ -3607,7 +3607,21 @@ mod tests {
 
     #[test]
     fn a_buffer_that_is_not_held_gets_no_id_or_buffer_change() {
-        let client = ChannelsClient::new().unwrap();
+        // Idle threads keep the runtime's asynchronous startup status from
+        // touching the model while this test checks the backlog.
+        let client = ChannelsClient::with_threads(
+            |_| {
+                std::thread::Builder::new()
+                    .name("idle-pump".to_owned())
+                    .spawn(|| {})
+            },
+            |_| {
+                std::thread::Builder::new()
+                    .name("idle-delivery".to_owned())
+                    .spawn(|| {})
+            },
+        )
+        .unwrap();
         let mut config = local_network_config(1);
         config.auto_connect = false;
         client.configure_networks(vec![config], vec![]).unwrap();
@@ -3621,6 +3635,7 @@ mod tests {
             .next()
             .unwrap()
             .generation;
+        let _ = client.inner.delivery.lock().unwrap().pending.take();
         let before = client.snapshot();
         super::process_updates(
             &client.inner,
@@ -3897,13 +3912,15 @@ mod tests {
 
     #[test]
     fn typing_is_not_a_snapshot_change() {
-        // An idle delivery thread never takes a recorded change, so an empty
-        // backlog proves nothing was recorded.
+        // Both threads are idle, so only this test applies updates: the
+        // runtime's asynchronous startup status can never race the check.
+        // An idle delivery thread also never takes a recorded change, so an
+        // empty backlog proves nothing was recorded.
         let client = ChannelsClient::with_threads(
-            |inner| {
+            |_| {
                 std::thread::Builder::new()
-                    .name("test-pump".to_owned())
-                    .spawn(move || super::run_pump(&inner))
+                    .name("idle-pump".to_owned())
+                    .spawn(|| {})
             },
             |_| {
                 std::thread::Builder::new()
@@ -3969,23 +3986,17 @@ mod tests {
             );
         }
         let _ = client.inner.delivery.lock().unwrap().pending.take();
-        super::wake_pump(&client.inner);
-        let deadline = Instant::now() + WAIT;
-        loop {
-            let expired = client
-                .inner
-                .model
-                .lock()
-                .unwrap()
-                .irc_state
-                .buffer(&key)
-                .is_none_or(|buffer| buffer.typing.is_empty());
-            if expired {
-                break;
-            }
-            assert!(Instant::now() < deadline, "typing never expired");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        // Drive the same pass the pump would run, without a live pump.
+        super::process_updates(&client.inner, Vec::new());
+        let expired = client
+            .inner
+            .model
+            .lock()
+            .unwrap()
+            .irc_state
+            .buffer(&key)
+            .is_none_or(|buffer| buffer.typing.is_empty());
+        assert!(expired, "typing never expired");
         assert!(
             client
                 .inner
