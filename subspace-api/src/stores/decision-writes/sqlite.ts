@@ -2,6 +2,7 @@ import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { decisionTextChanges, decisionTextValues } from "../../db/sqlite-decision-text";
 import * as sqlite from "../../db/sqlite-schema";
+import type { AnswerProvenanceInput } from "../../decision-choices";
 import type { Member } from "../../identity";
 import { recordAuditSqlite } from "../audit/sqlite";
 import { decisionApprovalReadsSqlite } from "../decision-access/sqlite";
@@ -348,7 +349,7 @@ export function changeDecisionSqlite(
   member: Member,
   reference: string,
   input: DecisionChange,
-  trustedChat?: "slack",
+  answerProvenance?: AnswerProvenanceInput,
 ) {
   return activity.withIssueActivity((tx, append) =>
     changeDecisionWith(
@@ -356,7 +357,7 @@ export function changeDecisionSqlite(
       member,
       reference,
       input,
-      trustedChat,
+      answerProvenance,
     ),
   );
 }

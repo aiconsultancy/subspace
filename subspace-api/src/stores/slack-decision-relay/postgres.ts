@@ -29,7 +29,9 @@ export function slackDecisionStorePostgres(db: EffectPgDatabase): SlackDecisionS
       }),
     answer: (member, decisionId, change) =>
       db.transaction((tx) =>
-        changeDecisionWith(decisionWritesPostgres(tx, member), member, decisionId, change, "slack"),
+        changeDecisionWith(decisionWritesPostgres(tx, member), member, decisionId, change, {
+          channel: "slack",
+        }),
       ),
   };
 }

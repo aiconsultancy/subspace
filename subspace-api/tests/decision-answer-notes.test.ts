@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
-import { DecisionChoices, resolveChoice } from "../src/decision-choices";
+import { DecisionChoices, resolveAnswerProvenance, resolveChoice } from "../src/decision-choices";
 import { type ApprovalReads, canAnswerDecisionWith } from "../src/stores/decision-access/policy";
 import { type DecisionJoin, decisionDto } from "../src/stores/decision-reads/contract";
 
@@ -222,6 +222,95 @@ describe("decision DTO answer notes", () => {
       choices: null,
       selectedOptionId: null,
       answerNotes: null,
+    });
+  });
+
+  test("returns the answer's provenance with the answer, and hides it with the approval", () => {
+    const answerProvenance = {
+      channel: "mcpAgent",
+      agentModel: "Claude Opus 5.5",
+      evidenceKind: "agentConversation",
+      evidenceReference: "Session 42",
+      evidenceExcerpt: "Keep the cache.",
+    } as const;
+    const row = {
+      ...answered,
+      decision: { ...answered.decision, answerProvenance },
+    } as unknown as DecisionJoin;
+    expect(decisionDto(row, [], new Map(), true).answerProvenance).toEqual(answerProvenance);
+    expect(decisionDto(row, [], new Map(), true, false).answerProvenance).toBeNull();
+  });
+});
+
+describe("decision answer provenance", () => {
+  const person = { agentRank: null, agentModel: null };
+  const captain = { agentRank: "captain", agentModel: "example-model" };
+  const irc = { kind: "ircMessage", reference: "msg-1" } as const;
+  const slack = { kind: "slackMessage", reference: "C0123/1700000000.000100" } as const;
+  const empty = { agentModel: null, evidenceKind: null, evidenceReference: null };
+  const derive = (...args: Parameters<typeof resolveAnswerProvenance>) =>
+    Effect.runPromise(resolveAnswerProvenance(...args));
+
+  test("derives Decisions, IRC or an agent's MCP session from the request", async () => {
+    expect(await derive({ ...person, source: "rest" }, undefined)).toEqual({
+      channel: "decisions",
+      ...empty,
+      evidenceExcerpt: null,
+    });
+    expect(await derive(person, irc)).toMatchObject({ channel: "irc" });
+    expect(await derive({ ...person, source: "mcp" }, undefined)).toMatchObject({
+      channel: "mcpAgent",
+      agentModel: null,
+    });
+    expect(await derive({ ...person, source: "mcp" }, irc)).toMatchObject({
+      channel: "mcpAgent",
+    });
+  });
+
+  test("lets a trusted server-side caller state the channel, model and evidence", async () => {
+    expect(await derive(person, slack, { channel: "slack" })).toMatchObject({ channel: "slack" });
+    expect(await derive({ ...person, source: "mcp" }, undefined, { channel: "mcpApp" })).toEqual({
+      channel: "mcpApp",
+      ...empty,
+      evidenceExcerpt: null,
+    });
+    expect(
+      await derive({ ...person, source: "mcp" }, undefined, {
+        channel: "mcpAgent",
+        agentModel: "Claude Opus 5.5",
+        evidenceKind: "agentConversation",
+        evidenceReference: "  Session 42  ",
+        evidenceExcerpt: "   ",
+      }),
+    ).toEqual({
+      channel: "mcpAgent",
+      agentModel: "Claude Opus 5.5",
+      evidenceKind: "agentConversation",
+      evidenceReference: "Session 42",
+      evidenceExcerpt: null,
+    });
+  });
+
+  test("records a fleet agent's registered model and refuses on-behalf details from it", async () => {
+    expect(await derive({ ...captain, source: "mcp" }, undefined, { channel: "mcpAgent" })).toEqual(
+      { channel: "mcpAgent", ...empty, agentModel: "example-model", evidenceExcerpt: null },
+    );
+    expect(await derive(captain, undefined)).toMatchObject({
+      channel: "decisions",
+      agentModel: "example-model",
+    });
+    expect(
+      await Effect.runPromise(
+        Effect.flip(
+          resolveAnswerProvenance(captain, undefined, {
+            channel: "mcpAgent",
+            agentModel: "Other model",
+          }),
+        ),
+      ),
+    ).toMatchObject({
+      status: 400,
+      detail: "A fleet agent answers as itself. Leave out on-behalf provenance.",
     });
   });
 });

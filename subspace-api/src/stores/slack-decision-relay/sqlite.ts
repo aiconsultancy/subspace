@@ -28,6 +28,6 @@ export function slackDecisionStoreSqlite(activity: SqliteIssueActivity): SlackDe
     decision: (member, reference) =>
       sqliteReadSnapshot(activity.db.transaction((tx) => getDecisionSqlite(tx, member, reference))),
     answer: (member, decisionId, change) =>
-      changeDecisionSqlite(activity, member, decisionId, change, "slack"),
+      changeDecisionSqlite(activity, member, decisionId, change, { channel: "slack" }),
   };
 }

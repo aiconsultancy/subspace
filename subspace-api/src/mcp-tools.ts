@@ -32,6 +32,7 @@ import { ChatUploadId, ChatUploadInput } from "./media-contract";
 import { Storage } from "./storage";
 import { TextPageInput, readTextPage } from "./text-page";
 import type { SelectedDatabase } from "./db/selected";
+import { OnBehalf } from "./decision-choices";
 import {
   changeDecision,
   CountQuery as DecisionCountQuery,
@@ -688,18 +689,24 @@ export const mcpTools = {
       changeDecision(member, decisionId, changes).pipe(Effect.map(redactDecisionComment)),
   ),
   subspace_set_decision_status: tool(
-    "Accept or reject a proposed decision.",
+    "Accept or reject a proposed decision at its current version. As a person's local agent, answer only when the person asked you to: put your model and version in onBehalf.agentModel and quote their words in onBehalf.evidenceExcerpt. The decision records that the answer came through an agent, with your model and evidence. A fleet agent answers as itself, without onBehalf.",
     false,
-    StatusChange.mapFields(({ selectedOptionId, revisionNotes, chatAnswerSource, version }) => ({
-      ...decision,
-      status: Schema.Literals(["accepted", "rejected"]),
-      selectedOptionId,
-      revisionNotes,
-      chatAnswerSource,
-      version,
-    })),
-    (member, { decisionId, ...input }) =>
-      changeDecision(member, decisionId, input).pipe(Effect.map(redactDecisionComment)),
+    StatusChange.mapFields(
+      ({ selectedOptionId, revisionNotes, chatAnswerSource, answerNotes, version }) => ({
+        ...decision,
+        status: Schema.Literals(["accepted", "rejected"]),
+        selectedOptionId,
+        revisionNotes,
+        chatAnswerSource,
+        answerNotes,
+        version,
+        onBehalf: Schema.optional(OnBehalf),
+      }),
+    ),
+    (member, { decisionId, onBehalf, ...input }) =>
+      changeDecision(member, decisionId, input, { ...onBehalf, channel: "mcpAgent" }).pipe(
+        Effect.map(redactDecisionComment),
+      ),
   ),
   subspace_withdraw_decision: tool(
     "Withdraw a pending proposal you recorded as an officer, or as an administrator. Supply its current version and a reason.",

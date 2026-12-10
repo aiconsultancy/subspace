@@ -86,6 +86,7 @@ function row(id: string, actor: Member, status: Row["decision"]["status"] = "pro
       withdrawalReason: null,
       chatExpiresAt: null,
       chatAnswerSource: null,
+      answerProvenance: null,
       tags: ["design"],
       madeByType: actor.agentRank ? "agent" : "human",
       madeByUserId: actor.agentRank ? null : actor.id,
@@ -285,4 +286,24 @@ test("counts validate the list's filters and ignore parameters the list would no
   }
   reply = { items: [], nextCursor: null };
   expect((await get("/decisions?unknown=1")).status).toBe(200);
+});
+
+test("a decision and its list item return the answer's provenance, null until answered", async () => {
+  const answerProvenance = {
+    channel: "mcpAgent",
+    agentModel: "Claude Opus 5.5",
+    evidenceKind: "agentConversation",
+    evidenceReference: "Session 42",
+    evidenceExcerpt: "Accept it.",
+  } as const;
+  const base = row("00000000-0000-4000-8000-000000000020", human, "accepted");
+  const answered = dto({ ...base, decision: { ...base.decision, answerProvenance } });
+  const proposed = dto(row("00000000-0000-4000-8000-000000000021", agent));
+  reply = answered;
+  expect(await (await get(`/decisions/${answered.id}`)).json()).toMatchObject({
+    answerProvenance,
+  });
+  reply = { items: [answered, proposed], nextCursor: null };
+  const body = (await (await get("/decisions")).json()) as { items: Record<string, unknown>[] };
+  expect(body.items.map((item) => item.answerProvenance)).toEqual([answerProvenance, null]);
 });

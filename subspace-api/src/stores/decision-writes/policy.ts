@@ -1,10 +1,12 @@
 import type { ApprovalProgress } from "../../human-approval-rules";
 import { Effect } from "effect";
 import {
+  type AnswerProvenanceInput,
   approvalTarget,
   approveDesign,
   approveDocument,
   requestDesignChanges,
+  resolveAnswerProvenance,
   resolveChoice,
   validateChoices,
 } from "../../decision-choices";
@@ -495,21 +497,26 @@ export function queueDocumentApprovalWith(
   });
 }
 
+/**
+ * Edits, answers or withdraws a decision. `answerProvenance` is for trusted server-side callers
+ * only, such as the Slack relay and the MCP tools, to state the channel they serve. Without it the
+ * channel is derived from the request.
+ */
 export function changeDecisionWith(
   store: DecisionWriteStore,
   member: Member,
   reference: string,
   input: DecisionChange,
-  trustedChat?: "slack",
+  answerProvenance?: AnswerProvenanceInput,
 ) {
   return Effect.gen(function* () {
     yield* store.lockIssues();
     const joined = yield* store.decision(reference);
     if (!joined) return yield* decisionMissingWith(store.authorisation, member, decisionNotFound);
     const writer = yield* store.authorisation.requireProjectWrite(member, joined.project);
-    const actor =
-      trustedChat === "slack" ? yield* store.authorisation.currentActor(writer) : writer;
-    if (trustedChat === "slack") {
+    const slack = answerProvenance?.channel === "slack";
+    const actor = slack ? yield* store.authorisation.currentActor(writer) : writer;
+    if (slack) {
       if (actor.agentRank)
         return yield* Effect.fail(problem(403, "The linked member is unavailable."));
     }
@@ -517,11 +524,7 @@ export function changeDecisionWith(
     const { id } = prior;
     if (member.agentRank && prior.recordedById !== member.id)
       return yield* Effect.fail(problem(403, "Agents can change decisions they recorded."));
-    if (
-      "chatAnswerSource" in input &&
-      input.chatAnswerSource?.kind === "slackMessage" &&
-      trustedChat !== "slack"
-    )
+    if ("chatAnswerSource" in input && input.chatAnswerSource?.kind === "slackMessage" && !slack)
       return yield* Effect.fail(problem(403, "Submit Slack answers through the Slack relay."));
     let status = "status" in input ? input.status : undefined;
     let progress: ApprovalProgress | null = null;
@@ -604,6 +607,10 @@ export function changeDecisionWith(
         },
       );
     }
+    const provenance =
+      "status" in input && input.status !== "withdrawn"
+        ? yield* resolveAnswerProvenance(actor, input.chatAnswerSource, answerProvenance)
+        : null;
     let resolution: Partial<
       Pick<DecisionRecord, "selectedOptionId" | "chatAnswerSource" | "answerNotes" | "choices">
     > =
@@ -770,7 +777,9 @@ export function changeDecisionWith(
       primaryIssueId,
       assigneeId: defaultAssigneeId ?? fields.assigneeId?.toLowerCase() ?? fields.assigneeId,
       humanResponseRequired: primaryIssueId || fields.assigneeId !== undefined ? true : undefined,
-      ...(status ? { status, ...statusFields(status, member.id) } : {}),
+      ...(status
+        ? { status, ...statusFields(status, member.id), answerProvenance: provenance }
+        : {}),
       ...resolution,
       ...attribution,
       approvalProgress: "status" in input ? progress : undefined,
@@ -784,6 +793,7 @@ export function changeDecisionWith(
     yield* auditDecision(store, result, status ? "decisionStatusChanged" : "decisionUpdated", {
       fields: changedFields,
       ...(vote && progress ? { approvalVote: vote, ruleVersion: progress.ruleVersion } : {}),
+      ...(provenance ? { answerProvenance: provenance } : {}),
     });
     const links = issueIds ?? (yield* store.linkedIssueIds(id));
     yield* notifyDecision(

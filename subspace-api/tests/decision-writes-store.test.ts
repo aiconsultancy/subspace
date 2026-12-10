@@ -9,6 +9,7 @@ import {
   supersedePendingApprovals,
 } from "../src/decisions";
 import { Database, databaseLayer } from "../src/db";
+import type { AnswerProvenanceInput } from "../src/decision-choices";
 import { SelectedDatabase } from "../src/db/selected";
 import type { SqliteDatabase } from "../src/db/sqlite";
 import { issueTextValues, workflowStateNameValues } from "../src/db/sqlite-issue-text";
@@ -64,6 +65,7 @@ type Backend = {
     member: Member,
     reference: string,
     input: DecisionChange,
+    answerProvenance?: AnswerProvenanceInput,
   ) => Effect.Effect<DecisionDto, unknown>;
   readonly queue: (
     member: Member,
@@ -475,8 +477,8 @@ function sqliteBackend(db: SqliteDatabase, published: string[]): Backend {
     member: (userId, source = "rest") => load(userId, source),
     create: (member, input) =>
       createDecision(member, input).pipe(Effect.provideService(SelectedDatabase, selected)),
-    change: (member, reference, input) =>
-      changeDecision(member, reference, input).pipe(
+    change: (member, reference, input, answerProvenance) =>
+      changeDecision(member, reference, input, answerProvenance).pipe(
         Effect.provideService(SelectedDatabase, selected),
       ),
     queue: (member, projectId, document) =>
@@ -645,8 +647,8 @@ function postgresBackend(db: PgDb): Backend {
     member: (userId, source = "rest") => load(userId, source),
     create: (member, input) =>
       createDecision(member, input).pipe(Effect.provideService(SelectedDatabase, selected)),
-    change: (member, reference, input) =>
-      changeDecision(member, reference, input).pipe(
+    change: (member, reference, input, answerProvenance) =>
+      changeDecision(member, reference, input, answerProvenance).pipe(
         Effect.provideService(SelectedDatabase, selected),
       ),
     queue: (member, projectId, document) =>
@@ -1303,6 +1305,144 @@ function contract(harness: Harness) {
           status: "rejected",
           rejectedByUserId: ids.owner,
         });
+      }),
+    ));
+
+  test("records each answer's channel, agent model and evidence with the outcome, revision and audit", () =>
+    harness((b) =>
+      Effect.gen(function* () {
+        const owner = yield* b.member(ids.owner);
+        const ownerAgent = yield* b.member(ids.owner, "mcp");
+        const captain = yield* b.member(ids.captain);
+        const mcpCaptain = yield* b.member(ids.captain, "mcp");
+        const none = { agentModel: null, evidenceKind: null, evidenceReference: null };
+        const plain = (title: string) => b.create(captain, proposal({ title }));
+        const answered = (decision: DecisionDto) =>
+          b.decision(decision.id).pipe(Effect.map((current) => current.answerProvenance));
+
+        const direct = yield* plain("Answer in Decisions");
+        expect(direct.answerProvenance).toBeNull();
+        expect(
+          (yield* b.change(owner, direct.id, { status: "accepted", version: 1 })).answerProvenance,
+        ).toEqual({ channel: "decisions", ...none, evidenceExcerpt: null });
+        expect(yield* answered(direct)).toEqual({
+          channel: "decisions",
+          ...none,
+          evidenceExcerpt: null,
+        });
+
+        const chat = yield* b.create(captain, { ...choicesProposal, chatAnswerWindowMinutes: 15 });
+        yield* b.change(owner, chat.id, {
+          status: "accepted",
+          selectedOptionId: "pilot",
+          chatAnswerSource: { kind: "ircMessage", reference: "msg-7" },
+          version: 1,
+        });
+        expect(yield* answered(chat)).toEqual({ channel: "irc", ...none, evidenceExcerpt: null });
+
+        const unstated = yield* plain("Answer through an agent without on-behalf details");
+        yield* b.change(ownerAgent, unstated.id, { status: "rejected", version: 1 });
+        expect(yield* answered(unstated)).toEqual({
+          channel: "mcpAgent",
+          ...none,
+          evidenceExcerpt: null,
+        });
+
+        const choice = yield* b.create(captain, choicesProposal);
+        const onBehalf = {
+          channel: "mcpAgent",
+          agentModel: "Claude Opus 5.5",
+          evidenceKind: "agentConversation",
+          evidenceReference: "  Session 2026-12-10  ",
+          evidenceExcerpt: "  Go with all routes.  ",
+        } as const;
+        expect(
+          yield* Effect.flip(
+            b.change(ownerAgent, choice.id, { status: "accepted", version: 1 }, onBehalf),
+          ),
+        ).toMatchObject({ status: 400, detail: "Choose an option to accept this proposal." });
+        expect(yield* answered(choice)).toBeNull();
+        const agentAnswer = yield* b.change(
+          ownerAgent,
+          choice.id,
+          { status: "accepted", selectedOptionId: "all", version: 1 },
+          onBehalf,
+        );
+        const recorded = {
+          channel: "mcpAgent",
+          agentModel: "Claude Opus 5.5",
+          evidenceKind: "agentConversation",
+          evidenceReference: "Session 2026-12-10",
+          evidenceExcerpt: "Go with all routes.",
+        } as const;
+        expect(agentAnswer).toMatchObject({
+          status: "accepted",
+          selectedOptionId: "all",
+          acceptedByUserId: ids.owner,
+          madeBy: { userId: ids.owner, kind: "human" },
+          answerProvenance: recorded,
+        });
+        expect(yield* answered(choice)).toEqual(recorded);
+        const snapshots = (yield* b.snapshots(choice.id)) as { answerProvenance?: unknown }[];
+        expect(snapshots.map((snapshot) => snapshot.answerProvenance)).toEqual([null, recorded]);
+        expect(yield* b.statusAudits(choice.id)).toEqual([
+          expect.objectContaining({ answerProvenance: recorded }),
+        ]);
+        expect(yield* b.revisions(choice.id)).toEqual([
+          { number: 1, changedFields: ["created"] },
+          { number: 2, changedFields: ["status", "selectedOptionId", "madeBy"] },
+        ]);
+
+        const card = yield* plain("Answer from the card");
+        yield* b.change(
+          ownerAgent,
+          card.id,
+          { status: "accepted", version: 1 },
+          {
+            channel: "mcpApp",
+          },
+        );
+        expect(yield* answered(card)).toEqual({
+          channel: "mcpApp",
+          ...none,
+          evidenceExcerpt: null,
+        });
+
+        const own = yield* plain("Settle the captain's own legacy proposal");
+        yield* b.markLegacyProposal(own.id);
+        expect(
+          yield* Effect.flip(
+            b.change(mcpCaptain, own.id, { status: "accepted", version: 1 }, onBehalf),
+          ),
+        ).toMatchObject({
+          status: 400,
+          detail: "A fleet agent answers as itself. Leave out on-behalf provenance.",
+        });
+        expect(yield* answered(own)).toBeNull();
+        yield* b.change(
+          mcpCaptain,
+          own.id,
+          { status: "accepted", version: 1 },
+          {
+            channel: "mcpAgent",
+          },
+        );
+        expect(yield* answered(own)).toEqual({
+          channel: "mcpAgent",
+          ...none,
+          agentModel: "example-model",
+          evidenceExcerpt: null,
+        });
+
+        const edited = yield* plain("Edit before answering");
+        yield* b.change(owner, edited.id, { title: "Edited before answering", version: 1 });
+        expect(yield* answered(edited)).toBeNull();
+        yield* b.change(owner, edited.id, {
+          status: "withdrawn",
+          withdrawalReason: "No longer needed.",
+          version: 2,
+        });
+        expect(yield* answered(edited)).toBeNull();
       }),
     ));
 

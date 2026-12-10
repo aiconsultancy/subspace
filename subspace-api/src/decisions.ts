@@ -1,7 +1,13 @@
 import { ApprovalProgress } from "./human-approval-rules";
 import { Effect, Schema, SchemaGetter } from "effect";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
-import { ChatAnswerSource, ChoiceResolutionFields, DecisionChoices } from "./decision-choices";
+import {
+  AnswerProvenance,
+  type AnswerProvenanceInput,
+  ChatAnswerSource,
+  ChoiceResolutionFields,
+  DecisionChoices,
+} from "./decision-choices";
 import { onBackend } from "./db/selected";
 import { sqliteReadSnapshot } from "./db/sqlite";
 import { AgentRank, CurrentMember, type Member } from "./identity";
@@ -100,6 +106,7 @@ const Decision = Schema.Struct({
   assignee: Schema.optional(Schema.NullOr(DecisionMember)),
   primaryIssueId: Schema.optional(Schema.NullOr(Uuid)),
   answerNotes: NullableString,
+  answerProvenance: Schema.optional(Schema.NullOr(AnswerProvenance)),
   decidedOn: DateOnly,
   projectId: Uuid,
   projectKey: Ref,
@@ -367,11 +374,18 @@ export function supersedePendingApprovals(
   });
 }
 
+/**
+ * Edits, answers or withdraws a decision. A trusted server-side caller, such as an MCP tool or the
+ * Slack relay, passes `answerProvenance` to state the channel it serves and, for a person's agent,
+ * the agent's model and evidence. Never pass a value decoded from a client's request body.
+ * Without it, an answer records `mcpAgent` for an MCP request, `irc` for an IRC chat answer
+ * source and `decisions` otherwise.
+ */
 export function changeDecision(
   member: Member,
   reference: string,
   input: typeof DecisionEdit.Type | typeof StatusChange.Type,
-  trustedChat?: "slack",
+  answerProvenance?: AnswerProvenanceInput,
 ) {
   return onBackend({
     postgres: (db) =>
@@ -381,10 +395,11 @@ export function changeDecision(
           member,
           reference,
           input,
-          trustedChat,
+          answerProvenance,
         ),
       ),
-    sqlite: (activity) => changeDecisionSqlite(activity, member, reference, input, trustedChat),
+    sqlite: (activity) =>
+      changeDecisionSqlite(activity, member, reference, input, answerProvenance),
   });
 }
 
@@ -424,6 +439,7 @@ function getRevision(member: Member, id: string, revisionId: string) {
       revision: yield* decodeRevision(result.revision),
       snapshot: yield* Schema.decodeUnknownEffect(Detail)({
         answerNotes: null,
+        answerProvenance: null,
         ...(result.snapshot as object),
         canAnswer: false,
         canReassign: false,
