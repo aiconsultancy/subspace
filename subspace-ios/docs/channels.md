@@ -5,12 +5,42 @@ Requirement coverage: REQ-07 and REQ-08.
 The shared Rust core (`subspace-mobile-core::channels`) exposes `ChannelsClient`
 and `ChannelsObserver` through UniFFI over `subspace-client-irc` and
 `subspace-irc-core`. `ChannelsClient` owns a dedicated tokio-backed IRC
-runtime and delivers `ChannelsSnapshot` updates (networks, buffers with unread
-and mention counts, markup-rendered `IrcStyledRun` transcript lines and
-reactions) to `ChannelsObserver`. Only its pump thread delivers snapshots, in
-order, including the first one for a new observer; Swift callers must hop to
-`@MainActor` before updating UI state. Creating a `ChannelsClient` throws
-`RuntimeUnavailable` if its pump thread cannot start. `NetworkPath.ExistingNetwork` maps to
+runtime.
+
+## Snapshot, changes and lines
+
+`ChannelsSnapshot` carries networks and buffer metadata only: topic, joined
+state, unread and mention counts, members, the newest line sequence and the
+history state. It never holds transcript lines. Call `snapshot()` for it.
+
+`ChannelsObserver.on_change` receives coalesced `ChannelsChange` values:
+
+- `reload` means the client dropped coalesced detail. Fetch `snapshot()` and
+  every visible `lines()` window again instead of applying the change.
+- `state_changed` means the snapshot is stale, including unread and mention
+  counts.
+- `buffers` names the buffers whose lines changed and each one's newest line
+  sequence. Intermediate entries for a buffer are coalesced, so the newest
+  sequence wins.
+
+`lines(buffer, anchor, limit)` returns a window of styled `IrcTranscriptLine`
+values with markup runs and reactions, ascending by sequence. `anchor` is
+`newest` for the latest lines, `before: seq` to page older history, or
+`after: seq` to catch up from a sequence already held. `limit` is capped at
+500. Fetching a window on demand keeps the cost proportional to what the UI
+shows rather than to a buffer's retained history.
+
+Callbacks run in order on one delivery thread, never on the caller's thread
+and never on the main thread; Swift callers must hop to `@MainActor` before
+updating UI state. Reduction never waits for a callback: a slow observer only
+delays later callbacks, and its pending changes coalesce so the latest one
+wins. The client bounds that backlog by buffer count; beyond it, it sends a
+`reload` instead of the details. Registering an observer delivers a `reload`
+so it starts from current state, and shutdown stops delivery. Never use
+`DispatchQueue.main.sync` from a callback: the main thread may join the
+delivery thread on final release. Observers must not strongly retain their
+`ChannelsClient`. Creating a `ChannelsClient` throws `RuntimeUnavailable` if
+its runtime or either of its threads cannot start. `NetworkPath.ExistingNetwork` maps to
 direct networking; `NetworkPath.Embedded` is rejected until embedded proxy
 routing is wired.
 

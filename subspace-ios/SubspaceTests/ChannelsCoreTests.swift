@@ -93,19 +93,12 @@ final class ChannelsCoreTests: XCTestCase {
         let client = try ChannelsClient()
         defer { client.shutdown() }
 
-        let receivedLine = expectation(description: "Observer receives formatted line and reaction")
-        let observer = RecordingObserver { snapshot in
-            guard let channel = snapshot.buffers.first(where: {
-                $0.key.networkId == "local" && $0.key.target == .channel(name: "#general")
-            }) else {
-                return false
-            }
-            guard let line = channel.lines.first(where: { $0.msgid == "msg-1" }) else {
-                return false
-            }
-            return !line.reactions.isEmpty
+        let channelKey = IrcBufferKey(networkId: "local", target: .channel(name: "#general"))
+        let changed = expectation(description: "Observer reports changed buffers")
+        let observer = RecordingObserver { change in
+            !change.buffers.isEmpty
         } onMatch: {
-            receivedLine.fulfill()
+            changed.fulfill()
         }
         client.setObserver(observer: observer)
 
@@ -128,24 +121,38 @@ final class ChannelsCoreTests: XCTestCase {
         )
         try client.configureNetworks(configs: [config], highlights: [])
 
-        await fulfillment(of: [receivedLine], timeout: 5.0)
+        await fulfillment(of: [changed], timeout: 5.0)
 
-        let snapshot = client.snapshot()
-        let channel = try XCTUnwrap(snapshot.buffers.first(where: {
-            $0.key.networkId == "local" && $0.key.target == .channel(name: "#general")
-        }))
-        XCTAssertTrue(channel.joined)
-        XCTAssertEqual(channel.unreadCount, 1)
-        XCTAssertEqual(channel.mentionCount, 1)
-
-        let line = try XCTUnwrap(channel.lines.first(where: { $0.msgid == "msg-1" }))
+        let channel = try await waitForBuffer(client, target: .channel(name: "#general"))
+        let lines = try await waitForLines(client, buffer: channelKey) { lines in
+            lines.contains { $0.msgid == "msg-1" && !$0.reactions.isEmpty }
+        }
+        let line = try XCTUnwrap(lines.first(where: { $0.msgid == "msg-1" }))
         XCTAssertEqual(line.plainText, "Hello @ada bold")
         XCTAssertTrue(line.runs.contains(where: { $0.text == "bold" && $0.bold }))
         XCTAssertEqual(line.reactions.first?.reaction, "👍")
         XCTAssertEqual(line.reactions.first?.count, 1)
 
+        let older = try client.lines(
+            buffer: channelKey,
+            anchor: .before(seq: line.seq),
+            limit: 50
+        )
+        XCTAssertTrue(older.allSatisfy { $0.seq < line.seq })
+        let newer = try client.lines(buffer: channelKey, anchor: .after(seq: line.seq), limit: 50)
+        XCTAssertTrue(newer.allSatisfy { $0.seq > line.seq })
+        XCTAssertTrue(try client.lines(buffer: channelKey, anchor: .newest, limit: 0).isEmpty)
+
+        let snapshot = client.snapshot()
+        let state = try XCTUnwrap(snapshot.buffers.first(where: { $0.key == channelKey }))
+        XCTAssertTrue(channel.joined)
+        XCTAssertTrue(state.joined)
+        XCTAssertEqual(state.unreadCount, 1)
+        XCTAssertEqual(state.mentionCount, 1)
+        XCTAssertGreaterThanOrEqual(state.newestSeq, line.seq)
+
         let outcome = try await client.sendMessage(
-            buffer: IrcBufferKey(networkId: "local", target: .channel(name: "#general")),
+            buffer: channelKey,
             text: "hi from ios",
             replyTo: nil
         )
@@ -153,22 +160,23 @@ final class ChannelsCoreTests: XCTestCase {
         XCTAssertTrue(server.waitForLine("PRIVMSG #general :hi from ios", timeout: 5.0))
     }
 
-    func testDroppingClientWithoutShutdownClosesConnection() throws {
+    func testRegisteringAnObserverAsksItToReload() async {
+        let client = try? ChannelsClient()
+        defer { client?.shutdown() }
+
+        let reloaded = expectation(description: "Observer starts from current state")
+        let observer = RecordingObserver { change in change.reload } onMatch: {
+            reloaded.fulfill()
+        }
+        client?.setObserver(observer: observer)
+        await fulfillment(of: [reloaded], timeout: 5.0)
+    }
+
+    func testDroppingClientWithoutShutdownClosesConnection() async throws {
         let server = try FakeIrcServer()
         defer { server.stop() }
 
-        let connected = expectation(description: "Client connects before being released")
         var client: ChannelsClient? = try ChannelsClient()
-        let observer = RecordingObserver { snapshot in
-            snapshot.networks.contains { net in
-                guard net.id == "local", case .connected = net.status else { return false }
-                return true
-            }
-        } onMatch: {
-            connected.fulfill()
-        }
-        client?.setObserver(observer: observer)
-
         let config = IrcNetworkConfig(
             id: "local",
             name: "Local",
@@ -187,7 +195,14 @@ final class ChannelsCoreTests: XCTestCase {
             path: .existingNetwork
         )
         try client?.configureNetworks(configs: [config], highlights: [])
-        wait(for: [connected], timeout: 5.0)
+
+        let connected = try await waitForSnapshot(client!) { snapshot in
+            snapshot.networks.contains { net in
+                guard net.id == "local", case .connected = net.status else { return false }
+                return true
+            }
+        }
+        XCTAssertTrue(connected)
 
         // Release the last reference without calling `shutdown()`.
         client = nil
@@ -195,20 +210,21 @@ final class ChannelsCoreTests: XCTestCase {
         XCTAssertTrue(server.waitForDisconnect(timeout: 5.0))
     }
 
-    func testShutdownFromOnSnapshotOnPumpThreadStopsWithoutCrash() async throws {
+    func testShutdownFromOnChangeOnDeliveryThreadStopsWithoutCrash() async throws {
         let server = try FakeIrcServer()
         defer { server.stop() }
 
         let client = try ChannelsClient()
-        let shutDownOnConnect = expectation(description: "Observer calls shutdown from onSnapshot")
-        let observer = RecordingObserver { snapshot in
-            snapshot.networks.contains { net in
+        let shutDown = expectation(description: "Observer calls shutdown from onChange")
+        let observer = RecordingObserver { [weak client] change in
+            guard !change.reload, let client else { return false }
+            return client.snapshot().networks.contains { net in
                 guard net.id == "local", case .connected = net.status else { return false }
                 return true
             }
         } onMatch: { [weak client] in
             client?.shutdown()
-            shutDownOnConnect.fulfill()
+            shutDown.fulfill()
         }
         client.setObserver(observer: observer)
 
@@ -230,7 +246,7 @@ final class ChannelsCoreTests: XCTestCase {
             path: .existingNetwork
         )
         try client.configureNetworks(configs: [config], highlights: [])
-        await fulfillment(of: [shutDownOnConnect], timeout: 5.0)
+        await fulfillment(of: [shutDown], timeout: 5.0)
 
         XCTAssertTrue(server.waitForDisconnect(timeout: 5.0))
         do {
@@ -250,20 +266,69 @@ final class ChannelsCoreTests: XCTestCase {
     }
 }
 
+private func waitForLines(
+    _ client: ChannelsClient,
+    buffer: IrcBufferKey,
+    timeout: TimeInterval = 5.0,
+    _ predicate: ([IrcTranscriptLine]) -> Bool
+) async throws -> [IrcTranscriptLine] {
+    let deadline = Date().addingTimeInterval(timeout)
+    while Date() < deadline {
+        let lines = try client.lines(buffer: buffer, anchor: .newest, limit: 50)
+        if predicate(lines) {
+            return lines
+        }
+        try await Task.sleep(nanoseconds: 50_000_000)
+    }
+    XCTFail("Timed out waiting for transcript lines")
+    return []
+}
+
+private func waitForBuffer(
+    _ client: ChannelsClient,
+    target: IrcTarget,
+    timeout: TimeInterval = 5.0
+) async throws -> IrcBufferState {
+    let deadline = Date().addingTimeInterval(timeout)
+    while Date() < deadline {
+        if let buffer = client.snapshot().buffers.first(where: { $0.key.target == target }) {
+            return buffer
+        }
+        try await Task.sleep(nanoseconds: 50_000_000)
+    }
+    XCTFail("Timed out waiting for buffer \(target)")
+    throw ChannelsError.BufferNotFound
+}
+
+private func waitForSnapshot(
+    _ client: ChannelsClient,
+    timeout: TimeInterval = 5.0,
+    _ predicate: (ChannelsSnapshot) -> Bool
+) async throws -> Bool {
+    let deadline = Date().addingTimeInterval(timeout)
+    while Date() < deadline {
+        if predicate(client.snapshot()) {
+            return true
+        }
+        try await Task.sleep(nanoseconds: 50_000_000)
+    }
+    return false
+}
+
 private final class RecordingObserver: ChannelsObserver, @unchecked Sendable {
     private let lock = NSLock()
-    private let predicate: (ChannelsSnapshot) -> Bool
+    private let predicate: (ChannelsChange) -> Bool
     private let onMatch: () -> Void
     private var matched = false
 
-    init(predicate: @escaping (ChannelsSnapshot) -> Bool, onMatch: @escaping () -> Void) {
+    init(predicate: @escaping (ChannelsChange) -> Bool, onMatch: @escaping () -> Void) {
         self.predicate = predicate
         self.onMatch = onMatch
     }
 
-    func onSnapshot(snapshot: ChannelsSnapshot) {
+    func onChange(change: ChannelsChange) {
         lock.lock()
-        let shouldFulfill = !matched && predicate(snapshot)
+        let shouldFulfill = !matched && predicate(change)
         if shouldFulfill {
             matched = true
         }
