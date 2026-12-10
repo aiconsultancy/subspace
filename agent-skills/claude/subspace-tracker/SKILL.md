@@ -205,6 +205,27 @@ token), `subspace_archive_issue`, `subspace_unarchive_issue`,
   that belong to no fleet; elsewhere it receives 403 and nothing changes.
   Commenting on another fleet's issues is allowed.
 
+## Show work to the person
+
+This applies to a person's local agent (`kind: "human"`). A fleet agent has
+no person to show work to and does not call `subspace_show`.
+
+Once you have found what the person asked about, call `subspace_show` with
+the matching `view`, so a host that renders MCP Apps shows it as a card:
+
+| The person asked about | `view` and its fields |
+| --- | --- |
+| One issue | `issue`, with `issue` as for `subspace_get_issue` |
+| Their queue | `queue`, with optional `limit` and `cursor` |
+| A set of issues | `issues`, with `filters` as for `subspace_list_issues` |
+| One decision | `decision`, with `decisionId` |
+| A set of decisions | `decisions`, with `filters` as for `subspace_list_decisions` |
+
+`subspace_show` only reads, with the person's own access, and takes a
+selector, never titles, text or outcomes. In a terminal, or any host that
+does not render views, its short text result is enough. Call it for what the
+person asked to see, not for your own background reads, searches or checks.
+
 ## Take over a captain-assigned issue locally
 
 Use this route when the human operator explicitly takes over the work and
@@ -333,8 +354,9 @@ the tracker when the choice applies to the whole work stream.
   decision with its current version in `changes`. Use
   `subspace_set_decision_status` with the version and authority needed to
   accept or reject it. For decisions reserved for people, follow the human
-  approval procedure below. To replace an accepted decision,
-  log a proposed decision in the same project with `supersedesId` set to the
+  approval procedure below; a person's local agent answering at the person's
+  request follows Answer a decision for the person. To replace an accepted
+  decision, log a proposed decision in the same project with `supersedesId` set to the
   predecessor's UUID. After authorised acceptance, read both records and
   verify the predecessor is superseded. Read the immutable history with
   `subspace_list_decision_revisions`.
@@ -416,6 +438,45 @@ originating IRC channel. If you cannot post there, use your ship channel.
 When you can only reply to the outcome DM, include the decision reference
 there. Also acknowledge receipt when the outcome needs no follow-up work.
 <!-- human-decisions:end -->
+
+## Answer a decision for the person
+
+A person can answer a proposed decision in Decisions, with the chat controls
+in Channels or Slack, in the decision card that `subspace_show` draws, or by
+asking their local agent. A person answering in the card needs nothing from
+you: the card records the answer as theirs. `subspace_answer_decision` is
+the card's own tool; never call it yourself.
+
+As a person's local agent (`kind: "human"`), answer a decision only when the
+person explicitly asks you to in this conversation, such as "accept option A
+for me" or "reject D-00042-EXA". Never answer on your own initiative, because
+of a recommendation, or from a general or earlier instruction, and never
+answer a decision assigned to someone else. A fleet agent never answers for
+a person, and its rules for decisions that need a person are unchanged.
+
+1. Read the decision with `subspace_get_decision`. Check that it is still
+   proposed, that it is assigned to the person or open to eligible people,
+   and which outcome and option the person chose. If the decision, the
+   outcome or the option is unclear, ask rather than guess.
+2. Call `subspace_set_decision_status` with the current `version`, `status`
+   (`accepted` or `rejected`), `selectedOptionId` for a proposal with options,
+   the person's notes in `answerNotes` (or `revisionNotes` for a document
+   change request), and `onBehalf`:
+
+   ```json
+   {
+     "agentModel": "<your exact model and version>",
+     "evidenceKind": "agentConversation",
+     "evidenceExcerpt": "<the person's words, quoted>"
+   }
+   ```
+
+   Add `evidenceReference`, such as the session or thread, when you have one.
+   Notes you write start with the on-behalf marker, as all your text does.
+3. A 409 means the decision changed. Read it again and check with the person
+   before answering the new version.
+4. Tell the person what you recorded. The decision returns the channel, your
+   model and their words as its `answerProvenance`.
 
 ## Documents, reviews and media
 
