@@ -51,26 +51,26 @@ impl TlsDestination {
 /// read. Without one, the connection is drained until the client closes it.
 // qual:api — the client tests use this fixture as their TLS destination.
 pub async fn tls_destination(host: &str, reply: Option<&'static [u8]>) -> TlsDestination {
-    start(host, reply, false, false, false, false).await
+    start(host, reply, false, false, Chain::Leaf).await
 }
 
 /// A loopback IPv6 destination for direct connection tests.
 // qual:test_helper
 pub async fn tls_destination_ipv6(host: &str) -> TlsDestination {
-    start(host, None, false, true, false, false).await
+    start(host, None, false, true, Chain::Leaf).await
 }
 
 /// A destination that sends its self-signed root as part of the TLS chain.
 // qual:test_helper
 pub async fn tls_destination_with_root(host: &str, reply: Option<&'static [u8]>) -> TlsDestination {
-    start(host, reply, false, false, true, false).await
+    start(host, reply, false, false, Chain::WithRoot).await
 }
 
 /// Like [`tls_destination`], but after its `reply` the server keeps the
 /// connection open and sends nothing more, as a stalled stream would.
 // qual:api — the update stream test needs a server that goes silent.
 pub async fn tls_destination_stalling(host: &str, reply: &'static [u8]) -> TlsDestination {
-    start(host, Some(reply), true, false, false, false).await
+    start(host, Some(reply), true, false, Chain::Leaf).await
 }
 
 /// A destination that presents its self-signed root, but a leaf another CA
@@ -80,7 +80,7 @@ pub async fn tls_destination_with_foreign_leaf(
     host: &str,
     reply: Option<&'static [u8]>,
 ) -> TlsDestination {
-    start(host, reply, false, false, true, true).await
+    start(host, reply, false, false, Chain::ForeignLeaf).await
 }
 
 /// Like [`tls_destination_stalling`], but the chain includes the
@@ -90,7 +90,7 @@ pub async fn tls_destination_stalling_with_root(
     host: &str,
     reply: &'static [u8],
 ) -> TlsDestination {
-    start(host, Some(reply), true, false, true, false).await
+    start(host, Some(reply), true, false, Chain::WithRoot).await
 }
 
 // qual:allow(complexity, error_handling) reason: "Fixture setup panics on a bad harness, and it runs only in tests."
@@ -99,10 +99,9 @@ async fn start(
     reply: Option<&'static [u8]>,
     hold: bool,
     ipv6: bool,
-    send_root: bool,
-    foreign_leaf: bool,
+    chain: Chain,
 ) -> TlsDestination {
-    let (ca_pem, ca_der, leaf_der, acceptor) = tls_acceptor(host, send_root, foreign_leaf);
+    let (ca_pem, ca_der, leaf_der, acceptor) = tls_acceptor(host, chain);
     let bind = if ipv6 { "[::1]:0" } else { "127.0.0.1:0" };
     let listener = TcpListener::bind(bind).await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -128,6 +127,15 @@ async fn start(
     }
 }
 
+/// What a test server presents: its leaf alone, the leaf and its self-signed
+/// root, or the root with a leaf another CA issued.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Chain {
+    Leaf,
+    WithRoot,
+    ForeignLeaf,
+}
+
 /// A test certificate authority: its key and the parameters it issues with.
 fn authority() -> (rcgen::KeyPair, rcgen::CertificateParams) {
     let key = rcgen::KeyPair::generate().unwrap();
@@ -139,8 +147,7 @@ fn authority() -> (rcgen::KeyPair, rcgen::CertificateParams) {
 // qual:allow(complexity, error_handling) reason: "Fixture setup panics on a bad harness, and it runs only in tests."
 fn tls_acceptor(
     host: &str,
-    send_root: bool,
-    foreign_leaf: bool,
+    chain: Chain,
 ) -> (
     String,
     CertificateDer<'static>,
@@ -149,7 +156,7 @@ fn tls_acceptor(
 ) {
     let (ca_key, ca_params) = authority();
     let ca = ca_params.self_signed(&ca_key).unwrap();
-    let (signer_key, signer_params) = if foreign_leaf {
+    let (signer_key, signer_params) = if chain == Chain::ForeignLeaf {
         authority()
     } else {
         (ca_key, ca_params)
@@ -161,9 +168,9 @@ fn tls_acceptor(
         .signed_by(&leaf_key, &issuer)
         .unwrap();
     let key = PrivateKeyDer::try_from(leaf_key.serialize_der()).unwrap();
-    let mut chain = vec![leaf.der().clone()];
-    if send_root {
-        chain.push(ca.der().clone());
+    let mut presented = vec![leaf.der().clone()];
+    if chain != Chain::Leaf {
+        presented.push(ca.der().clone());
     }
     let config = rustls::ServerConfig::builder_with_provider(Arc::new(
         rustls::crypto::aws_lc_rs::default_provider(),
@@ -171,7 +178,7 @@ fn tls_acceptor(
     .with_safe_default_protocol_versions()
     .unwrap()
     .with_no_client_auth()
-    .with_single_cert(chain, key)
+    .with_single_cert(presented, key)
     .unwrap();
     (
         ca.pem(),
