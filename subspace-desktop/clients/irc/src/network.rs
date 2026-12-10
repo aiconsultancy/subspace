@@ -43,13 +43,16 @@ pub(crate) enum NetCommand {
     Shutdown,
 }
 
-/// Everything reported to owners, in order: events and reaction updates.
+/// One update for owners, with the owner's generation for the network
+/// that produced it.
 #[derive(Clone)]
 pub(crate) struct QueuedUpdate {
     pub generation: Option<u64>,
     pub update: Update,
 }
 
+/// Everything reported to owners, in order: events and reaction updates.
+/// The second field is the generation this sink stamps on its updates.
 #[derive(Clone, Default)]
 pub(crate) struct EventSink(pub Arc<Mutex<VecDeque<QueuedUpdate>>>, pub Option<u64>);
 
