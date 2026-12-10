@@ -393,6 +393,43 @@ final class NetworkModeTests: XCTestCase {
     }
 
     @MainActor
+    func testRefusedEmbeddedRefreshesNodeState() async {
+        let node = FakeEmbeddedNode(initialJoined: true)
+        let controller = NetworkController(
+            store: UserDefaultsNetworkModeStore(defaults: defaults, key: "mode"),
+            embeddedNode: node,
+            prober: StubProber(outcomes: [:]),
+            pathMonitor: FakeNetworkPathMonitor()
+        )
+        await controller.refresh()
+        XCTAssertTrue(controller.isNodeJoined)
+
+        await node.leave()
+        await controller.selectMode(.embedded)
+        XCTAssertEqual(controller.requestedMode, .automatic)
+        XCTAssertNotNil(controller.lastError)
+        XCTAssertFalse(controller.isNodeJoined)
+        XCTAssertEqual(controller.nodeState, .notJoined)
+        controller.stopMonitoring()
+    }
+
+    @MainActor
+    func testFailedLeaveRefreshesNodeState() async {
+        let controller = NetworkController(
+            store: UserDefaultsNetworkModeStore(defaults: defaults, key: "mode"),
+            embeddedNode: FailingLeaveNode(),
+            prober: StubProber(outcomes: [:]),
+            pathMonitor: FakeNetworkPathMonitor()
+        )
+        XCTAssertEqual(controller.membership, .notJoined)
+        await controller.leaveTailnet()
+        XCTAssertNotNil(controller.lastError)
+        XCTAssertEqual(controller.membership, .joined)
+        XCTAssertEqual(controller.nodeState, .joined)
+        controller.stopMonitoring()
+    }
+
+    @MainActor
     func testStaleRecheckDoesNotOverrideSwitchToExistingNetwork() async throws {
         let store = UserDefaultsNetworkModeStore(defaults: defaults, key: "mode")
         let node = FakeEmbeddedNode(initialJoined: true)

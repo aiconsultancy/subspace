@@ -137,6 +137,7 @@ final class NetworkController: NetworkServiceProtocol {
             guard intentGeneration == currentIntent else { return }
             if snapshot.state != .joined || snapshot.endpoint == nil {
                 lastError = "Embedded mode is available only after joining the tailnet."
+                await refresh()
                 return
             }
         }
@@ -166,6 +167,7 @@ final class NetworkController: NetworkServiceProtocol {
         } catch {
             guard intentGeneration == currentIntent else { return }
             lastError = "Could not leave the tailnet."
+            await refresh()
             return
         }
         guard intentGeneration == currentIntent else { return }
