@@ -757,11 +757,11 @@ final class IssuesTests: XCTestCase {
         XCTAssertFalse(viewModel.filters.isActive)
         XCTAssertTrue(viewModel.allLoadedItems.map(\.identifier).contains("SAMPLE-20"))
 
-        // Filter by project FLT
+        // Filter by project SAMPLE
         await viewModel.selectProjectScope(.project("SAMPLE"))
         XCTAssertEqual(viewModel.allLoadedItems.map(\.identifier), ["SAMPLE-20"])
 
-        // Filter by project SUB and state Todo (.unstarted)
+        // Filter by project DEMO and state Todo (.unstarted)
         await viewModel.selectProjectScope(.project("DEMO"))
         await viewModel.selectStateKind(.unstarted)
         XCTAssertEqual(viewModel.allLoadedItems.map(\.identifier), ["DEMO-14"])
@@ -844,7 +844,7 @@ final class IssuesTests: XCTestCase {
             return XCTFail("Expected issue detail to load")
         }
         XCTAssertEqual(detail.fields.identifier, "DEMO-12")
-        XCTAssertEqual(detailVM.projectDisplayName, "SUB · Subspace Mobile")
+        XCTAssertEqual(detailVM.projectDisplayName, "DEMO · Subspace Mobile")
         XCTAssertEqual(detail.parent?.identifier, "DEMO-10")
         XCTAssertEqual(detail.comments.count, 2)
         XCTAssertTrue(detailVM.canEdit)
