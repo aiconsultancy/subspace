@@ -2400,6 +2400,8 @@ version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
+ "foldhash",
+ "indexmap",
  "itoa",
  "memchr",
  "serde",
@@ -2739,6 +2741,7 @@ dependencies = [
  "p256",
  "rcgen",
  "rustls",
+ "serde",
  "serde_json",
  "sha2",
  "subspace-api-client",
@@ -2747,6 +2750,8 @@ dependencies = [
  "subspace-irc-core",
  "subspace-issues-core",
  "subspace-proxy-fixture",
+ "tear-host",
+ "tear-pbt",
  "thiserror",
  "tokio",
  "tokio-rustls",
@@ -2853,6 +2858,55 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "tear-host"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/tear?rev=0ec1fd441f5b0ab795ccaf195c20804da3d31a1a#0ec1fd441f5b0ab795ccaf195c20804da3d31a1a"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "tear-protocol",
+]
+
+[[package]]
+name = "tear-pbt"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/tear?rev=0ec1fd441f5b0ab795ccaf195c20804da3d31a1a#0ec1fd441f5b0ab795ccaf195c20804da3d31a1a"
+dependencies = [
+ "serde_json",
+ "tear-pbt-core",
+ "tear-pbt-macros",
+]
+
+[[package]]
+name = "tear-pbt-core"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/tear?rev=0ec1fd441f5b0ab795ccaf195c20804da3d31a1a#0ec1fd441f5b0ab795ccaf195c20804da3d31a1a"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "tear-pbt-macros"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/tear?rev=0ec1fd441f5b0ab795ccaf195c20804da3d31a1a#0ec1fd441f5b0ab795ccaf195c20804da3d31a1a"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
+name = "tear-protocol"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/tear?rev=0ec1fd441f5b0ab795ccaf195c20804da3d31a1a#0ec1fd441f5b0ab795ccaf195c20804da3d31a1a"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

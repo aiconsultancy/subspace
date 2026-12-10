@@ -33,6 +33,7 @@ log = { version = "0.4.35", features = ["max_level_debug"] }
 [dev-dependencies]
 rcgen = "0.14"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 subspace-irc-core = { path = "../../subspace-desktop/spaces/irc/crates/core", features = ["test-support"] }
 sha2 = "0.11"
@@ -41,6 +42,8 @@ tokio-rustls = { version = "0.26", default-features = false }
 p256 = { version = "0.14", features = ["ecdsa"] }
 base64 = "0.22"
 subspace-proxy-fixture = { path = "../../subspace-desktop/clients/proxy-fixture" }
+tear-host = { git = "https://github.com/anomalyco/tear", rev = "0ec1fd441f5b0ab795ccaf195c20804da3d31a1a" }
+tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "0ec1fd441f5b0ab795ccaf195c20804da3d31a1a" }
 
 [workspace]
 
