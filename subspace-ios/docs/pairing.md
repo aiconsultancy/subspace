@@ -54,7 +54,11 @@ retry or manage the lifecycle budget; `PairingModel` does.
   `PairingModel+Cleanup.swift`.
 - `PairingView` and `PairingQRScannerView` present adaptive iPhone and iPad
   flows for opening `subspace://pair#…` links via system URL handling, an
-  in-app VisionKit QR scanner, and Paste link.
+  in-app VisionKit QR scanner, and Paste link. The scanner checks support, then camera
+  authorisation (asking when undetermined, explaining when denied or
+  restricted), and availability only once authorised. It starts scanning once
+  on screen, reports a camera that cannot start, and stays open with a hint for
+  a QR code that is not a pairing link.
 - `SettingsView` (`Subspace/Settings/SettingsView.swift`) displays the paired
   member and deployment details and offers **Unpair**.
 
