@@ -191,7 +191,6 @@ final class FailingPairingIdentityStore: PairingIdentityStore, @unchecked Sendab
     var failConfirmedRead = false
     var failPendingDelete = false
     var failAbandonedAdd = false
-    var failWipe = false
 
     init(inner: InMemoryPairingIdentityStore = InMemoryPairingIdentityStore()) {
         self.inner = inner
@@ -224,10 +223,6 @@ final class FailingPairingIdentityStore: PairingIdentityStore, @unchecked Sendab
     func removeAbandonedKeyReference(_ reference: String) throws { try inner.removeAbandonedKeyReference(reference) }
     func clearAbandonedKeyReferences() throws { try inner.clearAbandonedKeyReferences() }
 
-    func wipeAll() throws {
-        if failWipe { throw Failure() }
-        try inner.wipeAll()
-    }
 }
 
 @MainActor

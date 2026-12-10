@@ -117,5 +117,8 @@ retry or manage the lifecycle budget; `PairingModel` does.
   data either way.
 - Revocation and **Unpair** check that every key and record deletion
   succeeded. **Unpair** keeps any record whose key references cannot be read,
-  so no key loses its only reference. If any failed, the app says so and keeps a **Try again** state
+  so no key loses its only reference, and lists a key it could not delete as
+  abandoned before removing the identity records; the list empties only when
+  nothing remains. Throughout, a key loses its last durable reference only
+  after the key itself is deleted. If any failed, the app says so and keeps a **Try again** state
   that retries the cleanup and refuses new links until it succeeds.

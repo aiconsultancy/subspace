@@ -145,7 +145,16 @@ extension PairingModel {
             do {
                 switch cleanup.scope {
                 case .everything:
-                    try store.wipeAll()
+                    // A key that survived keeps a durable reference before its record goes, and
+                    // a deleted key leaves the list; the list is empty only when nothing remains.
+                    for reference in remaining {
+                        try store.addAbandonedKeyReference(reference)
+                    }
+                    try store.deleteConfirmedIdentity()
+                    try store.deletePendingRecord()
+                    for reference in deleted {
+                        try store.removeAbandonedKeyReference(reference)
+                    }
                 case .pendingRecord:
                     try store.deletePendingRecord()
                 }

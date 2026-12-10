@@ -87,8 +87,6 @@ protocol PairingIdentityStore: Sendable {
     func addAbandonedKeyReference(_ reference: String) throws
     func removeAbandonedKeyReference(_ reference: String) throws
     func clearAbandonedKeyReferences() throws
-
-    func wipeAll() throws
 }
 
 extension PairingIdentityStore {
@@ -231,28 +229,6 @@ final class KeychainPairingIdentityStore: PairingIdentityStore, @unchecked Senda
         try deleteItem(account: Account.abandonedKeyRefs)
     }
 
-    func wipeAll() throws {
-        var firstError: (any Error)?
-        do {
-            try deleteConfirmedIdentity()
-        } catch {
-            firstError = firstError ?? error
-        }
-        do {
-            try deletePendingRecord()
-        } catch {
-            firstError = firstError ?? error
-        }
-        do {
-            try clearAbandonedKeyReferences()
-        } catch {
-            firstError = firstError ?? error
-        }
-        if let firstError {
-            throw firstError
-        }
-    }
-
     private func loadJSON<T: Decodable>(_ type: T.Type, account: String) throws -> T? {
         guard let data = try loadData(account: account) else { return nil }
         do {
@@ -345,14 +321,6 @@ final class InMemoryPairingIdentityStore: PairingIdentityStore, @unchecked Senda
 
     func clearAbandonedKeyReferences() throws {
         lock.withLock { abandonedKeyReferences = [] }
-    }
-
-    func wipeAll() throws {
-        lock.withLock {
-            confirmedIdentity = nil
-            pendingRecord = nil
-            abandonedKeyReferences = []
-        }
     }
 }
 #endif

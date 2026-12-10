@@ -990,6 +990,34 @@ final class PairingModelTests: XCTestCase {
         XCTAssertEqual(service.unpairCallCount, 1)
     }
 
+    func testUnpairKeepsAFailedKeyReferencedAcrossARestart() async throws {
+        let confirmed = pairingTestConfirmed(keyReference: "confirmed-key")
+        let store = InMemoryPairingIdentityStore(confirmedIdentity: confirmed, abandonedKeyReferences: ["old-key"])
+        let service = FakePairingService()
+        service.failingKeyDeletions = ["confirmed-key"]
+        let model = pairingTestModel(service: service, store: store)
+
+        await model.unpair()
+
+        guard case .cleanupFailed = model.state else {
+            return XCTFail("Expected cleanup state, got \(model.state)")
+        }
+        // The identity records go, but the key that survived stays referenced on disk.
+        XCTAssertNil(try store.loadConfirmedIdentity())
+        XCTAssertEqual(try store.loadAbandonedKeyReferences(), ["confirmed-key"])
+
+        let restartedService = FakePairingService()
+        restartedService.keyPrefix = "restarted-key"
+        let restarted = pairingTestModel(service: restartedService, store: store)
+        await restarted.restoreOnLaunch()
+        XCTAssertEqual(try store.loadAbandonedKeyReferences(), ["confirmed-key"])
+
+        await restarted.openLink(makeLink())
+        XCTAssertTrue(restarted.isPaired)
+        XCTAssertEqual(restartedService.deletedKeyReferences, ["confirmed-key"])
+        XCTAssertTrue(try store.loadAbandonedKeyReferences().isEmpty)
+    }
+
     func testUnpairKeepsRecordsWhoseKeysCannotBeRead() async throws {
         let confirmed = pairingTestConfirmed(keyReference: "confirmed-key")
         let store = FailingPairingIdentityStore(inner: InMemoryPairingIdentityStore(confirmedIdentity: confirmed))
@@ -1125,20 +1153,5 @@ final class PairingModelTests: XCTestCase {
         let failingStore = KeychainPairingIdentityStore(service: "com.example.subspace.tests", backing: failingBacking)
         XCTAssertThrowsError(try failingStore.savePendingRecord(record))
         XCTAssertNil(try failingStore.loadPendingRecord())
-    }
-
-    func testKeychainWipeAllAttemptsAllDeletionsAndSurfacesDeleteFailure() throws {
-        let backing = FakeKeychainBacking()
-        let store = KeychainPairingIdentityStore(service: "com.example.subspace.tests", backing: backing)
-        try store.saveConfirmedIdentity(pairingTestConfirmed(keyReference: "key-wipe-1"))
-        try store.savePendingRecord(pairingTestPendingRecord(keyReference: "key-wipe-1"))
-        try store.addAbandonedKeyReference("abandoned-1")
-
-        backing.failingDeleteAccounts.insert("pairing.confirmed.identity")
-
-        XCTAssertThrowsError(try store.wipeAll())
-        // Even though confirmed identity deletion failed, pending and abandoned items were still cleared.
-        XCTAssertNil(try store.loadPendingRecord())
-        XCTAssertTrue(try store.loadAbandonedKeyReferences().isEmpty)
     }
 }
