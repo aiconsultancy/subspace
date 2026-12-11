@@ -18000,7 +18000,8 @@ export interface operations {
                         reference: string;
                     } | null;
                     revisionNotes?: string | null;
-                    approvalRuleVersion?: string | null;
+                    /** Format: uuid */
+                    approvalRuleVersion?: string & unknown;
                     answerNotes?: string & unknown;
                     version?: number | null;
                 };

@@ -236,7 +236,10 @@ export const StatusChange = Schema.Struct({
   status: Schema.Literals(["accepted", "rejected", "withdrawn"]),
   withdrawalReason: Schema.optional(Paragraph(2000)),
   ...ChoiceResolutionFields,
-  approvalRuleVersion: Schema.optional(Uuid),
+  approvalRuleVersion: Schema.optionalKey(Uuid).annotateKey({
+    description:
+      "For a design or document approval under a reviewer rule, the approvalProgress.ruleVersion the answer was given under. A changed rule receives 409, as a stale version does.",
+  }),
   answerNotes: Schema.optionalKey(Paragraph(notesLimit)).annotateKey({
     description: "Plain text of up to 2,000 UTF-16 code units before trimming.",
   }),

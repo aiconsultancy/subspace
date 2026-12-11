@@ -10,6 +10,7 @@ import {
   getDecision,
   listDecisions,
   Query as DecisionQuery,
+  StatusChange,
   withoutPrivateResponse,
 } from "./decisions";
 import { type Member, memberKind } from "./identity";
@@ -28,7 +29,7 @@ import {
   viewNames,
 } from "./mcp-apps/contract";
 import { problem } from "./problems";
-import { PageQuery, Paragraph, Ref, Uuid } from "./validation";
+import { PageQuery, Paragraph, Ref } from "./validation";
 
 /**
  * MCP Apps (the `io.modelcontextprotocol/ui` extension): the one view resource, and the tools that
@@ -266,10 +267,7 @@ const pageQuery = ({ limit, cursor }: { limit?: number; cursor?: string }) => ({
 export const AnswerInput = Schema.Struct({
   decisionId: DecisionRef,
   version: Version.annotate({ description: "The decision version the view shows." }),
-  approvalRuleVersion: Schema.optionalKey(Uuid).annotateKey({
-    description:
-      "For a design or document approval under a reviewer rule, the approvalProgress.ruleVersion the view shows.",
-  }),
+  approvalRuleVersion: StatusChange.fields.approvalRuleVersion,
   status: Schema.Literals(["accepted", "rejected"]),
   selectedOptionId: ChoiceResolutionFields.selectedOptionId,
   answerNotes: Schema.optionalKey(Paragraph(notesLimit)).annotateKey({

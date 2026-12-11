@@ -699,22 +699,12 @@ export const mcpTools = {
   subspace_set_decision_status: tool(
     'Accept or reject a proposed decision at its current version. As a person\'s local agent (kind "human"), answer only when the person asked you to. Send onBehalf with your model and version in agentModel, which is required, and quote their words in evidenceExcerpt when you can. The decision records that the answer came through an agent, with your model and any evidence. A fleet agent answers as itself, without onBehalf.',
     false,
-    StatusChange.mapFields(
-      ({ selectedOptionId, revisionNotes, chatAnswerSource, answerNotes, version }) => ({
-        ...decision,
-        status: Schema.Literals(["accepted", "rejected"]),
-        selectedOptionId,
-        revisionNotes,
-        chatAnswerSource,
-        answerNotes,
-        version,
-        approvalRuleVersion: Schema.optionalKey(Uuid).annotateKey({
-          description:
-            "For a design or document approval under a reviewer rule, the approvalProgress.ruleVersion you read; a changed rule is refused as stale.",
-        }),
-        onBehalf: Schema.optional(OnBehalf),
-      }),
-    ),
+    StatusChange.mapFields(({ withdrawalReason: _withdrawal, ...answer }) => ({
+      ...decision,
+      ...answer,
+      status: Schema.Literals(["accepted", "rejected"]),
+      onBehalf: Schema.optional(OnBehalf),
+    })),
     (member, { decisionId, onBehalf, ...input }) =>
       changeDecision(member, decisionId, input, { channel: "mcpAgent", onBehalf }).pipe(
         Effect.map(withoutPrivateResponse),
