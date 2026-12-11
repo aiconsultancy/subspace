@@ -359,7 +359,14 @@ export function queueDocumentApproval(
       ),
     sqlite: (activity) =>
       activity.withIssueActivity((tx, append) =>
-        queueDocumentApprovalSqlite(tx, member, append, projectId, document),
+        queueDocumentApprovalSqlite(
+          tx,
+          member,
+          append,
+          activity.publishAfterCommit,
+          projectId,
+          document,
+        ),
       ),
   });
 }
@@ -393,6 +400,7 @@ export function supersedePendingApprovals(
           tx,
           member,
           append,
+          activity.publishAfterCommit,
           projectId,
           issueIds,
           older,

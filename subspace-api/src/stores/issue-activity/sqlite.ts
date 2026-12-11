@@ -99,9 +99,11 @@ const noticeMessages = {
  */
 export function sqliteIssueActivity(db: SqliteDatabase, publish: IssueActivityPublisher) {
   const scope = db.$client.transactionService;
+  const publishAfterCommit: IssueActivityPublisher = (payload) =>
+    db.$client.afterCommit(publish(payload));
   return {
     db,
-    publishAfterCommit: (payload: string) => db.$client.afterCommit(publish(payload)),
+    publishAfterCommit,
     withIssueActivity: <A, E, R>(
       work: (
         transaction: SqliteIssueTransaction,
@@ -128,7 +130,7 @@ export function sqliteIssueActivity(db: SqliteDatabase, publish: IssueActivityPu
      * if it rolls back. Outside a transaction it goes out at once.
      */
     publishAccessChanged: (organisationId: string) =>
-      db.$client.afterCommit(publish(JSON.stringify({ organisationId, accessChanged: true }))),
+      publishAfterCommit(JSON.stringify({ organisationId, accessChanged: true })),
   } as const;
 }
 

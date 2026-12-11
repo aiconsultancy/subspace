@@ -9,6 +9,7 @@ import { issueActivityInput } from "../issue-activity/activity";
 import {
   type SqliteIssueTransaction,
   type AppendSqliteIssueActivity,
+  type IssueActivityPublisher,
   type SqliteIssueActivity,
 } from "../issue-activity/sqlite";
 import { issueDetailSqlite } from "../issue-detail/sqlite";
@@ -30,6 +31,7 @@ export function moveWritesSqlite(
   tx: SqliteIssueTransaction,
   member: Member,
   append: AppendSqliteIssueActivity,
+  publishAfterCommit: IssueActivityPublisher,
 ): MoveWriteStore {
   const org = canonical(member.organisationId);
   return {
@@ -43,7 +45,14 @@ export function moveWritesSqlite(
         row ? { id: row.id, parentId: row.parentId } : undefined,
       ),
     supersedePending: (projectId, issueIds) =>
-      supersedePendingApprovalsSqlite(tx, member, append, projectId, issueIds).pipe(Effect.asVoid),
+      supersedePendingApprovalsSqlite(
+        tx,
+        member,
+        append,
+        publishAfterCommit,
+        projectId,
+        issueIds,
+      ).pipe(Effect.asVoid),
     addAliases: (aliases) =>
       tx
         .insert(sqlite.issueAliases)
@@ -104,7 +113,7 @@ export function moveIssueSqlite(
   return activity.withIssueActivity((tx, append) =>
     Effect.gen(function* () {
       const moved = yield* moveIssueWith(
-        moveWritesSqlite(tx, member, append),
+        moveWritesSqlite(tx, member, append, activity.publishAfterCommit),
         member,
         reference,
         input,

@@ -6,7 +6,6 @@ import type { AnswerChange } from "../../decision-answer-contract";
 import type { StatusChange } from "../../decisions";
 import type { Member } from "../../identity";
 import { recordDecisionActivitySqlite } from "../decision-activity/sqlite";
-import { recordAuditSqlite } from "../audit/sqlite";
 import { hasAnswer } from "../decision-access/policy";
 import { queueDecisionOutcomeSqlite } from "../decision-outcomes/queue-sqlite";
 import { decisionApprovalReadsSqlite } from "../decision-access/sqlite";
@@ -22,6 +21,7 @@ import {
   type SqliteIssueTransaction,
   touchIssueSqlite,
   type AppendSqliteIssueActivity,
+  type IssueActivityPublisher,
   type SqliteIssueActivity,
 } from "../issue-activity/sqlite";
 import { lookupIssueSqlite } from "../issue-lookup/sqlite";
@@ -93,6 +93,7 @@ export function decisionWritesSqlite(
   tx: SqliteIssueTransaction,
   member: Member,
   append: AppendSqliteIssueActivity,
+  publishAfterCommit: IssueActivityPublisher,
 ): DecisionWriteStore {
   const org = canonical(member.organisationId);
   const orgScope = eq(sqlite.decisions.organisationId, org);
@@ -312,7 +313,7 @@ export function decisionWritesSqlite(
     touchIssue: (issueId) => touchIssueSqlite(tx, org, issueId),
     recordActivity: (issueId, kind, data) =>
       append(issueActivityInput(member, canonical(issueId), kind, data)).pipe(Effect.asVoid),
-    audit: (fields) => recordAuditSqlite(tx, member, fields).pipe(Effect.asVoid),
+    audit: (fields) => recordDecisionActivitySqlite(tx, member, fields, publishAfterCommit),
   };
 }
 
@@ -322,7 +323,11 @@ export function createDecisionSqlite(
   input: NewDecisionInput,
 ) {
   return activity.withIssueActivity((tx, append) =>
-    createDecisionWith(decisionWritesSqlite(tx, member, append), member, input),
+    createDecisionWith(
+      decisionWritesSqlite(tx, member, append, activity.publishAfterCommit),
+      member,
+      input,
+    ),
   );
 }
 
@@ -333,11 +338,15 @@ export function changeDecisionSqlite(
   ...change: DecisionChangeArgs
 ) {
   return activity.withIssueActivity((tx, append) =>
-    changeDecisionWith(decisionWritesSqlite(tx, member, append), member, reference, ...change),
+    changeDecisionWith(
+      decisionWritesSqlite(tx, member, append, activity.publishAfterCommit),
+      member,
+      reference,
+      ...change,
+    ),
   );
 }
 
-/** Answers through the Slack relay in one activity transaction; see `relaySlackAnswerWith`. */
 export function changeAnswerSqlite(
   activity: SqliteIssueActivity,
   member: Member,
@@ -346,11 +355,7 @@ export function changeAnswerSqlite(
 ) {
   return activity.withIssueActivity((tx, append) =>
     changeAnswerWith(
-      {
-        ...decisionWritesSqlite(tx, member, append),
-        audit: (fields) =>
-          recordDecisionActivitySqlite(tx, member, fields, activity.publishAfterCommit),
-      },
+      decisionWritesSqlite(tx, member, append, activity.publishAfterCommit),
       member,
       reference,
       input,
@@ -358,6 +363,7 @@ export function changeAnswerSqlite(
   );
 }
 
+/** Answers through the Slack relay in one activity transaction; see `relaySlackAnswerWith`. */
 export function relaySlackAnswerSqlite(
   activity: SqliteIssueActivity,
   member: Member,
@@ -365,7 +371,12 @@ export function relaySlackAnswerSqlite(
   answer: typeof StatusChange.Type,
 ) {
   return activity.withIssueActivity((tx, append) =>
-    relaySlackAnswerWith(decisionWritesSqlite(tx, member, append), member, reference, answer),
+    relaySlackAnswerWith(
+      decisionWritesSqlite(tx, member, append, activity.publishAfterCommit),
+      member,
+      reference,
+      answer,
+    ),
   );
 }
 
@@ -374,6 +385,7 @@ export function queueDocumentApprovalSqlite(
   tx: SqliteIssueTransaction,
   member: Member,
   append: AppendSqliteIssueActivity,
+  publishAfterCommit: IssueActivityPublisher,
   projectId: string,
   document: {
     id: string;
@@ -384,7 +396,7 @@ export function queueDocumentApprovalSqlite(
   },
 ) {
   return queueDocumentApprovalWith(
-    decisionWritesSqlite(tx, member, append),
+    decisionWritesSqlite(tx, member, append, publishAfterCommit),
     member,
     projectId,
     document,
@@ -396,13 +408,14 @@ export function supersedePendingApprovalsSqlite(
   tx: SqliteIssueTransaction,
   member: Member,
   append: AppendSqliteIssueActivity,
+  publishAfterCommit: IssueActivityPublisher,
   projectId: string,
   issueIds: readonly string[],
   older?: EarlierApproval,
   replacementId: string | null = null,
 ) {
   return supersedePendingApprovalsWith(
-    decisionWritesSqlite(tx, member, append),
+    decisionWritesSqlite(tx, member, append, publishAfterCommit),
     member,
     projectId,
     issueIds,

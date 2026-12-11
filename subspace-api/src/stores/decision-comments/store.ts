@@ -9,7 +9,7 @@ import type { Member } from "../../identity";
 import { mentionPeople } from "../../mentions";
 import { lockInitiativeWrites } from "../../organisation-lock";
 import { recordAuditPostgres } from "../audit/postgres";
-import { recordAuditSqlite } from "../audit/sqlite";
+import type { IssueActivityPublisher } from "../issue-activity/sqlite";
 import { recordDecisionActivitySqlite } from "../decision-activity/sqlite";
 import { rowData } from "../decision-reads/postgres";
 import { rowDataSqlite } from "../decision-reads/sqlite";
@@ -47,7 +47,11 @@ function postgresStore(db: (typeof Database)["Service"], member: Member): Commen
 }
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
-function sqliteStore(db: SqliteTransaction, member: Member): CommentStore {
+function sqliteStore(
+  db: SqliteTransaction,
+  member: Member,
+  publishAfterCommit: IssueActivityPublisher,
+): CommentStore {
   const authorisation = sqliteInitiativeAuthorisation(db);
   return {
     authorisation,
@@ -62,7 +66,7 @@ function sqliteStore(db: SqliteTransaction, member: Member): CommentStore {
     select: (statement) => db.all<CommentRow>(statement),
     write: (statement) => db.run(statement).pipe(Effect.asVoid),
     mentionPeople: (ids) => mentionPeopleSqlite(db, member.organisationId, ids),
-    audit: (fields) => recordAuditSqlite(db, member, fields).pipe(Effect.asVoid),
+    audit: (fields) => recordDecisionActivitySqlite(db, member, fields, publishAfterCommit),
   };
 }
 
@@ -73,7 +77,8 @@ function read<A, E>(member: Member, work: (store: CommentStore) => Effect.Effect
         isolationLevel: "repeatable read",
         accessMode: "read only",
       }),
-    sqlite: ({ db }) => sqliteReadSnapshot(db.transaction((tx) => work(sqliteStore(tx, member)))),
+    sqlite: ({ db, publishAfterCommit }) =>
+      sqliteReadSnapshot(db.transaction((tx) => work(sqliteStore(tx, member, publishAfterCommit)))),
   });
 }
 
@@ -94,14 +99,7 @@ function write<A, E>(
       db.transaction((tx) =>
         Effect.gen(function* () {
           const actor = yield* sqliteInitiativeAuthorisation(tx).currentActor(member);
-          return yield* work(
-            {
-              ...sqliteStore(tx, actor),
-              audit: (fields) =>
-                recordDecisionActivitySqlite(tx, actor, fields, publishAfterCommit),
-            },
-            actor,
-          );
+          return yield* work(sqliteStore(tx, actor, publishAfterCommit), actor);
         }),
       ),
   });

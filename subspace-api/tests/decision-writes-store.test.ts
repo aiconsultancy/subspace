@@ -503,14 +503,16 @@ function sqliteBackend(db: SqliteDatabase, published: string[]): Backend {
     failAfter: {
       create: (member, input) =>
         activity.withIssueActivity((tx, append) =>
-          createDecisionWith(decisionWritesSqlite(tx, member, append), member, input).pipe(
-            Effect.andThen(Effect.fail(forcedError())),
-          ),
+          createDecisionWith(
+            decisionWritesSqlite(tx, member, append, activity.publishAfterCommit),
+            member,
+            input,
+          ).pipe(Effect.andThen(Effect.fail(forcedError()))),
         ),
       change: (member, reference, input) =>
         activity.withIssueActivity((tx, append) =>
           changeDecisionWith(
-            decisionWritesSqlite(tx, member, append),
+            decisionWritesSqlite(tx, member, append, activity.publishAfterCommit),
             member,
             reference,
             ...routed(input),
@@ -519,7 +521,7 @@ function sqliteBackend(db: SqliteDatabase, published: string[]): Backend {
       queue: (member, projectId, document) =>
         activity.withIssueActivity((tx, append) =>
           queueDocumentApprovalWith(
-            decisionWritesSqlite(tx, member, append),
+            decisionWritesSqlite(tx, member, append, activity.publishAfterCommit),
             member,
             projectId,
             document,
@@ -530,7 +532,7 @@ function sqliteBackend(db: SqliteDatabase, published: string[]): Backend {
       Effect.flatMap(load(ids.owner, "rest"), (member) => getDecisionSqlite(db, member, reference)),
     writeReads: (member, id) =>
       activity.withIssueActivity((tx, append) =>
-        writeReads(decisionWritesSqlite(tx, member, append), id),
+        writeReads(decisionWritesSqlite(tx, member, append, activity.publishAfterCommit), id),
       ),
     revisions: (decisionId) =>
       db
