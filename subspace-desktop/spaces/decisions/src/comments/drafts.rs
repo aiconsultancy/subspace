@@ -22,11 +22,7 @@ fn draft(
     cx: &mut Context<Decisions>,
 ) -> Draft {
     let (label, placeholder, submit) = match slot {
-        Slot::Root => (
-            "New comment",
-            "Leave a comment. Type @ to mention someone.",
-            "Comment",
-        ),
+        Slot::Root => ("New comment", "Leave a comment", "Comment"),
         Slot::Reply(_) => ("Reply", "Write a reply", "Reply"),
         Slot::Edit(_) => ("Edit comment", "Edit the comment", "Save"),
     };
