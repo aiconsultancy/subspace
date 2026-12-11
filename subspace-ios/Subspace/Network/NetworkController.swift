@@ -140,8 +140,8 @@ final class NetworkController: NetworkServiceProtocol {
         await replaceRefresh()
     }
 
-    /// Runs a refresh the controller owns, replacing any refresh still running. A caller that is
-    /// cancelled, such as a view's `.task`, stops waiting but does not cancel the refresh.
+    /// Runs a refresh the controller owns, replacing any refresh still running. Cancelling the
+    /// caller does not cancel the refresh; the caller still waits for it to finish.
     private func replaceRefresh() async {
         // Claim the generation now, so a replaced task that only starts later cannot claim it.
         generation &+= 1
