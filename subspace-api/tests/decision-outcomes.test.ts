@@ -283,15 +283,22 @@ test.skipIf(!testDatabase)(
         onBehalf,
       });
       const recorded = { channel: "mcpAgent", ...onBehalf };
-      expect((await agentAnswer.json()).result).toMatchObject({
+      const mcpResult = (await agentAnswer.json()).result;
+      expect(mcpResult).toMatchObject({
         isError: false,
         structuredContent: {
           status: "accepted",
           selectedOptionId: "all",
           acceptedByUserId: owner,
-          answerProvenance: recorded,
+          answerProvenance: {
+            channel: recorded.channel,
+            agentModel: recorded.agentModel,
+            evidenceKind: recorded.evidenceKind,
+          },
         },
       });
+      expect(mcpResult.structuredContent.answerProvenance).not.toHaveProperty("evidenceReference");
+      expect(mcpResult.structuredContent.answerProvenance).not.toHaveProperty("evidenceExcerpt");
       expect(
         await (await api.call(`/api/v1/decisions/${asked.id}`, ownerToken)).json(),
       ).toMatchObject({
