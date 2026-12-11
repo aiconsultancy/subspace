@@ -107,18 +107,26 @@ DECLARE
   notice_type text;
   event_action text;
 BEGIN
+  event_action := CASE NEW.action
+    WHEN 'decisionLogged' THEN 'decision.logged'
+    WHEN 'decisionStatusChanged' THEN 'decision.statusChanged'
+    WHEN 'decisionUpdated' THEN 'decision.updated'
+    WHEN 'decisionSuperseded' THEN 'decision.superseded'
+    WHEN 'decision.answer-changed' THEN 'decision.answerChanged'
+    WHEN 'decision.comment-added' THEN 'comment.created'
+    WHEN 'decision.comment-edited' THEN 'comment.edited'
+    WHEN 'decision.comment-deleted' THEN 'comment.deleted'
+  END;
+  IF event_action IS NULL THEN
+    RETURN NEW;
+  END IF;
+
   SELECT * INTO decision_row FROM project_decisions
   WHERE organisation_id = NEW.organisation_id AND id = NEW.entity_id::uuid;
   IF NOT FOUND THEN
     RETURN NEW;
   END IF;
 
-  event_action := CASE NEW.action
-    WHEN 'decision.answer-changed' THEN 'decision.answerChanged'
-    WHEN 'decision.comment-added' THEN 'comment.created'
-    WHEN 'decision.comment-edited' THEN 'comment.edited'
-    WHEN 'decision.comment-deleted' THEN 'comment.deleted'
-  END;
   PERFORM pg_notify('subspace_issues', jsonb_build_object(
     'organisationId', NEW.organisation_id,
     'projectId', decision_row.project_id,
@@ -128,13 +136,13 @@ BEGIN
     'actorType', NEW."actorType"
   )::text);
 
-  IF NEW.action = 'decision.comment-deleted' THEN
-    RETURN NEW;
-  END IF;
   notice_type := CASE NEW.action
     WHEN 'decision.answer-changed' THEN 'decisionAnswerChanged'
     WHEN 'decision.comment-added' THEN 'decisionCommentAdded'
   END;
+  IF notice_type IS NULL AND event_action <> 'comment.edited' THEN
+    RETURN NEW;
+  END IF;
 
   SELECT i.id INTO linked_issue_id
   FROM project_decision_issues links JOIN issues i
@@ -175,7 +183,5 @@ $$;
 --> statement-breakpoint
 CREATE TRIGGER subspace_decision_activity_inbox
 AFTER INSERT ON public.audit_logs FOR EACH ROW
-WHEN (NEW.entity_type = 'Decision' AND NEW.action IN (
-  'decision.answer-changed', 'decision.comment-added', 'decision.comment-edited', 'decision.comment-deleted'
-))
+WHEN (NEW.entity_type = 'Decision')
 EXECUTE FUNCTION public.subspace_decision_inbox();

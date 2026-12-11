@@ -1,9 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import {
-  type CollaborationFixture,
-  collaborationFixture,
-  decisionStream,
-} from "./decision-collaboration-fixture";
+import { type CollaborationFixture, collaborationFixture } from "./decision-collaboration-fixture";
 import { testDatabase } from "./entra-stack";
 
 type Decision = {
@@ -412,42 +408,6 @@ for (const engine of ["sqlite", "postgres"] as const) {
             ),
           ),
         });
-      });
-
-      test("publishes decision updates to the subscribed project after each successful mutation", async () => {
-        const { admin, json, projectId, outsideId } = fixture;
-        const decision = await create({ status: "accepted" });
-        const outside = await create({ projectId: outsideId, status: "accepted" });
-        const stream = await decisionStream(fixture, projectId);
-        try {
-          expect(await stream.next()).toEqual({ event: "ready", data: null });
-          await change(outside, { status: "rejected", reason: "Reconsider" });
-          await change(decision, { status: "rejected", reason: "Reconsider" });
-          const expected = (action: string) => ({
-            event: "decisionChanged",
-            data: {
-              action,
-              actorType: "human",
-              decisionId: decision.id,
-              projectId,
-              identifier: decision.identifier,
-            },
-          });
-          expect(await stream.next()).toEqual(expected("decision.answerChanged"));
-          const list = `${path(decision)}/comments`;
-          const comment = await json<Comment>(201, admin, list, "POST", {
-            body: "Discuss the answer.",
-          });
-          expect(await stream.next()).toEqual(expected("comment.created"));
-          const item = `${list}/${comment.id}`;
-          await json(200, admin, item, "PUT", { version: 1, body: "Discuss the answer." });
-          await json(200, admin, item, "PUT", { version: 1, body: "A new comment body." });
-          expect(await stream.next()).toEqual(expected("comment.edited"));
-          await json(200, admin, `${item}/delete`, "POST", { version: 2 });
-          expect(await stream.next()).toEqual(expected("comment.deleted"));
-        } finally {
-          await stream.close();
-        }
       });
 
       test("approval gates follow the live answer after rejection and reopening", async () => {

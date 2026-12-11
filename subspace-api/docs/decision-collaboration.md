@@ -64,14 +64,24 @@ they are active members who can see the decision. A comment mention in
 Edits send mention notices only to people newly mentioned. The actor never
 receives a notice for their own action. Decision inbox entries contain
 `decisionId` and, for comment notices, `commentId`. The `issueId` is the primary
-or first linked issue when the recipient can read it, otherwise null.
+or first linked issue when the recipient can read it, otherwise null. See the
+[notification inbox](notifications.md) for filters and unread counts.
 
 `GET /api/v1/updates?project=ACME` emits `decisionChanged` to subscribers
-who can read that project. Its JSON data contains `decisionId`, `projectId`,
-`identifier`, `action` and `actorType`. The actions are
-`decision.answerChanged`, `comment.created`, `comment.edited` and
-`comment.deleted`. Use the IDs to reload the affected decision or comment
-list. Live access changes keep the same scope as issue updates.
+who can read that project, including for decisions without linked issues.
+Its JSON data contains `decisionId`, `projectId`, `identifier`, `action` and
+`actorType`.
+
+| Action                                                 | Change                                                                             |
+| ------------------------------------------------------ | ---------------------------------------------------------------------------------- |
+| `decision.logged`                                      | A decision was logged.                                                             |
+| `decision.statusChanged`                               | A proposal was first answered or withdrawn, or a superseded decision was restored. |
+| `decision.updated`                                     | A decision was edited, including reassignment.                                     |
+| `decision.superseded`                                  | Another decision superseded this one.                                              |
+| `decision.answerChanged`                               | An existing answer was changed or the decision was reopened.                       |
+| `comment.created`, `comment.edited`, `comment.deleted` | A comment was added, edited or deleted.                                            |
+
+Use the IDs to reload the affected decision or comment list.
 
 ## MCP
 

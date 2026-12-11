@@ -26126,6 +26126,10 @@
                               "action": {
                                 "type": "string",
                                 "enum": [
+                                  "decision.logged",
+                                  "decision.statusChanged",
+                                  "decision.updated",
+                                  "decision.superseded",
                                   "decision.answerChanged",
                                   "comment.created",
                                   "comment.edited",

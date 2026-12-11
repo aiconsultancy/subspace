@@ -2,6 +2,10 @@ import { Schema } from "effect";
 import { Ref, Uuid } from "./validation";
 
 const decisionActivity = {
+  decisionLogged: { event: "decision.logged", noticeType: null },
+  decisionStatusChanged: { event: "decision.statusChanged", noticeType: null },
+  decisionUpdated: { event: "decision.updated", noticeType: null },
+  decisionSuperseded: { event: "decision.superseded", noticeType: null },
   "decision.answer-changed": {
     event: "decision.answerChanged",
     noticeType: "decisionAnswerChanged",
