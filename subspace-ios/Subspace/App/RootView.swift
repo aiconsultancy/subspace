@@ -4,11 +4,28 @@ struct RootView: View {
     var channelsService: (any ChannelsService)?
     var liveChannels: LiveChannels?
     @Bindable var pairingModel: PairingModel
+    let networkService: NetworkServiceProtocol
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @State private var selection: AppSection? = AppSection.defaultSelection
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var selection: AppSection?
     /// While a replacement is pending, whether the pairing screen or the paired shell shows.
     @State private var showsPendingPairing = false
+    @State private var foregroundReturn = ForegroundReturnDetector()
+
+    init(
+        channelsService: (any ChannelsService)? = nil,
+        liveChannels: LiveChannels? = nil,
+        pairingModel: PairingModel,
+        networkService: NetworkServiceProtocol,
+        initialSection: AppSection = .defaultSelection
+    ) {
+        self.channelsService = channelsService
+        self.liveChannels = liveChannels
+        self._pairingModel = Bindable(pairingModel)
+        self.networkService = networkService
+        self._selection = State(initialValue: initialSection)
+    }
 
     var body: some View {
         #if DEBUG
@@ -59,6 +76,16 @@ struct RootView: View {
         .onChange(of: pairingModel.announcedNotice) { _, message in
             if let message {
                 AccessibilityNotification.Announcement(message).post()
+            }
+        }
+        .task {
+            await networkService.start()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if foregroundReturn.record(phase) {
+                Task {
+                    await networkService.handleForeground()
+                }
             }
         }
     }
@@ -134,7 +161,7 @@ struct RootView: View {
         case .issues:
             placeholder(for: section)
         case .settings:
-            SettingsView(pairingModel: pairingModel)
+            SettingsView(pairingModel: pairingModel, networkService: networkService)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("subspace.pane.settings")
         }

@@ -5,8 +5,12 @@ struct SubspaceApp: App {
     @Environment(\.scenePhase) private var scenePhase
     @State private var environment: AppEnvironment = {
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("--uitesting-fixture") {
-            return FixtureEnvironment.make()
+        let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("--uitesting-fixture") || arguments.contains("--uitesting-joined-node") {
+            return FixtureEnvironment.make(
+                joined: arguments.contains("--uitesting-joined-node"),
+                settings: arguments.contains("--uitesting-settings")
+            )
         }
         #endif
         return AppEnvironment.live()
@@ -17,7 +21,9 @@ struct SubspaceApp: App {
             RootView(
                 channelsService: environment.channelsService,
                 liveChannels: environment.liveChannels,
-                pairingModel: environment.pairingModel
+                pairingModel: environment.pairingModel,
+                networkService: environment.networkService,
+                initialSection: environment.initialSection
             )
                 .task {
                     await environment.pairingModel.restoreOnLaunch()
@@ -56,6 +62,8 @@ struct AppEnvironment {
     /// Channels over the Rust core for the confirmed identity; never in fixture mode.
     var liveChannels: LiveChannels?
     var pairingModel: PairingModel
+    var networkService: NetworkServiceProtocol = NetworkController()
+    var initialSection: AppSection = .defaultSelection
 
     static func live() -> AppEnvironment {
         AppEnvironment(
@@ -73,7 +81,7 @@ enum FixtureEnvironment {
     // Feature services added to AppEnvironment must be replaced with in-memory
     // fakes here; fixture construction must never open a network or Keychain.
     @MainActor
-    static func make() -> AppEnvironment {
+    static func make(joined: Bool = false, settings: Bool = false) -> AppEnvironment {
         let arguments = ProcessInfo.processInfo.arguments
         var channels: FakeChannelsService?
         if arguments.contains("--channels-fixture") {
@@ -84,8 +92,36 @@ enum FixtureEnvironment {
         return AppEnvironment(
             isFixture: true,
             channelsService: channels,
-            pairingModel: PairingFixture.model(environment: ProcessInfo.processInfo.environment)
+            pairingModel: PairingFixture.model(environment: ProcessInfo.processInfo.environment),
+            networkService: NetworkController(
+                store: FixtureNetworkModeStore(),
+                embeddedNode: FakeEmbeddedNode(initialJoined: joined),
+                pathMonitor: FixtureNetworkPathMonitor()
+            ),
+            initialSection: settings ? .settings : .defaultSelection
         )
+    }
+}
+
+private struct FixtureNetworkPathMonitor: NetworkPathMonitoring {
+    func start(onChange: @escaping @Sendable () -> Void) {}
+    func stop() {}
+}
+
+private final class FixtureNetworkModeStore: NetworkModeStoring, @unchecked Sendable {
+    private let lock = NSLock()
+    private var mode: NetworkMode = .automatic
+
+    func loadMode() -> NetworkMode {
+        lock.lock()
+        defer { lock.unlock() }
+        return mode
+    }
+
+    func saveMode(_ mode: NetworkMode) {
+        lock.lock()
+        defer { lock.unlock() }
+        self.mode = mode
     }
 }
 #endif

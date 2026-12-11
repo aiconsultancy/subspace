@@ -1,0 +1,9 @@
+{
+  "title": "Leave tailnet confirmation",
+  "description": "Fixture screenshots, dark appearance: iPhone (portrait) and iPad (landscape).",
+  "panels": [
+    {
+      "image": "pair-network-leave-confirmation.png"
+    }
+  ]
+}
