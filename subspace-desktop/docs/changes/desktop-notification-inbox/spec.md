@@ -58,6 +58,9 @@ added here because the build needs it, with the reason. The Issues guide's
 - People show their initials in a colour of their own; agents show a quiet
   square glyph. A change with no sender shows with the agents, as the API
   counts it [D][A].
+- Days and row times are local, each notification at the zone's offset
+  for its own time, so they stay right across a daylight-saving change
+  [S: correct local time].
 - Foldable day groups: **Today**, **Yesterday**, **Earlier this week**,
   **Last week** and **Earlier** [D][S: older notifications need a home].
   Each heading is a disclosure that folds on a click, or on Enter or Space

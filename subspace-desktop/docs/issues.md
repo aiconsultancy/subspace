@@ -189,7 +189,11 @@ rows, the inspector and the context menu. See the
   shows, since they would act on the list the Inbox hides. The shell's
   Reload reads the Inbox again, and the issue lists and Activity offer
   **Inbox** (`i`).
-- **Day groups.** Each day heading is a disclosure that folds on a click,
+- **Day groups.** Days and times are the reader's local ones, with each
+  notification taking the zone's offset at its own time, so one from
+  before a daylight-saving change keeps its hour and its day
+  (`subspace-issues-core::inbox::days`, generic over the zone, `Local` in
+  the app). Each day heading is a disclosure that folds on a click,
   or on Enter or Space once Tab reaches it. A click leaves the focus with
   the list, and `j`, `k` or the arrows from a heading give it back, so
   Enter then opens the selected row.

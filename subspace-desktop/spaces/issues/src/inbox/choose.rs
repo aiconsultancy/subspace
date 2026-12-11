@@ -21,7 +21,7 @@ impl Issues {
         if event.click_count() > 1 {
             self.open_inbox_item(id, cx);
         } else if event.modifiers().shift {
-            let order = self.inbox.order(now());
+            let order = self.inbox.order(&now());
             self.inbox.selection.extend(id, &order);
         } else if event.modifiers().secondary(cx) {
             self.inbox.selection.toggle(id);
@@ -63,7 +63,7 @@ impl Issues {
         // A day heading the keyboard reached gives the keys back to the
         // list, so its rows show the ring and Enter opens the row.
         self.focus.focus(window, cx);
-        let order = self.inbox.order(now());
+        let order = self.inbox.order(&now());
         if extend {
             self.inbox.selection.step_extend(forward, &order);
         } else if let Some(next) = self.inbox.selection.step(forward, &order)
@@ -225,7 +225,7 @@ impl Issues {
         if !self.inbox.folded.remove(&day) {
             self.inbox.folded.insert(day);
         }
-        let order = self.inbox.order(now());
+        let order = self.inbox.order(&now());
         self.inbox.selection.retain(&order);
         cx.notify();
     }

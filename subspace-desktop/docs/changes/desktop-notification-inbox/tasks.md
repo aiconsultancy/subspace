@@ -66,6 +66,8 @@ passed; [delivery](delivery.md) says how each was checked.
       the next page's cursor, whichever read lands first.
 - [x] Senders are read again when a listed row names one not yet named, at
       most once for each read of the list, and on Reload.
+- [x] Day groups and times use the local zone's offset at each
+      notification's own time, across daylight-saving changes.
 - [x] After a gap in the update stream every record is read again, and a
       record that may have changed is tried again until a read of it lands.
 

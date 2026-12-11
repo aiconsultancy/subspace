@@ -152,32 +152,32 @@ fn chips_count_under_the_other_filters_and_mark_read_covers_what_the_filters_mat
 #[test]
 fn days_follow_the_readers_zone_and_weeks_start_on_monday() {
     let now = now();
-    assert_eq!(Day::of(at("2026-12-10T07:30:00Z"), now), Day::Today);
+    assert_eq!(Day::of(at("2026-12-10T07:30:00Z"), &now), Day::Today);
     assert_eq!(
-        Day::of(at("2026-12-09T23:30:00Z"), now),
+        Day::of(at("2026-12-09T23:30:00Z"), &now),
         Day::Today,
         "after midnight here"
     );
-    assert_eq!(Day::of(at("2026-12-09T12:00:00Z"), now), Day::Yesterday);
+    assert_eq!(Day::of(at("2026-12-09T12:00:00Z"), &now), Day::Yesterday);
     assert_eq!(
-        Day::of(at("2026-12-07T08:00:00Z"), now),
+        Day::of(at("2026-12-07T08:00:00Z"), &now),
         Day::EarlierThisWeek,
         "Monday"
     );
     assert_eq!(
-        Day::of(at("2026-12-06T08:00:00Z"), now),
+        Day::of(at("2026-12-06T08:00:00Z"), &now),
         Day::LastWeek,
         "Sunday"
     );
-    assert_eq!(Day::of(at("2026-11-30T08:00:00Z"), now), Day::LastWeek);
-    assert_eq!(Day::of(at("2026-11-29T08:00:00Z"), now), Day::Earlier);
+    assert_eq!(Day::of(at("2026-11-30T08:00:00Z"), &now), Day::LastWeek);
+    assert_eq!(Day::of(at("2026-11-29T08:00:00Z"), &now), Day::Earlier);
     assert_eq!(
-        Day::of(at("2026-12-11T08:00:00Z"), now),
+        Day::of(at("2026-12-11T08:00:00Z"), &now),
         Day::Today,
         "ahead of the clock"
     );
     let monday = DateTime::parse_from_rfc3339("2026-12-07T09:00:00+01:00").unwrap();
-    assert_eq!(Day::of(at("2026-12-06T08:00:00Z"), monday), Day::Yesterday);
+    assert_eq!(Day::of(at("2026-12-06T08:00:00Z"), &monday), Day::Yesterday);
 }
 
 #[test]
@@ -192,7 +192,7 @@ fn rows_sorted_newest_first_fall_under_day_headings_and_a_folded_day_hides_its_r
     .map(at);
     let heading = |day, count| Line::Day { day, count };
     assert_eq!(
-        lines(&times, &BTreeSet::new(), now()),
+        lines(&times, &BTreeSet::new(), &now()),
         [
             heading(Day::Today, 2),
             Line::Row(0),
@@ -207,14 +207,14 @@ fn rows_sorted_newest_first_fall_under_day_headings_and_a_folded_day_hides_its_r
     );
     let folded = BTreeSet::from([Day::Today]);
     assert_eq!(
-        lines(&times, &folded, now())[..3],
+        lines(&times, &folded, &now())[..3],
         [
             heading(Day::Today, 2),
             heading(Day::Yesterday, 1),
             Line::Row(2)
         ]
     );
-    assert!(lines(&[], &folded, now()).is_empty());
+    assert!(lines(&[], &folded, &now()).is_empty());
 }
 
 #[test]
@@ -234,16 +234,19 @@ fn important_only_matches_mentions_assignments_and_people_never_an_agents_commen
 #[test]
 fn a_rows_time_is_the_clock_for_today_and_yesterday_and_the_date_before() {
     let now = now();
-    assert_eq!(time_label(at("2026-12-10T07:41:00Z"), now), "08:41");
-    assert_eq!(time_label(at("2026-12-09T20:05:00Z"), now), "21:05");
-    assert_eq!(time_label(at("2026-11-28T10:00:00Z"), now), "28 Nov");
-    assert_eq!(long_time(at("2026-12-10T07:41:00Z"), now), "Today at 08:41");
+    assert_eq!(time_label(at("2026-12-10T07:41:00Z"), &now), "08:41");
+    assert_eq!(time_label(at("2026-12-09T20:05:00Z"), &now), "21:05");
+    assert_eq!(time_label(at("2026-11-28T10:00:00Z"), &now), "28 Nov");
     assert_eq!(
-        long_time(at("2026-12-09T20:05:00Z"), now),
+        long_time(at("2026-12-10T07:41:00Z"), &now),
+        "Today at 08:41"
+    );
+    assert_eq!(
+        long_time(at("2026-12-09T20:05:00Z"), &now),
         "Yesterday at 21:05"
     );
     assert_eq!(
-        long_time(at("2026-12-08T13:12:00Z"), now),
+        long_time(at("2026-12-08T13:12:00Z"), &now),
         "Tue 8 Dec at 14:12"
     );
 }

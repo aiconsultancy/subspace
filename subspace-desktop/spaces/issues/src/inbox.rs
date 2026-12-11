@@ -128,7 +128,7 @@ impl Inbox {
     }
 
     /// The list's lines: day headings, and the rows outside folded days.
-    pub(crate) fn lines(&self, now: chrono::DateTime<chrono::FixedOffset>) -> Vec<Line> {
+    pub(crate) fn lines(&self, now: &chrono::DateTime<chrono::Local>) -> Vec<Line> {
         let times: Vec<_> = self
             .rows
             .items()
@@ -139,7 +139,7 @@ impl Inbox {
     }
 
     /// The rows the keys move through, in list order.
-    pub(crate) fn order(&self, now: chrono::DateTime<chrono::FixedOffset>) -> Vec<String> {
+    pub(crate) fn order(&self, now: &chrono::DateTime<chrono::Local>) -> Vec<String> {
         self.lines(now)
             .into_iter()
             .filter_map(|line| self.row_of(line))
@@ -157,7 +157,7 @@ impl Inbox {
 
     /// Where the row is among the list's lines, to scroll it into view.
     fn line_of(&self, id: &str) -> Option<usize> {
-        self.lines(now())
+        self.lines(&now())
             .into_iter()
             .position(|line| self.row_of(line).is_some_and(|item| item.id == id))
     }
@@ -210,9 +210,10 @@ fn reopened(inbox: &Inbox) -> PageRead {
     }
 }
 
-/// The reader's time, for day groups and row times.
-pub(crate) fn now() -> chrono::DateTime<chrono::FixedOffset> {
-    chrono::Local::now().fixed_offset()
+/// The reader's time, for day groups and row times. Its zone gives each
+/// notification the offset at its own time, across daylight saving.
+pub(crate) fn now() -> chrono::DateTime<chrono::Local> {
+    chrono::Local::now()
 }
 
 // qual:allow(coupling, oi) reason: "The Inbox is a view of the board beside the issue lists and the activity feed; opening it closes them."

@@ -55,13 +55,13 @@ fn rows(issues: &Issues, focused: bool, tokens: &Tokens, cx: &mut Context<Issues
     let inbox = &issues.inbox;
     let now = inbox::now();
     let lines: Vec<AnyElement> = inbox
-        .lines(now)
+        .lines(&now)
         .into_iter()
         .filter_map(|line| match line {
             Line::Day { day, count } => Some(heading(day, count, inbox.folded.contains(&day), cx)),
             Line::Row(_) => inbox
                 .row_of(line)
-                .map(|item| row(issues, item, focused, now, cx).into_any_element()),
+                .map(|item| row(issues, item, focused, &now, cx).into_any_element()),
         })
         .collect();
     v_flex()
@@ -91,7 +91,7 @@ fn row(
     issues: &Issues,
     item: &Notification,
     focused: bool,
-    now: chrono::DateTime<chrono::FixedOffset>,
+    now: &chrono::DateTime<chrono::Local>,
     cx: &mut Context<Issues>,
 ) -> NotificationRow {
     let inbox = &issues.inbox;

@@ -111,7 +111,7 @@ fn notification(issues: &Issues, item: &Notification, tokens: &Tokens, cx: &App)
         .child(notification_sender(&sender, tokens))
         .child(
             v_flex().min_w_0().child(name).child(
-                muted(long_time(item.created_at, inbox::now()), tokens)
+                muted(long_time(item.created_at, &inbox::now()), tokens)
                     .text_size(tokens.caption_size()),
             ),
         );

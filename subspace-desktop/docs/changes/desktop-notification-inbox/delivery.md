@@ -32,7 +32,8 @@ See the [intent](intent.md), [spec](spec.md) and [tasks](tasks.md). Back to
 
 ## Verification
 
-- `subspace-issues-core` tests cover filters and chips, counts, day groups,
+- `subspace-issues-core` tests cover filters and chips, counts, day groups
+  and times (across a daylight-saving change, with a test zone),
   paging, the read rows Unread keeps (taking the service's read state when
   listed, unless the read may predate a mark made here) and drops for new
   filters, the service's order by id, and selection.

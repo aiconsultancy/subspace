@@ -1,11 +1,13 @@
 //! The days the Inbox groups notifications by, in the reader's time zone:
 //! today, yesterday, earlier this week (weeks start on Monday), last week,
-//! and anything older.
+//! and anything older. Each notification takes the zone's offset at its
+//! own time, so one from before a daylight-saving change keeps its hour
+//! and its day after it. The zone is `now`'s: `Local` in the app.
 
 use std::collections::BTreeSet;
 use std::ops::Range;
 
-use chrono::{DateTime, Datelike as _, Days, FixedOffset, NaiveDate, Utc};
+use chrono::{DateTime, Datelike as _, Days, NaiveDate, TimeZone, Utc};
 
 const DAYS_PER_WEEK: u64 = 7;
 
@@ -30,9 +32,9 @@ impl Day {
         }
     }
 
-    /// The day `at` falls on, seen at `now`. A time ahead of the clock
-    /// counts as today.
-    pub fn of(at: DateTime<Utc>, now: DateTime<FixedOffset>) -> Self {
+    /// The day `at` falls on in `now`'s zone, seen at `now`. A time ahead of
+    /// the clock counts as today.
+    pub fn of<Tz: TimeZone>(at: DateTime<Utc>, now: &DateTime<Tz>) -> Self {
         let today = now.date_naive();
         let date = at.with_timezone(&now.timezone()).date_naive().min(today);
         let monday = week_start(today);
@@ -55,7 +57,10 @@ impl Day {
 
 /// A row's time: the clock for today and yesterday, whose headings name
 /// the day, else the date, such as "28 Nov".
-pub fn time_label(at: DateTime<Utc>, now: DateTime<FixedOffset>) -> String {
+pub fn time_label<Tz: TimeZone>(at: DateTime<Utc>, now: &DateTime<Tz>) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
     let local = at.with_timezone(&now.timezone());
     match Day::of(at, now) {
         Day::Today | Day::Yesterday => local.format("%H:%M").to_string(),
@@ -65,7 +70,10 @@ pub fn time_label(at: DateTime<Utc>, now: DateTime<FixedOffset>) -> String {
 
 /// A notification's full time for the inspector, such as "Today at 14:51"
 /// or "Wed 9 Dec at 14:12".
-pub fn long_time(at: DateTime<Utc>, now: DateTime<FixedOffset>) -> String {
+pub fn long_time<Tz: TimeZone>(at: DateTime<Utc>, now: &DateTime<Tz>) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
     let local = at.with_timezone(&now.timezone());
     let clock = local.format("%H:%M");
     match Day::of(at, now) {
@@ -90,10 +98,10 @@ pub enum Line {
 
 /// The list's lines for rows sorted newest first: each day's heading, then
 /// its rows unless the day is folded.
-pub fn lines(
+pub fn lines<Tz: TimeZone>(
     times: &[DateTime<Utc>],
     folded: &BTreeSet<Day>,
-    now: DateTime<FixedOffset>,
+    now: &DateTime<Tz>,
 ) -> Vec<Line> {
     day_runs(times, now)
         .into_iter()
@@ -109,7 +117,7 @@ pub fn lines(
 }
 
 /// The runs of rows on one day, in order.
-fn day_runs(times: &[DateTime<Utc>], now: DateTime<FixedOffset>) -> Vec<(Day, Range<usize>)> {
+fn day_runs<Tz: TimeZone>(times: &[DateTime<Utc>], now: &DateTime<Tz>) -> Vec<(Day, Range<usize>)> {
     let mut runs: Vec<(Day, Range<usize>)> = Vec::new();
     for (index, at) in times.iter().enumerate() {
         let day = Day::of(*at, now);

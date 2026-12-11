@@ -16,6 +16,9 @@ pub use rows::{Marked, Rows};
 pub use selection::Selection;
 
 #[cfg(test)]
+#[path = "tests/inbox_days.rs"]
+mod day_tests;
+#[cfg(test)]
 #[path = "tests/inbox_lists.rs"]
 mod list_tests;
 #[cfg(test)]
