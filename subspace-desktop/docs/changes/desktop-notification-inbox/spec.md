@@ -76,7 +76,8 @@ added here because the build needs it, with the reason. The Issues guide's
   read, then opens its menu [S: reading is the click's, not the menu's].
 - In Unread, a row read here stays listed until the filters change or
   Refresh reads again [D]; its read state is the service's whenever a read
-  lists it [S: changes made elsewhere].
+  lists it, unless the read was asked for before a mark made here landed
+  [S: changes made elsewhere; a read on its way does not undo a mark].
 - Double-click, Enter or the inspector's **Open** opens an issue as a tab
   beside Inbox, or a decision through the `decisions::OpenDecision`
   contract; without a Space that answers it, a toast says Decisions is

@@ -159,7 +159,9 @@ rows, the inspector and the context menu. See the
   and assignments reach the person either way.
 - **Unread stays put.** In Unread, a row read here stays listed until the
   filters change or Refresh reads again, so the list does not jump. Its
-  read state is the service's whenever a read lists it.
+  read state is the service's whenever a read lists it, unless the read
+  was asked for before a mark made here landed: then the row keeps the
+  mark (`Rows::hold`, `Rows::landed`).
 - **Right-click.** The context menu selects a row outside the selection
   without marking it read (`NotificationRow::on_menu_select`).
 - **Day groups.** Each day heading is a disclosure that folds on a click,

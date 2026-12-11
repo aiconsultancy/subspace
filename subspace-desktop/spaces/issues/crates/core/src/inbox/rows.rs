@@ -1,10 +1,10 @@
 //! The notifications the Inbox lists. A row read while Unread shows stays
 //! until the filters change, so the list does not move under the pointer,
-//! but its read state is the service's whenever a read lists it. Mark read
-//! for everything the filters match takes its rows away at once, and its
-//! Undo puts them back.
+//! but its read state is the service's whenever a read lists it, unless the
+//! read may predate a mark made here. Mark read for everything the filters
+//! match takes its rows away at once, and its Undo puts them back.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use subspace_api_client::model::Notification;
 
@@ -14,6 +14,26 @@ pub struct Rows {
     items: Vec<Notification>,
     /// Rows read here while they were listed, kept for these filters.
     pinned: BTreeSet<String>,
+    /// Rows marked here that a list read may not show yet.
+    held: BTreeMap<String, Hold>,
+    /// How many list reads were asked for.
+    asked: u64,
+}
+
+/// A row marked here: how many of its writes are on their way, and how many
+/// list reads were asked for when the last of them landed. Until a read
+/// asked for after that lands, a read may predate the mark, so the row keeps
+/// the read state marked here.
+#[derive(Debug, Clone, Copy, Default)]
+struct Hold {
+    writes: usize,
+    landed: u64,
+}
+
+impl Hold {
+    fn holds(self, asked: u64) -> bool {
+        self.writes > 0 || asked <= self.landed
+    }
 }
 
 /// What a Mark read for every match changed, kept for its Undo.
@@ -47,8 +67,9 @@ impl Rows {
         self.items.is_empty()
     }
 
-    /// The first page for filters just chosen: nothing is kept.
-    pub fn start(&mut self, fresh: Vec<Notification>) {
+    /// The first page for filters just chosen: no row is kept.
+    pub fn start(&mut self, mut fresh: Vec<Notification>) {
+        self.keep_marks(&mut fresh);
         self.pinned.clear();
         self.items = fresh;
         sort(&mut self.items);
@@ -57,7 +78,8 @@ impl Rows {
     /// The list read again for the same filters. A row read here stays
     /// listed even when the read no longer lists it, as Unread no longer
     /// does; when the read lists it, the read's state wins.
-    pub fn refresh(&mut self, fresh: Vec<Notification>) {
+    pub fn refresh(&mut self, mut fresh: Vec<Notification>) {
+        self.keep_marks(&mut fresh);
         let listed: BTreeSet<&str> = fresh.iter().map(|item| item.id.as_str()).collect();
         let kept: Vec<Notification> = self
             .items
@@ -91,6 +113,49 @@ impl Rows {
                 self.pinned.remove(&item.id);
             }
         }
+    }
+
+    /// A list read was asked for. The reply applied next, by
+    /// [`Self::start`] or [`Self::refresh`], is this read's.
+    pub fn read_asked(&mut self) {
+        self.asked += 1;
+    }
+
+    /// Writes of `ids` are on their way: until they land, a read keeps the
+    /// read state marked here.
+    pub fn hold(&mut self, ids: &[String]) {
+        for id in ids {
+            self.held.entry(id.clone()).or_default().writes += 1;
+        }
+    }
+
+    /// Writes of `ids` landed: a read asked for before now still keeps the
+    /// read state marked here, and the next one asked for shows the
+    /// service's.
+    pub fn landed(&mut self, ids: &[String]) {
+        let asked = self.asked;
+        for id in ids {
+            if let Some(hold) = self.held.get_mut(id) {
+                hold.writes = hold.writes.saturating_sub(1);
+                hold.landed = asked;
+            }
+        }
+    }
+
+    /// The read's rows marked here take the read state marked here while
+    /// the read may predate the mark. Holds the read cannot predate end.
+    fn keep_marks(&mut self, fresh: &mut [Notification]) {
+        let asked = self.asked;
+        for item in fresh.iter_mut() {
+            let held = self
+                .held
+                .get(&item.id)
+                .is_some_and(|hold| hold.holds(asked));
+            if held && let Some(local) = self.get(&item.id) {
+                item.is_read = local.is_read;
+            }
+        }
+        self.held.retain(|_, hold| hold.holds(asked));
     }
 
     /// Mark read for every match: the rows go from Unread at once, or turn

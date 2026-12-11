@@ -34,7 +34,8 @@ struct Written {
 impl Issues {
     /// Marks `ids` read or unread here and on the service. A row read here
     /// stays listed in Unread until the filters change. Rows the service
-    /// did not take go back as they were.
+    /// did not take go back as they were. A list read that may predate the
+    /// mark keeps it.
     pub(crate) fn mark_inbox(&mut self, ids: Vec<String>, read: bool, cx: &mut Context<Self>) {
         let inbox = &self.inbox;
         let changes = |id: &String| {
@@ -47,6 +48,7 @@ impl Issues {
             return;
         }
         self.inbox.rows.mark(&ids, read);
+        self.inbox.rows.hold(&ids);
         cx.notify();
         let era = self.inbox.era();
         let sent = ids.clone();
@@ -56,10 +58,12 @@ impl Issues {
                 let written = written.unwrap_or_else(Written::nothing);
                 if this.inbox.current(era) {
                     let unwritten: Vec<String> = ids
-                        .into_iter()
+                        .iter()
                         .filter(|id| !written.ids.contains(id))
+                        .cloned()
                         .collect();
                     this.inbox.rows.mark(&unwritten, !read);
+                    this.inbox.rows.landed(&ids);
                 }
                 this.inbox_written(written.error, cx);
             },
@@ -105,6 +109,9 @@ impl Issues {
         };
         let listed = ids.len();
         let unread_only = self.inbox.unread_only();
+        // A list read asked for before the mark landed may predate it.
+        self.inbox.rows.hold(&ids);
+        self.inbox.rows.landed(&ids);
         let undo = Undo {
             marked: self.inbox.rows.mark_all(ids, unread_only),
             filter: self.inbox.filter.clone(),
@@ -133,14 +140,20 @@ impl Issues {
             return cx.emit(DashboardEvent::Toast(toast));
         }
         let ids = undo.marked.ids().to_vec();
-        if undo.filter == self.inbox.filter {
+        let here = undo.filter == self.inbox.filter;
+        if here {
             self.inbox.rows.undo(undo.marked);
+            self.inbox.rows.hold(&ids);
             cx.notify();
         }
+        let sent = ids.clone();
         self.queue_write(
-            move |client| Ok(mark_each(client, &ids, false)),
-            |this, written, cx| {
+            move |client| Ok(mark_each(client, &sent, false)),
+            move |this, written, cx| {
                 let written = written.unwrap_or_else(Written::nothing);
+                if here && this.inbox.current(undo.era) {
+                    this.inbox.rows.landed(&ids);
+                }
                 this.inbox_written(written.error, cx);
                 this.read_inbox_page(PageRead::Follow, cx);
             },

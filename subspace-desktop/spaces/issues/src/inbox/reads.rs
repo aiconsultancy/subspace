@@ -118,6 +118,7 @@ impl Issues {
         }
         if read != PageRead::More {
             self.inbox.generation += 1;
+            self.inbox.rows.read_asked();
         }
         let generation = (self.inbox.era(), self.inbox.generation);
         let filter = self.inbox.filter.request();

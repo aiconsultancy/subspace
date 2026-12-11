@@ -19,5 +19,8 @@ pub use selection::Selection;
 #[path = "tests/inbox_lists.rs"]
 mod list_tests;
 #[cfg(test)]
+#[path = "tests/inbox_marks.rs"]
+mod mark_tests;
+#[cfg(test)]
 #[path = "tests/inbox.rs"]
 mod tests;
