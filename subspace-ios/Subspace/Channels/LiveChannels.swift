@@ -90,7 +90,7 @@ final class LiveChannels {
             self.client = client
             service = CoreChannelsService(client: client)
             setup = Task { [weak self] in
-                await self?.configure(identity: identity, account: account, provider: provider)
+                await self?.configure(identity: identity, account: account, provider: provider, client: client)
             }
         } catch {
             // Without a key or a runtime there is nothing to show; the
@@ -118,7 +118,8 @@ final class LiveChannels {
     private func configure(
         identity: ConfirmedPairingIdentity,
         account: any ChannelsAccount,
-        provider: ManagedIrcCredentialProvider
+        provider: ManagedIrcCredentialProvider,
+        client: any ChannelsClientProtocol
     ) async {
         var delay = dependencies.retryDelay
         while !Task.isCancelled {
@@ -134,7 +135,7 @@ final class LiveChannels {
                         caFingerprint: identity.caFingerprint, path: .existingNetwork
                     ))
                 }
-                guard !Task.isCancelled, let client else { return }
+                guard !Task.isCancelled else { return }
                 try client.configureNetworks(configs: configs, highlights: [])
                 networks = configs.map(\.id)
                 return
