@@ -117,6 +117,7 @@ import {
   listSubscribers,
   markAllNotifications,
   markNotification,
+  NotificationFilterBody,
   NotificationQuery,
 } from "./notifications";
 import { MoveQuery, MoveRequest, moveIssue, previewMove } from "./moves";
@@ -746,9 +747,9 @@ export const mcpTools = {
     (member, args) => markNotification(member, args.notificationId, false),
   ),
   subspace_mark_all_notifications_read: tool(
-    "Mark your entire inbox read.",
+    "Mark matching inbox notifications read, or mark the entire inbox read without filters.",
     false,
-    Schema.Struct({}),
+    NotificationFilterBody,
     markAllNotifications,
   ),
   subspace_list_issue_subscribers: tool(

@@ -1280,7 +1280,8 @@ they explicitly unsubscribe. Issue detail returns the current member's
 `subscription` with `subscribed` and `explicitChoice`. A member can change their
 subscription under `/api/v1/issues/{reference}/subscription` and manage their own inbox at
 `/api/v1/notifications`. The API sends in-app notices for comments, linked
-Markdown mentions and state changes.
+Markdown mentions, state changes and assignments. See the [notification inbox
+guide](docs/notifications.md) for filters, unread counts and the MCP tools.
 
 Issue detail includes the first 20 visible relations. Continue from its
 `relations.nextCursor` with `GET /api/v1/issues/{reference}/relations`.

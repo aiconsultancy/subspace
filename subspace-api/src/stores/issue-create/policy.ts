@@ -229,7 +229,10 @@ export function createIssueWith(
       (ids) => store.mentionPeople(ids),
       editable.description,
     );
-    yield* store.recordActivity(actor, issue.id, "issue.created", { mentionUserIds });
+    yield* store.recordActivity(actor, issue.id, "issue.created", {
+      mentionUserIds,
+      ...(issue.assigneeId && { previousAssigneeId: null }),
+    });
     yield* refreshTrackerStates(store.trackers(actor), [issue.id, issue.parentId]);
     return issue.id;
   });

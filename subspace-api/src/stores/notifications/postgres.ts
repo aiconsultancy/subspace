@@ -1,4 +1,4 @@
-import { sql } from "drizzle-orm";
+import { and, getColumns, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import {
@@ -16,16 +16,38 @@ import { inboxQueries, subscriberQuery, writeSubscription } from "./query";
 
 type Reader = EffectPgDatabase;
 
-const inbox = inboxQueries(issueNotifications, readableProjectIds, readableIssueIds);
+// Keep the millisecond sort key used by existing inbox cursors.
+const inbox = inboxQueries(
+  issueNotifications,
+  users,
+  readableProjectIds,
+  readableIssueIds,
+  sql`date_trunc('milliseconds', ${issueNotifications.createdAt})`,
+);
+const item = { ...getColumns(issueNotifications), actorKind: inbox.actorKind };
 
 function readsPostgres(db: Reader): NotificationReads {
   return {
     scope: (actor) => scopedInitiativePolicy(db, actor),
-    selectInbox: (actor, unreadOnly, policy) =>
+    selectInbox: (actor, policy, filters, limit, after) =>
       db
-        .select()
+        .select(item)
         .from(issueNotifications)
-        .where(unreadOnly ? inbox.unread(actor, policy) : inbox.visible(actor, policy)),
+        .where(
+          and(
+            inbox.matches(actor, policy, filters, Boolean(filters.unreadOnly)),
+            after && inbox.after(after),
+          ),
+        )
+        .orderBy(...inbox.order)
+        .limit(limit),
+    unreadCounts: (actor, policy, filters) =>
+      db
+        .select(inbox.counts)
+        .from(issueNotifications)
+        .where(inbox.matches(actor, policy, filters, true))
+        .groupBy(...inbox.groups)
+        .orderBy(...inbox.groups),
     lookupIssue: (actor, policy, reference) =>
       lookupReadableIssuePostgres(db, actor, policy, reference),
     selectSubscribers: (organisationId, issueId) => {
@@ -47,18 +69,18 @@ function writesPostgres(tx: EffectPgDatabase): NotificationWrites {
     currentScopedActor: (actor) => currentScopedActor(tx, actor),
     lockInboxItem: (actor, id, policy) =>
       tx
-        .select()
+        .select(item)
         .from(issueNotifications)
         .where(inbox.visible(actor, policy, id))
         .for("update")
         .pipe(Effect.map(([row]) => row)),
     setReadAt: (actor, id, readAt) =>
       tx.execute(inbox.setReadAt(actor, id, readAt), "objects").pipe(Effect.asVoid),
-    markAllRead: (actor, policy) =>
+    markAllRead: (actor, policy, filters) =>
       tx
         .update(issueNotifications)
         .set({ readAt: sql`now()` })
-        .where(inbox.unread(actor, policy))
+        .where(inbox.matches(actor, policy, filters, true))
         .returning({ projectId: issueNotifications.projectId }),
     subscribe: (actor, issueId, subscribed) =>
       writeSubscription(
@@ -72,7 +94,6 @@ function writesPostgres(tx: EffectPgDatabase): NotificationWrites {
   };
 }
 
-/** The PostgreSQL notification store. Its queries and row locks are the ones the API has always run. */
 export function postgresNotificationStore(db: EffectPgDatabase): NotificationStore {
   return {
     ...readsPostgres(db),

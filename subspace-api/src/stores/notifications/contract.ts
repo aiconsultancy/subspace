@@ -9,7 +9,18 @@ export type NotificationStoreError = InitiativeFailure;
 
 type Query<A> = Effect.Effect<A, NotificationStoreError>;
 
-export type NotificationRow = typeof issueNotifications.$inferSelect;
+export type NotificationType = (typeof issueNotifications.$inferSelect)["type"];
+export type NotificationFrom = "people" | "agents";
+export type NotificationFilters = {
+  types?: readonly NotificationType[];
+  from?: NotificationFrom;
+  important?: boolean;
+};
+export type NotificationAnchor = { createdAt: Date; id: string };
+export type NotificationRow = typeof issueNotifications.$inferSelect & {
+  actorKind: "human" | "agent" | null;
+};
+export type UnreadGroup = { type: NotificationType; from: NotificationFrom; count: number };
 export type IssueRow = typeof issues.$inferSelect;
 export type SubscriberRow = typeof users.$inferSelect;
 
@@ -20,9 +31,16 @@ export type NotificationReads = {
   /** The caller's own inbox, narrowed to the projects and issues the scope shows. */
   readonly selectInbox: (
     actor: AuditActor,
-    unreadOnly: boolean,
     policy: InitiativePolicy | null,
+    filters: NotificationFilters & { unreadOnly?: boolean },
+    limit: number,
+    after?: NotificationAnchor,
   ) => Query<readonly NotificationRow[]>;
+  readonly unreadCounts: (
+    actor: AuditActor,
+    policy: InitiativePolicy | null,
+    filters: NotificationFilters,
+  ) => Query<readonly UnreadGroup[]>;
   /** The issue a reference names, when the scope shows its project. */
   readonly lookupIssue: (
     actor: AuditActor,
@@ -49,10 +67,11 @@ export type NotificationWrites = NotificationReads & {
     policy: InitiativePolicy | null,
   ) => Query<NotificationRow | undefined>;
   readonly setReadAt: (actor: AuditActor, id: string, readAt: Date | null) => Query<void>;
-  /** Marks every unread notification the scope shows read, and returns the project of each. */
+  /** Marks matching unread notifications read, and returns the project of each. */
   readonly markAllRead: (
     actor: AuditActor,
     policy: InitiativePolicy | null,
+    filters: NotificationFilters,
   ) => Query<readonly { readonly projectId: string }[]>;
   /** Stores the caller's explicit choice, and reports whether it changed the stored subscription. */
   readonly subscribe: (actor: AuditActor, issueId: string, subscribed: boolean) => Query<boolean>;

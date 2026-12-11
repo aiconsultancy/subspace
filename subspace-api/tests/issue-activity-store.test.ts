@@ -445,6 +445,7 @@ describe("the SQLite issue activity store", () => {
                 fixture.issue,
                 "issue.created",
                 {
+                  previousAssigneeId: null,
                   mentionUserIds: [
                     fixture.mentioned,
                     fixture.inactive,
@@ -515,8 +516,14 @@ describe("the SQLite issue activity store", () => {
           .select()
           .from(sqlite.issueNotifications)
           .where(eq(sqlite.issueNotifications.issueId, fixture.issue));
-        expect(notifications).toHaveLength(1);
-        expect(notifications[0]).toMatchObject({
+        expect(notifications).toHaveLength(2);
+        expect(notifications.find(({ type }) => type === "issueAssigned")).toMatchObject({
+          userId: fixture.assignee,
+          actorUserId: fixture.actor,
+          changeId: activity?.id,
+          body: "Ada Actor assigned you an issue.",
+        });
+        expect(notifications.find(({ type }) => type === "mentioned")).toMatchObject({
           organisationId: fixture.org,
           userId: fixture.mentioned,
           issueId: fixture.issue,
@@ -1059,6 +1066,7 @@ describe.skipIf(!testDatabase)("the PostgreSQL issue activity path", () => {
               fixture.issue,
               "issue.created",
               {
+                previousAssigneeId: null,
                 mentionUserIds: [
                   fixture.mentioned,
                   fixture.inactive,
@@ -1114,8 +1122,14 @@ describe.skipIf(!testDatabase)("the PostgreSQL issue activity path", () => {
           .select()
           .from(postgres.issueNotifications)
           .where(eq(postgres.issueNotifications.issueId, fixture.issue));
-        expect(notifications).toHaveLength(1);
-        expect(notifications[0]).toMatchObject({
+        expect(notifications).toHaveLength(2);
+        expect(notifications.find(({ type }) => type === "issueAssigned")).toMatchObject({
+          userId: fixture.assignee,
+          actorUserId: fixture.actor,
+          changeId: activity?.id,
+          body: "Ada Actor assigned you an issue.",
+        });
+        expect(notifications.find(({ type }) => type === "mentioned")).toMatchObject({
           userId: fixture.mentioned,
           type: "mentioned",
           title: "A mentioned issue",

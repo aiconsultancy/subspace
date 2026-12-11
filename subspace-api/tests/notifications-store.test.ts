@@ -3,6 +3,7 @@ import { Effect, Exit } from "effect";
 import { listAuditWith } from "../src/audit";
 import { Database, databaseLayer } from "../src/db";
 import { openSqlite, type SqliteDatabase } from "../src/db/sqlite";
+import { agentNameValues } from "../src/db/sqlite-agent-name";
 import { issueTextValues, workflowStateNameValues } from "../src/db/sqlite-issue-text";
 import * as sqlite from "../src/db/sqlite-schema";
 import {
@@ -11,6 +12,7 @@ import {
   listSubscribersWith,
   markAllNotificationsWith,
   markNotificationWith,
+  unreadCountsWith,
 } from "../src/notifications";
 import * as postgres from "../src/schema";
 import type { AuditActor, AuditStore } from "../src/stores/audit/contract";
@@ -125,6 +127,7 @@ function scenario() {
   const foreignState = id();
   const org = ids.org;
   const otherOrg = ids.otherOrg;
+  const agentId = id();
   const notice = (fields: {
     readonly id: string;
     readonly organisationId?: string;
@@ -136,6 +139,7 @@ function scenario() {
     readonly title: string;
     readonly body?: string;
     readonly commentId?: string | null;
+    readonly actorUserId?: string | null;
     readonly readAt?: Date | null;
   }) =>
     ({
@@ -190,6 +194,16 @@ function scenario() {
         organisationId: org,
         subject: `${ids.cara}@example.com`,
         displayName: "Cara Quiet",
+      },
+      {
+        id: agentId,
+        organisationId: org,
+        subject: `${agentId}@example.com`,
+        displayName: "Example Agent",
+        agentRank: "captain",
+        agentFleet: "example",
+        agentModel: "example-model",
+        registeredById: ids.ada,
       },
       {
         id: ids.foreign,
@@ -261,6 +275,7 @@ function scenario() {
         projectId: ids.navProject,
         createdById: ids.ada,
         stateId: navState,
+        assigneeId: ids.grace,
         title: "Write the report",
         summary: "Draft the navigation report.",
         identifier: "NAV-1",
@@ -374,7 +389,8 @@ function scenario() {
         createdAt: minute(2),
         title: "Review the report",
         commentId: ids.comment,
-        body: "Grace Member mentioned you.",
+        actorUserId: null,
+        body: "Example integration mentioned you.",
       }),
       notice({
         id: ids.n3,
@@ -392,8 +408,9 @@ function scenario() {
         userId: ids.ada,
         issueId: ids.nav1,
         projectId: ids.navProject,
-        type: "issueCommentAdded",
+        type: "issueAssigned",
         createdAt: minute(4),
+        actorUserId: agentId,
         title: "Write the report",
       }),
       notice({
@@ -403,6 +420,7 @@ function scenario() {
         projectId: ids.opsProject,
         type: "issueCommentAdded",
         createdAt: minute(5),
+        actorUserId: agentId,
         title: "Rotate the keys",
       }),
       notice({
@@ -442,7 +460,12 @@ type Rows = ReturnType<typeof scenario>["rows"];
 function seedSqlite(db: SqliteDatabase, rows: Rows) {
   return Effect.gen(function* () {
     yield* db.insert(sqlite.organisations).values(rows.organisations);
-    yield* db.insert(sqlite.users).values(rows.users);
+    yield* db.insert(sqlite.users).values(
+      rows.users.map((user) => ({
+        ...user,
+        ...(user.agentRank && agentNameValues({ name: user.displayName })),
+      })),
+    );
     yield* db.insert(sqlite.projects).values(rows.projects);
     yield* db
       .insert(sqlite.states)
@@ -561,7 +584,8 @@ function notificationStoreTests(open: () => Promise<Backend>) {
       actionUrl: `/api/v1/issue-comments/${ids.comment}/location`,
       issueId: ids.nav2,
       commentId: ids.comment,
-      actorUserId: grace.id,
+      actorUserId: null,
+      actorKind: null,
     });
     expect(inbox.items.find(({ id }) => id === ids.n3)).toMatchObject({
       isRead: true,
@@ -601,6 +625,73 @@ function notificationStoreTests(open: () => Promise<Backend>) {
       projectId: ids.navProject,
       changes: { issueId: ids.nav1, isRead: true },
     });
+  });
+
+  test("combines inbox filters and binds the cursor to their effective values", async () => {
+    const { ids, ada } = await backend.seed();
+    const list = (query: Parameters<typeof listNotificationsWith>[2]) =>
+      backend.run(({ store }) => listNotificationsWith(store, ada, query));
+    const itemIds = async (query: Parameters<typeof list>[0]) =>
+      (await list(query)).items.map(({ id }) => id);
+    expect(await itemIds({ types: ["issueAssigned"] })).toEqual([ids.n4]);
+    expect(await itemIds({ from: "people" })).toEqual([ids.n3, ids.n1]);
+    expect(await itemIds({ from: "agents" })).toEqual([ids.n5, ids.n4, ids.n2]);
+    expect(await itemIds({ important: true })).toEqual([ids.n4, ids.n3, ids.n2, ids.n1]);
+    expect(await itemIds({ important: false })).toEqual([ids.n5, ids.n4, ids.n3, ids.n2, ids.n1]);
+    const filters = {
+      types: ["mentioned", "issueAssigned"],
+      from: "agents",
+      important: true,
+    } as const;
+    const first = await list({ ...filters, limit: 1 });
+    expect(first.items).toMatchObject([{ id: ids.n4, actorKind: "agent" }]);
+    const cursor = first.nextCursor!;
+    expect(cursor).toBeString();
+    expect(
+      await list({ ...filters, cursor, types: ["issueAssigned", "mentioned", "mentioned"] }),
+    ).toMatchObject({ items: [{ id: ids.n2, actorKind: null }], nextCursor: null });
+    for (const change of [
+      { types: ["mentioned"] },
+      { from: "people" },
+      { important: false },
+      { unreadOnly: true },
+    ] as const) {
+      await expect(list({ ...filters, ...change, cursor })).rejects.toMatchObject({ status: 400 });
+    }
+  });
+
+  test("counts and marks only matching unread groups", async () => {
+    const { ids, ada, grace } = await backend.seed();
+    const counts = (filters = {} as Parameters<typeof unreadCountsWith>[2]) =>
+      backend.run(({ store }) => unreadCountsWith(store, ada, filters));
+    const mark = (filters?: Parameters<typeof markAllNotificationsWith>[2]) =>
+      backend.run(({ store }) => markAllNotificationsWith(store, ada, filters));
+    expect(await counts()).toEqual({
+      total: 4,
+      groups: [
+        { type: "issueAssigned", from: "agents", count: 1 },
+        { type: "issueCommentAdded", from: "agents", count: 1 },
+        { type: "issueCommentAdded", from: "people", count: 1 },
+        { type: "mentioned", from: "agents", count: 1 },
+      ],
+    });
+    const filters = { types: ["issueCommentAdded"], from: "people", important: true } as const;
+    expect(await counts(filters)).toEqual({
+      total: 1,
+      groups: [{ type: "issueCommentAdded", from: "people", count: 1 }],
+    });
+    expect(await mark(filters)).toEqual({ count: 1 });
+    expect(await counts(filters)).toEqual({ total: 0, groups: [] });
+    expect(await unreadIds(backend, ada)).toEqual([ids.n5, ids.n4, ids.n2]);
+    expect(await unreadIds(backend, grace)).toEqual([ids.g1]);
+    expect(await mark()).toEqual({ count: 3 });
+    expect(await counts()).toEqual({ total: 0, groups: [] });
+  });
+
+  test("importing an assigned issue row leaves the assignee's inbox unchanged", async () => {
+    const { ids, grace } = await backend.seed();
+    const inbox = await backend.run(({ store }) => listNotificationsWith(store, grace, {}));
+    expect(inbox.items).toMatchObject([{ id: ids.g1, type: "issueCommentAdded" }]);
   });
 
   test("accepts a notification identifier in any letter case", async () => {

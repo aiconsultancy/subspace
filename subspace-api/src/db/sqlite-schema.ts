@@ -17,6 +17,7 @@ import {
 } from "drizzle-orm/sqlite-core";
 import type { ChatAnswerSource, DecisionChoices } from "../decision-choices";
 import type { AnswerProvenance } from "../decision-provenance";
+import { notificationTypes } from "../notification-types";
 
 // SQLite declarations of the final PostgreSQL schema, for the baseline in drizzle-sqlite/. Names
 // match PostgreSQL so tests/sqlite-schema.test.ts can compare them. The
@@ -188,7 +189,6 @@ const pullRequestCompletions = [
   "skippedTerminal",
   "skippedNoState",
 ] as const;
-const notificationTypes = ["mentioned", "issueCommentAdded", "issueStateChanged"] as const;
 export const reviewKinds = ["spec", "requirements", "design", "general"] as const;
 export const reviewReasoning = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export const reviewVerdicts = ["approved", "changesRequested", "commented"] as const;
