@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 from pathlib import Path
 from importlib.util import module_from_spec, spec_from_file_location
+import io
 import os
 import json
 import shutil
@@ -67,7 +68,7 @@ class CaptureChecks(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 capture.resolve_only_filter(root, "test_capture_missing")
 
-    def run_capture(self, out: Path, failing_label=None, capture_one=None):
+    def run_capture(self, out: Path, failing_label=None, capture_one=None, created=None):
         runtime = "com.apple.CoreSimulator.SimRuntime.iOS-26-5"
         devices = {"devices": {runtime: [
             {"name": "Subspace Capture iPhone", "udid": "phone", "isAvailable": True, "state": "Shutdown",
@@ -86,9 +87,12 @@ class CaptureChecks(unittest.TestCase):
 
         work = out.parent / "work"
 
-        def make_work_dir(prefix):
-            path = work / f"{prefix}{uuid.uuid4().hex}"
+        def make_work_dir(prefix, dir=None, **_):
+            parent = Path(dir) if dir is not None else work
+            path = parent / f"{prefix}{uuid.uuid4().hex}"
             path.mkdir(parents=True)
+            if created is not None:
+                created.append(path)
             return str(path)
 
         with patch.dict(capture.os.environ, {"OUT": str(out)}), \
@@ -108,6 +112,43 @@ class CaptureChecks(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertEqual(sorted(path.name for path in out.iterdir()),
                              ["ipad-shot.png", "iphone-shot.png"])
+
+    def test_failure_names_the_staging_folder(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            out = Path(temporary) / "evidence"
+            out.mkdir()
+            created = []
+            error = io.StringIO()
+            with patch.object(capture.sys, "stderr", error):
+                code, _ = self.run_capture(out, failing_label="ipad", created=created)
+            self.assertEqual(code, 1)
+            staging = next(path for path in created if path.name.startswith(".subspace-ios-capture-"))
+            self.assertIn(f"staged screenshots at {staging}", error.getvalue())
+
+    def test_failure_with_an_existing_out_leaves_nothing_inside_it(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            out = Path(temporary) / "evidence"
+            out.mkdir()
+            code, _ = self.run_capture(out, failing_label="ipad")
+            self.assertEqual(code, 1)
+            self.assertEqual(list(out.iterdir()), [])
+
+    def test_interrupt_reports_the_staging_folder_and_exits_non_zero(self):
+        def interrupt(**_):
+            raise KeyboardInterrupt
+
+        with tempfile.TemporaryDirectory() as temporary:
+            out = Path(temporary) / "evidence"
+            out.mkdir()
+            created = []
+            error = io.StringIO()
+            with patch.object(capture.sys, "stderr", error):
+                code, _ = self.run_capture(out, capture_one=interrupt, created=created)
+            self.assertEqual(code, 1)
+            staging = next(path for path in created if path.name.startswith(".subspace-ios-capture-"))
+            self.assertIn("Capture interrupted", error.getvalue())
+            self.assertIn(f"staged screenshots at {staging}", error.getvalue())
+            self.assertEqual(list(out.iterdir()), [])
 
     def test_out_holding_device_screenshots_is_refused_before_capturing(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -146,6 +187,33 @@ class CaptureChecks(unittest.TestCase):
             self.assertEqual(code, 1)
             device.assert_not_called()
             self.assertFalse(out.exists())
+
+    def test_dangling_symlink_out_or_ancestor_is_refused_before_capturing(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            out = root / "evidence"
+            out.symlink_to(root / "missing")
+            with self.assertRaisesRegex(RuntimeError, "dangling symlink"):
+                capture.check_out_dir(out)
+            out.unlink()
+            ancestor = root / "link"
+            ancestor.symlink_to(root / "missing")
+            with self.assertRaisesRegex(RuntimeError, "dangling symlink"):
+                capture.check_out_dir(ancestor / "evidence")
+
+    def test_staging_folder_sits_beside_out_on_its_volume(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            out = root / "missing" / "evidence"
+            staging = root / ".subspace-ios-capture-test"
+            with patch.object(capture.tempfile, "mkdtemp", return_value=str(staging)) as create:
+                self.assertEqual(capture.create_staging_dir(out), staging)
+            create.assert_called_once_with(prefix=".subspace-ios-capture-", dir=root.resolve())
+            out = root / "after" / "evidence"
+            out.mkdir(parents=True)
+            with patch.object(capture.tempfile, "mkdtemp", return_value=str(staging)) as create:
+                self.assertEqual(capture.create_staging_dir(out), staging)
+            create.assert_called_once_with(prefix=".subspace-ios-capture-", dir=out.parent.resolve())
 
     def test_publish_adds_the_staged_screenshots_and_keeps_other_files(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -228,6 +296,31 @@ class CaptureChecks(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "removed 1 new file"):
                     capture.publish(new, out)
             self.assertEqual(sorted(path.name for path in out.iterdir()), ["review.json"])
+            self.assertTrue(all(path.exists() for path in new))
+
+    def test_interrupted_publishing_rolls_back_and_reraises(self):
+        real_link = os.link
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            staged = root / "staged"
+            staged.mkdir()
+            new = [staged / "iphone-shot.png", staged / "ipad-shot.png"]
+            for path in new:
+                path.write_bytes(b"new")
+            out = root / "evidence"
+            out.mkdir()
+            calls = []
+
+            def interrupted_second_link(source, destination):
+                calls.append(destination)
+                if len(calls) == 2:
+                    raise KeyboardInterrupt("cancelled")
+                return real_link(source, destination)
+
+            with patch.object(capture.os, "link", side_effect=interrupted_second_link):
+                with self.assertRaises(KeyboardInterrupt):
+                    capture.publish(new, out)
+            self.assertEqual(sorted(path.name for path in out.iterdir()), [])
             self.assertTrue(all(path.exists() for path in new))
 
     def test_publish_refuses_a_symlink_named_like_a_screenshot(self):
@@ -403,10 +496,10 @@ class ProjectChecks(unittest.TestCase):
                 for error in check_links(root)
             ))
 
-    def test_capture_classes_must_be_selected_and_skipped_in_their_plans(self):
+    def test_capture_classes_must_stay_out_of_the_smoke_allow_list(self):
         plans = {
             "Capture.xctestplan": '{"testTargets":[{"selectedTests":%s}]}',
-            "Smoke.xctestplan": '{"testTargets":[{"skippedTests":%s}]}',
+            "Smoke.xctestplan": '{"testTargets":[{"selectedTests":%s}]}',
         }
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -415,18 +508,34 @@ class ProjectChecks(unittest.TestCase):
             captures.mkdir(parents=True)
             (captures / "LaunchCaptureTests.swift").write_text(
                 "final class LaunchCaptureTests: CaptureTestCase {}\n")
-            (root / "TestPlans" / "Capture.xctestplan").write_text(plans["Capture.xctestplan"] % '[]')
-            (root / "TestPlans" / "Smoke.xctestplan").write_text(plans["Smoke.xctestplan"] % '[]')
+            (root / "SubspaceUITests" / "LaunchTests.swift").write_text(
+                "final class LaunchTests: XCTestCase {}\n")
+            capture_plan = root / "TestPlans" / "Capture.xctestplan"
+            smoke_plan = root / "TestPlans" / "Smoke.xctestplan"
+            capture_plan.write_text(plans["Capture.xctestplan"] % '[]')
+            smoke_plan.write_text(plans["Smoke.xctestplan"] % '[]')
             errors = check_layout(root)
             self.assertIn("Capture class is missing from TestPlans/Capture.xctestplan: LaunchCaptureTests",
                           errors)
-            self.assertIn("Capture class is not skipped in TestPlans/Smoke.xctestplan: LaunchCaptureTests",
-                          errors)
-            (root / "TestPlans" / "Capture.xctestplan").write_text(
-                plans["Capture.xctestplan"] % '["LaunchCaptureTests"]')
-            (root / "TestPlans" / "Smoke.xctestplan").write_text(
-                plans["Smoke.xctestplan"] % '["LaunchCaptureTests"]')
+            self.assertIn("TestPlans/Smoke.xctestplan must list smoke classes in selectedTests", errors)
+            capture_plan.write_text(plans["Capture.xctestplan"] % '["LaunchCaptureTests"]')
+            for smoke_selection in ('["LaunchCaptureTests"]',
+                                    '["LaunchCaptureTests/test_capture_launch_shell"]'):
+                smoke_plan.write_text(plans["Smoke.xctestplan"] % smoke_selection)
+                self.assertEqual(
+                    check_layout(root),
+                    ["Capture class is selected in TestPlans/Smoke.xctestplan: LaunchCaptureTests"])
+            smoke_plan.write_text(plans["Smoke.xctestplan"] % '["LaunchTests"]')
             self.assertEqual(check_layout(root), [])
+            smoke_plan.write_text(plans["Smoke.xctestplan"] % '["LaunchTests/testLaunchShowsChannelsTab"]')
+            self.assertEqual(check_layout(root), [])
+            smoke_plan.write_text(plans["Smoke.xctestplan"] % '["GoneTests"]')
+            self.assertEqual(check_layout(root),
+                             ["TestPlans/Smoke.xctestplan selects a missing class: GoneTests"])
+            smoke_plan.write_text('{"testTargets":[{"skippedTests":["LaunchCaptureTests"]}]}')
+            self.assertEqual(
+                check_layout(root),
+                ["TestPlans/Smoke.xctestplan uses skippedTests; list smoke classes in selectedTests instead"])
 
     def test_capture_subclasses_are_found_by_superclass_in_the_ui_target_only(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -443,6 +552,18 @@ class ProjectChecks(unittest.TestCase):
             unit.mkdir()
             (unit / "Stray.swift").write_text("final class StrayCaptureTests: CaptureTestCase {}\n")
             self.assertEqual(check_capture_classes(root), {"ShellChecks"})
+
+    def test_line_comment_does_not_swallow_a_later_block_comment(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            make_tree(root)
+            captures = root / "SubspaceUITests" / "Captures"
+            captures.mkdir(parents=True)
+            (captures / "Marker.swift").write_text(
+                "// The /* here is a line comment, not a block start.\n"
+                "final class MarkerCaptureTests: CaptureTestCase {}\n"
+                "/* a real block comment */\n")
+            self.assertEqual(check_capture_classes(root), {"MarkerCaptureTests"})
 
     def test_tier_and_subsystem_must_match(self):
         with tempfile.TemporaryDirectory() as temporary:

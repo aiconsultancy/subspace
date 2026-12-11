@@ -15,7 +15,7 @@ Run `mise install` once, then use `make help` to list tasks. `make core` builds
 the ignored Rust XCFramework and UniFFI Swift bindings for device and simulator.
 `make project` builds the core and generates the ignored Xcode project;
 `make build` builds for a generic simulator destination; `make test` runs the Unit plan; `make smoke` runs the
-Smoke UI launch plan; `make lint-checks` validates layout, documentation
+Smoke UI launch plan; `make acceptance` runs the Acceptance UI tier; `make lint-checks` validates layout, documentation
 links and checker tests without Xcode; `make check` runs those checks and
 builds; `make clean` removes generated output. Simulator tests select the
 newest available iPhone by default; set `SIMULATOR_ID` to choose a specific
