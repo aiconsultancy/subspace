@@ -1,7 +1,8 @@
 //! The Inbox keeping up with the service: a badge before Issues shows and
-//! after a new sign-in, a refresh that keeps every loaded page, records read
-//! again after a failure, a right-click that does not read a row, and Mark
-//! N read with an Undo that puts rows back only into the list they left.
+//! after a new sign-in, a refresh or a NETT stream's end that keeps every
+//! loaded page, records read again after a failure, a right-click that does
+//! not read a row, and Mark N read with an Undo that puts rows back only
+//! into the list they left.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -116,13 +117,7 @@ fn paged() -> Offline {
 fn a_refresh_keeps_every_loaded_page_and_the_selection_in_them(cx: &mut TestAppContext) {
     let offline = paged();
     let (board, cx) = board_with_hub(&offline, cx);
-    settle_board(&board, cx, |board| board.inbox.counts.is_some());
-    press(cx, "i");
-    settle_board(&board, cx, |board| board.inbox.rows.items().len() == 25);
-    board.update(cx, |board, cx| board.show_more_inbox(cx));
-    settle_board(&board, cx, |board| board.inbox.rows.items().len() == 30);
-    board.update(cx, |board, cx| board.context_select_inbox_row("p-28", cx));
-    let before = listed(&offline);
+    let before = all_loaded_and_p28_selected(&offline, &board, cx);
     board.update(cx, |board, cx| board.follow_inbox(cx));
     settle_board(&board, cx, |board| !board.inbox.loading);
     assert_eq!(
@@ -130,6 +125,48 @@ fn a_refresh_keeps_every_loaded_page_and_the_selection_in_them(cx: &mut TestAppC
         3,
         "three pages through the cursors"
     );
+    assert_kept(&board, cx);
+}
+
+/// On NETT the update stream moves the scope epoch whenever it ends, as on
+/// a network blip or a sleep; the Inbox reads its rows again in place.
+#[gpui_kit::test]
+fn a_scope_epoch_that_moved_alone_reads_the_rows_again_in_place(cx: &mut TestAppContext) {
+    let offline = paged();
+    let (board, cx) = board_with_hub(&offline, cx);
+    cx.executor().allow_parking();
+    let before = all_loaded_and_p28_selected(&offline, &board, cx);
+    let era = cx.update(|_, cx| board.read(cx).inbox.era());
+    let hub = cx.update(|_, cx| board.read(cx).inbox.hub());
+    hub.expect("the Inbox's hub").announce_scope_for_test();
+    settle_watch(&board, cx, |board| {
+        listed(&offline) - before == 3 && !board.inbox.loading
+    });
+    assert_eq!(
+        cx.update(|_, cx| board.read(cx).inbox.era()),
+        era,
+        "no reset"
+    );
+    assert_kept(&board, cx);
+}
+
+/// Opens the Inbox, loads all 30 rows and selects p-28. Returns how many
+/// list reads that took.
+fn all_loaded_and_p28_selected(
+    offline: &Offline,
+    board: &Entity<Issues>,
+    cx: &mut VisualTestContext,
+) -> usize {
+    settle_board(board, cx, |board| board.inbox.counts.is_some());
+    press(cx, "i");
+    settle_board(board, cx, |board| board.inbox.rows.items().len() == 25);
+    board.update(cx, |board, cx| board.show_more_inbox(cx));
+    settle_board(board, cx, |board| board.inbox.rows.items().len() == 30);
+    board.update(cx, |board, cx| board.context_select_inbox_row("p-28", cx));
+    listed(offline)
+}
+
+fn assert_kept(board: &Entity<Issues>, cx: &mut VisualTestContext) {
     cx.update(|_, cx| {
         let inbox = &board.read(cx).inbox;
         assert_eq!(inbox.rows.items().len(), 30);

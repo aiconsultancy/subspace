@@ -126,8 +126,11 @@ added here because the build needs it, with the reason. The Issues guide's
   event].
 - The Inbox keeps its own hub, attached by a watch that looks every five
   seconds whether Issues shows or not, so the title-bar badge counts from a
-  fresh start elsewhere and follows a new sign-in. A new hub or scope epoch
-  starts the Inbox from nothing, Undo included [S: the badge is the Space's].
+  fresh start elsewhere and follows a new sign-in. A new hub, an access
+  change or a change in whether the service has an inbox starts the Inbox
+  from nothing, Undo included; a scope epoch that moves alone, as at each
+  end of NETT's update stream, reads the rows again in place [S: the badge
+  is the Space's; a network blip keeps the pages].
 - A read again covers every listed row, through the service's cursors past
   its 200-row pages, keeps the service's order (newest first, then id) and
   the selection, and keeps what shows until it lands [S: API-backed view

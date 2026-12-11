@@ -128,9 +128,12 @@ rows, the inspector and the context menu. See the
   own watch attaches it every five seconds whether Issues shows or not.
   So the title-bar badge counts from a fresh start on another Space, and a
   new sign-in while Issues is hidden starts the Inbox again with the new
-  account's counts. When the hub's scope epoch moves (access changed), the
-  Inbox starts again from nothing: rows, badge, records and the Undo of a
-  mark go, and replies still on their way are dropped.
+  account's counts. When access changes (`Hub::generation` moves) or the
+  service starts or stops naming an inbox, the Inbox starts again from
+  nothing: rows, badge, records and the Undo of a mark go, and replies
+  still on their way are dropped. A scope epoch that moves alone, as NETT's
+  update stream moves it whenever it ends, only reads the rows again in
+  place.
 - **Following changes.** The API streams no notification event. The
   counts, and the listed rows while the Inbox shows, are read again when
   the Space activates, on Refresh, after the Inbox's own writes, when the

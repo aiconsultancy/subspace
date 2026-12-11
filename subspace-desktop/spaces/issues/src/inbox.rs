@@ -63,8 +63,8 @@ pub(crate) struct Inbox {
     /// while it is hidden.
     hub: Option<Hub>,
     hub_id: Option<u64>,
-    /// The hub's scope epoch at the last look: access changed when it moves.
-    epoch: Option<u64>,
+    /// The hub's scope at the last look.
+    scope: Option<watch::Scope>,
     /// Moves each time the Inbox starts from nothing, so a reply, a write's
     /// outcome or an Undo from before is dropped.
     era: u64,
@@ -166,7 +166,7 @@ impl Inbox {
             watch: self.watch.take(),
             hub: self.hub.take(),
             hub_id: self.hub_id,
-            epoch: self.epoch,
+            scope: self.scope,
             era: self.era.wrapping_add(1),
             lane: self.lane.take(),
             ..Self::default()
