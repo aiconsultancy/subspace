@@ -108,7 +108,8 @@ starts with a banner when the decision was superseded (**Superseded by**) or
 supersedes another (**Supersedes**); choose the named decision to open it.
 Then come the title, the status and the date, and the sections **Decision**,
 **Context**, **Why**, **Implications** and **Alternatives**, leaving out any
-that are empty, then **Evidence**. The text is no wider than a comfortable
+that are empty, then **Evidence**, **Answer changes** when the answer has
+changed, and **Comments**. The text is no wider than a comfortable
 reading width. The detail toolbar puts Back and the decision reference on
 the left. **Revision history** is the clock button on the right, beside
 the actions available for the open decision. Right-click the decision
@@ -199,6 +200,30 @@ record: choose **Use current version** to send the change again, or close
 the dialog when the answer itself changed elsewhere. The page lists every
 change under **Answer changes**, newest first, with who made it, when and
 why.
+
+### Comment on a decision
+
+On a server that supports decision comments, the page ends with
+**Comments**: root comments oldest first, each with its replies under a
+thin rule. Choose **Show replies** to read a thread and **Reply** to answer
+in it. Write a new comment in the composer under the comments and choose
+**Comment**, or press Command+Enter (Control+Enter on Windows and Linux).
+Type `@` and the start of a name to mention someone in the project: Up and
+Down move through the people, Enter or Tab inserts the person, and Escape
+closes the list. A mention shows as the person's name.
+
+You can edit and delete your own comments; an organisation administrator
+can delete any comment. Delete asks first. A deleted comment leaves
+**Comment deleted** in its place, and its replies stay. If someone changed
+the comment while you were editing it, your text stays in the editor and
+the comment's current text shows above it: choose **Save** again to replace
+it with yours, or **Cancel** to keep theirs. A comment you could not send
+keeps its text and says why.
+
+The comments are read when the page opens, again on **Refresh** or `r`,
+after each of your own changes to the decision, and when you come back to
+the Space after a minute away. They do not update on their own while the
+page stays open.
 
 To replace an accepted decision, open it and choose **Propose replacement**.
 The earlier decision is superseded when the replacement is accepted.

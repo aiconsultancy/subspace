@@ -2,6 +2,7 @@
 //! fictional fixture decisions. The pure modules keep their own tests.
 
 mod account;
+mod comments;
 mod issues;
 mod list;
 mod page;
@@ -57,7 +58,10 @@ pub(crate) fn mount_saved<'a>(
     });
     let (window, board) = cx.foreground_executor().block_test(opening).unwrap();
     let cx = VisualTestContext::from_window(window, cx).into_mut();
-    board.update(cx, move |board, _| board.reader = reader);
+    board.update(cx, move |board, _| {
+        board.reader = reader;
+        board.comment_service = comments::quiet();
+    });
     cx.update(|window, cx| {
         window.activate_window();
         board.update(cx, |board, cx| {

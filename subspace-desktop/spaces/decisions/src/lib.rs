@@ -4,6 +4,7 @@
 mod account;
 mod author;
 mod board;
+mod comments;
 mod docks;
 mod history;
 mod initiative;
@@ -73,6 +74,11 @@ pub struct Decisions {
     author: Option<author::Editor>,
     history: history::History,
     option_selection: Option<page::choices::Selection>,
+    /// The open decision's comments, read once its page shows.
+    comments: Option<comments::Comments>,
+    comment_service: comments::Service,
+    /// The project's people, for @mention completion in every composer.
+    mention_people: Entity<subspace_api_client::mentions::completion::MentionPeople>,
     #[cfg(test)]
     test_writer: Option<author::TestWriter>,
     /// Whether the pane shows the page rather than the list.
@@ -194,6 +200,7 @@ impl Dashboard for Decisions {
     fn bind_keys(cx: &mut App) {
         keys::bind(cx);
         author::bind_keys(cx);
+        subspace_api_client::mentions::completion::bind_keys(cx);
     }
 
     /// Reads start here: the list is read again when it is over a minute
@@ -206,6 +213,7 @@ impl Dashboard for Decisions {
         self.follow_account(cx);
         self.tidy(window, cx);
         self.read_if_stale(cx);
+        self.read_page_if_stale(cx);
     }
 
     fn deactivate(&mut self, window: &mut Window, cx: &mut Context<Self>) {

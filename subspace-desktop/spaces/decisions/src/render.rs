@@ -24,6 +24,7 @@ impl Render for Decisions {
         // nor the search or menu that account had open.
         self.follow_account(cx);
         self.clear_controls(window, cx);
+        self.prepare_comments(window, cx);
         let tokens = Tokens::current(cx);
         // The shared list asks for its inset without the tokens, so it
         // reads the text edge this frame worked out.

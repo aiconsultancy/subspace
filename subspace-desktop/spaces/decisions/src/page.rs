@@ -123,6 +123,7 @@ impl Decisions {
             return;
         }
         self.history = Default::default();
+        self.comments = None;
         let origin = self.shown_page().and_then(|page| page.origin.clone());
         self.page = Some(Page {
             id,
@@ -203,9 +204,16 @@ impl Decisions {
             return;
         }
         page.state = page_state(result);
-        if let PageState::Loaded(detail) = &page.state {
+        let loaded = if let PageState::Loaded(detail) = &page.state {
             page.id.clone_from(&detail.id);
             page.title.clone_from(&detail.title);
+            true
+        } else {
+            false
+        };
+        if loaded {
+            // A reload reads the comments again, keeping every draft.
+            self.read_comments(cx);
         }
         cx.notify();
     }
@@ -218,6 +226,7 @@ impl Decisions {
         }
         self.page = None;
         self.history = Default::default();
+        self.comments = None;
         self.showing_page = false;
         self._page_read = None;
         self.focus.focus(window, cx);
