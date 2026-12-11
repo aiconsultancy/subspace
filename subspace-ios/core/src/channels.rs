@@ -550,6 +550,19 @@ struct ClientInner {
     /// caller decides what to do next.
     #[cfg(test)]
     send_hook: Mutex<Option<SendHook>>,
+    /// Faults a Tear host plants; only a `tear-faults` build has them.
+    #[cfg(feature = "tear-faults")]
+    faults: Mutex<Faults>,
+}
+
+/// Faults a `tear-faults` build keeps for a Tear host. Nothing reads them
+/// unless a host plants one.
+#[cfg(feature = "tear-faults")]
+#[derive(Default)]
+struct Faults {
+    planted: Vec<String>,
+    held_text: Option<String>,
+    held: u64,
 }
 
 struct PendingSend {
@@ -675,7 +688,7 @@ impl ChannelsClient {
                 .iter()
                 .map(|config| (config.id.clone(), config.clone()))
                 .collect();
-            retire_pending_sends(&self.inner, &model.configs);
+            self.retire_stale_sends(&model.configs);
             let ChannelsModel {
                 reactions,
                 configs,
@@ -843,7 +856,7 @@ impl ChannelsClient {
                 action,
                 reply_to,
             };
-            if let Err(error) = self.send_command(command) {
+            if let Err(error) = self.dispatch_send(command) {
                 pending.remove(&id);
                 return Err(error);
             }
@@ -947,6 +960,12 @@ impl ChannelsClient {
     ) -> Result<Vec<IrcTranscriptLine>, ChannelsError> {
         let key = self.buffer_key(buffer)?;
         let limit = limit.min(MAX_LINE_WINDOW) as usize;
+        #[cfg(feature = "tear-faults")]
+        let anchor = if self.fault_planted("window-ignores-anchor") {
+            IrcLineAnchor::Newest
+        } else {
+            anchor
+        };
         let Ok(model) = self.inner.model.lock() else {
             return Err(ChannelsError::RuntimeStopped);
         };
@@ -1001,6 +1020,8 @@ impl ChannelsClient {
                 delivery_thread: Mutex::new(None),
                 #[cfg(test)]
                 send_hook: Mutex::new(None),
+                #[cfg(feature = "tear-faults")]
+                faults: Mutex::new(Faults::default()),
             }),
         };
         let pump = match spawn_pump(Arc::clone(&client.inner)) {
@@ -1029,6 +1050,29 @@ impl ChannelsClient {
             *slot = Some(delivery);
         }
         Ok(Arc::new(client))
+    }
+
+    /// Sends a message command to the runtime, unless a `tear-faults` host holds it.
+    fn dispatch_send(&self, command: Command) -> Result<(), ChannelsError> {
+        #[cfg(feature = "tear-faults")]
+        {
+            if self.holds_send(&command) {
+                return Ok(());
+            }
+        }
+        self.send_command(command)
+    }
+
+    /// Retires the sends a configuration no longer covers. A `tear-faults` host
+    /// can plant `drop-pending-on-reconfigure`, which leaves them pending.
+    fn retire_stale_sends(&self, configs: &BTreeMap<NetworkId, NetworkConfig>) {
+        #[cfg(feature = "tear-faults")]
+        {
+            if self.fault_planted("drop-pending-on-reconfigure") {
+                return;
+            }
+        }
+        retire_pending_sends(&self.inner, configs);
     }
 
     /// Checked before a change to the model that a command must follow, so
@@ -5552,5 +5596,51 @@ mod tests {
 
         client.shutdown();
         server_thread.join().unwrap();
+    }
+}
+
+/// Seams a Tear host drives. Compiled only with `tear-faults`, which the app build leaves off.
+#[cfg(feature = "tear-faults")]
+impl ChannelsClient {
+    /// Plants a named fault: `drop-pending-on-reconfigure` leaves the sends a
+    /// reconfigure no longer covers pending instead of retiring them.
+    pub fn plant_fault(&self, fault: &str) {
+        if let Ok(mut faults) = self.inner.faults.lock() {
+            faults.planted.push(fault.to_owned());
+        }
+    }
+
+    /// Holds, instead of dispatching, each send whose text is `text`, so it
+    /// stays pending until a reconfigure or a disconnect settles it.
+    pub fn hold_send_text(&self, text: &str) {
+        if let Ok(mut faults) = self.inner.faults.lock() {
+            faults.held_text = Some(text.to_owned());
+        }
+    }
+
+    /// How many sends `hold_send_text` has held so far.
+    pub fn held_sends(&self) -> u64 {
+        self.inner.faults.lock().map_or(0, |faults| faults.held)
+    }
+
+    fn fault_planted(&self, fault: &str) -> bool {
+        self.inner
+            .faults
+            .lock()
+            .is_ok_and(|faults| faults.planted.iter().any(|planted| planted == fault))
+    }
+
+    fn holds_send(&self, command: &Command) -> bool {
+        let Command::SendText { text, .. } = command else {
+            return false;
+        };
+        let Ok(mut faults) = self.inner.faults.lock() else {
+            return false;
+        };
+        if faults.held_text.as_deref() != Some(text.as_str()) {
+            return false;
+        }
+        faults.held += 1;
+        true
     }
 }
