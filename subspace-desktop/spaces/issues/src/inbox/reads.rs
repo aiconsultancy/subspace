@@ -54,12 +54,12 @@ impl PageRead {
 // qual:allow(coupling, oi) reason: "The Inbox's reads hand the hub's client to the background and apply each reply to the board's Inbox state."
 impl Issues {
     pub(crate) fn read_inbox_counts(&mut self, cx: &mut Context<Self>) {
-        let Some(hub) = self.hub.clone() else { return };
+        let Some(hub) = self.inbox.hub() else { return };
         if !self.inbox.available() {
             return;
         }
         self.inbox.counts_asked += 1;
-        let asked = self.inbox.counts_asked;
+        let asked = (self.inbox.era(), self.inbox.counts_asked);
         cx.spawn(async move |this, cx| {
             let read = cx
                 .background_spawn(async move { hub.call(|client| client.notification_counts()) })
@@ -71,11 +71,11 @@ impl Issues {
 
     fn counts_read(
         &mut self,
-        asked: u64,
+        (era, asked): (u64, u64),
         read: Result<UnreadCounts, Error>,
         cx: &mut Context<Self>,
     ) {
-        if asked != self.inbox.counts_asked {
+        if !self.inbox.current(era) || asked != self.inbox.counts_asked {
             return;
         }
         match read {
@@ -87,14 +87,14 @@ impl Issues {
     }
 
     pub(crate) fn read_inbox_page(&mut self, read: PageRead, cx: &mut Context<Self>) {
-        let Some(hub) = self.hub.clone() else { return };
+        let Some(hub) = self.inbox.hub() else { return };
         if read == PageRead::More && (self.inbox.loading || self.inbox.next.is_none()) {
             return;
         }
         if read != PageRead::More {
             self.inbox.generation += 1;
         }
-        let generation = self.inbox.generation;
+        let generation = (self.inbox.era(), self.inbox.generation);
         let filter = self.inbox.filter.request();
         let unread_only = self.inbox.unread_only();
         let page = read.request(self.inbox.rows.items().len(), self.inbox.next.as_ref());
@@ -114,11 +114,11 @@ impl Issues {
     fn page_read(
         &mut self,
         read: PageRead,
-        generation: u64,
+        (era, generation): (u64, u64),
         reply: Result<Page<Notification>, Error>,
         cx: &mut Context<Self>,
     ) {
-        if generation != self.inbox.generation {
+        if !self.inbox.current(era) || generation != self.inbox.generation {
             return;
         }
         self.inbox.loading = false;
@@ -147,18 +147,21 @@ impl Issues {
 
     /// Reads the records of listed rows that are not read yet.
     fn read_inbox_records(&mut self, cx: &mut Context<Self>) {
-        let Some(hub) = self.hub.clone() else { return };
+        let Some(hub) = self.inbox.hub() else { return };
         let wanted = self.inbox.records.take_wanted(self.inbox.rows.items());
         if wanted.is_empty() {
             return;
         }
+        let era = self.inbox.era();
         cx.spawn(async move |this, cx| {
             let reads = cx
                 .background_spawn(async move { hub.call(|client| Ok(read_all(&wanted, client))) })
                 .await;
             _ = this.update(cx, |this, cx| {
                 // A hub that stopped meanwhile replaced the records already.
-                if let Ok(reads) = reads {
+                if let Ok(reads) = reads
+                    && this.inbox.current(era)
+                {
                     this.inbox.records.finish(reads);
                     cx.notify();
                 }
@@ -169,20 +172,24 @@ impl Issues {
 
     /// Reads who sends notifications, once for each hub.
     fn read_inbox_actors(&mut self, cx: &mut Context<Self>) {
-        let Some(hub) = self.hub.clone() else { return };
+        let Some(hub) = self.inbox.hub() else { return };
         if std::mem::replace(&mut self.inbox.actors_asked, true) {
             return;
         }
+        let era = self.inbox.era();
         cx.spawn(async move |this, cx| {
             let read = cx
                 .background_spawn(async move { hub.call(|client| client.notification_actors()) })
                 .await;
-            _ = this.update(cx, |this, cx| this.actors_read(read, cx));
+            _ = this.update(cx, |this, cx| this.actors_read(era, read, cx));
         })
         .detach();
     }
 
-    fn actors_read(&mut self, read: Result<Vec<Actor>, Error>, cx: &mut Context<Self>) {
+    fn actors_read(&mut self, era: u64, read: Result<Vec<Actor>, Error>, cx: &mut Context<Self>) {
+        if !self.inbox.current(era) {
+            return;
+        }
         match read {
             Ok(actors) => {
                 let named = actors.into_iter().map(|actor| (actor.id.clone(), actor));

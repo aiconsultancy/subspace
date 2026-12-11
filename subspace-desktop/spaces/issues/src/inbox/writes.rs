@@ -23,7 +23,7 @@ impl Issues {
                     .is_some_and(|item| item.is_read != read)
             })
             .collect();
-        let Some(hub) = self.hub.clone().filter(|_| !ids.is_empty()) else {
+        let Some(hub) = self.inbox.hub().filter(|_| !ids.is_empty()) else {
             return;
         };
         self.inbox.rows.mark(&ids, read);
@@ -47,7 +47,7 @@ impl Issues {
     /// Mark N read: every unread notification the filters match, listed or
     /// not. The rows go from Unread at once and an Undo follows.
     pub(crate) fn mark_inbox_matching(&mut self, cx: &mut Context<Self>) {
-        let Some(hub) = self.hub.clone() else { return };
+        let Some(hub) = self.inbox.hub() else { return };
         let filter = self.inbox.filter.request();
         cx.spawn(async move |this, cx| {
             let written = cx
@@ -91,7 +91,7 @@ impl Issues {
 
     /// Undo of Mark N read: each notification it covered is unread again.
     fn undo_inbox_mark(&mut self, marked: Marked, cx: &mut Context<Self>) {
-        let Some(hub) = self.hub.clone() else { return };
+        let Some(hub) = self.inbox.hub() else { return };
         let ids = marked.ids().to_vec();
         self.inbox.rows.undo(marked);
         cx.notify();
@@ -117,7 +117,7 @@ impl Issues {
         follow: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(hub) = self.hub.clone() else { return };
+        let Some(hub) = self.inbox.hub() else { return };
         cx.spawn(async move |this, cx| {
             let reference = issue_id.clone();
             let written = cx

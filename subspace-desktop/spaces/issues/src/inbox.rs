@@ -2,19 +2,22 @@
 //! the issue lists. It reads them from the API a page at a time, with the
 //! unread counts for its badge and filters. The API has no live notification
 //! event, so the Inbox reads again when the Space activates, on Refresh,
-//! after its own writes and when the update stream hints at a change.
+//! after its own writes, when the update stream hints at a change or comes
+//! back, and every few minutes on its own.
 //! Notifications are not indexed for search or kept in the search cache.
 
 mod choose;
 pub(crate) mod keys;
 mod reads;
 mod records;
+mod watch;
 mod writes;
 
 use std::collections::{BTreeSet, HashMap};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use gpui_kit::{Context, ScrollHandle, Task, Window};
+use subspace_api_client::hub::Hub;
 use subspace_api_client::model::{Actor, Notification};
 use subspace_issues_core::inbox::{Counts, Day, InboxFilter, Line, Rows, Selection, Shown, lines};
 
@@ -25,9 +28,6 @@ use crate::Issues;
 
 /// How many notifications a page lists.
 pub(crate) const PAGE: u32 = 25;
-/// How often a hidden Space looks for update-stream hints, so the title
-/// bar's badge follows changes made elsewhere.
-const WATCH: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 pub(crate) struct Inbox {
@@ -57,6 +57,20 @@ pub(crate) struct Inbox {
     pub(crate) refreshed: Option<Instant>,
     pub(crate) scroll: ScrollHandle,
     watch: Option<Task<()>>,
+    /// The hub the Inbox reads with and its link's id. The Inbox attaches
+    /// it on its own watch as well as when Issues shows, so the title bar's
+    /// badge counts before Issues first shows and follows a new account
+    /// while it is hidden.
+    hub: Option<Hub>,
+    hub_id: Option<u64>,
+    /// The hub's scope epoch at the last look: access changed when it moves.
+    epoch: Option<u64>,
+    /// Moves each time the Inbox starts from nothing, so a reply, a write's
+    /// outcome or an Undo from before is dropped.
+    era: u64,
+    /// When the counts, and the list while it shows, were last read again
+    /// on the Inbox's own schedule.
+    reconciled: Option<Instant>,
 }
 
 impl Inbox {
@@ -64,7 +78,7 @@ impl Inbox {
     /// the title bar's badge counts while the Space is hidden.
     pub(crate) fn new(cx: &mut Context<Issues>) -> Self {
         Self {
-            watch: Some(watch(cx)),
+            watch: Some(watch::start(cx)),
             ..Self::default()
         }
     }
@@ -127,13 +141,31 @@ impl Inbox {
             .position(|line| self.row_of(line).is_some_and(|item| item.id == id))
     }
 
-    /// Everything read under the last hub goes with it.
+    /// The hub the Inbox reads with, while there is one.
+    pub(crate) fn hub(&self) -> Option<Hub> {
+        self.hub.clone()
+    }
+
+    /// Whether something started in `era` still belongs to this Inbox.
+    pub(crate) fn current(&self, era: u64) -> bool {
+        self.era == era
+    }
+
+    pub(crate) fn era(&self) -> u64 {
+        self.era
+    }
+
+    /// Everything read under the last hub or scope goes with it: rows,
+    /// counts, records, senders and the Undo of a mark. Replies still on
+    /// their way are dropped when they land.
     fn forget(&mut self) {
-        let watch = self.watch.take();
-        let visible = self.visible;
         *self = Self {
-            visible,
-            watch,
+            visible: self.visible,
+            watch: self.watch.take(),
+            hub: self.hub.take(),
+            hub_id: self.hub_id,
+            epoch: self.epoch,
+            era: self.era.wrapping_add(1),
             ..Self::default()
         };
     }
@@ -142,18 +174,6 @@ impl Inbox {
 /// The reader's time, for day groups and row times.
 pub(crate) fn now() -> chrono::DateTime<chrono::FixedOffset> {
     chrono::Local::now().fixed_offset()
-}
-
-/// Looks for hints while the Space is hidden, when its own poll stops.
-fn watch(cx: &mut Context<Issues>) -> Task<()> {
-    cx.spawn(async move |this, cx| {
-        loop {
-            cx.background_executor().timer(WATCH).await;
-            if this.update(cx, Issues::follow_inbox_hints).is_err() {
-                return;
-            }
-        }
-    })
 }
 
 // qual:allow(coupling, oi) reason: "The Inbox is a view of the board beside the issue lists and the activity feed; opening it closes them."
@@ -176,25 +196,24 @@ impl Issues {
         std::mem::take(&mut self.inbox.visible)
     }
 
-    /// Activation reads the counts again, and the listed rows while the
-    /// Inbox shows, keeping what shows until the reply.
-    pub(crate) fn follow_inbox(&mut self, cx: &mut Context<Self>) {
-        self.read_inbox_counts(cx);
-        if self.inbox.visible {
-            self.read_inbox_page(PageRead::Follow, cx);
-        }
-    }
-
-    /// A new hub, as after an account or organisation change, starts the
-    /// Inbox from nothing.
+    /// A new hub or scope, as after an account or organisation change,
+    /// starts the Inbox from nothing. A service without an inbox leaves no
+    /// trace of it: the pane shows the list, read here unless the board is
+    /// attaching the new hub and reads it then.
     pub(crate) fn reset_inbox(&mut self, cx: &mut Context<Self>) {
         self.inbox.forget();
-        if self.hub.is_some() {
-            self.read_inbox_counts(cx);
+        if !self.inbox.available()
+            && std::mem::take(&mut self.inbox.visible)
+            && self.hub_id == self.inbox.hub_id
+        {
+            self.read_list(cx);
         }
+        self.inbox.reconciled = Some(Instant::now());
+        self.read_inbox_counts(cx);
         if self.inbox.visible {
             self.read_inbox_page(PageRead::Start, cx);
         }
+        cx.notify();
     }
 
     /// The service has no inbox: it goes, and the pane shows a list.
@@ -204,23 +223,6 @@ impl Issues {
             self.read_list(cx);
         }
         cx.notify();
-    }
-
-    /// Reads the counts again, and the list while it shows, when the update
-    /// stream has hinted at a change since the last look.
-    pub(crate) fn follow_inbox_hints(&mut self, cx: &mut Context<Self>) {
-        let Some(hints) = self.hub.as_ref().map(subspace_api_client::hub::Hub::hints) else {
-            return;
-        };
-        if self
-            .inbox
-            .hints
-            .replace(hints)
-            .is_none_or(|seen| seen == hints)
-        {
-            return;
-        }
-        self.follow_inbox(cx);
     }
 
     /// Refresh: the counts and the listed rows read again, the rows read

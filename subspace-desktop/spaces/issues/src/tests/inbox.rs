@@ -4,6 +4,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Instant;
 
 use chrono::{Duration, Utc};
 use gpui_kit::test::TestWindowExt as _;
@@ -14,7 +15,7 @@ use subspace_framework::dashboard::contracts::{self, BoardContracts, Declaration
 use subspace_framework::dashboard::{BoardNavigation, Dashboard as _, DashboardEvent, Toast};
 use subspace_issues_core::inbox::Chip;
 
-use super::offline::{Offline, board_with_hub, offline_with, settle_board};
+use super::offline::{Offline, board_with_hub, fixture_hub, offline_with, settle_board};
 use super::{has, press, render};
 use crate::Issues;
 
@@ -171,6 +172,54 @@ fn the_inbox_lists_rows_under_days_and_its_badge_counts_important_unread(cx: &mu
     );
     let decision = cx.update(|window, _| window.find(DECISION_COMMENT).label().map(str::to_owned));
     assert!(decision.is_some_and(|label| label.starts_with(DECISION)));
+}
+
+/// Runs the Inbox's own watch, as its timer does, while Issues has not shown.
+fn settle_watch(
+    board: &Entity<Issues>,
+    cx: &mut VisualTestContext,
+    done: impl Fn(&Issues) -> bool,
+) {
+    let deadline = Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        cx.run_until_parked();
+        board.update(cx, |board, cx| board.watch_inbox(cx));
+        if cx.update(|_, cx| done(board.read(cx))) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "the Inbox's watch didn't settle");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+fn counted(offline: &Offline) -> usize {
+    let requests = offline.mock.requests();
+    let counts = requests.iter().filter(|request| {
+        request.method == "GET" && request.path == "/api/v1/notifications/unread-counts"
+    });
+    counts.count()
+}
+
+#[gpui_kit::test]
+fn the_badge_counts_before_issues_shows_and_starts_again_for_a_new_hub(cx: &mut TestAppContext) {
+    let offline = fixture();
+    let (board, cx) = super::mount(cx);
+    cx.executor().allow_parking();
+    let install = |cx: &mut VisualTestContext| {
+        let (hub, address) = fixture_hub(&offline);
+        cx.update(|_, cx| crate::link::install(cx, hub, Some(address)));
+    };
+    install(cx);
+    settle_watch(&board, cx, |board| board.inbox.counts.is_some());
+    let badge = cx.update(|_, cx| board.read(cx).badge(cx));
+    assert_eq!(badge.as_deref(), Some("2"), "Issues has not shown");
+    let before = counted(&offline);
+    // Another account's hub, as after a sign-in while Issues is hidden.
+    install(cx);
+    board.update(cx, |board, cx| board.watch_inbox(cx));
+    cx.update(|_, cx| assert!(board.read(cx).inbox.counts.is_none(), "the old count goes"));
+    settle_watch(&board, cx, |board| board.inbox.counts.is_some());
+    assert!(counted(&offline) > before, "the new hub's counts are read");
 }
 
 #[gpui_kit::test]
