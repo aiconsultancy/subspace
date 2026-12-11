@@ -1792,6 +1792,98 @@ export const issueNotifications = sqliteTable(
   ],
 );
 
+export const decisionAnswerChanges = sqliteTable(
+  "decision_answer_changes",
+  {
+    id: id(),
+    organisationId: organisationId(),
+    decisionId: uuid("decision_id").notNull(),
+    fromStatus: text("from_status", { enum: ["accepted", "rejected"] }).notNull(),
+    fromOptionId: text("from_option_id"),
+    fromOptionLabel: text("from_option_label"),
+    fromAnswerNotes: text("from_answer_notes"),
+    toStatus: text("to_status", { enum: ["proposed", "accepted", "rejected"] }).notNull(),
+    toOptionId: text("to_option_id"),
+    toOptionLabel: text("to_option_label"),
+    toAnswerNotes: text("to_answer_notes"),
+    decisionVersion: integer("decision_version").notNull(),
+    reason: text("reason").notNull(),
+    changedByUserId: uuid("changed_by_user_id").notNull(),
+    changedAt: timestamp("changed_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.id] }),
+    ...canonicalUuids(
+      "decision_answer_changes",
+      t.id,
+      t.organisationId,
+      t.decisionId,
+      t.changedByUserId,
+    ),
+    check("decision_answer_changes_from_status", sql`${t.fromStatus} IN ('accepted', 'rejected')`),
+    check(
+      "decision_answer_changes_to_status",
+      sql`${t.toStatus} IN ('proposed', 'accepted', 'rejected')`,
+    ),
+    unique("decision_answer_changes_version").on(t.organisationId, t.decisionId, t.decisionVersion),
+    foreignKey({
+      columns: [t.organisationId, t.decisionId],
+      foreignColumns: [decisions.organisationId, decisions.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.changedByUserId],
+      foreignColumns: [users.organisationId, users.id],
+    }),
+  ],
+);
+
+export const decisionComments = sqliteTable(
+  "decision_comments",
+  {
+    id: id(),
+    organisationId: organisationId(),
+    decisionId: uuid("decision_id").notNull(),
+    parentCommentId: uuid("parent_comment_id"),
+    authorUserId: uuid("author_user_id").notNull(),
+    body: text("body").notNull(),
+    version: integer("version").default(1).notNull(),
+    createdAt: createdAt(),
+    editedAt: timestamp("edited_at"),
+    deletedAt: timestamp("deleted_at"),
+  },
+  (t) => [
+    primaryKey({ columns: [t.id] }),
+    ...canonicalUuids(
+      "decision_comments",
+      t.id,
+      t.organisationId,
+      t.decisionId,
+      t.authorUserId,
+      t.parentCommentId,
+    ),
+    unique().on(t.organisationId, t.decisionId, t.id),
+    foreignKey({
+      columns: [t.organisationId, t.decisionId, t.parentCommentId],
+      foreignColumns: [t.organisationId, t.decisionId, t.id],
+    }),
+    index("decision_comments_page").on(
+      t.organisationId,
+      t.decisionId,
+      t.parentCommentId,
+      t.createdAt,
+      t.id,
+    ),
+    foreignKey({
+      columns: [t.organisationId, t.decisionId],
+      foreignColumns: [decisions.organisationId, decisions.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.authorUserId],
+      foreignColumns: [users.organisationId, users.id],
+    }),
+  ],
+);
+
 export const decisionRevisions = sqliteTable(
   "project_decision_revisions",
   {

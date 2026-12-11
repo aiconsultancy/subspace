@@ -1521,6 +1521,88 @@ export const issueNotifications = pgTable(
   ],
 );
 
+export const decisionAnswerChanges = pgTable(
+  "decision_answer_changes",
+  {
+    id: id(),
+    organisationId: organisationId(),
+    decisionId: uuid("decision_id").notNull(),
+    fromStatus: text("from_status", { enum: ["accepted", "rejected"] }).notNull(),
+    fromOptionId: text("from_option_id"),
+    fromOptionLabel: text("from_option_label"),
+    fromAnswerNotes: text("from_answer_notes"),
+    toStatus: text("to_status", { enum: ["proposed", "accepted", "rejected"] }).notNull(),
+    toOptionId: text("to_option_id"),
+    toOptionLabel: text("to_option_label"),
+    toAnswerNotes: text("to_answer_notes"),
+    decisionVersion: integer("decision_version").notNull(),
+    reason: text("reason").notNull(),
+    changedByUserId: uuid("changed_by_user_id").notNull(),
+    changedAt: timestamp("changed_at", { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    check(
+      "decision_answer_changes_from_status",
+      sql`${table.fromStatus} IN ('accepted', 'rejected')`,
+    ),
+    check(
+      "decision_answer_changes_to_status",
+      sql`${table.toStatus} IN ('proposed', 'accepted', 'rejected')`,
+    ),
+    unique("decision_answer_changes_version").on(
+      table.organisationId,
+      table.decisionId,
+      table.decisionVersion,
+    ),
+    foreignKey({
+      columns: [table.organisationId, table.decisionId],
+      foreignColumns: [decisions.organisationId, decisions.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.organisationId, table.changedByUserId],
+      foreignColumns: [users.organisationId, users.id],
+    }),
+  ],
+);
+
+export const decisionComments = pgTable(
+  "decision_comments",
+  {
+    id: id(),
+    organisationId: organisationId(),
+    decisionId: uuid("decision_id").notNull(),
+    parentCommentId: uuid("parent_comment_id"),
+    authorUserId: uuid("author_user_id").notNull(),
+    body: text("body").notNull(),
+    version: integer().default(1).notNull(),
+    createdAt: createdAt(),
+    editedAt: timestamp("edited_at", { withTimezone: true }),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+  },
+  (table) => [
+    unique().on(table.organisationId, table.decisionId, table.id),
+    foreignKey({
+      columns: [table.organisationId, table.decisionId, table.parentCommentId],
+      foreignColumns: [table.organisationId, table.decisionId, table.id],
+    }),
+    index("decision_comments_page").on(
+      table.organisationId,
+      table.decisionId,
+      table.parentCommentId,
+      table.createdAt,
+      table.id,
+    ),
+    foreignKey({
+      columns: [table.organisationId, table.decisionId],
+      foreignColumns: [decisions.organisationId, decisions.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.organisationId, table.authorUserId],
+      foreignColumns: [users.organisationId, users.id],
+    }),
+  ],
+);
+
 export const decisionRevisions = pgTable(
   "project_decision_revisions",
   {

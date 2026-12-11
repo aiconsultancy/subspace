@@ -1,0 +1,950 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "6789e7e1-ad9d-4cde-acc4-6865a5ffa0da",
+  "prevIds": [
+    "e53578f0-9dce-4a31-8e0b-9257ba3f507c"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "decision_answer_changes"
+      ],
+      "writes": [
+        "s|tbl|public.decision_answer_changes",
+        "n|tbl|public.decision_answer_changes",
+        "e|tbl|public.decision_answer_changes",
+        "n|rel|public.decision_answer_changes",
+        "n|type|public.decision_answer_changes",
+        "n|rel|public.decision_answer_changes_pkey",
+        "n|rel|public.decision_answer_changes_version"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "decision_comments"
+      ],
+      "writes": [
+        "s|tbl|public.decision_comments",
+        "n|tbl|public.decision_comments",
+        "e|tbl|public.decision_comments",
+        "n|rel|public.decision_comments",
+        "n|type|public.decision_comments",
+        "n|rel|public.decision_comments_pkey",
+        "n|rel|public.decision_comments_organisation_id_decision_id_id_unique"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "decision_comments",
+        "decision_comments_page"
+      ],
+      "writes": [
+        "s|idx|public.decision_comments_page",
+        "n|idx|public.decision_comments_page",
+        "e|idx|public.decision_comments_page",
+        "n|rel|public.decision_comments_page"
+      ],
+      "reads": [
+        "n|tbl|public.decision_comments",
+        "n|sch|public",
+        "n|col|public.decision_comments.organisation_id",
+        "n|col|public.decision_comments.decision_id",
+        "n|col|public.decision_comments.parent_comment_id",
+        "n|col|public.decision_comments.created_at",
+        "n|col|public.decision_comments.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "decision_answer_changes"
+      ],
+      "writes": [
+        "s|fk|public.decision_answer_changes.decision_answer_changes_organisation_id_organisations_id_fkey",
+        "n|fk|public.decision_answer_changes.decision_answer_changes_organisation_id_organisations_id_fkey",
+        "e|fk|public.decision_answer_changes.decision_answer_changes_organisation_id_organisations_id_fkey",
+        "n|con|public.decision_answer_changes.decision_answer_changes_organisation_id_organisations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.decision_answer_changes",
+        "n|sch|public",
+        "n|tbl|public.organisations",
+        "n|sch|public",
+        "n|col|public.decision_answer_changes.organisation_id",
+        "n|col|public.organisations.id",
+        "e|uniqueness|public.organisations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "decision_answer_changes"
+      ],
+      "writes": [
+        "s|fk|public.decision_answer_changes.decision_answer_changes_kKh0EOpwdRAo_fkey",
+        "n|fk|public.decision_answer_changes.decision_answer_changes_kKh0EOpwdRAo_fkey",
+        "e|fk|public.decision_answer_changes.decision_answer_changes_kKh0EOpwdRAo_fkey",
+        "n|con|public.decision_answer_changes.decision_answer_changes_kKh0EOpwdRAo_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.decision_answer_changes",
+        "n|sch|public",
+        "n|tbl|public.project_decisions",
+        "n|sch|public",
+        "n|col|public.decision_answer_changes.organisation_id",
+        "n|col|public.decision_answer_changes.decision_id",
+        "n|col|public.project_decisions.organisation_id",
+        "n|col|public.project_decisions.id",
+        "e|uniqueness|public.project_decisions.id.organisation_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "decision_answer_changes"
+      ],
+      "writes": [
+        "s|fk|public.decision_answer_changes.decision_answer_changes_46WhgXbFohn5_fkey",
+        "n|fk|public.decision_answer_changes.decision_answer_changes_46WhgXbFohn5_fkey",
+        "e|fk|public.decision_answer_changes.decision_answer_changes_46WhgXbFohn5_fkey",
+        "n|con|public.decision_answer_changes.decision_answer_changes_46WhgXbFohn5_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.decision_answer_changes",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.decision_answer_changes.organisation_id",
+        "n|col|public.decision_answer_changes.changed_by_user_id",
+        "n|col|public.users.organisation_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id.organisation_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "decision_comments"
+      ],
+      "writes": [
+        "s|fk|public.decision_comments.decision_comments_organisation_id_organisations_id_fkey",
+        "n|fk|public.decision_comments.decision_comments_organisation_id_organisations_id_fkey",
+        "e|fk|public.decision_comments.decision_comments_organisation_id_organisations_id_fkey",
+        "n|con|public.decision_comments.decision_comments_organisation_id_organisations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.decision_comments",
+        "n|sch|public",
+        "n|tbl|public.organisations",
+        "n|sch|public",
+        "n|col|public.decision_comments.organisation_id",
+        "n|col|public.organisations.id",
+        "e|uniqueness|public.organisations.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "decision_comments"
+      ],
+      "writes": [
+        "s|fk|public.decision_comments.decision_comments_kVoiCCmtutuO_fkey",
+        "n|fk|public.decision_comments.decision_comments_kVoiCCmtutuO_fkey",
+        "e|fk|public.decision_comments.decision_comments_kVoiCCmtutuO_fkey",
+        "n|con|public.decision_comments.decision_comments_kVoiCCmtutuO_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.decision_comments",
+        "n|sch|public",
+        "n|tbl|public.decision_comments",
+        "n|sch|public",
+        "n|col|public.decision_comments.organisation_id",
+        "n|col|public.decision_comments.decision_id",
+        "n|col|public.decision_comments.parent_comment_id",
+        "n|col|public.decision_comments.organisation_id",
+        "n|col|public.decision_comments.decision_id",
+        "n|col|public.decision_comments.id",
+        "e|uniqueness|public.decision_comments.decision_id.id.organisation_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "decision_comments"
+      ],
+      "writes": [
+        "s|fk|public.decision_comments.decision_comments_P66Zpit1i2SK_fkey",
+        "n|fk|public.decision_comments.decision_comments_P66Zpit1i2SK_fkey",
+        "e|fk|public.decision_comments.decision_comments_P66Zpit1i2SK_fkey",
+        "n|con|public.decision_comments.decision_comments_P66Zpit1i2SK_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.decision_comments",
+        "n|sch|public",
+        "n|tbl|public.project_decisions",
+        "n|sch|public",
+        "n|col|public.decision_comments.organisation_id",
+        "n|col|public.decision_comments.decision_id",
+        "n|col|public.project_decisions.organisation_id",
+        "n|col|public.project_decisions.id",
+        "e|uniqueness|public.project_decisions.id.organisation_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "decision_comments"
+      ],
+      "writes": [
+        "s|fk|public.decision_comments.decision_comments_EnrFzXFyoUJO_fkey",
+        "n|fk|public.decision_comments.decision_comments_EnrFzXFyoUJO_fkey",
+        "e|fk|public.decision_comments.decision_comments_EnrFzXFyoUJO_fkey",
+        "n|con|public.decision_comments.decision_comments_EnrFzXFyoUJO_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.decision_comments",
+        "n|sch|public",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.decision_comments.organisation_id",
+        "n|col|public.decision_comments.author_user_id",
+        "n|col|public.users.organisation_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id.organisation_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "decision_answer_changes",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "decision_comments",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_answer_changes",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_answer_changes",
+        "name": "organisation_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_answer_changes",
+        "name": "decision_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_answer_changes",
+        "name": "from_status",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_answer_changes",
+        "name": "from_option_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_answer_changes",
+        "name": "from_option_label",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_answer_changes",
+        "name": "from_answer_notes",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_answer_changes",
+        "name": "to_status",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_answer_changes",
+        "name": "to_option_id",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_answer_changes",
+        "name": "to_option_label",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_answer_changes",
+        "name": "to_answer_notes",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_answer_changes",
+        "name": "decision_version",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_answer_changes",
+        "name": "reason",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_answer_changes",
+        "name": "changed_by_user_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_answer_changes",
+        "name": "changed_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_comments",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "gen_random_uuid()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_comments",
+        "name": "organisation_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_comments",
+        "name": "decision_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_comments",
+        "name": "parent_comment_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_comments",
+        "name": "author_user_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_comments",
+        "name": "body",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_comments",
+        "name": "version",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "1",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_comments",
+        "name": "created_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "now()",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_comments",
+        "name": "edited_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_comments",
+        "name": "deleted_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_comments",
+        "name": "decision_comments_page",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "organisation_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "decision_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "parent_comment_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_answer_changes",
+        "name": "decision_answer_changes_organisation_id_organisations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organisations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_answer_changes",
+        "name": "decision_answer_changes_kKh0EOpwdRAo_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id",
+          "decision_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "project_decisions",
+        "columnsTo": [
+          "organisation_id",
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_answer_changes",
+        "name": "decision_answer_changes_46WhgXbFohn5_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id",
+          "changed_by_user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "organisation_id",
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_comments",
+        "name": "decision_comments_organisation_id_organisations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organisations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_comments",
+        "name": "decision_comments_kVoiCCmtutuO_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id",
+          "decision_id",
+          "parent_comment_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "decision_comments",
+        "columnsTo": [
+          "organisation_id",
+          "decision_id",
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_comments",
+        "name": "decision_comments_P66Zpit1i2SK_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id",
+          "decision_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "project_decisions",
+        "columnsTo": [
+          "organisation_id",
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_comments",
+        "name": "decision_comments_EnrFzXFyoUJO_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id",
+          "author_user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "organisation_id",
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_answer_changes",
+        "name": "decision_answer_changes_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_comments",
+        "name": "decision_comments_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_answer_changes",
+        "name": "decision_answer_changes_version",
+        "nameExplicit": true,
+        "columns": [
+          "organisation_id",
+          "decision_id",
+          "decision_version"
+        ],
+        "nullsNotDistinct": false,
+        "entityType": "uniques"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_comments",
+        "name": "decision_comments_organisation_id_decision_id_id_unique",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id",
+          "decision_id",
+          "id"
+        ],
+        "nullsNotDistinct": false,
+        "entityType": "uniques"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_answer_changes",
+        "name": "decision_answer_changes_from_status",
+        "value": "\"from_status\" IN ('accepted', 'rejected')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "decision_answer_changes",
+        "name": "decision_answer_changes_to_status",
+        "value": "\"to_status\" IN ('proposed', 'accepted', 'rejected')",
+        "entityType": "checks"
+      }
+    }
+  ]
+}
