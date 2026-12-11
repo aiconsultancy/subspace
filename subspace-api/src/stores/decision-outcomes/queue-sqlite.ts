@@ -30,7 +30,7 @@ export function queueDecisionOutcomeSqlite(
     from project_decisions d join users u
       on u.organisation_id = d.organisation_id and u.id = d.recorded_by_id
     where d.organisation_id = ${org} and d.id = ${id}
-      and u.active and u.agent_rank in ('captain', 'rearAdmiral') and u.agent_fleet_id is not null
+      and u.agent_rank in ('captain', 'rearAdmiral') and u.agent_fleet_id is not null
     on conflict (organisation_id, decision_id) do update set
       fleet_id = excluded.fleet_id,
       recorded_by_id = excluded.recorded_by_id,

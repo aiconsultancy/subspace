@@ -275,6 +275,38 @@ for (const engine of ["sqlite", "postgres"] as const) {
         await json(404, dispatcher, delivered, "POST");
       });
 
+      test("refreshes a pending outcome while its recorder is inactive", async () => {
+        const { admin, recorder, dispatcher, fleet, json, run } = fixture;
+        const proposal = await create({}, recorder);
+        const initial = await accepted(proposal, {}, admin);
+        const feed = `/fleets/${fleet}/decision-outcomes`;
+        const queued = async () =>
+          (await json<Page<Decision>>(200, dispatcher, feed)).items.filter(
+            ({ id }) => id === initial.id,
+          );
+        expect(await queued()).toMatchObject([{ version: initial.version, status: "accepted" }]);
+
+        await run("update users set active = false where id = $1", [recorder.id]);
+        try {
+          const updated = await change(
+            initial,
+            { status: "rejected", reason: "Reconsider" },
+            admin,
+          );
+          expect(await queued()).toEqual([]);
+          await run("update users set active = true where id = $1", [recorder.id]);
+          expect(await queued()).toMatchObject([{ version: updated.version, status: "rejected" }]);
+          await json(
+            409,
+            dispatcher,
+            `${feed}/${initial.id}/delivered?version=${initial.version}`,
+            "POST",
+          );
+        } finally {
+          await run("update users set active = true where id = $1", [recorder.id]);
+        }
+      });
+
       test("threads comments, preserves versions and sends only new mentions on edit", async () => {
         const { admin, assignee, maker, reader, recorder, dispatcher, json, mcp } = fixture;
         const proposed = await create({

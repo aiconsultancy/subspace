@@ -1186,8 +1186,10 @@ function contract(harness: Harness) {
         expect(yield* b.outcomes(human.id)).toEqual([]);
         expect(yield* b.outcomes(crewProposal.id)).toEqual([]);
         expect(yield* b.outcomes(createdAccepted.id)).toEqual([]);
-        expect(yield* b.outcomes(retired.id)).toEqual([]);
-        expect((yield* b.counts()).outcomes).toBe(3);
+        expect(yield* b.outcomes(retired.id)).toEqual([
+          { status: "accepted", recordedByRank: "captain", fleetId: ids.alpha },
+        ]);
+        expect((yield* b.counts()).outcomes).toBe(4);
       }),
     ));
 

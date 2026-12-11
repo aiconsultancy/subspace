@@ -26,7 +26,7 @@ BEGIN
   SELECT NEW.organisation_id, NEW.id, u.agent_fleet_id, u.id, u.agent_rank, NEW.status, NEW.version
   FROM users u
   WHERE u.organisation_id = NEW.organisation_id AND u.id = NEW.recorded_by_id
-    AND u.active AND u.agent_rank IN ('captain', 'rearAdmiral') AND u.agent_fleet_id IS NOT NULL
+    AND u.agent_rank IN ('captain', 'rearAdmiral') AND u.agent_fleet_id IS NOT NULL
   ON CONFLICT (organisation_id, decision_id) DO UPDATE SET
     fleet_id = EXCLUDED.fleet_id,
     recorded_by_id = EXCLUDED.recorded_by_id,
