@@ -3,7 +3,7 @@ import { useRef, useState } from "react";
 import { useUploadAttachment } from "@/integrations/issues/mutations.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 import { writeProblem } from "@/lib/api/messages.ts";
-import { attachmentRefusal } from "@/lib/files/attachment-rules.ts";
+import { checkAttachment } from "@/lib/files/attachment-rules.ts";
 
 /** A file being added: sending (with how much has gone) or failed (with why). */
 export type UploadEntry =
@@ -53,10 +53,11 @@ export function useAttachmentUploads(issueKey: string) {
     replace(id, (entry) => ({ ...entry, state: "failed", problem }));
   };
 
-  const send = async (id: number, file: File) => {
+  const send = async (id: number, file: File, type: string) => {
     try {
       await upload.mutateAsync({
         file,
+        type,
         onProgress: (sent, total) => {
           const percent = Math.round((sent / total) * 100);
 
@@ -75,22 +76,22 @@ export function useAttachmentUploads(issueKey: string) {
     const added = files.map((file) => {
       lastId.current += 1;
 
-      return { id: lastId.current, file, refusal: attachmentRefusal(file) };
+      return { id: lastId.current, file, check: checkAttachment(file) };
     });
 
     setEntries((list) => [
       ...list,
-      ...added.map(({ id, file, refusal }): UploadEntry => {
+      ...added.map(({ id, file, check }): UploadEntry => {
         const named = { id, name: file.name, size: file.size };
 
-        return refusal === null
+        return check.accepted
           ? { ...named, state: "sending", percent: 0 }
-          : { ...named, state: "failed", problem: refusal };
+          : { ...named, state: "failed", problem: check.refusal };
       }),
     ]);
 
-    for (const { id, file, refusal } of added)
-      if (refusal === null) void send(id, file);
+    for (const { id, file, check } of added)
+      if (check.accepted) void send(id, file, check.type);
   };
 
   return { entries, handleFiles: add, handleDismiss: dismiss };

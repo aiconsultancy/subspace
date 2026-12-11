@@ -1,10 +1,10 @@
 /** Calls to the issue endpoints and the lists issue pages choose from. */
 import { collectPages } from "@/lib/api/pages.ts";
 import { sortByName } from "@/integrations/identity/identity.ts";
-import { attachmentType } from "@/lib/files/attachment-rules.ts";
+import { progressFetch } from "@/lib/api/progress-fetch.ts";
 
 import type { ApiClient } from "@/lib/api/client.ts";
-import type { UploadProgress } from "@/lib/api/form-upload.ts";
+import type { UploadProgress } from "@/lib/api/progress-fetch.ts";
 import type {
   ActivityPage,
   Attachment,
@@ -132,27 +132,31 @@ export async function fetchRemovedAttachments(
 }
 
 /**
- * Attaches a file to an issue, reporting the bytes sent. The file goes
- * with the type its name calls for, which the API checks it against.
- * The issue's files are read again afterwards, so the answer is not kept.
+ * Attaches a file to an issue, reporting the bytes sent. The file goes as
+ * `type`, the type its name calls for (see `checkAttachment`), which the
+ * API checks it against.
  */
 export async function uploadAttachment(
   api: ApiClient,
   reference: string,
-  file: File,
+  upload: { readonly file: File; readonly type: string },
   onProgress?: UploadProgress,
-): Promise<void> {
+) {
   const form = new FormData();
 
   form.append(
     "file",
-    new File([file], file.name, { type: attachmentType(file.name) ?? "" }),
+    new File([upload.file], upload.file.name, { type: upload.type }),
   );
 
-  await api.upload(
-    `/api/v1/issues/${encodeURIComponent(reference)}/attachments`,
-    form,
-    onProgress,
+  return api.unwrap(
+    api.client.POST("/api/v1/issues/{reference}/attachments", {
+      params: { path: { reference } },
+      // The schema types the file part as a string; the form carries the file.
+      body: { file: upload.file.name },
+      bodySerializer: () => form,
+      fetch: progressFetch(onProgress),
+    }),
   );
 }
 

@@ -21,7 +21,7 @@ import {
 import { issueKeys } from "./keys.ts";
 
 import type { QueryClient } from "@tanstack/react-query";
-import type { UploadProgress } from "@/lib/api/form-upload.ts";
+import type { UploadProgress } from "@/lib/api/progress-fetch.ts";
 import type {
   Comment,
   CreateIssueBody,
@@ -172,6 +172,8 @@ export function useResolveThread(key: string) {
 
 export interface AttachmentUpload {
   readonly file: File;
+  /** The type the attachment rules found for the file's name. */
+  readonly type: string;
   readonly onProgress: UploadProgress;
 }
 
@@ -183,8 +185,8 @@ export function useUploadAttachment(key: string) {
   const { api, queryClient } = useServices();
 
   return useMutation({
-    mutationFn: async ({ file, onProgress }: AttachmentUpload) =>
-      uploadAttachment(api, key, file, onProgress),
+    mutationFn: async ({ file, type, onProgress }: AttachmentUpload) =>
+      uploadAttachment(api, key, { file, type }, onProgress),
     onSuccess: async () =>
       queryClient.invalidateQueries({ queryKey: issueKeys.attachments(key) }),
   });

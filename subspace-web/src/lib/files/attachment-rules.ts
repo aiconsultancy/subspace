@@ -44,23 +44,40 @@ export function attachmentType(name: string): string | undefined {
   return attachmentTypes[fileExtension(name)];
 }
 
-/** Why a file cannot be attached, in a sentence, or null when it can be. */
-export function attachmentRefusal(file: {
+/** A file the API takes, with the type to send it as, or why it refuses it. */
+export type AttachmentCheck =
+  | { readonly accepted: true; readonly type: string }
+  | { readonly accepted: false; readonly refusal: string };
+
+function refused(refusal: string): AttachmentCheck {
+  return { accepted: false, refusal };
+}
+
+/** Whether the API takes a file, and with which type, before it is sent. */
+export function checkAttachment(file: {
   readonly name: string;
   readonly size: number;
-}): string | null {
-  if (attachmentType(file.name) === undefined)
-    return `Issues take ${attachmentKinds} files (PNG, JPEG, GIF, WebP, PDF, DOCX, XLSX, PPTX, TXT, MD), not this type.`;
+}): AttachmentCheck {
+  const type = attachmentType(file.name);
+
+  if (type === undefined)
+    return refused(
+      `Issues take ${attachmentKinds} files (PNG, JPEG, GIF, WebP, PDF, DOCX, XLSX, PPTX, TXT, MD), not this type.`,
+    );
 
   if (file.size > maxAttachmentBytes)
-    return `This file is too big: issue files can be up to ${formatFileSize(maxAttachmentBytes)}.`;
+    return refused(
+      `This file is too big: issue files can be up to ${formatFileSize(maxAttachmentBytes)}.`,
+    );
 
-  if (file.size === 0) return "This file is empty.";
+  if (file.size === 0) return refused("This file is empty.");
 
   if (file.name.length > maxNameLength || file.name.trim() !== file.name)
-    return `Rename the file first: a name has at most ${maxNameLength} characters, with no space at either end.`;
+    return refused(
+      `Rename the file first: a name has at most ${maxNameLength} characters, with no space at either end.`,
+    );
 
-  return null;
+  return { accepted: true, type };
 }
 
 /**

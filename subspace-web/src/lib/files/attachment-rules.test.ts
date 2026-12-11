@@ -1,11 +1,18 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  attachmentRefusal,
   attachmentType,
+  checkAttachment,
   maxAttachmentBytes,
   pastedFileName,
 } from "./attachment-rules.ts";
+
+/** Why the rules refuse a file, or null when they take it. */
+function refusalOf(file: { readonly name: string; readonly size: number }) {
+  const check = checkAttachment(file);
+
+  return check.accepted ? null : check.refusal;
+}
 
 describe("attachment rules", () => {
   it("names the type the API expects from the extension, in any case", () => {
@@ -18,27 +25,30 @@ describe("attachment rules", () => {
     expect(attachmentType("no-extension")).toBeUndefined();
   });
 
-  it("takes a file the API takes", () => {
-    expect(attachmentRefusal({ name: "review.pdf", size: 2048 })).toBeNull();
+  it("takes a file the API takes, with the type to send it as", () => {
+    expect(checkAttachment({ name: "review.pdf", size: 2048 })).toStrictEqual({
+      accepted: true,
+      type: "application/pdf",
+    });
     expect(
-      attachmentRefusal({ name: "big.png", size: maxAttachmentBytes }),
-    ).toBeNull();
+      checkAttachment({ name: "big.png", size: maxAttachmentBytes }),
+    ).toStrictEqual({ accepted: true, type: "image/png" });
   });
 
   it("says why it refuses a type, a size, an empty file or a name", () => {
-    expect(attachmentRefusal({ name: "archive.zip", size: 10 })).toMatch(
+    expect(refusalOf({ name: "archive.zip", size: 10 })).toMatch(
       /^Issues take images, PDF, Word, Excel/u,
     );
-    expect(
-      attachmentRefusal({ name: "big.png", size: maxAttachmentBytes + 1 }),
-    ).toBe("This file is too big: issue files can be up to 9.5 MB.");
-    expect(attachmentRefusal({ name: "empty.txt", size: 0 })).toBe(
+    expect(refusalOf({ name: "big.png", size: maxAttachmentBytes + 1 })).toBe(
+      "This file is too big: issue files can be up to 9.5 MB.",
+    );
+    expect(refusalOf({ name: "empty.txt", size: 0 })).toBe(
       "This file is empty.",
     );
-    expect(
-      attachmentRefusal({ name: `${"a".repeat(197)}.pdf`, size: 1 }),
-    ).toMatch(/^Rename the file first/u);
-    expect(attachmentRefusal({ name: " spaced.pdf", size: 1 })).toMatch(
+    expect(refusalOf({ name: `${"a".repeat(197)}.pdf`, size: 1 })).toMatch(
+      /^Rename the file first/u,
+    );
+    expect(refusalOf({ name: " spaced.pdf", size: 1 })).toMatch(
       /^Rename the file first/u,
     );
   });
