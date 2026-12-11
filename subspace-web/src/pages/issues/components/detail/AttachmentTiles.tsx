@@ -1,8 +1,10 @@
 import { FileTiles } from "@/components/content/index.ts";
 import { Button } from "@/components/ui/button.tsx";
-import { issueFiles } from "@/pages/issues/components/issue-files.ts";
-
-import { canRemove } from "./use-attachment-removal.ts";
+import {
+  issueFile,
+  linkedFileReason,
+  removability,
+} from "@/pages/issues/components/issue-files.ts";
 
 import type { Attachment } from "@/integrations/issues/types.ts";
 
@@ -15,17 +17,25 @@ export interface AttachmentTilesProps {
   readonly onRemove: (file: Attachment) => void;
 }
 
-/** The issue's files as tiles, each with Remove under it where it may go. */
+/**
+ * The issue's files as tiles. For people who may edit the issue, each has
+ * Remove under it, or why it stays while something links to it.
+ */
 export function AttachmentTiles({
   items,
   canEdit,
   busy,
   onRemove,
 }: AttachmentTilesProps) {
-  const renderRemove = (index: number) => {
-    const file = items[index];
+  const actionFor = (file: Attachment) => {
+    const state = removability(file);
 
-    if (file === undefined || !canRemove(file)) return null;
+    if (state === "linked")
+      return (
+        <p className="text-xs text-muted-foreground">{linkedFileReason}</p>
+      );
+
+    if (state !== "removable") return null;
 
     return (
       <Button
@@ -46,8 +56,10 @@ export function AttachmentTiles({
   return (
     <FileTiles
       label="Attachments"
-      files={issueFiles(items)}
-      renderAction={canEdit ? renderRemove : undefined}
+      files={items.map((file) => ({
+        ...issueFile(file),
+        action: canEdit ? actionFor(file) : undefined,
+      }))}
     />
   );
 }

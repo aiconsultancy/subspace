@@ -2,6 +2,7 @@
  * Shared props for content components: files shown as tiles and in the
  * viewer, and project documents shown in the viewer.
  */
+import type { ReactNode } from "react";
 import type { components } from "@/lib/api/generated/schema.d.ts";
 
 /** A file attached to an issue, as the API returns it. */
@@ -14,6 +15,8 @@ export interface FileItem {
   readonly name: string;
   readonly contentType: string;
   readonly sizeBytes: number;
+  /** Shown under the file's tile, such as a Remove button. */
+  readonly action?: ReactNode | undefined;
 }
 
 /** The tile form of an issue attachment. */

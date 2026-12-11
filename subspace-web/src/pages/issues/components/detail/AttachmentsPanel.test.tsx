@@ -83,6 +83,15 @@ function acceptUploads(
   return { release };
 }
 
+/** The list item a tile and anything under it sit in. */
+function tileItem(tile: HTMLElement) {
+  const item = tile.closest("li");
+
+  if (item === null) throw new Error("The tile is not in a list item");
+
+  return item;
+}
+
 function file(name: string, type = "") {
   return new File(["bytes"], name, { type });
 }
@@ -219,6 +228,25 @@ describe("adding files to an issue", () => {
 });
 
 describe("removing files from an issue", () => {
+  it("says why a file a comment links to stays, in place of Remove", async () => {
+    const { panel } = await attachmentsOf("PLAT-31");
+
+    const tile = await within(panel).findByRole(
+      "button",
+      { name: /^dashboard-mock-up\.png/u },
+      { timeout: firstLoadMs },
+    );
+
+    const item = tileItem(tile);
+
+    expect(
+      within(item).getByText("Linked from the issue, a comment or a document"),
+    ).toBeVisible();
+    expect(
+      within(item).queryByRole("button", { name: /^Remove/u }),
+    ).not.toBeInTheDocument();
+  });
+
   it("removes a file, and Undo puts it back", async () => {
     const { user, panel } = await attachmentsOf("PLAT-31");
 

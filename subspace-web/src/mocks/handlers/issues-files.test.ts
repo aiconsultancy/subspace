@@ -106,6 +106,20 @@ describe("the issue files mock", () => {
     );
   });
 
+  it("lists every file as a file, and refuses to remove one a comment links to", async () => {
+    const { body } = await call<Page>("/issues/PLAT-31/attachments");
+
+    const picture = body.items.find(
+      (file) => file.fileName === "dashboard-mock-up.png",
+    );
+
+    expect(body.items.every((file) => file.kind === "file")).toBe(true);
+    expect(picture?.removal).toBe("linked");
+    await expect(
+      remove(sample("dashboard-mock-up.png").id),
+    ).resolves.toMatchObject({ status: 409 });
+  });
+
   it("refuses to remove for a viewer, and to restore an unknown file", async () => {
     await expect(restore("unknown")).resolves.toMatchObject({ status: 404 });
 

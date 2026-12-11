@@ -9,11 +9,6 @@ import { writeProblem } from "@/lib/api/messages.ts";
 
 import type { Attachment } from "@/integrations/issues/types.ts";
 
-/** True unless the API says a file is in use or its issue is archived. */
-export function canRemove(file: Attachment) {
-  return file.removal === undefined || file.removal === "available";
-}
-
 function failure(file: Attachment, what: string, error: unknown) {
   toast.error(
     `${file.fileName} was not ${what}. ${writeProblem(toApiError(error), "file")}`,
