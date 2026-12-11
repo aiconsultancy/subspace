@@ -162,13 +162,36 @@ for (const engine of ["sqlite", "postgres"] as const) {
           "mentioned",
         ]);
         for (const route of [inbox, `${inbox}/unread-counts`]) {
-          await request(400, `${route}?types=mentioned,unknown`, reader);
-          await request(400, `${route}?from=unknown`, reader);
+          for (const query of [
+            "types=mentioned,unknown",
+            "from=unknown",
+            "types=",
+            "from=",
+            "important=",
+          ]) {
+            await request(400, `${route}?${query}`, reader);
+          }
         }
         const readAll = `${inbox}/read-all`;
+        const counts = () => request(200, `${inbox}/unread-counts`, reader);
+        const unreadBefore = await counts();
+        expect(unreadBefore).toMatchObject({ total: 4 });
+        await request(400, readAll, reader, "POST", { type: ["mentioned"] });
+        expect(await counts()).toEqual(unreadBefore);
+        await request(400, readAll, reader, "POST", { types: [] });
         await request(400, readAll, reader, "POST", { types: ["unknown"] });
         await request(400, readAll, reader, "POST", { from: "unknown" });
         await request(400, readAll, reader, "POST", null);
+        for (const name of [
+          "subspace_list_notifications",
+          "subspace_mark_all_notifications_read",
+        ]) {
+          expect(await tool(reader, name, { types: [] })).toMatchObject({
+            isError: true,
+            structuredContent: { status: 400 },
+          });
+        }
+        expect(await counts()).toEqual(unreadBefore);
 
         const filters = { types: ["issueCommentAdded"], from: "people", important: true };
         expect(

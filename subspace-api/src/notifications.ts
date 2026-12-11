@@ -1,5 +1,5 @@
 import { Effect, Schema, SchemaGetter } from "effect";
-import { HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/http-api";
+import { HttpApi, HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/http-api";
 import { CurrentMember } from "./identity";
 import { IssueSubscriptionState } from "./issue-contract";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
@@ -42,7 +42,7 @@ const Subscription = Schema.Struct({
   ...IssueSubscriptionState.fields,
 });
 export const NotificationFilterBody = Schema.Struct({
-  types: Schema.optionalKey(Schema.Array(NotificationType)),
+  types: Schema.optionalKey(Schema.NonEmptyArray(NotificationType)),
   from: Schema.optionalKey(NotificationFrom),
   important: Schema.optionalKey(Schema.Boolean),
 });
@@ -63,7 +63,7 @@ const FilterQuery = {
         ),
         encode: SchemaGetter.passthrough(),
       }),
-      Schema.decodeTo(Schema.Array(NotificationType)),
+      Schema.decodeTo(Schema.NonEmptyArray(NotificationType)),
     ),
   ),
 };
@@ -313,10 +313,12 @@ export const notificationsGroup = HttpApiGroup.make("notifications")
       payload: [NotificationFilterBody, Schema.Undefined.pipe(Schema.decodeTo(Schema.Void))],
       success: Schema.Struct({ count: Schema.Int }),
       error: endpointErrors,
-    }).annotate(OpenApi.Transform, (operation) => ({
-      ...operation,
-      requestBody: { ...operation.requestBody, required: false },
-    })),
+    })
+      .annotate(HttpApi.PayloadParseOptions, { onExcessProperty: "error" })
+      .annotate(OpenApi.Transform, (operation) => ({
+        ...operation,
+        requestBody: { ...operation.requestBody, required: false },
+      })),
     HttpApiEndpoint.post("read", "/notifications/:notificationId/read", {
       params: notificationParams,
       success: Notification,

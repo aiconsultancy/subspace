@@ -14,13 +14,13 @@ self-assignment, an unassignment or an import creates no assignment notice.
 `GET /api/v1/notifications` and `GET /api/v1/notifications/unread-counts`
 accept the same filters. Combine them to narrow the results.
 
-| Filter           | Matches                                                                                                                                                |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `types`          | Any of the listed types. On a GET request, use comma-separated names or repeat the parameter. An empty array in a JSON body leaves all types eligible. |
-| `from`           | `people` matches human actors. `agents` matches agent actors and notifications without an actor.                                                       |
-| `important=true` | Mentions, assignments and all notifications from human actors. Omit the field or send `false` to skip this filter.                                     |
+| Filter           | Matches                                                                                                                                        |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `types`          | Any of the listed types. On a GET request, use comma-separated names or repeat the parameter. Supply at least one type when using this filter. |
+| `from`           | `people` matches human actors. `agents` matches agent actors and notifications without an actor.                                               |
+| `important=true` | Mentions, assignments and all notifications from human actors. Omit the field or send `false` to skip this filter.                             |
 
-Unknown type names and `from` values return HTTP 400. For example,
+Blank filter values, unknown type names and unknown `from` values return HTTP 400. For example,
 `GET /api/v1/notifications?types=mentioned,issueAssigned&from=agents&important=true`
 lists agent and integration mentions and assignments. The list also accepts
 `unreadOnly`, `limit` and `cursor`. Use the same filters, including
@@ -32,7 +32,8 @@ omitted.
 
 `POST /api/v1/notifications/read-all` accepts an optional JSON body with
 `types` as an array, plus `from` and `important`. It marks matching unread
-items as read and returns their count. A request without a body marks the
+items as read and returns their count. Unknown body fields and an empty
+`types` array return HTTP 400. A request without a body marks the
 whole visible inbox as read. To change one item, use
 `POST /api/v1/notifications/{notificationId}/read` or
 `POST /api/v1/notifications/{notificationId}/unread`.

@@ -27418,7 +27418,9 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": {
-                    types?: ("mentioned" | "issueCommentAdded" | "issueStateChanged" | "issueAssigned")[];
+                    types?: [
+                        "mentioned" | "issueCommentAdded" | "issueStateChanged" | "issueAssigned"
+                    ];
                     /** @enum {string} */
                     from?: "people" | "agents";
                     important?: boolean;
