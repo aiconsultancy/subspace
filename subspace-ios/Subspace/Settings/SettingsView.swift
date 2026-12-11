@@ -134,9 +134,6 @@ struct SettingsView: View {
                 and a deployment that can only be reached through the tailnet will become unreachable.
                 """)
         }
-        .task {
-            await networkService.refresh()
-        }
         .onChange(of: networkService.lastError) { _, message in
             if let message {
                 AccessibilityNotification.Announcement(message).post()

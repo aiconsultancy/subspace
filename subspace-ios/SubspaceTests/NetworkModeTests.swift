@@ -357,34 +357,25 @@ final class NetworkModeTests: XCTestCase {
         }
     }
 
-    @MainActor
-    func testCancelledRefreshDoesNotPublishOrCacheFallback() async throws {
+    func testCancelledRouteSelectionChoosesAndStartsNothing() async throws {
         let irc = RouteTarget.irc(id: "fleet", host: "irc.example.com", port: 6697, tls: true)
-        let node = FakeEmbeddedNode(initialJoined: true)
-        let rawEndpoint = await node.snapshot().endpoint
-        let endpoint = try XCTUnwrap(rawEndpoint)
+        let node = CountingEmbeddedNode()
         let prober = SuspendingProber(afterSuspension: .unreachable(.connect))
-        let controller = NetworkController(
-            store: UserDefaultsNetworkModeStore(defaults: defaults, key: "mode"),
-            embeddedNode: node,
-            prober: prober,
-            pathMonitor: FakeNetworkPathMonitor(),
-            targetsProvider: { [irc] },
-            workingIrcIdsProvider: { ["fleet"] }
-        )
-        let refresh = Task { await controller.refresh() }
+        let selector = RouteSelector(embeddedNode: node, prober: prober)
+        let selection = Task { try await selector.selectRoutes(mode: .automatic, targets: [irc]) }
         await prober.waitUntilSuspended()
-        refresh.cancel()
-        await refresh.value
-        XCTAssertTrue(controller.routes.values.isEmpty, "A cancelled refresh published \(controller.routes.values)")
-        XCTAssertEqual(controller.effectiveMode, .automaticExisting)
+        selection.cancel()
+        do {
+            let routes = try await selection.value.routes
+            XCTFail("A cancelled selection chose \(routes)")
+        } catch is CancellationError {}
+        let startsAfterCancel = await node.startCount
+        XCTAssertEqual(startsAfterCancel, 0)
 
-        // Had the cancelled probe been published or cached, the working connection would stay pinned to it.
-        await controller.refresh()
-        XCTAssertEqual(controller.routes[irc], .embedded(endpoint))
-        XCTAssertEqual(controller.effectiveMode, .automaticEmbedded)
+        // The next selection probes again; nothing from the cancelled one carries over.
+        let next = try await selector.selectRoutes(mode: .automatic, targets: [irc]).routes
+        XCTAssertEqual(next[irc], .embedded(CountingEmbeddedNode.endpoint))
         await prober.resume(with: .reachable)
-        controller.stopMonitoring()
     }
 
     @MainActor
@@ -937,6 +928,61 @@ final class NetworkModeTests: XCTestCase {
         unjoined.stopMonitoring()
     }
 
+    @MainActor
+    func testCancelledViewRefreshStillPublishesTheRefreshItReplaced() async throws {
+        let api = RouteTarget.api(URL(string: "https://api.example.com")!)
+        let node = FakeEmbeddedNode(initialJoined: true)
+        let rawEndpoint = await node.snapshot().endpoint
+        let endpoint = try XCTUnwrap(rawEndpoint)
+        let prober = HoldingProber()
+        let controller = NetworkController(
+            store: UserDefaultsNetworkModeStore(defaults: defaults, key: "mode"),
+            embeddedNode: node,
+            prober: prober,
+            pathMonitor: FakeNetworkPathMonitor(),
+            targetsProvider: { [api] }
+        )
+        let launch = Task { await controller.refresh() }
+        await prober.waitUntilStarted(1)
+
+        // A view's .task refresh that the view cancels when it disappears.
+        let view = Task { await controller.refresh() }
+        await prober.waitUntilStarted(2)
+        view.cancel()
+        await prober.releaseAll(with: .unreachable(.connect))
+        await view.value
+        await launch.value
+
+        XCTAssertEqual(controller.routes[api], .embedded(endpoint))
+        XCTAssertEqual(controller.effectiveMode, .automaticEmbedded)
+        controller.stopMonitoring()
+    }
+
+    @MainActor
+    func testSupersededAutomaticRefreshDoesNotStartTheNode() async {
+        let api = RouteTarget.api(URL(string: "https://api.example.com")!)
+        let node = CountingEmbeddedNode()
+        let prober = HoldingProber()
+        let controller = NetworkController(
+            store: UserDefaultsNetworkModeStore(defaults: defaults, key: "mode"),
+            embeddedNode: node,
+            prober: prober,
+            pathMonitor: FakeNetworkPathMonitor(),
+            targetsProvider: { [api] }
+        )
+        let automatic = Task { await controller.refresh() }
+        await prober.waitUntilStarted(1)
+
+        await controller.selectMode(.existingNetwork)
+        await prober.releaseAll(with: .unreachable(.connect))
+        await automatic.value
+
+        let starts = await node.startCount
+        XCTAssertEqual(starts, 0)
+        XCTAssertEqual(controller.routes[api], .existingNetwork)
+        controller.stopMonitoring()
+    }
+
     func testUnavailableEmbeddedNodeIsAlwaysUnjoined() async {
         let node = UnavailableEmbeddedNode()
         let snapshot = node.snapshot()
@@ -1110,9 +1156,13 @@ private actor CountingEmbeddedNode: EmbeddedNode {
     )
 
     private(set) var startCount = 0
+    private(set) var leaveCount = 0
     private var running = false
     private var membership = EmbeddedMembership.joined
     private let startError: (any Error)?
+    private var holdsLeave = false
+    private var leaving: CheckedContinuation<Void, Never>?
+    private var leaveWaiter: CheckedContinuation<Void, Never>?
 
     init(startError: (any Error)? = nil) {
         self.startError = startError
@@ -1139,8 +1189,61 @@ private actor CountingEmbeddedNode: EmbeddedNode {
     func join(controlURL: URL, preAuthKey: String) async throws {}
 
     func leave() async {
+        leaveCount += 1
+        if holdsLeave {
+            holdsLeave = false
+            await withCheckedContinuation { cont in
+                leaving = cont
+                let pending = leaveWaiter
+                leaveWaiter = nil
+                pending?.resume()
+            }
+        }
         running = false
         membership = .notJoined
+    }
+
+    func holdNextLeave() {
+        holdsLeave = true
+    }
+
+    func waitUntilLeaving() async {
+        if leaving != nil { return }
+        await withCheckedContinuation { leaveWaiter = $0 }
+    }
+
+    func finishLeave() {
+        let pending = leaving
+        leaving = nil
+        pending?.resume()
+    }
+}
+
+/// Holds every probe until the test releases them all with one outcome.
+private actor HoldingProber: NetworkProbing {
+    private var held: [CheckedContinuation<ProbeOutcome, Never>] = []
+    private var started = 0
+    private var waiters: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
+
+    func probe(_ target: RouteTarget) async -> ProbeOutcome {
+        await withCheckedContinuation { cont in
+            held.append(cont)
+            started += 1
+            let ready = waiters.filter { $0.count <= started }
+            waiters.removeAll { $0.count <= started }
+            ready.forEach { $0.continuation.resume() }
+        }
+    }
+
+    func waitUntilStarted(_ count: Int) async {
+        if started >= count { return }
+        await withCheckedContinuation { waiters.append((count, $0)) }
+    }
+
+    func releaseAll(with outcome: ProbeOutcome) {
+        let pending = held
+        held = []
+        pending.forEach { $0.resume(returning: outcome) }
     }
 }
 

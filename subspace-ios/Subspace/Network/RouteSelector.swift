@@ -383,6 +383,8 @@ actor RouteSelector {
         _ node: EmbeddedNodeSnapshot
     ) async throws(CancellationError) -> (EmbeddedNodeSnapshot, Bool) {
         guard node.readyEndpoint == nil, node.membership == .joined else { return (node, false) }
+        // A superseded selection must not start the node after the mode changed or a leave began.
+        if Task.isCancelled { throw CancellationError() }
         var failed = false
         do {
             try await embeddedNode.start()

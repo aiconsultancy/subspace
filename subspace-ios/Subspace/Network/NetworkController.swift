@@ -36,6 +36,7 @@ final class NetworkController: NetworkServiceProtocol {
     private var generation: UInt64 = 0
     private var intentGeneration: UInt64 = 0
     private var changesTask: Task<Void, Never>?
+    private var refreshTask: Task<Void, Never>?
     private var isStarting = false
 
     private(set) var requestedMode: NetworkMode
@@ -106,6 +107,22 @@ final class NetworkController: NetworkServiceProtocol {
     }
 
     func refresh() async {
+        await replaceRefresh()
+    }
+
+    /// Runs a refresh the controller owns, replacing any refresh still running. A caller that is
+    /// cancelled, such as a view's `.task`, stops waiting but does not cancel the refresh.
+    private func replaceRefresh() async {
+        refreshTask?.cancel()
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.performRefresh()
+        }
+        refreshTask = task
+        await task.value
+    }
+
+    private func performRefresh() async {
         generation &+= 1
         let currentGeneration = generation
         let snapshot = await embeddedNode.snapshot()
@@ -143,6 +160,7 @@ final class NetworkController: NetworkServiceProtocol {
         intentGeneration &+= 1
         let currentIntent = intentGeneration
         generation &+= 1
+        refreshTask?.cancel()
         if mode == .embedded {
             let snapshot = await embeddedNode.snapshot()
             guard intentGeneration == currentIntent else { return }
@@ -176,6 +194,7 @@ final class NetworkController: NetworkServiceProtocol {
         generation &+= 1
         isLeaving = true
         defer { isLeaving = false }
+        refreshTask?.cancel()
         do {
             try await embeddedNode.leave()
         } catch {
