@@ -130,3 +130,15 @@ Source captures: [selection](evidence/inbox-selection.png),
   Framework's toasts appear.
 - In a narrow window, the status bar truncates its text, as it does
   elsewhere in the shell.
+
+## Known limits
+
+A read of the list that was on its way while a mark landed can show a
+row's old state until the next read:
+
+- After Mark N read in Unread, a read asked for before it landed can bring
+  the rows it took away back as unread.
+- In Unread, a background read that took its snapshot before `u` marked a
+  row unread can drop that row. It comes back with the next read.
+- In All, a **Show 25 more** page read before Mark N read can land after
+  it and show its rows as unread.
