@@ -25,7 +25,8 @@ Issues crate.
 | `board`, `search`, `page` | The Space's changes: reads and answers, choices, the debounced search, and the decision page with its tab. |
 | `navigator`, `toolbar`, `menus`, `lanes`, `inspector`, `page/view`, `render` | The workspace: navigator, tab strip and toolbar, the row lanes, the inspector and the reading column. |
 | `open_issue` | The `issues@1/current-scope` request that opens a linked issue. |
-| `author` | The decision forms, review writes and field suggestions. |
+| `author` | The decision forms, review writes, Change answer and field suggestions. |
+| `comments` | The page's comments: reads and paging, versioned writes, the composers with @mention completion, and the section's rows. Tests replace its `Service` with fixture answers. |
 
 ## Reads
 
@@ -123,11 +124,31 @@ rejection. Decisions displays the accepted option on the proposal. If the chat
 answer window has ended, use **Open decision** in Channels to answer in
 Decisions.
 
+## Answer changes and comments
+
+`GET /decisions/:id` carries `canChangeAnswer` and `answerChanges`. Change
+answer sends `PUT /decisions/:id/answer` with the decision's version, the
+new status, the option, any notes, the approval rule's version when there is
+one, and the reason; a 409 keeps the dialog's choice and reason. The page
+lists `answerChanges` newest first.
+
+Comments read `GET /decisions/:id/comments` (50 roots a page, oldest first)
+once the page shows, and `GET /decisions/:id/comments/:root/replies` when a
+thread opens. Posts, edits (`PUT`) and deletes (`POST …/delete`) send the
+version shown and are attempted once. A 404 on the first read hides the
+section, for servers without decision comments. The Space has no live
+stream: comments are read again with the page on Refresh, after the Space's
+own writes, and when the Space is shown again with comments read over a
+minute before. @mention completion reads `GET /projects/:id/members`, and
+the organisation's people when the roster is refused or empty, through
+`Client::mention_candidates`; the shared `MentionCompletion` is the same one
+the Issues comment editors use.
+
 ## Stored choices and privacy
 
 `state.json` keeps `decisions.view`, `decisions.maker`, `decisions.project`,
-`decisions.navigator` and `decisions.inspector`. The tag and the search are
-not kept. Decision content stays in memory: the Space has no agent tools,
+`decisions.navigator` and `decisions.inspector`. Without a saved view the
+list opens on Proposed. The tag and the search are not kept. Decision content stays in memory: the Space has no agent tools,
 chat context (`agent_context` is empty and row menus leave chat out),
 full-text index, notifications, background updates or cache.
 
