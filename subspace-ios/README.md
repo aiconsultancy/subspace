@@ -26,7 +26,9 @@ The default bundle identifier is the reserved example value
 for local signing; never commit an organisation identifier or signing data.
 CI explicitly selects `/Applications/Xcode_26.6.app` on `macos-26` before
 building so simulator destinations do not depend on the runner's default
-Xcode selection.
+Xcode selection. It caches the Rust core's build output from `main`, keyed
+to the Xcode build and deployment target; pull requests restore that cache
+but do not save one.
 
 ## Shared Rust core
 
