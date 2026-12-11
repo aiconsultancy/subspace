@@ -55,6 +55,21 @@ final class CoreChannelsServiceTests: XCTestCase {
         XCTAssertEqual(seqs(service), (1...253).map(String.init))
     }
 
+    func testCatchUpPastTheWindowLimitStillShowsTheNewestLine() {
+        let (service, core) = make()
+        core.held[7]?.append(contentsOf: (4...1_990).map { F.line($0) })
+        service.apply(F.change(7, newest: 1_990))
+        XCTAssertEqual(seqs(service).count, 1_990)
+        // More than a page arrives while the window is close to its limit.
+        core.held[7]?.append(contentsOf: (1_991...2_150).map { F.line($0) })
+        service.apply(F.change(7, newest: 2_150))
+        let shown = seqs(service)
+        XCTAssertEqual(shown.last, "2150")
+        XCTAssertEqual(Set(shown).count, shown.count, "each line once")
+        XCTAssertLessThanOrEqual(shown.count, CoreChannelsService.maxWindow)
+        XCTAssertEqual(shown, shown.sorted { Int($0)! < Int($1)! }, "in order")
+    }
+
     func testResetRefetchesTheWindowInsteadOfCatchingUp() {
         let (service, core) = make()
         // History was inserted before the held lines, as a reconnect's backfill does.

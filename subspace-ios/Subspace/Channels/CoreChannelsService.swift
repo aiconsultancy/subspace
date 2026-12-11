@@ -127,7 +127,12 @@ final class CoreChannelsService: ChannelsService {
                 for line in page where seen.insert(line.seq).inserted { window.append(line) }
                 guard page.count == Self.page, let next = page.last?.seq else { break }
                 anchor = next
-                if window.count > Self.maxWindow { break }
+                if window.count > Self.maxWindow {
+                    // Stopping here would leave out the newest lines;
+                    // fetch the window from the newest line backwards.
+                    refetch(id)
+                    return
+                }
             }
         } catch {
             refetch(id)
