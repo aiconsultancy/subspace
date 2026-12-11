@@ -23,6 +23,7 @@ mod live;
 mod media;
 mod memberships;
 mod nett;
+mod notifications;
 mod paging;
 mod pairing;
 mod privacy;

@@ -81,6 +81,7 @@ impl Session {
             };
             match record {
                 Some(Record::Changed(event)) => self.hint(&shared, &event),
+                Some(Record::DecisionChanged(_)) => self.count_hint(&shared),
                 Some(Record::AccessChanged) => access_changed(&shared, self.generation),
                 Some(_) => {}
                 None => self.apply(&shared),
@@ -100,11 +101,21 @@ impl Session {
         self.list.note(state.list_key(), now);
     }
 
+    /// A decision's change touches nothing the hub holds, but it may bring
+    /// a notification, so readers of the counts read again.
+    fn count_hint(&self, shared: &Shared) {
+        let mut state = lock(&shared.state);
+        if state.current(self.generation) {
+            count(&mut state);
+        }
+    }
+
     fn hint(&mut self, shared: &Shared, event: &IssueChanged) {
-        let state = lock(&shared.state);
+        let mut state = lock(&shared.state);
         if !state.current(self.generation) {
             return;
         }
+        count(&mut state);
         let (issue, list) = hints::affects(&state, event);
         let now = Instant::now();
         if issue {
@@ -165,4 +176,9 @@ async fn await_ready(stream: &mut EventStream) -> Result<(), LiveError> {
             Record::AccessChanged | Record::Other => {}
         }
     }
+}
+
+/// One more update-stream hint in this scope.
+fn count(state: &mut crate::hub::State) {
+    state.snapshot.hints = state.snapshot.hints.wrapping_add(1);
 }
