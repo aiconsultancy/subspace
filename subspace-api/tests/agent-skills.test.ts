@@ -130,6 +130,25 @@ test("the MCP server states the tracker skill's rules for filing work at the poi
   }
 });
 
+test("agents comment only when a person needs to read or act", () => {
+  const skill = readFileSync(join(root, "claude/subspace-tracker/SKILL.md"), "utf8");
+  const shared = /<!-- shared:start -->[\s\S]*<!-- shared:end -->/u.exec(skill)![0];
+  const texts = {
+    shared,
+    instructions: mcpInstructions,
+    subspace_create_comment: mcpTools.subspace_create_comment.description,
+  };
+  for (const [owner, text] of Object.entries(texts)) {
+    for (const rule of ["a person needs to read or act", "status comment", "subspace_edit_comment"])
+      expect([owner, rule, text.includes(rule)]).toEqual([owner, rule, true]);
+    // A change with no text of its own is recorded by the issue's activity, not a comment.
+    expect([owner, text.includes("one-line comment")]).toEqual([owner, false]);
+  }
+  expect(mcpTools.subspace_create_decision_comment.description).toContain(
+    "a person needs to read or act",
+  );
+});
+
 test("the prescribed search for existing work finds open, closed and archived issues", () => {
   // Filters combine, so a search told to filter by closed states would miss an open duplicate.
   const closedOnly = /stateType\W+completed/u;
