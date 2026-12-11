@@ -1,8 +1,7 @@
 # Network
 
-Requirement coverage: REQ-05. **Leave tailnet** in Settings goes beyond REQ-09,
-which leaves the tailnet only after a revocation; the maintainer is asked to
-confirm it.
+Requirement coverage: REQ-05, and the manual **Leave tailnet** in Settings
+that REQ-09 allows.
 
 `Subspace/Network` defines `EmbeddedNode` (unavailable in release builds until
 the device-only `libtailscale` integration is added, with a debug-only fake),

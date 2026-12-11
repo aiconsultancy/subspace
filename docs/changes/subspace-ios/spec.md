@@ -266,6 +266,11 @@ data either way, so it also works with no network; when the API could not be
 reached, it tells the member to revoke the device from Desktop. The
 member's other devices keep working.
 
+The member may also leave the tailnet from Settings with **Leave tailnet**,
+after a warning that rejoining needs a new pre-auth key and that a deployment
+reachable only through the tailnet becomes unreachable. Revocation and
+**Unpair** also leave the tailnet.
+
 ### REQ-10: iPad
 
 On iPad the app uses a sidebar with Channels and Issues, a list and a
@@ -331,6 +336,8 @@ issues.
 - 9 December 2026: owner decisions D-00120-SUB and D-00121-SUB on `ca`, and
   the trust rules that follow from them, are in REQ-02 and REQ-05. The API is
   unchanged.
+- 11 December 2026: the owner kept the manual **Leave tailnet** in Settings,
+  with its warning about the pre-auth key; REQ-09 now describes it.
 
 ## Exclusions and unresolved decisions
 
