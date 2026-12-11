@@ -7,6 +7,7 @@ DECLARE
   notice_type text;
   actor_name text;
   assigned_user_id uuid;
+  assignment_recipient_id uuid;
 BEGIN
   IF NEW.kind NOT IN ('issue.created', 'issue.changed', 'issue.state-derived', 'comment.created', 'comment.edited') THEN
     RETURN NEW;
@@ -15,20 +16,22 @@ BEGIN
   SELECT * INTO issue_row FROM issues
   WHERE id = NEW.issue_id AND organisation_id = NEW.organisation_id;
 
+  -- An assignment change can subscribe the assignee even when there is no actor.
+  IF NEW.data ? 'previousAssigneeId' THEN
+    assigned_user_id := issue_row.assignee_id;
+    IF NEW.actor_id IS NOT NULL AND NEW.source IN ('rest', 'mcp') THEN
+      assignment_recipient_id := assigned_user_id;
+    END IF;
+  END IF;
+
   INSERT INTO issue_subscriptions (organisation_id, issue_id, user_id)
   SELECT DISTINCT NEW.organisation_id, NEW.issue_id, u.id
   FROM users u
   WHERE u.organisation_id = NEW.organisation_id AND u.active AND (
     (NEW.kind IN ('issue.created', 'comment.created') AND u.id = NEW.actor_id)
-    OR (NEW.kind = 'issue.created' AND u.id = issue_row.assignee_id)
-    OR (NEW.kind = 'issue.changed' AND (NEW.data->'fields') ? 'assigneeId' AND u.id = issue_row.assignee_id)
+    OR u.id = assigned_user_id
   )
   ON CONFLICT DO NOTHING;
-
-  -- Live creates and edits record the previous assignee when the assignment changes.
-  IF NEW.actor_id IS NOT NULL AND NEW.source IN ('rest', 'mcp') AND NEW.data ? 'previousAssigneeId' THEN
-    assigned_user_id := issue_row.assignee_id;
-  END IF;
 
   comment_id := (NEW.data->>'commentId')::uuid;
   notice_type := CASE
@@ -49,7 +52,7 @@ BEGIN
     WHERE notice_type IS NOT NULL AND s.organisation_id = NEW.organisation_id
       AND s.issue_id = NEW.issue_id AND s.subscribed
     UNION ALL
-    SELECT assigned_user_id, false WHERE assigned_user_id IS NOT NULL
+    SELECT assignment_recipient_id, false WHERE assignment_recipient_id IS NOT NULL
   ), recipients AS (
     SELECT c.user_id, bool_or(c.mentioned) AS mentioned
     FROM candidates c JOIN users u ON u.id = c.user_id AND u.organisation_id = NEW.organisation_id AND u.active
@@ -60,12 +63,12 @@ BEGIN
     comment_id, actor_user_id, change_id, type, title, body)
   SELECT NEW.organisation_id, r.user_id, NEW.issue_id, issue_row.project_id, comment_id, NEW.actor_id, NEW.id,
     CASE
-      WHEN r.user_id = assigned_user_id THEN 'issueAssigned'
+      WHEN r.user_id = assignment_recipient_id THEN 'issueAssigned'
       WHEN r.mentioned THEN 'mentioned'
       ELSE notice_type
     END, issue_row.title,
     actor_name || CASE
-      WHEN r.user_id = assigned_user_id THEN ' assigned you an issue.'
+      WHEN r.user_id = assignment_recipient_id THEN ' assigned you an issue.'
       WHEN r.mentioned THEN ' mentioned you.'
       WHEN notice_type = 'issueCommentAdded' THEN ' commented on an issue you follow.'
       ELSE ' changed the state of an issue you follow.'
