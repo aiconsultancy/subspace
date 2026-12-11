@@ -162,6 +162,10 @@ final class PairingModel {
 
     private var hasRestoredOnLaunch = false
 
+    /// The identity check in flight, shared by every request made while it runs.
+    var identityCheck: Task<Void, Never>?
+    var identityCheckRequestedAgain = false
+
     /// The one attempt allowed to change pairing state; reserved before its first `await`.
     private var activeAttempt: UUID?
     private var activeTask: Task<Void, Never>?
@@ -283,10 +287,12 @@ final class PairingModel {
         await checkConfirmedIdentity()
     }
 
-    /// Reads the store again after a storage error and resumes from what it now holds.
+    /// Reads the store again after a storage error and resumes from what it now holds, then checks
+    /// a restored confirmed identity (REQ-09).
     func retryStorage() async {
         guard case .storageError = state else { return }
         await restoreStoredState()
+        await checkConfirmedIdentity()
     }
 
     private func restoreStoredState() async {

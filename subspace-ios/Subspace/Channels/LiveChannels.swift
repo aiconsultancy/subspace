@@ -74,9 +74,14 @@ final class LiveChannels {
     private var networks: [String] = []
     private var setup: Task<Void, Never>?
     private var active = true
+    private let onDeviceRevokedSignal: @MainActor () -> Void
 
-    init(dependencies: Dependencies = .live) {
+    init(
+        dependencies: Dependencies = .live,
+        onDeviceRevokedSignal: @escaping @MainActor () -> Void = {}
+    ) {
         self.dependencies = dependencies
+        self.onDeviceRevokedSignal = onDeviceRevokedSignal
     }
 
     /// Starts Channels for `identity`, or stops it when the identity is gone or replaced.
@@ -86,7 +91,10 @@ final class LiveChannels {
         self.identity = identity
         guard let identity else { return }
         do {
-            let account = try dependencies.makeAccount(identity)
+            let account = RevocationReportingAccount(
+                base: try dependencies.makeAccount(identity),
+                onDeviceRevoked: onDeviceRevokedSignal
+            )
             let client = try dependencies.makeClient()
             let provider = ManagedIrcCredentialProvider(source: account, connectionID: try dependencies.connectionID())
             client.setCredentialProvider(provider: provider)

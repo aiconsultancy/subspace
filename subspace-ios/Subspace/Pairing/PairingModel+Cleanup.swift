@@ -79,8 +79,27 @@ extension PairingModel {
     /// Asks the API with a signed `GET /api/v1/me` whether the confirmed identity still stands
     /// (REQ-09). Only its device-revoked answer removes the identity, its keys and any pending
     /// attempt; a 401, a certificate or network failure, or anything else keeps them all. Runs on
-    /// launch; a service that hears of a revocation calls it rather than wiping by itself.
+    /// launch, on a return to the foreground and after a storage retry, and whenever a service
+    /// hears of a revocation; no caller wipes by itself. Requests made while a check runs share it,
+    /// and one follow-up check covers those that arrived meanwhile.
     func checkConfirmedIdentity() async {
+        if let running = identityCheck {
+            identityCheckRequestedAgain = true
+            await running.value
+            return
+        }
+        let check = Task { [self] in
+            repeat {
+                identityCheckRequestedAgain = false
+                await runIdentityCheck()
+            } while identityCheckRequestedAgain
+            identityCheck = nil
+        }
+        identityCheck = check
+        await check.value
+    }
+
+    private func runIdentityCheck() async {
         guard case .paired(let identity) = state, !isBusy, pendingCleanup == nil else {
             return
         }

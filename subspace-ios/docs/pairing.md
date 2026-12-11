@@ -54,11 +54,13 @@ retry or manage the lifecycle budget; `PairingModel` does.
   60 seconds behind (the token lives 120 seconds). Without a strict IMF-fixdate
   header, or when the device clock stepped back during the call, it stays a
   plain 401.
-- On launch the model checks a confirmed identity with a signed
-  `GET /api/v1/me`. Only its `device-revoked` answer removes the identity, its
-  keys and any pending attempt and returns to pairing; every other answer keeps
-  them. A service that hears of a revocation calls `checkConfirmedIdentity()`
-  rather than wiping by itself. The core has no call yet that revokes the
+- The model checks a confirmed identity with a signed `GET /api/v1/me` on
+  launch, on a return to the foreground and after a storage retry succeeds.
+  Only its `device-revoked` answer removes the identity, its keys and any
+  pending attempt and returns to pairing; every other answer keeps them.
+  Channels and Issues call `checkConfirmedIdentity()` when they see a
+  revocation rather than wiping by itself. Requests that arrive during a check
+  share it, with one follow-up check. Launch starts Channels before its check. The core has no call yet that revokes the
   current device, so **Unpair** removes local data and asks the member to
   revoke the device from Desktop.
 - The fake service, the in-memory store and vault, the scripted core client and
