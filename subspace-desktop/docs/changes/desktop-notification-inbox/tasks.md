@@ -70,3 +70,205 @@ passed; [delivery](delivery.md) says how each was checked.
 - [x] Headless board tests against a synthetic API.
 - [x] Issues guide, Issues help and the Space audit.
 - [x] Captures and Capn cards under [evidence](evidence/).
+
+### Board checklist: issues
+
+The Inbox adds a view, a navigator badge, a title-bar badge, keys and a
+context menu to the Issues Space. Each item says how this change meets it.
+
+Identity and registration
+- [x] ID, title, description and icon: unchanged; the Inbox is a view in
+      the Issues Space, not a new Space.
+- [x] Product descriptor, `BoardRegistration` and artwork: not applicable
+      because no Space is added.
+- [x] `RETAIN_WHEN_DISABLED`: unchanged (false). The Inbox's watch is a
+      task the board owns, which ends with the board; it owns no process.
+
+Layout and UI
+- [x] Workspace layout: Inbox is the first row under Views in the
+      navigator and the tab strip names it. The toolbar holds Unread or
+      All, From, Important only and the type chips on the leading side,
+      and Refresh then Mark N read on the trailing side. The inspector
+      shows the selection, one or several, with Mark read or unread and
+      Follow in its footer (`view/shell.rs`, `Head::Inbox`). There is no
+      heading or context line.
+- [x] One text edge and reading width: rows and day headings start at the
+      text edge through the shared components, and Show more at
+      `workspace::text_edge`. The Inbox is a list, so it runs the pane's
+      full width and `READING_WIDTH_PX` does not apply.
+- [x] Strips line up: the Inbox keeps the board's pane, headed by the tab
+      strip, with its toolbar below and the shared inspector header beside
+      it. Day headings and rows draw no lines of their own, so the
+      toolbar's line is the only one under it.
+- [x] Navigator at the top: the Inbox is a `NavRow` like the other views,
+      so the top navigator shows it as the first lozenge, with its badge at
+      the lozenge's end (`navigator/top.rs` draws the row's trailing
+      element). The panes and strips are the board's own. No capture shows
+      this position.
+- [x] Navigator and inspector choices: unchanged; the Inbox uses the
+      board's `space_docks` and `toggle_dock`. While the navigator is
+      hidden, the toolbar starts with the view menu, whose first option is
+      Inbox (`card-hidden.png`).
+- [x] Design guide: the captures were compared with the shell anatomy
+      image and the design guide's screenshot checklist. Each zone holds
+      what the anatomy places there, the status bar carries account,
+      connection, counts and sync time, and selection shows through the
+      row's fill. At 1440 px the toolbar runs to a second line, which the
+      guide allows for a toolbar under a tab strip (at least
+      `--toolbar-h`).
+- [x] List board hooks: the board keeps `ListDashboard` for its issue
+      lists. The Inbox draws its own rows because its two-line rows under
+      foldable days, its check boxes and its choice of several rows are the
+      new notification components, not the shared list's rows.
+- [x] Components: GPUI Kit and shared components only. The new
+      `NotificationRow`, `notification_sender`, `NotificationGroup`,
+      `badge::attention` and `Toast::action` each have a Component gallery
+      card and a catalogue entry. The rest are existing shared parts
+      (`segmented::control`, `action_button`, `feedback`, `MenuContents`,
+      `row_menu`, `Toolbar`).
+- [x] Toolbar, status, badge and busy: the toolbar is as above. `status`
+      gives the account and connection, then Inbox with the unread and
+      important counts and when it was read (`inbox_status`). `badge` gives
+      the important unread count while the service has an inbox; the
+      navigator row's `badge::attention` leads it with a red `@` while a
+      mention or an assignment waits. `busy` follows the Inbox's loading
+      while it shows.
+- [ ] Palette commands: not done. The shell's Reload reads the Inbox
+      again. None of these has a palette command: `i`, Unread or All,
+      From, Important only, the type chips, Mark N read, and the row
+      menu's Mark read or unread, Add to selection, Open and Follow. While
+      the Inbox shows, the palette lists the issue list's commands, and
+      Open issue, Copy title and Copy id act on the list's selected issue.
+- [x] Own keys: `i` is bound in `view_keys(ID)`. Shift+`j`, Shift+`k`, `x`
+      and `u` are bound in `view_keys("IssuesInbox")`, the Inbox list's key
+      context. `j`, `k`, the arrows, Enter and Esc reach the list through
+      the Framework's list actions. `keys` lists the Inbox's keys only
+      where the service has an inbox (`keys::help`), and the default help
+      foot is unchanged. Tests: `keys.rs` and `tests/inbox_keys.rs`.
+- [x] Menus and dialogs: the narrow Types menu is held in `Issues::menu`,
+      so `modal` reports `Modal::Menu`, and `dismiss` and `deactivate`
+      close it through `menu_anchors`. The row menu is the Framework's
+      native context menu, built by `row_menu::build` as the shared list's
+      rows are.
+- [x] Empty, loading and error states: "Loading the inbox…" while it
+      loads. A failed first read shows an error box with Retry, and a
+      failed later read an error banner with Retry above the rows it keeps.
+      An empty result shows the empty state for the filters, with Clear
+      filters where they apply, and the inspector has its own empty states.
+      Sign-in and access stay with the board's screens, because the Inbox
+      shows only once the board is ready. A 404 hides the Inbox for the
+      session.
+- [x] `quit_warnings`: not applicable because the Inbox holds nothing
+      unsaved. Each mark and each Follow is sent at once, and Undo sends
+      only the opposite mark.
+
+Settings and configuration
+- [x] `settings()`: unchanged. Notifications stay off, because the Inbox
+      raises no desktop notice. Background updates stay off, so the board
+      offers no interval control (see Automatic refresh).
+- [x] Service connections: unchanged. The Inbox reads with the board's
+      Subspace API hub and its signed-in account (`link::current`). It adds
+      no config.
+- [x] Secret keys: not applicable because the change adds no secret and no
+      per-Space file.
+- [x] Feature flags: not applicable because the Inbox is not an
+      experiment. It shows where `Capabilities::notifications` holds, and
+      never in a build with `api_backend: "none"`.
+
+Data caching and refresh
+- [x] Stored choices: none added; the board's stored tab, project and
+      docks are unchanged. The Inbox's filters, selection and folded days
+      live in memory with the board, and after a restart the board opens on
+      its stored tab, as it does after Activity.
+- [x] Framework store: not applicable because notifications are read live
+      and never stored. They are not indexed or kept in the search cache
+      (section 6).
+- [x] Store-first loading: not applicable because nothing is stored. On a
+      return, the rows read before show at once and stay until the next
+      read lands (section 6).
+- [ ] Automatic refresh: not done for the setting. Reads and writes run in
+      `background_spawn` through the hub, and the five-second watch
+      compares the hub's state in memory, so nothing blocks the UI thread.
+      The three-minute reconcile does not read `refresh::enabled`: with
+      Load and refresh Spaces automatically turned off, it still reads the
+      counts, and the rows while the Inbox shows. The board has no interval
+      control (`background_updates: false`).
+
+Search
+- [x] Cmd/Ctrl+F: not applicable because the Inbox has no toolbar search.
+      `toolbar_search_focus` returns none while it shows, so Cmd/Ctrl+F
+      opens the Find bar, as it does in Activity. The issue page the Inbox
+      opens is unchanged.
+- [x] Item search and `Opened`: not applicable to notifications, because
+      `/` searches issues in the issue list only (`shows_list_search` is
+      false in the Inbox). An issue opened from the Inbox uses the existing
+      `open_detail`. The board emits no `Opened`, which this change leaves
+      as it was.
+- [x] Full-text index: not applicable because notifications are not
+      indexed (section 6). The Issues guide and the Space audit record
+      this.
+- [x] Cross-board references: not applicable because nothing is indexed.
+
+Agent tools, MCP and CLI
+- [x] Read and write tools: no tools, because the Subspace API's MCP
+      server already serves notifications to agents under their own
+      identity: list, mark read or unread, mark all read, and follow an
+      issue. The Space audit's Tools section and the Issues guide record
+      this.
+- [x] App-only tools: not applicable because no tool is added.
+- [x] Cloud-task subject kinds: not applicable because there are no cloud
+      tasks.
+- [x] Tools in docs/mcp.md: not applicable because no desktop tool or CLI
+      action is added.
+
+Chat context
+- [x] `agent_context`: unchanged; it returns `None`, and the Inbox's row
+      menu has no chat entry.
+
+Notifications and attention
+- [x] `notifications::request`: not applicable because the Inbox raises no
+      desktop notice; `settings().notifications` stays false. The Inbox's
+      badges on the navigator row and in the title bar draw the attention.
+- [x] Process-owned notices and a badge: not applicable because no notice
+      is raised. The board's own watch counts the badge whether Issues
+      shows or not.
+
+Help and docs
+- [x] `help.md`: the Inbox section and the key table's rows are added to
+      `spaces/issues/help.md` in the guide's existing layout. Images were
+      considered: the guide stays text only, and the captures are in this
+      record's evidence.
+- [x] Guide and developer page links: unchanged. `docs/README.md` and
+      `docs/subspace/boards.md` already link the guide and `docs/issues.md`,
+      whose Inbox section is the developer reference.
+
+Communicating with other boards
+- [x] Contracts: none added. A decision notification opens through
+      `decisions@1/open`, which Issues already requested and Declared
+      contracts lists. With no Space to answer it, the Inbox says
+      Decisions is unavailable.
+- [x] Framework state: the Inbox follows the client's `capabilities()` and
+      the board's own hub, and writes no global. It does not depend on
+      another board's crate, globals or stored choices.
+
+Links, logging and diagnostics
+- [x] URLs: not applicable because the Inbox opens no URL. An issue opens
+      in the board's own issue page, and a decision through the
+      `decisions@1/open` navigation. There are no citations.
+- [x] Logging: every Inbox read and write goes through the client's
+      transport on `core::http::agent()`, which logs each request, redacted
+      and bounded. The Inbox logs no notification text of its own. No
+      config file is added, and `diagnostic_config_path` is unchanged.
+
+Testing and evidence
+- [x] Pure logic and headless tests: `subspace-issues-core::inbox` with
+      `tests/inbox_marks.rs`; the scope decision's unit tests in
+      `inbox/watch.rs`; headless board tests in `tests/inbox.rs`,
+      `inbox_sync.rs`, `inbox_keys.rs` and `inbox_records.rs` against a
+      synthetic API; the client's route tests; and the Framework's
+      component tests for the rows, the day heading and the badge.
+      [Delivery](delivery.md) lists them under Verification.
+- [x] Screenshots: taken with `make capture` in Twilight Two, from the
+      capture fixture server with fixture people only. Eleven Capn cards
+      and their source captures are under [evidence](evidence/), and
+      [delivery](delivery.md) lists them under Evidence.
