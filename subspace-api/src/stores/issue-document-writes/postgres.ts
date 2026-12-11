@@ -6,10 +6,8 @@ import type { Member } from "../../identity";
 import { readProjectForWrite } from "../../projects";
 import { documentCounters, documentRevisions, issueDocuments } from "../../schema";
 import { decisionWritesPostgres } from "../decision-writes/postgres";
-import {
-  supersedePendingApprovalsWith,
-  queueDocumentApprovalWith,
-} from "../decision-writes/policy";
+import { supersedePendingApprovalsWith } from "../decision-writes/supersession";
+import { queueDocumentApprovalWith } from "../decision-writes/creation";
 import { documentReadStorePostgres } from "../document-reads/postgres";
 import {
   lookupReadableIssuePostgres,

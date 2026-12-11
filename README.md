@@ -603,6 +603,8 @@ Select an image to see it full size.
 See the setup guides for connecting a rear admiral to [Slack](docs/slack.md)
 or [Microsoft Teams](docs/teams.md). To let hosted clients such as claude.ai
 reach the tracker's MCP endpoint, see [Public MCP access](docs/mcp-public-access.md).
+See [Collaborating on project decisions](docs/decision-collaboration.md) for
+answer changes, comments and project updates.
 
 ## Repository layout
 

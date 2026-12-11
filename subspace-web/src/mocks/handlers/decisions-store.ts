@@ -153,6 +153,22 @@ export function mayWithdraw(record: FixtureDecision) {
   return record.status === "proposed" && signedInPerson().isAdmin;
 }
 
+function mayChangeAnswer(
+  record: FixtureDecision,
+  project: Project | undefined,
+) {
+  const me = signedInPerson();
+
+  return (
+    (record.status === "accepted" || record.status === "rejected") &&
+    me.kind === "human" &&
+    project !== undefined &&
+    !project.archived &&
+    canEditProject(project) &&
+    (me.isAdmin || me.id === project.leadId || me.id === record.assigneeId)
+  );
+}
+
 function lifecycleFields(record: FixtureDecision) {
   const primary = record.links.find(
     (link) => link.id === record.primaryIssueId && canReadKey(keyOf(link)),
@@ -200,6 +216,7 @@ export function toItem(record: FixtureDecision): Decision {
         : null,
     hasChoices: record.choices !== null,
     canAnswer: proposed && answerRefusal(record) === null,
+    canChangeAnswer: mayChangeAnswer(record, project),
     ...lifecycleFields(record),
     answerNotes: record.answerNotes,
     decidedOn: record.decidedOn,
@@ -267,6 +284,7 @@ export function toDetail(record: FixtureDecision): DecisionDetail {
 
   return {
     ...item,
+    answerChanges: [],
     decision: record.decision,
     context: record.context,
     why: record.why,

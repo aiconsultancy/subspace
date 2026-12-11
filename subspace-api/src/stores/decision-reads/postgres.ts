@@ -1,3 +1,4 @@
+import { type AnswerHistoryRow, decisionDetailWith } from "./answer-history";
 import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
 import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import { alias } from "drizzle-orm/pg-core";
@@ -183,7 +184,7 @@ function decisionProjection(
   });
 }
 
-function currentDecision(
+function currentDecisionProjection(
   db: Reader,
   member: DecisionScope,
   access: DecisionAccess,
@@ -192,7 +193,7 @@ function currentDecision(
   return Effect.gen(function* () {
     const data = yield* decisionProjection(db, member, reference, access.policy);
     if (!data) return yield* decisionMissingWith(access.authorisation, member, decisionNotFound);
-    return yield* decisionViewWith(access, data.row, data.links, data.related);
+    return data;
   });
 }
 
@@ -222,9 +223,15 @@ export function decisionSnapshotPostgres(db: Reader, member: DecisionScope, id: 
 }
 
 export function getDecisionPostgres(db: Reader, member: DecisionScope, reference: string) {
-  return Effect.flatMap(loadAccess(db, member), (access) =>
-    currentDecision(db, member, access, reference),
-  );
+  return Effect.gen(function* () {
+    const access = yield* loadAccess(db, member);
+    const data = yield* currentDecisionProjection(db, member, access, reference);
+    return yield* decisionDetailWith(
+      (statement) => db.execute<AnswerHistoryRow>(statement).pipe(Effect.map(({ rows }) => rows)),
+      access,
+      data,
+    );
+  });
 }
 
 export function listDecisionsPostgres(db: Db, member: DecisionScope, query: DecisionListQuery) {
@@ -296,7 +303,8 @@ function revisionsPostgres(
   reference: string,
 ) {
   return Effect.gen(function* () {
-    const current = yield* currentDecision(db, member, access, reference);
+    const { row, links, related } = yield* currentDecisionProjection(db, member, access, reference);
+    const current = yield* decisionViewWith(access, row, links, related);
     const rows = yield* db
       .select()
       .from(decisionRevisions)

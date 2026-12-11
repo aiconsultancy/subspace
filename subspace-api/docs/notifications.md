@@ -1,7 +1,7 @@
 # Notification inbox
 
-The inbox shows notifications for the signed-in member and the issues they
-can read. Each item includes `actorKind`, which is `human` or `agent` from the
+The inbox shows notifications for the issues and decisions the signed-in
+member can read. Each item includes `actorKind`, which is `human` or `agent` from the
 actor's current user record, or `null` if the actor is missing.
 
 An `issueAssigned` notification goes to the new assignee when someone else
@@ -13,6 +13,12 @@ self-assignment, an unassignment or an import creates no assignment notice.
 
 `GET /api/v1/notifications` and `GET /api/v1/notifications/unread-counts`
 accept the same filters. Combine them to narrow the results.
+
+The `types` filter accepts `mentioned`, `issueCommentAdded`,
+`issueStateChanged`, `issueAssigned`, `decisionAnswerChanged` and
+`decisionCommentAdded`. The last two count as important when the actor is a
+person. See [decision collaboration](decision-collaboration.md) for decision
+notice recipients.
 
 | Filter           | Matches                                                                                                                                        |
 | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |

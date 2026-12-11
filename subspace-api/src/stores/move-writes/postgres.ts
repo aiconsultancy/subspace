@@ -5,7 +5,7 @@ import type { Member } from "../../identity";
 import { lockInitiativeWrites } from "../../organisation-lock";
 import { issueAliases, issues, projects } from "../../schema";
 import { decisionWritesPostgres } from "../decision-writes/postgres";
-import { supersedePendingApprovalsWith } from "../decision-writes/policy";
+import { supersedePendingApprovalsWith } from "../decision-writes/supersession";
 import { fleetOwnershipPostgres } from "../fleet-ownership/postgres";
 import { humanApprovalStorePostgres } from "../human-approvals/postgres";
 import { issueActivityInput } from "../issue-activity/activity";

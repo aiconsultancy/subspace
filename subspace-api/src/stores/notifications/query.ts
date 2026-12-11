@@ -6,6 +6,7 @@ import {
   eq,
   gt,
   inArray,
+  isNotNull,
   isNull,
   lt,
   ne,
@@ -44,12 +45,19 @@ export function inboxQueries(
       id ? eq(inbox.id, id) : undefined,
     );
 
-  // The project and issue need independent checks: an issue may have moved.
+  const readableIssue = (actor: AuditActor, policy: InitiativePolicy) =>
+    inArray(inbox.issueId, issues(actor, policy));
+
+  // A decision notice follows its decision's project. Issue-only notices also follow the issue.
+  const visibleIssueId = (actor: AuditActor, policy: InitiativePolicy | null) =>
+    policy
+      ? sql<string | null>`case when ${readableIssue(actor, policy)} then ${inbox.issueId} end`
+      : sql<string | null>`${inbox.issueId}`;
   const visible = (actor: AuditActor, policy: InitiativePolicy | null, id?: string) =>
     and(
       owned(actor, id),
       policy ? inArray(inbox.projectId, projects(actor, policy)) : undefined,
-      policy ? inArray(inbox.issueId, issues(actor, policy)) : undefined,
+      policy ? or(isNotNull(inbox.decisionId), readableIssue(actor, policy)) : undefined,
     );
   // Use the current actor record, including former members. A missing record has no kind.
   const actorKind = sql<NotificationRow["actorKind"]>`(
@@ -88,6 +96,7 @@ export function inboxQueries(
 
   return {
     visible,
+    visibleIssueId,
     matches,
     actorKind,
     after,

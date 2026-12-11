@@ -243,14 +243,17 @@ function sqliteBackend(db: SqliteDatabase): Backend {
     change: (member, reference, change) => onSelected(changeDocument(member, reference, change)),
     failCreate: (member, reference, input) =>
       activity.withIssueActivity((tx, append) =>
-        createDocumentWith(documentWritesSqlite(tx, member, append), member, reference, input).pipe(
-          Effect.andThen(Effect.fail(forcedError())),
-        ),
+        createDocumentWith(
+          documentWritesSqlite(tx, member, append, activity.publishAfterCommit),
+          member,
+          reference,
+          input,
+        ).pipe(Effect.andThen(Effect.fail(forcedError()))),
       ),
     failChange: (member, reference, change) =>
       activity.withIssueActivity((tx, append) =>
         changeDocumentWith(
-          documentWritesSqlite(tx, member, append),
+          documentWritesSqlite(tx, member, append, activity.publishAfterCommit),
           member,
           reference,
           change,

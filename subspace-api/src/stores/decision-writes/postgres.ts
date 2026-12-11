@@ -5,6 +5,7 @@ import type { Member } from "../../identity";
 import { lockIssues } from "../../issues";
 import {
   comments,
+  decisionAnswerChanges,
   decisionIssues,
   decisionRevisions,
   decisions,
@@ -179,6 +180,11 @@ export function decisionWritesPostgres(db: Db, member: Member): DecisionWriteSto
             })),
           );
       }),
+    insertAnswerChange: (values) =>
+      db
+        .insert(decisionAnswerChanges)
+        .values({ ...values, organisationId: org })
+        .pipe(Effect.asVoid),
     insertRevision: (values) =>
       db
         .insert(decisionRevisions)

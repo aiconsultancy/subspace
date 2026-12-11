@@ -2,9 +2,12 @@ import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { decisionTextChanges, decisionTextValues } from "../../db/sqlite-decision-text";
 import * as sqlite from "../../db/sqlite-schema";
+import type { AnswerChange } from "../../decision-answer-contract";
 import type { StatusChange } from "../../decisions";
 import type { Member } from "../../identity";
-import { recordAuditSqlite } from "../audit/sqlite";
+import { recordDecisionActivitySqlite } from "../decision-activity/sqlite";
+import { hasAnswer } from "../decision-access/policy";
+import { queueDecisionOutcomeSqlite } from "../decision-outcomes/queue-sqlite";
 import { decisionApprovalReadsSqlite } from "../decision-access/sqlite";
 import {
   decisionSnapshotSqlite,
@@ -18,10 +21,12 @@ import {
   type SqliteIssueTransaction,
   touchIssueSqlite,
   type AppendSqliteIssueActivity,
+  type IssueActivityPublisher,
   type SqliteIssueActivity,
 } from "../issue-activity/sqlite";
 import { lookupIssueSqlite } from "../issue-lookup/sqlite";
 import { lookupProjectSqlite } from "../project-lookup/sqlite";
+import { changeAnswerWith } from "./change-answer";
 import type {
   DecisionInsert,
   DecisionUpdate,
@@ -29,15 +34,9 @@ import type {
   EarlierApproval,
   RevisionInsert,
 } from "./contract";
-import {
-  changeDecisionWith,
-  createDecisionWith,
-  type DecisionChangeArgs,
-  type NewDecisionInput,
-  queueDocumentApprovalWith,
-  relaySlackAnswerWith,
-  supersedePendingApprovalsWith,
-} from "./policy";
+import { changeDecisionWith, type DecisionChangeArgs, relaySlackAnswerWith } from "./policy";
+import { createDecisionWith, type NewDecisionInput, queueDocumentApprovalWith } from "./creation";
+import { supersedePendingApprovalsWith } from "./supersession";
 
 // SQLite stores canonical lower-case UUID text, which its CHECK constraints enforce. Inputs keep
 // the case the client sent, as PostgreSQL's UUID type compares them.
@@ -94,6 +93,7 @@ export function decisionWritesSqlite(
   tx: SqliteIssueTransaction,
   member: Member,
   append: AppendSqliteIssueActivity,
+  publishAfterCommit: IssueActivityPublisher,
 ): DecisionWriteStore {
   const org = canonical(member.organisationId);
   const orgScope = eq(sqlite.decisions.organisationId, org);
@@ -251,44 +251,21 @@ export function decisionWritesSqlite(
         .pipe(Effect.map(([row]) => row)),
     updateDecision: (id, values) =>
       Effect.gen(function* () {
-        const outcome =
-          values.status === "accepted" || values.status === "rejected" ? values.status : undefined;
+        const { status } = values;
+        const outcome = status === "proposed" || (status && hasAnswer(status)) ? status : undefined;
         const [before] = outcome
           ? yield* tx
-              .select({
-                status: sqlite.decisions.status,
-                recordedById: sqlite.decisions.recordedById,
-              })
+              .select({ status: sqlite.decisions.status })
               .from(sqlite.decisions)
               .where(decisionIn(id))
           : [];
         yield* tx.update(sqlite.decisions).set(updateValues(values)).where(decisionIn(id));
-        if (outcome === undefined || before?.status !== "proposed") return;
-        const [recorder] = yield* tx
-          .select({
-            id: sqlite.users.id,
-            active: sqlite.users.active,
-            rank: sqlite.users.agentRank,
-            fleetId: sqlite.users.agentFleetId,
-          })
-          .from(sqlite.users)
-          .where(
-            and(eq(sqlite.users.organisationId, org), eq(sqlite.users.id, before.recordedById)),
-          );
         if (
-          !recorder?.active ||
-          !recorder.fleetId ||
-          (recorder.rank !== "captain" && recorder.rank !== "rearAdmiral")
+          outcome &&
+          before &&
+          (hasAnswer(before.status) || (before.status === "proposed" && hasAnswer(outcome)))
         )
-          return;
-        yield* tx.insert(sqlite.decisionOutcomes).values({
-          organisationId: org,
-          decisionId: canonical(id),
-          fleetId: recorder.fleetId,
-          recordedById: recorder.id,
-          recordedByRank: recorder.rank,
-          status: outcome,
-        });
+          yield* queueDecisionOutcomeSqlite(tx, org, canonical(id), outcome);
       }),
     editLinks: (decisionId, add, remove) =>
       Effect.gen(function* () {
@@ -312,6 +289,11 @@ export function decisionWritesSqlite(
             })),
           );
       }),
+    insertAnswerChange: (values) =>
+      tx
+        .insert(sqlite.decisionAnswerChanges)
+        .values({ ...values, organisationId: org })
+        .pipe(Effect.asVoid),
     insertRevision: (values: RevisionInsert) =>
       tx
         .insert(sqlite.decisionRevisions)
@@ -331,7 +313,7 @@ export function decisionWritesSqlite(
     touchIssue: (issueId) => touchIssueSqlite(tx, org, issueId),
     recordActivity: (issueId, kind, data) =>
       append(issueActivityInput(member, canonical(issueId), kind, data)).pipe(Effect.asVoid),
-    audit: (fields) => recordAuditSqlite(tx, member, fields).pipe(Effect.asVoid),
+    audit: (fields) => recordDecisionActivitySqlite(tx, member, fields, publishAfterCommit),
   };
 }
 
@@ -341,7 +323,11 @@ export function createDecisionSqlite(
   input: NewDecisionInput,
 ) {
   return activity.withIssueActivity((tx, append) =>
-    createDecisionWith(decisionWritesSqlite(tx, member, append), member, input),
+    createDecisionWith(
+      decisionWritesSqlite(tx, member, append, activity.publishAfterCommit),
+      member,
+      input,
+    ),
   );
 }
 
@@ -352,7 +338,28 @@ export function changeDecisionSqlite(
   ...change: DecisionChangeArgs
 ) {
   return activity.withIssueActivity((tx, append) =>
-    changeDecisionWith(decisionWritesSqlite(tx, member, append), member, reference, ...change),
+    changeDecisionWith(
+      decisionWritesSqlite(tx, member, append, activity.publishAfterCommit),
+      member,
+      reference,
+      ...change,
+    ),
+  );
+}
+
+export function changeAnswerSqlite(
+  activity: SqliteIssueActivity,
+  member: Member,
+  reference: string,
+  input: typeof AnswerChange.Type,
+) {
+  return activity.withIssueActivity((tx, append) =>
+    changeAnswerWith(
+      decisionWritesSqlite(tx, member, append, activity.publishAfterCommit),
+      member,
+      reference,
+      input,
+    ),
   );
 }
 
@@ -364,7 +371,12 @@ export function relaySlackAnswerSqlite(
   answer: typeof StatusChange.Type,
 ) {
   return activity.withIssueActivity((tx, append) =>
-    relaySlackAnswerWith(decisionWritesSqlite(tx, member, append), member, reference, answer),
+    relaySlackAnswerWith(
+      decisionWritesSqlite(tx, member, append, activity.publishAfterCommit),
+      member,
+      reference,
+      answer,
+    ),
   );
 }
 
@@ -373,6 +385,7 @@ export function queueDocumentApprovalSqlite(
   tx: SqliteIssueTransaction,
   member: Member,
   append: AppendSqliteIssueActivity,
+  publishAfterCommit: IssueActivityPublisher,
   projectId: string,
   document: {
     id: string;
@@ -383,7 +396,7 @@ export function queueDocumentApprovalSqlite(
   },
 ) {
   return queueDocumentApprovalWith(
-    decisionWritesSqlite(tx, member, append),
+    decisionWritesSqlite(tx, member, append, publishAfterCommit),
     member,
     projectId,
     document,
@@ -395,13 +408,14 @@ export function supersedePendingApprovalsSqlite(
   tx: SqliteIssueTransaction,
   member: Member,
   append: AppendSqliteIssueActivity,
+  publishAfterCommit: IssueActivityPublisher,
   projectId: string,
   issueIds: readonly string[],
   older?: EarlierApproval,
   replacementId: string | null = null,
 ) {
   return supersedePendingApprovalsWith(
-    decisionWritesSqlite(tx, member, append),
+    decisionWritesSqlite(tx, member, append, publishAfterCommit),
     member,
     projectId,
     issueIds,

@@ -21,6 +21,7 @@ export type OutcomeRow = {
   readonly hasAnswerNotes: boolean;
   readonly recordedByUserId: string;
   readonly status: "accepted" | "rejected";
+  readonly version: number;
   readonly createdAt: Date;
   readonly cursorTime: string;
 };
@@ -36,6 +37,7 @@ export type OutcomeSelection = {
 export type OutcomeAcknowledgement = {
   readonly fleetId: string;
   readonly id: string;
+  readonly version?: number;
   readonly policy: InitiativePolicy | null;
 };
 
@@ -47,7 +49,7 @@ export type DecisionOutcomeStore = {
   readonly approvals: ApprovalReads;
   readonly lock: (organisationId: string) => Query<void>;
   readonly select: (query: OutcomeSelection) => Query<readonly OutcomeRow[]>;
-  readonly acknowledge: (query: OutcomeAcknowledgement) => Query<boolean>;
+  readonly acknowledge: (query: OutcomeAcknowledgement) => Query<number | undefined>;
 };
 
 /** Only the active rear admiral of the fleet reads or delivers its outcomes. */
@@ -64,6 +66,7 @@ function outcomeItem(row: OutcomeRow, exposeApproval: boolean) {
     identifier: row.identifier,
     recordedByUserId: row.recordedByUserId,
     status: row.status,
+    version: row.version,
     createdAt: dateTime(row.createdAt),
     ...(exposeApproval && row.selectedOptionId && { selectedOptionId: row.selectedOptionId }),
     hasAnswerNotes: exposeApproval && row.hasAnswerNotes,
@@ -105,6 +108,7 @@ export function acknowledgeDecisionOutcomeWith(
   member: Member,
   fleetId: string,
   id: string,
+  version?: number,
 ) {
   return Effect.gen(function* () {
     yield* requireDispatch(member, fleetId);
@@ -112,7 +116,10 @@ export function acknowledgeDecisionOutcomeWith(
     const actor = yield* store.access.currentScopedActor(member);
     yield* requireDispatch(actor, fleetId);
     const policy = yield* store.access.scoped(actor);
-    if (!(yield* store.acknowledge({ fleetId, id, policy })))
+    const current = yield* store.acknowledge({ fleetId, id, policy, version });
+    if (current === undefined)
       return yield* Effect.fail(problem(404, "Decision outcome was not found in this fleet."));
+    if (version !== undefined && current !== version)
+      return yield* Effect.fail(problem(409, "The decision outcome version is stale.", current));
   });
 }

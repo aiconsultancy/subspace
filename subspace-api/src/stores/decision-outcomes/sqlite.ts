@@ -10,7 +10,11 @@ import {
   readableProjectIdsSqlite,
 } from "../initiative-access/sqlite";
 import type { DecisionOutcomeStore, OutcomeAcknowledgement, OutcomeSelection } from "./policy";
-import { acknowledgeDecisionOutcomeStatement, decisionOutcomeQuery } from "./query";
+import {
+  acknowledgeDecisionOutcomeStatement,
+  decisionOutcomeQuery,
+  outcomeVersionStatement,
+} from "./query";
 
 type SqliteTransaction = Pick<SqliteDatabase, "all" | "select">;
 const selection = decisionOutcomeQuery({ decisionOutcomes, decisions, users });
@@ -39,6 +43,7 @@ function selectDecisionOutcomesSqlite(
         hasAnswerNotes: selection.hasAnswerNotes,
         recordedByUserId: decisionOutcomes.recordedById,
         status: decisionOutcomes.status,
+        version: decisionOutcomes.version,
         createdAt: decisionOutcomes.createdAt,
       })
       .from(decisionOutcomes)
@@ -73,18 +78,21 @@ function selectDecisionOutcomesSqlite(
 function acknowledgeDecisionOutcomeSqlite(
   db: SqliteTransaction,
   member: Member,
-  { fleetId, id, policy }: OutcomeAcknowledgement,
+  { fleetId, id, policy, version }: OutcomeAcknowledgement,
 ) {
-  return db
-    .all<{ id: string }>(
-      acknowledgeDecisionOutcomeStatement(
-        { decisionOutcomes, decisions },
-        { organisationId: member.organisationId, fleetId, id: id.toLowerCase() },
-        epochMilliseconds,
-        policy ? readableProjectIdsSqlite(member, policy) : undefined,
-      ),
-    )
-    .pipe(Effect.map((rows) => rows.length > 0));
+  return Effect.gen(function* () {
+    const scope = { organisationId: member.organisationId, fleetId, id: id.toLowerCase(), version };
+    const tables = { decisionOutcomes, decisions };
+    const readable = policy ? readableProjectIdsSqlite(member, policy) : undefined;
+    const rows = yield* db.all<{ version: number }>(
+      acknowledgeDecisionOutcomeStatement(tables, scope, epochMilliseconds, readable),
+    );
+    if (rows[0] || version === undefined) return rows[0]?.version;
+    const result = yield* db.all<{ version: number }>(
+      outcomeVersionStatement(tables, scope, readable),
+    );
+    return result[0]?.version;
+  });
 }
 
 export function decisionOutcomeStoreSqlite(

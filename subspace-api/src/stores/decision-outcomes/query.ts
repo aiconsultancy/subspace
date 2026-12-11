@@ -7,11 +7,11 @@ type OutcomeTables = Pick<
   "decisionOutcomes" | "decisions" | "users"
 >;
 
-/** Delivery is idempotent and depends on rank at recording, not the captain's current identity. */
-export function acknowledgeDecisionOutcomeStatement(
+type OutcomeScope = { organisationId: string; fleetId: string; id: string; version?: number };
+
+function acknowledging(
   { decisionOutcomes, decisions }: Pick<OutcomeTables, "decisionOutcomes" | "decisions">,
-  scope: { organisationId: string; fleetId: string; id: string },
-  now: SQL,
+  scope: OutcomeScope,
   readableProjects?: SQL,
 ) {
   const readable = readableProjects
@@ -20,19 +20,43 @@ export function acknowledgeDecisionOutcomeStatement(
         inArray(decisions.projectId, readableProjects),
       )})`
     : undefined;
+  return and(
+    eq(decisionOutcomes.organisationId, scope.organisationId),
+    eq(decisionOutcomes.fleetId, scope.fleetId),
+    eq(decisionOutcomes.decisionId, scope.id),
+    readable ? inArray(decisionOutcomes.decisionId, readable) : undefined,
+    eq(decisionOutcomes.recordedByRank, "captain"),
+  );
+}
+
+/** Delivery is idempotent and depends on rank at recording, not the captain's current identity. */
+export function acknowledgeDecisionOutcomeStatement(
+  tables: Pick<OutcomeTables, "decisionOutcomes" | "decisions">,
+  scope: OutcomeScope,
+  now: SQL,
+  readableProjects?: SQL,
+) {
+  const { decisionOutcomes } = tables;
   return sql`
     update ${decisionOutcomes}
     set ${sql.identifier(decisionOutcomes.deliveredAt.name)} =
       coalesce(${decisionOutcomes.deliveredAt}, ${now})
     where ${and(
-      eq(decisionOutcomes.organisationId, scope.organisationId),
-      eq(decisionOutcomes.fleetId, scope.fleetId),
-      eq(decisionOutcomes.decisionId, scope.id),
-      readable ? inArray(decisionOutcomes.decisionId, readable) : undefined,
-      eq(decisionOutcomes.recordedByRank, "captain"),
+      acknowledging(tables, scope, readableProjects),
+      scope.version !== undefined ? eq(decisionOutcomes.version, scope.version) : undefined,
     )}
-    returning ${decisionOutcomes.decisionId} as id
+    returning ${decisionOutcomes.version} as version
   `;
+}
+
+export function outcomeVersionStatement(
+  tables: Pick<OutcomeTables, "decisionOutcomes" | "decisions">,
+  scope: OutcomeScope,
+  readableProjects?: SQL,
+) {
+  const { decisionOutcomes } = tables;
+  return sql`select ${decisionOutcomes.version} as version from ${decisionOutcomes}
+    where ${acknowledging(tables, scope, readableProjects)}`;
 }
 
 /** Bind native tables once; projection codecs and cursor precision stay with the caller. */

@@ -2,7 +2,13 @@ import { ApprovalProgress } from "./human-approval-rules";
 import { Effect, Schema, SchemaGetter } from "effect";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import { ChatAnswerSource, ChoiceResolutionFields, DecisionChoices } from "./decision-choices";
-import { notesLimit } from "./decision-constants";
+import {
+  AnswerChange,
+  AnswerHistory,
+  AnswerNotes,
+  ApprovalRuleVersion,
+  DecisionMember,
+} from "./decision-answer-contract";
 import { AnswerProvenance, withoutQuotedEvidence } from "./decision-provenance";
 import { onBackend } from "./db/selected";
 import { sqliteReadSnapshot } from "./db/sqlite";
@@ -35,14 +41,16 @@ import type { EarlierApproval } from "./stores/decision-writes/contract";
 import {
   type CallerAnswerRoute,
   changeDecisionWith,
-  createDecisionWith,
   type DecisionChangeArgs,
-  queueDocumentApprovalWith,
-  supersedePendingApprovalsWith,
 } from "./stores/decision-writes/policy";
+import { createDecisionWith, queueDocumentApprovalWith } from "./stores/decision-writes/creation";
+import { supersedePendingApprovalsWith } from "./stores/decision-writes/supersession";
+import { changeAnswerWith } from "./stores/decision-writes/change-answer";
+import type { AnswerChangeItem } from "./stores/decision-reads/answer-history";
 import { decisionWritesPostgres } from "./stores/decision-writes/postgres";
 import {
   changeDecisionSqlite,
+  changeAnswerSqlite,
   createDecisionSqlite,
   queueDocumentApprovalSqlite,
   supersedePendingApprovalsSqlite,
@@ -84,12 +92,6 @@ const DecisionSummary = Schema.Struct({
   title: Line(200),
   status: Status,
 });
-const DecisionMember = Schema.Struct({
-  userId: Uuid,
-  displayName: Line(120),
-  available: Schema.Boolean,
-  kind: Maker,
-});
 const Decision = Schema.Struct({
   id: Uuid,
   identifier: DecisionIdentifier,
@@ -98,6 +100,7 @@ const Decision = Schema.Struct({
   requiredApprover: Schema.optional(Schema.NullOr(DecisionMember)),
   hasChoices: Schema.optional(Schema.Boolean),
   canAnswer: Schema.Boolean,
+  canChangeAnswer: Schema.Boolean,
   canReassign: Schema.optional(Schema.Boolean),
   canWithdraw: Schema.optional(Schema.Boolean),
   assigneeId: Schema.optional(Schema.NullOr(Uuid)),
@@ -124,7 +127,7 @@ const Decision = Schema.Struct({
   createdAt: Timestamp,
   updatedAt: Timestamp,
 }).annotate({ identifier: "Decision" });
-const Detail = Schema.Struct({
+const DecisionSnapshot = Schema.Struct({
   decision: Schema.String,
   context: Schema.String,
   why: Schema.String,
@@ -145,6 +148,10 @@ const Detail = Schema.Struct({
   withdrawalReason: Schema.optional(NullableString),
   provenance: Provenance,
   ...Decision.fields,
+});
+const Detail = Schema.Struct({
+  ...DecisionSnapshot.fields,
+  answerChanges: AnswerHistory,
 }).annotate({ identifier: "DecisionDetail" });
 const filterText = Schema.optional(Schema.String.check(Schema.isPattern(/^[^\0]*$/u)));
 const queryStatus = Schema.String.pipe(
@@ -236,13 +243,8 @@ export const StatusChange = Schema.Struct({
   status: Schema.Literals(["accepted", "rejected", "withdrawn"]),
   withdrawalReason: Schema.optional(Paragraph(2000)),
   ...ChoiceResolutionFields,
-  approvalRuleVersion: Schema.optionalKey(Uuid).annotateKey({
-    description:
-      "For a design or document approval under a reviewer rule, the approvalProgress.ruleVersion the answer was given under. A changed rule receives 409, as a stale version does.",
-  }),
-  answerNotes: Schema.optionalKey(Paragraph(notesLimit)).annotateKey({
-    description: "Plain text of up to 2,000 UTF-16 code units before trimming.",
-  }),
+  approvalRuleVersion: ApprovalRuleVersion,
+  answerNotes: AnswerNotes,
   version: Schema.optional(Version),
 });
 const RevisionMetadata = Schema.Struct({
@@ -254,7 +256,7 @@ const RevisionMetadata = Schema.Struct({
 });
 const RevisionDetail = Schema.Struct({
   revision: RevisionMetadata,
-  snapshot: Detail,
+  snapshot: DecisionSnapshot,
   currentVersion: Version,
   currentRevisionNumber: Version,
   previousRevisionId: Schema.NullOr(Uuid),
@@ -297,10 +299,21 @@ export const listDecisions = (member: Member, query: typeof Query.Type) =>
  * with `subspace_get_recorded_decision_response`.
  */
 export function withoutPrivateResponse<
-  T extends { answerNotes: unknown; answerProvenance?: AnswerProvenance | null },
->({ answerNotes: _answerNotes, answerProvenance, ...visible }: T) {
+  T extends {
+    answerNotes: unknown;
+    answerProvenance?: AnswerProvenance | null;
+    answerChanges?: readonly AnswerChangeItem[];
+  },
+>({ answerNotes: _answerNotes, answerProvenance, answerChanges, ...visible }: T) {
   return {
     ...visible,
+    ...(answerChanges && {
+      answerChanges: answerChanges.map((change) => {
+        const { answerNotes: _from, ...from } = change.from;
+        const { answerNotes: _to, ...to } = change.to;
+        return { ...change, from, to };
+      }),
+    }),
     answerProvenance: answerProvenance && withoutQuotedEvidence(answerProvenance),
   };
 }
@@ -346,7 +359,14 @@ export function queueDocumentApproval(
       ),
     sqlite: (activity) =>
       activity.withIssueActivity((tx, append) =>
-        queueDocumentApprovalSqlite(tx, member, append, projectId, document),
+        queueDocumentApprovalSqlite(
+          tx,
+          member,
+          append,
+          activity.publishAfterCommit,
+          projectId,
+          document,
+        ),
       ),
   });
 }
@@ -380,6 +400,7 @@ export function supersedePendingApprovals(
           tx,
           member,
           append,
+          activity.publishAfterCommit,
           projectId,
           issueIds,
           older,
@@ -401,6 +422,20 @@ export function changeDecision(member: Member, reference: string, ...change: Dec
         changeDecisionWith(decisionWritesPostgres(tx, member), member, reference, ...change),
       ),
     sqlite: (activity) => changeDecisionSqlite(activity, member, reference, ...change),
+  });
+}
+
+export function changeDecisionAnswer(
+  member: Member,
+  reference: string,
+  input: typeof AnswerChange.Type,
+) {
+  return onBackend({
+    postgres: (db) =>
+      db.transaction((tx) =>
+        changeAnswerWith(decisionWritesPostgres(tx, member), member, reference, input),
+      ),
+    sqlite: (activity) => changeAnswerSqlite(activity, member, reference, input),
   });
 }
 
@@ -443,11 +478,12 @@ function getRevision(member: Member, id: string, revisionId: string) {
     return {
       ...result,
       revision: yield* decodeRevision(result.revision),
-      snapshot: yield* Schema.decodeUnknownEffect(Detail)({
+      snapshot: yield* Schema.decodeUnknownEffect(DecisionSnapshot)({
         answerNotes: null,
         answerProvenance: null,
         ...(result.snapshot as object),
         canAnswer: false,
+        canChangeAnswer: false,
         canReassign: false,
         canWithdraw: false,
       }),
@@ -481,6 +517,12 @@ export const decisionGroup = HttpApiGroup.make("decisions")
     HttpApiEndpoint.put("changeStatus", "/decisions/:id/status", {
       params: { id: DecisionRef },
       payload: StatusChange,
+      success: Detail,
+      error: endpointErrors,
+    }),
+    HttpApiEndpoint.put("changeAnswer", "/decisions/:id/answer", {
+      params: { id: DecisionRef },
+      payload: AnswerChange,
       success: Detail,
       error: endpointErrors,
     }),
@@ -528,6 +570,11 @@ export const decisionHandlers = (
         Effect.flatMap(CurrentMember, (member) =>
           changeDecision(member, params.id, payload, restAnswerRoute(payload)),
         ),
+      ),
+    )
+    .handle("changeAnswer", ({ params, payload }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) => changeDecisionAnswer(member, params.id, payload)),
       ),
     )
     .handle("listRevisions", ({ params, query }) =>

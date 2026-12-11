@@ -26,10 +26,12 @@ import {
   type DecisionChange,
   type DecisionChangeArgs,
   changeDecisionWith,
+} from "../src/stores/decision-writes/policy";
+import {
   createDecisionWith,
   type NewDecisionInput,
   queueDocumentApprovalWith,
-} from "../src/stores/decision-writes/policy";
+} from "../src/stores/decision-writes/creation";
 import { decisionWritesSqlite } from "../src/stores/decision-writes/sqlite";
 import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
@@ -501,14 +503,16 @@ function sqliteBackend(db: SqliteDatabase, published: string[]): Backend {
     failAfter: {
       create: (member, input) =>
         activity.withIssueActivity((tx, append) =>
-          createDecisionWith(decisionWritesSqlite(tx, member, append), member, input).pipe(
-            Effect.andThen(Effect.fail(forcedError())),
-          ),
+          createDecisionWith(
+            decisionWritesSqlite(tx, member, append, activity.publishAfterCommit),
+            member,
+            input,
+          ).pipe(Effect.andThen(Effect.fail(forcedError()))),
         ),
       change: (member, reference, input) =>
         activity.withIssueActivity((tx, append) =>
           changeDecisionWith(
-            decisionWritesSqlite(tx, member, append),
+            decisionWritesSqlite(tx, member, append, activity.publishAfterCommit),
             member,
             reference,
             ...routed(input),
@@ -517,7 +521,7 @@ function sqliteBackend(db: SqliteDatabase, published: string[]): Backend {
       queue: (member, projectId, document) =>
         activity.withIssueActivity((tx, append) =>
           queueDocumentApprovalWith(
-            decisionWritesSqlite(tx, member, append),
+            decisionWritesSqlite(tx, member, append, activity.publishAfterCommit),
             member,
             projectId,
             document,
@@ -528,7 +532,7 @@ function sqliteBackend(db: SqliteDatabase, published: string[]): Backend {
       Effect.flatMap(load(ids.owner, "rest"), (member) => getDecisionSqlite(db, member, reference)),
     writeReads: (member, id) =>
       activity.withIssueActivity((tx, append) =>
-        writeReads(decisionWritesSqlite(tx, member, append), id),
+        writeReads(decisionWritesSqlite(tx, member, append, activity.publishAfterCommit), id),
       ),
     revisions: (decisionId) =>
       db
@@ -1186,8 +1190,10 @@ function contract(harness: Harness) {
         expect(yield* b.outcomes(human.id)).toEqual([]);
         expect(yield* b.outcomes(crewProposal.id)).toEqual([]);
         expect(yield* b.outcomes(createdAccepted.id)).toEqual([]);
-        expect(yield* b.outcomes(retired.id)).toEqual([]);
-        expect((yield* b.counts()).outcomes).toBe(3);
+        expect(yield* b.outcomes(retired.id)).toEqual([
+          { status: "accepted", recordedByRank: "captain", fleetId: ids.alpha },
+        ]);
+        expect((yield* b.counts()).outcomes).toBe(4);
       }),
     ));
 
@@ -1891,7 +1897,7 @@ describe.skipIf(!testDatabase)("PostgreSQL decision writes", () => {
 });
 
 describe("SQLite decision write events", () => {
-  test("publishes one change per linked issue, after the decision commits", async () => {
+  test("publishes the logged decision and each linked issue once after commit", async () => {
     const published: string[] = [];
     await withSqlite((db) =>
       seedSqlite(db).pipe(
@@ -1899,16 +1905,23 @@ describe("SQLite decision write events", () => {
           Effect.gen(function* () {
             const b = sqliteBackend(db, published);
             const owner = yield* b.member(ids.owner);
-            yield* b.create(owner, proposal({ issueIds: [ids.issueOne, ids.issueTwo] }));
-            expect(published).toHaveLength(2);
+            const decision = yield* b.create(
+              owner,
+              proposal({ issueIds: [ids.issueOne, ids.issueTwo] }),
+            );
+            expect(published.map((payload) => JSON.parse(payload))).toMatchObject([
+              {
+                decisionId: decision.id,
+                identifier: decision.identifier,
+                action: "decision.logged",
+              },
+              { identifier: "NAV-1", action: "decisionLogged" },
+              { identifier: "NAV-2", action: "decisionLogged" },
+            ]);
           }),
         ),
       ),
     );
-    expect(published.map((payload) => JSON.parse(payload))).toMatchObject([
-      { identifier: "NAV-1", action: "decisionLogged" },
-      { identifier: "NAV-2", action: "decisionLogged" },
-    ]);
   });
 
   test("publishes nothing for a replayed approval, a refused change or a rolled back write", async () => {
@@ -1921,7 +1934,10 @@ describe("SQLite decision write events", () => {
             const owner = yield* b.member(ids.owner);
             const captain = yield* b.member(ids.captain);
             const first = yield* b.queue(captain, ids.nav, designDocument);
-            expect(published).toHaveLength(1);
+            expect(published.map((payload) => JSON.parse(payload))).toMatchObject([
+              { decisionId: first.id, action: "decision.logged" },
+              { identifier: "NAV-1", action: "decisionLogged" },
+            ]);
             yield* b.queue(captain, ids.nav, designDocument);
             expect(
               yield* Effect.flip(b.change(owner, first.id, { title: "Stale", version: 9 })),
@@ -1931,14 +1947,14 @@ describe("SQLite decision write events", () => {
             expect(
               yield* Effect.flip(b.failAfter.create(owner, proposal({ issueIds: [ids.issueTwo] }))),
             ).toMatchObject({ message: forced });
-            expect(published).toHaveLength(1);
+            expect(published).toHaveLength(2);
           }),
         ),
       ),
     );
   });
 
-  test("publishes each status change once per issue and keeps the foreign keys intact", async () => {
+  test("publishes each status change once per decision and linked issue and keeps the foreign keys intact", async () => {
     const published: string[] = [];
     await withSqlite((db) =>
       seedSqlite(db).pipe(
@@ -1952,8 +1968,9 @@ describe("SQLite decision write events", () => {
               proposal({ issueIds: [ids.issueOne, ids.issueTwo], primaryIssueId: ids.issueOne }),
             );
             yield* b.change(owner, proposed.id, { status: "accepted", version: proposed.version });
-            expect(published).toHaveLength(4);
-            expect(published.slice(2).map((payload) => JSON.parse(payload))).toMatchObject([
+            expect(published).toHaveLength(6);
+            expect(published.slice(3).map((payload) => JSON.parse(payload))).toMatchObject([
+              { decisionId: proposed.id, action: "decision.statusChanged" },
               { identifier: "NAV-1", action: "issueUpdated" },
               { identifier: "NAV-2", action: "issueUpdated" },
             ]);

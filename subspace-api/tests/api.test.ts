@@ -1165,7 +1165,11 @@ describe.skipIf(!baseUrl)("desktop API over HTTP", () => {
       admin,
     );
     expect(list.items.map(({ id }) => id)).toEqual([decision.id]);
-    expect(await json(200, `${endpoint}/${decision.id}`, ordinary)).toEqual(decision);
+    expect(decision).toMatchObject({ canChangeAnswer: true, answerChanges: [] });
+    expect(await json(200, `${endpoint}/${decision.id}`, ordinary)).toEqual({
+      ...decision,
+      canChangeAnswer: false,
+    });
     await json(404, `${endpoint}/${decision.id}`, other);
     const activity = await json<
       Page<{ kind: string; displayAt: string }> & {

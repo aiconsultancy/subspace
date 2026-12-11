@@ -366,6 +366,12 @@ the tracker when the choice applies to the whole work stream.
   issue, or its UUID when the API has no identifier. To link an issue to
   an editable proposal, send the complete updated
   `issueIds` list. Registered agents can change only decisions they recorded.
+- **Discuss and verify answers.** `subspace_get_decision` includes the answer
+  history. Use `subspace_list_decision_comments` with `decisionId` and follow
+  `nextCursor` for more root comments. Use `subspace_create_decision_comment`
+  with `decisionId` and `body`, plus `parentCommentId` to reply to a root.
+  For a mention, use `@[Alex](member:<uuid>)` with the member's UUID.
+  Ask an authorised person to change or reopen a recorded answer.
 - **Log** with `subspace_log_decision` using `project`, `title`, `decidedOn`
   (YYYY-MM-DD) and `decision`. Add `context`, `why`, `implications`,
   `alternatives`, `tags` and linked issue UUIDs in `issueIds` as applicable.

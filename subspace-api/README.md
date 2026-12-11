@@ -1031,8 +1031,8 @@ name order, and its ships in name order. The deprecated leadership fields
 
 The active rear admiral can read its fleet's pending decision outcomes with
 `GET /api/v1/fleets/{fleetId}/decision-outcomes`. It supports the usual `limit`
-and `cursor` and returns `id`, `identifier`, `recordedByUserId`, `status` and
-`createdAt` per item. The `hasAnswerNotes` boolean signals whether answer notes
+and `cursor` and returns `id`, `identifier`, `recordedByUserId`, `status`,
+`version` and `createdAt` per item. The `hasAnswerNotes` boolean signals whether answer notes
 are present and visible under the caller's approval access. The proposal's
 recorder can read the notes with `subspace_get_recorded_decision_response`.
 Subspace queues an outcome when a proposal recorded by
@@ -1041,7 +1041,10 @@ are saved in the same transaction. Rear-admiral outcomes are saved for future
 delivery. After the IRC server echoes the captain's DM, the
 dispatcher acknowledges it with
 `POST /api/v1/fleets/{fleetId}/decision-outcomes/{id}/delivered`. Repeating
-the receipt returns 204 and leaves the first delivery time in place.
+the receipt returns 204 and leaves the first delivery time in place. Use
+`?version=` with the version in the feed to acknowledge a specific outcome.
+A changed version returns 409 and stays queued. An answer change to accepted
+or rejected queues a new outcome. Reopening removes an undelivered outcome.
 
 A fleet records its standard IRC channels: `starbaseChannel` (people, the
 rear admiral and the captains) and `commandChannel` (the rear admiral and its
@@ -2337,7 +2340,7 @@ supersession summaries and revision snapshots carry this field alongside the
 decision UUID `id`. The migration assigns references to existing decisions by
 creation time, then UUID, within each project.
 
-Decision path parameters (detail, edit, status and revisions) and the MCP
+Decision path parameters (including answers, comments and revisions) and the MCP
 `decisionId` argument accept either the UUID or the identifier, regardless of
 case. Fields that store relationships, such as `supersedesId`, take UUIDs.
 
@@ -2357,6 +2360,10 @@ the list's filters except `status`, with the same validation, access rules and
 errors, and ignores `status` and paging parameters as the list ignores an
 unknown parameter. The MCP tools `subspace_list_decisions` and
 `subspace_count_decisions` return the same items and counts.
+
+The [decision answers and comments guide](docs/decision-collaboration.md)
+covers changing or reopening an answer, private answer history, threaded
+comments, inbox notices, the live update event and MCP tools.
 
 See the [decision identifiers change record](docs/changes/decision-identifiers/README.md).
 

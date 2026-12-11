@@ -1,3 +1,4 @@
+import { decisionCommentGroup, decisionCommentHandlers } from "./decision-comments";
 import {
   changeProjectMember,
   listProjectMembers,
@@ -270,6 +271,7 @@ const fleetGroup = HttpApiGroup.make("fleets")
       "/fleets/:fleetId/decision-outcomes/:id/delivered",
       {
         params: { fleetId: Uuid, id: Uuid },
+        query: { version: Schema.optional(Version) },
         success: Schema.Void.pipe(HttpApiSchema.status(204)),
         error: endpointErrors,
       },
@@ -477,6 +479,7 @@ const groups = [
   updatesGroup,
   mediaGroup,
   decisionGroup,
+  decisionCommentGroup,
   documentGroup,
   projectDocumentGroup,
   reviewGroup,
@@ -501,6 +504,7 @@ const api = HttpApi.make("subspace")
     updatesGroup,
     mediaGroup,
     decisionGroup,
+    decisionCommentGroup,
     documentGroup,
     projectDocumentGroup,
     reviewGroup,
@@ -589,10 +593,10 @@ const fleetLive = HttpApiBuilder.group(api, "fleets", (handlers) =>
         ),
       ),
     )
-    .handle("acknowledgeDecisionOutcome", ({ params }) =>
+    .handle("acknowledgeDecisionOutcome", ({ params, query }) =>
       handleDb(
         Effect.flatMap(CurrentMember, (member) =>
-          acknowledgeDecisionOutcome(member, params.fleetId, params.id),
+          acknowledgeDecisionOutcome(member, params.fleetId, params.id, query.version),
         ),
       ),
     )
@@ -874,6 +878,7 @@ function handlerLayers(hiddenTools: ReadonlySet<string>) {
     HttpApiBuilder.group(api, "updates", updatesHandlers),
     HttpApiBuilder.group(api, "media", mediaHandlers),
     HttpApiBuilder.group(api, "decisions", decisionHandlers),
+    HttpApiBuilder.group(api, "decisionComments", decisionCommentHandlers),
     HttpApiBuilder.group(api, "documents", documentHandlers),
     HttpApiBuilder.group(api, "projectDocuments", projectDocumentHandlers),
     HttpApiBuilder.group(api, "reviews", reviewHandlers),

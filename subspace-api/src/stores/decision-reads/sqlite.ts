@@ -1,3 +1,4 @@
+import { decisionDetailWith } from "./answer-history";
 import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import { Effect } from "effect";
@@ -193,7 +194,7 @@ function decisionProjectionSqlite(
   });
 }
 
-function currentDecisionSqlite(
+function currentDecisionProjection(
   db: Reader,
   member: DecisionScope,
   access: DecisionAccess,
@@ -202,7 +203,7 @@ function currentDecisionSqlite(
   return Effect.gen(function* () {
     const data = yield* decisionProjectionSqlite(db, member, reference, access.policy);
     if (!data) return yield* decisionMissingWith(access.authorisation, member, decisionNotFound);
-    return yield* decisionViewWith(access, data.row, data.links, data.related);
+    return data;
   });
 }
 
@@ -232,9 +233,11 @@ export function decisionSnapshotSqlite(db: Reader, member: DecisionScope, id: st
 }
 
 export function getDecisionSqlite(db: Reader, member: DecisionScope, reference: string) {
-  return Effect.flatMap(loadAccessSqlite(db, member), (access) =>
-    currentDecisionSqlite(db, member, access, reference),
-  );
+  return Effect.gen(function* () {
+    const access = yield* loadAccessSqlite(db, member);
+    const data = yield* currentDecisionProjection(db, member, access, reference);
+    return yield* decisionDetailWith((statement) => db.all(statement), access, data);
+  });
 }
 
 export function listDecisionsSqlite(
@@ -317,7 +320,8 @@ function revisionsSqlite(
   reference: string,
 ) {
   return Effect.gen(function* () {
-    const current = yield* currentDecisionSqlite(db, member, access, reference);
+    const { row, links, related } = yield* currentDecisionProjection(db, member, access, reference);
+    const current = yield* decisionViewWith(access, row, links, related);
     const rows = yield* db
       .select()
       .from(decisionRevisions)

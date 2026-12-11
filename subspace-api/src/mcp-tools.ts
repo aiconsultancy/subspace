@@ -1,3 +1,5 @@
+import { decisionTools } from "./mcp-decision-tools";
+import { tool } from "./mcp-tool";
 import { changeProjectMember, listProjectMembers } from "./project-members";
 import {
   CreateFleet,
@@ -29,25 +31,8 @@ import {
   attachChatUpload,
 } from "./media";
 import { ChatUploadId, ChatUploadInput } from "./media-contract";
-import { Storage } from "./storage";
 import { TextPageInput, readTextPage } from "./text-page";
 import type { SelectedDatabase } from "./db/selected";
-import { OnBehalf } from "./decision-provenance";
-import {
-  changeDecision,
-  CountQuery as DecisionCountQuery,
-  countDecisions,
-  createDecision,
-  DecisionEdit,
-  DecisionRef,
-  getDecision,
-  listDecisions,
-  listRevisions,
-  NewDecision,
-  Query as DecisionQuery,
-  withoutPrivateResponse,
-  StatusChange,
-} from "./decisions";
 import {
   changeDocument,
   createDocument,
@@ -70,8 +55,6 @@ import {
   RequirementsInput,
   setRequirements,
 } from "./reviews";
-import { type Member } from "./identity";
-import { Paragraph } from "./validation";
 import { Version } from "./initiative-contract";
 import { initiativeProfile } from "./initiative-policy";
 import { memberInitiatives } from "./initiatives";
@@ -98,7 +81,6 @@ import {
   memberQueue,
   setIssueArchived,
 } from "./issues";
-import { handleDb } from "./middleware";
 import {
   AnswerInput,
   answerDecision,
@@ -107,7 +89,6 @@ import {
   showDescription,
   ShowInput,
   ShowSchema,
-  type ViewVisibility,
 } from "./mcp-apps";
 import { answerTool, showTool } from "./mcp-apps/contract";
 import { listTypes as listProjectDocumentTypes, TypeQuery } from "./project-documents/types";
@@ -121,7 +102,7 @@ import {
   NotificationQuery,
 } from "./notifications";
 import { MoveQuery, MoveRequest, moveIssue, previewMove } from "./moves";
-import { endpointErrors, problem } from "./problems";
+import { problem } from "./problems";
 import {
   getProject,
   createLabel,
@@ -139,7 +120,7 @@ import {
 } from "./projects";
 import { Add, Edit, Reorder, add, edit, list, reorder } from "./todos";
 import { Line, PageQuery, Ref, Uuid } from "./validation";
-import { GithubIntegration, listPullRequests, repoList, SetRepos, setRepos } from "./github";
+import { listPullRequests, repoList, SetRepos, setRepos } from "./github";
 import { changeView, EditView, getView, listViews, NewView } from "./views";
 import {
   addCycleIssues,
@@ -168,45 +149,6 @@ import {
   ProjectUpdateInput,
   ProjectUpdateQuery,
 } from "./planning";
-
-type ToolProblem = (typeof endpointErrors)[number]["Type"];
-type ToolServices =
-  | SelectedDatabase
-  | import("./stores/fleet-reads/queries").FleetReads
-  | GithubIntegration
-  | Storage
-  | import("./stores/audit/contract").AuditReader
-  | import("./stores/notifications/contract").Notifications;
-
-type ToolOptions = {
-  /** The schema `tools/list` advertises instead of the one that decodes calls. */
-  readonly advertisedSchema?: Schema.Decoder<unknown>;
-  /** For a tool of the MCP Apps view: who may call it, the model, the view or both. */
-  readonly view?: ViewVisibility;
-};
-
-function tool<S extends Schema.Decoder<unknown>, A, E>(
-  description: string,
-  readOnly: boolean,
-  schema: S,
-  run: (member: Member, args: S["Type"]) => Effect.Effect<A, E, ToolServices>,
-  { advertisedSchema = schema, view }: ToolOptions = {},
-) {
-  const document = Schema.toJsonSchemaDocument(advertisedSchema, { onExcessProperty: "error" });
-  return {
-    description,
-    inputSchema: { ...document.schema, type: "object", $defs: document.definitions },
-    annotations: { readOnlyHint: readOnly, openWorldHint: false },
-    view,
-    call: (member: Member, input: unknown): Effect.Effect<unknown, ToolProblem, ToolServices> =>
-      Effect.flatMap(
-        Schema.decodeUnknownEffect(schema, { onExcessProperty: "error" })(input).pipe(
-          Effect.mapError(() => problem(400, "Check the tool argument fields and types.")),
-        ),
-        (args) => handleDb(run(member, args)),
-      ),
-  };
-}
 
 const issue = { issue: Ref };
 const project = { project: Ref };
@@ -239,8 +181,6 @@ export const mcpInstructions = `This is the Subspace tracker. The subspace-track
 5. Group related issues under a tracker (type "tracker", children by parentId). Reuse a suitable tracker. ${generalUpdatesGuidance} Keep trees shallow: state follows direct children.
 6. With kind "human", record a choice about how the system should work as a proposed decision (subspace_log_decision with choices and assigneeId), show it with subspace_show, and wait for the answer. Ask small questions as usual.`;
 
-const { projectId: _projectId, ...decisionFields } = NewDecision.fields;
-const decision = { decisionId: DecisionRef };
 const document = { document: Ref };
 const comment = { ...issue, commentId: Uuid };
 const view = { viewId: Uuid };
@@ -632,102 +572,7 @@ export const mcpTools = {
     Schema.Struct({ shipId: Uuid, ...RenameShip.fields }),
     (member, { shipId, ...changes }) => renameShip(member, shipId, changes),
   ),
-  subspace_list_decisions: tool(
-    "List project decisions with optional filters.",
-    true,
-    Schema.Struct({ filters: Schema.optional(DecisionQuery) }),
-    (member, { filters }) =>
-      listDecisions(member, filters ?? {}).pipe(
-        Effect.map((page) => ({
-          ...page,
-          items: page.items.map(withoutPrivateResponse),
-        })),
-      ),
-  ),
-  subspace_count_decisions: tool(
-    "Count project decisions by status with optional filters.",
-    true,
-    Schema.Struct({ filters: Schema.optional(DecisionCountQuery) }),
-    (member, { filters }) => countDecisions(member, filters ?? {}),
-  ),
-  subspace_get_decision: tool(
-    "Get the current project decision by UUID or identifier, such as D-00042-EXA.",
-    true,
-    Schema.Struct(decision),
-    (member, { decisionId }) =>
-      getDecision(member, decisionId).pipe(Effect.map(withoutPrivateResponse)),
-  ),
-  subspace_get_recorded_decision_response: tool(
-    "Read the private response to a decision you recorded as a fleet officer: the person's comment, and the answer's full provenance, whose evidence can quote them. Other MCP decision reads leave out the comment and that evidence.",
-    true,
-    Schema.Struct(decision),
-    (member, { decisionId }) =>
-      Effect.gen(function* () {
-        const record = yield* getDecision(member, decisionId);
-        if (
-          record.recordedByUserId !== member.id ||
-          (member.agentRank !== "captain" && member.agentRank !== "rearAdmiral")
-        )
-          return yield* Effect.fail(problem(404, "Decision response not found."));
-        return {
-          identifier: record.identifier,
-          status: record.status,
-          selectedOptionId: record.selectedOptionId,
-          answerNotes: record.answerNotes,
-          answerProvenance: record.answerProvenance ?? null,
-        };
-      }),
-  ),
-  subspace_log_decision: tool(
-    "Record a project decision. For agent proposals, link the work issue and supply primaryIssueId when linking several. Its human owner is assigned automatically. For a multiple-choice proposal, supply choices with stable option IDs and a recommendation. To ask in chat, set chatAnswerWindowMinutes and publish the returned decision reference. A person's local agent asking them to decide sets assigneeId to their user ID and shows the proposal with subspace_show.",
-    false,
-    Schema.Struct({ ...project, ...decisionFields }),
-    (member, { project, ...input }) =>
-      Effect.gen(function* () {
-        const found = yield* readSelectedProject(member, project);
-        return yield* createDecision(member, { ...input, projectId: found.project.id }).pipe(
-          Effect.map(withoutPrivateResponse),
-        );
-      }),
-  ),
-  subspace_update_decision: tool(
-    "Edit a proposed decision.",
-    false,
-    Schema.Struct({ ...decision, changes: DecisionEdit }),
-    (member, { decisionId, changes }) =>
-      changeDecision(member, decisionId, changes).pipe(Effect.map(withoutPrivateResponse)),
-  ),
-  subspace_set_decision_status: tool(
-    'Accept or reject a proposed decision at its current version. As a person\'s local agent (kind "human"), answer only when the person asked you to. Send onBehalf with your model and version in agentModel, which is required, and quote their words in evidenceExcerpt when you can. The decision records that the answer came through an agent, with your model and any evidence. A fleet agent answers as itself, without onBehalf.',
-    false,
-    StatusChange.mapFields(({ withdrawalReason: _withdrawal, ...answer }) => ({
-      ...decision,
-      ...answer,
-      status: Schema.Literals(["accepted", "rejected"]),
-      onBehalf: Schema.optional(OnBehalf),
-    })),
-    (member, { decisionId, onBehalf, ...input }) =>
-      changeDecision(member, decisionId, input, { channel: "mcpAgent", onBehalf }).pipe(
-        Effect.map(withoutPrivateResponse),
-      ),
-  ),
-  subspace_withdraw_decision: tool(
-    "Withdraw a pending proposal you recorded as an officer, or as an administrator. Supply its current version and a reason.",
-    false,
-    Schema.Struct({ ...decision, version: Version, reason: Paragraph(2000) }),
-    (member, { decisionId, version, reason }) =>
-      changeDecision(member, decisionId, {
-        status: "withdrawn",
-        version,
-        withdrawalReason: reason,
-      }).pipe(Effect.map(withoutPrivateResponse)),
-  ),
-  subspace_list_decision_revisions: tool(
-    "List immutable decision revisions.",
-    true,
-    Schema.Struct({ ...decision, ...PageQuery }),
-    (member, { decisionId, ...query }) => listRevisions(member, decisionId, query),
-  ),
+  ...decisionTools,
   subspace_list_notifications: tool(
     "List your issue notifications.",
     true,

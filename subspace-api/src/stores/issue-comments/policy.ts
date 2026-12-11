@@ -7,11 +7,12 @@ import type {
   RemoveComment,
   ResolveComment,
 } from "../../issue-contract";
-import { markdownMentions, mentionStatuses, validatedMentionsWith } from "../../mentions";
+import { validatedMentionsWith } from "../../mentions";
 import { byKey, cursorAfter, page } from "../../paging";
 import { problem } from "../../problems";
 import { person } from "../../projects";
 import { dateTime, dateTimeOrNull, isUuid } from "../../validation";
+import { commentContentsWith, prepareCommentChangeWith } from "../comment-lifecycle";
 import { issueActivityInput } from "../issue-activity/activity";
 import { readIssueProjectForWriteWith } from "../project-access/policy";
 import { activityDto } from "../issue-summary/summary";
@@ -52,22 +53,17 @@ export function commentDtoWith(
   replies: number,
 ) {
   return Effect.gen(function* () {
-    const mentions = row.deletedAt ? [] : markdownMentions(row.body);
-    const ids = [
-      ...new Set([
-        ...mentions.map(({ userId }) => userId),
-        ...(row.resolvedById ? [row.resolvedById] : []),
-      ]),
-    ];
-    const people = new Map(
-      (yield* store.mentionPeople(ids)).map((entry) => [entry.id, entry] as const),
+    const { people, contents } = yield* commentContentsWith(
+      store.mentionPeople,
+      [row],
+      row.resolvedById ? [row.resolvedById] : [],
     );
     const media = row.deletedAt ? [] : yield* store.media(row.issueId, row.body, false);
     return {
       id: row.id,
       issueId: row.issueId,
       parentCommentId: row.parentCommentId,
-      body: row.deletedAt ? "" : row.body,
+      ...contents[0]!,
       version: row.version,
       actualAuthor: person(author)!,
       createdAt: dateTime(row.createdAt),
@@ -82,7 +78,6 @@ export function commentDtoWith(
       provenance: null,
       relayedCrew: row.relayedCrew,
       media,
-      mentions: row.deletedAt ? [] : mentionStatuses(row.body, people),
     };
   });
 }
@@ -298,37 +293,25 @@ export function changeCommentWith(
       );
     if (change.action === "resolve" && comment.parentCommentId)
       return yield* Effect.fail(problem(400, "Resolution applies to root threads."));
-    if (
-      author.id !== member.id &&
-      (change.action === "edit" || (change.action === "remove" && member.agentRank))
-    )
-      return yield* Effect.fail(problem(403, "You cannot change this comment."));
-    if (change.version !== undefined && change.version !== comment.version)
-      return yield* Effect.fail(problem(409, "The comment version is stale.", comment.version));
+    const plan = yield* prepareCommentChangeWith(
+      store.mentionPeople,
+      comment,
+      member.id,
+      change,
+      !member.agentRank,
+    );
     const count = comment.parentCommentId ? 0 : yield* store.replyCount(issue.id, comment.id);
-    if (comment.deletedAt) {
-      if (change.action === "remove") return yield* commentDtoWith(store, comment, author, count);
-      return yield* Effect.fail(problem(409, "The comment has been deleted."));
-    }
+    if (!plan) return yield* commentDtoWith(store, comment, author, count);
+
     const now = new Date();
     let fields: CommentUpdate;
-    let mentionUserIds: string[] = [];
-    if (change.action === "edit") {
-      const body = change.body.trim();
-      if (body === comment.body) return yield* commentDtoWith(store, comment, author, count);
-      mentionUserIds = yield* validatedMentionsWith(
-        (ids) => store.mentionPeople(ids),
-        body,
-        comment.body,
-      );
-      yield* store.media(issue.id, body, true);
-      fields = { body, editedAt: now };
-    } else if (change.action === "resolve") {
-      if (change.resolved === Boolean(comment.resolvedAt))
-        return yield* commentDtoWith(store, comment, author, count);
+    if (plan.action === "edit") {
+      yield* store.media(issue.id, plan.body, true);
+      fields = { body: plan.body, editedAt: now };
+    } else if (plan.action === "resolve") {
       fields = {
-        resolvedAt: change.resolved ? now : null,
-        resolvedById: change.resolved ? member.id : null,
+        resolvedAt: plan.resolved ? now : null,
+        resolvedById: plan.resolved ? member.id : null,
       };
     } else {
       fields = { body: "", deletedAt: now };
@@ -343,9 +326,12 @@ export function changeCommentWith(
       edit: "comment.edited",
       remove: "comment.deleted",
       resolve: "comment.resolved",
-    }[change.action];
+    }[plan.action];
     yield* store.recordActivity(
-      issueActivityInput(actor, issue.id, kind, { commentId: id, mentionUserIds }),
+      issueActivityInput(actor, issue.id, kind, {
+        commentId: id,
+        mentionUserIds: plan.mentionUserIds,
+      }),
     );
     return yield* commentDtoWith(store, saved, author, count);
   });

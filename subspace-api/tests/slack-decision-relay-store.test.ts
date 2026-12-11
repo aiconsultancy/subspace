@@ -12,7 +12,7 @@ import * as postgres from "../src/schema";
 import type { DecisionDto } from "../src/stores/decision-reads/contract";
 import { decisionNotFound } from "../src/stores/decision-reads/contract";
 import { decisionWritesPostgres } from "../src/stores/decision-writes/postgres";
-import { createDecisionWith, type NewDecisionInput } from "../src/stores/decision-writes/policy";
+import { createDecisionWith, type NewDecisionInput } from "../src/stores/decision-writes/creation";
 import { createDecisionSqlite } from "../src/stores/decision-writes/sqlite";
 import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import type {

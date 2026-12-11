@@ -20,6 +20,7 @@ import {
   type SqliteIssueTransaction,
   touchIssueSqlite,
   type AppendSqliteIssueActivity,
+  type IssueActivityPublisher,
   type SqliteIssueActivity,
 } from "../issue-activity/sqlite";
 import { localMediaSqlite } from "../issue-media/sqlite";
@@ -46,6 +47,7 @@ export function documentWritesSqlite(
   tx: SqliteIssueTransaction,
   member: Member,
   append: AppendSqliteIssueActivity,
+  publishAfterCommit: IssueActivityPublisher,
 ): DocumentWriteStore {
   const org = canonical(member.organisationId);
   const orgScope = eq(sqlite.issueDocuments.organisationId, org);
@@ -108,9 +110,17 @@ export function documentWritesSqlite(
       append(issueActivityInput(member, canonical(issueId), kind, data)).pipe(Effect.asVoid),
     approvals: humanApprovalStoreSqlite(tx, member, append),
     queueApproval: (projectId, document) =>
-      queueDocumentApprovalSqlite(tx, member, append, projectId, document),
+      queueDocumentApprovalSqlite(tx, member, append, publishAfterCommit, projectId, document),
     supersedeApprovals: (projectId, issueIds, older: EarlierApproval) =>
-      supersedePendingApprovalsSqlite(tx, member, append, projectId, issueIds, older),
+      supersedePendingApprovalsSqlite(
+        tx,
+        member,
+        append,
+        publishAfterCommit,
+        projectId,
+        issueIds,
+        older,
+      ),
   };
 }
 
@@ -122,7 +132,12 @@ export function createDocumentSqlite(
   input: NewDocumentInput,
 ) {
   return activity.withIssueActivity((tx, append) =>
-    createDocumentWith(documentWritesSqlite(tx, member, append), member, reference, input),
+    createDocumentWith(
+      documentWritesSqlite(tx, member, append, activity.publishAfterCommit),
+      member,
+      reference,
+      input,
+    ),
   );
 }
 
@@ -134,6 +149,11 @@ export function changeDocumentSqlite(
   change: DocumentEditInput | boolean,
 ) {
   return activity.withIssueActivity((tx, append) =>
-    changeDocumentWith(documentWritesSqlite(tx, member, append), member, reference, change),
+    changeDocumentWith(
+      documentWritesSqlite(tx, member, append, activity.publishAfterCommit),
+      member,
+      reference,
+      change,
+    ),
   );
 }

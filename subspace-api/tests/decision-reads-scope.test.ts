@@ -27,7 +27,7 @@ import {
   listRevisionsSqlite,
 } from "../src/stores/decision-reads/sqlite";
 import { decisionWritesPostgres } from "../src/stores/decision-writes/postgres";
-import { createDecisionWith, type NewDecisionInput } from "../src/stores/decision-writes/policy";
+import { createDecisionWith, type NewDecisionInput } from "../src/stores/decision-writes/creation";
 import { createDecisionSqlite } from "../src/stores/decision-writes/sqlite";
 import { localDatabase } from "./local-database";
 import { withSqlite } from "./local-sqlite";
