@@ -1,112 +1,178 @@
 //! The Inbox's writes: marking notifications read or unread, Mark read for
 //! everything the filters match with its Undo, and following an issue.
 //! Each shows at once where it can, and the counts are read again after.
+//! Marks go to the service one after another, so two marks of the same
+//! notification land in the order they were made.
 
 use gpui_kit::{AppContext as _, Context};
 use subspace_api_client::notifications::SubscriptionChange;
 use subspace_api_client::{Client, Error};
 use subspace_framework::dashboard::{DashboardEvent, Toast};
-use subspace_issues_core::inbox::Marked;
+use subspace_issues_core::inbox::{InboxFilter, Marked};
 
+use super::PageRead;
 use crate::Issues;
+
+/// What the Undo of a Mark read for every match needs: what the mark
+/// changed, and the list it changed, so rows go back only into that list.
+/// The era names the hub and scope, which a new sign-in or an access change
+/// replaces, and the Undo with them.
+#[derive(Clone)]
+struct Undo {
+    marked: Marked,
+    filter: InboxFilter,
+    era: u64,
+}
+
+/// Which notifications a run of single marks wrote before any error.
+struct Written {
+    ids: Vec<String>,
+    error: Option<Error>,
+}
 
 // qual:allow(coupling, oi) reason: "The Inbox's writes change its rows at once, send the write off the UI thread and say in a toast what changed."
 impl Issues {
     /// Marks `ids` read or unread here and on the service. A row read here
-    /// stays listed in Unread until the filters change.
+    /// stays listed in Unread until the filters change. Rows the service
+    /// did not take go back as they were.
     pub(crate) fn mark_inbox(&mut self, ids: Vec<String>, read: bool, cx: &mut Context<Self>) {
-        let ids: Vec<String> = ids
-            .into_iter()
-            .filter(|id| {
-                self.inbox
-                    .notification(id)
-                    .is_some_and(|item| item.is_read != read)
-            })
-            .collect();
-        let Some(hub) = self.inbox.hub().filter(|_| !ids.is_empty()) else {
-            return;
+        let inbox = &self.inbox;
+        let changes = |id: &String| {
+            inbox
+                .notification(id)
+                .is_some_and(|item| item.is_read != read)
         };
+        let ids: Vec<String> = ids.into_iter().filter(changes).collect();
+        if ids.is_empty() || self.inbox.hub().is_none() {
+            return;
+        }
         self.inbox.rows.mark(&ids, read);
         cx.notify();
-        cx.spawn(async move |this, cx| {
-            let sent = ids.clone();
-            let written = cx
-                .background_spawn(async move { hub.call(|client| mark_each(client, &sent, read)) })
-                .await;
-            _ = this.update(cx, |this, cx| {
-                if let Err(error) = written {
-                    this.inbox.rows.mark(&ids, !read);
-                    cx.emit(DashboardEvent::Toast(Toast::error(error.to_string())));
+        let era = self.inbox.era();
+        let sent = ids.clone();
+        self.queue_write(
+            move |client| Ok(mark_each(client, &sent, read)),
+            move |this, written, cx| {
+                let written = written.unwrap_or_else(Written::nothing);
+                if this.inbox.current(era) {
+                    let unwritten: Vec<String> = ids
+                        .into_iter()
+                        .filter(|id| !written.ids.contains(id))
+                        .collect();
+                    this.inbox.rows.mark(&unwritten, !read);
                 }
-                this.read_inbox_counts(cx);
-            });
-        })
-        .detach();
+                this.inbox_written(written.error, cx);
+            },
+            cx,
+        );
     }
 
     /// Mark N read: every unread notification the filters match, listed or
     /// not. The rows go from Unread at once and an Undo follows.
     pub(crate) fn mark_inbox_matching(&mut self, cx: &mut Context<Self>) {
-        let Some(hub) = self.inbox.hub() else { return };
         let filter = self.inbox.filter.request();
-        cx.spawn(async move |this, cx| {
-            let written = cx
-                .background_spawn(async move {
-                    hub.call(|client| {
-                        let ids = client.unread_notification_ids(&filter)?;
-                        let count = client.mark_notifications_read(&filter)?;
-                        Ok((ids, count))
-                    })
-                })
-                .await;
-            _ = this.update(cx, |this, cx| this.marked_matching(written, cx));
-        })
-        .detach();
+        let era = self.inbox.era();
+        self.queue_write(
+            move |client| {
+                let ids = client.unread_notification_ids(&filter)?;
+                let count = client.mark_notifications_read(&filter)?;
+                Ok((ids, count))
+            },
+            move |this, written, cx| this.marked_matching(era, written, cx),
+            cx,
+        );
     }
 
+    /// The mark landed. An Inbox that started again meanwhile, as after a
+    /// new sign-in, only hears the count: its rows are not the mark's.
     fn marked_matching(
         &mut self,
+        era: u64,
         written: Result<(Vec<String>, u32), Error>,
         cx: &mut Context<Self>,
     ) {
         self.read_inbox_counts(cx);
         let (ids, count) = match written {
-            Ok(written) => written,
+            Ok(written) if self.inbox.current(era) => written,
+            Ok((_, count)) => {
+                let toast = Toast::info(format!("Marked {count} read."));
+                return cx.emit(DashboardEvent::Toast(toast));
+            }
             Err(error) => {
                 cx.emit(DashboardEvent::Toast(Toast::error(error.to_string())));
                 return;
             }
         };
+        let listed = ids.len();
         let unread_only = self.inbox.unread_only();
-        let marked = self.inbox.rows.mark_all(ids, unread_only);
+        let undo = Undo {
+            marked: self.inbox.rows.mark_all(ids, unread_only),
+            filter: self.inbox.filter.clone(),
+            era: self.inbox.era(),
+        };
         self.inbox.selection.retain(&self.inbox.rows.ids());
-        let weak = cx.weak_entity();
-        let toast = Toast::info(format!("Marked {count} read.")).action("Undo", move |_, cx| {
-            let marked = marked.clone();
-            _ = weak.update(cx, |this, cx| this.undo_inbox_mark(marked, cx));
-        });
-        cx.emit(DashboardEvent::Toast(toast));
+        let arrived = usize::try_from(count)
+            .unwrap_or(usize::MAX)
+            .saturating_sub(listed);
+        if arrived > 0 {
+            self.read_inbox_page(PageRead::Follow, cx);
+        }
+        cx.emit(DashboardEvent::Toast(marked_toast(
+            count, arrived, undo, cx,
+        )));
         cx.notify();
     }
 
     /// Undo of Mark N read: each notification it covered is unread again.
-    fn undo_inbox_mark(&mut self, marked: Marked, cx: &mut Context<Self>) {
+    /// Its rows come back here only into the list they left; otherwise the
+    /// list is read again once the service has them. After a new sign-in or
+    /// an access change there is nothing to undo.
+    fn undo_inbox_mark(&mut self, undo: Undo, cx: &mut Context<Self>) {
+        if !self.inbox.current(undo.era) {
+            let toast = Toast::info("Nothing was undone: the Inbox started again since.");
+            return cx.emit(DashboardEvent::Toast(toast));
+        }
+        let ids = undo.marked.ids().to_vec();
+        if undo.filter == self.inbox.filter {
+            self.inbox.rows.undo(undo.marked);
+            cx.notify();
+        }
+        self.queue_write(
+            move |client| Ok(mark_each(client, &ids, false)),
+            |this, written, cx| {
+                let written = written.unwrap_or_else(Written::nothing);
+                this.inbox_written(written.error, cx);
+                this.read_inbox_page(PageRead::Follow, cx);
+            },
+            cx,
+        );
+    }
+
+    /// Sends `write` after every write before it, then hands its outcome to
+    /// `done`. A write that started finishes even if the Inbox starts again.
+    fn queue_write<T: Send + 'static>(
+        &mut self,
+        write: impl FnOnce(&Client) -> Result<T, Error> + Send + 'static,
+        done: impl FnOnce(&mut Self, Result<T, Error>, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
         let Some(hub) = self.inbox.hub() else { return };
-        let ids = marked.ids().to_vec();
-        self.inbox.rows.undo(marked);
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let written = cx
-                .background_spawn(async move { hub.call(|client| mark_each(client, &ids, false)) })
-                .await;
-            _ = this.update(cx, |this, cx| {
-                if let Err(error) = written {
-                    cx.emit(DashboardEvent::Toast(Toast::error(error.to_string())));
-                }
-                this.read_inbox_counts(cx);
-            });
-        })
-        .detach();
+        let before = self.inbox.lane.take();
+        self.inbox.lane = Some(cx.spawn(async move |this, cx| {
+            if let Some(before) = before {
+                before.await;
+            }
+            let written = cx.background_spawn(async move { hub.call(write) }).await;
+            _ = this.update(cx, |this, cx| done(this, written, cx));
+        }));
+    }
+
+    /// After a mark: says what failed, and reads the counts again.
+    fn inbox_written(&mut self, error: Option<Error>, cx: &mut Context<Self>) {
+        if let Some(error) = error {
+            cx.emit(DashboardEvent::Toast(Toast::error(error.to_string())));
+        }
+        self.read_inbox_counts(cx);
     }
 
     /// Follows the issue, or stops following it. Mentions and assignments
@@ -181,9 +247,46 @@ fn following_toast(issue_id: &str, reference: &str, follows: bool, cx: &Context<
     })
 }
 
-fn mark_each(client: &Client, ids: &[String], read: bool) -> Result<(), Error> {
-    for id in ids {
-        client.mark_notification(id, read)?;
+/// Says how many were marked, and how many of them Undo leaves read when
+/// more matched than were found unread before the mark.
+fn marked_toast(count: u32, arrived: usize, undo: Undo, cx: &Context<Issues>) -> Toast {
+    let text = if arrived == 0 {
+        format!("Marked {count} read.")
+    } else {
+        format!("Marked {count} read. {arrived} arrived as it ran, and Undo leaves them read.")
+    };
+    let weak = cx.weak_entity();
+    Toast::info(text).action("Undo", move |_, cx| {
+        let undo = undo.clone();
+        _ = weak.update(cx, |this, cx| this.undo_inbox_mark(undo, cx));
+    })
+}
+
+impl Written {
+    /// Nothing was written, for the reason given.
+    fn nothing(error: Error) -> Self {
+        Self {
+            ids: Vec::new(),
+            error: Some(error),
+        }
     }
-    Ok(())
+}
+
+/// Marks each notification in turn, stopping at the first that fails.
+/// Blocking: call it off the UI thread.
+fn mark_each(client: &Client, ids: &[String], read: bool) -> Written {
+    let mut written = Vec::new();
+    for id in ids {
+        if let Err(error) = client.mark_notification(id, read) {
+            return Written {
+                ids: written,
+                error: Some(error),
+            };
+        }
+        written.push(id.clone());
+    }
+    Written {
+        ids: written,
+        error: None,
+    }
 }

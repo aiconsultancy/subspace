@@ -71,6 +71,8 @@ pub(crate) struct Inbox {
     /// When the counts, and the list while it shows, were last read again
     /// on the Inbox's own schedule.
     reconciled: Option<Instant>,
+    /// The last write sent, which the next one waits for.
+    lane: Option<Task<()>>,
 }
 
 impl Inbox {
@@ -166,6 +168,7 @@ impl Inbox {
             hub_id: self.hub_id,
             epoch: self.epoch,
             era: self.era.wrapping_add(1),
+            lane: self.lane.take(),
             ..Self::default()
         };
     }
