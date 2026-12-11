@@ -34,13 +34,14 @@ type Event = typeof FleetActivityWrite.Type;
 type Filters = typeof FleetActivityQuery.Type;
 type Row = Event & { actorId: string; actorName: string; occurredAtMs: number | string };
 
+/** One of a fleet's agents, on a signed connection, reports an event for its own fleet. */
 export const recordFleetActivity = Effect.fnUntraced(function* (member: Member, event: Event) {
   const fleet = member.agentFleetId?.toLowerCase();
-  if (member.agentRank !== "rearAdmiral" || !fleet || !member.keyCredential)
+  if (!member.agentRank || !fleet || !member.keyCredential)
     return yield* Effect.fail(
       problem(
         403,
-        "Fleet activity must be reported by its rear admiral using a signed Subspace connection.",
+        "Fleet activity must be reported by one of the fleet's agents using a signed Subspace connection.",
       ),
     );
 
@@ -51,7 +52,7 @@ export const recordFleetActivity = Effect.fnUntraced(function* (member: Member, 
     select organisation_id, agent_fleet_id, ${event.id.toLowerCase()}, id, display_name,
       ${event.kind}, ${event.outcome}, ${event.subject}, ${event.summary}, ${Date.now()}
     from users where organisation_id = ${organisation} and id = ${actor}
-      and agent_fleet_id = ${fleet} and agent_rank = 'rearAdmiral' and active
+      and agent_fleet_id = ${fleet} and agent_rank is not null and active
     on conflict (organisation_id, fleet_id, id) do nothing`;
   yield* onBackend({
     postgres: (db) => db.execute(statement),

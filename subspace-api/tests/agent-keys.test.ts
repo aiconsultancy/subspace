@@ -485,6 +485,48 @@ async function checkFleetCheckout(
   expect(older.items).toHaveLength(1);
   expect(older.items[0]?.id).not.toBe(page.items[0]?.id);
   expect(older.nextCursor).toBeNull();
+
+  // Any of the fleet's agents reports for its own fleet, recorded as itself.
+  const captain = await api.call("/api/v1/agents", admin, "POST", {
+    name: "Partner-captain",
+    rank: "captain",
+    fleet: "checkout-partner",
+    ship: "Partner checkout ship",
+    defaultModel: "example-model",
+    serviceTokenClientId: crypto.randomUUID(),
+  });
+  expect(captain.status).toBe(201);
+  const { userId: captainUser } = (await captain.json()) as { userId: string };
+  const captainKey = agentKey("p256");
+  expect(
+    (
+      await api.call(`/api/v1/agents/${captainUser}/credentials`, admin, "POST", {
+        certificate: captainKey.certificate,
+        scopes: ["api"],
+      })
+    ).status,
+  ).toBe(201);
+  const checkedOut = {
+    id: crypto.randomUUID(),
+    kind: "repository.checkout",
+    outcome: "ready",
+    subject: standalone,
+    summary: "Checked out for the captain and its crew.",
+  };
+  expect(
+    (
+      await api.call(
+        "/api/v1/fleet-activity",
+        await agentToken(captainKey, audience),
+        "POST",
+        checkedOut,
+      )
+    ).status,
+  ).toBe(204);
+  expect(await (await api.call(`${activity}?outcome=ready`, admin)).json()).toMatchObject({
+    items: [{ ...checkedOut, actorId: captainUser, actorName: "Partner-captain" }],
+    nextCursor: null,
+  });
   const { version: afterEnable } = (await (await api.call(catalogue, admin)).json()) as {
     version: number;
   };
