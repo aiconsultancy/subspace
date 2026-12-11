@@ -66,7 +66,8 @@ passed; [delivery](delivery.md) says how each was checked.
 ## Fixtures, docs and evidence
 
 - [x] Notification routes and a seeded set in the capture fixture server,
-      with fixture-server tests.
+      with fixture-server tests in
+      `scripts/test-subspace-api-fixture-notifications.py`.
 - [x] Headless board tests against a synthetic API.
 - [x] Issues guide, Issues help and the Space audit.
 - [x] Captures and Capn cards under [evidence](evidence/).

@@ -675,12 +675,14 @@ Run the portable fixture checks with:
 
 ```bash
 python3 -I scripts/test-subspace-api-test-server.py
+python3 -I scripts/test-subspace-api-fixture-notifications.py
 ```
 
-When the API checkout is available, add
-`--openapi /path/to/api/docs/openapi/subspace-api.v1.json` to verify nested
-response property names, types, enum values, UUIDs and dates against the source
-contract with no third-party Python packages.
+The second file holds the notification and issue-following checks and shares
+the first file's server and request helpers. When the API checkout is
+available, add `--openapi /path/to/api/docs/openapi/subspace-api.v1.json` to
+the first to verify nested response property names, types, enum values, UUIDs
+and dates against the source contract with no third-party Python packages.
 
 These checks cover HTTP authentication, camelCase wire shapes, discovery,
 filters, groups and continuation, detail, relations, activity, root/reply

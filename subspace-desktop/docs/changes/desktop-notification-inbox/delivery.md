@@ -25,7 +25,8 @@ See the [intent](intent.md), [spec](spec.md) and [tasks](tasks.md). Back to
   every project, rereads every loaded page and changed or failed records,
   and sends its marks in order.
 - **Fixture server:** the notification routes, a seeded set and issue
-  following, with fixture-server tests.
+  following, with fixture-server tests in
+  `scripts/test-subspace-api-fixture-notifications.py`.
 
 ## Verification
 
@@ -65,7 +66,8 @@ See the [intent](intent.md), [spec](spec.md) and [tasks](tasks.md). Back to
 - The Framework's component tests cover the new rows, a right-click's
   selection, the group's keyboard folding, its click leaving the focus
   where it was, and the badge.
-- The fixture server's tests cover the notification routes.
+- The fixture server's notification tests, in their own file beside the
+  notification fixture, cover the notification routes and issue following.
 - Desktop `make check`, `mise run quality` and `rustqual . --findings` pass,
   and so do the Framework's `make check`, `mise run quality` and
   `rustqual . --findings`. Both quality baselines stay at nought findings.
