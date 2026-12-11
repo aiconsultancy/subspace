@@ -234,10 +234,23 @@ impl Client {
         id: &str,
         page: &PageRequest,
     ) -> Result<Page<model::DecisionRevision>, Error> {
-        self.get(
-            &["decisions", id, "revisions"],
-            &page.parameters(query::MAX_DECISION_PAGE_SIZE)?,
-        )
+        let path = &["decisions", id, "revisions"];
+        let parameters = page.parameters(query::MAX_DECISION_PAGE_SIZE)?;
+        if self.backend != Backend::Nett {
+            return self.get(path, &parameters);
+        }
+        let page: Page<serde_json::Value> = self.nett_get(path, &parameters)?;
+        let items = page
+            .items
+            .into_iter()
+            .map(crate::nett::wire::decision_revision)
+            .map(serde_json::from_value)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| Error::InvalidResponse)?;
+        Ok(Page {
+            items,
+            next_cursor: page.next_cursor,
+        })
     }
 
     pub fn decision_revision(
@@ -245,7 +258,14 @@ impl Client {
         id: &str,
         revision: &str,
     ) -> Result<model::DecisionRevisionDetail, Error> {
-        self.get(&["decisions", id, "revisions", revision], &[])
+        let path = &["decisions", id, "revisions", revision];
+        if self.backend != Backend::Nett {
+            return self.get(path, &[]);
+        }
+        serde_json::from_value(crate::nett::wire::decision_revision(
+            self.nett_value(path, &[])?,
+        ))
+        .map_err(|_| Error::InvalidResponse)
     }
 
     pub fn comments(&self, reference: &str, page: &PageRequest) -> Result<Page<Comment>, Error> {

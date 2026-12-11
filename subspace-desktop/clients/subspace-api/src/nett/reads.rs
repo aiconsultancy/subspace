@@ -147,13 +147,24 @@ impl Client {
         // The account the request is made for. A reply whose body arrives
         // after the account changed belongs to no one and is dropped.
         let opened = crate::native::account_generation();
-        let (me, organisations) = self.nett_context()?;
+        let (mut me, organisations) = self.nett_context()?;
         if self.native_lease.is_some() {
             if opened != crate::native::account_generation() {
                 return Err(Error::SignInNeeded);
             }
             let saved = scope::saved::load(self.base.as_str(), &me.user_id);
             scope::observe(opened, &me.user_id, organisations, saved);
+        }
+        // Selecting an organisation can retire this client. Its account read
+        // establishes the selection, so let it finish and fetch capabilities
+        // only for a client that still represents the selected organisation.
+        if !self.account_changed() {
+            let lifecycle = crate::backend::Feature::DecisionLifecycle;
+            let supported = self.nett_serves(lifecycle).unwrap_or(false);
+            self.current()?;
+            if supported {
+                me.features.push(lifecycle.name().to_owned());
+            }
         }
         Ok(me)
     }
@@ -361,9 +372,20 @@ impl Client {
         query: &DecisionQuery,
         page: &PageRequest,
     ) -> Result<Page<DecisionListItem>, Error> {
-        let mut parameters = vec![("status".to_owned(), "all".to_owned())];
+        let scoped = (!query.status.is_empty() || query.project.is_some() || query.assigned_to_me)
+            && self
+                .nett_serves(crate::backend::Feature::DecisionLifecycle)
+                .unwrap_or(false);
+        let status = match (scoped, query.status.as_slice()) {
+            (true, [status]) => crate::query::decision_status(*status)?,
+            _ => "all",
+        };
+        let mut parameters = vec![("status".to_owned(), status.to_owned())];
         if let Some(issue) = &query.issue {
             parameters.push(("issueId".into(), self.nett_issue_id(issue)?));
+        }
+        if scoped {
+            append_decision_scope(&mut parameters, query);
         }
         if let Some(search) = query.q.as_ref().filter(|q| !q.trim().is_empty()) {
             parameters.push(("search".into(), search.trim().to_owned()));
@@ -481,6 +503,19 @@ impl Client {
     }
 }
 
+fn append_decision_scope(parameters: &mut Vec<(String, String)>, query: &DecisionQuery) {
+    if let Some(project) = query
+        .project
+        .as_deref()
+        .and_then(|id| uuid::Uuid::parse_str(id).ok())
+    {
+        parameters.push(("projectId".into(), project.to_string()));
+    }
+    if query.assigned_to_me {
+        parameters.push(("assignedToMe".into(), "true".into()));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::backend::{Feature, SERVED_FOR, served_known};
@@ -501,6 +536,124 @@ mod tests {
         )
         .unwrap()
         .without_live()
+    }
+
+    #[test]
+    fn nett_only_sends_decision_lifecycle_filters_to_servers_that_offer_them() {
+        use crate::{DecisionQuery, PageRequest, model::DecisionStatus};
+        use serde_json::json;
+
+        for enabled in [false, true] {
+            let mock = Mock::new(move |request| {
+                if request.path.ends_with("/desktop/capabilities") {
+                    let features = if enabled {
+                        vec!["decisionLifecycle"]
+                    } else {
+                        vec![]
+                    };
+                    return (200, json!({ "features": features }).to_string());
+                }
+                (200, json!({ "items": [], "nextCursor": null }).to_string())
+            });
+            let api = client(&mock, "nett-decision-filter-fixture");
+            let query = DecisionQuery {
+                project: Some(ORG.into()),
+                assigned_to_me: true,
+                status: vec![DecisionStatus::Proposed],
+                ..DecisionQuery::default()
+            };
+            api.decisions(&query, &PageRequest::default()).unwrap();
+
+            let requests = mock.requests();
+            let path = &requests.last().unwrap().path;
+            let root = format!("/api/v1/orgs/{ORG}/decisions");
+            if enabled {
+                assert_eq!(
+                    path,
+                    &format!("{root}?status=proposed&projectId={ORG}&assignedToMe=true&limit=50")
+                );
+            } else {
+                assert_eq!(path, &format!("{root}?status=all&limit=50"));
+            }
+        }
+    }
+
+    #[test]
+    fn nett_lifecycle_updates_use_the_versioned_decision_route() {
+        use crate::decision_writes::DecisionReview;
+        use serde_json::{Value, json};
+
+        let mock = Mock::new(|request| {
+            if request.path.ends_with("/desktop/capabilities") {
+                return (200, json!({"features": ["decisionLifecycle"]}).to_string());
+            }
+            if request.method == "PUT" {
+                return (
+                    200,
+                    json!({"id": "d1", "version": 8, "outcome": "updated"}).to_string(),
+                );
+            }
+            (
+                200,
+                json!({"id": "d1", "title": "Fixture", "status": "proposed", "version": 8,
+                        "decision": "Keep the queue."})
+                .to_string(),
+            )
+        });
+        let api = client(&mock, "nett-decision-fixture");
+        let changes = [
+            (
+                DecisionReview::Reassign(None),
+                json!({"version": 7, "assigneeId": null}),
+            ),
+            (
+                DecisionReview::RejectWithComment("Keep the queue.".into()),
+                json!({"version": 7, "status": "rejected", "rejectionReason": "Keep the queue."}),
+            ),
+            (
+                DecisionReview::Withdraw("The scope changed.".into()),
+                json!({"version": 7, "status": "withdrawn", "withdrawalReason": "The scope changed."}),
+            ),
+        ];
+        for (review, _) in &changes {
+            assert_eq!(
+                api.review_decision("d1", 7, review.clone())
+                    .unwrap()
+                    .version,
+                Some(8)
+            );
+        }
+        let updates: Vec<_> = mock
+            .requests()
+            .into_iter()
+            .filter(|request| request.method == "PUT")
+            .map(|request| {
+                assert!(request.path.ends_with("/decisions/d1"));
+                serde_json::from_str::<Value>(&request.body).unwrap()
+            })
+            .collect();
+        assert_eq!(updates, changes.map(|(_, body)| body));
+    }
+
+    #[test]
+    fn older_nett_servers_never_receive_an_unadvertised_lifecycle_write() {
+        use crate::decision_writes::{DecisionReview, DecisionWriteError};
+
+        let mock = Mock::new(|_| (200, r#"{"features":[]}"#.to_owned()));
+        let api = client(&mock, "nett-older-decision-fixture");
+        assert!(matches!(
+            api.review_decision(
+                "d1",
+                7,
+                DecisionReview::Withdraw("The scope changed.".into())
+            ),
+            Err(DecisionWriteError::Unsupported)
+        ));
+        assert!(
+            mock.requests()
+                .iter()
+                .all(|request| request.method == "GET")
+        );
     }
 
     /// Serves the capability list, attachments and updates once `enabled`

@@ -21,6 +21,7 @@ pub struct DecisionListItem {
     pub has_choices: bool,
     #[serde(default)]
     pub can_answer: Option<bool>,
+    pub can_reject: Option<bool>,
     #[serde(default)]
     pub is_document_approval: Option<bool>,
     #[serde(default)]

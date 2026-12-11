@@ -107,7 +107,10 @@ fn trailing_actions(
         toolbar = toolbar.trailing(new_decision(false, cx));
     }
     toolbar = toolbar.trailing(refresh(cx));
-    if this.review_item().is_some_and(|item| !item.has_choices) {
+    if this
+        .review_item()
+        .is_some_and(|item| !item.has_choices && this.can_answer(item))
+    {
         return toolbar.trailing(
             main_action("decisions-accept", IconName::Check, "Accept").on_click(cx.listener(
                 |this, _, window, cx| {
