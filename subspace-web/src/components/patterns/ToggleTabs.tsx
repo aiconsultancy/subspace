@@ -15,7 +15,10 @@ export interface ToggleTabsProps<Id extends string> {
   readonly onSelect: (id: Id) => void;
 }
 
-/** Toggle buttons for a list's tabs; the pressed one is the list shown. */
+/**
+ * Toggle buttons for a choice of what a list shows, such as its tabs or
+ * whose comments; the pressed one is what is shown.
+ */
 export function ToggleTabs<Id extends string>({
   label,
   items,

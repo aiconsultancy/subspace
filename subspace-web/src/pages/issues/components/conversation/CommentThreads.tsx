@@ -1,6 +1,6 @@
 import { useState } from "react";
 
-import { ToggleTabs } from "@/pages/issues/components/list/ToggleTabs.tsx";
+import { ToggleTabs } from "@/components/patterns/ToggleTabs.tsx";
 
 import { CommentThread } from "./CommentThread.tsx";
 import {
