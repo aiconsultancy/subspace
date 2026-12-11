@@ -64,6 +64,8 @@ export function prepareCommentChangeWith<E>(
   });
 }
 
+export type CommentContent = { body: string; mentions: ReturnType<typeof mentionStatusesFor> };
+
 export function commentContentsWith<E>(
   readPeople: ReadPeople<E>,
   rows: readonly { body: string; deletedAt: Date | null }[],
@@ -83,7 +85,7 @@ export function commentContentsWith<E>(
     const people = new Map((yield* readPeople(ids)).map((person) => [person.id, person]));
     return {
       people,
-      contents: content.map(({ body, mentions }) => ({
+      contents: content.map(({ body, mentions }): CommentContent => ({
         body,
         mentions: mentionStatusesFor(mentions, people),
       })),
