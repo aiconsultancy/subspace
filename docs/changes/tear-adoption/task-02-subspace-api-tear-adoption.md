@@ -1,10 +1,10 @@
 ---
 from: delivery.md
-status: draft
+status: partial
 created: "2026-12-10"
 approval:
-  by: null
-  date: null
+  by: Jack
+  date: "2026-12-10"
 depends-on:
   - task-01-stargate-tear-adoption.md
 work-items: []
@@ -29,19 +29,21 @@ and Oxlint/Oxfmt.
 
 ## Work
 
-- [ ] Install `@anomaly/tear` with an exact pin in `subspace-api/package.json`
+- [x] Install `@anomaly/tear` with an exact pin in `subspace-api/package.json`
       (`bun add -d --exact @anomaly/tear@0.3.0`, or `0.3.1` if published) and
       commit `subspace-api/bun.lock`. Confirm `bun install --frozen-lockfile`
       succeeds and Effect 4.1.4 resolves cleanly.
-- [ ] Copy Tear's agent skill into `subspace-api/.agents/skills/tear/SKILL.md`
+- [x] Copy Tear's agent skill into `subspace-api/.agents/skills/tear/SKILL.md`
       (or the root skills path if maintainer decision 5 prefers one copy).
-- [ ] Add `"test:tear": "bunx --no-install tear test tests/tear --fixed --seed 1 --runs 50 --max-steps 20"`
+- [x] Add `"test:tear": "bunx --no-install tear test tests/tear --fixed --seed 1 --runs 50 --max-steps 20"`
       and `"test:tear:deep": "bunx --no-install tear test tests/tear --fixed --schedule pct --concurrency 3 --runs 500 --max-steps 30"`
       to `subspace-api/package.json`.
-- [ ] Wire `bun run test:tear` into `scripts/check-push.py` for `subspace-api`
+- [x] Wire `bun run test:tear` into `scripts/check-push.py` for `subspace-api`
       changes (and add `.github/workflows/api.yml` on `ubuntu-24.04` if
       maintainer decision 3 approves PR CI for `subspace-api`).
-- [ ] Write **Model 1 (`subspace-api/tests/tear/device-auth-revocation.tear.ts`)**
+      Wired in `f4c3cfe8e`; decision 3 kept the API in pre-push plus the
+      nightly workflow, so no `api.yml` was added.
+- [x] Write **Model 1 (`subspace-api/tests/tear/device-auth-revocation.tear.ts`)**
       driving real SQLite stores and Effect policies (`redeemWith` in
       `src/stores/pairing-redemption/policy.ts`, `verifyKeyToken` in
       `src/agent-keys.ts`, `claimTokenWith` in `src/stores/token-replay/claim.ts`,
@@ -65,6 +67,10 @@ and Oxlint/Oxfmt.
       `editIssueWith` (`src/stores/issue-edits/policy.ts`) against real SQLite
       transactions (and parameterised by `DATABASE_URL` so task 05 can run the
       same model against PostgreSQL):
+      **Deferred.** Model 2 was not built and no `issue-stores.tear.ts` exists.
+      PR #270 scoped itself to the device pairing model and left this model, its
+      `DATABASE_URL` parameterisation and the PostgreSQL nightly matrix for a
+      follow-up.
       - Actions (with `concurrency: 2` rounds): create issue with fresh or
         reused `idempotencyKey`, edit issue with current or stale `version`,
         set `parentId` (including attempts that form a cycle), toggle
@@ -80,19 +86,28 @@ and Oxlint/Oxfmt.
         switchable via `ctx.bug`.
 - [ ] Prove both models catch their planted bugs, shrink them, and replay
       identically with `--replay <token> --twice`.
+      **Partly done:** Model 1 proves three planted bugs and replays each with
+      `--replay --twice`; there is no Model 2 to prove.
 
 ## Acceptance and verification
 
 - [ ] Both `*.tear.ts` models fail with exit code `1` under `--plant-bug`,
       replay identically under `--replay <token> --twice`, and pass with exit
       code `0` under `--fixed`.
-- [ ] Inside `subspace-api/`: `bun install --frozen-lockfile`, `bun run
+      **Not met for both:** only the device pairing model exists.
+- [x] Inside `subspace-api/`: `bun install --frozen-lockfile`, `bun run
       typecheck`, `bun run lint`, `bun test` and `bun run test:tear` all pass.
-- [ ] `prek` hooks pass on every commit and on the pre-push range (including
+- [x] `prek` hooks pass on every commit and on the pre-push range (including
       `check-private-terms.py` and `check-push.py`).
-- [ ] Thermo-nuclear review and both independent model reviews (GPT-6.2 Sol and
+- [x] Thermo-nuclear review and both independent model reviews (GPT-6.2 Sol and
       Claude Opus 5.5) recorded and clear before merge.
 
 ## Evidence
 
-None yet.
+- PR: #270 (squash commit `ffff0a38821de3542600ada91b94d1651f2febfd`).
+  Pin, skill, package scripts, pre-push wiring (`f4c3cfe8e`), nightly
+  `a973ed579`/`fbd08b5d6`, and Model 1 (`06b8a04e3`, `2e4edc579`,
+  `0077b677f`, `09188781c`).
+- Deferred: Model 2 `issue-stores`, its PostgreSQL parameterisation and the
+  PostgreSQL nightly job described in task 05. PR #270 records this scope
+  split.
