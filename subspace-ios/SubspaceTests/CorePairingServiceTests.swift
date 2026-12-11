@@ -263,6 +263,20 @@ final class CorePairingServiceTests: XCTestCase {
         XCTAssertNil(CorePairingService.apiDate("2026-10-10T10:00:00Z"))
         XCTAssertNil(CorePairingService.apiDate(nil))
     }
+
+    func testAnOutOfRangeAPIDateIsRefusedRatherThanRolledOver() {
+        XCTAssertNil(CorePairingService.apiDate("Thu, 31 Sep 2026 10:00:00 GMT"))
+        XCTAssertNil(CorePairingService.apiDate("Sat, 10 Oct 2026 10:61:00 GMT"))
+    }
+
+    /// A clock stepped back during `/me` hides how far apart the clocks were, so its 401 is not
+    /// checked: it must never unlock a new link.
+    func testABackwardClockStepDuringMeIsNeverAChecked401() {
+        let sentAt = now
+        let receivedAt = now.addingTimeInterval(-30)
+        XCTAssertFalse(CorePairingService.clockAgrees(sentAt: sentAt, receivedAt: receivedAt, apiDate: receivedAt))
+        XCTAssertTrue(CorePairingService.clockAgrees(sentAt: sentAt, receivedAt: sentAt, apiDate: sentAt))
+    }
 }
 
 final class OriginLog: @unchecked Sendable {

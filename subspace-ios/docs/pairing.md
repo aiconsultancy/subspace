@@ -51,8 +51,9 @@ retry or manage the lifecycle budget; `PairingModel` does.
   are unknown. A `GET /api/v1/me` 401 is `unauthorisedWithCheckedToken` only
   when the `Date` header shows the device clock agreed with the API's: at most
   5 seconds ahead (the API's tolerance for a token's issue time) and less than
-  60 seconds behind (the token lives 120 seconds). Without a readable header it
-  stays a plain 401.
+  60 seconds behind (the token lives 120 seconds). Without a strict IMF-fixdate
+  header, or when the device clock stepped back during the call, it stays a
+  plain 401.
 - On launch the model checks a confirmed identity with a signed
   `GET /api/v1/me`. Only its `device-revoked` answer removes the identity, its
   keys and any pending attempt and returns to pairing; every other answer keeps

@@ -208,9 +208,10 @@ struct CorePairingService: PairingService {
     /// REQ-04: a `GET /api/v1/me` 401 is checked only when the device clock agreed with the API's
     /// `Date`, so the fresh token was neither issued in the API's future nor already expired.
     /// The header has whole seconds and is stamped before the reply arrives: the device clock
-    /// leads by at most `receivedAt - apiDate` and trails by under `apiDate + 1 - sentAt`.
+    /// leads by at most `receivedAt - apiDate` and trails by under `apiDate + 1 - sentAt`. Both
+    /// bounds hold only while the device clock runs forwards, so a backward step is never checked.
     static func clockAgrees(sentAt: Date, receivedAt: Date, apiDate: Date?) -> Bool {
-        guard let apiDate else { return false }
+        guard let apiDate, receivedAt >= sentAt else { return false }
         let maximumLead = receivedAt.timeIntervalSince(apiDate)
         let maximumLag = apiDate.timeIntervalSince(sentAt) + 1
         return maximumLead <= apiClockToleranceSeconds && maximumLag < maximumClockLagSeconds
@@ -219,7 +220,8 @@ struct CorePairingService: PairingService {
     private static let httpDate = Date.ParseStrategy(
         format: "\(weekday: .abbreviated), \(day: .twoDigits) \(month: .abbreviated) \(year: .defaultDigits) \(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)):\(minute: .twoDigits):\(second: .twoDigits) GMT",
         locale: Locale(identifier: "en_US_POSIX"),
-        timeZone: .gmt
+        timeZone: .gmt,
+        isLenient: false
     )
 
     /// The API's `Date` header (IMF-fixdate), or nil when it is missing or unreadable.
