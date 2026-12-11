@@ -73,6 +73,7 @@ export function parseEnvelope(value: unknown): Envelope | null {
     query,
     viewer: viewer(value.viewer),
     links: { web: webOrigin(isRecord(value.links) ? value.links.web : null) },
+    answerTool: value.answerTool === true,
   };
   switch (view) {
     case "issue":

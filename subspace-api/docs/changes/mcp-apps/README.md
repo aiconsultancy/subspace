@@ -98,10 +98,9 @@ The resource:
 ### `subspace_show`
 
 Read-only presentation tool, visible to the model and the view:
-`_meta.ui = { resourceUri, visibility: ["model", "app"] }` in a session
-that negotiated the extension. Every client of the main listener may call
-it; without the extension it is listed without `_meta.ui` and answers as
-text. It takes a selector only and re-reads the current record through the
+`_meta.ui = { resourceUri, visibility: ["model", "app"] }` for every client
+of the main listener with the view built. A host that draws no views uses
+its text. It takes a selector only and re-reads the current record through the
 existing services with the caller's authority. It never accepts titles,
 HTML, links or outcomes.
 
@@ -137,9 +136,15 @@ The result:
   "query": { "view": "decision", "decisionId": "D-00042-EXA" },
   "result": {},
   "viewer": { "id": "<member UUID>", "kind": "human" },
-  "links": { "web": "https://subspace.example.com" }
+  "links": { "web": "https://subspace.example.com" },
+  "answerTool": true
 }
 ```
+
+`answerTool` says whether this client is offered `subspace_answer_decision`:
+true only in a session whose host declared MCP Apps. Without it the card
+shows the decision read-only and points to Decisions, so a host that draws
+views without declaring the extension never offers buttons that cannot work.
 
 `result` is the unmodified result of the mapped read. `links.web` is the
 web app's origin from `MCP_APPS_WEB_URL` (HTTPS, no path), or `null`. The

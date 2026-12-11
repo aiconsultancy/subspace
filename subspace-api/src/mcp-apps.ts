@@ -33,9 +33,9 @@ import { PageQuery, Paragraph, Ref } from "./validation";
 
 /**
  * MCP Apps (the `io.modelcontextprotocol/ui` extension): the one view resource, and the tools that
- * show issues and decisions in it and answer decisions from it. Only a session whose host declared
- * the extension at `initialize` is offered the view and its answer tool; every other client gets
- * the same results as text. See docs/changes/mcp-apps/README.md.
+ * show issues and decisions in it and answer decisions from it. Every client gets the view, which a
+ * host that draws none shows as text; only a session whose host declared the extension at
+ * `initialize` is offered its answer tool. See docs/changes/mcp-apps/README.md.
  */
 
 export const viewExtension = "io.modelcontextprotocol/ui";
@@ -83,6 +83,14 @@ export const McpViews = Context.Reference<McpViews | null>("subspace/McpViews", 
 });
 
 /**
+ * Whether the request may call the view's own tools, such as `subspace_answer_decision`: true in a
+ * session whose host declared MCP Apps. The MCP endpoint provides it for each tool call.
+ */
+export const McpAppTools = Context.Reference<boolean>("subspace/McpAppTools", {
+  defaultValue: () => false,
+});
+
+/**
  * The views from `config.mcpApps`, reading the built view once. Its URI names the SHA-256 of its
  * bytes, so each build gets a new one. A missing or empty file is logged, and leaves no bundle.
  */
@@ -106,7 +114,8 @@ export function loadViews({ bundlePath, webOrigin }: Config["mcpApps"]) {
   });
 }
 
-// Each `bundle` below is the view a request may use: null unless its session negotiated MCP Apps.
+// Each `bundle` below is the listener's built view, or null when none is built or the listener
+// serves no views.
 
 /** The server capability that advertises the view, or nothing without one. */
 export const viewCapabilities = (bundle: ViewBundle | null) =>
@@ -205,6 +214,7 @@ function reply(
       result,
       viewer: { id: member.id, kind: memberKind(member) },
       links: { web },
+      answerTool: yield* McpAppTools,
     };
     return new ToolText(summary(web), envelope);
   });

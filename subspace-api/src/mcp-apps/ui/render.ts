@@ -447,8 +447,9 @@ function decisionCard(state: State, frame: Frame, decision: Decision, ctx: Rende
   const issue = linkedIssue(decision);
   const options = numberedOptions(decision);
   const answerable = decisionActions(decision);
-  // A host that relays no tool calls can't send an answer: point to Decisions instead.
-  const actions = ctx.controller.canCallTools() ? answerable : [];
+  // A host that relays no tool calls, or wasn't offered the answer tool, can't send an answer:
+  // point to Decisions instead.
+  const actions = ctx.controller.canAnswerHere() ? answerable : [];
   const notes = outcomeNotes(decision);
   const answeredBy = provenance(decision);
   const context = contextExcerpt(decision);

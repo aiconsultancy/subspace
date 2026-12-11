@@ -43,6 +43,12 @@ export type Envelope<Results extends Record<ViewName, unknown> = Record<ViewName
     readonly result: Results[View];
     readonly viewer: Viewer;
     readonly links: Links;
+    /**
+     * Whether this client may answer from the view: true in a session whose host declared MCP Apps,
+     * which alone is offered `subspace_answer_decision`. A host that draws the view without
+     * declaring it shows the decision read-only.
+     */
+    readonly answerTool: boolean;
   };
 }[ViewName];
 

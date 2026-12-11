@@ -412,6 +412,25 @@ describe("a host without tool calls", () => {
   });
 });
 
+describe("a host the server offered no answer tool", () => {
+  test("reads and refreshes, and sends no answers", async () => {
+    const host = new FakeHost();
+    const controller = new Controller(host);
+    const query = { view: "decision", decisionId: "D-00042-EXA" } as const;
+    controller.receiveInput(query);
+    const shown = host.server.show(query);
+    controller.receiveResult({
+      ...shown,
+      structuredContent: { ...(shown.structuredContent as object), answerTool: false },
+    });
+    expect(controller.canCallTools()).toBe(true);
+    expect(controller.canAnswerHere()).toBe(false);
+    await controller.choose("option:postgres-listen");
+    expect(host.calls).toEqual([]);
+    expect(decisionOf(controller).status).toBe("proposed");
+  });
+});
+
 describe("links and chat", () => {
   test("opens the issue in Subspace and offers the link when the host refuses", async () => {
     const { host, controller } = setup({ view: "issue", issue: "NAV-12" });

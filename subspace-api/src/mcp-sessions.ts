@@ -2,10 +2,10 @@ import { randomBytes } from "node:crypto";
 
 /**
  * Streamable HTTP sessions for MCP Apps. A client declares the extension only in `initialize`, so
- * `initialize` returns a session ID only when MCP Apps is negotiated, and later requests use the
- * view only while they carry one. An ID keeps no server state and needs no secret, so every
- * replica accepts it, and it does not expire. It is no access control, since any client may
- * declare the extension: it keeps the view and its answer tool away from hosts that did not.
+ * `initialize` returns a session ID only when MCP Apps is negotiated, and later requests are
+ * offered the view's answer tool only while they carry one. An ID keeps no server state and needs
+ * no secret, so every replica accepts it, and it does not expire. It is no access control, since
+ * any client may declare the extension: it keeps the answer tool away from hosts that did not.
  * See docs/changes/mcp-apps/README.md.
  */
 

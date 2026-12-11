@@ -417,6 +417,8 @@ describe("MCP Apps over the API", () => {
     result: Record<string, unknown> & { items?: Record<string, unknown>[] };
     viewer: { id: string; kind: string };
     links: { web: string | null };
+
+    answerTool: boolean;
   };
 
   test("initialize offers the view extension to every host and a session only to one that declares it", async () => {
@@ -471,6 +473,7 @@ describe("MCP Apps over the API", () => {
       view: "queue",
       viewer: { id: ownerId, kind: "human" },
       links: { web },
+      answerTool: false,
     });
   });
 
@@ -576,6 +579,7 @@ describe("MCP Apps over the API", () => {
       result: expect.objectContaining({ identifier, title: "Retry IRC reconnects" }),
       viewer: { id: ownerId, kind: "human" },
       links: { web },
+      answerTool: true,
     });
     const read = await tool("subspace_get_issue", { issue: identifier });
     expect(shown.structuredContent.result).toEqual(read.structuredContent);
@@ -694,6 +698,7 @@ describe("MCP Apps over the API", () => {
       result: expect.objectContaining({ identifier, status: "accepted", version: version + 1 }),
       viewer: { id: ownerId, kind: "human" },
       links: { web },
+      answerTool: true,
     });
     expect(answered.structuredContent.result).not.toHaveProperty("answerNotes");
     expect(answered.content[0]!.text).toStartWith(

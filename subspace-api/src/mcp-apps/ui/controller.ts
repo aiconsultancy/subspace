@@ -167,6 +167,14 @@ export class Controller {
   }
 
   /**
+   * Whether this card can answer at all: the host relays tool calls and the server offered this
+   * client the answer tool. Without either, the card points to Decisions instead of its buttons.
+   */
+  canAnswerHere() {
+    return this.canCallTools() && this.frame?.envelope.answerTool === true;
+  }
+
+  /**
    * Whether a press on Refresh, Show more or an answer would be sent now: not while a Refresh, an
    * answer or a page load, from this card or one left behind, is on its way. Those buttons are off
    * whenever it is false.
@@ -424,7 +432,7 @@ export class Controller {
   async choose(actionKey: string) {
     const decision = this.currentDecision();
     const frame = this.frame;
-    if (!decision || !frame || !this.idle()) return;
+    if (!decision || !frame || !this.idle() || !this.canAnswerHere()) return;
     const action = decisionActions(decision).find((candidate) => candidate.key === actionKey);
     if (!action) return;
     if (action.notes === "required") {

@@ -6,6 +6,7 @@ import { CurrentMember } from "./identity";
 import { McpAllowedOrigins } from "./mcp-access";
 import {
   declaresViews,
+  McpAppTools,
   McpViews,
   readViewResource,
   ToolText,
@@ -211,7 +212,7 @@ function receive(request: HttpServerRequest.HttpServerRequest, hidden: ReadonlyS
     const tool = mcpTools[input.success.name];
     const result = yield* tool
       .call({ ...member, source: "mcp" }, input.success.arguments ?? {})
-      .pipe(Effect.result);
+      .pipe(Effect.provideService(McpAppTools, appTools), Effect.result);
     return jsonResponse(
       id,
       Result.isSuccess(result) ? toolResult(result.success) : toolResult(result.failure, true),

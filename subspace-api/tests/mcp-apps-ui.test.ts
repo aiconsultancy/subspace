@@ -168,6 +168,7 @@ describe("envelope", () => {
         expect(parsed.envelope.view).toBe(query.view);
         expect(parsed.envelope.links.web).toBe(fixtureOrigin);
         expect(parsed.envelope.viewer.kind).toBe("human");
+        expect(parsed.envelope.answerTool).toBe(true);
       }
     }
   });
@@ -185,6 +186,8 @@ describe("envelope", () => {
     expect(envelope?.result).toEqual({ items: [], nextCursor: null });
     expect(envelope?.viewer).toEqual({ id: "u1", kind: null });
     expect(envelope?.links.web).toBeNull();
+    // Without the server's word, the card does not offer answers.
+    expect(envelope?.answerTool).toBe(false);
   });
 
   test("rejects envelopes it cannot draw", () => {

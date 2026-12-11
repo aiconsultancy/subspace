@@ -487,6 +487,7 @@ function envelopeResult(
     result: structuredClone(result),
     viewer,
     links: { web: webOrigin },
+    answerTool: true,
   };
   return {
     content: [{ type: "text", text: summary }],
