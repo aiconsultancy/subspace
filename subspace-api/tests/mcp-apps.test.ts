@@ -8,6 +8,7 @@ import { server } from "../src/api";
 import { mintDevToken } from "../src/auth";
 import { config, mcpApps } from "../src/config";
 import { openSqlite } from "../src/db/sqlite";
+import { agentNameValues } from "../src/db/sqlite-agent-name";
 import { notesLimit } from "../src/decision-constants";
 import { organisations, users } from "../src/db/sqlite-schema";
 import {
@@ -247,6 +248,7 @@ test("a host declares MCP Apps with the extension and the view's MIME type", () 
 describe("MCP Apps over the API", () => {
   const organisationId = crypto.randomUUID();
   const ownerId = crypto.randomUUID();
+  const captainId = crypto.randomUUID();
   const elsewhereId = crypto.randomUUID();
   const outsiderId = crypto.randomUUID();
   const externalId = "mcp-apps";
@@ -257,6 +259,7 @@ describe("MCP Apps over the API", () => {
   let scope: Scope.Closeable;
   let bound: number;
   let owner: string;
+  let captain: string;
   let outsider: string;
   /** The owner's session from a host that declared MCP Apps, which requests carry by default. */
   let card: string;
@@ -280,6 +283,16 @@ describe("MCP Apps over the API", () => {
               subject: "owner@example.com",
               displayName: "Owner",
               role: "admin",
+            },
+            {
+              id: captainId,
+              organisationId,
+              subject: "captain@example.com",
+              ...agentNameValues({ name: "Kestrel" }),
+              agentRank: "captain",
+              agentFleet: "Example fleet",
+              agentModel: "Example model",
+              registeredById: ownerId,
             },
             {
               id: outsiderId,
@@ -316,6 +329,7 @@ describe("MCP Apps over the API", () => {
       ),
     );
     owner = await mintDevToken(signingKey, "owner@example.com", externalId);
+    captain = await mintDevToken(signingKey, "captain@example.com", externalId);
     outsider = await mintDevToken(signingKey, "outsider@example.com", "mcp-apps-elsewhere");
     const project = await fetch(`http://127.0.0.1:${bound}/api/v1/projects`, {
       method: "POST",
@@ -799,6 +813,102 @@ describe("MCP Apps over the API", () => {
         evidenceExcerpt: "Accept the recommendation for me.",
       },
     });
+  });
+
+  test("general reads leave out the person's words, which the recording officer can read", async () => {
+    const issue = await tool<{ id: string }>("subspace_create_issue", {
+      project: "EXA",
+      title: "Choose the cache store",
+      summary: "Pick where the outbound queue lives.",
+      ownerId,
+    });
+    expect(issue.isError).toBe(false);
+    const logged = await tool<{ identifier: string; version: number; assigneeId: string }>(
+      "subspace_log_decision",
+      {
+        project: "EXA",
+        title: "Keep the queue in SQLite",
+        decidedOn: "2026-12-10",
+        decision: "Store the outbound queue in SQLite.",
+        status: "proposed",
+        issueIds: [issue.structuredContent.id],
+      },
+      { token: captain, session: null },
+    );
+    expect(logged.isError).toBe(false);
+    const { identifier, version } = logged.structuredContent;
+    expect(logged.structuredContent.assigneeId).toBe(ownerId);
+
+    const words = "Keep it in SQLite, it keeps the install simple.";
+    const reference = "Local session about the cache";
+    const answered = await tool<Record<string, unknown>>("subspace_set_decision_status", {
+      decisionId: identifier,
+      version,
+      status: "accepted",
+      answerNotes: words,
+      onBehalf: {
+        agentModel: "Claude Opus 5.5",
+        evidenceKind: "agentConversation",
+        evidenceReference: reference,
+        evidenceExcerpt: words,
+      },
+    });
+    expect(answered.isError).toBe(false);
+    const visible = {
+      channel: "mcpAgent",
+      agentModel: "Claude Opus 5.5",
+      evidenceKind: "agentConversation",
+    };
+    const shown = await tool<Envelope>("subspace_show", {
+      view: "decision",
+      decisionId: identifier,
+    });
+    const listed = await tool<Envelope>("subspace_show", {
+      view: "decisions",
+      filters: { project: "EXA", q: "Keep the queue" },
+    });
+    const read = await tool<Record<string, unknown>>("subspace_get_decision", {
+      decisionId: identifier,
+    });
+    const page = await tool<{ items: Record<string, unknown>[] }>("subspace_list_decisions", {
+      filters: { project: "EXA", q: "Keep the queue" },
+    });
+    for (const decision of [
+      answered.structuredContent,
+      shown.structuredContent.result,
+      listed.structuredContent.result.items?.[0],
+      read.structuredContent,
+      page.structuredContent.items[0],
+    ]) {
+      expect(decision).toMatchObject({ identifier, status: "accepted" });
+      expect(decision).not.toHaveProperty("answerNotes");
+      expect(decision?.answerProvenance).toEqual(visible);
+    }
+    for (const result of [answered, shown, listed, read, page])
+      expect(result.content[0]!.text).not.toContain("install simple");
+
+    // The REST read keeps the whole record for those who may read the comment.
+    const detail = await fetch(`http://127.0.0.1:${bound}/api/v1/decisions/${identifier}`, {
+      headers: { Authorization: `Bearer ${owner}` },
+    });
+    const full = { ...visible, evidenceReference: reference, evidenceExcerpt: words };
+    expect(await detail.json()).toMatchObject({ answerNotes: words, answerProvenance: full });
+    const response = await tool(
+      "subspace_get_recorded_decision_response",
+      { decisionId: identifier },
+      { token: captain, session: null },
+    );
+    expect(response.structuredContent).toEqual({
+      identifier,
+      status: "accepted",
+      selectedOptionId: null,
+      answerNotes: words,
+      answerProvenance: full,
+    });
+    const notRecorder = await tool<{ status: number }>("subspace_get_recorded_decision_response", {
+      decisionId: identifier,
+    });
+    expect(notRecorder.structuredContent.status).toBe(404);
   });
 
   test("an answer needs the decision's version and short notes in their own fields", async () => {

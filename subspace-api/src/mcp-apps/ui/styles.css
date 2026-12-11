@@ -572,13 +572,6 @@ dd {
   font-size: var(--size-sm);
 }
 
-.provenance blockquote {
-  margin: 4px 0 0;
-  padding-left: 10px;
-  border-left: 2px solid var(--line);
-  overflow-wrap: anywhere;
-}
-
 .notes {
   display: grid;
   gap: 6px;

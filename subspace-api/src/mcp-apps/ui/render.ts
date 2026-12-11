@@ -553,14 +553,7 @@ function decisionCard(state: State, frame: Frame, decision: Decision, ctx: Rende
           h("p", null, notes.text),
         )
       : null,
-    answeredBy
-      ? h(
-          "div",
-          { class: "provenance muted" },
-          h("p", null, answeredBy.text),
-          answeredBy.evidence ? h("blockquote", null, `“${answeredBy.evidence}”`) : null,
-        )
-      : null,
+    answeredBy ? h("p", { class: "provenance muted" }, answeredBy) : null,
     actions.length && !ui.draft
       ? h(
           "div",

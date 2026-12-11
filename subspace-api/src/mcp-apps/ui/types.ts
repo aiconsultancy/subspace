@@ -137,14 +137,16 @@ export type ApprovalProgress = {
   ruleVersion?: string;
 };
 
-/** How an answer reached the decision, as the API's `DecisionAnswerProvenance` returns it. */
+/**
+ * How an answer reached the decision, as the MCP decision reads return the API's
+ * `DecisionAnswerProvenance`: without the evidence reference and excerpt, which can quote the
+ * person's private comment.
+ */
 export type AnswerProvenance = {
   /** An answer channel, or another that a later API adds: `isAnswerChannel` tells them apart. */
   channel?: AnswerChannel | string | null;
   agentModel?: string | null;
   evidenceKind?: string | null;
-  evidenceReference?: string | null;
-  evidenceExcerpt?: string | null;
 };
 
 export type Decision = {

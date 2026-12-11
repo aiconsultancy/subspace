@@ -506,29 +506,32 @@ describe("decision card", () => {
     expect(numberedOptions(fixtureDecision("D-00043-EXA"))).toEqual([]);
   });
 
-  test("describes how an answer was given", () => {
-    expect(provenance(fixtureDecision("D-00039-EXA"))).toEqual({
-      text: "Answered through Claude Opus 5.5 for Tamsin Reyes",
-      evidence: "Go with SQLite for the local cache, it keeps the install simple.",
-    });
-    expect(provenance(fixtureDecision("D-00031-EXA"))).toEqual({
-      text: "Answered in Slack by Jonah Mbeki",
-      evidence: null,
-    });
+  test("describes how an answer was given, without quoting the person", () => {
+    expect(provenance(fixtureDecision("D-00039-EXA"))).toBe(
+      "Answered through Claude Opus 5.5 for Tamsin Reyes",
+    );
+    expect(provenance(fixtureDecision("D-00031-EXA"))).toBe("Answered in Slack by Jonah Mbeki");
     expect(provenance(fixtureDecision("D-00042-EXA"))).toBeNull();
+    // MCP results carry no quoted evidence, and the line never quotes any it is sent.
+    const quoted = fixtureDecision("D-00039-EXA");
+    quoted.answerProvenance = {
+      ...quoted.answerProvenance,
+      evidenceExcerpt: "Go with SQLite for the local cache.",
+    } as typeof quoted.answerProvenance;
+    expect(provenance(quoted)).toBe("Answered through Claude Opus 5.5 for Tamsin Reyes");
     // Without a chosen option the decision maker is not the person who answered.
     const plain = { ...fixtureDecision("D-00039-EXA"), selectedOptionId: null };
-    expect(provenance(plain)?.text).toBe("Answered through Claude Opus 5.5");
+    expect(provenance(plain)).toBe("Answered through Claude Opus 5.5");
     // A channel that a later API adds is named from its identifier.
     const later = { ...fixtureDecision("D-00031-EXA"), answerProvenance: { channel: "teamsCard" } };
-    expect(provenance(later)?.text).toBe("Answered in Teams card by Jonah Mbeki");
+    expect(provenance(later)).toBe("Answered in Teams card by Jonah Mbeki");
     expect([isAnswerChannel("slack"), isAnswerChannel("teamsCard")]).toEqual([true, false]);
     // The server cannot tell a card answer from another client's call to the card's tool.
     const card = { ...fixtureDecision("D-00031-EXA"), answerProvenance: { channel: "mcpApp" } };
-    expect(provenance(card)?.text).toBe(
+    expect(provenance(card)).toBe(
       "Answered with the MCP app's answer tool by Jonah Mbeki, as reported by the host",
     );
-    expect(provenance({ ...card, selectedOptionId: null })?.text).toBe(
+    expect(provenance({ ...card, selectedOptionId: null })).toBe(
       "Answered with the MCP app's answer tool, as reported by the host",
     );
   });

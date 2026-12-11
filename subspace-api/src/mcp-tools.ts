@@ -657,7 +657,7 @@ export const mcpTools = {
       getDecision(member, decisionId).pipe(Effect.map(redactDecisionComment)),
   ),
   subspace_get_recorded_decision_response: tool(
-    "Read the private response comment on a decision you recorded as a fleet officer.",
+    "Read the private response to a decision you recorded as a fleet officer: the person's comment, and the answer's full provenance, whose evidence can quote them. Other MCP decision reads leave out the comment and that evidence.",
     true,
     Schema.Struct(decision),
     (member, { decisionId }) =>
@@ -673,6 +673,7 @@ export const mcpTools = {
           status: record.status,
           selectedOptionId: record.selectedOptionId,
           answerNotes: record.answerNotes,
+          answerProvenance: record.answerProvenance ?? null,
         };
       }),
   ),

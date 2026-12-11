@@ -288,11 +288,26 @@ export const listDecisions = (member: Member, query: typeof Query.Type) =>
       ),
   });
 
-/** A decision without the answer comment, which the MCP decision reads never return. */
-export function redactDecisionComment<T extends { answerNotes: unknown }>(decision: T) {
-  const { answerNotes: _answerNotes, ...visible } = decision;
-  return visible;
+/**
+ * A decision as the general MCP decision reads return it: without the person's answer comment,
+ * and without the answer evidence's reference and excerpt, which can repeat the comment's words.
+ * Its provenance keeps the channel, agent model and evidence kind. The recording officer reads the
+ * rest with `subspace_get_recorded_decision_response`.
+ */
+export function redactDecisionComment<
+  T extends { answerNotes: unknown; answerProvenance?: AnswerProvenance | null },
+>({ answerNotes: _answerNotes, answerProvenance, ...visible }: T) {
+  return {
+    ...visible,
+    answerProvenance: answerProvenance && withoutQuotedEvidence(answerProvenance),
+  };
 }
+
+const withoutQuotedEvidence = ({
+  evidenceReference: _reference,
+  evidenceExcerpt: _excerpt,
+  ...kept
+}: AnswerProvenance) => kept;
 
 export const countDecisions = (member: Member, query: typeof CountQuery.Type) =>
   onBackend({

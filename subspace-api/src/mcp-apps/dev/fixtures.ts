@@ -362,7 +362,6 @@ export function decisions(now: Date): Decision[] {
           channel: "mcpAgent",
           agentModel: "Claude Opus 5.5",
           evidenceKind: "agentConversation",
-          evidenceExcerpt: "Go with SQLite for the local cache, it keeps the install simple.",
         },
         decidedOn: minutes(-60 * 24 * 2, now).slice(0, 10),
       },
@@ -661,13 +660,7 @@ export class FixtureServer {
       found.madeByType = "human";
       found.madeBy = { userId: viewer.id, displayName: viewerName, kind: "human" };
     }
-    found.answerProvenance = {
-      channel: "mcpApp",
-      agentModel: null,
-      evidenceKind: null,
-      evidenceReference: null,
-      evidenceExcerpt: null,
-    };
+    found.answerProvenance = { channel: "mcpApp", agentModel: null, evidenceKind: null };
     return this.show({ view: "decision", decisionId: found.identifier });
   }
 }

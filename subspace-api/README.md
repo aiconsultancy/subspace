@@ -928,7 +928,10 @@ The channel, agent model and evidence are saved with the outcome, its
 revision and the audit event, and every decision returns them as
 `answerProvenance`, which is `null` until it is answered. So the record
 shows who answered, through which channel and on what evidence, and a model
-that answers outside its remit can be identified. Fleet agents keep their
+that answers outside its remit can be identified. The evidence reference and
+excerpt can repeat the person's private comment, so MCP's general decision
+reads leave them out, as they leave out the comment, and keep the channel,
+agent model and evidence kind. Fleet agents keep their
 rules: an agent with a rank still cannot answer a decision that needs a
 person or a proposal with options, cannot send `onBehalf`, and an answer it
 may give records its registered model.
@@ -954,8 +957,9 @@ administrator can withdraw a pending proposal. Use the status route with
 `subspace_withdraw_decision`. Withdrawn proposals keep their history, leave
 the proposed count and cannot be answered through an old link. Withdrawal
 does not send design changes or a rejection outcome. General MCP decision
-reads omit comments. The recording officer can read a comment through
-`subspace_get_recorded_decision_response`.
+reads omit comments and the answer evidence's reference and excerpt, which
+can quote them. The recording officer can read a comment and the full answer
+provenance through `subspace_get_recorded_decision_response`.
 
 Slack answering is optional. Set `SLACK_DECISION_RELAY` as a server-side
 secret containing a JSON object with `secret` (a random string of at least 32
@@ -1157,8 +1161,9 @@ same results as text. See the [MCP Apps contract](docs/changes/mcp-apps/README.m
   fields) and re-reads the record with the caller's authority. Its text
   result is a short Markdown summary that reads well in a terminal, such as
   `NAV-12 · Retry IRC reconnects · In progress · High · Ouzel`, and lists a
-  proposal's options with the recommendation marked. Decision comments stay
-  redacted, as in the other general decision reads.
+  proposal's options with the recommendation marked. Decision comments and
+  the answer evidence that can quote them stay redacted, as in the other
+  general decision reads.
 - `subspace_answer_decision` is the decision view's own tool: a person
   answers from the card with `decisionId`, `version`, `status`, an optional
   `selectedOptionId`, and an optional comment as `answerNotes` or requested

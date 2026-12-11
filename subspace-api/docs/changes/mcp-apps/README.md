@@ -121,6 +121,11 @@ The input is one flat object, because some hosts refuse a top-level union.
 | `decision`  | `decisionId`                              | `getDecision`, comment redacted    |
 | `decisions` | `filters?` (as `subspace_list_decisions`) | `listDecisions`, comments redacted |
 
+A redacted decision leaves out the person's comment (`answerNotes`), and the
+evidence reference and excerpt of its `answerProvenance`, which can repeat the
+comment's words. See
+[Answer authority and provenance](#answer-authority-and-provenance).
+
 The result:
 
 - `content`: one text item, a short Markdown summary that reads well in a
@@ -209,6 +214,16 @@ Its answers record the channel `mcpAgent`.
 - The channel, agent model and evidence are saved with the outcome, its
   revision and the audit event, and are returned on the decision as
   `answerProvenance` (`null` until answered).
+- The person's comment is private, and the evidence reference and excerpt
+  can repeat its words. MCP's general decision reads leave out the comment,
+  `evidenceReference` and `evidenceExcerpt`, and keep `channel`, `agentModel`
+  and `evidenceKind`: `subspace_get_decision`, `subspace_list_decisions`,
+  `subspace_show`, both answer tools, and the tools that log, edit and
+  withdraw a decision. So the card's provenance line
+  names the channel and the agent's model, never the person's words. The
+  fleet officer who recorded the decision reads the comment and the full
+  provenance with `subspace_get_recorded_decision_response`. The REST
+  decision reads are unchanged.
 
 ## Hosted clients
 

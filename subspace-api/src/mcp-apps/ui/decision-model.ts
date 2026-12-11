@@ -340,20 +340,19 @@ function channelLine(channel: string, who: string | null) {
     : `Answered in ${channelLabel(channel)}${by}`;
 }
 
-/** "Answered through Claude Opus 5.5 for George", with the quoted evidence if any. */
-export function provenance(decision: Decision): { text: string; evidence: string | null } | null {
+/**
+ * "Answered through Claude Opus 5.5 for George". MCP results leave out the evidence that can quote
+ * the person, so the line names only the channel, the agent's model and who answered.
+ */
+export function provenance(decision: Decision): string | null {
   const record = decision.answerProvenance;
   if (!record || typeof record !== "object") return null;
   // Answering a proposal with options makes the person who answered its decision maker.
   const who = decision.selectedOptionId ? decision.madeBy?.displayName?.trim() || null : null;
   const model = record.agentModel?.trim() || null;
-  let text: string | null = null;
-  if (model) text = `Answered through ${model}${who ? ` for ${who}` : ""}`;
-  else if (record.channel) text = channelLine(record.channel, who);
-  else if (who) text = `Answered by ${who}`;
-  if (!text) return null;
-  const evidence = record.evidenceExcerpt?.trim();
-  return { text, evidence: evidence ? truncate(evidence, 280) : null };
+  if (model) return `Answered through ${model}${who ? ` for ${who}` : ""}`;
+  if (record.channel) return channelLine(record.channel, who);
+  return who ? `Answered by ${who}` : null;
 }
 
 /** One line for the model's context after an answer, such as "D-00042-EXA accepted: Postgres". */

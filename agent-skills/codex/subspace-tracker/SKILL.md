@@ -523,8 +523,9 @@ a person, and its rules for decisions that need a person are unchanged.
    Notes you write start with the on-behalf marker, as all your text does.
 3. A 409 means the decision changed. Read it again and check with the person
    before answering the new version.
-4. Tell the person what you recorded. The decision returns the channel, your
-   model and their words as its `answerProvenance`.
+4. Tell the person what you recorded. The decision returns the channel and
+   your model as its `answerProvenance`. MCP decision reads leave out the
+   evidence reference and excerpt, as they leave out the person's comment.
 
 ## Documents, reviews and media
 
