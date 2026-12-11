@@ -155,7 +155,6 @@ impl Client {
     }
 
     /// Explicit loopback injection for offline tests.
-    // qual:test_helper
     #[cfg(any(debug_assertions, feature = "test-support"))]
     pub fn loopback(api: &str, jwt: Option<Secret>) -> Result<Self, Error> {
         let base = fixture::loopback_url(api)?;
@@ -207,7 +206,6 @@ impl Client {
 
     /// Disables the issue update stream, for tests that
     /// count every request.
-    // qual:test_helper
     #[cfg(any(test, feature = "test-support"))]
     pub fn without_live(mut self) -> Self {
         self.live = false;

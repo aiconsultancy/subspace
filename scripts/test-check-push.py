@@ -39,7 +39,12 @@ class CheckPush(unittest.TestCase):
         self.assertEqual(self.checks("subspace-desktop/example.rs", "subspace-desktop/README.md"), [
             ("subspace-desktop", ("mise", "run", "check")),
             ("subspace-desktop", ("mise", "run", "quality")),
+            ("subspace-desktop", ("mise", "run", "tear")),
         ])
+
+    def test_desktop_docs_run_no_tear_models(self):
+        self.assertNotIn(("subspace-desktop", ("mise", "run", "tear")),
+                         self.checks("subspace-desktop/docs/guide.md"))
 
     def test_framework_manifest(self):
         self.assertEqual(self.checks("subspace-framework/Cargo.toml"), [

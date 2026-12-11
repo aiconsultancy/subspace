@@ -341,7 +341,6 @@ impl Hub {
 
     /// Reads the list head again as a live hint would.
     #[cfg(feature = "test-support")]
-    // qual:test_helper
     pub fn reread_list_for_test(&self) {
         let mut state = lock(&self.0.state);
         live::reread_list(&self.0, &mut state);

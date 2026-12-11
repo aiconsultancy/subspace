@@ -10,7 +10,7 @@ STEPS ?= wait:5000;shot:main
 # Cargo's and Zig's caches or the caller's own GHOSTTY_* variables.
 TERMINAL_DEPS = MISE_ENV=terminal mise run terminal-deps || echo "offline Ghostty cache could not be filled; building without it" >&2
 
-.PHONY: help build update-deps test interfaces run capture check check-terminal format fmt-check lint package package-macos release-macos package-macos-ci install-macos generate-icons check-icons cache-stats clean
+.PHONY: help build update-deps test tear interfaces run capture check check-terminal format fmt-check lint package package-macos release-macos package-macos-ci install-macos generate-icons check-icons cache-stats clean
 
 help: ## Show available targets
 	@printf "Available targets:\n"
@@ -24,6 +24,9 @@ update-deps: ## Update Cargo.lock to the latest compatible dependencies
 
 test: ## Run the tests
 	mise run test
+
+tear: ## Run the Tear models for the hub's list paging and the IRC login cache
+	mise run tear
 
 .PHONY: web-bridge-test
 web-bridge-test: ## Test the web Space JavaScript bridge without a browser

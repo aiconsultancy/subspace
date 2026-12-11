@@ -52,6 +52,10 @@ def project_checks(paths):
                 for file in code
             ):
                 yield project, ("mise", "run", "quality")
+            if project == "subspace-desktop":
+                # The Tear models drive the hub's paging and the IRC login
+                # cache, which this project's checks do not exercise.
+                yield project, ("mise", "run", "tear")
         elif any(file.suffix.lower() == ".md" for file in changed):
             yield project, ("mise", "run", "--skip-tools", "board-docs", ":::", "docs-index")
 

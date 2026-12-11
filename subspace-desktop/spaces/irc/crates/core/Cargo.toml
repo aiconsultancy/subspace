@@ -27,6 +27,14 @@ uuid.workspace = true
 subspace-api-client = { workspace = true, features = ["test-support"] }
 subspace-client-irc = { workspace = true, features = ["test-support"] }
 markdown = "=1.0.0"
+tear-host.workspace = true
+
+# The Tear model host for the shared server-login cache. `mise run tear` builds
+# it and drives it; it is never part of the app or the iOS core.
+[[example]]
+name = "tear_server_login"
+test = true
+required-features = ["test-support"]
 
 [lints]
 workspace = true
