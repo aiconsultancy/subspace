@@ -4,12 +4,66 @@ import XCTest
 @MainActor
 final class LiveChannelsTests: XCTestCase {
     final class Account: ChannelsAccount, @unchecked Sendable {
+        private let lock = NSLock()
         var servers: [CoreIrcServer] = []
+        /// A login for this endpoint waits until `release()`.
+        var gatedEndpoint: String?
+        private var gate: CheckedContinuation<Void, Never>?
+        private var released = false
+
+        var waiting: Bool { lock.withLock { gate != nil } }
+
+        func release() {
+            let gate = lock.withLock {
+                released = true
+                defer { self.gate = nil }
+                return self.gate
+            }
+            gate?.resume()
+        }
+
         func servers(memberID: String) async throws -> [CoreIrcServer] { servers }
         func login(endpoint: String) async throws -> ManagedIrcLogin {
-            ManagedIrcLogin(account: "ada", password: "fixture-password")
+            if endpoint == gatedEndpoint {
+                await withCheckedContinuation { continuation in
+                    let resume = lock.withLock {
+                        if released { return true }
+                        gate = continuation
+                        return false
+                    }
+                    if resume { continuation.resume() }
+                }
+            }
+            return ManagedIrcLogin(account: "ada", password: "fixture-password")
         }
         func forget(endpoint: String) {}
+    }
+
+    private static func server(_ suffix: String) -> CoreIrcServer {
+        CoreIrcServer(
+            networkId: "@account.a.\(suffix)", name: suffix, endpoint: "ircs://\(suffix).example.com:6697",
+            host: "\(suffix).example.com", port: 6697, tls: true
+        )
+    }
+
+    func testGoingToTheBackgroundDuringSetupConnectsNoNetwork() async throws {
+        let core = FakeChannelsCore()
+        let account = Account()
+        account.servers = [Self.server("one"), Self.server("two")]
+        account.gatedEndpoint = Self.server("two").endpoint
+        let live = LiveChannels(dependencies: .init(
+            makeAccount: { _ in account }, makeClient: { core }, connectionID: { "0123456789abcdef" }
+        ))
+        live.update(identity: pairingTestConfirmed())
+        for _ in 0..<100 where !account.waiting { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertTrue(account.waiting, "setup waits on the second server's login")
+        live.setActive(false)
+        account.release()
+        for _ in 0..<100 where core.configured.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(core.configured.map(\.id), ["@account.a.one", "@account.a.two"])
+        XCTAssertFalse(core.configured.contains { $0.autoConnect }, "no sign-in dials in the background")
+        XCTAssertFalse(core.calls.contains { $0.hasPrefix("connect") })
+        live.update(identity: nil)
     }
 
     func testAConfirmedIdentityConfiguresEachTLSServerAndFollowsTheApp() async throws {

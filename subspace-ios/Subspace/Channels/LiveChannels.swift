@@ -133,11 +133,14 @@ final class LiveChannels {
                     configs.append(IrcNetworkConfig(
                         id: server.networkId, name: server.name, host: server.host, port: server.port,
                         tls: true, nickname: login.account, altNicks: [], username: "", realname: "",
-                        sasl: true, channels: [], autoConnect: active, highlights: [],
+                        sasl: true, channels: [], autoConnect: false, highlights: [],
                         caFingerprint: identity.caFingerprint, path: .existingNetwork
                     ))
                 }
                 guard !Task.isCancelled else { return }
+                // Read after the last await: the app may have left the
+                // foreground during setup, and no sign-in dials from there.
+                for index in configs.indices { configs[index].autoConnect = active }
                 try client.configureNetworks(configs: configs, highlights: [])
                 networks = configs.map(\.id)
                 return
