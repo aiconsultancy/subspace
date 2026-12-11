@@ -5,6 +5,8 @@ import Security
 /// This installation's IRC connection ID (REQ-07): 16 lower-case hexadecimal
 /// digits, made once and kept in the Keychain. It is not the API's device ID.
 enum IrcConnectionID {
+    struct Unavailable: Error {}
+
     static let account = "channels.irc.connection-id"
 
     static func loadOrCreate(backing: any KeychainItemBacking, service: String) throws -> String {
@@ -24,7 +26,7 @@ enum IrcConnectionID {
     static func generate() throws -> String {
         var bytes = [UInt8](repeating: 0, count: 8)
         guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
-            throw IrcCredentialError.Unavailable
+            throw Unavailable()
         }
         return bytes.map { String(format: "%02x", $0) }.joined()
     }

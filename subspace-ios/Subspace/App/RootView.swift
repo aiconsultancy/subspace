@@ -83,10 +83,9 @@ struct RootView: View {
             TabView(selection: $selection) {
                 ForEach(AppSection.allCases) { section in
                     Group {
-                        if section == .channels, let service = liveChannels?.service {
+                        if section == .channels, liveChannels?.service != nil {
                             // Channels brings its own split navigation.
-                            ChannelsView(service: service)
-                                .id(ObjectIdentifier(service))
+                            sectionView(for: section)
                                 .safeAreaInset(edge: .top) { pairingBanner }
                         } else {
                             NavigationStack {
@@ -127,28 +126,29 @@ struct RootView: View {
 
     @ViewBuilder
     private func sectionView(for section: AppSection) -> some View {
-        if section == .channels, let service = liveChannels?.service {
-            ChannelsView(service: service)
-                .id(ObjectIdentifier(service))
-        } else {
-            placeholderOrSettings(for: section)
-        }
-    }
-
-    @ViewBuilder
-    private func placeholderOrSettings(for section: AppSection) -> some View {
         switch section {
-        case .channels, .issues:
-            PlaceholderView(
-                section: section,
-                memberName: pairingModel.confirmedIdentity?.member.displayName,
-                pairingAvailable: pairingModel.isAvailable
-            )
+        case .channels:
+            if let service = liveChannels?.service {
+                ChannelsView(service: service)
+                    .id(ObjectIdentifier(service))
+            } else {
+                placeholder(for: section)
+            }
+        case .issues:
+            placeholder(for: section)
         case .settings:
             SettingsView(pairingModel: pairingModel)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("subspace.pane.settings")
         }
+    }
+
+    private func placeholder(for section: AppSection) -> PlaceholderView {
+        PlaceholderView(
+            section: section,
+            memberName: pairingModel.confirmedIdentity?.member.displayName,
+            pairingAvailable: pairingModel.isAvailable
+        )
     }
 }
 
