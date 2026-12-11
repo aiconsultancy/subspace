@@ -196,34 +196,40 @@ pub struct NotificationFilter {
 impl NotificationFilter {
     /// The filter as query parameters.
     pub(crate) fn query(&self) -> Vec<(String, String)> {
-        let mut query = Vec::new();
-        if !self.types.is_empty() {
-            let names: Vec<_> = self.types.iter().map(|kind| kind.name()).collect();
-            query.push(("types".into(), names.join(",")));
-        }
-        if let Some(from) = self.from {
-            query.push(("from".into(), from.name().into()));
-        }
-        if self.important {
-            query.push(("important".into(), "true".into()));
-        }
-        query
+        self.fields()
+            .into_iter()
+            .map(|(name, value)| (name.to_owned(), query_value(&value)))
+            .collect()
     }
 
     /// The filter as Mark read's body, which names only what it narrows.
     pub(crate) fn body(&self) -> serde_json::Value {
-        let mut body = serde_json::Map::new();
-        if !self.types.is_empty() {
-            let names: Vec<_> = self.types.iter().map(|kind| kind.name()).collect();
-            body.insert("types".into(), names.into());
-        }
-        if let Some(from) = self.from {
-            body.insert("from".into(), from.name().into());
-        }
-        if self.important {
-            body.insert("important".into(), true.into());
-        }
+        let fields = self.fields().into_iter();
+        let body: serde_json::Map<String, serde_json::Value> = fields
+            .map(|(name, value)| (name.to_owned(), value))
+            .collect();
         body.into()
+    }
+
+    /// What the filter narrows, by name, as the body spells it.
+    fn fields(&self) -> Vec<(&'static str, serde_json::Value)> {
+        let names: Vec<&str> = self.types.iter().map(|kind| kind.name()).collect();
+        let types = (!names.is_empty()).then(|| ("types", names.into()));
+        let from = self.from.map(|from| ("from", from.name().into()));
+        let important = self.important.then(|| ("important", true.into()));
+        [types, from, important].into_iter().flatten().collect()
+    }
+}
+
+/// A body value as a query parameter: a list joins with commas.
+fn query_value(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::Array(items) => {
+            let items: Vec<&str> = items.iter().filter_map(serde_json::Value::as_str).collect();
+            items.join(",")
+        }
+        serde_json::Value::String(text) => text.clone(),
+        other => other.to_string(),
     }
 }
 

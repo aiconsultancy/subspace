@@ -1,5 +1,6 @@
 //! Update-stream hints that notification readers follow: every issue or
-//! decision change on the stream moves the hub's count.
+//! decision change on the stream moves the hub's count, and so does each
+//! `ready`, since changes made while the stream was away send no hint.
 use std::time::{Duration, Instant};
 
 use super::decisions::HINT;
@@ -17,5 +18,22 @@ fn issue_and_decision_hints_move_the_count_that_notification_readers_follow() {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(hub.hints(), before + 2);
+    hub.stop();
+}
+
+#[test]
+fn a_reconnected_stream_moves_the_count_once_it_is_ready() {
+    let shown = Shown::new();
+    let (server, hub, peer) = live(&shown);
+    let before = hub.hints();
+    peer.close();
+    let mut next = server.peer();
+    assert_eq!(hub.hints(), before, "no hint before ready");
+    next.ready();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while hub.hints() == before && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(hub.hints(), before + 1);
     hub.stop();
 }

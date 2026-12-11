@@ -99,6 +99,9 @@ impl Session {
         self.live_since = Some(now);
         self.issue.note(state.issue_key(), now);
         self.list.note(state.list_key(), now);
+        // Changes made while the stream was away arrive as no hint, so a
+        // reader of the hints, such as the notification inbox, reads again.
+        count(state);
     }
 
     /// A decision's change touches nothing the hub holds, but it may bring

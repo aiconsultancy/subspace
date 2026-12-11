@@ -23,4 +23,10 @@ impl Hub {
     pub fn hints(&self) -> u64 {
         lock(&self.0.state).snapshot.hints
     }
+
+    /// The snapshot's scope epoch, which moves when the update stream says
+    /// access changed. Cheap: no snapshot.
+    pub fn scope_epoch(&self) -> u64 {
+        lock(&self.0.state).snapshot.scope_epoch
+    }
 }
