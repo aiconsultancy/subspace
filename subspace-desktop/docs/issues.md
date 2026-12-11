@@ -167,6 +167,15 @@ rows, the inspector and the context menu. See the
   mark (`Rows::hold`, `Rows::landed`).
 - **Right-click.** The context menu selects a row outside the selection
   without marking it read (`NotificationRow::on_menu_select`).
+- **Palette.** While the Inbox shows, `palette_commands` offers the views,
+  then the Inbox's own commands (`view/inbox/palette.rs`): Mark selected
+  read or unread (`u`), Add to or Remove from selection (`x`), Open and
+  Follow or Unfollow for a selection of one, the Unread or All, From and
+  type filters as lists, Important only and Mark N read. Each runs the
+  handler its key, menu or button runs. None of the issue list's commands
+  shows, since they would act on the list the Inbox hides. The shell's
+  Reload reads the Inbox again, and the issue lists and Activity offer
+  **Inbox** (`i`).
 - **Day groups.** Each day heading is a disclosure that folds on a click,
   or on Enter or Space once Tab reaches it. A click leaves the focus with
   the list, and `j`, `k` or the arrows from a heading give it back, so

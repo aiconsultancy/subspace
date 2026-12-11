@@ -38,7 +38,8 @@ See the [intent](intent.md), [spec](spec.md) and [tasks](tasks.md). Back to
   `ready` after a reconnect. The Inbox's scope decision has unit tests
   beside it in `inbox/watch.rs`.
 - Headless board tests in `spaces/issues/src/tests/inbox.rs`,
-  `inbox_sync.rs`, `inbox_keys.rs` and `inbox_records.rs` run against a
+  `inbox_sync.rs`, `inbox_keys.rs`, `inbox_records.rs` and
+  `inbox_palette.rs` run against a
   synthetic API:
   - rows under days, and the badge counting important unread items;
   - the badge before Issues first shows, and starting again for a new hub;
@@ -52,6 +53,8 @@ See the [intent](intent.md), [spec](spec.md) and [tasks](tasks.md). Back to
   - every record read again after a gap in the update stream, and again
     after that read fails, while the notifications stay the same;
   - the keys, and the key help without an inbox;
+  - the palette in the Inbox offering its own commands and none of the
+    issue list's, and a palette command marking the selected row;
   - a click on a day heading leaving the keys with the rows, and a heading
     Tab reached folding on Enter and Space until `j` gives the keys back;
   - a decision notification opening its decision;

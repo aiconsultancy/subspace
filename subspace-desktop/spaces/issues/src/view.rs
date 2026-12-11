@@ -9,6 +9,7 @@ pub(crate) mod issue;
 mod peek;
 mod render;
 mod shell;
+pub(crate) use inbox::palette_commands as inbox_palette;
 pub(crate) use issue::section_heading;
 pub(crate) use render::shows_list_search;
 pub(crate) mod lanes;

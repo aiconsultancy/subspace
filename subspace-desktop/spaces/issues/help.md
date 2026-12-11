@@ -135,6 +135,11 @@ selects the row without marking it read. For an issue, the
 footer also offers **Unfollow** or **Follow**: unfollowing stops comments
 and state changes, while mentions and assignments still reach you.
 
+While the Inbox shows, the command palette offers the same actions: mark
+the selection read or unread, add a row to the selection, **Open**,
+**Follow** or **Unfollow**, the filters and **Mark N read**. From the issue
+lists, choose **Inbox** in the palette to open it.
+
 The inbox is read again when you return to Issues, when you reload, after
 you mark or follow something, when issues or decisions change elsewhere or
 the connection comes back, and every few minutes. The Issues tab's badge

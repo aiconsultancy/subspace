@@ -42,12 +42,7 @@ fn commands(issues: &Issues, id: &str, weak: &WeakEntity<Issues>) -> GroupedMenu
 /// Mark read while any of the selection is unread, else Mark unread; the
 /// count once there are several.
 fn mark(issues: &Issues, chosen: &[String], weak: &WeakEntity<Issues>) -> MenuCommand {
-    let unread = chosen.iter().any(|id| {
-        issues
-            .inbox
-            .notification(id)
-            .is_some_and(|item| !item.is_read)
-    });
+    let unread = issues.inbox_mark_reads(chosen);
     let (verb, icon) = if unread {
         ("read", IconName::MailOpen)
     } else {
@@ -64,14 +59,19 @@ fn mark(issues: &Issues, chosen: &[String], weak: &WeakEntity<Issues>) -> MenuCo
     .key(ToggleRead)
 }
 
-fn selection(issues: &Issues, id: &str, weak: &WeakEntity<Issues>) -> MenuCommand {
-    let inbox = &issues.inbox;
-    let label = if inbox.selection.checking() && inbox.selection.contains(id) {
+/// Whether the row joins the selection or leaves it.
+pub(super) fn selection_label(issues: &Issues, id: &str) -> &'static str {
+    let selection = &issues.inbox.selection;
+    if selection.checking() && selection.contains(id) {
         "Remove from selection"
     } else {
         "Add to selection"
-    };
-    let (weak, id) = (weak.clone(), id.to_owned());
+    }
+}
+
+fn selection(issues: &Issues, id: &str, weak: &WeakEntity<Issues>) -> MenuCommand {
+    let (weak, label) = (weak.clone(), selection_label(issues, id));
+    let id = id.to_owned();
     MenuCommand::new(
         MenuGroup::View,
         label,
@@ -83,17 +83,22 @@ fn selection(issues: &Issues, id: &str, weak: &WeakEntity<Issues>) -> MenuComman
     .key(ToggleCheck)
 }
 
-fn open(issues: &Issues, id: &str, weak: &WeakEntity<Issues>) -> MenuCommand {
+/// Open, with the record's identifier once it is read.
+pub(super) fn open_label(issues: &Issues, id: &str) -> String {
     let reference = issues
         .inbox
         .notification(id)
         .map(|item| issues.inbox.records.reference(item))
         .filter(|reference| !reference.is_empty());
-    let label = reference.map_or_else(
+    reference.map_or_else(
         || "Open".to_owned(),
         |reference| format!("Open {reference}"),
-    );
-    let (weak, id) = (weak.clone(), id.to_owned());
+    )
+}
+
+fn open(issues: &Issues, id: &str, weak: &WeakEntity<Issues>) -> MenuCommand {
+    let (weak, label) = (weak.clone(), open_label(issues, id));
+    let id = id.to_owned();
     MenuCommand::new(
         MenuGroup::Open,
         label,
@@ -105,8 +110,17 @@ fn open(issues: &Issues, id: &str, weak: &WeakEntity<Issues>) -> MenuCommand {
     .key(Activate)
 }
 
-/// Follow or Unfollow the issue, once its detail says which applies.
-fn follow(issues: &Issues, id: &str, weak: &WeakEntity<Issues>) -> Option<MenuCommand> {
+/// Follow or Unfollow a row's issue: what it says, its glyph, the issue and
+/// whether it follows.
+pub(super) struct FollowChoice {
+    pub(super) label: String,
+    pub(super) icon: IconName,
+    pub(super) issue: String,
+    pub(super) follow: bool,
+}
+
+/// Follow or Unfollow the row's issue, once its detail says which applies.
+pub(super) fn follow_for(issues: &Issues, id: &str) -> Option<FollowChoice> {
     let item = issues.inbox.notification(id)?;
     let Some(Target::Issue(issue)) = Target::of(item) else {
         return None;
@@ -117,12 +131,26 @@ fn follow(issues: &Issues, id: &str, weak: &WeakEntity<Issues>) -> Option<MenuCo
         .records
         .get(&Target::Issue(issue.clone()))
         .and_then(Record::identifier)
-        .unwrap_or_default()
-        .to_owned();
+        .unwrap_or_default();
+    Some(FollowChoice {
+        label: format!("{verb} {reference}").trim_end().to_owned(),
+        icon,
+        issue,
+        follow,
+    })
+}
+
+fn follow(issues: &Issues, id: &str, weak: &WeakEntity<Issues>) -> Option<MenuCommand> {
+    let FollowChoice {
+        label,
+        icon,
+        issue,
+        follow,
+    } = follow_for(issues, id)?;
     let weak = weak.clone();
     Some(MenuCommand::new(
         MenuGroup::Act,
-        format!("{verb} {reference}").trim_end().to_owned(),
+        label,
         icon,
         move |_, cx| {
             _ = weak.update(cx, |this, cx| {

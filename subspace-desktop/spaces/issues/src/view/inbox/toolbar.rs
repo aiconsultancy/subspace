@@ -22,14 +22,14 @@ use crate::Issues;
 const CHIPS_MIN_PANE_PX: f32 = 720.;
 const TYPES_ANCHOR: &str = "issues-inbox-types";
 /// The Types menu's value for every type.
-const ALL_TYPES: &str = "all";
-/// The Unread and All segments, in order.
-const SHOWN: [Shown; 2] = [Shown::Unread, Shown::All];
-/// The From segments, in order: everyone, people, agents.
-const FROM: [Option<NotificationFrom>; 3] = [
-    None,
-    Some(NotificationFrom::People),
-    Some(NotificationFrom::Agents),
+pub(super) const ALL_TYPES: &str = "all";
+/// The Unread and All segments, in order, with their names.
+pub(super) const SHOWN: [(Shown, &str); 2] = [(Shown::Unread, "Unread"), (Shown::All, "All")];
+/// The From segments, in order, with their names: everyone, people, agents.
+pub(super) const FROM: [(Option<NotificationFrom>, &str); 3] = [
+    (None, "All"),
+    (Some(NotificationFrom::People), "People"),
+    (Some(NotificationFrom::Agents), "Agents"),
 ];
 
 /// The Inbox toolbar, after what the hidden navigator would hold.
@@ -59,15 +59,18 @@ pub(in crate::view) fn toolbar(
 fn shown(issues: &Issues, tokens: &Tokens, cx: &mut Context<Issues>) -> AnyElement {
     let selected = SHOWN
         .iter()
-        .position(|shown| *shown == issues.inbox.filter.shown);
+        .position(|(shown, _)| *shown == issues.inbox.filter.shown);
     let weak = cx.weak_entity();
     segmented::control(
         "issues-inbox-shown",
-        [Segment::new("Unread"), Segment::new("All")],
+        SHOWN.map(|(_, name)| Segment::new(name)),
         selected,
         tokens,
         move |index, _, _, cx| {
-            let shown = SHOWN.get(index).copied().unwrap_or_default();
+            let shown = SHOWN
+                .get(index)
+                .map(|(shown, _)| *shown)
+                .unwrap_or_default();
             _ = weak.update(cx, |this, cx| this.set_inbox_shown(shown, cx));
         },
     )
@@ -77,19 +80,20 @@ fn shown(issues: &Issues, tokens: &Tokens, cx: &mut Context<Issues>) -> AnyEleme
 fn from(issues: &Issues, tokens: &Tokens, cx: &mut Context<Issues>) -> AnyElement {
     let selected = FROM
         .iter()
-        .position(|from| *from == issues.inbox.filter.from);
+        .position(|(from, _)| *from == issues.inbox.filter.from);
     let weak = cx.weak_entity();
+    let segments = FROM.map(|(from, name)| match from {
+        Some(NotificationFrom::People) => Segment::new(name).icon(IconName::Users),
+        Some(NotificationFrom::Agents) => Segment::new(name).icon(IconName::Bot),
+        None => Segment::new(name),
+    });
     let control = segmented::control(
         "issues-inbox-from",
-        [
-            Segment::new("All"),
-            Segment::new("People").icon(IconName::Users),
-            Segment::new("Agents").icon(IconName::Bot),
-        ],
+        segments,
         selected,
         tokens,
         move |index, _, _, cx| {
-            let from = FROM.get(index).copied().flatten();
+            let from = FROM.get(index).and_then(|(from, _)| *from);
             _ = weak.update(cx, |this, cx| this.set_inbox_from(from, cx));
         },
     );
@@ -148,7 +152,8 @@ fn chip_button(
     .into_any_element()
 }
 
-fn chip_count(issues: &Issues, chip: Chip) -> usize {
+/// A type's unread count under the other filters.
+pub(super) fn chip_count(issues: &Issues, chip: Chip) -> usize {
     let filter = &issues.inbox.filter;
     issues
         .inbox
@@ -224,20 +229,25 @@ fn open_types(issues: &mut Issues, window: &mut Window, cx: &mut Context<Issues>
 }
 
 /// A picked type turns its chip on or off; All types clears them.
-fn pick_type(issues: &mut Issues, value: &str, cx: &mut Context<Issues>) {
+pub(super) fn pick_type(issues: &mut Issues, value: &str, cx: &mut Context<Issues>) {
     match Chip::ALL.into_iter().find(|chip| chip.label() == value) {
         Some(chip) => issues.toggle_inbox_chip(chip, cx),
         None => issues.clear_inbox_chips(cx),
     }
 }
 
-/// Mark N read: every unread notification the filters match.
-fn mark_matching(issues: &Issues, cx: &mut Context<Issues>) -> AnyElement {
+/// How many unread notifications the filters match: Mark N read's N.
+pub(super) fn matching_count(issues: &Issues) -> usize {
     let inbox = &issues.inbox;
-    let count = inbox
+    inbox
         .counts
         .as_ref()
-        .map_or(0, |counts| counts.matching(&inbox.filter));
+        .map_or(0, |counts| counts.matching(&inbox.filter))
+}
+
+/// Mark N read: every unread notification the filters match.
+fn mark_matching(issues: &Issues, cx: &mut Context<Issues>) -> AnyElement {
+    let count = matching_count(issues);
     let (label, tooltip) = if count == 0 {
         (
             "Mark read".to_owned(),

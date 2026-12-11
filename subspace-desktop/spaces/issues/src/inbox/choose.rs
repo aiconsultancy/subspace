@@ -84,12 +84,18 @@ impl Issues {
     /// `u`: the selection is read, or unread when all of it is read already.
     pub(crate) fn toggle_inbox_read(&mut self, cx: &mut Context<Self>) {
         let ids = self.chosen_inbox_ids();
-        let unread = ids.iter().any(|id| {
+        let read = self.inbox_mark_reads(&ids);
+        self.mark_inbox(ids, read, cx);
+    }
+
+    /// Whether marking `ids` reads them: while any of them is unread.
+    /// Otherwise it marks them unread.
+    pub(crate) fn inbox_mark_reads(&self, ids: &[String]) -> bool {
+        ids.iter().any(|id| {
             self.inbox
                 .notification(id)
                 .is_some_and(|item| !item.is_read)
-        });
-        self.mark_inbox(ids, unread, cx);
+        })
     }
 
     /// The selected rows, in list order.

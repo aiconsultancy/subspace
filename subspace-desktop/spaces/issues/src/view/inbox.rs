@@ -4,6 +4,7 @@
 
 mod inspector;
 mod menu;
+mod palette;
 mod toolbar;
 
 use gpui_kit::component::v_flex;
@@ -23,6 +24,7 @@ use crate::Issues;
 use crate::inbox::{self, PAGE, keys};
 
 pub(super) use inspector::inspector;
+pub(crate) use palette::commands as palette_commands;
 pub(super) use toolbar::toolbar;
 
 /// The Inbox list, or the state that stands in for it.

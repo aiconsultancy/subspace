@@ -133,12 +133,15 @@ Layout and UI
       navigator row's `badge::attention` leads it with a red `@` while a
       mention or an assignment waits. `busy` follows the Inbox's loading
       while it shows.
-- [ ] Palette commands: not done. The shell's Reload reads the Inbox
-      again. None of these has a palette command: `i`, Unread or All,
-      From, Important only, the type chips, Mark N read, and the row
-      menu's Mark read or unread, Add to selection, Open and Follow. While
-      the Inbox shows, the palette lists the issue list's commands, and
-      Open issue, Copy title and Copy id act on the list's selected issue.
+- [x] Palette commands: while the Inbox shows, the palette offers the
+      views, then the Inbox's own commands (`view/inbox/palette.rs`): Mark
+      selected read or unread, Add to or Remove from selection, Open and
+      Follow or Unfollow for a selection of one, Show unread or all…,
+      Filter sender…, Filter types…, Important only and Mark N read. Each
+      runs the handler its key, menu or button runs. None of the issue
+      list's commands shows, since they would act on the list the Inbox
+      hides. The shell's Reload reads the Inbox again, and the issue lists
+      and Activity offer Inbox (`i`). Tests: `tests/inbox_palette.rs`.
 - [x] Own keys: `i` is bound in `view_keys(ID)`. Shift+`j`, Shift+`k`, `x`
       and `u` are bound in `view_keys("IssuesInbox")`, the Inbox list's key
       context. `j`, `k`, the arrows, Enter and Esc reach the list through
@@ -264,7 +267,8 @@ Testing and evidence
 - [x] Pure logic and headless tests: `subspace-issues-core::inbox` with
       `tests/inbox_marks.rs`; the scope decision's unit tests in
       `inbox/watch.rs`; headless board tests in `tests/inbox.rs`,
-      `inbox_sync.rs`, `inbox_keys.rs` and `inbox_records.rs` against a
+      `inbox_sync.rs`, `inbox_keys.rs`, `inbox_records.rs` and
+      `inbox_palette.rs` against a
       synthetic API; the client's route tests; and the Framework's
       component tests for the rows, the day heading and the badge.
       [Delivery](delivery.md) lists them under Verification.
