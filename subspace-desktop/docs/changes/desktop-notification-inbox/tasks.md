@@ -62,6 +62,8 @@ passed; [delivery](delivery.md) says how each was checked.
 - [x] A list read asked for before a mark landed keeps the mark.
 - [x] Coming back to the Inbox reads every loaded page again in place and
       keeps the selection; a fresh Inbox or new filters read the first page.
+- [x] New filters drop the rows read under the old ones, the selection and
+      the next page's cursor, whichever read lands first.
 - [x] After a gap in the update stream every record is read again, and a
       record that may have changed is tried again until a read of it lands.
 

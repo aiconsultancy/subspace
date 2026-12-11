@@ -34,8 +34,8 @@ See the [intent](intent.md), [spec](spec.md) and [tasks](tasks.md). Back to
 
 - `subspace-issues-core` tests cover filters and chips, counts, day groups,
   paging, the read rows Unread keeps (taking the service's read state when
-  listed, unless the read may predate a mark made here), the service's
-  order by id, and selection.
+  listed, unless the read may predate a mark made here) and drops for new
+  filters, the service's order by id, and selection.
 - `subspace-api-client` tests cover the notification routes, counts, marking,
   following, capabilities and the update-stream hints, including a hint on
   `ready` after a reconnect. The Inbox's scope decision has unit tests
@@ -55,6 +55,8 @@ See the [intent](intent.md), [spec](spec.md) and [tasks](tasks.md). Back to
   - coming back from another view keeping every loaded page and the
     selection, and reading only the first page when the filters changed
     before it landed;
+  - new filters listing no row read under the old ones, with no
+    selection, when a hint's read lands before theirs;
   - a decision record read again after a failure, and opening it saying so;
   - every record read again after a gap in the update stream, and again
     after that read fails, while the notifications stay the same;

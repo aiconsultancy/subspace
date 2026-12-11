@@ -171,7 +171,10 @@ rows, the inspector and the context menu. See the
   filters change or Refresh reads again, so the list does not jump. Its
   read state is the service's whenever a read lists it, unless the read
   was asked for before a mark made here landed: then the row keeps the
-  mark (`Rows::hold`, `Rows::landed`).
+  mark (`Rows::hold`, `Rows::landed`). New filters keep nothing of the old
+  ones: rows read under them, the selection and the next page's cursor go
+  (`Rows::change_filters`), so no read, whichever lands first, lists a row
+  the new filters do not match.
 - **Right-click.** The context menu selects a row outside the selection
   without marking it read (`NotificationRow::on_menu_select`).
 - **Palette.** While the Inbox shows, `palette_commands` offers the views,

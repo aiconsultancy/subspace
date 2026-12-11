@@ -125,7 +125,8 @@ again.
 
 Click a row to see its issue or decision in the inspector and mark it
 read. In **Unread** the row stays until you change the filters or reload,
-so the list does not move under you. Double-click it, press Enter or choose
+so the list does not move under you. Changing the filters clears the
+selection. Double-click it, press Enter or choose
 **Open** to open the issue beside the Inbox, or the decision in Decisions.
 Command-click (Ctrl-click elsewhere), Shift-click, the check box on a row,
 or `x` choose several; the inspector then shows how many, how many are

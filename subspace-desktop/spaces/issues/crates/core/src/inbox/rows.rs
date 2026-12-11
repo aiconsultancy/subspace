@@ -75,6 +75,13 @@ impl Rows {
         sort(&mut self.items);
     }
 
+    /// The filters changed: no row read here under the old ones is kept, so
+    /// no read for the new ones, whichever lands first, lists a row they do
+    /// not match. The rows show until a read for the new filters lands.
+    pub fn change_filters(&mut self) {
+        self.pinned.clear();
+    }
+
     /// The list read again for the same filters. A row read here stays
     /// listed even when the read no longer lists it, as Unread no longer
     /// does; when the read lists it, the read's state wins.

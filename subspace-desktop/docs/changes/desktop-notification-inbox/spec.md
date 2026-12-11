@@ -79,6 +79,9 @@ added here because the build needs it, with the reason. The Issues guide's
   Refresh reads again [D]; its read state is the service's whenever a read
   lists it, unless the read was asked for before a mark made here landed
   [S: changes made elsewhere; a read on its way does not undo a mark].
+- New filters keep nothing of the old ones: rows read under them, the
+  selection and the next page's cursor go, so no read lists a row the new
+  filters do not match, whichever lands first [S: overlapping reads].
 - Double-click, Enter or the inspector's **Open** opens an issue as a tab
   beside Inbox, or a decision through the `decisions::OpenDecision`
   contract; without a Space that answers it, a toast says Decisions is

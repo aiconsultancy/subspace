@@ -200,8 +200,9 @@ impl Issues {
         );
     }
 
-    /// New filters list from their first page; rows read under the old ones
-    /// leave Unread.
+    /// New filters list from their first page. Nothing of the old ones
+    /// stays: rows read under them leave Unread, and the selection and the
+    /// next page's cursor go, whichever read lands first.
     fn change_inbox_filter(
         &mut self,
         change: impl FnOnce(&mut InboxFilter),
@@ -210,6 +211,9 @@ impl Issues {
         let before = self.inbox.filter.clone();
         change(&mut self.inbox.filter);
         if self.inbox.filter != before {
+            self.inbox.rows.change_filters();
+            self.inbox.selection.clear();
+            self.inbox.next = None;
             // Not read for these filters yet: reopening reads their first page.
             self.inbox.refreshed = None;
             self.inbox.scroll.scroll_to_item(0);

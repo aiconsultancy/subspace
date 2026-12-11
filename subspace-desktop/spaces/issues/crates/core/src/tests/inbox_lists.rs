@@ -99,6 +99,24 @@ fn rows_no_longer_listed_leave_the_selection() {
 }
 
 #[test]
+fn new_filters_keep_no_row_read_under_the_old_ones() {
+    let mut rows = Rows::default();
+    let at = "2026-12-10T08:00:00Z";
+    rows.start(vec![notification("n-1", "mentioned", "human", at, false)]);
+    rows.mark(&order(&["n-1"]), true);
+    rows.change_filters();
+    // A read for the new filters that does not list the row drops it.
+    rows.refresh(vec![notification(
+        "n-2",
+        "issueCommentAdded",
+        "agent",
+        at,
+        false,
+    )]);
+    assert_eq!(rows.ids(), ["n-2"]);
+}
+
+#[test]
 fn a_row_read_in_unread_stays_until_the_filters_change() {
     let mut rows = Rows::default();
     rows.start(vec![
