@@ -1280,20 +1280,6 @@ final class PairingModelTests: XCTestCase {
         XCTAssertFalse(model.isPaired)
     }
 
-    // MARK: - Unwired builds
-
-    func testUnwiredServiceGatesPairingOff() async throws {
-        let store = InMemoryPairingIdentityStore()
-        let model = PairingModel(service: UnwiredPairingService(), store: store)
-
-        XCTAssertFalse(model.isAvailable)
-        await model.openLink(makeLink())
-        await model.restoreOnLaunch()
-
-        XCTAssertEqual(model.state, .unpaired(notice: nil))
-        XCTAssertNil(try store.loadPendingRecord())
-    }
-
     // MARK: - Promotion (REQ-04)
 
     func testConfirmedIdentityWriteFailureKeepsRecoveryStateAndPreviousKey() async throws {

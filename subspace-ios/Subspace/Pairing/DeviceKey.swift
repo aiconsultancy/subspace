@@ -10,6 +10,12 @@ final class DeviceKey: DeviceKeySigner, @unchecked Sendable {
         self.key = key
     }
 
+    /// The Keychain tag of a stored `DeviceKeyMaterial.keyReference`: its UTF-8 bytes. Every
+    /// service that signs as a paired identity loads its key with this tag.
+    static func tag(forReference reference: String) -> Data {
+        Data(reference.utf8)
+    }
+
     /// Creates a new identity under a caller-chosen unique Keychain tag.
     /// Never replace a pending identity whose redemption outcome is unknown.
     static func create(tag: Data) throws -> DeviceKey {
@@ -73,6 +79,22 @@ final class DeviceKey: DeviceKeySigner, @unchecked Sendable {
             throw DeviceKeyError.Unavailable
         }
         return DeviceKey(key: item as! SecKey)
+    }
+
+    /// Deletes the key under `tag`. A key that no longer exists counts as deleted.
+    static func delete(tag: Data) throws {
+        guard !tag.isEmpty else {
+            throw DeviceKeyError.Unavailable
+        }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassKey,
+            kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
+            kSecAttrApplicationTag as String: tag,
+        ]
+        let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw DeviceKeyError.Unavailable
+        }
     }
 
     func publicKey() throws -> Data {

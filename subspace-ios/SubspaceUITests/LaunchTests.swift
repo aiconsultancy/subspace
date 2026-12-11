@@ -1,10 +1,14 @@
 import XCTest
 
 final class LaunchTests: XCTestCase {
-    func testLaunchShowsChannelsTab() {
+    /// The unsigned simulator build has no Keychain entitlement, so the live store cannot be read
+    /// there and the app fails closed with its storage error; a signed build offers Paste link.
+    func testLiveLaunchShowsThePairingScreenWhenUnpaired() {
         let app = XCUIApplication()
         app.launch()
-        XCTAssertTrue(app.staticTexts["Channels"].firstMatch.waitForExistence(timeout: 5))
+        let paste = app.buttons["pairing.pasteLinkButton"]
+        let storageError = app.buttons["pairing.retryStorageButton"]
+        XCTAssertTrue(paste.waitForExistence(timeout: 5) || storageError.exists)
         XCTAssertFalse(app.descendants(matching: .any)["subspace.fixture-mode"].exists)
     }
 

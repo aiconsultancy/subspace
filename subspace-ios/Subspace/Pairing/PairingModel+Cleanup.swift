@@ -71,6 +71,41 @@ extension PairingModel {
         )
     }
 
+    static let revokedNotice = PairingNotice(
+        kind: .error,
+        message: "This device has been revoked. Pair again with a new invite link to continue."
+    )
+
+    /// Asks the API with a signed `GET /api/v1/me` whether the confirmed identity still stands
+    /// (REQ-09). Only its device-revoked answer removes the identity, its keys and any pending
+    /// attempt; a 401, a certificate or network failure, or anything else keeps them all. Runs on
+    /// launch; a service that hears of a revocation calls it rather than wiping by itself.
+    func checkConfirmedIdentity() async {
+        guard case .paired(let identity) = state, !isBusy, pendingCleanup == nil else {
+            return
+        }
+        guard case .deviceRevoked = await service.checkIdentity(identity) else { return }
+        // Anything that started while the check waited owns the state; the next check decides.
+        guard case .paired(identity) = state, !isBusy, pendingCleanup == nil else {
+            return
+        }
+        isUnpairing = true
+        defer { isUnpairing = false }
+        linkAwaitingApproval = nil
+        transientBanner = nil
+        if let record = try? store.loadPendingRecord() {
+            markPendingRecord(record.identity.deviceKey.keyReference, concluded: .revoked, token: nil)
+        }
+        await runCleanup(
+            PendingCleanup(
+                scope: .everything,
+                references: [],
+                notice: Self.revokedNotice,
+                advice: "The deployment revoked this device."
+            )
+        )
+    }
+
     /// Asks the API to revoke the device when reachable, then wipes local state either way (REQ-09).
     @discardableResult
     func unpair() async -> UnpairOutcome {

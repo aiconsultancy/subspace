@@ -52,7 +52,7 @@ final class LiveChannels {
                 DeviceChannelsAccount(issues: try IssuesClient(
                     origin: identity.api,
                     caFingerprint: identity.caFingerprint,
-                    signer: DeviceKey.load(tag: Data(identity.deviceKey.keyReference.utf8)),
+                    signer: DeviceKey.load(tag: DeviceKey.tag(forReference: identity.deviceKey.keyReference)),
                     certificate: identity.deviceKey.certificate,
                     audience: identity.tokenProfile.audience
                 ))

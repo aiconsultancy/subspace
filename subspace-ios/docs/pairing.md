@@ -16,7 +16,9 @@ enforced deadline. Route values are not exposed through the FFI yet.
 
 `PairingApi` and the Swift `pairingProfile`, `pairingRedeem` and
 `pairingConfirm` wrappers make single-attempt requests. Each reply contains the
-API's `Date` header when present, plus a typed outcome. The client carries no
+API's `Date` header when present, plus a typed outcome. `PairingApi.forOrigin`
+builds the client from an HTTPS API origin and optional root pin: a link's, or
+a stored identity's for its signed `GET /api/v1/me` checks. The client carries no
 invite: redemption receives the opaque `PairingSecrets` separately and checks
 that it names the same API and trust pin. A cancelled redemption may still have
 committed, so the pending identity is kept and confirmed. The Rust core does not
@@ -33,15 +35,47 @@ retry or manage the lifecycle budget; `PairingModel` does.
   root mismatch, and anything else that stops a connection is a network
   failure. `FakePairingService` drives unit tests,
   previews and simulator smoke tests with scripted outcomes.
-- Until the service is wired to the core, the app uses
-  `UnwiredPairingService`, which reports itself unavailable: the app then shows
-  its shell without a pairing screen and ignores pairing links. The fake
-  service, the in-memory store and the fixture pasteboard exist only in Debug
-  builds; `FixtureEnvironment` (`--uitesting-fixture`) wires them for smoke and
-  capture tests. `PairingFixture` selects a scenario from
-  `SUBSPACE_PAIRING_FIXTURE` (`slow-profile`, `recovery`, `certificate`,
-  `paired`, `paired-refusing`, `paired-pending` or `storage-error`; unpaired by
-  default) against the fictional `api.example.test`.
+- `CorePairingService` (`Subspace/Pairing/CorePairingService.swift`) is the
+  production service, wired in `AppEnvironment.live()`. It builds a
+  `PairingApi` from the link's origin and pin (or the stored identity's), and
+  keeps device keys in a `DeviceKeyVault`: `SecureEnclaveKeyVault` creates them
+  in the Secure Enclave, or in the Keychain on the simulator. A key reference is
+  `subspace.device.<UUID>`, and its Keychain application tag is the reference's
+  UTF-8 bytes (`DeviceKey.tag(forReference:)`); every service that signs as the
+  paired identity loads its key with that tag. A key whose certificate fails or
+  whose creation is cancelled is deleted before `createDeviceKey` throws.
+- The service maps the core's outcomes for the model: a refusal is a definite
+  refusal, `pairing-invite-unusable` and `device-revoked` keep their meaning,
+  and only the missing root and root mismatch are certificate errors. A proxy
+  challenge, any other transport failure and a link mismatch (nothing was sent)
+  are unknown. A `GET /api/v1/me` 401 is `unauthorisedWithCheckedToken` only
+  when the `Date` header shows the device clock agreed with the API's: at most
+  5 seconds ahead (the API's tolerance for a token's issue time) and less than
+  60 seconds behind (the token lives 120 seconds). Without a strict IMF-fixdate
+  header, or when the device clock stepped back during the call, it stays a
+  plain 401.
+- On launch the model checks a confirmed identity with a signed
+  `GET /api/v1/me`. Only its `device-revoked` answer removes the identity, its
+  keys and any pending attempt and returns to pairing; every other answer keeps
+  them. A service that hears of a revocation calls `checkConfirmedIdentity()`
+  rather than wiping by itself. The core has no call yet that revokes the
+  current device, so **Unpair** removes local data and asks the member to
+  revoke the device from Desktop.
+- The fake service, the in-memory store and vault, the scripted core client and
+  the fixture pasteboard exist only in Debug builds; `FixtureEnvironment`
+  (`--uitesting-fixture`) wires them for smoke, acceptance and capture tests.
+  `PairingFixture` selects a scenario from `SUBSPACE_PAIRING_FIXTURE`
+  (`slow-profile`, `recovery`, `certificate`, `paired`, `paired-refusing`,
+  `paired-pending` or `storage-error`; unpaired by default) against the
+  fictional `api.example.test`. The `core-*` scenarios in `PairingCoreFixture`
+  (`core-used-invite`, `core-missing-root`, `core-lost-response`,
+  `core-early-me-401`, `core-resume-pending` and `core-revoked`) run
+  `CorePairingService` over a scripted `PairingApi` and software keys.
+- The unsigned simulator builds (`CODE_SIGNING_ALLOWED=NO`) have no Keychain
+  entitlement: unit tests use the in-memory vault, and the live app on such a
+  build cannot read its store, so it fails closed with the storage error.
+  Secure Enclave keys, their deletion, the Keychain store across a restart and
+  live pairing against a deployment need a signed build on a device (task 14).
 - `PairingIdentityStore` (`Subspace/Pairing/PairingIdentityStore.swift`) wraps
   device-only Keychain storage (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`)
   for the confirmed identity, the pending record (the pending identity and its

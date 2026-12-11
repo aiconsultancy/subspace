@@ -44,12 +44,8 @@ struct SettingsView: View {
                 }
             } else {
                 Section {
-                    Text(
-                        pairingModel.isAvailable
-                            ? "This device is not paired."
-                            : "Pairing is not available in this build yet."
-                    )
-                    .foregroundStyle(.secondary)
+                    Text("This device is not paired.")
+                        .foregroundStyle(.secondary)
                 }
             }
         }

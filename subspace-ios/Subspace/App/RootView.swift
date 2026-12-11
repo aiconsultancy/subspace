@@ -28,10 +28,7 @@ struct RootView: View {
 
     @ViewBuilder private var pairingGate: some View {
         Group {
-            // While pairing is unwired, show the shell rather than a pairing screen that always fails.
-            if pairingModel.isPaired || !pairingModel.isAvailable
-                || (pairingModel.replacedIdentity != nil && !showsPendingPairing)
-            {
+            if pairingModel.isPaired || (pairingModel.replacedIdentity != nil && !showsPendingPairing) {
                 pairedShell
             } else {
                 PairingView(
@@ -146,8 +143,7 @@ struct RootView: View {
     private func placeholder(for section: AppSection) -> PlaceholderView {
         PlaceholderView(
             section: section,
-            memberName: pairingModel.confirmedIdentity?.member.displayName,
-            pairingAvailable: pairingModel.isAvailable
+            memberName: pairingModel.confirmedIdentity?.member.displayName
         )
     }
 }
@@ -155,7 +151,6 @@ struct RootView: View {
 private struct PlaceholderView: View {
     let section: AppSection
     let memberName: String?
-    let pairingAvailable: Bool
 
     var body: some View {
         ContentUnavailableView(
@@ -171,6 +166,6 @@ private struct PlaceholderView: View {
         if let memberName {
             return "Signed in as \(memberName)"
         }
-        return pairingAvailable ? "Not paired yet" : "Pairing is not available in this build yet."
+        return "Not paired yet"
     }
 }
