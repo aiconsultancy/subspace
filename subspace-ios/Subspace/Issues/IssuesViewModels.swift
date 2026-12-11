@@ -164,6 +164,10 @@ public final class IssuesListViewModel {
             }
         )
         created.onDeviceRevoked = { [weak self] in self?.handleDeviceRevoked() }
+        created.onAccessLost = { [weak self] failure in
+            guard self?.accessGeneration == generation else { return }
+            self?.evictIssue(issueId, failure: failure)
+        }
         activeDetailViewModelStorage = created
         detailViewModelsById[issueId] = created
         return created
@@ -304,9 +308,8 @@ public final class IssuesListViewModel {
             {
                 groups[targetIndex].more = .unread
             }
-        } catch let error as IssueServiceError where error == .failure(.deviceRevoked) {
-            handleDeviceRevoked()
         } catch {
+            if handleAccountFailureIfNeeded(error) { return }
             guard revision == listRevision else { return }
             if let targetIndex = groups.firstIndex(where: { $0.key == groupKey }) {
                 groups[targetIndex].more = .failed
@@ -349,9 +352,8 @@ public final class IssuesListViewModel {
             if let targetIndex = groups.firstIndex(where: { $0.key == groupKey }) {
                 groups[targetIndex].more = group.rows.isEmpty ? .unread : .available
             }
-        } catch let error as IssueServiceError where error == .failure(.deviceRevoked) {
-            handleDeviceRevoked()
         } catch {
+            if handleAccountFailureIfNeeded(error) { return }
             guard revision == listRevision else { return }
             if let targetIndex = groups.firstIndex(where: { $0.key == groupKey }) {
                 groups[targetIndex].more = .failed
@@ -513,13 +515,12 @@ public final class IssuesListViewModel {
                 )
                 guard !Task.isCancelled, quickJumpQuery == query, generation == accessGeneration else { return }
                 quickJumpRemoteMatches = response.groups.flatMap(\.rows)
-            } catch IssueServiceError.failure(.deviceRevoked) {
-                handleDeviceRevoked()
-            } catch {
-                if !Task.isCancelled, quickJumpQuery == query {
-                    quickJumpRemoteMatches = nil
-                }
+        } catch {
+            if handleAccountFailureIfNeeded(error) { return }
+            if !Task.isCancelled, quickJumpQuery == query {
+                quickJumpRemoteMatches = nil
             }
+        }
         }
         quickJumpTask = task
         await task.value
@@ -642,13 +643,27 @@ public final class IssuesListViewModel {
         }
     }
 
-    private func evictIssue(_ issueID: String) {
+    private func evictIssue(_ issueID: String, failure: IssueFailure = .forbidden) {
         cachedDetailsById.removeValue(forKey: issueID)
-        detailViewModelsById.removeValue(forKey: issueID)?.invalidateAccess()
+        detailViewModelsById.removeValue(forKey: issueID)?.invalidateAccess(failure: failure)
         removeRowFromGroups(issueId: issueID)
         quickJumpRemoteMatches?.removeAll { $0.id == issueID }
         if selectedIssueID == issueID { selectedIssueID = nil }
         if activeDetailViewModelStorage?.issueId == issueID { activeDetailViewModelStorage = nil }
+    }
+
+    private func handleAccountFailureIfNeeded(_ error: Error) -> Bool {
+        guard let serviceError = error as? IssueServiceError else { return false }
+        switch serviceError {
+        case .failure(.deviceRevoked):
+            handleDeviceRevoked()
+            return true
+        case .failure(.forbidden):
+            teardownAccountAccess(failure: .forbidden)
+            return true
+        default:
+            return false
+        }
     }
 
     private func removeRow(at rowIndex: Int, inGroupAt groupIndex: Int) {

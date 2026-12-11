@@ -30,6 +30,7 @@ public final class IssueDetailViewModel {
     private var accessGeneration = 0
     public var onIssueUpdated: ((IssueDetail) -> Void)?
     var onDeviceRevoked: (() -> Void)?
+    var onAccessLost: ((IssueFailure) -> Void)?
 
     public init(
         issueId: String,
@@ -588,6 +589,9 @@ public final class IssueDetailViewModel {
 
         if (failure == .network || failure == .offline) && detail != nil {
             status = .failed(.offline)
+        } else if failure == .forbidden || failure == .notFound {
+            invalidateAccess(failure: failure)
+            onAccessLost?(failure)
         } else {
             detail = nil
             status = .failed(failure)

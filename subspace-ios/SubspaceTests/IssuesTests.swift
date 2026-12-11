@@ -1465,4 +1465,69 @@ final class IssuesTests: XCTestCase {
         XCTAssertTrue(compactPath.isEmpty)
         XCTAssertEqual(service.readCallCount, readsBefore)
     }
+
+    func testDetailReadForbiddenOrNotFoundInvalidatesAndEvictsFromList() async {
+        let service = FakeIssuesService.sample()
+        let viewModel = IssuesListViewModel(service: service, tab: .all)
+        await viewModel.load()
+        viewModel.selectedIssueID = "issue-sub-101"
+
+        let detailVM = viewModel.detailViewModel(for: "issue-sub-101")
+        await detailVM.load()
+        detailVM.draftTitle = "Unsent title"
+        detailVM.commentDraft = "Unsent comment"
+
+        service.setNextReadFailure(.forbidden)
+        await detailVM.load()
+
+        XCTAssertNil(detailVM.detail)
+        XCTAssertEqual(detailVM.status, .failed(.forbidden))
+        XCTAssertTrue(detailVM.draftTitle.isEmpty)
+        XCTAssertTrue(detailVM.commentDraft.isEmpty)
+        XCTAssertFalse(viewModel.allLoadedItems.contains { $0.id == "issue-sub-101" })
+        XCTAssertNil(viewModel.cachedDetail(for: "issue-sub-101"))
+        XCTAssertNil(viewModel.selectedIssueID)
+
+        let secondID = viewModel.allLoadedItems.first?.id ?? "issue-sub-102"
+        let detailVM2 = viewModel.detailViewModel(for: secondID)
+        await detailVM2.load()
+        service.setNextReadFailure(.notFound)
+        await detailVM2.load()
+
+        XCTAssertNil(detailVM2.detail)
+        XCTAssertEqual(detailVM2.status, .failed(.notFound))
+        XCTAssertFalse(viewModel.allLoadedItems.contains { $0.id == secondID })
+        XCTAssertNil(viewModel.cachedDetail(for: secondID))
+    }
+
+    func testQuickJumpAndPagingForbiddenTearsDownSessionState() async {
+        let service = FakeIssuesService.sample(pageSize: 1)
+        let viewModel = IssuesListViewModel(service: service, tab: .active)
+        await viewModel.load()
+
+        viewModel.openQuickJump()
+        service.setNextListFailure(.forbidden)
+        await viewModel.updateQuickJumpQuery("DEMO")
+
+        XCTAssertEqual(viewModel.status, .failed(.forbidden))
+        XCTAssertTrue(viewModel.groups.isEmpty)
+        XCTAssertFalse(viewModel.isShowingQuickJump)
+        XCTAssertTrue(viewModel.projects.isEmpty)
+
+        await viewModel.load()
+        let pagedGroupKey = viewModel.groups.first(where: { $0.more == .available || $0.more == .unread })?.key
+        XCTAssertNotNil(pagedGroupKey)
+        if let pagedGroupKey {
+            service.setNextPageFailure(.forbidden)
+            if viewModel.groups.first(where: { $0.key == pagedGroupKey })?.more == .unread {
+                await viewModel.loadFirstPage(forGroup: pagedGroupKey)
+            } else {
+                await viewModel.loadNextPage(forGroup: pagedGroupKey)
+            }
+        }
+
+        XCTAssertEqual(viewModel.status, .failed(.forbidden))
+        XCTAssertTrue(viewModel.groups.isEmpty)
+        XCTAssertTrue(viewModel.projects.isEmpty)
+    }
 }
