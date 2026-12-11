@@ -50,11 +50,60 @@ const byId = byKey<Named>(({ id }) => id);
 const byNameThenId = (left: Named, right: Named) => byName(left, right) || byId(left, right);
 
 /**
+ * Each repository once, in name order, with the fleet's initiatives and projects that bring it in.
+ * `initiatives` holds only the fleet's own, so a link to any other initiative names no initiative.
+ */
+function groupRepositories(
+  initiatives: readonly Named[],
+  listed: readonly Listed[],
+  linked: readonly Linked[],
+) {
+  const names = new Map(initiatives.map(({ id, name }) => [id.toLowerCase(), name]));
+  const repositories = new Map<
+    string,
+    { initiatives: Map<string, string>; projects: Map<string, Linked> }
+  >();
+  const entry = (repository: string) => {
+    let sources = repositories.get(repository);
+    if (!sources) {
+      sources = { initiatives: new Map(), projects: new Map() };
+      repositories.set(repository, sources);
+    }
+    return sources;
+  };
+  const addInitiative = (repository: string, initiativeId: string) => {
+    const id = initiativeId.toLowerCase();
+    const name = names.get(id);
+    if (name !== undefined) entry(repository).initiatives.set(id, name);
+  };
+  for (const { repository, initiativeId } of listed) addInitiative(repository, initiativeId);
+  for (const link of linked) {
+    addInitiative(link.repository, link.initiativeId);
+    entry(link.repository).projects.set(link.id.toLowerCase(), link);
+  }
+
+  return [...repositories]
+    .map(([repository, sources]) => ({
+      repository,
+      url: `https://github.com/${repository}`,
+      initiatives: [...sources.initiatives].map(([id, name]) => ({ id, name })).sort(byNameThenId),
+      projects: [...sources.projects.values()]
+        .map(({ id, key, name, initiativeId }) => ({
+          id: id.toLowerCase(),
+          key,
+          name,
+          initiativeId: initiativeId.toLowerCase(),
+        }))
+        .sort(byKey(({ key }) => key)),
+    }))
+    .sort(byKey(({ repository }) => repository));
+}
+
+/**
  * One page of the repositories a fleet works on. An initiative is the fleet's when the fleet is in
  * its nearest nonempty set of fleet assignments, its own or an ancestor's, and neither it nor an
  * ancestor is archived. A repository counts when one of those initiatives lists it or one of their
- * unarchived projects links it. Each comes once, in name order, with the initiatives and projects
- * that bring it in.
+ * unarchived projects links it.
  */
 function fleetRepositoriesWith<F, I>(
   member: Member,
@@ -80,56 +129,15 @@ function fleetRepositoriesWith<F, I>(
           !inArchivedBranch(row, rows),
       );
     const ownedIds = owned.map(({ id }) => id);
-    const listed = ownedIds.length
-      ? yield* read<Listed>(listedRepositories(organisationId, ownedIds))
-      : [];
-    const linked = ownedIds.length
-      ? yield* read<Linked>(linkedRepositories(organisationId, ownedIds))
-      : [];
+    const [listed, linked] = ownedIds.length
+      ? yield* Effect.all([
+          read<Listed>(listedRepositories(organisationId, ownedIds)),
+          read<Linked>(linkedRepositories(organisationId, ownedIds)),
+        ])
+      : [[], []];
 
-    const names = new Map(owned.map(({ id, name }) => [id.toLowerCase(), name]));
-    const repositories = new Map<
-      string,
-      { initiatives: Map<string, string>; projects: Map<string, Linked> }
-    >();
-    const entry = (repository: string) => {
-      let sources = repositories.get(repository);
-      if (!sources) {
-        sources = { initiatives: new Map(), projects: new Map() };
-        repositories.set(repository, sources);
-      }
-      return sources;
-    };
-    const addInitiative = (repository: string, initiativeId: string) => {
-      const id = initiativeId.toLowerCase();
-      const name = names.get(id);
-      if (name !== undefined) entry(repository).initiatives.set(id, name);
-    };
-    for (const { repository, initiativeId } of listed) addInitiative(repository, initiativeId);
-    for (const link of linked) {
-      addInitiative(link.repository, link.initiativeId);
-      entry(link.repository).projects.set(link.id.toLowerCase(), link);
-    }
-
-    const items = [...repositories]
-      .map(([repository, sources]) => ({
-        repository,
-        url: `https://github.com/${repository}`,
-        initiatives: [...sources.initiatives]
-          .map(([id, name]) => ({ id, name }))
-          .sort(byNameThenId),
-        projects: [...sources.projects.values()]
-          .map(({ id, key, name, initiativeId }) => ({
-            id: id.toLowerCase(),
-            key,
-            name,
-            initiativeId: initiativeId.toLowerCase(),
-          }))
-          .sort(byKey(({ key }) => key)),
-      }))
-      .sort(byKey(({ repository }) => repository));
     return yield* page(
-      items,
+      groupRepositories(owned, listed, linked),
       { list: "fleetRepositories", organisationId, fleetId },
       ({ repository }) => repository,
       query.limit,
