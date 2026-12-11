@@ -15,3 +15,29 @@ any other refusal, such as a proxy's, asks for sign-in.
 The screen's `IssuesService` adapter, project and assignee catalogue, writes
 and live updates are **not implemented yet**. Conflict handling must retain
 unsent user text.
+
+This is a UI prototype for REQ-06 and the Issues parts of REQ-10. It is not
+wired to the shared core or a paired account; the production shell still shows
+the unpaired placeholder. A-06 and A-07 require the real adapter and remain
+unverified.
+
+`Subspace/Issues` owns the Swift value models, `IssuesService` protocol, `FakeIssuesService` fixture (`example.com` identities only), Markdown preparation and block views (`IssueMarkdownRenderer` and `IssueMarkdownView`), observable view models (`IssuesListViewModel`, `IssueDetailViewModel` and `IssueCreateViewModel`), and adaptive SwiftUI views (`IssuesWorkspaceView`, `IssueDetailView`, `IssueCreateSheet` and `IssueQuickJumpSheet`).
+
+`FakeIssuesService` and its preview are compiled only in DEBUG. The fixture
+environment injects it when `--uitesting-fixture --fixture-issues` is set.
+Markdown links are discarded unless an
+`IssueURLOpening` service is injected; only HTTP and HTTPS URLs with a host
+are passed to it.
+
+- **Listing, filtering and paging.** `IssuesListViewModel` groups issues by project workflow state (`stateId` set) when filtered to one project and by `IssueStateKind` across all projects, matching `subspace_api_client::ListQuery`. Users can switch tabs (`My issues`, `Active`, `Backlog` and `All issues`), filter by **Assigned to me**, project, state and search text, and load subsequent pages with `IssuePageRequest`. Terminal groups (`Done`, `Cancelled` and `Duplicate`) start folded as `.unread` and load their first page on demand.
+- **Offline and error states.** Network, offline and unknown failures retain previously loaded content and drafts. Initial failures and account-level failures show an error; only account-level failures clear cached content.
+- **Detail, Markdown and writes.** `IssueDetailView` displays the identifier, project, parent reference, state, assignee, priority, wrapping label pills, structured Markdown description and comments (`IssueMarkdownView` escapes raw HTML tag openers outside code spans and code blocks). Title, description, state, assignee and comment writes update UI state only after `IssuesService` confirms them, and respect `IssueProject.canEditWork`.
+- **Foreground live updates and conflict recovery.** While `scenePhase == .active`, `IssuesWorkspaceView` subscribes to `IssuesService.updates(projectKeys:)` (`GET /api/v1/updates`) and refreshes changed issues without overwriting active drafts, cancelling the stream when leaving the foreground and catching up on return. Adapters bound their event buffers and emit `resyncRequired` after overflow, prompting a list and open-detail reload. When a write fails with `IssueServiceError.staleVersion`, `IssueDetailViewModel` reloads the latest server issue and comments while keeping the user's unsent title, description or comment text.
+- **Access changes.** An access-change event reloads the catalogue and list,
+  then revalidates cached issues. Forbidden or missing issues are removed from
+  cached and open details, the list and Quick Jump. A revoked-device response
+  during issue creation uses the same handler as other Issues operations.
+- **Adaptive iPhone and iPad layout.** Compact widths and narrow iPad Split View or Stage Manager tiles use a `NavigationStack`; wider regular widths on iPad present a split list and detail pane while preserving the active `IssueDetailViewModel` and unsaved drafts across size changes. Hardware keyboard shortcuts cover `⌘1` Channels and `⌘2` Issues in `RootView`, plus `⌘K` jump to issue, `⌘N` new issue and `⌘↩` submit in `Subspace/Issues`.
+Until B4 exposes the shared Rust operations, Swift temporarily ports terminal
+group folding and exact-identifier isolation in the fake, Markdown escaping,
+and write validation. Task 13 owns moving Issues navigation into the app shell.

@@ -20,7 +20,8 @@
         "LaunchCaptureTests",
         "ChannelsCaptureTests",
         "PairingCaptureTests",
-        "NetworkCaptureTests"
+        "NetworkCaptureTests",
+        "IssuesCaptureTests"
       ],
       "target" : {
         "containerPath" : "container:Subspace.xcodeproj",

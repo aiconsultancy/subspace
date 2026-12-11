@@ -12,6 +12,7 @@
       "skippedTests" : [
         "LaunchCaptureTests",
         "ChannelsCaptureTests",
+        "IssuesCaptureTests",
         "NetworkAcceptanceTests",
         "PairingAcceptanceTests",
         "ShellAcceptanceTests",

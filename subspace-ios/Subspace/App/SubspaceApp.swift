@@ -23,23 +23,24 @@ struct SubspaceApp: App {
                 liveChannels: environment.liveChannels,
                 pairingModel: environment.pairingModel,
                 networkService: environment.networkService,
-                initialSection: environment.initialSection
+                initialSection: environment.initialSection,
+                issuesService: environment.issuesService
             )
-                .task {
-                    await environment.pairingModel.restoreOnLaunch()
-                    environment.liveChannels?.update(identity: environment.pairingModel.confirmedIdentity)
+            .task {
+                await environment.pairingModel.restoreOnLaunch()
+                environment.liveChannels?.update(identity: environment.pairingModel.confirmedIdentity)
+            }
+            .onChange(of: environment.pairingModel.confirmedIdentity) { _, identity in
+                environment.liveChannels?.update(identity: identity)
+            }
+            .onChange(of: scenePhase) { _, phase in
+                environment.liveChannels?.scenePhaseChanged(phase)
+            }
+            .onOpenURL { url in
+                Task {
+                    await environment.pairingModel.openLink(url.absoluteString, source: .external)
                 }
-                .onChange(of: environment.pairingModel.confirmedIdentity) { _, identity in
-                    environment.liveChannels?.update(identity: identity)
-                }
-                .onChange(of: scenePhase) { _, phase in
-                    environment.liveChannels?.scenePhaseChanged(phase)
-                }
-                .onOpenURL { url in
-                    Task {
-                        await environment.pairingModel.openLink(url.absoluteString, source: .external)
-                    }
-                }
+            }
                 #if DEBUG
                 .overlay(alignment: .topLeading) {
                     if environment.isFixture {
@@ -61,6 +62,7 @@ struct AppEnvironment {
     var channelsService: (any ChannelsService)?
     /// Channels over the Rust core for the confirmed identity; never in fixture mode.
     var liveChannels: LiveChannels?
+    var issuesService: (any IssuesService)?
     var pairingModel: PairingModel
     var networkService: NetworkServiceProtocol = NetworkController()
     var initialSection: AppSection = .defaultSelection
@@ -89,9 +91,29 @@ enum FixtureEnvironment {
                 ? FakeChannelsService.scrollExample : FakeChannelsService.example)
             if arguments.contains("-channels-send-uncertain") { channels?.sendOutcome = .uncertain }
         }
+        var issuesService: (any IssuesService)?
+        if arguments.contains("--fixture-issues") {
+            let service = FakeIssuesService.sample()
+            if arguments.contains("--fixture-issues-offline") {
+                service.setNextListFailure(.offline)
+            }
+            if arguments.contains("--fixture-issues-conflict") {
+                let remote = service.simulateServerEdit(
+                    issueId: "issue-sub-101",
+                    title: "Title changed elsewhere"
+                )
+                service.simulateServerEdit(
+                    issueId: "issue-sub-101",
+                    title: "Verify embedded network route recovery"
+                )
+                service.setNextWriteError(.staleVersion(latest: remote))
+            }
+            issuesService = service
+        }
         return AppEnvironment(
             isFixture: true,
             channelsService: channels,
+            issuesService: issuesService,
             pairingModel: PairingFixture.model(environment: ProcessInfo.processInfo.environment),
             networkService: NetworkController(
                 store: FixtureNetworkModeStore(),
