@@ -56,6 +56,8 @@ pub(crate) enum Problem {
     ChooseAssignee,
     ChooseAnswer,
     Answer(AnswerChangeError),
+    /// The answer change was refused though the decision had not changed.
+    AnswerDeclined,
 }
 
 impl Problem {
@@ -76,6 +78,7 @@ impl Problem {
             Self::ChooseProject => "Choose the project for this decision.".into(),
             Self::ChooseAnswer => "Choose the new answer.".into(),
             Self::Answer(error) => error.to_string(),
+            Self::AnswerDeclined => "Subspace API refused this answer, though the decision hasn't changed. An approval needs the current revision of its document and, for a design, a ready screenshot. Your answer and reason are still here.".into(),
         }
     }
 }
@@ -118,11 +121,7 @@ impl Job {
                     .map_err(Problem::Write)
             }
             Self::Answer { target, change } => client
-                .change_decision_answer(
-                    &target.id,
-                    target.version,
-                    &change.under_rule(target.rule_version.as_deref()),
-                )
+                .change_decision_answer(&target.id, target.version, &change)
                 .map_err(Problem::Write),
             Self::Review { target, review } => if target.document_approval {
                 client.review_document_approval(

@@ -21,7 +21,7 @@ pub(super) fn render(
     cx: &mut Context<Decisions>,
 ) -> AnyElement {
     let can_edit = board.may_retarget(&editor.mode, detail);
-    let review_again = editor.requires_new_review(detail);
+    let review_again = editor.moved_on(detail);
     let intro = refusal_words(&editor.mode, can_edit, review_again);
     let use_version = action_button(
         "decision-use-current",

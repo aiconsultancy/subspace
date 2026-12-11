@@ -120,14 +120,35 @@ impl Decisions {
         if !self.landed(self.author.is_some(), lease.as_ref(), cx) {
             return;
         }
+        let declined = result
+            .as_ref()
+            .is_ok_and(|detail| self.answer_declined(detail));
         let Some(editor) = self.author.as_mut() else {
             return;
         };
+        let read = result.is_ok();
         editor.phase = match result {
+            Ok(_) if declined => Phase::Failed(Problem::AnswerDeclined),
             Ok(detail) => Phase::Current(Box::new(detail)),
             Err(_) => Phase::ReadFailed,
         };
+        // The page behind the dialog shows the record the save met.
+        if read {
+            self.read_page(cx);
+        }
         cx.notify();
+    }
+
+    /// Whether a refused answer change met a decision that had not changed
+    /// and can still change its answer, so the refusal was about the answer
+    /// itself, such as an approval's document, not a stale version.
+    fn answer_declined(&self, detail: &DecisionDetail) -> bool {
+        self.author.as_ref().is_some_and(|editor| {
+            matches!(&editor.mode, Mode::Answer { target, .. }
+                if detail.version == Some(target.version))
+                && !editor.moved_on(detail)
+                && self.can_change_answer(detail)
+        })
     }
 
     pub(super) fn use_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -137,7 +158,7 @@ impl Decisions {
         let Phase::Current(detail) = &editor.phase else {
             return;
         };
-        if !self.may_retarget(&editor.mode, detail) || editor.requires_new_review(detail) {
+        if !self.may_retarget(&editor.mode, detail) || editor.moved_on(detail) {
             return;
         }
         let Some(editor) = self.author.as_mut() else {

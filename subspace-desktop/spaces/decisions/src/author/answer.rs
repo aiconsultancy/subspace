@@ -1,5 +1,7 @@
 //! Changing an accepted or rejected decision's answer: another option,
-//! the other outcome, or back to proposed, always with a reason.
+//! the other outcome, or back to proposed, always with a reason. A document
+//! or design approval moves only between approved and changes requested,
+//! or back to proposed.
 
 use gpui_kit::component::input::TextareaState;
 use gpui_kit::component::select::SelectEvent;
@@ -10,7 +12,9 @@ use gpui_kit::{
     Styled as _, Subscription, Window, div,
 };
 use subspace_api_client::decision_writes::{AnswerChange, AnswerTarget};
-use subspace_api_client::model::{DecisionDetail, DecisionOptionNotes, DecisionStatus};
+use subspace_api_client::model::{
+    DecisionChoices, DecisionDetail, DecisionOptionNotes, DecisionStatus,
+};
 
 use super::job::Problem;
 use super::picker::Picker;
@@ -38,10 +42,53 @@ impl AnswerChoice {
 }
 
 /// The answers `detail` can change to, leaving out the one it has: each
-/// other option (or Accept without options), Reject, then Reopen.
+/// other option (or Accept without options), Reject, then Reopen. An
+/// approval offers Request changes once approved, or Approve once changes
+/// were requested, then Reopen.
 pub(super) fn answer_choices(detail: &DecisionDetail) -> Vec<AnswerChoice> {
+    let approval = detail.choices.as_ref().and_then(DecisionChoices::approval);
+    let mut choices = match approval {
+        Some((_, design)) => vec![approval_choice(
+            detail.status == DecisionStatus::Accepted,
+            design,
+        )],
+        None => answers(detail),
+    };
+    choices.push(AnswerChoice::new(
+        "Reopen as proposed",
+        "reopen",
+        AnswerTarget::Reopen,
+    ));
+    choices
+}
+
+/// An approval's one other answer: Request changes from approved, Approve
+/// from changes requested.
+fn approval_choice(approved: bool, design: bool) -> AnswerChoice {
+    if approved {
+        return AnswerChoice::new(
+            "Request changes",
+            "request-changes",
+            AnswerTarget::RequestChanges,
+        );
+    }
+    let (option, label) = if design {
+        ("approve-design", "Approve design")
+    } else {
+        ("approve-document", "Approve document")
+    };
+    AnswerChoice::new(
+        label,
+        format!("accept:{option}"),
+        AnswerTarget::Accept(Some(option.to_owned())),
+    )
+}
+
+/// Each other option, or Accept without options, then Reject unless the
+/// decision is rejected.
+fn answers(detail: &DecisionDetail) -> Vec<AnswerChoice> {
     let accepted = detail.status == DecisionStatus::Accepted;
-    let mut choices: Vec<AnswerChoice> = match &detail.choices {
+    let mut answers: Vec<AnswerChoice> = match &detail.choices {
         Some(choices) => choices
             .options
             .iter()
@@ -63,14 +110,9 @@ pub(super) fn answer_choices(detail: &DecisionDetail) -> Vec<AnswerChoice> {
         None => Vec::new(),
     };
     if detail.status != DecisionStatus::Rejected {
-        choices.push(AnswerChoice::new("Reject", "reject", AnswerTarget::Reject));
+        answers.push(AnswerChoice::new("Reject", "reject", AnswerTarget::Reject));
     }
-    choices.push(AnswerChoice::new(
-        "Reopen as proposed",
-        "reopen",
-        AnswerTarget::Reopen,
-    ));
-    choices
+    answers
 }
 
 /// The dialog's fields, kept through a refused save.
@@ -79,6 +121,8 @@ pub(super) struct AnswerForm {
     pub(super) picker: Picker,
     pub(super) reason: Entity<TextareaState>,
     pub(super) notes: Entity<TextareaState>,
+    /// What needs to change, for an approval's changes request.
+    pub(super) revision: Entity<TextareaState>,
     /// The answer the dialog was opened on: a save over another one asks
     /// for a fresh look.
     status: DecisionStatus,
@@ -102,6 +146,7 @@ impl AnswerForm {
             picker,
             reason: super::draft::paragraph("", "Why the answer changes", window, cx),
             notes: super::draft::paragraph("", "Notes for the new answer", window, cx),
+            revision: super::draft::paragraph("", "What needs to change", window, cx),
             status: detail.status,
             option: detail.selected_option_id.clone(),
             _picked: picked,
@@ -116,9 +161,13 @@ impl AnswerForm {
     /// The checked change, or why it cannot be sent.
     pub(super) fn change(&self, cx: &App) -> Result<AnswerChange, Problem> {
         let choice = self.chosen(cx).ok_or(Problem::ChooseAnswer)?;
+        let notes = match choice.target {
+            AnswerTarget::RequestChanges => &self.revision,
+            _ => &self.notes,
+        };
         AnswerChange::new(
             choice.target.clone(),
-            &self.notes.read(cx).value(),
+            &notes.read(cx).value(),
             choice.notes,
             &self.reason.read(cx).value(),
         )
@@ -131,13 +180,17 @@ impl AnswerForm {
     }
 }
 
-/// The new answer, its notes unless it reopens, and the reason.
+/// The new answer; its notes, or what needs to change, unless it reopens;
+/// and the reason.
 pub(super) fn render(form: &AnswerForm, title: &str, sending: bool, cx: &App) -> AnyElement {
     let chosen = form.chosen(cx);
     let notes = match chosen.map(|choice| (&choice.target, choice.notes)) {
         Some((AnswerTarget::Reopen, _)) | None => None,
-        Some((_, Some(DecisionOptionNotes::Required))) => Some("Notes (required)"),
-        Some(_) => Some("Notes (optional)"),
+        Some((AnswerTarget::RequestChanges, _)) => {
+            Some((&form.revision, "What needs to change (required)"))
+        }
+        Some((_, Some(DecisionOptionNotes::Required))) => Some((&form.notes, "Notes (required)")),
+        Some(_) => Some((&form.notes, "Notes (optional)")),
     };
     v_flex()
         .gap_3()
@@ -150,8 +203,8 @@ pub(super) fn render(form: &AnswerForm, title: &str, sending: bool, cx: &App) ->
             "New answer",
             sending,
         ))
-        .when_some(notes, |fields, label| {
-            fields.child(super::form::paragraph(&form.notes, label, sending))
+        .when_some(notes, |fields, (notes, label)| {
+            fields.child(super::form::paragraph(notes, label, sending))
         })
         .child(super::form::paragraph(&form.reason, "Reason (required)", sending))
         .into_any_element()
@@ -205,14 +258,14 @@ impl Decisions {
         let form = AnswerForm::new(&detail, window, cx);
         let reason = form.reason.clone();
         let mode = Mode::Answer {
+            // The approval rule an answered decision shows is the one it
+            // was first answered under, so none is sent: the API checks the
+            // current approval itself.
             target: Target {
                 id: detail.id.clone(),
                 version,
                 document_approval: false,
-                rule_version: detail
-                    .approval_progress
-                    .as_ref()
-                    .map(|progress| progress.rule_version.clone()),
+                rule_version: None,
             },
             title: detail.title.clone(),
             form: Box::new(form),

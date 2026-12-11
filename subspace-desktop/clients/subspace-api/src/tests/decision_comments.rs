@@ -91,6 +91,48 @@ fn an_answer_change_sends_the_shown_version_and_reason_once() {
 }
 
 #[test]
+fn an_approval_changes_between_approved_and_changes_requested_without_a_rule_version() {
+    let mock = Mock::new(|_| (200, detail().to_string()));
+    let api = client(&mock);
+    let request = AnswerChange::new(
+        AnswerTarget::RequestChanges,
+        "  Add the empty state. ",
+        None,
+        "The review missed it.",
+    )
+    .unwrap();
+    api.change_decision_answer(DECISION, 4, &request).unwrap();
+    let approve = AnswerChange::new(
+        AnswerTarget::Accept(Some("approve-document".into())),
+        "",
+        None,
+        "Fixed in revision 3.",
+    )
+    .unwrap();
+    api.change_decision_answer(DECISION, 5, &approve).unwrap();
+    let bodies: Vec<Value> = mock
+        .requests()
+        .iter()
+        .map(|request| serde_json::from_str(&request.body).unwrap())
+        .collect();
+    assert_eq!(
+        bodies[0],
+        json!({"version": 4, "status": "rejected", "selectedOptionId": "request-changes",
+            "revisionNotes": "Add the empty state.", "reason": "The review missed it."})
+    );
+    assert_eq!(
+        bodies[1],
+        json!({"version": 5, "status": "accepted", "selectedOptionId": "approve-document",
+            "reason": "Fixed in revision 3."})
+    );
+    assert_eq!(
+        AnswerChange::new(AnswerTarget::RequestChanges, "  ", None, "Because"),
+        Err(AnswerChangeError::RevisionNotes),
+        "a changes request says what needs to change"
+    );
+}
+
+#[test]
 fn an_answer_change_needs_a_reason_and_keeps_a_conflict_for_the_caller() {
     for reason in ["", "   ", &"x".repeat(1_001)] {
         assert_eq!(

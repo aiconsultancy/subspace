@@ -1,6 +1,11 @@
 //! Changing an accepted or rejected decision's answer: one
 //! `PUT /v1/decisions/{id}/answer` with the version shown and the reason the
 //! API requires, attempted once.
+//!
+//! A document or design approval changes only between approved and changes
+//! requested, or back to proposed. No approval rule version is sent: the
+//! one an answered decision shows is the rule it was first answered under,
+//! not the current one, and the API checks the current approval itself.
 
 use serde_json::{Value, json};
 use ureq::http::StatusCode;
@@ -12,12 +17,18 @@ use crate::model::{DecisionDetail, DecisionOptionNotes};
 /// The API keeps reasons to this many UTF-16 units.
 const REASON_LIMIT: usize = 1_000;
 
+/// The option an approval's changes request selects.
+const REQUEST_CHANGES: &str = "request-changes";
+
 /// What the answer becomes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AnswerTarget {
-    /// Accepted; on a decision with options, with this option chosen.
+    /// Accepted; on a decision with options, with this option chosen. An
+    /// approval is approved with its approve option.
     Accept(Option<String>),
     Reject,
+    /// An approval's changes request, with revision notes.
+    RequestChanges,
     /// Back to proposed, which clears the answer and its notes.
     Reopen,
 }
@@ -26,7 +37,7 @@ impl AnswerTarget {
     fn status(&self) -> &'static str {
         match self {
             Self::Accept(_) => "accepted",
-            Self::Reject => "rejected",
+            Self::Reject | Self::RequestChanges => "rejected",
             Self::Reopen => "proposed",
         }
     }
@@ -37,9 +48,9 @@ impl AnswerTarget {
 #[derive(Clone, PartialEq, Eq)]
 pub struct AnswerChange {
     target: AnswerTarget,
+    /// Answer notes, or a changes request's revision notes.
     notes: Option<String>,
     reason: String,
-    rule_version: Option<String>,
 }
 
 impl std::fmt::Debug for AnswerChange {
@@ -57,11 +68,15 @@ pub enum AnswerChangeError {
     Reason,
     #[error("Add the notes this option needs, in up to 2,000 characters.")]
     Notes,
+    #[error("Describe what needs to change, in up to 2,000 characters.")]
+    RevisionNotes,
 }
 
 impl AnswerChange {
     /// `notes` follow `mode`, the chosen option's rule, or are optional
-    /// without one; a reopen sends none. The reason is trimmed and required.
+    /// without one; a changes request's notes say what needs to change and
+    /// are required; a reopen sends none. The reason is trimmed and
+    /// required.
     pub fn new(
         target: AnswerTarget,
         notes: &str,
@@ -77,6 +92,11 @@ impl AnswerChange {
         }
         let notes = match target {
             AnswerTarget::Reopen => None,
+            AnswerTarget::RequestChanges => Some(
+                DecisionReview::valid_revision_notes(notes)
+                    .ok_or(AnswerChangeError::RevisionNotes)?
+                    .to_owned(),
+            ),
             _ => DecisionReview::answer_notes(notes, mode.unwrap_or(DecisionOptionNotes::Optional))
                 .map_err(|_| AnswerChangeError::Notes)?
                 .map(str::to_owned),
@@ -85,15 +105,7 @@ impl AnswerChange {
             target,
             notes,
             reason: reason.to_owned(),
-            rule_version: None,
         })
-    }
-
-    /// For a document approval under a reviewer rule, the rule version the
-    /// change was made under; a changed rule gets 409.
-    pub fn under_rule(mut self, rule_version: Option<&str>) -> Self {
-        self.rule_version = rule_version.map(str::to_owned);
-        self
     }
 
     pub fn target(&self) -> &AnswerTarget {
@@ -106,14 +118,19 @@ impl AnswerChange {
             "status": self.target.status(),
             "reason": self.reason,
         });
-        if let AnswerTarget::Accept(Some(option)) = &self.target {
-            body["selectedOptionId"] = json!(option);
-        }
+        let notes_field = match &self.target {
+            AnswerTarget::Accept(Some(option)) => {
+                body["selectedOptionId"] = json!(option);
+                "answerNotes"
+            }
+            AnswerTarget::RequestChanges => {
+                body["selectedOptionId"] = json!(REQUEST_CHANGES);
+                "revisionNotes"
+            }
+            _ => "answerNotes",
+        };
         if let Some(notes) = &self.notes {
-            body["answerNotes"] = json!(notes);
-        }
-        if let Some(rule_version) = &self.rule_version {
-            body["approvalRuleVersion"] = json!(rule_version);
+            body[notes_field] = json!(notes);
         }
         body
     }

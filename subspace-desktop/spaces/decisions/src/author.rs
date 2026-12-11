@@ -82,7 +82,10 @@ pub(crate) struct Editor {
 }
 
 impl Editor {
-    fn requires_new_review(&self, detail: &DecisionDetail) -> bool {
+    /// Whether `detail`, the current record after a refused save, moved
+    /// what the dialog was opened on, so the person must look at the
+    /// decision again: a proposal's options, or the answer being changed.
+    fn moved_on(&self, detail: &DecisionDetail) -> bool {
         match &self.mode {
             Mode::Review { .. } => detail.choices.is_some(),
             Mode::Answer { form, .. } => !form.still_fits(detail),

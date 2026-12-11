@@ -38,7 +38,7 @@ fn with_options(mut detail: DecisionDetail, selected: Option<&str>) -> DecisionD
     detail
 }
 
-fn keys(detail: &DecisionDetail) -> Vec<String> {
+pub(super) fn keys(detail: &DecisionDetail) -> Vec<String> {
     answer_choices(detail)
         .into_iter()
         .map(|choice| choice.key)
@@ -90,7 +90,12 @@ fn open_changeable(board: &Entity<Decisions>, cx: &mut VisualTestContext) {
     });
 }
 
-fn choose(board: &Entity<Decisions>, key: &str, reason: &str, cx: &mut VisualTestContext) {
+pub(super) fn choose(
+    board: &Entity<Decisions>,
+    key: &str,
+    reason: &str,
+    cx: &mut VisualTestContext,
+) {
     let key = key.to_owned();
     cx.update(|window, cx| {
         board.update(cx, |board, cx| {
@@ -192,7 +197,7 @@ fn the_page_lists_answer_changes_newest_first(cx: &mut TestAppContext) {
         let mut detail = fixtures::detail("d2").unwrap();
         detail.answer_changes = serde_json::from_value(serde_json::json!([
             {"id": "change-2", "reason": "The relay test passed.",
-             "from": {"status": "proposed"}, "to": {"status": "accepted", "answerNotes": "Ship it."},
+             "from": {"status": "rejected"}, "to": {"status": "accepted", "answerNotes": "Ship it."},
              "changedBy": {"userId": "u-1", "displayName": "Sam", "available": true, "kind": "human"},
              "changedAt": "2026-12-03T10:00:00Z"},
             {"id": "change-1", "reason": "The relay test failed.",
@@ -207,7 +212,7 @@ fn the_page_lists_answer_changes_newest_first(cx: &mut TestAppContext) {
     assert!(has(cx, "decisions-answer-changes"));
     assert_eq!(
         label(cx, "decisions-answer-change:change-2").as_deref(),
-        Some("Proposed → Accepted. The relay test passed.")
+        Some("Rejected → Accepted. The relay test passed.")
     );
     assert!(has(cx, "decisions-answer-change-notes:change-2"));
     assert_eq!(
