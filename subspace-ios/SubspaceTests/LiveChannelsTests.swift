@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import Subspace
 
@@ -57,7 +58,7 @@ final class LiveChannelsTests: XCTestCase {
         live.update(identity: pairingTestConfirmed())
         for _ in 0..<100 where !account.waiting { try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertTrue(account.waiting, "setup waits on the second server's login")
-        live.setActive(false)
+        live.scenePhaseChanged(.background)
         account.release()
         for _ in 0..<100 where core.configured.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertEqual(core.configured.map(\.id), ["@account.a.one", "@account.a.two"])
@@ -87,9 +88,14 @@ final class LiveChannelsTests: XCTestCase {
         XCTAssertTrue(config.sasl && config.tls && config.autoConnect)
         XCTAssertEqual(config.path, .existingNetwork)
 
-        live.setActive(false)
-        live.setActive(true)
+        // A passing interruption, such as Control Centre, keeps the connection.
+        live.scenePhaseChanged(.inactive)
+        XCTAssertFalse(core.calls.contains { $0.hasPrefix("disconnect") })
+        live.scenePhaseChanged(.background)
         XCTAssertTrue(core.calls.contains("disconnect @account.a.b"))
+        live.scenePhaseChanged(.inactive)
+        XCTAssertFalse(core.calls.contains("connect @account.a.b"))
+        live.scenePhaseChanged(.active)
         XCTAssertTrue(core.calls.contains("connect @account.a.b"))
 
         live.update(identity: nil)

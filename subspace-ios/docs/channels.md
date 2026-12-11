@@ -181,7 +181,9 @@ first, so a refused login is never reused.
 root. It builds the device's `IssuesClient`, reads the fleets' servers, asks
 one login of each for its account name and configures a SASL network for each
 TLS server with the identity's pinned root, over the existing network. It
-retries with back-off until that works. It disconnects when the app leaves the
-foreground and reconnects when it returns, and stops when the identity is
+retries with back-off until that works, and decides whether to connect only
+after its last wait, so no sign-in dials once the app is in the background. It
+disconnects when the app moves to the background, not when it is only
+inactive, reconnects when it is active again, and stops when the identity is
 removed or replaced. Fixture mode uses `FakeChannelsService` and never builds
 it.

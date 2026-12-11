@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import Security
+import SwiftUI
 
 /// This installation's IRC connection ID (REQ-07): 16 lower-case hexadecimal
 /// digits, made once and kept in the Keychain. It is not the API's device ID.
@@ -101,8 +102,17 @@ final class LiveChannels {
         }
     }
 
-    /// Connects while the app is active and disconnects in the background.
-    func setActive(_ active: Bool) {
+    /// Disconnects in the background and reconnects once active again. An
+    /// inactive app, such as one under Control Centre, keeps its connection.
+    func scenePhaseChanged(_ phase: ScenePhase) {
+        switch phase {
+        case .active: setActive(true)
+        case .background: setActive(false)
+        default: break
+        }
+    }
+
+    private func setActive(_ active: Bool) {
         guard active != self.active else { return }
         self.active = active
         guard let client else { return }

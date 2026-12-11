@@ -27,7 +27,7 @@ struct SubspaceApp: App {
                     environment.liveChannels?.update(identity: identity)
                 }
                 .onChange(of: scenePhase) { _, phase in
-                    environment.liveChannels?.setActive(phase == .active)
+                    environment.liveChannels?.scenePhaseChanged(phase)
                 }
                 .onOpenURL { url in
                     Task {
