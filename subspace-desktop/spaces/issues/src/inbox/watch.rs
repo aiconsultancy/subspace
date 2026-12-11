@@ -153,7 +153,7 @@ impl Issues {
     pub(crate) fn follow_inbox(&mut self, cx: &mut Context<Self>) {
         self.inbox.reconciled = Some(Instant::now());
         self.read_inbox_counts(cx);
-        if self.inbox.visible {
+        if matches!(self.pane, crate::navigator::Pane::Inbox) {
             self.read_inbox_page(PageRead::Follow, cx);
         }
     }

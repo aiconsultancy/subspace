@@ -19,8 +19,9 @@ See the [intent](intent.md), [spec](spec.md) and [tasks](tasks.md). Back to
   issue and decision events and each `ready` after a reconnect.
 - **Issues:** the pure rules in `subspace-issues-core::inbox`, and the Inbox
   view: navigator row and badge, title-bar badge, toolbar, rows under days,
-  selection, keys, context menu, inspector and empty states. The Inbox
-  keeps its own hub, attached by its own watch whether Issues shows or not,
+  selection, keys, context menu, inspector and empty states. One field on
+  `Issues`, `navigator::Pane`, says what fills the pane: the chosen tab's
+  list, the activity feed or the Inbox. The Inbox keeps its own hub, attached by its own watch whether Issues shows or not,
   starts again on a new sign-in or scope, reads every three minutes across
   every project, rereads every loaded page and changed or failed records,
   and sends its marks in order.

@@ -147,8 +147,7 @@ pub(crate) fn handlers(root: Div, cx: &mut Context<Issues>) -> Div {
             }
         }))
         .on_action(cx.listener(|this, _: &ToggleSubIssues, _, cx| {
-            if !this.activity.visible
-                && !this.inbox.visible
+            if matches!(this.pane, crate::navigator::Pane::List)
                 && this.issue_view.snapshot.is_none()
                 && this.is_ready()
             {

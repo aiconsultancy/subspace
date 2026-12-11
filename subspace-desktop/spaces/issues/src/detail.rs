@@ -12,6 +12,7 @@ use subspace_api_client::hub::{HubSnapshot, IrcSnapshot, IssueSnapshot, IssueSta
 use subspace_framework::contracts::issues::IssueScope;
 
 use crate::Issues;
+use crate::navigator::Pane;
 use crate::requests::Request;
 use subspace_issues_core::listing::updated;
 
@@ -84,10 +85,10 @@ impl Issues {
         if let Some(issue) = &self.issue_view.snapshot {
             return status_line(issue, &context, now);
         }
-        if self.activity.visible && self.is_ready() {
+        if matches!(self.pane, Pane::Activity) && self.is_ready() {
             return self.activity.status(&context, now);
         }
-        if self.inbox.visible && self.is_ready() {
+        if matches!(self.pane, Pane::Inbox) && self.is_ready() {
             return self.inbox_status(&context, now);
         }
         let line = subspace_issues_core::scope::status_line(
@@ -187,13 +188,11 @@ impl Issues {
         if self.inline_navigation_blocked(cx) {
             return;
         }
-        if self.activity.visible {
-            self.step_activity(forward, cx);
-            return;
-        }
-        // The Inbox mixes issues and decisions; its keys step its own rows.
-        if self.inbox.visible {
-            return;
+        match self.pane {
+            Pane::Activity => return self.step_activity(forward, cx),
+            // The Inbox mixes issues and decisions; its keys step its own rows.
+            Pane::Inbox => return,
+            Pane::List => {}
         }
         let keys = self.list.visible_keys();
         let Some(key) = adjacent(&keys, self.list.selected(), forward) else {

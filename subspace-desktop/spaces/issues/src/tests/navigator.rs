@@ -1,7 +1,7 @@
 use subspace_framework::dashboard::menu::MenuOption;
 use subspace_framework::lucide::IconName;
 
-use super::{Entry, View, initiatives, projects, views};
+use super::{Entry, Pane, View, initiatives, projects, views};
 use crate::model::{ProjectScope, Tab};
 
 fn selected_views(current: View) -> Vec<&'static str> {
@@ -34,12 +34,9 @@ fn the_views_keep_their_order_and_the_current_one_is_selected() {
 
 #[test]
 fn the_activity_feed_and_the_inbox_cover_the_chosen_tab() {
-    assert_eq!(
-        View::current(Tab::Backlog, false, false),
-        View::Tab(Tab::Backlog)
-    );
-    assert_eq!(View::current(Tab::Backlog, true, false), View::Activity);
-    assert_eq!(View::current(Tab::Backlog, false, true), View::Inbox);
+    assert_eq!(Pane::List.view(Tab::Backlog), View::Tab(Tab::Backlog));
+    assert_eq!(Pane::Activity.view(Tab::Backlog), View::Activity);
+    assert_eq!(Pane::Inbox.view(Tab::Backlog), View::Inbox);
 }
 
 #[test]

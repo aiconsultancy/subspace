@@ -42,6 +42,7 @@ pub(crate) fn new(window: &mut Window, cx: &mut Context<Issues>) -> Issues {
         weak: cx.entity().downgrade(),
         focus: cx.focus_handle(),
         list: ListState::default(),
+        pane: Default::default(),
         activity: Default::default(),
         inbox: crate::inbox::Inbox::new(cx),
         issue_view: Default::default(),
@@ -174,11 +175,10 @@ impl Issues {
     }
 
     pub(crate) fn set_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
-        let leaving_activity = std::mem::take(&mut self.activity.visible);
-        let leaving_inbox = self.close_inbox();
+        let leaving = !matches!(std::mem::take(&mut self.pane), crate::navigator::Pane::List);
         if self.tab == tab {
             self.cancel_search_fallback();
-            if leaving_activity || leaving_inbox {
+            if leaving {
                 self.read_list(cx);
             }
             return;

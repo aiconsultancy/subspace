@@ -162,7 +162,7 @@ fn activity_reload_reconnects_after_the_actor_is_retired(cx: &mut TestAppContext
         use subspace_issues_core::listing::Failure;
         use subspace_issues_core::scope::Access;
         board.set_access(Access::Failed(Failure::Forbidden), cx);
-        board.activity.visible = true;
+        board.pane = crate::navigator::Pane::Activity;
         board.take_requests();
         board.retry(cx);
     });

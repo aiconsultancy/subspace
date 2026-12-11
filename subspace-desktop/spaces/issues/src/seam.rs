@@ -134,7 +134,7 @@ impl Issues {
             self.request(Request::ReloadProjects, cx);
             return;
         }
-        if self.activity.visible {
+        if matches!(self.pane, crate::navigator::Pane::Activity) {
             return self.read_activity(true, cx);
         }
         if self.is_ready() {

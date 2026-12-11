@@ -23,6 +23,27 @@ pub(crate) enum View {
     Activity,
 }
 
+/// What fills the pane: the chosen tab's issue list, the activity feed or
+/// the Inbox. The chosen tab stays while another fills the pane.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Pane {
+    #[default]
+    List,
+    Activity,
+    Inbox,
+}
+
+impl Pane {
+    /// The view the pane shows with `tab` chosen.
+    pub(crate) fn view(self, tab: Tab) -> View {
+        match self {
+            Pane::List => View::Tab(tab),
+            Pane::Activity => View::Activity,
+            Pane::Inbox => View::Inbox,
+        }
+    }
+}
+
 impl View {
     /// The views the keys `1`–`5` choose, in the navigator's order after
     /// the Inbox.
@@ -38,18 +59,6 @@ impl View {
     /// the service has one.
     pub(crate) fn offered(inbox: bool) -> impl Iterator<Item = View> {
         inbox.then_some(View::Inbox).into_iter().chain(View::ALL)
-    }
-
-    /// The view that shows: the Inbox or the activity feed covers the
-    /// chosen tab.
-    pub(crate) fn current(tab: Tab, activity: bool, inbox: bool) -> View {
-        if inbox {
-            View::Inbox
-        } else if activity {
-            View::Activity
-        } else {
-            View::Tab(tab)
-        }
     }
 
     pub(crate) fn key(self) -> &'static str {
@@ -150,7 +159,7 @@ pub(crate) fn initiatives(options: &[MenuOption]) -> Vec<Entry> {
 impl Issues {
     /// The view that shows in the pane, or under the issue page.
     pub(crate) fn view(&self) -> View {
-        View::current(self.tab, self.activity.visible, self.inbox.visible)
+        self.pane.view(self.tab)
     }
 
     /// A choice made beside the issue page shows the list first. False while

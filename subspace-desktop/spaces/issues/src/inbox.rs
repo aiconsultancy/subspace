@@ -25,13 +25,13 @@ pub(crate) use reads::PageRead;
 pub(crate) use records::{Record, Records, Target, sender, sender_name};
 
 use crate::Issues;
+use crate::navigator::Pane;
 
 /// How many notifications a page lists.
 pub(crate) const PAGE: u32 = 25;
 
 #[derive(Default)]
 pub(crate) struct Inbox {
-    pub(crate) visible: bool,
     /// The service answered that it has no inbox, whatever its capabilities say.
     missing: bool,
     pub(crate) filter: InboxFilter,
@@ -162,7 +162,6 @@ impl Inbox {
     /// their way are dropped when they land.
     fn forget(&mut self) {
         *self = Self {
-            visible: self.visible,
             watch: self.watch.take(),
             hub: self.hub.take(),
             hub_id: self.hub_id,
@@ -186,17 +185,10 @@ impl Issues {
             return;
         }
         self.cancel_search_fallback();
-        self.activity.visible = false;
-        self.inbox.visible = true;
+        self.pane = Pane::Inbox;
         self.focus_list(window, cx);
         self.read_inbox_counts(cx);
         self.read_inbox_page(PageRead::Start, cx);
-    }
-
-    /// Another view takes the pane. The rows stay for a quick return.
-    /// Returns whether the Inbox showed.
-    pub(crate) fn close_inbox(&mut self) -> bool {
-        std::mem::take(&mut self.inbox.visible)
     }
 
     /// A new hub or scope, as after an account or organisation change,
@@ -205,15 +197,15 @@ impl Issues {
     /// attaching the new hub and reads it then.
     pub(crate) fn reset_inbox(&mut self, cx: &mut Context<Self>) {
         self.inbox.forget();
-        if !self.inbox.available()
-            && std::mem::take(&mut self.inbox.visible)
-            && self.hub_id == self.inbox.hub_id
-        {
-            self.read_list(cx);
+        if !self.inbox.available() && matches!(self.pane, Pane::Inbox) {
+            self.pane = Pane::List;
+            if self.hub_id == self.inbox.hub_id {
+                self.read_list(cx);
+            }
         }
         self.inbox.reconciled = Some(Instant::now());
         self.read_inbox_counts(cx);
-        if self.inbox.visible {
+        if matches!(self.pane, Pane::Inbox) {
             self.read_inbox_page(PageRead::Start, cx);
         }
         cx.notify();
@@ -222,7 +214,8 @@ impl Issues {
     /// The service has no inbox: it goes, and the pane shows a list.
     fn drop_inbox(&mut self, cx: &mut Context<Self>) {
         self.inbox.missing = true;
-        if std::mem::take(&mut self.inbox.visible) {
+        if matches!(self.pane, Pane::Inbox) {
+            self.pane = Pane::List;
             self.read_list(cx);
         }
         cx.notify();
