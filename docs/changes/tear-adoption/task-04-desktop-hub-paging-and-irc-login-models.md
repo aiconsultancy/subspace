@@ -29,25 +29,25 @@ CLI installation path.
 
 ## Work
 
-- [ ] Add `tear-host` and `tear-pbt` to `[workspace.dependencies]` in
+- [x] Add `tear-host` and `tear-pbt` to `[workspace.dependencies]` in
       `subspace-desktop/Cargo.toml` pinned to the same exact 40-character git
       commit `rev` used in task 03. Reference them **only** under
       `[dev-dependencies]` of the owning UI-free crates (`spaces/issues/crates/core/Cargo.toml`,
       `spaces/irc/crates/core/Cargo.toml`, and `clients/subspace-api/Cargo.toml`
       only if needed). Update `subspace-desktop/Cargo.lock`.
-- [ ] Pin the `tear` CLI in `subspace-desktop/mise.toml` using the same
+- [x] Pin the `tear` CLI in `subspace-desktop/mise.toml` using the same
       checksum-verified mechanism selected in task 03.
-- [ ] Copy Tear's agent skill into `subspace-desktop/.agents/skills/tear/SKILL.md`
+- [x] Copy Tear's agent skill into `subspace-desktop/.agents/skills/tear/SKILL.md`
       (subject to maintainer decision 5).
-- [ ] Add a `tear` task to `subspace-desktop/mise.toml` (and document it in
+- [x] Add a `tear` task to `subspace-desktop/mise.toml` (and document it in
       `subspace-desktop/Makefile` if custom targets are listed) that builds the
       `[[example]]` host binaries and runs
       `tear test --host <binary> --fixed --seed 1 --runs 50 --max-steps 20`.
-- [ ] Keep all example host functions compliant with `subspace-desktop`'s
+- [x] Keep all example host functions compliant with `subspace-desktop`'s
       `rustqual` rules: IOSP separation, under 60 lines per function, cognitive
       complexity under 15, at most 5 parameters, and zero regressions against
       `subspace-desktop/rustqual-baseline.json`.
-- [ ] Write **Model 1 (`subspace-desktop/spaces/issues/crates/core/examples/tear_hub_listing.rs`)**
+- [x] Write **Model 1 (`subspace-desktop/spaces/issues/crates/core/examples/tear_hub_listing.rs`)**
       driving `Listing` (`spaces/issues/crates/core/src/listing.rs`) coupled
       with `Hub` (`clients/subspace-api/src/hub.rs`, `hub/state.rs`) against an
       in-process loopback HTTP fixture:
@@ -66,7 +66,7 @@ CLI installation path.
       - Planted bug (`bug: "drop-refused-deferred-more"` or
         `"page-stale-list-id"`): switchable via `ctx.bug` (mirroring the real
         PR #265 regression).
-- [ ] Write **Model 2 (`subspace-desktop/spaces/irc/crates/core/examples/tear_server_login.rs`)**
+- [x] Write **Model 2 (`subspace-desktop/spaces/irc/crates/core/examples/tear_server_login.rs`)**
       driving `ServerLogin` (`spaces/irc/crates/core/src/managed/login.rs`)
       directly with `tear_host::parallel_round` and an injectable clock/fetch
       seam (or deterministic `Held` + `ServerLogin::ask_with` driver):
@@ -83,28 +83,34 @@ CLI installation path.
         `RETRY_MAX` unless `retry_now` clears `retry_at`.
       - Planted bug (`bug: "return-superseded-login"` or
         `"ignore-min-interval"`): switchable via `ctx.bug`.
-- [ ] Prove both models catch their planted bugs, shrink them, and replay
+- [x] Prove both models catch their planted bugs, shrink them, and replay
       identically with `--replay <token> --twice`.
-- [ ] Confirm `subspace-desktop/scripts/check-licences.sh` (`cargo-about`)
+- [x] Confirm `subspace-desktop/scripts/check-licences.sh` (`cargo-about`)
       passes unchanged because `about.toml` sets `ignore-dev-dependencies =
       true` and accepts `MIT`.
 
 ## Acceptance and verification
 
-- [ ] Both `tear_hub_listing` and `tear_server_login` fail with exit code `1`
+- [x] Both `tear_hub_listing` and `tear_server_login` fail with exit code `1`
       under `--plant-bug`, replay identically under `--replay <token> --twice`,
       and pass with exit code `0` under `--fixed`.
-- [ ] Inside `subspace-desktop/`: `make check` (including `architecture`,
+- [x] Inside `subspace-desktop/`: `make check` (including `architecture`,
       `licence-check`, `cargo-shear`, `clippy --all-targets`, `ios-check`,
       `test`), `make quality` (no baseline drop, zero new `rustqual . --findings`
       in touched files), `make audit` (`cargo deny` with zero new ignores) and
       `mise run tear` all pass.
-- [ ] `python3 scripts/sync-lockfiles.py --check` passes at repository root.
-- [ ] `cargo tree --manifest-path subspace-desktop/Cargo.toml -p subspace --edges normal`
+- [x] `python3 scripts/sync-lockfiles.py --check` passes at repository root.
+- [x] `cargo tree --manifest-path subspace-desktop/Cargo.toml -p subspace --edges normal`
       contains no `tear-*` crate.
-- [ ] Thermo-nuclear review and both independent model reviews (GPT-6.2 Sol and
+- [x] Thermo-nuclear review and both independent model reviews (GPT-6.2 Sol and
       Claude Opus 5.5) recorded and clear before merge.
 
 ## Evidence
 
-None yet.
+- PR: #275 (squash commit `1b884f22399b3de56c377a063c2c2fe0a8b7167e`).
+  Dependencies, `mise run tear` (`e444d573f`), both models
+  (`01a5df0af`, `e1ecec492`), docs (`901e1d9e9`) and the nightly desktop job
+  (`e444d573f`).
+- Planted-bug tokens, shrink sizes and replay evidence are recorded in
+  `subspace-desktop/docs/changes/tear-desktop-models/README.md`; the tokens also
+  pass under `--replay --twice`.

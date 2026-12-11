@@ -1,6 +1,6 @@
 ---
 from: delivery.md
-status: completed
+status: partial
 created: "2026-12-10"
 approval:
   by: Jack
@@ -36,7 +36,7 @@ PR runs.
 
 ## Work
 
-- [ ] **Stargate nightly workflow (`.github/workflows/tear-nightly.yml`):**
+- [x] **Stargate nightly workflow (`.github/workflows/tear-nightly.yml`):**
       - Trigger: `schedule` (`0 3 * * *`, 03:00 UTC) and `workflow_dispatch`
         (with optional `duration` input, default `3m`).
       - Runner: `ubuntu-24.04`, `timeout-minutes: 20`, least-privilege
@@ -49,6 +49,10 @@ PR runs.
         `report.json`, replay with `--record ./rec --twice`, upload `./rec` and
         `report.json` as workflow artifacts (14-day retention), and print the
         exact `tear test ... --replay <token>` command in `GITHUB_STEP_SUMMARY`.
+      Landed with differences: `timeout-minutes: 15`, no dispatch `duration`
+      input (the task runs `test-tear-deep` with its fixed 3m budget), and the
+      replay command is recovered from the run log by a report job instead of
+      `report.json`.
 - [ ] **Subspace nightly workflow (`.github/workflows/tear-nightly.yml`):**
       - Trigger: `schedule` (`0 3 * * *`) and `workflow_dispatch`.
       - Parallel matrix on `ubuntu-24.04` (`timeout-minutes: 25` per job):
@@ -63,23 +67,43 @@ PR runs.
            (`tear_hub_listing`, `tear_server_login`) on Linux without GPUI.
       - Same artifact upload (`--record ./rec`, `report.json`) and
         `GITHUB_STEP_SUMMARY` replay command on exit code `1`.
+      **Partly done:** `api-sqlite` (`a973ed579`, `fbd08b5d6`) and `desktop`
+      (`e444d573f`) run. **Deferred:** the `api-postgres` job (it needs the
+      deferred issue-store model and its `DATABASE_URL` parameterisation) and
+      an `ios-core` job inside this workflow; the iOS model tests run in the
+      separate `.github/workflows/ios-tear-nightly.yml`.
 - [ ] Document the failure triage loop in both repositories: reproduce locally
       with the printed `--replay <token>`, pin TypeScript counterexamples with
       `tear pin` + `tear export --pins --runner bun` (or add a targeted Rust
       replay/unit test), then fix the bug.
+      **Not done:** no triage note was added to `docs/development.md` in
+      Stargate or to the Subspace docs; both workflows print the replay
+      command in the job summary.
 
 ## Acceptance and verification
 
 - [ ] Both workflows pass `jactionlint` (Stargate: `mise run workflow-check`)
       and `actionlint` (Subspace: `make release-check`).
+      **Partly verified:** Subspace `actionlint` passes. Stargate `actionlint`
+      passed in PR #454, but `jactionlint@2.5.0` was not available there, so
+      `mise run workflow-check` has not run.
 - [ ] Manual `workflow_dispatch` runs complete green in both repositories
       within their timeouts (target under 10 minutes in Stargate, under 15
       minutes wall time in Subspace).
+      **Not recorded.**
 - [ ] Verified failure-artifact path on a dry run or `--plant-bug` dispatch
       input: workflow uploads `./rec` and prints a working `tpbt1_` replay
       command in the job summary.
-- [ ] Review gates satisfied in both repositories before merge.
+      **Not recorded for a manual dispatch.**
+- [x] Review gates satisfied in both repositories before merge.
 
 ## Evidence
 
-None yet.
+- Stargate: `aiconsultancy/stargate#454` (`88281e9`), including its nightly
+  workflow and split report job.
+- Subspace: `api-sqlite` and nightly base in #270 (`a973ed579`, `fbd08b5d6`),
+  desktop job in #275 (`e444d573f`), separate iOS nightly in #269
+  (`516ca9804`, `7711fa256`), and seed rotation plus desktop issue reporting in
+  PR #293 (`e92564076`, `ea0441465`, `899a485d`).
+- Deferred: `api-postgres`, an `ios-core` job inside `tear-nightly.yml`, and
+  the failure-triage documentation.

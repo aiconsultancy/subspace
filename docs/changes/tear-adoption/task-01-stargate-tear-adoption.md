@@ -1,6 +1,6 @@
 ---
 from: delivery.md
-status: completed
+status: partial
 created: "2026-12-10"
 approval:
   by: Jack
@@ -33,22 +33,26 @@ edits so `tests/architecture-baseline.json` stays unchanged).
 
 ## Work
 
-- [ ] Install `@anomaly/tear` with an exact pin in `devDependencies`
+- [x] Install `@anomaly/tear` with an exact pin in `devDependencies`
       (`bun add -d --exact @anomaly/tear@0.3.0`, or `0.3.1` if published) and
       commit `bun.lock`. Confirm zero `zod` imports and Effect 4.1.0
       compatibility.
-- [ ] Save Tear's agent skill verbatim to `.agents/skills/tear/SKILL.md` via
+- [x] Save Tear's agent skill verbatim to `.agents/skills/tear/SKILL.md` via
       `bunx --no-install tear skill > .agents/skills/tear/SKILL.md` and confirm
       `prek` (`gitleaks`, line endings) passes.
-- [ ] Add `test-tear` and `test-tear-deep` tasks in `mise.toml` (invoking
+- [x] Add `test-tear` and `test-tear-deep` tasks in `mise.toml` (invoking
       `bunx --no-install tear test tests/tear --fixed --seed 1 --runs 50 --max-steps 20`
       for PRs) and forward `test-tear` in `Makefile`.
 - [ ] Wire `mise run test-tear` into `.github/workflows/check.yml` (`Quality
       checks`) and verify `jactionlint` passes via `mise run workflow-check`.
+      **Not done:** `check.yml` runs `mise run hooks`, which selects affected
+      tests, so the fast Tear pass runs in pre-push and the nightly workflow
+      only.
 - [ ] Update `scripts/hooks/affected-tests.ts` if needed so editing files under
       `tests/tear/` either selects an exported regression test or defers
       cleanly without errors.
-- [ ] Write **Model 1 (`tests/tear/gateway-delivery.tear.ts`)** driving
+      **Not done:** `tests/tear/` is not in the affected-test import graph.
+- [x] Write **Model 1 (`tests/tear/gateway-delivery.tear.ts`)** driving
       `handleSlackRequest` (`src/transports/slack/slack.ts`), `Gateway`
       (`src/gateway/gateway.ts`), `Store` (`src/gateway/store.ts`, real
       temporary `bun:sqlite` database) and fake `GatewayTransport` /
@@ -65,7 +69,7 @@ edits so `tests/architecture-baseline.json` stays unchanged).
       - Planted bug (`bug: "ack-before-persist"` or `"rerun-on-delivery-retry"`):
         switchable via `ctx.bug` in the host so `--plant-bug` fails and
         `--fixed` passes.
-- [ ] Write **Model 2 (`tests/tear/session-isolation.tear.ts`)** driving
+- [x] Write **Model 2 (`tests/tear/session-isolation.tear.ts`)** driving
       `QueueAdmission` (`src/gateway/queue-admission.ts`), `Store`
       (`threadFollowUps`, `compaction_holds`) and `Gateway` (`admitChat`,
       `pollFollowUps`, `ready`):
@@ -81,29 +85,44 @@ edits so `tests/architecture-baseline.json` stays unchanged).
         blocking `responding` delivery.
       - Planted bug (`bug: "allow-overlap-pinned-session"` or
         `"requeue-uncertain-followup"`): switchable via `ctx.bug`.
-- [ ] Prove both models catch their planted bugs, shrink to minimal steps, and
+- [x] Prove both models catch their planted bugs, shrink to minimal steps, and
       replay identically with `--replay <token> --twice`.
 - [ ] Record one pinned regression token with `tear pin` and export it with
       `tear export --pins --runner bun` into `tests/`, confirming it passes
       under both `bun test` and `mise run test-release-env`.
+      **Partly done:** `scripts/tear-pins.ts` replays four pinned tokens with
+      `--replay --twice` from `mise run test-tear`; no `tear export` regression
+      was added to `tests/`.
 
 ## Acceptance and verification
 
-- [ ] `bunx --no-install tear test tests/tear/gateway-delivery.tear.ts --plant-bug`
+- [x] `bunx --no-install tear test tests/tear/gateway-delivery.tear.ts --plant-bug`
       exits `1` with a named assertion failure and shrunk step list; replaying
       the printed token with `--replay <token> --twice` exits `1` with zero
       divergence; `--fixed` exits `0`.
-- [ ] Same planted-bug, `--replay --twice`, and `--fixed` proof for
+- [x] Same planted-bug, `--replay --twice`, and `--fixed` proof for
       `tests/tear/session-isolation.tear.ts`.
-- [ ] `mise run typecheck`, `mise run lint` (including `no-zod` and
+- [x] `mise run typecheck`, `mise run lint` (including `no-zod` and
       `anti-slop`), `mise run hooks`, `mise run test-release-env` and
       `scripts/check-architecture-baseline.ts` all pass with no new
       architecture exceptions.
-- [ ] `Quality checks` in GitHub Actions completes well within its 15-minute
+- [x] `Quality checks` in GitHub Actions completes well within its 15-minute
       timeout (target Tear step under 25 seconds).
-- [ ] Independent thermo-nuclear code quality review recorded in the PR
+- [x] Independent thermo-nuclear code quality review recorded in the PR
       discussion before merge.
 
 ## Evidence
 
-None yet.
+- PR: `aiconsultancy/stargate#454` (squash commit
+  `88281e9cab8f1ec13a28f1ac43e5ed2e55046cae`). It lands the exact
+  `@anomaly/tear 0.3.0` pin, the agent skill, `test-tear`/`test-tear-deep`,
+  the `Makefile` forwarding, both model tests and the pinned-failure replay
+  script.
+- Nightly workflow: `.github/workflows/tear-nightly.yml`, included in #454 with
+  its split report job.
+- Attestation: reviewed head `9cc62d52cc614fbcd0632ba8dda4080cfac853eb` on the
+  PR branch (squashed as `88281e9`) by Claude Opus 5.5 (`#high`) and Gemini 4
+  Neon, recorded in the PR discussion.
+- Known gaps carried above: no `check.yml` wiring, no `tests/tear` routing in
+  `affected-tests.ts`, and pinned tokens are replayed by
+  `scripts/tear-pins.ts` rather than exported with `tear export`.
