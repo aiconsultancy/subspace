@@ -30,12 +30,26 @@ pub(crate) fn mount(cx: &mut TestAppContext) -> (Entity<Decisions>, &mut VisualT
     mount_with(fixtures::reader(), cx)
 }
 
-/// The Space reading with `reader`.
+/// The Space reading with `reader`, on the All view as if the person had
+/// chosen it before, so every fixture decision shows.
 pub(crate) fn mount_with(
     reader: Reader,
     cx: &mut TestAppContext,
 ) -> (Entity<Decisions>, &mut VisualTestContext) {
+    mount_saved(reader, Some("all"), cx)
+}
+
+/// The Space reading with `reader`, with `view` saved as the list's view,
+/// or no view saved.
+pub(crate) fn mount_saved<'a>(
+    reader: Reader,
+    view: Option<&str>,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Decisions>, &'a mut VisualTestContext) {
     bind(cx);
+    if let Some(view) = view {
+        cx.update(|cx| subspace_framework::dashboard::prefs::set(cx, "decisions.view", view));
+    }
     let opening = cx.update(|cx| {
         gpui_kit::open_window(window_options(), cx, |window, cx| {
             cx.new(|cx| Decisions::new(window, cx))

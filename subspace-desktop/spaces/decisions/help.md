@@ -40,7 +40,8 @@ The navigator on the left is titled **Decisions**. Under **Views**, choose
 **Superseded** or **Withdrawn**. Under **Made by**, choose **Anyone**, **People** or
 **Agents**. Under **Projects**, choose **All projects** or one project you
 can see. Each choice reads the list again, and the Space remembers the view,
-the maker and the project.
+the maker and the project. Until you choose a view, the list opens on
+**Proposed**, the decisions waiting for an answer.
 
 With decision assignment support, the toolbar starts on **Me**.
 Open the assignee menu to choose **All assignees** or to find a person.

@@ -73,12 +73,14 @@ pub(crate) fn new(window: &mut Window, cx: &mut Context<Decisions>) -> Decisions
     }
 }
 
-/// The saved view, maker and project. The assignee starts at Me and the tag starts clear.
+/// The saved view, maker and project. With no saved view the list opens
+/// on Proposed, the decisions waiting for an answer. The assignee starts at
+/// Me and the tag starts clear.
 fn saved_choice(cx: &App) -> Choice {
     Choice {
         view: prefs::get(cx, VIEW_PREF)
             .and_then(|key| View::from_key(&key))
-            .unwrap_or_default(),
+            .unwrap_or(View::Proposed),
         maker: prefs::get(cx, MAKER_PREF)
             .and_then(|key| Maker::from_key(&key))
             .unwrap_or_default(),
