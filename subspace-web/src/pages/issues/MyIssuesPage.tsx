@@ -56,7 +56,7 @@ export function MyIssuesPage() {
             />
           }
           searchPlaceholder="Search issues"
-          showAssignee={false}
+          fields={page.fields}
           what="list"
           loadingLabel="Loading your issues"
           skeletonRows={6}

@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, delay, http } from "msw";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
@@ -122,6 +122,44 @@ describe("project issues", () => {
       expect(rowKeys()).not.toContain("PLAT-4");
     });
     expect(rowKeys()).toContain("PLAT-14");
+  });
+
+  it("filters by owner: me, nobody or a person", async () => {
+    const user = userEvent.setup();
+
+    await projectIssues("/issues?project=PLAT");
+    await loaded("Live updates for the web app");
+    await user.click(screen.getByRole("button", { name: /^Filters/u }));
+
+    const owner = screen.getByRole("combobox", { name: "Owner" });
+
+    await user.selectOptions(owner, "Owned by me");
+    await waitFor(() => {
+      expect(rowKeys()).not.toContain("PLAT-4");
+    });
+    expect(rowKeys()).toContain("PLAT-1");
+    expect(screen.getByRole("button", { name: /^Filters/u })).toHaveTextContent(
+      "1",
+    );
+
+    const people = within(owner).getByRole("group", { name: "People" });
+
+    expect(
+      within(people).queryByRole("option", { name: "Ada Kim" }),
+    ).not.toBeInTheDocument();
+    await user.selectOptions(owner, "Rui Barros");
+    await waitFor(() => {
+      expect(rowKeys()).not.toContain("PLAT-1");
+    });
+    expect(rowKeys()).toContain("PLAT-4");
+
+    await user.selectOptions(owner, "No owner");
+    await waitFor(() => {
+      expect(rowKeys()).toStrictEqual(["PLAT-14"]);
+    });
+
+    await user.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect(owner).toHaveValue("");
   });
 
   it("says when a project isn't available, archived ones included", async () => {

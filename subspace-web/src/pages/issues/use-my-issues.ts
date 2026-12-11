@@ -8,7 +8,7 @@ import {
 } from "@/integrations/issues/access.ts";
 import { useIssueCounts } from "@/integrations/issues/queries.ts";
 import { myIssuesTabs } from "./my-issues-tabs.ts";
-import { myIssuesQuery } from "./query.ts";
+import { myIssuesFilterFields, myIssuesQuery } from "./query.ts";
 import {
   liveProjectKeys,
   useProjectDirectory,
@@ -76,6 +76,7 @@ export function useMyIssues(
 
   return {
     tab,
+    fields: myIssuesFilterFields(tab),
     counts: counts.map((count) =>
       count.isError ? null : (count.data ?? null),
     ),

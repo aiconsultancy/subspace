@@ -36,6 +36,18 @@ function hasAny(values: readonly string[], value: string) {
   return values.length === 0 || values.includes(value);
 }
 
+/** An assignee or owner filter as the API reads it: user ids, "me" and "none". */
+function namesPerson(values: readonly string[], id: string | null, me: string) {
+  return (
+    values.length === 0 ||
+    values.some(
+      (value) =>
+        (value === "none" && id === null) ||
+        (value === "me" ? me : value) === id,
+    )
+  );
+}
+
 /** The issues `GET /issues` and `GET /issues/groups` return for a query. */
 function matching(url: URL): IssueRecord[] | Response {
   const params = url.searchParams;
@@ -59,10 +71,8 @@ function matching(url: URL): IssueRecord[] | Response {
   const search = (params.get("q") ?? "").trim().toLocaleLowerCase("en-GB");
   const archived = params.get("includeArchived") === "true";
 
-  const items = issueStore().issues.filter((issue) => {
-    const assignee = issue.assigneeId;
-
-    return (
+  const items = issueStore().issues.filter(
+    (issue) =>
       canRead(issue) &&
       (project === null || issue.projectKey === project) &&
       (archived || issue.archivedAt === null) &&
@@ -70,26 +80,16 @@ function matching(url: URL): IssueRecord[] | Response {
       hasAny(priorities, String(issue.priority)) &&
       (labels.length === 0 ||
         labels.some((label) => issue.labelIds.includes(label))) &&
-      (assignees.length === 0 ||
-        assignees.some(
-          (value) =>
-            (value === "me" && assignee === me) ||
-            (value === "none" && assignee === null) ||
-            value === assignee,
-        )) &&
-      (owners.length === 0 ||
-        owners.some(
-          (value) => (value === "me" ? me : value) === issue.ownerId,
-        )) &&
+      namesPerson(assignees, issue.assigneeId, me) &&
+      namesPerson(owners, issue.ownerId, me) &&
       (params.get("subscribed") !== "true" || issue.followerIds.has(me)) &&
       (type === null || issue.type === type) &&
       (parent === null || issue.parentId === (parentIssue?.id ?? "")) &&
       (search === "" ||
         `${keyOf(issue)} ${issue.title} ${issue.summary ?? ""}`
           .toLocaleLowerCase("en-GB")
-          .includes(search))
-    );
-  });
+          .includes(search)),
+  );
 
   const order = params.get("order");
 

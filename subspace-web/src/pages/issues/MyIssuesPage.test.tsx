@@ -123,6 +123,34 @@ describe("my issues", () => {
     expect(toggle).toHaveTextContent(/^Filters$/u);
   });
 
+  it("filters by owner, except on I own, where the tab says who", async () => {
+    const user = userEvent.setup();
+
+    await myIssues("/issues/mine?tab=assigned");
+    await rowsShown();
+
+    const toggle = screen.getByRole("button", { name: /^Filters/u });
+
+    await user.click(toggle);
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: "Owner" }),
+      "Owned by me",
+    );
+    await waitFor(() => {
+      expect(rowKeys()).not.toContain("PLAT-4");
+    });
+    expect(toggle).toHaveTextContent("Filters1");
+
+    await user.click(screen.getByRole("button", { name: /^I own/u }));
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("combobox", { name: "Owner" }),
+      ).not.toBeInTheDocument();
+    });
+    expect(toggle).toHaveTextContent(/^Filters$/u);
+  });
+
   it("hides sub-issues and remembers the choice", async () => {
     const user = userEvent.setup();
 

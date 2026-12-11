@@ -65,8 +65,11 @@ export function useDecisionAssignees(projectKey: string, enabled: boolean) {
   });
 }
 
-/** People who may be named as a decision's maker, while `enabled`. */
-export function useDecisionMakers(enabled: boolean) {
+/**
+ * Every person, agents left out, while `enabled`: who may be named as a
+ * decision's maker, and whom issue lists filter by owner.
+ */
+export function useHumans(enabled: boolean) {
   const { api } = useServices();
 
   return useQuery({ ...usersQuery(api, {}), select: humans, enabled });

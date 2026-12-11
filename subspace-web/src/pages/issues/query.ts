@@ -40,6 +40,8 @@ export interface IssueFilters {
   /** "0" to "4", or "" for any. */
   readonly priority: string;
   readonly assignee: "me" | "none" | "";
+  /** "me", "none" (no owner), a person's user id, or "" for anyone. */
+  readonly owner: string;
   /** A label id, or "" for any. */
   readonly label: string;
 }
@@ -49,28 +51,56 @@ export const noFilters: IssueFilters = {
   type: "",
   priority: "",
   assignee: "",
+  owner: "",
   label: "",
 };
+
+/**
+ * The people filters a list offers. My issues' tabs already say who is
+ * assigned, and its "I own" tab who owns.
+ */
+export interface FilterFields {
+  readonly assignee: boolean;
+  readonly owner: boolean;
+}
+
+/** Project issues offer every filter. */
+export const allFilterFields: FilterFields = { assignee: true, owner: true };
+
+/** The filters a tab of My issues offers. */
+export function myIssuesFilterFields(tab: MyIssuesTab | null): FilterFields {
+  return { assignee: false, owner: tab !== "owned" };
+}
 
 /** The API's search takes up to 200 characters. */
 export const maxSearchLength = 200;
 
-/** How many filters (not the search) are set, for the Filters button's badge. */
-export function activeFilterCount(filters: IssueFilters) {
+/**
+ * How many filters (not the search) the list applies, for the Filters
+ * button's badge. A filter the list does not offer is not counted.
+ */
+export function activeFilterCount(
+  filters: IssueFilters,
+  fields: FilterFields = allFilterFields,
+) {
   return [
     filters.type,
     filters.priority,
-    filters.assignee,
+    fields.assignee ? filters.assignee : "",
+    fields.owner ? filters.owner : "",
     filters.label,
   ].filter((value) => value !== "").length;
 }
 
-/** True when a search or any filter narrows the list. */
-export function isFiltered(filters: IssueFilters) {
-  return filters.q.trim() !== "" || activeFilterCount(filters) > 0;
+/** True when a search or any filter the list offers narrows it. */
+export function isFiltered(
+  filters: IssueFilters,
+  fields: FilterFields = allFilterFields,
+) {
+  return filters.q.trim() !== "" || activeFilterCount(filters, fields) > 0;
 }
 
-function filterQuery(filters: IssueFilters, withAssignee: boolean) {
+function filterQuery(filters: IssueFilters, fields: FilterFields) {
   const query: IssueQuery = {};
   const search = filters.q.trim().slice(0, maxSearchLength);
 
@@ -80,21 +110,26 @@ function filterQuery(filters: IssueFilters, withAssignee: boolean) {
 
   if (filters.priority !== "") query.priority = [filters.priority];
 
-  if (withAssignee && filters.assignee !== "")
+  if (fields.assignee && filters.assignee !== "")
     query.assignee = [filters.assignee];
+
+  if (fields.owner && filters.owner !== "") query.owner = [filters.owner];
 
   if (filters.label !== "") query.label = [filters.label];
 
   return query;
 }
 
-/** The query for one tab of My issues. The assignee filter never applies there. */
+/**
+ * The query for one tab of My issues. The assignee filter never applies
+ * there, nor the owner filter on "I own".
+ */
 export function myIssuesQuery(
   tab: MyIssuesTab,
   filters: IssueFilters,
 ): IssueQuery {
   const query: IssueQuery = {
-    ...filterQuery(filters, false),
+    ...filterQuery(filters, myIssuesFilterFields(tab)),
     order: "priority",
   };
 
@@ -112,7 +147,7 @@ export function projectIssuesQuery(
   filters: IssueFilters,
 ): IssueQuery {
   const query: IssueQuery = {
-    ...filterQuery(filters, true),
+    ...filterQuery(filters, allFilterFields),
     project: projectKey,
     order: view === "backlog" ? "manual" : "priority",
   };
