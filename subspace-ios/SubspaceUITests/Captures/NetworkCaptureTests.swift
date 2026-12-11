@@ -2,18 +2,18 @@ import XCTest
 
 @MainActor
 final class NetworkCaptureTests: CaptureTestCase {
-    func test_capture_automatic_and_explanation() {
+    func test_capture_automatic_and_existing_network() {
         let app = launchSettings(joined: false)
         XCTAssertTrue(app.buttons["network-mode-automatic"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["network-mode-embedded"].isEnabled)
         shot("network-automatic", app: app)
 
-        let explanation = app.staticTexts["This setting takes effect once the app connects."]
-        if !explanation.isHittable {
-            app.swipeUp()
-        }
-        XCTAssertTrue(explanation.waitForExistence(timeout: 5))
-        shot("network-explanation", app: app)
+        app.buttons["network-mode-existingNetwork"].tap()
+        let effective = app.staticTexts["effective-network-mode"]
+        expectation(for: NSPredicate(format: "label == %@", "Effective mode, Existing network"), evaluatedWith: effective)
+        waitForExpectations(timeout: 5)
+        XCTAssertTrue(app.staticTexts["This setting takes effect once the app connects."].exists)
+        shot("network-existing", app: app)
     }
 
     func test_capture_embedded_and_leave_confirmation() {
