@@ -26,7 +26,8 @@ fn comment(id: &str, parent: Option<&str>, version: i64) -> Value {
         "author": {"userId": ALEX, "displayName": "Alex", "available": true, "kind": "human"},
         "createdAt": "2026-12-01T09:00:00Z", "editedAt": null, "deletedAt": null,
         "replyCount": 2,
-        "mentions": [{"userId": ALEX, "status": "active", "displayName": "Alex Morgan"}]
+        "mentions": [{"userId": ALEX, "status": "canRead", "displayName": "Alex Morgan",
+            "role": "contributor", "reason": null}]
     })
 }
 

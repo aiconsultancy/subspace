@@ -40,13 +40,13 @@ fn assert_wraps_within(value: Bounds<Pixels>, column: Bounds<Pixels>) {
 }
 
 #[gpui_kit::test]
-fn the_page_wraps_a_long_reference(cx: &mut TestAppContext) {
+fn the_page_wraps_a_long_evidence_address(cx: &mut TestAppContext) {
     let (board, cx) = narrow(cx);
     board.update(cx, |board, _| {
         let read = board.reader.detail.clone();
         board.reader.detail = Arc::new(move |id, lease| match read(id, lease) {
             Leased::Read(lease, Ok(mut detail)) => {
-                detail.item.evidence_reference = Some(LONG.to_owned());
+                detail.item.evidence_reference = Some(format!("https://example.com/{LONG}"));
                 Leased::Read(lease, Ok(detail))
             }
             other => other,

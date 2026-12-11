@@ -14,6 +14,17 @@ def member(person):
                 available=True, kind=person['kind'])
 
 
+def can_read(person):
+    """A mention of an active member, as the API reports it."""
+    return dict(userId=person['userId'], status='canRead', displayName=person['displayName'],
+                role=person['kind'], reason=None)
+
+
+# Someone who has left the organisation: the API names no one.
+FORMER = '00000000-0000-4000-8000-0000000000f0'
+NOT_MEMBER = dict(userId=FORMER, status='notMember', displayName=None, role=None, reason=None)
+
+
 def stamp(now, minutes):
     at = datetime.fromisoformat(now.replace('Z', '+00:00')) - timedelta(minutes=minutes)
     return at.isoformat().replace('+00:00', 'Z')
@@ -25,25 +36,25 @@ def seed_conversation(detail, row, people, now):
     row['canChangeAnswer'] = True
     detail['answerChanges'] = [dict(
         id=f"{row['id']}-change-1",
-        **{'from': dict(status='proposed', selectedOptionId=None, optionLabel=None, answerNotes=None)},
+        **{'from': dict(status='rejected', selectedOptionId=None, optionLabel=None,
+                        answerNotes='A shared queue would let reviews slip.')},
         to=dict(status='accepted', selectedOptionId=None, optionLabel=None,
                 answerNotes='Start with the shared queue and review it after a week.'),
         reason='The trial week showed reviews were not being missed.',
         changedBy=member(ada), changedAt=stamp(now, 20),
     )]
 
-    def comment(key, author, body, minutes, parent=None, replies=0, edited=False):
+    def comment(key, author, body, minutes, parent=None, replies=0, edited=False, mentions=()):
         return dict(id=f"{row['id']}-comment-{key}", decisionId=row['id'], parentCommentId=parent,
                     authorUserId=author['userId'], author=member(author), body=body, version=1,
                     createdAt=stamp(now, minutes), editedAt=stamp(now, minutes - 1) if edited else None,
-                    deletedAt=None, replyCount=replies,
-                    mentions=[dict(userId=grace['userId'], status='member',
-                                   displayName=grace['displayName'])])
+                    deletedAt=None, replyCount=replies, mentions=list(mentions))
 
     root = comment('1', grace, 'Should the queue have an owner each week?', 15, replies=1)
     reply = comment('2', ada, f"Yes. @[{grace['displayName']}](member:{grace['userId']}) "
-                    'takes the first week.', 12, parent=root['id'])
-    second = comment('3', ada, 'Recorded the owner rota in the handover note.', 8, edited=True)
+                    'takes the first week.', 12, parent=root['id'], mentions=[can_read(grace)])
+    second = comment('3', ada, 'Recorded the owner rota in the handover note, as '
+                     f'@[Sam](member:{FORMER}) suggested.', 8, edited=True, mentions=[NOT_MEMBER])
     return dict(roots=[root, second], replies={root['id']: [reply]})
 
 
