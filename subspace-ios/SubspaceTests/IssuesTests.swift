@@ -124,8 +124,10 @@ private final class DelayedWriteService: IssuesService, @unchecked Sendable {
     private let lock = NSLock()
     private var pending: CheckedContinuation<Void, Never>?
     private var excludedProjectID: String?
+    private var shouldDelayCreate = false
     var isWaiting: Bool { lock.withLock { pending != nil } }
     func excludeProject(_ id: String) { lock.withLock { excludedProjectID = id } }
+    func delayNextCreate() { lock.withLock { shouldDelayCreate = true } }
 
     func release() {
         let continuation = lock.withLock {
@@ -164,7 +166,16 @@ private final class DelayedWriteService: IssuesService, @unchecked Sendable {
     }
     func readIssue(id: String) async throws -> IssueDetail { try await base.readIssue(id: id) }
     func createIssue(_ request: IssueCreateRequest) async throws -> IssueDetail {
-        try await base.createIssue(request)
+        let shouldWait = lock.withLock {
+            let value = shouldDelayCreate
+            shouldDelayCreate = false
+            return value
+        }
+        if shouldWait {
+            await wait()
+        }
+        try Task.checkCancellation()
+        return try await base.createIssue(request)
     }
     func updateIssue(_ request: IssueUpdateRequest) async throws -> IssueDetail {
         let result = try await base.updateIssue(request)
@@ -1396,5 +1407,43 @@ final class IssuesTests: XCTestCase {
         XCTAssertNil(viewModel.cachedDetail(for: "issue-sub-101"))
         XCTAssertNil(detailVM.detail)
         XCTAssertEqual(detailVM.status, .failed(.forbidden))
+    }
+
+    func testHandleCreatedIssueRejectsRevokedProjectAndTeardownCancelsCreate() async throws {
+        let service = DelayedWriteService()
+        let viewModel = IssuesListViewModel(service: service, tab: .active)
+        await viewModel.load()
+
+        service.excludeProject("project-flt")
+        await viewModel.load()
+        let currentGeneration = viewModel.accessGeneration
+        let revokedProjectIssue = try await service.base.createIssue(
+            IssueCreateRequest(projectId: "project-flt", title: "Removed project issue")
+        )
+        XCTAssertFalse(viewModel.handleCreatedIssue(revokedProjectIssue, generation: currentGeneration))
+        XCTAssertNil(viewModel.selectedIssueID)
+        XCTAssertNil(viewModel.cachedDetail(for: revokedProjectIssue.id))
+
+        let createVM = IssueCreateViewModel(
+            service: service,
+            projects: viewModel.editableProjects,
+            onDeviceRevoked: { viewModel.handleDeviceRevoked() }
+        )
+        viewModel.registerCreateViewModel(createVM)
+        createVM.title = "In-flight create cancelled on teardown"
+        service.delayNextCreate()
+
+        let submitTask = Task { await createVM.submit() }
+        while !service.isWaiting {
+            await Task.yield()
+        }
+
+        viewModel.handleDeviceRevoked()
+        service.release()
+        let created = await submitTask.value
+
+        XCTAssertNil(created)
+        XCTAssertTrue(viewModel.allLoadedItems.isEmpty)
+        XCTAssertNil(viewModel.selectedIssueID)
     }
 }

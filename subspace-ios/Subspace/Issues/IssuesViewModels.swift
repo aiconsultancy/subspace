@@ -78,6 +78,7 @@ public final class IssuesListViewModel {
     private var searchTask: Task<Void, Never>?
     private var quickJumpTask: Task<Void, Never>?
     private var liveReloadTask: Task<Void, Never>?
+    private weak var activeCreateViewModel: IssueCreateViewModel?
     private var liveReads: [String: Task<IssueDetail, Error>] = [:]
 
     public init(
@@ -429,6 +430,24 @@ public final class IssuesListViewModel {
         }
     }
 
+    public func registerCreateViewModel(_ viewModel: IssueCreateViewModel) {
+        activeCreateViewModel = viewModel
+    }
+
+    @discardableResult
+    public func handleCreatedIssue(_ created: IssueDetail, generation: Int) -> Bool {
+        guard generation == accessGeneration,
+            projects.contains(where: { $0.id == created.fields.projectId })
+        else {
+            return false
+        }
+        guard recordUpdatedDetail(created, expectedGeneration: generation) else {
+            return false
+        }
+        selectedIssueID = created.id
+        return true
+    }
+
     /// Applies an authoritative issue update from a detail edit, creation or live update stream.
     @discardableResult
     public func recordUpdatedDetail(
@@ -761,6 +780,8 @@ public final class IssuesListViewModel {
         quickJumpTask = nil
         liveReloadTask?.cancel()
         liveReloadTask = nil
+        activeCreateViewModel?.cancel()
+        activeCreateViewModel = nil
         for task in liveReads.values { task.cancel() }
         liveReads.removeAll()
         groups = []

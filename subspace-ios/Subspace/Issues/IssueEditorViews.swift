@@ -4,12 +4,14 @@ public struct IssueCreateSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var viewModel: IssueCreateViewModel
     @FocusState private var isTitleFocused: Bool
+    private let onAppearViewModel: (IssueCreateViewModel) -> Void
     private let onCreated: (IssueDetail) -> Void
 
     public init(
         service: any IssuesService,
         projects: [IssueProject],
         defaultProjectScope: IssueProjectScope = .allProjects,
+        onAppearViewModel: @escaping (IssueCreateViewModel) -> Void = { _ in },
         onDeviceRevoked: @escaping () -> Void = {},
         onCreated: @escaping (IssueDetail) -> Void
     ) {
@@ -21,6 +23,7 @@ public struct IssueCreateSheet: View {
                 onDeviceRevoked: onDeviceRevoked
             )
         )
+        self.onAppearViewModel = onAppearViewModel
         self.onCreated = onCreated
     }
 
@@ -57,6 +60,10 @@ public struct IssueCreateSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .onAppear {
                 isTitleFocused = true
+                onAppearViewModel(viewModel)
+            }
+            .onDisappear {
+                viewModel.cancel()
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

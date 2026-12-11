@@ -12,6 +12,7 @@ public final class IssueCreateViewModel {
     public private(set) var isSubmitting: Bool = false
     public private(set) var errorMessage: String?
     private var isRevoked = false
+    private var submitTask: Task<IssueDetail, Error>?
     private let onDeviceRevoked: () -> Void
 
     public init(
@@ -38,6 +39,11 @@ public final class IssueCreateViewModel {
             && !isRevoked
             && !selectedProjectId.isEmpty
             && !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    public func cancel() {
+        submitTask?.cancel()
+        submitTask = nil
     }
 
     public func submit() async -> IssueDetail? {
@@ -72,8 +78,14 @@ public final class IssueCreateViewModel {
             description: trimmedDescription.isEmpty ? nil : description
         )
 
+        let task = Task { [service] in
+            try await service.createIssue(request)
+        }
+        submitTask = task
+        defer { submitTask = nil }
+
         do {
-            return try await service.createIssue(request)
+            return try await task.value
         } catch is CancellationError {
             return nil
         } catch let error as IssueServiceError {
