@@ -2,7 +2,7 @@
 //! its replies on demand, and a composer for a new comment, a reply or an
 //! edit. Every write sends the version shown and is attempted once; a
 //! refused write keeps its text. @mentions complete from the project's
-//! people through the shared [`MentionCompletion`].
+//! people through the Framework's [`MentionCompletion`].
 
 mod actions;
 mod delete;
@@ -20,8 +20,9 @@ use gpui_kit::{AppContext as _, Context, Entity, Subscription, Task, Window};
 use subspace_api_client::Error;
 use subspace_api_client::decision_comments::DecisionCommentError;
 use subspace_api_client::mentions::MentionCandidate;
-use subspace_api_client::mentions::completion::{MentionCompletion, MentionPeople};
+use subspace_api_client::mentions::completion::member_markup;
 use subspace_api_client::model::{DecisionComment, Page};
+use subspace_framework::dashboard::composer::mention::{MentionCompletion, MentionPeople};
 use subspace_framework::dashboard::composer::{Composer, ComposerEvent};
 
 use crate::Decisions;
@@ -315,7 +316,9 @@ pub(crate) fn draft(
         composer.set_text(text, window, cx);
         composer
     });
-    let view = cx.new(|cx| MentionCompletion::new(composer.clone(), people.clone(), window, cx));
+    let view = cx.new(|cx| {
+        MentionCompletion::new(composer.clone(), people.clone(), member_markup, window, cx)
+    });
     let events = cx.subscribe_in(
         &composer,
         window,

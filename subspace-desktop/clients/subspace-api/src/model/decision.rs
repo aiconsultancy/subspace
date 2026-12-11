@@ -5,9 +5,7 @@ use std::ops::Deref;
 
 mod conversation;
 mod kinds;
-pub use conversation::{
-    DecisionAnswer, DecisionAnswerChange, DecisionComment, DecisionCommentAuthor,
-};
+pub use conversation::{DecisionAnswer, DecisionAnswerChange, DecisionComment};
 pub use kinds::{AgentRank, DecisionEvidenceKind, DecisionMakerType, DecisionStatus};
 
 #[derive(Clone, Deserialize, serde::Serialize)]

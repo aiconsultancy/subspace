@@ -280,7 +280,6 @@ impl Dashboard for Issues {
         keys::bind(cx);
         editing::view::bind(cx);
         media::bind_keys(cx);
-        subspace_api_client::mentions::completion::bind_keys(cx);
     }
 
     fn open_link(&mut self, url: &str, cx: &mut Context<Self>) -> bool {

@@ -120,7 +120,7 @@ fn threads_open_on_request_and_deleted_comments_leave_a_tombstone(cx: &mut TestA
     assert!(
         label(cx, "decisions-comment:c1").is_some_and(|name| name.starts_with("Comment by Alex, "))
     );
-    assert!(has(cx, "decisions-comment-tombstone:c2"));
+    assert!(has(cx, "decisions-tombstone:c2"));
     assert!(!has(cx, "decisions-comment-edit:c1"), "Alex wrote it");
     assert!(!has(cx, "decisions-comment:r1"));
     assert_eq!(

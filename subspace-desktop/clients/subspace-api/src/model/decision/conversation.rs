@@ -49,8 +49,7 @@ pub struct DecisionComment {
     #[serde(default)]
     pub body: String,
     pub version: i64,
-    #[serde(alias = "actualAuthor")]
-    pub author: DecisionCommentAuthor,
+    pub author: DecisionMember,
     pub created_at: String,
     #[serde(default)]
     pub edited_at: Option<String>,
@@ -60,23 +59,6 @@ pub struct DecisionComment {
     pub reply_count: u32,
     #[serde(default)]
     pub mentions: Vec<MentionStatus>,
-    /// The server's answer to whether the caller may edit or delete the
-    /// comment, when it gives one.
-    #[serde(default)]
-    pub can_edit: Option<bool>,
-    #[serde(default)]
-    pub can_delete: Option<bool>,
-}
-
-/// Who wrote a comment, in either shape the API names its people.
-#[derive(Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-#[non_exhaustive]
-pub struct DecisionCommentAuthor {
-    pub user_id: String,
-    pub display_name: String,
-    #[serde(default)]
-    pub kind: Option<String>,
 }
 
 impl DecisionComment {

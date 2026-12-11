@@ -1,8 +1,8 @@
 use crate::Issues;
 use gpui_kit::{AppContext as _, Context, Entity, FocusHandle, Subscription, Window};
 use subspace_api_client::hub::{CommentDraft, CommentState};
-use subspace_api_client::mentions::completion::MentionCompletion;
 use subspace_framework::dashboard::composer::Composer;
+use subspace_framework::dashboard::composer::mention::MentionCompletion;
 
 pub(super) struct Editor {
     pub(super) entity: Entity<Composer>,

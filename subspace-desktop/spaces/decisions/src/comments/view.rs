@@ -1,14 +1,16 @@
 //! The page's Comments section: root comments oldest first, each thread's
-//! replies under a hairline rule, and the composer for a new comment.
+//! replies under the Framework's hairline rule, and the composer for a new
+//! comment.
 
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
     AnyElement, ClickEvent, Context, FontWeight, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, div,
 };
 use subspace_api_client::model::{DecisionComment, DecisionDetail};
 use subspace_framework::dashboard::action::{Intent, action_button};
-use subspace_framework::dashboard::{Tokens, feedback};
+use subspace_framework::dashboard::{Tokens, comment_thread, feedback};
 use subspace_framework::lucide::IconName;
 
 use super::row::{self, Row};
@@ -127,39 +129,38 @@ fn thread(
         .as_ref()
         .filter(|(at, _)| at == &root.id)
         .map(|(_, draft)| draft.view.clone());
-    let Some(thread) = comments
-        .threads
-        .get(&root.id)
-        .filter(|thread| thread.open || replying.is_some())
-    else {
-        return head;
-    };
-    let mut replies = v_flex()
-        .w_full()
-        .min_w_0()
-        .gap_3()
-        .pl_4()
-        .border_l_1()
-        .border_color(tokens.hair);
-    if thread.open {
-        let rows = thread.items.iter().map(|reply| {
+    let open = comments.threads.get(&root.id).filter(|thread| thread.open);
+    if open.is_none() && replying.is_none() {
+        return head.into_any_element();
+    }
+    let mut replies = Vec::new();
+    let mut notes = Vec::new();
+    if let Some(thread) = open {
+        replies.extend(thread.items.iter().map(|reply| {
             let reply_row = Row {
                 comment: reply,
                 root: false,
                 ..head_row
             };
             row::render(&reply_row, board, tokens, cx)
-        });
-        replies = replies.children(rows.collect::<Vec<_>>());
-        replies = replies.children(thread_notes(&root.id, thread, tokens, cx));
+        }));
+        notes = thread_notes(&root.id, thread, tokens, cx);
     }
-    v_flex()
-        .w_full()
-        .min_w_0()
-        .gap_3()
-        .child(head)
-        .child(replies.children(replying))
-        .into_any_element()
+    notes.extend(replying.map(|view| {
+        div()
+            .id(SharedString::from(format!(
+                "decisions-comment-composer:{}",
+                root.id
+            )))
+            .test_support()
+            .child(view)
+            .into_any_element()
+    }));
+    if !notes.is_empty() {
+        let under = v_flex().w_full().min_w_0().gap_2().children(notes);
+        replies.push(comment_thread::nested(under, tokens));
+    }
+    comment_thread::thread(head, replies).into_any_element()
 }
 
 /// Under an open thread: reading, a failed read, or Load more replies.

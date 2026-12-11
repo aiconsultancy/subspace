@@ -7,10 +7,11 @@ use chrono::Local;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Styled as _, TestSupportExt as _, div,
+    AnyElement, Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    Styled as _, TestSupportExt as _, div,
 };
 use subspace_api_client::model::{ActivityKind, Comment, IssueActivity};
+use subspace_framework::dashboard::comment_thread::{self, CommentFacts, CommentRow};
 use subspace_framework::dashboard::{
     Tokens,
     dates::{parse_date, stamp},
@@ -58,10 +59,11 @@ pub(super) fn render(
             .comment()
             .and_then(|comment| replies.remove(comment.id.as_str()))
         {
-            body = body.children(
+            body = comment_thread::thread(
+                body,
                 thread
                     .into_iter()
-                    .map(|reply| row(reply, &scope, true, time(reply, &group_date)).mt_2()),
+                    .map(|reply| row(reply, &scope, true, time(reply, &group_date))),
             );
         }
         if let Some(comment) = entry.comment().filter(|c| c.parent_comment_id.is_none()) {
@@ -168,105 +170,82 @@ struct RowScope<'a, 'entity> {
 
 fn row(entry: Entry<'_>, scope: &RowScope<'_, '_>, nested: bool, timestamp: String) -> Div {
     let tokens = scope.tokens;
-    let mut row = v_flex().gap_2().min_w_0();
-    if nested {
-        row = row.pl_4().border_l_1().border_color(tokens.hair);
-    }
     if let Some(activity) = as_event(entry) {
+        let row = v_flex().gap_2().min_w_0();
+        let row = if nested {
+            comment_thread::nested(row, tokens)
+        } else {
+            row
+        };
         return row.child(event(activity, timestamp, tokens));
     }
+    let live = entry
+        .comment()
+        .filter(|comment| comment.deleted_at.is_none());
+    let facts = CommentFacts {
+        author: live.map(author).unwrap_or_default().into(),
+        notes: timestamp,
+        edited: live.is_some_and(|comment| comment.edited_at.is_some()),
+        deleted: live.is_none(),
+        nested,
+        ..CommentFacts::default()
+    };
+    let mut row = CommentRow::new("timeline", entry.id().to_owned(), facts);
     if entry.parent().is_some() && !nested {
-        row = row.child(
+        row = row.lead(
             div()
                 .text_sm()
                 .text_color(tokens.muted)
                 .child("Reply in a thread"),
         );
     }
-    row.child(match entry.comment() {
-        Some(comment) if comment.deleted_at.is_none() => {
-            comment_row(comment, entry, scope, timestamp)
-        }
-        _ => div()
-            .id(format!("timeline-tombstone:{}", entry.id()))
-            .test_support()
-            .text_color(tokens.muted)
-            .child("Comment deleted")
-            .into_any_element(),
-    })
+    row.children(
+        live.into_iter()
+            .flat_map(|comment| comment_content(comment, entry, scope)),
+    )
+    .render(tokens)
 }
 
-fn comment_row(
+/// The comment's body and media tiles, and where it was imported from.
+fn comment_content(
     comment: &Comment,
     entry: Entry<'_>,
     scope: &RowScope<'_, '_>,
-    notes: String,
-) -> AnyElement {
-    let tokens = scope.tokens;
-    let byline = comment_byline(comment, entry.id(), tokens, notes);
-    let mut row = v_flex()
-        .id(format!("timeline-comment:{}", entry.id()))
-        .test_support()
-        .min_w_0()
-        .gap_2()
-        .child(byline);
+) -> Vec<AnyElement> {
+    let mut content = Vec::new();
     if let Some(body) = scope.issues.issue_view.comment_bodies.get(&comment.id) {
         let (markup, tiles) = crate::documents::markdown_with_tiles(
             format!("timeline-comment-body:{}", entry.id()),
             body,
             scope.cx,
         );
-        row = row
-            .child(crate::media::view::markdown(markup, scope.issues))
-            .children(tiles);
+        content.push(crate::media::view::markdown(markup, scope.issues).into_any_element());
+        content.extend(tiles);
     }
     if let Some(provenance) = &comment.provenance {
-        row = row.child(div().text_sm().text_color(tokens.muted).child(format!(
-            "Imported from {} by {}",
-            provenance.source_system, comment.actual_author.display_name
-        )));
+        content.push(
+            div()
+                .text_sm()
+                .text_color(scope.tokens.muted)
+                .child(format!(
+                    "Imported from {} by {}",
+                    provenance.source_system, comment.actual_author.display_name
+                ))
+                .into_any_element(),
+        );
     }
-    row.into_any_element()
+    content
 }
 
-fn comment_byline(comment: &Comment, id: &str, tokens: &Tokens, mut notes: String) -> Div {
-    let attribution = comment.actual_author.attribution();
-    let author = comment
+/// Who the byline names: the original author of an imported comment, or
+/// the writer with any agent attribution.
+fn author(comment: &Comment) -> String {
+    comment
         .provenance
         .as_ref()
         .and_then(|provenance| provenance.original_author_display_name.as_deref())
         .filter(|name| !name.is_empty())
-        .unwrap_or(&attribution);
-    if comment.edited_at.is_some() {
-        if !notes.is_empty() {
-            notes.push_str(" · ");
-        }
-        notes.push_str("Edited");
-    }
-    h_flex()
-        .items_baseline()
-        .flex_wrap()
-        .gap_2()
-        .child(
-            div()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(tokens.fg_strong)
-                .child(subspace_framework::dashboard::rich::plain_text(
-                    format!("timeline-author:{id}"),
-                    author,
-                )),
-        )
-        .child(
-            div()
-                .id(format!("timeline-time:{}", id))
-                .test_support()
-                .text_sm()
-                .text_color(tokens.muted)
-                .child(subspace_framework::dashboard::rich::plain_text(
-                    format!("timeline-notes:{id}"),
-                    &notes,
-                )),
-        )
+        .map_or_else(|| comment.actual_author.attribution(), str::to_owned)
 }
 
 fn event(entry: &IssueActivity, timestamp: String, tokens: &Tokens) -> AnyElement {

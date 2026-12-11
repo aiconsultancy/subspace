@@ -22,20 +22,14 @@ impl Decisions {
 
     /// Whether the signed-in person may edit `comment`: they wrote it.
     pub(crate) fn can_edit_comment(&self, comment: &DecisionComment) -> bool {
-        !comment.deleted()
-            && self.can_comment()
-            && comment.can_edit.unwrap_or_else(|| self.wrote(comment))
+        !comment.deleted() && self.can_comment() && self.wrote(comment)
     }
 
     /// Whether the signed-in person may delete `comment`: they wrote it, or
     /// they administer the organisation.
     pub(crate) fn can_delete_comment(&self, comment: &DecisionComment) -> bool {
         let admin = self.session.account.as_ref().is_some_and(|me| me.is_admin);
-        !comment.deleted()
-            && self.can_comment()
-            && comment
-                .can_delete
-                .unwrap_or_else(|| admin || self.wrote(comment))
+        !comment.deleted() && self.can_comment() && (admin || self.wrote(comment))
     }
 
     fn wrote(&self, comment: &DecisionComment) -> bool {

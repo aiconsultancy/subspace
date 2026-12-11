@@ -78,7 +78,7 @@ pub struct Decisions {
     comments: Option<comments::Comments>,
     comment_service: comments::Service,
     /// The project's people, for @mention completion in every composer.
-    mention_people: Entity<subspace_api_client::mentions::completion::MentionPeople>,
+    mention_people: Entity<subspace_framework::dashboard::composer::mention::MentionPeople>,
     #[cfg(test)]
     test_writer: Option<author::TestWriter>,
     /// Whether the pane shows the page rather than the list.
@@ -200,7 +200,6 @@ impl Dashboard for Decisions {
     fn bind_keys(cx: &mut App) {
         keys::bind(cx);
         author::bind_keys(cx);
-        subspace_api_client::mentions::completion::bind_keys(cx);
     }
 
     /// Reads start here: the list is read again when it is over a minute

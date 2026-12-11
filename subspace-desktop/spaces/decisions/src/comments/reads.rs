@@ -2,11 +2,11 @@
 //! opens or refreshes, further pages on request, and a thread's replies
 //! when it opens. A refresh keeps what is shown and every draft.
 
-use std::sync::Arc;
 use std::time::Instant;
 
 use gpui_kit::{AppContext as _, Context, Window};
 use subspace_api_client::Error;
+use subspace_api_client::mentions::completion::people_read;
 use subspace_api_client::model::{DecisionComment, Page};
 
 use super::{Comments, Read, Status, merge};
@@ -38,9 +38,9 @@ impl Decisions {
         let read = self.comment_service.people.clone();
         let lease = self.lease.clone();
         let scope = project.clone();
-        self.mention_people.update(cx, |people, cx| {
-            people.set_source(&project, Arc::new(move || read(&scope, lease.as_ref())), cx);
-        });
+        let source = people_read(move || read(&scope, lease.as_ref()));
+        self.mention_people
+            .update(cx, |people, cx| people.set_source(&project, source, cx));
         self.comments = Some(Comments::new(decision, &self.mention_people, window, cx));
         self.read_comments(cx);
     }

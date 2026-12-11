@@ -118,7 +118,7 @@ fn delete_asks_first_and_leaves_a_tombstone(cx: &mut TestAppContext) {
             version: 4,
         }]
     );
-    assert!(has(cx, "decisions-comment-tombstone:c1"));
+    assert!(has(cx, "decisions-tombstone:c1"));
     assert!(!has(cx, "decisions-comment-delete-ask:c1"));
 }
 

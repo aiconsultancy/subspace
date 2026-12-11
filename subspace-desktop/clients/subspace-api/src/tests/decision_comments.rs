@@ -161,12 +161,10 @@ fn an_answer_change_needs_a_reason_and_keeps_a_conflict_for_the_caller() {
 }
 
 #[test]
-fn comments_read_roots_and_replies_and_accept_either_author_field() {
+fn comments_read_roots_and_replies() {
     let mock = Mock::new(|request| {
         if request.path.contains("/replies") {
-            let mut reply = comment("reply-1", Some("root-1"), 1);
-            let author = reply.as_object_mut().unwrap().remove("author").unwrap();
-            reply["actualAuthor"] = author;
+            let reply = comment("reply-1", Some("root-1"), 1);
             (200, page(vec![reply], None))
         } else {
             (200, page(vec![comment("root-1", None, 3)], Some("next")))
