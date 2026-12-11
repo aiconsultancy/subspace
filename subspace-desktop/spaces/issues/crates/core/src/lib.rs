@@ -1,7 +1,8 @@
 //! The Issues Space's logic, without a UI: what the list has read, the
-//! filters it applies, the scope's words for connection and failed-read
-//! states, the hub's snapshot as the views draw it, and the Markdown and
-//! property choices the issue pages prepare.
+//! filters it applies, the Inbox's filters, days and selection, the scope's
+//! words for connection and failed-read states, the hub's snapshot as the
+//! views draw it, and the Markdown and property choices the issue pages
+//! prepare.
 //!
 //! The views, their GPUI types and the board stay in `spaces/issues`. Nothing
 //! here reads or writes the network; the Space owns the hub and its reads.
@@ -14,6 +15,7 @@
 #![warn(unnameable_types)]
 
 pub mod filters;
+pub mod inbox;
 mod list_parts;
 pub mod listing;
 /// Subspace API Markdown preparation, which the API client owns so the
