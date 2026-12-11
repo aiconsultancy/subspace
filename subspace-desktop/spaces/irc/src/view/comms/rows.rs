@@ -9,12 +9,12 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _,
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Div, FontWeight, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
-    WeakEntity, div, uniform_list,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, WeakEntity, div, uniform_list,
 };
 use subspace_framework::dashboard::action::row_button;
 use subspace_framework::dashboard::panel::IconName;
-use subspace_framework::dashboard::{Tokens, truncated::TOOLTIP_DELAY, workspace};
+use subspace_framework::dashboard::{Tokens, badge, truncated::TOOLTIP_DELAY, workspace};
 
 use super::{open, preview};
 use crate::Irc;
@@ -162,11 +162,9 @@ fn activity(row: &Summary, tokens: &Tokens, cx: &App) -> Div {
 }
 
 fn unread_count(row: &Summary, tokens: &Tokens, cx: &App) -> Div {
-    let count = row.unread();
-    let count = match count {
-        0 => String::new(),
-        n if n > super::BADGE_LIMIT => "99+".to_owned(),
-        n => n.to_string(),
+    let count = match row.unread() {
+        0 => SharedString::default(),
+        n => badge::count_label(n),
     };
     h_flex()
         .gap_1()
