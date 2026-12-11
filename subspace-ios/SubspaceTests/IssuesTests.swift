@@ -1147,4 +1147,43 @@ final class IssuesTests: XCTestCase {
         XCTAssertTrue(blocks[2].plainText.contains("<raw>"))
         XCTAssertEqual(blocks[3].plainText, "let a = 1 < 2")
     }
+
+    func testAccountLevelForbiddenTearsDownSessionAndIgnoresInFlightDetailLoad() async {
+        let service = DelayedListService()
+        let viewModel = IssuesListViewModel(service: service, tab: .active)
+        await viewModel.load()
+
+        viewModel.selectedIssueID = "issue-sub-101"
+        let detailVM = viewModel.detailViewModel(for: "issue-sub-101")
+        viewModel.openQuickJump()
+        await viewModel.updateQuickJumpQuery("DEMO")
+        viewModel.isShowingCreateSheet = true
+
+        service.delayNextRead()
+        let detailTask = Task { await detailVM.load() }
+        while !service.isReadWaiting {
+            await Task.yield()
+        }
+
+        service.base.setNextListFailure(.forbidden)
+        await viewModel.load()
+
+        XCTAssertNil(viewModel.selectedIssueID)
+        XCTAssertTrue(viewModel.projects.isEmpty)
+        XCTAssertTrue(viewModel.assignees.isEmpty)
+        XCTAssertNil(viewModel.currentUser)
+        XCTAssertFalse(viewModel.isShowingCreateSheet)
+        XCTAssertFalse(viewModel.isShowingQuickJump)
+        XCTAssertEqual(viewModel.status, .failed(.forbidden))
+        XCTAssertEqual(detailVM.status, .failed(.forbidden))
+
+        service.releaseRead()
+        await detailTask.value
+
+        XCTAssertNil(detailVM.detail)
+        XCTAssertNil(viewModel.cachedDetail(for: "issue-sub-101"))
+        XCTAssertTrue(viewModel.groups.isEmpty)
+        XCTAssertNil(viewModel.selectedIssueID)
+        XCTAssertEqual(viewModel.status, .failed(.forbidden))
+    }
 }

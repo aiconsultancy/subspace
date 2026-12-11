@@ -624,6 +624,8 @@ public final class IssuesListViewModel {
 
         if hasLoadedContent && !failure.isAccountLevel {
             status = .failed((failure == .network || failure == .offline) ? .offline : failure)
+        } else if failure.isAccountLevel {
+            teardownAccountAccess(failure: failure)
         } else {
             groups = []
             cachedDetailsById.removeAll()
@@ -685,23 +687,33 @@ public final class IssuesListViewModel {
         }
     }
 
-    func handleDeviceRevoked() {
+    private func teardownAccountAccess(failure: IssueFailure) {
         accessGeneration += 1
         pendingAccessReconciliation = false
         listRevision += 1
+        searchTask?.cancel()
+        searchTask = nil
+        quickJumpTask?.cancel()
+        quickJumpTask = nil
+        for task in liveReads.values { task.cancel() }
+        liveReads.removeAll()
         groups = []
         projects = []
         assignees = []
         currentUser = nil
         quickJumpRemoteMatches = nil
         cachedDetailsById.removeAll()
-        for model in detailViewModelsById.values { model.invalidateForRevocation() }
+        for model in detailViewModelsById.values { model.invalidateAccess(failure: failure) }
         detailViewModelsById.removeAll()
         activeDetailViewModelStorage = nil
         selectedIssueID = nil
         isShowingCreateSheet = false
         isShowingQuickJump = false
         hasLoadedContent = false
-        status = .failed(.deviceRevoked)
+        status = .failed(failure)
+    }
+
+    func handleDeviceRevoked() {
+        teardownAccountAccess(failure: .deviceRevoked)
     }
 }
