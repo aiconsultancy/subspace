@@ -162,6 +162,30 @@ fn a_row_marked_unread_again_follows_the_service() {
 }
 
 #[test]
+fn a_kept_row_takes_its_read_state_from_the_service_when_listed() {
+    let mut rows = Rows::default();
+    let at = "2026-12-10T08:00:00Z";
+    rows.start(vec![notification("n-1", "mentioned", "human", at, false)]);
+    rows.mark(&order(&["n-1"]), true);
+    // Marked unread elsewhere: All lists it again, unread.
+    rows.refresh(vec![notification("n-1", "mentioned", "human", at, false)]);
+    assert_eq!(rows.ids(), ["n-1"]);
+    assert!(rows.get("n-1").is_some_and(|row| !row.is_read));
+}
+
+#[test]
+fn rows_at_the_same_time_keep_the_services_order_by_id() {
+    let mut rows = Rows::default();
+    let at = "2026-12-10T08:00:00Z";
+    rows.start(vec![
+        notification("n-b", "mentioned", "human", at, false),
+        notification("n-a", "mentioned", "human", at, false),
+        notification("n-c", "mentioned", "human", "2026-12-10T09:00:00Z", false),
+    ]);
+    assert_eq!(rows.ids(), ["n-c", "n-a", "n-b"]);
+}
+
+#[test]
 fn show_more_adds_rows_once_in_order() {
     let mut rows = Rows::default();
     rows.start(vec![notification(

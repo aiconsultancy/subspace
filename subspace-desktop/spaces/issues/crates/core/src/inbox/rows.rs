@@ -1,7 +1,8 @@
 //! The notifications the Inbox lists. A row read while Unread shows stays
-//! until the filters change, so the list does not move under the pointer;
-//! Mark read for everything the filters match takes its rows away at once,
-//! and its Undo puts them back.
+//! until the filters change, so the list does not move under the pointer,
+//! but its read state is the service's whenever a read lists it. Mark read
+//! for everything the filters match takes its rows away at once, and its
+//! Undo puts them back.
 
 use std::collections::BTreeSet;
 
@@ -53,18 +54,17 @@ impl Rows {
         sort(&mut self.items);
     }
 
-    /// The list read again for the same filters. A row read here keeps its
-    /// place and its read state even if the read no longer lists it.
+    /// The list read again for the same filters. A row read here stays
+    /// listed even when the read no longer lists it, as Unread no longer
+    /// does; when the read lists it, the read's state wins.
     pub fn refresh(&mut self, fresh: Vec<Notification>) {
+        let listed: BTreeSet<&str> = fresh.iter().map(|item| item.id.as_str()).collect();
         let kept: Vec<Notification> = self
             .items
             .drain(..)
-            .filter(|item| self.pinned.contains(&item.id))
+            .filter(|item| self.pinned.contains(&item.id) && !listed.contains(item.id.as_str()))
             .collect();
-        let mut items: Vec<Notification> = fresh
-            .into_iter()
-            .filter(|item| !self.pinned.contains(&item.id))
-            .collect();
+        let mut items = fresh;
         items.extend(kept);
         sort(&mut items);
         self.items = items;
@@ -128,11 +128,11 @@ impl Rows {
     }
 }
 
-/// Newest first, then by id, as the service lists them.
+/// Newest first, then by id in ascending order, as the service lists them.
 fn sort(items: &mut [Notification]) {
     items.sort_by(|a, b| {
         b.created_at
             .cmp(&a.created_at)
-            .then_with(|| b.id.cmp(&a.id))
+            .then_with(|| a.id.cmp(&b.id))
     });
 }
