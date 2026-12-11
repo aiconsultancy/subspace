@@ -2,6 +2,7 @@ import SwiftUI
 
 struct RootView: View {
     var channelsService: (any ChannelsService)?
+    var liveChannels: LiveChannels?
     @Bindable var pairingModel: PairingModel
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -81,9 +82,18 @@ struct RootView: View {
         } else {
             TabView(selection: $selection) {
                 ForEach(AppSection.allCases) { section in
-                    NavigationStack {
-                        sectionView(for: section)
-                            .safeAreaInset(edge: .top) { pairingBanner }
+                    Group {
+                        if section == .channels, let service = liveChannels?.service {
+                            // Channels brings its own split navigation.
+                            ChannelsView(service: service)
+                                .id(ObjectIdentifier(service))
+                                .safeAreaInset(edge: .top) { pairingBanner }
+                        } else {
+                            NavigationStack {
+                                sectionView(for: section)
+                                    .safeAreaInset(edge: .top) { pairingBanner }
+                            }
+                        }
                     }
                     .tabItem { Label(section.title, systemImage: section.symbol) }
                     .tag(section as AppSection?)
@@ -117,6 +127,16 @@ struct RootView: View {
 
     @ViewBuilder
     private func sectionView(for section: AppSection) -> some View {
+        if section == .channels, let service = liveChannels?.service {
+            ChannelsView(service: service)
+                .id(ObjectIdentifier(service))
+        } else {
+            placeholderOrSettings(for: section)
+        }
+    }
+
+    @ViewBuilder
+    private func placeholderOrSettings(for section: AppSection) -> some View {
         switch section {
         case .channels, .issues:
             PlaceholderView(

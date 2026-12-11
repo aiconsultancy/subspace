@@ -74,7 +74,7 @@ The preview and UI tests use a fake service. They include channel and direct
 message navigation, joining and leaving, and replies to messages with server
 IDs. Keyboard navigation uses Command-Option-Up/Down, Command-Shift-U for
 the next unread conversation, Command-Shift-M to focus the composer and
-Command-Return to send. These controls are not connected to IRC yet.
+Command-Return to send.
 
 Opening a conversation shows its newest line. While the transcript follows
 the latest line, new lines keep it at the bottom, and the displayed buffer is
@@ -176,3 +176,12 @@ Keychain. `issueLogin` waits for the API on the core's blocking thread, with a
 30-second limit. `loginRefused` runs on a runtime worker, so it only queues
 `forgetIrcLogin` on a serial queue; the next `issueLogin` waits for that queue
 first, so a refused login is never reused.
+
+`LiveChannels` runs Channels for the confirmed identity in the composition
+root. It builds the device's `IssuesClient`, reads the fleets' servers, asks
+one login of each for its account name and configures a SASL network for each
+TLS server with the identity's pinned root, over the existing network. It
+retries with back-off until that works. It disconnects when the app leaves the
+foreground and reconnects when it returns, and stops when the identity is
+removed or replaced. Fixture mode uses `FakeChannelsService` and never builds
+it.
