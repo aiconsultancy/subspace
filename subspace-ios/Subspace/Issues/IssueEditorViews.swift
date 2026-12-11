@@ -13,6 +13,7 @@ public struct IssueCreateSheet: View {
         defaultProjectScope: IssueProjectScope = .allProjects,
         onAppearViewModel: @escaping (IssueCreateViewModel) -> Void = { _ in },
         onDeviceRevoked: @escaping () -> Void = {},
+        onAccountForbidden: @escaping () -> Void = {},
         onCreated: @escaping (IssueDetail) -> Void
     ) {
         _viewModel = State(
@@ -20,7 +21,8 @@ public struct IssueCreateSheet: View {
                 service: service,
                 projects: projects,
                 defaultProjectScope: defaultProjectScope,
-                onDeviceRevoked: onDeviceRevoked
+                onDeviceRevoked: onDeviceRevoked,
+                onAccountForbidden: onAccountForbidden
             )
         )
         self.onAppearViewModel = onAppearViewModel

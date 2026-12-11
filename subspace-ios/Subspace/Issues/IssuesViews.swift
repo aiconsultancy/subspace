@@ -75,7 +75,8 @@ public struct IssuesWorkspaceView: View {
                 projects: viewModel.editableProjects,
                 defaultProjectScope: viewModel.filters.projectScope,
                 onAppearViewModel: { viewModel.registerCreateViewModel($0) },
-                onDeviceRevoked: { viewModel.handleDeviceRevoked() }
+                onDeviceRevoked: { viewModel.handleDeviceRevoked() },
+                onAccountForbidden: { viewModel.handleAccountForbidden() }
             ) { created in
                 if viewModel.handleCreatedIssue(created, generation: createGeneration) {
                     selectIssue(id: created.id)

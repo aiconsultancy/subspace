@@ -428,14 +428,14 @@ public final class IssuesListViewModel {
                 if let existing = cachedDetailsById[latest.id],
                     existing.fields.version > latest.fields.version { return }
                 recordUpdatedDetail(latest, expectedGeneration: generation)
+            } catch IssueServiceError.failure(.deviceRevoked) {
+                handleDeviceRevoked()
             } catch .notFound(let missingID) as IssueServiceError {
                 guard generation == accessGeneration else { return }
                 evictIssue(missingID)
             } catch IssueServiceError.failure(.forbidden), IssueServiceError.failure(.notFound) {
                 guard generation == accessGeneration else { return }
                 evictIssue(changed.issueId)
-            } catch IssueServiceError.failure(.deviceRevoked) {
-                handleDeviceRevoked()
             } catch {
                 // Transient failure during a background live hint leaves existing content intact.
             }
@@ -527,7 +527,7 @@ public final class IssuesListViewModel {
                 quickJumpRemoteMatches = response.groups.flatMap(\.rows)
         } catch {
             if handleAccountFailureIfNeeded(error) { return }
-            if !Task.isCancelled, quickJumpQuery == query {
+            if !Task.isCancelled, quickJumpQuery == query, generation == accessGeneration {
                 quickJumpRemoteMatches = nil
             }
         }
@@ -825,5 +825,9 @@ public final class IssuesListViewModel {
 
     func handleDeviceRevoked() {
         teardownAccountAccess(failure: .deviceRevoked)
+    }
+
+    func handleAccountForbidden() {
+        teardownAccountAccess(failure: .forbidden)
     }
 }

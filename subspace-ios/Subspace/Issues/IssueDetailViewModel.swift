@@ -342,6 +342,7 @@ public final class IssueDetailViewModel {
             await handleWriteError(error, issueId: current.id, syncNonEditingFields: false)
             return false
         } catch {
+            guard generation == accessGeneration else { return false }
             writeErrorMessage = IssueFailure.unknown.screenMessage
             return false
         }
@@ -377,6 +378,7 @@ public final class IssueDetailViewModel {
             await handleWriteError(error, issueId: current.id, syncNonEditingFields: true)
             return false
         } catch {
+            guard generation == accessGeneration else { return false }
             writeErrorMessage = IssueFailure.unknown.screenMessage
             return false
         }
@@ -413,6 +415,7 @@ public final class IssueDetailViewModel {
             await handleWriteError(error, issueId: current.id, syncNonEditingFields: true)
             return false
         } catch {
+            guard generation == accessGeneration else { return false }
             writeErrorMessage = IssueFailure.unknown.screenMessage
             return false
         }
@@ -460,6 +463,7 @@ public final class IssueDetailViewModel {
         } catch let error as IssueServiceError {
             if routeRevocation(error) { return false }
             guard generation == accessGeneration else { return false }
+            if handleAccessLossIfNeeded(error) { return false }
             if case .failure(let failure) = error {
                 writeErrorMessage = failure.screenMessage
             } else {
@@ -467,6 +471,7 @@ public final class IssueDetailViewModel {
             }
             return false
         } catch {
+            guard generation == accessGeneration else { return false }
             writeErrorMessage = IssueFailure.unknown.screenMessage
             return false
         }
@@ -517,18 +522,8 @@ public final class IssueDetailViewModel {
                 } catch let error as IssueServiceError {
                     if routeRevocation(error) { return }
                     guard generation == accessGeneration else { return }
-                    switch error {
-                    case .failure(.forbidden):
-                        invalidateAccess(failure: .forbidden)
-                        onAccessLost?(.forbidden)
-                        return
-                    case .failure(.notFound), .notFound:
-                        invalidateAccess(failure: .notFound)
-                        onAccessLost?(.notFound)
-                        return
-                    default:
-                        reloaded = nil
-                    }
+                    if handleAccessLossIfNeeded(error) { return }
+                    reloaded = nil
                 } catch {
                     reloaded = nil
                 }
@@ -552,11 +547,28 @@ public final class IssueDetailViewModel {
                 staleVersionNotice = "Couldn't reload the latest issue. Your unsent text is still here."
             }
         case .failure(let failure):
+            if handleAccessLossIfNeeded(error) { return }
             writeErrorMessage = failure.screenMessage
         case .notFound:
+            if handleAccessLossIfNeeded(error) { return }
             writeErrorMessage = "This issue could not be found."
         case .rejected(let message):
             writeErrorMessage = message
+        }
+    }
+
+    private func handleAccessLossIfNeeded(_ error: IssueServiceError) -> Bool {
+        switch error {
+        case .failure(.forbidden):
+            invalidateAccess(failure: .forbidden)
+            onAccessLost?(.forbidden)
+            return true
+        case .failure(.notFound), .notFound:
+            invalidateAccess(failure: .notFound)
+            onAccessLost?(.notFound)
+            return true
+        default:
+            return false
         }
     }
 

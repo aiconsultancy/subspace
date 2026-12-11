@@ -14,16 +14,19 @@ public final class IssueCreateViewModel {
     private var isRevoked = false
     private var submitTask: Task<IssueDetail, Error>?
     private let onDeviceRevoked: () -> Void
+    private let onAccountForbidden: () -> Void
 
     public init(
         service: any IssuesService,
         projects: [IssueProject],
         defaultProjectScope: IssueProjectScope = .allProjects,
-        onDeviceRevoked: @escaping () -> Void = {}
+        onDeviceRevoked: @escaping () -> Void = {},
+        onAccountForbidden: @escaping () -> Void = {}
     ) {
         let editable = projects.filter(\.isEditable)
         self.service = service
         self.onDeviceRevoked = onDeviceRevoked
+        self.onAccountForbidden = onAccountForbidden
         self.projects = editable
         if case .project(let key) = defaultProjectScope,
             let matched = editable.first(where: { $0.key == key })
@@ -93,6 +96,9 @@ public final class IssueCreateViewModel {
             case .failure(.deviceRevoked):
                 isRevoked = true
                 onDeviceRevoked()
+            case .failure(.forbidden):
+                isRevoked = true
+                onAccountForbidden()
             case .failure(let failure):
                 errorMessage = failure.screenMessage
             case .rejected(let message):

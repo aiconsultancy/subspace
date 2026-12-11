@@ -125,9 +125,11 @@ private final class DelayedWriteService: IssuesService, @unchecked Sendable {
     private var pending: CheckedContinuation<Void, Never>?
     private var excludedProjectID: String?
     private var shouldDelayCreate = false
+    private var shouldThrowUnexpectedWrite = false
     var isWaiting: Bool { lock.withLock { pending != nil } }
     func excludeProject(_ id: String) { lock.withLock { excludedProjectID = id } }
     func delayNextCreate() { lock.withLock { shouldDelayCreate = true } }
+    func failNextWriteWithUnexpectedError() { lock.withLock { shouldThrowUnexpectedWrite = true } }
 
     func release() {
         let continuation = lock.withLock {
@@ -178,11 +180,29 @@ private final class DelayedWriteService: IssuesService, @unchecked Sendable {
         return try await base.createIssue(request)
     }
     func updateIssue(_ request: IssueUpdateRequest) async throws -> IssueDetail {
+        let unexpected = lock.withLock {
+            let value = shouldThrowUnexpectedWrite
+            shouldThrowUnexpectedWrite = false
+            return value
+        }
+        if unexpected {
+            await wait()
+            throw NSError(domain: "IssuesTests", code: 99)
+        }
         let result = try await base.updateIssue(request)
         await wait()
         return result
     }
     func addComment(_ request: IssueCommentCreateRequest) async throws -> IssueDetail {
+        let unexpected = lock.withLock {
+            let value = shouldThrowUnexpectedWrite
+            shouldThrowUnexpectedWrite = false
+            return value
+        }
+        if unexpected {
+            await wait()
+            throw NSError(domain: "IssuesTests", code: 99)
+        }
         let result = try await base.addComment(request)
         await wait()
         return result
@@ -1596,5 +1616,94 @@ final class IssuesTests: XCTestCase {
         XCTAssertNil(viewModel.cachedDetail(for: "issue-sub-101"))
         XCTAssertFalse(viewModel.allLoadedItems.contains { $0.id == "issue-sub-101" })
         XCTAssertNil(viewModel.selectedIssueID)
+    }
+
+    func testDetailGenericWriteCatchIgnoresStaleGenerationAfterInvalidation() async {
+        let service = DelayedWriteService()
+        let detailVM = IssueDetailViewModel(issueId: "issue-sub-101", service: service)
+        await detailVM.load()
+        detailVM.beginEditing()
+        detailVM.draftTitle = "Updated title"
+
+        service.failNextWriteWithUnexpectedError()
+        let saveTask = Task { await detailVM.saveEdits() }
+        while !service.isWaiting { await Task.yield() }
+        detailVM.invalidateAccess(failure: .forbidden)
+        service.release()
+        let saved = await saveTask.value
+
+        XCTAssertFalse(saved)
+        XCTAssertNil(detailVM.writeErrorMessage)
+        XCTAssertEqual(detailVM.status, .failed(.forbidden))
+
+        let commentVM = IssueDetailViewModel(issueId: "issue-sub-101", service: service)
+        await commentVM.load()
+        commentVM.commentDraft = "Pending comment"
+        service.failNextWriteWithUnexpectedError()
+        let commentTask = Task { await commentVM.submitComment() }
+        while !service.isWaiting { await Task.yield() }
+        commentVM.invalidateAccess(failure: .forbidden)
+        service.release()
+        let sent = await commentTask.value
+
+        XCTAssertFalse(sent)
+        XCTAssertNil(commentVM.writeErrorMessage)
+        XCTAssertEqual(commentVM.status, .failed(.forbidden))
+    }
+
+    func testWriteAndCommentForbiddenEvictDetailAndNotifyList() async {
+        let service = FakeIssuesService.sample()
+        let viewModel = IssuesListViewModel(service: service, tab: .all)
+        await viewModel.load()
+        viewModel.selectedIssueID = "issue-sub-101"
+
+        let detailVM = viewModel.detailViewModel(for: "issue-sub-101")
+        await detailVM.load()
+        detailVM.beginEditing()
+        detailVM.draftTitle = "Edited"
+        service.setNextWriteError(.failure(.forbidden))
+        let saved = await detailVM.saveEdits()
+
+        XCTAssertFalse(saved)
+        XCTAssertNil(detailVM.detail)
+        XCTAssertEqual(detailVM.status, .failed(.forbidden))
+        XCTAssertFalse(viewModel.allLoadedItems.contains { $0.id == "issue-sub-101" })
+        XCTAssertNil(viewModel.selectedIssueID)
+
+        let secondID = viewModel.allLoadedItems.first?.id ?? "issue-sub-102"
+        viewModel.selectedIssueID = secondID
+        let detailVM2 = viewModel.detailViewModel(for: secondID)
+        await detailVM2.load()
+        detailVM2.commentDraft = "Comment on revoked issue"
+        service.setNextWriteError(.failure(.forbidden))
+        let commented = await detailVM2.submitComment()
+
+        XCTAssertFalse(commented)
+        XCTAssertNil(detailVM2.detail)
+        XCTAssertEqual(detailVM2.status, .failed(.forbidden))
+        XCTAssertFalse(viewModel.allLoadedItems.contains { $0.id == secondID })
+        XCTAssertNil(viewModel.selectedIssueID)
+    }
+
+    func testCreateIssueForbiddenTriggersAccountTeardown() async {
+        let service = FakeIssuesService.sample()
+        let viewModel = IssuesListViewModel(service: service, tab: .active)
+        await viewModel.load()
+        viewModel.isShowingCreateSheet = true
+
+        let createVM = IssueCreateViewModel(
+            service: service,
+            projects: viewModel.editableProjects,
+            onDeviceRevoked: { viewModel.handleDeviceRevoked() },
+            onAccountForbidden: { viewModel.handleAccountForbidden() }
+        )
+        createVM.title = "Blocked create"
+        service.setNextWriteError(.failure(.forbidden))
+        let created = await createVM.submit()
+
+        XCTAssertNil(created)
+        XCTAssertFalse(viewModel.isShowingCreateSheet)
+        XCTAssertTrue(viewModel.groups.isEmpty)
+        XCTAssertEqual(viewModel.status, .failed(.forbidden))
     }
 }
