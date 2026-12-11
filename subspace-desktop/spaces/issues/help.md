@@ -1,6 +1,6 @@
 # Issues guide
 
-<!-- Sources: spaces/issues/src/{board,view,keys,settings,authoring,detail}. -->
+<!-- Sources: spaces/issues/src/{board,view,keys,settings,authoring,detail,inbox}. -->
 
 ## Overview
 
@@ -41,8 +41,9 @@ not enter a token.
 ## Main view
 
 Issues uses the same layout as every Space. The navigator on the left lists
-where you are looking: **Views** (**My issues**, with the count of your open
-issues, **Active**, **Backlog**, **All issues** and **Activity**),
+where you are looking: **Views** (**Inbox**, where the service keeps
+notifications, **My issues**, with the count of your open issues,
+**Active**, **Backlog**, **All issues** and **Activity**),
 **Projects** (each active project in the selected initiative, or every
 project and **All projects** until your initiatives are read) and, when you
 belong to several initiatives, **Initiatives**. The selected
@@ -92,6 +93,46 @@ show the latest change, its actor when available, and its age. Open a row to
 read the issue. **Back** returns to the same Activity selection. **Load more**
 reads another page for that section. Activity is not updated live: press
 **Reload**, or `r`, to read it again. Activity does not update live yet.
+
+### Inbox
+
+**Inbox**, or `i`, lists your notifications: mentions, assignments, state
+changes and comments on issues you follow, and changes to decisions. It is
+the first view where the service keeps notifications; otherwise Issues
+does not show it. Its badge counts the important unread ones: mentions,
+assignments and anything a person sent. A red **@** shows while a mention
+or an assignment waits. Comments from agents alone never raise it. The
+Issues tab at the top of the window shows the same number.
+
+Each row shows the title, when it arrived and a dot while it is unread,
+then the kind of notification, the issue or decision and what happened.
+People show their initials and agents a square mark. Rows fall under
+**Today**, **Yesterday**, **Earlier this week**, **Last week** and
+**Earlier**; click a day to fold it. **Show 25 more** reads the next page.
+
+The toolbar chooses **Unread** or **All**, **From** everyone, **People** or
+**Agents**, **Important only**, and the kinds: **Mentions & assignments**,
+**State changes**, **Comments** and **Decisions**, each with its unread
+count. In a narrow window the kinds fold into one **Types** menu, which
+stays open while you choose several. While the
+navigator is hidden, the toolbar starts with the view menu. **Mark N read**
+marks every unread notification the filters match, and its toast offers
+**Undo**. **Reload**, or `r`, reads the inbox again.
+
+Click a row to see its issue or decision in the inspector and mark it
+read. In **Unread** the row stays until you change the filters or reload,
+so the list does not move under you. Double-click it, press Enter or choose
+**Open** to open the issue beside the Inbox, or the decision in Decisions.
+Command-click (Ctrl-click elsewhere), Shift-click, the check box on a row,
+or `x` choose several; the inspector then shows how many, how many are
+unread, who sent them and which they are. Mark read and Mark unread sit in
+the inspector's footer and in a row's right-click menu. For an issue, the
+footer also offers **Unfollow** or **Follow**: unfollowing stops comments
+and state changes, while mentions and assignments still reach you.
+
+The inbox is read again when you return to Issues, when you reload, after
+you mark or follow something, and when issues or decisions change
+elsewhere. Notifications are not added to app-wide Search.
 
 ## Toolbar and filters
 
@@ -364,11 +405,15 @@ large to show, and an empty file says so. If the file cannot be read, choose
 | Key | Action |
 | --- | --- |
 | `j` / Down, `k` / Up | Move through list rows; `j` / `k` step between issues in detail. |
-| Enter | Open the selected issue, fold a group or read more rows. A click only selects an issue; a double click opens it. |
-| Escape | Close a menu, then dismiss the text attachment viewer, then the decision panel, then follow the issue's Back destination. |
+| Enter | Open the selected issue or notification, fold a group or read more rows. A click only selects an issue; a double click opens it. |
+| Escape | Close a menu, then dismiss the text attachment viewer, then the decision panel, then follow the issue's Back destination. In the Inbox, clear the selection. |
 | ↑ / ↓, Page Up / Page Down, Home / End | Scroll an open decision. |
 | `1`–`4` | My issues, Active, Backlog, All issues. |
 | `5` | Activity. |
+| `i` | Inbox. |
+| Shift+`j` / Shift+`k` | In the Inbox, add the next or previous notification to the selection. |
+| `x` | In the Inbox, add the focused notification to the selection or take it out. |
+| `u` | In the Inbox, mark the selected notifications read, or unread when they are all read. |
 | `m` | Focus the detail timeline. |
 | `y` / Command/Ctrl+Period | Copy the open issue identifier. |
 | `c` / `e` | New issue / edit the loaded issue. |

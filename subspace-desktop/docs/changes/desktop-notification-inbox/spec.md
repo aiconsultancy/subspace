@@ -1,0 +1,129 @@
+# Spec: notification inbox
+
+See the [intent](intent.md), [tasks](tasks.md) and [delivery](delivery.md).
+Back to [change records](../README.md).
+
+Each requirement shows where it came from: **[D]** the mock-up the owner
+approved, **[A]** the Subspace API's notification routes as merged, **[S]**
+added here because the build needs it, with the reason. The Issues guide's
+[Inbox](../../issues.md#inbox) section is the developer reference.
+
+## 1. Where it shows
+
+- Inbox is the first row under Views in the Issues navigator, and the first
+  option of the view menu while the navigator is hidden [D]. `i` opens it
+  from the list [S: every other view has a key].
+- It shows only where `Capabilities::notifications` holds: the Subspace API
+  always; NETT only once the selected organisation's capability list names
+  `notificationInbox`; never in a build with `api_backend: "none"`. A 404
+  from the notification routes hides it for the rest of the session [S: the
+  desktop's rule for code that needs the API].
+- The navigator row's badge counts the important unread notifications: a
+  mention, an assignment, or anything from a person, the API's own rule. It
+  is led by a red `@` while a mention or an assignment is unread. An agent's
+  comments alone never raise it [D][A].
+- The Issues tab in the title bar shows the same count through
+  `Dashboard::badge`, the path Channels uses [D].
+
+## 2. Toolbar
+
+- Leading: **Unread** / **All**, **From** All / People / Agents,
+  **Important only** as a latched button, then the type chips, each with
+  its unread count under the other filters, wrapping onto the next line [D].
+- The chips map the API's types: **Mentions & assignments** (`mentioned`,
+  `issueAssigned`), **State changes** (`issueStateChanged`), **Comments**
+  (`issueCommentAdded`) and **Decisions** (`decisionAnswerChanged`,
+  `decisionCommentAdded`). A type the desktop does not know still lists
+  while no chip is chosen, with a bell glyph [A][D].
+- In a pane under 720 px the chips fold into one **Types** menu, labelled
+  **All types** or **Types · N** [D]. Each type shows its count, and the
+  menu stays open so several can be chosen in turn [D]. The count sits
+  before the type rather than after it [S: the shared menu is 260 px wide,
+  too narrow for the longest type with its count after it].
+- Trailing: Refresh, then **Mark N read**, where N is the unread count the
+  filters match; disabled at nought. It marks those read and its toast
+  offers **Undo**, which marks exactly those ids unread again [D].
+- With the navigator hidden the toolbar starts with the view menu [D].
+
+## 3. Rows
+
+- Two lines: the title, the time and an unread dot; then the type glyph,
+  the issue or decision identifier and the API's one-line body [D].
+- People show their initials in a colour of their own; agents show a quiet
+  square glyph. A change with no sender shows with the agents, as the API
+  counts it [D][A].
+- Foldable day groups: **Today**, **Yesterday**, **Earlier this week**,
+  **Last week** and **Earlier** [D][S: older notifications need a home].
+- 25 rows a page, then **Show 25 more** [D][A].
+- Selection, unread and focus use the row's own fill and an even ring, never
+  a side stripe. Nothing scrolls sideways at any width [D].
+
+## 4. Selection and reading
+
+- A click selects the row, shows its record in the inspector and marks it
+  read, in the list at once and undone if the call fails [D].
+- In Unread, a row read here stays listed until the filters change or
+  Refresh reads again [D].
+- Double-click, Enter or the inspector's **Open** opens an issue as a tab
+  beside Inbox, or a decision through the `decisions::OpenDecision`
+  contract; without a Space that answers it, a toast says Decisions is
+  unavailable [D].
+- Command-click (Ctrl-click elsewhere) adds or removes a row,
+  Shift-click selects a run, and a check box shows under the pointer and on
+  every row while several are chosen [D].
+- Keys: `j`, `k` and the arrows move; Shift with a move extends the run;
+  Enter opens; `x` adds or removes the focused row; `u` marks the selection
+  read, or unread when all of it is read; Esc clears the selection [D].
+- Mark read and Mark unread for a selection are in the inspector footer and
+  the row's context menu, never in the toolbar [D]. The context menu also
+  adds or removes the row from the selection, opens it and, for one issue,
+  follows or unfollows it [S: the menu offers what the row's keys do].
+
+## 5. Inspector
+
+- Nothing chosen: **Select a notification to see it here.** [D]
+- One: the record's identifier, title and summary (an issue's summary, a
+  decision's text); a Notification section with the sender, a Person or
+  Agent tag, the time and the body; then the issue's properties and whether
+  you follow it, or the decision's status, its answer where it offers
+  choices, and its issue. Footer: Mark
+  read or Mark unread, and Unfollow or Follow for an issue, through the
+  issue subscription call, whose toast says mentions and assignments still
+  reach you and offers Undo [D][A].
+- Several: **N selected**; how many, how many unread, the senders (four,
+  then an ellipsis) and the items (twelve, then *and N more*). Footer: Mark
+  read, Mark unread and Clear selection [D].
+- Empty list: *You’re all caught up* in Unread, with a hint to choose All;
+  *No matching notifications* with **Clear filters** in All when filters
+  hide everything; *No notifications yet* otherwise [D].
+
+## 6. Data and refresh
+
+- The client's `notifications` module reads a page with the filters, the
+  unread counts, the unread ids a filter matches, and the senders; marks one
+  read or unread; marks a filter's matches read; and follows an issue.
+  `IssueDetail::subscription` says whether the person follows it [A].
+- The API streams no notification event. The counts, and the listed rows
+  while the Inbox shows, are read again on Space activation, Refresh, the
+  Inbox's own writes, and each issue or decision hint on the Issues update
+  stream for the same account (`Hub::hints`). A hidden Space looks every
+  five seconds, so the title-bar badge keeps up [A][S: no live event].
+- A read again covers the rows already listed, in whole pages up to 200,
+  and keeps what shows until it lands [S: API-backed view rule].
+- Notifications are not indexed for App-wide Search or kept in the search
+  cache; the API's MCP tools serve them to agents, so the desktop adds none
+  [S: recorded in the Issues guide and the Space audit].
+
+## 7. Framework parts
+
+Shared in the Framework's board kit, each with a Component gallery card and
+a catalogue entry [S: the component rules]:
+
+- `badge::attention`: an unread count capped at 99+, led by a red `@`.
+- `workspace::NotificationRow` and `notification_sender`: the two-line row
+  and the sender mark.
+- `workspace::NotificationGroup`: a foldable day heading with a count.
+- `Toast::action`: a toast with one action, such as Undo, that stays up
+  longer and closes when its button runs.
+
+Channels' unread badge now uses `badge::attention` too.

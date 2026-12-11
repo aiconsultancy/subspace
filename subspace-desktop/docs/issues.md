@@ -41,8 +41,8 @@ around the list and `view/issue.rs` around the issue page.
 
 - **Navigator** (`view/shell.rs` `navigator`, pure rows in `navigator.rs`):
   the title **Issues**, the NETT organisation menu and **New issue** in its
-  header, then Views (My issues with its count, Active, Backlog, All issues,
-  Activity), Projects (Teams in NETT: the project picker's options) and
+  header, then Views (Inbox with its badge where the service has an inbox,
+  My issues with its count, Active, Backlog, All issues, Activity), Projects (Teams in NETT: the project picker's options) and
   Initiatives (the initiative picker's options, once there is a choice).
   Rows call the existing `set_tab`, `open_activity`, `set_project` and
   `Catalog::pick`; from the issue page they close it first. Issues shows
@@ -91,6 +91,67 @@ more lines and activity rows still act on one click.
 default. A window too narrow for both docks and a 440 px pane holds the
 inspector back first, then the navigator, without changing the choice; a
 switch for a held-back dock says so in a toast.
+
+## Inbox
+
+The Inbox lists the signed-in person's notifications. It is a view in
+Issues, the first row under Views, not a Space of its own. The pure rules
+are in `subspace-issues-core`'s `inbox` module (filters and chips, the
+unread counts, day groups, the rows a page adds and the selection); the
+board's `inbox/` reads and writes, and `view/inbox/` draws the toolbar, the
+rows, the inspector and the context menu. See the
+[change record](changes/desktop-notification-inbox/intent.md).
+
+- **Where it shows.** Only where `Capabilities::notifications` holds: the
+  Subspace API always, NETT once its capability list names
+  `notificationInbox`, and never in a build with `api_backend: "none"`.
+  A 404 from the notification routes hides it for the session, whatever
+  the capabilities say.
+- **Badge.** `GET /notifications/unread-counts`, read without a filter,
+  gives the navigator row's badge and, through `Dashboard::badge`, the
+  number on the Space's title-bar tab: the important unread ones, by the
+  API's rule (a mention, an assignment, or anything from a person). A
+  red `@` (`badge::attention`) shows while a mention or assignment
+  waits. An agent's comments alone never raise it. The same read gives the
+  type chips their counts.
+- **Reads.** `GET /notifications` a page of 25 at a time, newest first,
+  with the toolbar's filter (`types`, `from`, `important`, `unreadOnly`).
+  Senders are named from `GET /users`, read once. The issue or decision a
+  row points to is read with the existing `Client::issue` and
+  `Client::decision` calls, which fill the identifier, the inspector and,
+  for an issue, whether the person follows it.
+- **Following changes.** The API streams no notification event. The
+  counts, and the listed rows while the Inbox shows, are read again when
+  the Space activates, on Refresh, after the Inbox's own writes and when
+  the Issues update stream for the same account reports any issue or
+  decision change (`Hub::hints`). A hidden Space looks at that count every
+  five seconds, so the title-bar badge keeps up. A read again covers the
+  rows already listed in whole pages, up to 200, and keeps what shows until
+  it lands.
+- **Writes.** A click marks the row read (`POST /notifications/:id/read`),
+  in the list first and undone if the call fails; Mark read and Mark unread
+  in the inspector footer and the context menu do the same for a
+  selection. **Mark N read** reads the unread ids the filter matches, then
+  sends `POST /notifications/read-all` with the same filter; its Undo marks
+  those ids unread one by one. Follow and Unfollow use
+  `PUT /issues/:reference/subscription`, with an Undo toast; mentions and
+  assignments reach the person either way.
+- **Unread stays put.** In Unread, a row read here stays listed until the
+  filters change or Refresh reads again, so the list does not jump.
+- **Opening.** Double-click, Enter or the inspector's Open opens an issue
+  as a tab beside the Inbox, and a decision through the
+  `decisions::OpenDecision` contract. Without a Space that answers it, a
+  toast says Decisions is unavailable.
+
+### Search and cache coverage
+
+Notifications are not indexed for App-wide Search, not kept in the search
+cache and not offered to chat or MCP by the desktop. The list is short-lived
+and personal, and the API's own MCP server already serves
+`subspace_list_notifications`, the mark read and unread tools and
+`subspace_set_issue_subscription` for agents. The issue and decision reads
+behind the inspector use the existing calls, so what they read joins the
+search cache as any other issue or decision read does.
 
 ## Connect and sign in
 
