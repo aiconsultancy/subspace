@@ -1,15 +1,18 @@
-//! A discussion: the composer with @mention completion.
+//! A discussion: the composer with @mention completion, and a comment
+//! thread with an edited reply and a deleted one.
 
 use std::sync::Arc;
 
-use gpui_kit::{App, AppContext as _, Context, Entity, Window};
-use subspace_dashboard::Tokens;
+use gpui_kit::component::v_flex;
+use gpui_kit::{App, AppContext as _, Context, Entity, ParentElement as _, Window, div};
+use subspace_dashboard::comment_thread::{self, CommentFacts, CommentRow};
 use subspace_dashboard::composer::Composer;
 use subspace_dashboard::composer::mention::{MentionCompletion, MentionPeople, Person};
+use subspace_dashboard::{Tokens, rich};
 
-use super::{COMPOSER_BOX, PEOPLE};
+use super::{COMPOSER_BOX, MESSAGE_WIDTH, PEOPLE};
 use crate::ComponentGallery;
-use crate::samples::{Sample, bounded, sample};
+use crate::samples::{Sample, bounded, sample, sized};
 
 /// The composer with the fixture people to mention.
 pub(super) fn mention_composer(window: &mut Window, cx: &mut App) -> Entity<MentionCompletion> {
@@ -49,6 +52,49 @@ pub(crate) fn mention_completions(
             COMPOSER_BOX,
             tokens,
             gallery.retained.messaging.mention.clone(),
+        ),
+    )]
+}
+
+pub(crate) fn comment_rows(
+    _: &ComponentGallery,
+    tokens: &Tokens,
+    _: &mut Window,
+    _: &mut Context<ComponentGallery>,
+) -> Vec<Sample> {
+    let body = |id: &str, text: &str| div().child(rich::plain_text(format!("gallery-{id}"), text));
+    let root = CommentFacts {
+        author: PEOPLE[0].into(),
+        notes: "2 hours ago".into(),
+        ..CommentFacts::default()
+    };
+    let root = CommentRow::new("gallery", "root", root)
+        .child(body(
+            "root",
+            "Should the review queue have an owner each week?",
+        ))
+        .render(tokens);
+    let reply = CommentFacts {
+        author: PEOPLE[1].into(),
+        notes: "1 hour ago".into(),
+        edited: true,
+        nested: true,
+        ..CommentFacts::default()
+    };
+    let reply = CommentRow::new("gallery", "reply", reply)
+        .child(body("reply", "Yes. I can take the first week."))
+        .render(tokens);
+    let deleted = CommentFacts {
+        deleted: true,
+        nested: true,
+        ..CommentFacts::default()
+    };
+    let deleted = CommentRow::new("gallery", "deleted", deleted).render(tokens);
+    vec![sample(
+        "A root comment, an edited reply and a deleted reply",
+        sized(
+            MESSAGE_WIDTH,
+            v_flex().child(comment_thread::thread(root, [reply, deleted])),
         ),
     )]
 }

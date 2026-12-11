@@ -1,13 +1,12 @@
 //! Messaging: the chat inputs, the completion list, the Markdown composer
-//! and its @mention completion, chat bubbles and messages, the sender and
-//! member avatars, and the agent and external avatars and crew meter beside
-//! them.
+//! and its @mention completion, the comment thread, chat bubbles and
+//! messages, the sender and member avatars, and the agent and external
+//! avatars and crew meter beside them.
 
 use gpui_kit::component::message::{MessageAlignment, MessageContent, MessageHeader};
 use gpui_kit::component::v_flex;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, ParentElement as _, Styled as _, Subscription, Window,
-    div,
 };
 use subspace_dashboard::chat_input::DraftLimits;
 use subspace_dashboard::chat_input::completion::{CompletionItem, CompletionList};
@@ -22,8 +21,8 @@ pub(super) mod files;
 mod identity;
 use crate::ComponentGallery;
 use crate::catalog::Item;
-pub(crate) use discussion::mention_completions;
-pub(crate) use identity::{agents, crew_meters, externals};
+pub(crate) use discussion::{comment_rows, mention_completions};
+pub(crate) use identity::{agents, crew_meters, externals, members, senders};
 
 const CHAT_INPUT: &str = "board-kit/dashboard/src/chat_input.rs";
 const CHAT_BUBBLE: &str = "board-kit/dashboard/src/chat_bubble.rs";
@@ -75,6 +74,13 @@ pub(crate) const ITEMS: &[Item] = &[
         source: "board-kit/dashboard/src/composer/mention.rs",
         used_in: "@mentions in Issues and Decisions comments.",
         samples: mention_completions,
+        kit: None,
+    },
+    Item {
+        name: "comment_thread::CommentRow",
+        source: "board-kit/dashboard/src/comment_thread.rs",
+        used_in: "Comments and their replies in Issues and Decisions.",
+        samples: comment_rows,
         kit: None,
     },
     Item {
@@ -303,29 +309,5 @@ pub(crate) fn messages(
                     "Yes, open the gallery.",
                 )),
         ),
-    )]
-}
-
-pub(crate) fn senders(
-    _: &ComponentGallery,
-    tokens: &Tokens,
-    _: &mut Window,
-    _: &mut Context<ComponentGallery>,
-) -> Vec<Sample> {
-    vec![sample(
-        "Initials in a rounded square",
-        div().child(avatar::sender(PEOPLE[0], tokens)),
-    )]
-}
-
-pub(crate) fn members(
-    _: &ComponentGallery,
-    tokens: &Tokens,
-    _: &mut Window,
-    _: &mut Context<ComponentGallery>,
-) -> Vec<Sample> {
-    vec![sample(
-        "Extra small, control radius",
-        div().child(avatar::member(PEOPLE[1], tokens)),
     )]
 }
