@@ -1497,7 +1497,8 @@ export const issueNotifications = pgTable(
     id: id(),
     organisationId: organisationId(),
     userId: uuid("user_id").notNull(),
-    issueId: uuid("issue_id").notNull(),
+    issueId: uuid("issue_id"),
+    decisionId: uuid("decision_id"),
     projectId: uuid("project_id").notNull(),
     commentId: uuid("comment_id"),
     actorUserId: uuid("actor_user_id"),
@@ -1519,6 +1520,14 @@ export const issueNotifications = pgTable(
       columns: [table.organisationId, table.issueId],
       foreignColumns: [issues.organisationId, issues.id],
     }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.organisationId, table.decisionId],
+      foreignColumns: [decisions.organisationId, decisions.id],
+    }).onDelete("cascade"),
+    check(
+      "issue_notifications_target",
+      sql`${table.issueId} is not null or ${table.decisionId} is not null`,
+    ),
   ],
 );
 

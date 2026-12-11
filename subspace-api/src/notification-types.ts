@@ -3,6 +3,8 @@ export const notificationTypes = [
   "issueCommentAdded",
   "issueStateChanged",
   "issueAssigned",
+  "decisionAnswerChanged",
+  "decisionCommentAdded",
 ] as const;
 
 export const notificationFromValues = ["people", "agents"] as const;

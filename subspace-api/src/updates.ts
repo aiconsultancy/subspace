@@ -1,3 +1,4 @@
+import { DecisionChangeEvent } from "./decision-activity";
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import { Context, Effect, Layer, Option, Queue, Schedule, Schema, Stream } from "effect";
 import { HttpServerResponse } from "effect/http";
@@ -38,11 +39,10 @@ const Change = Schema.Struct({
   occurredAt: Timestamp,
 });
 const Notification = Schema.fromJsonString(
-  Schema.Struct({
-    organisationId: Uuid,
-    projectId: Uuid,
-    ...Change.fields,
-  }),
+  Schema.Union([
+    Schema.Struct({ organisationId: Uuid, projectId: Uuid, ...Change.fields }),
+    Schema.Struct({ organisationId: Uuid, ...DecisionChangeEvent.fields }),
+  ]),
 );
 const ScopeNotification = Schema.fromJsonString(
   Schema.Struct({
@@ -56,7 +56,8 @@ type Db = (typeof Database)["Service"];
 type Mode = "organisation" | "scoped";
 
 export type IssueChange = typeof Change.Type;
-export type ProjectUpdate = { projectId: string; data: IssueChange };
+type DecisionChange = typeof DecisionChangeEvent.Type;
+export type ProjectUpdate = { projectId: string; data: IssueChange | DecisionChange };
 export type Update = ProjectUpdate | "accessChanged";
 
 export type Subscriber = {
@@ -131,7 +132,10 @@ export function updateHubLayer(limits: Config["updates"]) {
                 subscriber.organisationId === organisationId &&
                 subscriber.projects.has(projectId)
               )
-                enqueue(subscriber, { projectId, data });
+                enqueue(subscriber, {
+                  projectId,
+                  data: "decisionId" in data ? { ...data, projectId } : data,
+                });
             }
           }),
         );
@@ -166,7 +170,10 @@ export const updatesGroup = HttpApiGroup.make("updates")
   .add(
     HttpApiEndpoint.get("subscribe", "/updates", {
       query: { project: Schema.optional(Schema.Array(Ref).check(Schema.isMaxLength(64))) },
-      success: HttpApiSchema.StreamSse({ data: Schema.NullOr(Change), keepAlive: "15 seconds" }),
+      success: HttpApiSchema.StreamSse({
+        data: Schema.NullOr(Schema.Union([Change, DecisionChangeEvent])),
+        keepAlive: "15 seconds",
+      }),
       error: [...endpointErrors, TooManyRequests],
     }),
   )
@@ -178,7 +185,7 @@ type Access = {
   readonly mode: Mode;
   readonly fingerprint: string;
   readonly projects: ReadonlySet<string>;
-  readonly data: IssueChange | null;
+  readonly data: IssueChange | DecisionChange | null;
 };
 
 function organisationAccess(
@@ -203,7 +210,7 @@ function scopedAccess<E, R>(
   visibleUpdate: (
     update: ProjectUpdate,
     visible: string[],
-  ) => Effect.Effect<IssueChange | null, E, R>,
+  ) => Effect.Effect<IssueChange | DecisionChange | null, E, R>,
 ): Effect.Effect<Access, E, R> {
   return Effect.gen(function* () {
     const ids = [...readable].sort();
@@ -315,7 +322,7 @@ export function streamAccess(member: Member, requested: ReadonlySet<string>, upd
 
 function visiblePostgresUpdate(db: Db, actor: Member, update: ProjectUpdate, visible: string[]) {
   return Effect.gen(function* () {
-    if (isAdministrator(actor)) return update.data;
+    if (isAdministrator(actor) || "decisionId" in update.data) return update.data;
     const { organisationId } = actor;
     const [row] = yield* db
       .select({ id: issues.id, parentId: issues.parentId })
@@ -351,7 +358,7 @@ function visibleSqliteUpdate(
   visible: string[],
 ) {
   return Effect.gen(function* () {
-    if (isAdministrator(actor)) return update.data;
+    if (isAdministrator(actor) || "decisionId" in update.data) return update.data;
     const { organisationId } = actor;
     const [row] = yield* db
       .select({ id: sqlite.issues.id, parentId: sqlite.issues.parentId })
@@ -448,7 +455,9 @@ function subscribe(references: readonly string[]) {
           }
           if (update === "accessChanged" || !access.projects.has(update.projectId)) return null;
           const { data } = current;
-          return data ? `event: issueChanged\ndata: ${JSON.stringify(data)}\n\n` : null;
+          if (!data) return null;
+          const event = "decisionId" in data ? "decisionChanged" : "issueChanged";
+          return `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
         }),
       ),
       Stream.filter((event): event is string => event !== null),

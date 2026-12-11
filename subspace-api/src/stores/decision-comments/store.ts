@@ -10,6 +10,7 @@ import { mentionPeople } from "../../mentions";
 import { lockInitiativeWrites } from "../../organisation-lock";
 import { recordAuditPostgres } from "../audit/postgres";
 import { recordAuditSqlite } from "../audit/sqlite";
+import { recordDecisionActivitySqlite } from "../decision-activity/sqlite";
 import { rowData } from "../decision-reads/postgres";
 import { rowDataSqlite } from "../decision-reads/sqlite";
 import { postgresInitiativeAuthorisation } from "../initiative-access/postgres";
@@ -85,15 +86,22 @@ function write<A, E>(
       db.transaction((tx) =>
         Effect.gen(function* () {
           yield* lockInitiativeWrites(tx, member.organisationId);
-          const actor = yield* postgresInitiativeAuthorisation(tx).currentScopedActor(member);
+          const actor = yield* postgresInitiativeAuthorisation(tx).currentActor(member);
           return yield* work(postgresStore(tx, actor), actor);
         }),
       ),
-    sqlite: ({ db }) =>
+    sqlite: ({ db, publishAfterCommit }) =>
       db.transaction((tx) =>
         Effect.gen(function* () {
-          const actor = yield* sqliteInitiativeAuthorisation(tx).currentScopedActor(member);
-          return yield* work(sqliteStore(tx, actor), actor);
+          const actor = yield* sqliteInitiativeAuthorisation(tx).currentActor(member);
+          return yield* work(
+            {
+              ...sqliteStore(tx, actor),
+              audit: (fields) =>
+                recordDecisionActivitySqlite(tx, actor, fields, publishAfterCommit),
+            },
+            actor,
+          );
         }),
       ),
   });

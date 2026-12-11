@@ -1750,7 +1750,8 @@ export const issueNotifications = sqliteTable(
     id: id(),
     organisationId: organisationId(),
     userId: uuid("user_id").notNull(),
-    issueId: uuid("issue_id").notNull(),
+    issueId: uuid("issue_id"),
+    decisionId: uuid("decision_id"),
     projectId: uuid("project_id").notNull(),
     commentId: uuid("comment_id"),
     actorUserId: uuid("actor_user_id"),
@@ -1769,6 +1770,7 @@ export const issueNotifications = sqliteTable(
       t.organisationId,
       t.userId,
       t.issueId,
+      t.decisionId,
       t.projectId,
       t.commentId,
       t.actorUserId,
@@ -1790,6 +1792,14 @@ export const issueNotifications = sqliteTable(
       columns: [t.organisationId, t.issueId],
       foreignColumns: [issues.organisationId, issues.id],
     }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.decisionId],
+      foreignColumns: [decisions.organisationId, decisions.id],
+    }).onDelete("cascade"),
+    check(
+      "issue_notifications_target",
+      sql`${t.issueId} is not null or ${t.decisionId} is not null`,
+    ),
   ],
 );
 

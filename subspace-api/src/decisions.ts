@@ -51,7 +51,7 @@ import type { AnswerChangeItem } from "./stores/decision-reads/answer-history";
 import { decisionWritesPostgres } from "./stores/decision-writes/postgres";
 import {
   changeDecisionSqlite,
-  decisionWritesSqlite,
+  changeAnswerSqlite,
   createDecisionSqlite,
   queueDocumentApprovalSqlite,
   supersedePendingApprovalsSqlite,
@@ -428,10 +428,7 @@ export function changeDecisionAnswer(
       db.transaction((tx) =>
         changeAnswerWith(decisionWritesPostgres(tx, member), member, reference, input),
       ),
-    sqlite: (activity) =>
-      activity.withIssueActivity((tx, append) =>
-        changeAnswerWith(decisionWritesSqlite(tx, member, append), member, reference, input),
-      ),
+    sqlite: (activity) => changeAnswerSqlite(activity, member, reference, input),
   });
 }
 

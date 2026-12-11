@@ -29,9 +29,10 @@ const Notification = Schema.Struct({
   isRead: Schema.Boolean,
   createdAt: Timestamp,
   actionUrl: Schema.String,
-  relatedEntityType: Schema.Literals(["Issue", "IssueComment"]),
+  relatedEntityType: Schema.Literals(["Issue", "IssueComment", "Decision", "DecisionComment"]),
   relatedEntityId: Uuid,
-  issueId: Uuid,
+  issueId: Schema.NullOr(Uuid),
+  decisionId: Schema.NullOr(Uuid),
   commentId: Schema.NullOr(Uuid),
   actorUserId: Schema.NullOr(Uuid),
   actorKind: Schema.NullOr(Schema.Literals(["human", "agent"])),
@@ -86,6 +87,34 @@ function normaliseTypes(types: NotificationFilters["types"]) {
   return types === undefined ? undefined : [...new Set(types)].sort();
 }
 
+function notificationTarget(row: NotificationRow) {
+  if (row.decisionId) {
+    const decisionUrl = `/api/v1/decisions/${row.decisionId}`;
+    return row.commentId
+      ? {
+          actionUrl: `${decisionUrl}/comments/${row.commentId}`,
+          relatedEntityType: "DecisionComment" as const,
+          relatedEntityId: row.commentId,
+        }
+      : {
+          actionUrl: decisionUrl,
+          relatedEntityType: "Decision" as const,
+          relatedEntityId: row.decisionId,
+        };
+  }
+  return row.commentId
+    ? {
+        actionUrl: `/api/v1/issue-comments/${row.commentId}/location`,
+        relatedEntityType: "IssueComment" as const,
+        relatedEntityId: row.commentId,
+      }
+    : {
+        actionUrl: `/api/v1/issues/${row.issueId}`,
+        relatedEntityType: "Issue" as const,
+        relatedEntityId: row.issueId!,
+      };
+}
+
 function dto(row: NotificationRow) {
   return {
     id: row.id,
@@ -94,12 +123,9 @@ function dto(row: NotificationRow) {
     body: row.body,
     isRead: Boolean(row.readAt),
     createdAt: dateTime(row.createdAt),
-    actionUrl: row.commentId
-      ? `/api/v1/issue-comments/${row.commentId}/location`
-      : `/api/v1/issues/${row.issueId}`,
-    relatedEntityType: row.commentId ? ("IssueComment" as const) : ("Issue" as const),
-    relatedEntityId: row.commentId ?? row.issueId,
+    ...notificationTarget(row),
     issueId: row.issueId,
+    decisionId: row.decisionId,
     commentId: row.commentId,
     actorUserId: row.actorUserId,
     actorKind: row.actorKind,

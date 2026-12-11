@@ -2,8 +2,10 @@ import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { decisionTextChanges, decisionTextValues } from "../../db/sqlite-decision-text";
 import * as sqlite from "../../db/sqlite-schema";
+import type { AnswerChange } from "../../decision-answer-contract";
 import type { StatusChange } from "../../decisions";
 import type { Member } from "../../identity";
+import { recordDecisionActivitySqlite } from "../decision-activity/sqlite";
 import { recordAuditSqlite } from "../audit/sqlite";
 import { hasAnswer } from "../decision-access/policy";
 import { queueDecisionOutcomeSqlite } from "../decision-outcomes/queue-sqlite";
@@ -24,6 +26,7 @@ import {
 } from "../issue-activity/sqlite";
 import { lookupIssueSqlite } from "../issue-lookup/sqlite";
 import { lookupProjectSqlite } from "../project-lookup/sqlite";
+import { changeAnswerWith } from "./change-answer";
 import type {
   DecisionInsert,
   DecisionUpdate,
@@ -341,6 +344,26 @@ export function changeDecisionSqlite(
 }
 
 /** Answers through the Slack relay in one activity transaction; see `relaySlackAnswerWith`. */
+export function changeAnswerSqlite(
+  activity: SqliteIssueActivity,
+  member: Member,
+  reference: string,
+  input: typeof AnswerChange.Type,
+) {
+  return activity.withIssueActivity((tx, append) =>
+    changeAnswerWith(
+      {
+        ...decisionWritesSqlite(tx, member, append),
+        audit: (fields) =>
+          recordDecisionActivitySqlite(tx, member, fields, activity.publishAfterCommit),
+      },
+      member,
+      reference,
+      input,
+    ),
+  );
+}
+
 export function relaySlackAnswerSqlite(
   activity: SqliteIssueActivity,
   member: Member,

@@ -101,6 +101,7 @@ export function sqliteIssueActivity(db: SqliteDatabase, publish: IssueActivityPu
   const scope = db.$client.transactionService;
   return {
     db,
+    publishAfterCommit: (payload: string) => db.$client.afterCommit(publish(payload)),
     withIssueActivity: <A, E, R>(
       work: (
         transaction: SqliteIssueTransaction,

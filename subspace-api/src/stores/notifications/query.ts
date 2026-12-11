@@ -49,7 +49,7 @@ export function inboxQueries(
     and(
       owned(actor, id),
       policy ? inArray(inbox.projectId, projects(actor, policy)) : undefined,
-      policy ? inArray(inbox.issueId, issues(actor, policy)) : undefined,
+      policy ? or(isNull(inbox.issueId), inArray(inbox.issueId, issues(actor, policy))) : undefined,
     );
   // Use the current actor record, including former members. A missing record has no kind.
   const actorKind = sql<NotificationRow["actorKind"]>`(

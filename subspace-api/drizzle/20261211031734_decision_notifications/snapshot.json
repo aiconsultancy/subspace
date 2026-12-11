@@ -1,0 +1,149 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "72146d0c-8c27-44f6-8752-6ad575ea4504",
+  "prevIds": [
+    "bcdb1383-1d6c-47d0-91b0-3f168db66787"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "issue_notifications",
+        "decision_id"
+      ],
+      "writes": [
+        "s|col|public.issue_notifications.decision_id",
+        "n|col|public.issue_notifications.decision_id",
+        "e|col|public.issue_notifications.decision_id"
+      ],
+      "reads": [
+        "n|tbl|public.issue_notifications",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "issue_notifications",
+        "issue_id"
+      ],
+      "writes": [
+        "s|colprop|public.issue_notifications.issue_id.notNull"
+      ],
+      "reads": [
+        "n|tbl|public.issue_notifications",
+        "n|sch|public",
+        "n|col|public.issue_notifications.issue_id"
+      ],
+      "sqlHash": "3345adda311d16d0"
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "issue_notifications"
+      ],
+      "writes": [
+        "s|fk|public.issue_notifications.issue_notifications_ltcbCX6mUayJ_fkey",
+        "n|fk|public.issue_notifications.issue_notifications_ltcbCX6mUayJ_fkey",
+        "e|fk|public.issue_notifications.issue_notifications_ltcbCX6mUayJ_fkey",
+        "n|con|public.issue_notifications.issue_notifications_ltcbCX6mUayJ_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.issue_notifications",
+        "n|sch|public",
+        "n|tbl|public.project_decisions",
+        "n|sch|public",
+        "n|col|public.issue_notifications.organisation_id",
+        "n|col|public.issue_notifications.decision_id",
+        "n|col|public.project_decisions.organisation_id",
+        "n|col|public.project_decisions.id",
+        "e|uniqueness|public.project_decisions.id.organisation_id"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "issue_notifications"
+      ],
+      "writes": [
+        "s|ck|public.issue_notifications.issue_notifications_target",
+        "n|ck|public.issue_notifications.issue_notifications_target",
+        "e|ck|public.issue_notifications.issue_notifications_target",
+        "n|con|public.issue_notifications.issue_notifications_target"
+      ],
+      "reads": [
+        "n|tbl|public.issue_notifications",
+        "n|sch|public",
+        "n|col|public.issue_notifications.issue_id",
+        "n|col|public.issue_notifications.decision_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "issue_notifications",
+        "name": "decision_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "issue_notifications",
+        "name": "issue_notifications_ltcbCX6mUayJ_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id",
+          "decision_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "project_decisions",
+        "columnsTo": [
+          "organisation_id",
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "issue_notifications",
+        "name": "issue_notifications_target",
+        "value": "\"issue_id\" is not null or \"decision_id\" is not null",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"issue_notifications\",\"issue_id\"]",
+      "set": {
+        "notNull": false
+      }
+    }
+  ]
+}
