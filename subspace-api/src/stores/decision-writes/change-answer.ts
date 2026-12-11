@@ -1,25 +1,29 @@
 import { Effect } from "effect";
 import { approvalTarget, resolveChoice } from "../../decision-choices";
 import type { AnswerChange } from "../../decision-answer-contract";
+import { approvalType } from "../../document-approval-policy";
 import { resolveAnswerProvenance } from "../../decision-provenance";
-import type { Member } from "../../identity";
+import { isAdministrator, type Member } from "../../identity";
 import { problem } from "../../problems";
 import {
   canReadDecisionApproval,
   currentApprovalDocument,
+  decisionActionPolicyWith,
   decisionMissingWith,
   hasAnswer,
   mayChangeAnswer,
 } from "../decision-access/policy";
 import { decisionNotFound, type DecisionRecord } from "../decision-reads/contract";
+import { requireProjectContributor } from "../initiative-access/policy";
 import type { DecisionWriteStore } from "./contract";
 import { auditDecision, predecessor, saveRevision, statusFields, supersede } from "./shared";
 
 function clearRevisionNotes(choices: DecisionRecord["choices"]) {
+  if (!choices) return null;
   const approval = approvalTarget(choices);
   if (!approval?.target.revisionNotes) return choices;
   const { revisionNotes: _notes, ...target } = approval.target;
-  return { ...choices!, [approval.field]: target };
+  return { ...choices, [approval.field]: target };
 }
 
 const labelFor = (choices: DecisionRecord["choices"], id: string | null) =>
@@ -38,7 +42,7 @@ export function changeAnswerWith(
     const joined = yield* store.decision(reference);
     if (!joined) return yield* decisionMissingWith(store.authorisation, member, decisionNotFound);
     const { decision: prior, project } = joined;
-    const actor = yield* store.authorisation.requireProjectWrite(member, project);
+    const actor = yield* store.authorisation.currentActor(member);
     if (!mayChangeAnswer(actor, prior, project))
       return yield* Effect.fail(
         problem(
@@ -47,6 +51,11 @@ export function changeAnswerWith(
         ),
       );
     const policy = yield* store.authorisation.scoped(actor);
+    if (project.initiativeId || !isAdministrator(actor))
+      yield* requireProjectContributor(
+        yield* decisionActionPolicyWith(store.authorisation, actor, policy),
+        project,
+      );
     if (!(yield* canReadDecisionApproval(store.approvals, policy, prior.choices)))
       return yield* Effect.fail(problem(404, "Decision not found."));
     if (input.version !== prior.version)
@@ -79,10 +88,11 @@ export function changeAnswerWith(
 
     const approval = approvalTarget(choices);
     if (approval && status !== "proposed") {
-      yield* currentApprovalDocument(store.approvals, project.id, approval);
+      const document = yield* currentApprovalDocument(store.approvals, project.id, approval);
       if (
         input.approvalRuleVersion !== undefined &&
-        input.approvalRuleVersion !== prior.approvalProgress?.ruleVersion
+        input.approvalRuleVersion !==
+          project.humanApprovalRules[approvalType(document)]?.ruleVersion
       )
         return yield* Effect.fail(
           problem(

@@ -5,7 +5,6 @@ import { decisionMissingWith } from "../decision-access/policy";
 import { type DecisionDto, decisionMember, type DecisionRecord } from "../decision-reads/contract";
 import { requireProjectContributor } from "../initiative-access/policy";
 import type { DecisionWriteStore, EarlierApproval, ProjectRow } from "./contract";
-import type { NewDecisionInput } from "./creation";
 
 export function statusFields(status: DecisionRecord["status"], userId: string) {
   return {

@@ -128,8 +128,7 @@ const Decision = Schema.Struct({
   createdAt: Timestamp,
   updatedAt: Timestamp,
 }).annotate({ identifier: "Decision" });
-const Detail = Schema.Struct({
-  answerChanges: AnswerHistory,
+const DecisionSnapshot = Schema.Struct({
   decision: Schema.String,
   context: Schema.String,
   why: Schema.String,
@@ -150,6 +149,10 @@ const Detail = Schema.Struct({
   withdrawalReason: Schema.optional(NullableString),
   provenance: Provenance,
   ...Decision.fields,
+});
+const Detail = Schema.Struct({
+  ...DecisionSnapshot.fields,
+  answerChanges: AnswerHistory,
 }).annotate({ identifier: "DecisionDetail" });
 const filterText = Schema.optional(Schema.String.check(Schema.isPattern(/^[^\0]*$/u)));
 const queryStatus = Schema.String.pipe(
@@ -254,7 +257,7 @@ const RevisionMetadata = Schema.Struct({
 });
 const RevisionDetail = Schema.Struct({
   revision: RevisionMetadata,
-  snapshot: Detail,
+  snapshot: DecisionSnapshot,
   currentVersion: Version,
   currentRevisionNumber: Version,
   previousRevisionId: Schema.NullOr(Uuid),
@@ -471,11 +474,12 @@ function getRevision(member: Member, id: string, revisionId: string) {
     return {
       ...result,
       revision: yield* decodeRevision(result.revision),
-      snapshot: yield* Schema.decodeUnknownEffect(Detail)({
+      snapshot: yield* Schema.decodeUnknownEffect(DecisionSnapshot)({
         answerNotes: null,
         answerProvenance: null,
         ...(result.snapshot as object),
         canAnswer: false,
+        canChangeAnswer: false,
         canReassign: false,
         canWithdraw: false,
       }),

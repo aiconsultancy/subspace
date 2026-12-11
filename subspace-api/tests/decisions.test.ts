@@ -116,7 +116,7 @@ function row(id: string, actor: Member, status: Row["decision"]["status"] = "pro
   };
 }
 
-const dto = (record: Row) => decisionDto(record, [], new Map(), false);
+const dto = (record: Row) => ({ ...decisionDto(record, [], new Map(), false), answerChanges: [] });
 
 test("a human decision names its maker, an agent decision leaves madeBy null", () => {
   const byHuman = dto(row("00000000-0000-4000-8000-000000000010", human));
