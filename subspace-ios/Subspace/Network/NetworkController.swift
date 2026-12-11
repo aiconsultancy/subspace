@@ -37,6 +37,9 @@ final class NetworkController: NetworkServiceProtocol {
     private var intentGeneration: UInt64 = 0
     private var changesTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
+    private var refreshesRunning = 0
+    private var nodeChangedDuringRefresh = false
+    private var lastAppliedNode: EmbeddedNodeSnapshot?
     private var isStarting = false
 
     private(set) var requestedMode: NetworkMode
@@ -96,14 +99,39 @@ final class NetworkController: NetworkServiceProtocol {
         isStarting = true
         defer { isStarting = false }
         let changes = await embeddedNode.changes()
-        // Route selection starts the node: at once in Embedded, only on a failed probe in Automatic.
-        await refresh()
+        // Listen before the first refresh, so the changes it causes by starting the node are coalesced.
         changesTask = Task { [weak self] in
             for await _ in changes {
                 guard !Task.isCancelled else { return }
-                await self?.refresh()
+                await self?.handleNodeChange()
             }
         }
+        // Route selection starts the node: at once in Embedded, only on a failed probe in Automatic.
+        await refresh()
+    }
+
+    /// A node change never cancels a running refresh, which may be the one starting the node and
+    /// causing the change. It is reconciled once that refresh settles, and only if the node differs
+    /// from the state last applied.
+    private func handleNodeChange() async {
+        guard !isLeaving else { return }
+        guard refreshesRunning == 0 else {
+            nodeChangedDuringRefresh = true
+            return
+        }
+        let current = await embeddedNode.snapshot()
+        guard refreshesRunning == 0 else {
+            nodeChangedDuringRefresh = true
+            return
+        }
+        guard current != lastAppliedNode, !isLeaving else { return }
+        await replaceRefresh()
+    }
+
+    private func reconcileNodeChanges() async {
+        guard nodeChangedDuringRefresh, refreshesRunning == 0, !Task.isCancelled else { return }
+        nodeChangedDuringRefresh = false
+        await handleNodeChange()
     }
 
     func refresh() async {
@@ -121,7 +149,10 @@ final class NetworkController: NetworkServiceProtocol {
         refreshTask?.cancel()
         let task = Task { [weak self] in
             guard let self else { return }
+            self.refreshesRunning += 1
             await self.performRefresh(expectedGeneration: expectedGeneration)
+            self.refreshesRunning -= 1
+            await self.reconcileNodeChanges()
         }
         refreshTask = task
         await task.value
@@ -154,6 +185,7 @@ final class NetworkController: NetworkServiceProtocol {
             return
         }
         guard isCurrent(expectedGeneration) else { return }
+        lastAppliedNode = selection.node
         nodeState = selection.node.state
         membership = selection.node.membership
         isNodeJoined = selection.node.readyEndpoint != nil

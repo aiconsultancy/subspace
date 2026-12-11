@@ -1019,6 +1019,40 @@ final class NetworkModeTests: XCTestCase {
     }
 
     @MainActor
+    func testNodeChangesWhileStartingTheNodeDoNotRestartOrReprobe() async {
+        let api = RouteTarget.api(URL(string: "https://api.example.com")!)
+        let node = StreamingStartNode()
+        let prober = CountingProber(outcome: .unreachable(.connect))
+        let controller = NetworkController(
+            store: UserDefaultsNetworkModeStore(defaults: defaults, key: "mode"),
+            embeddedNode: node,
+            prober: prober,
+            pathMonitor: FakeNetworkPathMonitor(),
+            targetsProvider: { [api] }
+        )
+
+        // At launch the first refresh starts the node, which publishes .joining and .joined.
+        await controller.start()
+        await settle()
+        var starts = await node.startCount
+        var probes = await prober.count
+        XCTAssertEqual(starts, 1)
+        XCTAssertEqual(probes, 1)
+        XCTAssertEqual(controller.routes[api], .embedded(CountingEmbeddedNode.endpoint))
+
+        // Later, a foreground refresh restarts a node that stopped while the app was suspended.
+        await node.stopSilently()
+        await controller.handleForeground()
+        await settle()
+        starts = await node.startCount
+        probes = await prober.count
+        XCTAssertEqual(starts, 2)
+        XCTAssertEqual(probes, 2)
+        XCTAssertEqual(controller.routes[api], .embedded(CountingEmbeddedNode.endpoint))
+        controller.stopMonitoring()
+    }
+
+    @MainActor
     func testLateCancelledRefreshDoesNotDropItsReplacement() async throws {
         let api = RouteTarget.api(URL(string: "https://api.example.com")!)
         let node = FakeEmbeddedNode(initialJoined: true)
@@ -1044,6 +1078,14 @@ final class NetworkModeTests: XCTestCase {
         await replacement.value
         XCTAssertEqual(controller.routes[api], .embedded(endpoint))
         controller.stopMonitoring()
+    }
+
+    /// Lets node changes and the refreshes they trigger finish.
+    @MainActor
+    private func settle() async {
+        for _ in 0..<20 { await Task.yield() }
+        try? await Task.sleep(for: .milliseconds(300))
+        for _ in 0..<20 { await Task.yield() }
     }
 
     func testUnavailableEmbeddedNodeIsAlwaysUnjoined() async {
@@ -1089,6 +1131,52 @@ private actor CountingProber: NetworkProbing {
     func probe(_ target: RouteTarget) -> ProbeOutcome {
         count += 1
         return outcome
+    }
+}
+
+/// A joined device whose node takes a moment to start, publishing `.joining` then `.joined` on a
+/// change stream that stays open.
+private actor StreamingStartNode: EmbeddedNode {
+    private(set) var startCount = 0
+    private var state = EmbeddedNodeState.notJoined
+    private var observers: [AsyncStream<EmbeddedNodeSnapshot>.Continuation] = []
+
+    func snapshot() -> EmbeddedNodeSnapshot {
+        EmbeddedNodeSnapshot(
+            state: state,
+            membership: .joined,
+            endpoint: state == .joined ? CountingEmbeddedNode.endpoint : nil
+        )
+    }
+
+    func changes() -> AsyncStream<EmbeddedNodeSnapshot> {
+        let (stream, continuation) = AsyncStream<EmbeddedNodeSnapshot>.makeStream()
+        observers.append(continuation)
+        return stream
+    }
+
+    func start() async throws {
+        startCount += 1
+        guard state != .joined else { return }
+        state = .joining
+        publish()
+        try? await Task.sleep(for: .milliseconds(100))
+        state = .joined
+        publish()
+    }
+
+    /// The node stops without telling observers, as after the app was suspended.
+    func stopSilently() {
+        state = .notJoined
+    }
+
+    func join(controlURL: URL, preAuthKey: String) async throws {}
+
+    func leave() async {}
+
+    private func publish() {
+        let current = snapshot()
+        observers.forEach { $0.yield(current) }
     }
 }
 
