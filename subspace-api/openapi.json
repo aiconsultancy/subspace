@@ -40491,9 +40491,6 @@
           }
         ],
         "responses": {
-          "204": {
-            "description": "<No Content>"
-          },
           "400": {
             "description": "Problem400",
             "content": {
@@ -40533,6 +40530,9 @@
                 }
               }
             }
+          },
+          "405": {
+            "description": "<No Content>"
           },
           "409": {
             "description": "Problem409",
@@ -40588,9 +40588,6 @@
           }
         ],
         "responses": {
-          "204": {
-            "description": "<No Content>"
-          },
           "400": {
             "description": "Problem400",
             "content": {
@@ -40630,6 +40627,9 @@
                 }
               }
             }
+          },
+          "405": {
+            "description": "<No Content>"
           },
           "409": {
             "description": "Problem409",

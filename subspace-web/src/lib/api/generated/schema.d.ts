@@ -23006,13 +23006,6 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description <No Content> */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
             /** @description Problem400 */
             400: {
                 headers: {
@@ -23048,6 +23041,13 @@ export interface operations {
                 content: {
                     "application/problem+json": components["schemas"]["Problem404"];
                 };
+            };
+            /** @description <No Content> */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Problem409 */
             409: {
@@ -23205,13 +23205,6 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description <No Content> */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
             /** @description Problem400 */
             400: {
                 headers: {
@@ -23247,6 +23240,13 @@ export interface operations {
                 content: {
                     "application/problem+json": components["schemas"]["Problem404"];
                 };
+            };
+            /** @description <No Content> */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Problem409 */
             409: {

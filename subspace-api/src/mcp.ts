@@ -228,11 +228,11 @@ export const mcpGroup = HttpApiGroup.make("mcp")
       error: endpointErrors,
     }),
     HttpApiEndpoint.get("listen", "/mcp", {
-      success: HttpApiSchema.NoContent,
+      success: HttpApiSchema.Empty(405),
       error: endpointErrors,
     }),
     HttpApiEndpoint.delete("end", "/mcp", {
-      success: HttpApiSchema.NoContent,
+      success: HttpApiSchema.Empty(405),
       error: endpointErrors,
     }),
   )
