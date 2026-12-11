@@ -42,7 +42,12 @@ added here because the build needs it, with the reason. The Issues guide's
   too narrow for the longest type with its count after it].
 - Trailing: Refresh, then **Mark N read**, where N is the unread count the
   filters match; disabled at nought. It marks those read and its toast
-  offers **Undo**, which marks exactly those ids unread again [D].
+  offers **Undo**, which marks exactly those ids unread again [D]. Undo
+  puts rows back in place only into the list they left (same filters) and
+  otherwise reads the list again, and after a new sign-in or an access
+  change does nothing; when read-all marks more
+  than were found, the toast says how many arrived and stay read [S: the
+  API returns a count, not the ids it changed].
 - With the navigator hidden the toolbar starts with the view menu [D].
 
 ## 3. Rows
@@ -54,6 +59,8 @@ added here because the build needs it, with the reason. The Issues guide's
   counts it [D][A].
 - Foldable day groups: **Today**, **Yesterday**, **Earlier this week**,
   **Last week** and **Earlier** [D][S: older notifications need a home].
+  Each heading is a disclosure that takes focus and folds on a click, Enter
+  or Space [S: keyboard access].
 - 25 rows a page, then **Show 25 more** [D][A].
 - Selection, unread and focus use the row's own fill and an even ring, never
   a side stripe. Nothing scrolls sideways at any width [D].
@@ -61,13 +68,19 @@ added here because the build needs it, with the reason. The Issues guide's
 ## 4. Selection and reading
 
 - A click selects the row, shows its record in the inspector and marks it
-  read, in the list at once and undone if the call fails [D].
+  read, in the list at once and undone if the call fails [D]. Marks go to
+  the service in order, and a run that fails part-way undoes only the rows
+  not written [S: overlapping writes].
+- A right-click selects a row outside the selection without marking it
+  read, then opens its menu [S: reading is the click's, not the menu's].
 - In Unread, a row read here stays listed until the filters change or
-  Refresh reads again [D].
+  Refresh reads again [D]; its read state is the service's whenever a read
+  lists it [S: changes made elsewhere].
 - Double-click, Enter or the inspector's **Open** opens an issue as a tab
   beside Inbox, or a decision through the `decisions::OpenDecision`
   contract; without a Space that answers it, a toast says Decisions is
-  unavailable [D].
+  unavailable [D]. A decision whose record is not read yet is read, and a
+  toast says to open it again [S: no silent no-op].
 - Command-click (Ctrl-click elsewhere) adds or removes a row,
   Shift-click selects a run, and a check box shows under the pointer and on
   every row while several are chosen [D].
@@ -105,11 +118,23 @@ added here because the build needs it, with the reason. The Issues guide's
   `IssueDetail::subscription` says whether the person follows it [A].
 - The API streams no notification event. The counts, and the listed rows
   while the Inbox shows, are read again on Space activation, Refresh, the
-  Inbox's own writes, and each issue or decision hint on the Issues update
-  stream for the same account (`Hub::hints`). A hidden Space looks every
-  five seconds, so the title-bar badge keeps up [A][S: no live event].
-- A read again covers the rows already listed, in whole pages up to 200,
-  and keeps what shows until it lands [S: API-backed view rule].
+  Inbox's own writes, each issue or decision hint on the Issues update
+  stream for the same account and each `ready` after a reconnect
+  (`Hub::hints`), and every three minutes, because the stream follows the
+  Issues project scope while the Inbox covers every project [A][S: no live
+  event].
+- The Inbox keeps its own hub, attached by a watch that looks every five
+  seconds whether Issues shows or not, so the title-bar badge counts from a
+  fresh start elsewhere and follows a new sign-in. A new hub or scope epoch
+  starts the Inbox from nothing, Undo included [S: the badge is the Space's].
+- A read again covers every listed row, through the service's cursors past
+  its 200-row pages, keeps the service's order (newest first, then id) and
+  the selection, and keeps what shows until it lands [S: API-backed view
+  rule].
+- Records are read for listed rows, the focused row's first; Refresh reads
+  them all again, a hint those of new or changed rows, and a failed one is
+  read again with the next page; the old record shows meanwhile [S: stale
+  inspector].
 - Notifications are not indexed for App-wide Search or kept in the search
   cache; the API's MCP tools serve them to agents, so the desktop adds none
   [S: recorded in the Issues guide and the Space audit].
@@ -121,8 +146,10 @@ a catalogue entry [S: the component rules]:
 
 - `badge::attention`: an unread count capped at 99+, led by a red `@`.
 - `workspace::NotificationRow` and `notification_sender`: the two-line row
-  and the sender mark.
-- `workspace::NotificationGroup`: a foldable day heading with a count.
+  and the sender mark; `on_menu_select` selects for the menu without the
+  row's click.
+- `workspace::NotificationGroup`: a foldable day heading with a count, a
+  focusable disclosure that folds on a click, Enter or Space.
 - `Toast::action`: a toast with one action, such as Undo, that stays up
   longer and closes when its button runs.
 

@@ -38,6 +38,19 @@ passed; [delivery](delivery.md) says how each was checked.
       hints, keeping what shows (section 6).
 - [x] Channels' badge on `badge::attention` (section 7).
 
+## Hub, rereads and writes
+
+- [x] The Inbox's own hub and watch: the badge before Issues shows, a new
+      sign-in or scope starting it again (section 6).
+- [x] Records read again on Refresh, for new or changed rows and after a
+      failure, the focused one first; opening an unread decision says so.
+- [x] Undo only into the list it left; marks in order, reconciled by id;
+      read-all marking more than it found.
+- [x] A hint on reconnect, a three-minute reconcile, and rereads over every
+      loaded page in the service's order.
+- [x] A right-click that selects without reading; day headings folded by
+      keyboard; one Follow choice; key help without an inbox.
+
 ## Fixtures, docs and evidence
 
 - [x] Notification routes and a seeded set in the capture fixture server,

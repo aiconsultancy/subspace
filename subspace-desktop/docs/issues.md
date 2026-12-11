@@ -114,34 +114,58 @@ rows, the inspector and the context menu. See the
   red `@` (`badge::attention`) shows while a mention or assignment
   waits. An agent's comments alone never raise it. The same read gives the
   type chips their counts.
-- **Reads.** `GET /notifications` a page of 25 at a time, newest first,
-  with the toolbar's filter (`types`, `from`, `important`, `unreadOnly`).
-  Senders are named from `GET /users`, read once. The issue or decision a
-  row points to is read with the existing `Client::issue` and
-  `Client::decision` calls, which fill the identifier, the inspector and,
-  for an issue, whether the person follows it.
+- **Reads.** `GET /notifications` a page of 25 at a time, in the service's
+  order (newest first, then by id), with the toolbar's filter (`types`,
+  `from`, `important`, `unreadOnly`). Senders are named from `GET /users`,
+  read once. The issue or decision a row points to is read with the
+  existing `Client::issue` and `Client::decision` calls, which fill the
+  identifier, the inspector and, for an issue, whether the person follows
+  it. The focused row's record is read first. Refresh reads every listed
+  record again, a hint reads those of new or changed rows, and a record
+  that failed is read again with the next page or when its row is
+  selected; the old record shows until the new one lands.
+- **Its own hub.** The Inbox keeps the Issues hub it reads with, and its
+  own watch attaches it every five seconds whether Issues shows or not.
+  So the title-bar badge counts from a fresh start on another Space, and a
+  new sign-in while Issues is hidden starts the Inbox again with the new
+  account's counts. When the hub's scope epoch moves (access changed), the
+  Inbox starts again from nothing: rows, badge, records and the Undo of a
+  mark go, and replies still on their way are dropped.
 - **Following changes.** The API streams no notification event. The
   counts, and the listed rows while the Inbox shows, are read again when
-  the Space activates, on Refresh, after the Inbox's own writes and when
-  the Issues update stream for the same account reports any issue or
-  decision change (`Hub::hints`). A hidden Space looks at that count every
-  five seconds, so the title-bar badge keeps up. A read again covers the
-  rows already listed in whole pages, up to 200, and keeps what shows until
-  it lands.
+  the Space activates, on Refresh, after the Inbox's own writes, when the
+  Issues update stream for the same account reports any issue or decision
+  change or becomes ready after a reconnect (`Hub::hints`), and every three
+  minutes, since the stream follows only the Issues project scope while
+  the Inbox covers every project. A read again covers every listed row,
+  through the service's cursors past its 200-row pages, keeps the
+  selection and keeps what shows until it lands.
 - **Writes.** A click marks the row read (`POST /notifications/:id/read`),
-  in the list first and undone if the call fails; Mark read and Mark unread
-  in the inspector footer and the context menu do the same for a
-  selection. **Mark N read** reads the unread ids the filter matches, then
-  sends `POST /notifications/read-all` with the same filter; its Undo marks
-  those ids unread one by one. Follow and Unfollow use
-  `PUT /issues/:reference/subscription`, with an Undo toast; mentions and
-  assignments reach the person either way.
+  in the list first; Mark read and Mark unread in the inspector footer and
+  the context menu do the same for a selection. Marks go one after another,
+  so two marks of one notification land in the order they were made, and
+  a run that fails part-way puts back only the rows the service did not
+  take. **Mark N read** reads the unread ids the filter matches, then sends
+  `POST /notifications/read-all` with the same filter. If read-all marks
+  more than it found, the toast says how many arrived and stay read after
+  Undo, and the list is read again. Its Undo marks those ids unread one by
+  one, puts rows back here only when the filters are those it marked under,
+  and reads the list and counts again; after a new sign-in or an access
+  change it does nothing. Follow and Unfollow
+  use `PUT /issues/:reference/subscription`, with an Undo toast; mentions
+  and assignments reach the person either way.
 - **Unread stays put.** In Unread, a row read here stays listed until the
-  filters change or Refresh reads again, so the list does not jump.
+  filters change or Refresh reads again, so the list does not jump. Its
+  read state is the service's whenever a read lists it.
+- **Right-click.** The context menu selects a row outside the selection
+  without marking it read (`NotificationRow::on_menu_select`).
+- **Day groups.** Each day heading is a disclosure that takes focus and
+  folds on a click, Enter or Space.
 - **Opening.** Double-click, Enter or the inspector's Open opens an issue
   as a tab beside the Inbox, and a decision through the
   `decisions::OpenDecision` contract. Without a Space that answers it, a
-  toast says Decisions is unavailable.
+  toast says Decisions is unavailable. A decision whose record is not read
+  yet is read, and a toast says to open it again in a moment.
 
 ### Search and cache coverage
 

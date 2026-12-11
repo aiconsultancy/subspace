@@ -108,7 +108,8 @@ Each row shows the title, when it arrived and a dot while it is unread,
 then the kind of notification, the issue or decision and what happened.
 People show their initials and agents a square mark. Rows fall under
 **Today**, **Yesterday**, **Earlier this week**, **Last week** and
-**Earlier**; click a day to fold it. **Show 25 more** reads the next page.
+**Earlier**; click a day, or focus it with Tab and press Enter or Space, to
+fold it. **Show 25 more** reads the next page.
 
 The toolbar chooses **Unread** or **All**, **From** everyone, **People** or
 **Agents**, **Important only**, and the kinds: **Mentions & assignments**,
@@ -117,7 +118,10 @@ count. In a narrow window the kinds fold into one **Types** menu, which
 stays open while you choose several. While the
 navigator is hidden, the toolbar starts with the view menu. **Mark N read**
 marks every unread notification the filters match, and its toast offers
-**Undo**. **Reload**, or `r`, reads the inbox again.
+**Undo**. If more arrived while it ran, the toast says how many; Undo leaves
+those read. Undo puts the rows back in place while the filters are the same,
+and otherwise the list is read again. **Reload**, or `r`, reads the inbox
+again.
 
 Click a row to see its issue or decision in the inspector and mark it
 read. In **Unread** the row stays until you change the filters or reload,
@@ -126,13 +130,17 @@ so the list does not move under you. Double-click it, press Enter or choose
 Command-click (Ctrl-click elsewhere), Shift-click, the check box on a row,
 or `x` choose several; the inspector then shows how many, how many are
 unread, who sent them and which they are. Mark read and Mark unread sit in
-the inspector's footer and in a row's right-click menu. For an issue, the
+the inspector's footer and in a row's right-click menu. A right-click
+selects the row without marking it read. For an issue, the
 footer also offers **Unfollow** or **Follow**: unfollowing stops comments
 and state changes, while mentions and assignments still reach you.
 
 The inbox is read again when you return to Issues, when you reload, after
-you mark or follow something, and when issues or decisions change
-elsewhere. Notifications are not added to app-wide Search.
+you mark or follow something, when issues or decisions change elsewhere or
+the connection comes back, and every few minutes. The Issues tab's badge
+keeps up even before you first open Issues, and follows a new sign-in.
+Reading again keeps every page you loaded and your selection.
+Notifications are not added to app-wide Search.
 
 ## Toolbar and filters
 

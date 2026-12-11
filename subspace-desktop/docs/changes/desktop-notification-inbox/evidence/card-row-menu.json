@@ -1,0 +1,45 @@
+{
+  "title": "A right-click selects without reading",
+  "description": "Right-click on an unread row outside the selection.",
+  "panels": [
+    {
+      "image": "inbox-row-menu.png",
+      "callouts": [
+        {
+          "kind": "number",
+          "at": [
+            1222,
+            300
+          ],
+          "number": 1,
+          "placement": "overlay",
+          "color": "#f9d34b",
+          "label": "The row is selected and still unread"
+        },
+        {
+          "kind": "number",
+          "at": [
+            640,
+            334
+          ],
+          "number": 2,
+          "placement": "overlay",
+          "color": "#f9d34b",
+          "label": "The menu offers Mark read"
+        },
+        {
+          "kind": "number",
+          "at": [
+            1500,
+            940
+          ],
+          "number": 3,
+          "placement": "overlay",
+          "color": "#f9d34b",
+          "label": "The inspector shows the record, with Mark read"
+        }
+      ]
+    }
+  ],
+  "background": "#1b1a17"
+}

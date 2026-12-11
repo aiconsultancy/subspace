@@ -6,37 +6,50 @@ See the [intent](intent.md), [spec](spec.md) and [tasks](tasks.md). Back to
 
 ## What shipped
 
-- **Framework:** `badge::attention`, `workspace::NotificationRow`,
-  `workspace::NotificationGroup` and `Toast::action`, each with a Component
-  gallery card and a catalogue entry. Channels' unread badge now uses
-  `badge::attention` too.
+- **Framework:** `badge::attention`, `workspace::NotificationRow` (with
+  `on_menu_select`, so a right-click selects without the row's click),
+  `workspace::NotificationGroup` (a focusable disclosure folding on a click,
+  Enter or Space) and `Toast::action`, each with a Component gallery card
+  and a catalogue entry. Channels' unread badge now uses `badge::attention`
+  too.
 - **Subspace API client:** the `notifications` module, unread counts,
-  marking read and unread, following an issue, `Capabilities::notifications`
-  and `Hub::hints`, which counts the update stream's issue and decision
-  events.
+  marking read and unread, following an issue, `Capabilities::notifications`,
+  `Hub::scope_epoch` and `Hub::hints`, which counts the update stream's
+  issue and decision events and each `ready` after a reconnect.
 - **Issues:** the pure rules in `subspace-issues-core::inbox`, and the Inbox
   view: navigator row and badge, title-bar badge, toolbar, rows under days,
-  selection, keys, context menu, inspector and empty states.
+  selection, keys, context menu, inspector and empty states. The Inbox
+  keeps its own hub, attached by its own watch whether Issues shows or not,
+  starts again on a new sign-in or scope, reads every three minutes across
+  every project, rereads every loaded page and changed or failed records,
+  and sends its marks in order.
 - **Fixture server:** the notification routes, a seeded set and issue
   following, with fixture-server tests.
 
 ## Verification
 
 - `subspace-issues-core` tests cover filters and chips, counts, day groups,
-  paging, the read rows Unread keeps, and selection.
+  paging, the read rows Unread keeps (taking the service's read state when
+  listed), the service's order by id, and selection.
 - `subspace-api-client` tests cover the notification routes, counts, marking,
-  following, capabilities and the update-stream hints.
-- Headless board tests in `spaces/issues/src/tests/inbox.rs` run against a
-  synthetic API:
+  following, capabilities and the update-stream hints, including a hint on
+  `ready` after a reconnect.
+- Headless board tests in `spaces/issues/src/tests/inbox.rs` and
+  `inbox_sync.rs` run against a synthetic API:
   - rows under days, and the badge counting important unread items;
+  - the badge before Issues first shows, and starting again for a new hub;
   - a click selecting, reading and keeping the row in Unread;
-  - Mark N read and its Undo;
-  - the keys;
+  - a right-click selecting a row without reading it;
+  - Mark N read and its Undo, Undo after the filters change, and read-all
+    marking more than it found;
+  - a refresh keeping every loaded page and the selection in them;
+  - a decision record read again after a failure, and opening it saying so;
+  - the keys, and the key help without an inbox;
   - a decision notification opening its decision;
   - the narrow Types menu, which stays open for several picks;
   - a service without an inbox.
-- The Framework's component tests cover the new rows, the group and the
-  badge.
+- The Framework's component tests cover the new rows, a right-click's
+  selection, the group's keyboard folding and the badge.
 - The fixture server's tests cover the notification routes.
 - Desktop `make check`, `mise run quality` and `rustqual . --findings` pass,
   and so do the Framework's `make check`, `mise run quality` and
@@ -67,14 +80,20 @@ is kept beside it.
 
 ![The Issues title-bar badge while Decisions shows](evidence/card-badge.png)
 
+![A right-click selects a row without reading it](evidence/card-row-menu.png)
+
+![Tab reaches a day heading, and Enter folds it](evidence/card-day-focus.png)
+
 Source captures: [selection](evidence/inbox-selection.png),
 [several](evidence/inbox-multi-selection.png),
 [filters](evidence/inbox-filters.png),
 [Mark read and Undo](evidence/inbox-mark-read-undo.png),
 [decision](evidence/inbox-decision.png),
 [decision opened](evidence/inbox-decision-opened.png),
-[Types menu](evidence/inbox-narrow-types.png) and
-[navigator hidden](evidence/inbox-navigator-hidden.png).
+[Types menu](evidence/inbox-narrow-types.png),
+[navigator hidden](evidence/inbox-navigator-hidden.png),
+[row menu](evidence/inbox-row-menu.png) and
+[day heading](evidence/inbox-day-folded.png).
 
 ## Divergence from the mock-up
 
