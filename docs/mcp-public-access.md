@@ -68,7 +68,10 @@ act as its administrator.
 These tokens are not the API's own WorkOS session tokens. Their issuer and
 keys are the AuthKit domain's, `client_id` names the MCP client rather than
 the API's `WORKOS_CLIENT_ID`, and they need not carry `sid`, so the existing
-WorkOS verification refuses them. It is unchanged; the separate check above
+WorkOS verification refuses them. While both OAuth settings are set, it also
+refuses any token whose audience includes `MCP_RESOURCE_URL`, so a hosted
+client's token stays on `/mcp` even when its issuer is also `WORKOS_ISSUER`
+and it happens to carry `sid` and no `client_id`. The separate check above
 applies only to `/mcp`, and only while both OAuth settings are set.
 
 ## 1. Set up WorkOS AuthKit

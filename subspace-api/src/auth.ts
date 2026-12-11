@@ -196,6 +196,9 @@ export function jwtVerifiers(
       new URL(jwksUrl ?? `https://api.workos.com/sso/jwks/${encodeURIComponent(clientId)}`),
       { [customFetch]: fetchRemote },
     );
+    // A token issued for the MCP resource is a hosted client's, accepted on `/mcp` only, even
+    // when it would also pass as a session token (a shared issuer and no WORKOS_AUDIENCE).
+    const mcpResource = options.mcpAccess.oauth?.resource;
     add(issuer, async (token) => {
       const { payload } = await jwtVerify(token, jwks, {
         issuer,
@@ -207,6 +210,8 @@ export function jwtVerifiers(
       claim(payload, "sid");
       if (payload.client_id !== undefined && payload.client_id !== clientId)
         throw new Error("Unexpected WorkOS client");
+      if (mcpResource !== undefined && [payload.aud].flat().includes(mcpResource))
+        throw new Error("A hosted MCP client's token");
       return {
         provider: "workos",
         expiresAt: payload.exp!,
