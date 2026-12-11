@@ -6,7 +6,6 @@
 use serde::Deserialize;
 
 use crate::issue_writes::choices::all_pages;
-use crate::memberships::{MembershipError, Scope};
 use crate::query::MAX_LIST_PAGE_SIZE;
 use crate::{Backend, Client, Error};
 
@@ -69,62 +68,32 @@ struct User {
     kind: String,
 }
 
-// qual:allow(coupling, oi) reason: "The mention read prefers the project roster and falls back to the organisation's people, as the API allows each."
 impl Client {
-    /// Who a comment in `project` can mention: the project's members when
-    /// the caller may read them, otherwise the organisation's people and
-    /// agents.
-    pub fn mention_candidates(
-        &self,
-        project: Option<&str>,
-    ) -> Result<Vec<MentionCandidate>, Error> {
+    /// Who a comment in `project` can mention: the organisation's active
+    /// people and agents who can see the project, as the API scopes
+    /// `GET /users?project=`. Any member of the project may read it.
+    pub fn mention_candidates(&self, project: &str) -> Result<Vec<MentionCandidate>, Error> {
         self.current()?;
-        let members = match project {
-            Some(project) if self.backend == Backend::Subspace => self.project_members(project)?,
-            _ => Vec::new(),
-        };
-        let people = if members.is_empty() {
-            self.organisation_people()?
+        let people = if self.backend == Backend::Nett {
+            self.nett_members()?
+                .into_iter()
+                .map(|(id, name)| MentionCandidate::new(id, name, false))
+                .collect()
         } else {
-            members
+            let rows: Vec<User> = all_pages(|page| {
+                let mut query = page.parameters(MAX_LIST_PAGE_SIZE)?;
+                query.push(("project".into(), project.to_owned()));
+                self.get(&["users"], &query)
+            })?;
+            rows.into_iter()
+                .map(|user| {
+                    let agent = user.kind == "agent";
+                    MentionCandidate::new(user.id, user.display_name, agent)
+                })
+                .collect()
         };
         self.current()?;
         Ok(people)
-    }
-
-    /// The project's roster, or nothing when the API keeps it from the
-    /// caller.
-    fn project_members(&self, project: &str) -> Result<Vec<MentionCandidate>, Error> {
-        match self.membership_roster(Scope::Project, project) {
-            Ok(roster) => Ok(roster
-                .members
-                .into_iter()
-                .map(|member| MentionCandidate::new(member.user_id, member.display_name, false))
-                .collect()),
-            Err(MembershipError::Read(Error::Forbidden | Error::NotFound)) => Ok(Vec::new()),
-            Err(MembershipError::Read(error)) => Err(error),
-            Err(MembershipError::Conflict | MembershipError::Unconfirmed) => Ok(Vec::new()),
-        }
-    }
-
-    fn organisation_people(&self) -> Result<Vec<MentionCandidate>, Error> {
-        if self.backend == Backend::Nett {
-            return Ok(self
-                .nett_members()?
-                .into_iter()
-                .map(|(id, name)| MentionCandidate::new(id, name, false))
-                .collect());
-        }
-        let rows: Vec<User> =
-            all_pages(|page| self.get(&["users"], &page.parameters(MAX_LIST_PAGE_SIZE)?))?;
-        Ok(rows
-            .into_iter()
-            .filter(|user| matches!(user.kind.as_str(), "human" | "agent"))
-            .map(|user| {
-                let agent = user.kind == "agent";
-                MentionCandidate::new(user.id, user.display_name, agent)
-            })
-            .collect())
     }
 }
 

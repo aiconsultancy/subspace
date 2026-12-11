@@ -81,7 +81,7 @@ impl Hub {
         project: &str,
     ) -> Result<Vec<MentionCandidate>, IssueSaveError> {
         self.require_issue_scope(scope)?;
-        let people = self.0.client.mention_candidates(Some(project))?;
+        let people = self.0.client.mention_candidates(project)?;
         self.require_issue_scope(scope)?;
         Ok(people)
     }

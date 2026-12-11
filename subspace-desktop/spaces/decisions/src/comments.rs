@@ -106,7 +106,7 @@ impl Service {
             people: Arc::new(|project, lease| {
                 let people = load::bound_client(lease)
                     .ok()?
-                    .mention_candidates(Some(project))
+                    .mention_candidates(project)
                     .ok()?;
                 still_signed_in(lease).ok().map(|()| people)
             }),

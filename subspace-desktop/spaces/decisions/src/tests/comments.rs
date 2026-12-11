@@ -171,8 +171,11 @@ fn a_new_comment_posts_once_and_clears_the_composer(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn mentions_complete_from_the_project_s_people(cx: &mut TestAppContext) {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = asked.clone();
     let service = Service {
-        people: Arc::new(|_, _| {
+        people: Arc::new(move |project, _| {
+            seen.lock().unwrap().push(project.to_owned());
             Some(vec![
                 MentionCandidate::new("user-sam", "Sam", false),
                 MentionCandidate::new("user-alex", "Alex", true),
@@ -193,6 +196,11 @@ fn mentions_complete_from_the_project_s_people(cx: &mut TestAppContext) {
     render(cx);
     let shown: Vec<String> = cx.update(|_, cx| view.read(cx).shown().map(str::to_owned).collect());
     assert_eq!(shown, ["Sam"]);
+    assert_eq!(
+        *asked.lock().unwrap(),
+        ["project-WARP"],
+        "the people who can see the decision's project, read once"
+    );
     // Escape closes the list only: the page and the text stay.
     super::press(cx, "escape");
     assert!(!cx.update(|_, cx| view.read(cx).is_open()));

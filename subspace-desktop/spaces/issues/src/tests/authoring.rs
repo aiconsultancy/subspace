@@ -249,15 +249,17 @@ fn mention_state(
 }
 
 #[gpui_kit::test]
-fn typing_at_offers_the_project_s_members_and_inserts_a_mention(cx: &mut TestAppContext) {
+fn typing_at_offers_the_people_who_can_see_the_project_and_inserts_a_mention(
+    cx: &mut TestAppContext,
+) {
     use gpui_kit::test::TestWindowExt as _;
     let fixture = super::offline::offline_with(|request| {
-        if request.path.contains("/members") {
-            let roster = serde_json::json!({"version": 1, "nextCursor": null, "items": [
-                {"userId": "user-sam", "displayName": "Sam", "role": "contributor"},
-                {"userId": "user-alex", "displayName": "Alex", "role": "viewer"},
+        if request.path.starts_with("/api/v1/users?") {
+            let people = serde_json::json!({"nextCursor": null, "items": [
+                {"id": "user-sam", "displayName": "Sam", "kind": "human"},
+                {"id": "user-alex", "displayName": "Alex", "kind": "agent"},
             ]});
-            return Some((200, roster.to_string()));
+            return Some((200, people.to_string()));
         }
         None
     });
@@ -277,6 +279,14 @@ fn typing_at_offers_the_project_s_members_and_inserts_a_mention(cx: &mut TestApp
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     assert_eq!(mention_state(&board, cx).1, ["Sam"]);
+    let reads: Vec<String> = fixture
+        .mock
+        .requests()
+        .into_iter()
+        .filter(|request| request.path.starts_with("/api/v1/users?"))
+        .map(|request| request.path)
+        .collect();
+    assert_eq!(reads, ["/api/v1/users?limit=200&project=project-SUB"]);
     cx.update(|window, cx| window.press("enter", cx));
     render(cx);
     let (text, shown) = mention_state(&board, cx);

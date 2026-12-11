@@ -268,44 +268,33 @@ fn comment_refusals_read_in_plain_words_and_are_never_replayed() {
 }
 
 #[test]
-fn mention_candidates_prefer_the_project_roster_and_fall_back_to_people() {
-    let roster = Mock::new(|request| {
-        assert!(
-            request
-                .path
-                .starts_with("/api/v1/projects/project-1/members")
-        );
-        (
-            200,
-            json!({"version": 1, "nextCursor": null,
-                "items": [{"userId": ALEX, "displayName": "Alex", "role": "contributor"}]})
-            .to_string(),
-        )
+fn mention_candidates_are_the_people_who_can_see_the_project() {
+    let mock = Mock::new(|request| {
+        let users = if request.path.contains("cursor=") {
+            vec![json!({"id": "agent-1", "displayName": "Build agent", "kind": "agent"})]
+        } else {
+            vec![json!({"id": ALEX, "displayName": "Alex", "kind": "human"})]
+        };
+        let next = (!request.path.contains("cursor=")).then_some("next");
+        (200, page(users, next))
     });
-    let people = client(&roster)
-        .mention_candidates(Some("project-1"))
-        .unwrap();
-    assert_eq!(people.len(), 1);
-    assert_eq!(people[0].name, "Alex");
-    let refused = Mock::with_headers(|request| {
-        if request.path.contains("/members") {
-            return (403, problem(), "{}".into());
-        }
-        assert!(request.path.starts_with("/api/v1/users"));
-        let users = vec![
-            json!({"id": ALEX, "displayName": "Alex", "kind": "human"}),
-            json!({"id": "agent-1", "displayName": "Build agent", "kind": "agent"}),
-            json!({"id": "system-1", "displayName": "System", "kind": "system"}),
-        ];
-        (200, Vec::new(), page(users, None))
-    });
-    let people = client(&refused)
-        .mention_candidates(Some("project-1"))
-        .unwrap();
+    let people = client(&mock).mention_candidates("project-1").unwrap();
     let names: Vec<_> = people
         .iter()
         .map(|person| (person.name.as_str(), person.agent))
         .collect();
     assert_eq!(names, [("Alex", false), ("Build agent", true)]);
-    assert_eq!(refused.requests().len(), 2);
+    let paths: Vec<_> = mock
+        .requests()
+        .into_iter()
+        .map(|request| request.path)
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            "/api/v1/users?limit=200&project=project-1",
+            "/api/v1/users?limit=200&cursor=next&project=project-1",
+        ],
+        "one source, scoped to the project, with no roster read"
+    );
 }
