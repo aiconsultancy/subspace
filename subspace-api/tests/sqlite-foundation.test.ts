@@ -136,15 +136,11 @@ function seedItemWithNote(path: string) {
   }
 }
 
-function migrationProgram(path: string, folder: string, gated = false) {
-  return `
-import { Effect } from "effect";
-import { migrateSqlite } from ${JSON.stringify(migrationModule)};
-${
-  gated
-    ? `import { Database } from "bun:sqlite";
-const query = Database.prototype.query;
-Database.prototype.query = function (statement) {
+// Each hook patches the migration process's SQLite queries and reports its progress over IPC.
+const migrationHooks = {
+  // Reports "ready", waits for "start", then reports "contended" when its transaction finds the
+  // write lock held.
+  lock: `Database.prototype.query = function (statement) {
   if (statement === "BEGIN IMMEDIATE") {
     const { timeout } = query.call(this, "PRAGMA busy_timeout").get();
     query.call(this, "PRAGMA busy_timeout = 0").run();
@@ -162,9 +158,30 @@ Database.prototype.query = function (statement) {
 };
 const start = new Promise((resolve) => process.once("message", resolve));
 process.send("ready");
-await start;`
-    : ""
-}
+await start;`,
+  // Reports "started" as the bulk insert begins. If the insert finishes before the test kills the
+  // process, it waits inside the transaction for the kill, so the migration is never recorded.
+  bulk: `Database.prototype.query = function (statement) {
+  const prepared = query.call(this, statement);
+  if (statement.includes("INSERT INTO bulk")) {
+    const all = prepared.all;
+    prepared.all = function (...params) {
+      process.send("started");
+      all.apply(this, params);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+    };
+  }
+  return prepared;
+};`,
+};
+
+function migrationProgram(path: string, folder: string, hook: keyof typeof migrationHooks) {
+  return `
+import { Database } from "bun:sqlite";
+import { Effect } from "effect";
+import { migrateSqlite } from ${JSON.stringify(migrationModule)};
+const query = Database.prototype.query;
+${migrationHooks[hook]}
 const code = await Effect.runPromise(
   migrateSqlite(${JSON.stringify(path)}, ${JSON.stringify(folder)}).pipe(
     Effect.match({
@@ -181,17 +198,19 @@ process.exit(code);
 }
 
 function startMigration(program: string) {
-  const ready = Promise.withResolvers<void>();
-  const contended = Promise.withResolvers<void>();
+  const signals = {
+    ready: Promise.withResolvers<void>(),
+    contended: Promise.withResolvers<void>(),
+    started: Promise.withResolvers<void>(),
+  };
   const child = Bun.spawn([process.execPath, "-e", program], {
     cwd: packageRoot,
     stdout: "pipe",
     stderr: "pipe",
     timeout: 20000,
     killSignal: "SIGKILL",
-    ipc(message) {
-      if (message === "ready") ready.resolve();
-      if (message === "contended") contended.resolve();
+    ipc(message: keyof typeof signals) {
+      signals[message].resolve();
     },
   });
   const result = Promise.all([
@@ -199,21 +218,16 @@ function startMigration(program: string) {
     new Response(child.stderr).text(),
     child.exited,
   ]).then(([stdout, , exitCode]) => ({ exitCode, stdout: stdout.trim() }));
-  const wait = (signal: Promise<void>) =>
+  const waitFor = (signal: keyof typeof signals) =>
     Promise.race([
-      signal,
+      signals[signal].promise,
       result.then(({ exitCode, stdout }) => {
         throw new Error(
-          `The migration process exited before its lock test with code ${exitCode}: ${stdout}`,
+          `The migration process exited with code ${exitCode} before it reported "${signal}": ${stdout}`,
         );
       }),
     ]);
-  return {
-    child,
-    ready: () => wait(ready.promise),
-    contended: () => wait(contended.promise),
-    result,
-  };
+  return { child, waitFor, result };
 }
 
 describe("SQLite file lifecycle", () => {
@@ -309,14 +323,13 @@ describe("SQLite file lifecycle", () => {
       const path = join(dir, "subspace.db");
       const folder = join(dir, "migrations");
       await writeMigrations(folder, [items, slow]);
-      const child = Bun.spawn([process.execPath, "-e", migrationProgram(path, folder)], {
-        cwd: packageRoot,
-        stdout: "ignore",
-        stderr: "ignore",
-      });
-      await Bun.sleep(1000);
-      child.kill(9);
-      await child.exited;
+      const migration = startMigration(migrationProgram(path, folder, "bulk"));
+      try {
+        await migration.waitFor("started");
+      } finally {
+        migration.child.kill(9);
+        await migration.result;
+      }
 
       expect(await status(path, folder)).toEqual({ pending: 2, unknown: 0 });
       await migrate(path, folder);
@@ -335,16 +348,16 @@ describe("SQLite file lifecycle", () => {
 
       try {
         holder.run("PRAGMA journal_mode = WAL");
-        const program = migrationProgram(path, folder, true);
+        const program = migrationProgram(path, folder, "lock");
         migrations.push(startMigration(program));
         migrations.push(startMigration(program));
-        await Promise.all(migrations.map(({ ready }) => ready()));
+        await Promise.all(migrations.map((migration) => migration.waitFor("ready")));
         holder.run("BEGIN IMMEDIATE");
         try {
           for (const { child } of migrations) child.send("start");
           // Release the lock only after both migration connections observe SQLITE_BUSY
           // at their transaction boundary. Their real attempt uses the driver's timeout.
-          await Promise.all(migrations.map(({ contended }) => contended()));
+          await Promise.all(migrations.map((migration) => migration.waitFor("contended")));
         } finally {
           holder.run("ROLLBACK");
         }
