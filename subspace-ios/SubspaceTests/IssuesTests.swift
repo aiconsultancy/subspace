@@ -1446,4 +1446,23 @@ final class IssuesTests: XCTestCase {
         XCTAssertTrue(viewModel.allLoadedItems.isEmpty)
         XCTAssertNil(viewModel.selectedIssueID)
     }
+
+    func testCompactPathClearsWhenSelectionEvictedInSplitViewAndResizedToCompact() async {
+        let service = DelayedListService()
+        let viewModel = IssuesListViewModel(service: service, tab: .active)
+        await viewModel.load()
+        viewModel.selectedIssueID = "issue-sub-101"
+        let readsBefore = service.readCallCount
+
+        // Evict selection while in split view
+        viewModel.handleDeviceRevoked()
+        XCTAssertNil(viewModel.selectedIssueID)
+
+        // Transitioning back to compact produces an empty path with zero detail reads
+        let compactPath = IssuesWorkspaceView.compactPathForSplitTransition(
+            selectedIssueID: viewModel.selectedIssueID
+        )
+        XCTAssertTrue(compactPath.isEmpty)
+        XCTAssertEqual(service.readCallCount, readsBefore)
+    }
 }

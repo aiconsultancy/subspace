@@ -50,8 +50,16 @@ public struct IssuesWorkspaceView: View {
                     if viewModel.selectedIssueID == nil, let lastID = compactPath.last {
                         viewModel.selectedIssueID = lastID
                     }
-                } else if let selectedID = viewModel.selectedIssueID, compactPath.last != selectedID {
-                    compactPath = [selectedID]
+                } else {
+                    compactPath = Self.compactPathForSplitTransition(
+                        selectedIssueID: viewModel.selectedIssueID
+                    )
+                }
+            }
+            .onChange(of: viewModel.selectedIssueID) { _, newValue in
+                let nextPath = Self.compactPathAfterSelectionChange(newValue, currentPath: compactPath)
+                if nextPath != compactPath {
+                    compactPath = nextPath
                 }
             }
         }
@@ -134,12 +142,6 @@ public struct IssuesWorkspaceView: View {
                     IssueDetailView(viewModel: viewModel.detailViewModel(for: issueID))
                 }
         }
-        .onChange(of: viewModel.selectedIssueID) { _, newValue in
-            let nextPath = Self.compactPathAfterSelectionChange(newValue, currentPath: compactPath)
-            if nextPath != compactPath {
-                compactPath = nextPath
-            }
-        }
         .onChange(of: compactPath) { _, newPath in
             let nextSelection = Self.selectionAfterCompactPathChange(
                 newPath,
@@ -149,6 +151,10 @@ public struct IssuesWorkspaceView: View {
                 viewModel.selectedIssueID = nextSelection
             }
         }
+    }
+
+    static func compactPathForSplitTransition(selectedIssueID: String?) -> [String] {
+        selectedIssueID.map { [$0] } ?? []
     }
 
     static func compactPathAfterSelectionChange(_ selectedIssueID: String?, currentPath: [String]) -> [String] {
