@@ -8,6 +8,7 @@ use gpui_kit::{
     div, px,
 };
 
+use super::FleetUniverse;
 use crate::Tokens;
 
 /// A dot's side, as the shared unread dot's.
@@ -25,7 +26,8 @@ pub struct CrewMeter {
 }
 
 /// A row of dots, one per crew member, the busy ones filled in green and
-/// the idle ones hollow and muted, named *3 of 4 crew busy*. A crew larger
+/// the idle ones hollow and muted, named *3 of 4 crew busy* in the
+/// universe's word for the crew. A crew larger
 /// than [`MAX_DOTS`] shows `busy/total` in muted text instead.
 pub fn crew_meter(id: impl Into<ElementId>, busy: usize, total: usize) -> CrewMeter {
     CrewMeter {
@@ -36,9 +38,15 @@ pub fn crew_meter(id: impl Into<ElementId>, busy: usize, total: usize) -> CrewMe
 }
 
 impl CrewMeter {
-    /// The accessible name.
+    /// The accessible name, in the Space universe's words.
     pub fn spoken(&self) -> String {
-        format!("{} of {} crew busy", self.busy, self.total)
+        self.spoken_in(FleetUniverse::Space)
+    }
+
+    /// The accessible name in the selected universe: *3 of 4 runners busy*.
+    pub fn spoken_in(&self, universe: FleetUniverse) -> String {
+        let crew = universe.crew().many_lower;
+        format!("{} of {} {crew} busy", self.busy, self.total)
     }
 
     /// Each dot in order, `true` for a busy member; none when the crew is
@@ -85,11 +93,12 @@ impl RenderOnce for CrewMeter {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = Tokens::current(cx);
         let children = content(&self, &tokens);
+        let spoken = self.spoken_in(FleetUniverse::current(cx));
         h_flex()
             .id(self.id.clone())
             .test_support()
             .role(Role::Meter)
-            .aria_label(self.spoken())
+            .aria_label(spoken)
             .flex_shrink_0()
             .items_center()
             .gap(px(GAP_PX))
@@ -100,7 +109,7 @@ impl RenderOnce for CrewMeter {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_DOTS, crew_meter};
+    use super::{FleetUniverse, MAX_DOTS, crew_meter};
 
     #[test]
     fn busy_members_lead_and_the_meter_says_how_many() {
@@ -117,5 +126,19 @@ mod tests {
         assert_eq!(over.spoken(), "4 of 4 crew busy");
         assert!(crew_meter("fleet", 3, MAX_DOTS + 1).dots().is_empty());
         assert_eq!(crew_meter("full", 2, MAX_DOTS).dots().len(), MAX_DOTS);
+    }
+
+    #[test]
+    fn the_meter_names_the_crew_in_the_universe_s_word() {
+        let meter = crew_meter("lark", 1, 3);
+        assert_eq!(meter.spoken_in(FleetUniverse::Space), "1 of 3 crew busy");
+        assert_eq!(
+            meter.spoken_in(FleetUniverse::Movies),
+            "1 of 3 runners busy"
+        );
+        assert_eq!(
+            meter.spoken_in(FleetUniverse::Business),
+            "1 of 3 engineers busy"
+        );
     }
 }

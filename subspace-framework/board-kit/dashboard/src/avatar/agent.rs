@@ -149,7 +149,7 @@ impl AgentAvatar {
         let rank = self.rank.title_in(universe);
         match self.crew {
             Some(Crew { busy, total }) => {
-                let roster = universe.word("crew", "runners", "engineers");
+                let roster = universe.crew().many_lower;
                 format!("{}, {rank}, {busy} of {total} {roster} busy", self.name)
             }
             None => format!("{}, {rank}", self.name),
@@ -255,7 +255,8 @@ impl RenderOnce for AgentAvatar {
 #[cfg(test)]
 mod tests {
     use super::{
-        AgentRank, Crew, MARK_SIZE_PX, RINGED_SHARE, agent, agent_icon, busy_percent, face_side,
+        AgentRank, Crew, FleetUniverse, MARK_SIZE_PX, RINGED_SHARE, agent, agent_icon,
+        busy_percent, face_side,
     };
     use crate::Tone;
     use crate::avatar::{AgentIcons, MEMBER_SIZE_PX, SENDER_SIZE_PX};
@@ -292,6 +293,19 @@ mod tests {
         assert!(busy_percent(0, 0).abs() < f32::EPSILON, "no crew, no arc");
         assert!((face_side(32., true) - 32. * RINGED_SHARE).abs() < f32::EPSILON);
         assert!((face_side(32., false) - 32.).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn a_crew_ring_names_the_crew_in_the_universe_s_word() {
+        let ringed = agent("lark", AgentRank::Captain, "aurora-lark").crew(3, 4);
+        assert_eq!(
+            ringed.spoken_in(FleetUniverse::Movies),
+            "aurora-lark, actor, 3 of 4 runners busy"
+        );
+        assert_eq!(
+            ringed.spoken_in(FleetUniverse::Business),
+            "aurora-lark, tech lead, 3 of 4 engineers busy"
+        );
     }
 
     #[test]

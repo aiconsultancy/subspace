@@ -634,6 +634,8 @@ impl Settings {
         self.agent_icons.save(cx)?;
         if let Some(universe) = &mut self.fleet_universe {
             universe.save(cx)?;
+            // Pages named after the universe show its words at once.
+            self.reconcile_navigation(cx);
         }
         self.initial_appearance = theme::AppearanceSnapshot::capture(cx);
         self.initial_draft = Some(self.draft_snapshot(cx));
