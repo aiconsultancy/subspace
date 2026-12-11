@@ -158,19 +158,26 @@ public final class IssuesListViewModel {
             service: service,
             initialDetail: cachedDetailsById[issueId],
             projects: projects,
-            assignees: assignees,
-            onIssueUpdated: { [weak self] updated in
-                self?.recordUpdatedDetail(updated, expectedGeneration: generation)
-            }
+            assignees: assignees
         )
-        created.onDeviceRevoked = { [weak self] in self?.handleDeviceRevoked() }
-        created.onAccessLost = { [weak self] failure in
-            guard self?.accessGeneration == generation else { return }
-            self?.evictIssue(issueId, failure: failure)
-        }
+        bindCallbacks(created, generation: generation)
         activeDetailViewModelStorage = created
         detailViewModelsById[issueId] = created
         return created
+    }
+
+    private func bindCallbacks(_ model: IssueDetailViewModel, generation: Int) {
+        let issueId = model.issueId
+        model.onIssueUpdated = { [weak self] updated in
+            self?.recordUpdatedDetail(updated, expectedGeneration: generation)
+        }
+        model.onDeviceRevoked = { [weak self] in
+            self?.handleDeviceRevoked()
+        }
+        model.onAccessLost = { [weak self] failure in
+            guard self?.accessGeneration == generation else { return }
+            self?.evictIssue(issueId, failure: failure)
+        }
     }
 
     public func cachedDetail(for issueId: String) -> IssueDetail? {
@@ -754,9 +761,7 @@ public final class IssuesListViewModel {
             if activeDetailViewModelStorage?.issueId == id { activeDetailViewModelStorage = nil }
         }
         for model in detailViewModelsById.values {
-            model.onIssueUpdated = { [weak self] updated in
-                self?.recordUpdatedDetail(updated, expectedGeneration: generation)
-            }
+            bindCallbacks(model, generation: generation)
         }
         for issueID in Array(cachedDetailsById.keys) {
             do {
