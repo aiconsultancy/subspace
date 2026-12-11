@@ -16,7 +16,9 @@ enforced deadline. Route values are not exposed through the FFI yet.
 
 `PairingApi` and the Swift `pairingProfile`, `pairingRedeem` and
 `pairingConfirm` wrappers make single-attempt requests. Each reply contains the
-API's `Date` header when present, plus a typed outcome. The client carries no
+API's `Date` header when present, plus a typed outcome. `PairingApi.forOrigin`
+builds the client from an HTTPS API origin and optional root pin: a link's, or
+a stored identity's for its signed `GET /api/v1/me` checks. The client carries no
 invite: redemption receives the opaque `PairingSecrets` separately and checks
 that it names the same API and trust pin. A cancelled redemption may still have
 committed, so the pending identity is kept and confirmed. The Rust core does not

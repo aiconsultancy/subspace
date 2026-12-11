@@ -69,7 +69,7 @@ pub enum IssuesSetupError {
 }
 
 /// Accepts only an HTTPS origin with no path, query, fragment or credentials.
-fn api_origin(origin: &str) -> Result<String, IssuesSetupError> {
+pub(crate) fn api_origin(origin: &str) -> Result<String, IssuesSetupError> {
     let url = url::Url::parse(origin).map_err(|_| IssuesSetupError::InvalidOrigin)?;
     if url.scheme() == "http" {
         return Err(IssuesSetupError::InsecureOrigin);

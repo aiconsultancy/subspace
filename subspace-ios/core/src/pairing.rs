@@ -8,8 +8,8 @@ use subspace_api_client::{
 };
 
 use crate::{
-    Cancellation, DeviceKeyError, DeviceKeySigner, PairingLink, PairingSecrets, SignerAdapter,
-    run_blocking,
+    Cancellation, DeviceKeyError, DeviceKeySigner, PairingSecrets, SignerAdapter, run_blocking,
+    services::api_origin,
 };
 
 #[derive(uniffi::Enum)]
@@ -60,15 +60,20 @@ pub struct PairingApi {
 
 #[uniffi::export]
 impl PairingApi {
+    /// A client for a link's `api()` and `ca_fingerprint()`, or for a stored identity's. `redeem`
+    /// refuses secrets from a link with another origin or pin.
     #[uniffi::constructor]
-    pub fn new(link: Arc<PairingLink>) -> Result<Arc<Self>, DeviceKeyError> {
-        let client =
-            PairingClient::direct(link.shared.api().as_str(), link.shared.ca_fingerprint())
-                .map_err(|_| DeviceKeyError::Unavailable)?;
+    pub fn for_origin(
+        origin: String,
+        ca_fingerprint: Option<String>,
+    ) -> Result<Arc<Self>, DeviceKeyError> {
+        let origin = api_origin(&origin).map_err(|_| DeviceKeyError::Unavailable)?;
+        let client = PairingClient::direct(&origin, ca_fingerprint.as_deref())
+            .map_err(|_| DeviceKeyError::Unavailable)?;
         Ok(Arc::new(Self {
             client: Arc::new(client),
-            origin: link.shared.api().origin().ascii_serialization(),
-            ca: link.shared.ca_fingerprint().map(str::to_owned),
+            origin,
+            ca: ca_fingerprint,
         }))
     }
 
@@ -207,7 +212,8 @@ mod tests {
 
     #[tokio::test]
     async fn redeem_with_another_links_secrets_is_a_link_mismatch() {
-        let api = PairingApi::new(parse_pairing_link(valid_link("minimal")).unwrap()).unwrap();
+        let link = parse_pairing_link(valid_link("minimal")).unwrap();
+        let api = PairingApi::for_origin(link.api(), link.ca_fingerprint()).unwrap();
         let other = parse_pairing_link(valid_link("IPv6 literal with a port")).unwrap();
         let reply = api
             .redeem(
@@ -220,6 +226,61 @@ mod tests {
             .unwrap();
         assert!(reply.date.is_none());
         assert!(matches!(reply.outcome, PairingOutcome::LinkMismatch));
+    }
+
+    #[test]
+    fn a_links_origin_and_pin_build_its_client() {
+        for (name, origin) in [
+            ("minimal", "https://example.com"),
+            (
+                "all fields, uppercase CA is normalised",
+                "https://example.com:8443",
+            ),
+            ("IPv6 literal with a port", "https://[::1]:8443"),
+        ] {
+            let link = parse_pairing_link(valid_link(name)).unwrap();
+            let api = PairingApi::for_origin(link.api(), link.ca_fingerprint()).unwrap();
+            assert_eq!(api.origin, origin);
+            assert_eq!(api.ca, link.ca_fingerprint());
+        }
+    }
+
+    #[test]
+    fn a_stored_identity_needs_an_https_origin_and_a_valid_pin() {
+        for origin in [
+            "http://example.com",
+            "https://example.com/api",
+            "https://user@example.com",
+            "not a url",
+        ] {
+            assert!(PairingApi::for_origin(origin.to_owned(), None).is_err());
+        }
+        assert!(
+            PairingApi::for_origin("https://example.com".to_owned(), Some("zz".to_owned()))
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stored_identity_refuses_another_origins_or_pins_secrets() {
+        let link = parse_pairing_link(valid_link("minimal")).unwrap();
+        let pin = Some("ab".repeat(32));
+        for (origin, ca) in [
+            ("https://other.example.com", None),
+            ("https://example.com", pin),
+        ] {
+            let api = PairingApi::for_origin(origin.to_owned(), ca).unwrap();
+            let reply = api
+                .redeem(
+                    link.secrets(),
+                    "certificate".to_owned(),
+                    "Phone".to_owned(),
+                    Cancellation::new(),
+                )
+                .await
+                .unwrap();
+            assert!(matches!(reply.outcome, PairingOutcome::LinkMismatch));
+        }
     }
 
     #[test]
