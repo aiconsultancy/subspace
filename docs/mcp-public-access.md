@@ -230,9 +230,8 @@ describes the views and tools.
 
 The API offers the views only to a client that declares MCP Apps support
 when it connects, and keeps that in an MCP session. The route must pass the
-`Mcp-Session-Id` request and response headers unchanged. If more than one API
-process serves `/mcp`, set `MCP_SESSION_SECRET_FILE` to the same secret on
-each, or a session started on one process is refused by the others.
+`Mcp-Session-Id` request and response headers unchanged. A session needs no
+setting and no sticky routing: every API process accepts it.
 
 ## Turn it off
 

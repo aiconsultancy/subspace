@@ -10,10 +10,11 @@ import {
   readViewResource,
   ToolText,
   viewCapabilities,
+  type ViewBundle,
   viewResources,
   viewToolMeta,
 } from "./mcp-apps";
-import { issueSession, isSession, sessionHeader } from "./mcp-sessions";
+import { isSession, newSession, sessionHeader } from "./mcp-sessions";
 import { mcpInstructions, mcpTools, ToolName } from "./mcp-tools";
 import { BearerAuth } from "./middleware";
 import { endpointErrors, problem } from "./problems";
@@ -91,24 +92,38 @@ function admitted(
 }
 
 /**
- * The view a request after `initialize` may use: the listener's view while the request carries a
- * session ID that this listener signed for the member and that has not expired, and none without
- * one (an empty header is none). Any other session ID gets 404, so that the client starts a new
- * session. A listener without views, such as the agent listener, keeps no sessions and ignores
- * the header.
+ * The view a request may use, and the headers its response carries. MCP Apps is negotiated at
+ * `initialize`: a client that declares it, on a listener with a view, gets a session ID, and later
+ * requests use the view only while they carry one. A request without one (an empty header is
+ * none) gets no view, and one with an ID this server does not make gets 404, so that the client
+ * starts a new session. A listener without views, such as the agent listener, keeps no sessions
+ * and ignores the header.
  */
-function sessionView(request: HttpServerRequest.HttpServerRequest) {
+function negotiated(
+  request: HttpServerRequest.HttpServerRequest,
+  method: string,
+  capabilities?: unknown,
+) {
+  const use = (bundle: ViewBundle | null, headers: Record<string, string> = {}) => ({
+    bundle,
+    headers,
+  });
   return Effect.gen(function* () {
     const views = yield* McpViews;
+    if (views === null) return use(null);
+    if (method === "initialize") {
+      return declaresViews(capabilities) && views.bundle
+        ? use(views.bundle, { [sessionHeader]: newSession() })
+        : use(null);
+    }
     const session = request.headers[sessionHeader];
-    if (views === null || !session) return null;
-    const member = yield* CurrentMember;
-    if (!isSession(views.sessionSecret, session, member.id, Date.now())) {
+    if (!session) return use(null);
+    if (!isSession(session)) {
       return yield* Effect.fail(
-        problem(404, "The MCP session is unknown or has expired. Start a new one with initialize."),
+        problem(404, "The MCP session is unknown. Start a new one with initialize."),
       );
     }
-    return views.bundle;
+    return use(views.bundle);
   });
 }
 
@@ -135,13 +150,8 @@ function receive(request: HttpServerRequest.HttpServerRequest, hidden: ReadonlyS
     const decoded = Schema.decodeUnknownResult(Message)(parsed.success);
     if (Result.isFailure(decoded)) return rpcError(null, -32600, "Invalid JSON-RPC request.", 400);
     const { method, id, params } = decoded.success;
-    // MCP Apps is negotiated at initialize: a client that declares it, on a listener with a view,
-    // gets a session, and later requests use the view only through that session.
     const views = yield* McpViews;
-    const bundle =
-      method === "initialize"
-        ? (declaresViews(params?.capabilities) && views?.bundle) || null
-        : yield* sessionView(request);
+    const { bundle, headers } = yield* negotiated(request, method, params?.capabilities);
     // Without views, as on the agent listener, the view's tools are neither listed nor callable. A
     // view tool the model may call answers as text without the view; one only the view calls is
     // served only to a session that negotiated it.
@@ -159,11 +169,6 @@ function receive(request: HttpServerRequest.HttpServerRequest, hidden: ReadonlyS
       const requested = params?.protocolVersion;
       const protocolVersion =
         typeof requested === "string" && protocols.includes(requested) ? requested : protocols[0];
-      const member = yield* CurrentMember;
-      const headers: Record<string, string> =
-        views && bundle
-          ? { [sessionHeader]: issueSession(views.sessionSecret, member.id, Date.now()) }
-          : {};
       return jsonResponse(
         id,
         {
@@ -235,12 +240,12 @@ export const mcpGroup = HttpApiGroup.make("mcp")
 
 /**
  * GET, which would open a stream this server does not offer, and DELETE, which would end a
- * session: a session keeps no state here to end, so it lasts until it expires. Both answer 405,
- * once the request is admitted and any session ID it carries is valid.
+ * session: a session keeps no state here to end. Both answer 405, once the request is admitted
+ * and any session ID it carries is one this server makes.
  */
 const notAllowed = (request: HttpServerRequest.HttpServerRequest) =>
   Effect.as(
-    Effect.andThen(admitted(request), sessionView(request)),
+    Effect.andThen(admitted(request), negotiated(request, request.method)),
     HttpServerResponse.empty({ status: 405, headers: { Allow: "POST" } }),
   );
 

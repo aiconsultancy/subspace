@@ -80,9 +80,6 @@ services:
       DEVICE_TOKEN_AUDIENCE: ${DEVICE_TOKEN_AUDIENCE:-}
       # The web app's HTTPS origin, for links in MCP App views and summaries.
       MCP_APPS_WEB_URL: ${MCP_APPS_WEB_URL:-}
-      # Signs MCP sessions; without it they end when the API restarts.
-      MCP_SESSION_SECRET: ${MCP_SESSION_SECRET:-}
-      MCP_SESSION_SECRET_FILE: ${MCP_SESSION_SECRET_FILE:-}
       # Hosted MCP clients, off unless set: see docs/mcp-public-access.md at the repository root.
       MCP_ALLOWED_ORIGINS: ${MCP_ALLOWED_ORIGINS:-}
       MCP_RESOURCE_URL: ${MCP_RESOURCE_URL:-}

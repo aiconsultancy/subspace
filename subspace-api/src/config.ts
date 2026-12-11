@@ -465,9 +465,7 @@ export function webDirectory(env: NodeJS.ProcessEnv) {
 /**
  * MCP Apps: MCP_APPS_WEB_URL, the web app's HTTPS origin that views and summaries link to, with no
  * path or trailing slash, or null when unset; MCP_APPS_BUNDLE, the built view, relative to the
- * working directory, or `dist/mcp-apps/subspace-views.html`; and MCP_SESSION_SECRET, at least 32
- * bytes, which signs the MCP session IDs that carry a host's MCP Apps support, or null for a key
- * made at start. Any other web value is refused.
+ * working directory, or `dist/mcp-apps/subspace-views.html`. Any other web value is refused.
  */
 export function mcpApps(env: NodeJS.ProcessEnv) {
   const web = env.MCP_APPS_WEB_URL?.trim() || null;
@@ -478,13 +476,11 @@ export function mcpApps(env: NodeJS.ProcessEnv) {
     );
   }
   const bundle = env.MCP_APPS_BUNDLE?.trim();
-  const sessionSecret = secretSetting(env, "MCP_SESSION_SECRET", 32);
   return {
     webOrigin: origin,
     bundlePath: bundle
       ? resolve(bundle)
       : join(import.meta.dir, "../dist/mcp-apps/subspace-views.html"),
-    sessionSecret: sessionSecret === null ? null : Redacted.make(sessionSecret),
   };
 }
 

@@ -1188,14 +1188,11 @@ A host declares MCP Apps in `initialize`. When it does and the view is
 built, `initialize` advertises the extension and returns an `Mcp-Session-Id`
 header, which the host sends with its later requests, so the declaration
 lasts for that session. A request without one gets `subspace_show` as text,
-without the view or the answer tool. A session ID is signed for the member,
-holds no server state and expires after 24 hours. A request with one that the
-API did not issue to the caller, or that was altered or has expired, receives
-404, so the client starts a new session. `GET` and `DELETE` on `/mcp` receive 405: sessions end
-only by expiring. Set `MCP_SESSION_SECRET` or `MCP_SESSION_SECRET_FILE`, at
-least 32 bytes, to the same secret on every replica when more than one API
-process serves `/mcp`. Without it the API signs sessions with a key it makes
-at start, so they end when it restarts, and hosts start new ones.
+without the view or the answer tool. A session ID holds no server state and
+no secret, so every replica accepts it, and it does not expire. A request with
+an ID of a shape the API does not make receives 404, so the client starts a
+new session. `GET` and `DELETE` on `/mcp` receive 405, since a session holds
+nothing to end.
 
 Claude Desktop renders the views for a server in its
 `claude_desktop_config.json`, which `./install.sh skills --agents

@@ -1,6 +1,6 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { Context, Effect, Redacted, Schema } from "effect";
+import { Context, Effect, Schema } from "effect";
 import type { Config } from "./config";
 import { approvalTarget, ChoiceResolutionFields, type DecisionChoices } from "./decision-choices";
 import { notesLimit, requestDesignChanges } from "./decision-constants";
@@ -65,14 +65,10 @@ export interface ViewBundle {
   readonly html: string;
 }
 
-/**
- * What a listener serves of MCP Apps: the built view, if any, the web app's origin, and the secret
- * that signs the MCP sessions through which hosts that declared the extension use the view.
- */
+/** What a listener serves of MCP Apps: the built view, if any, and the web app's origin. */
 export interface McpViews {
   readonly bundle: ViewBundle | null;
   readonly webOrigin: string | null;
-  readonly sessionSecret: Redacted.Redacted<string>;
 }
 
 /**
@@ -88,14 +84,9 @@ export const McpViews = Context.Reference<McpViews | null>("subspace/McpViews", 
 /**
  * The views from `config.mcpApps`, reading the built view once. Its URI names the SHA-256 of its
  * bytes, so each build gets a new one. A missing or empty file is logged, and leaves no bundle.
- * Without MCP_SESSION_SECRET, sessions are signed with a key made here, so they end when the API
- * restarts and only this process accepts them.
  */
-export function loadViews({ bundlePath, webOrigin, sessionSecret }: Config["mcpApps"]) {
+export function loadViews({ bundlePath, webOrigin }: Config["mcpApps"]) {
   return Effect.gen(function* () {
-    const secret =
-      sessionSecret ??
-      (yield* Effect.sync(() => Redacted.make(randomBytes(32).toString("base64url"))));
     const bytes = yield* Effect.sync(() => {
       try {
         return readFileSync(bundlePath);
@@ -107,11 +98,10 @@ export function loadViews({ bundlePath, webOrigin, sessionSecret }: Config["mcpA
       yield* Effect.logWarning(
         `The MCP Apps view is missing, so MCP tools return text only. Build it with bun run build:mcp-apps or set MCP_APPS_BUNDLE: ${bundlePath}`,
       );
-      return { bundle: null, webOrigin, sessionSecret: secret } satisfies McpViews;
+      return { bundle: null, webOrigin } satisfies McpViews;
     }
     const uri = `ui://subspace/views/v1/${createHash("sha256").update(bytes).digest("hex")}.html`;
-    const bundle = { uri, html: bytes.toString("utf8") };
-    return { bundle, webOrigin, sessionSecret: secret } satisfies McpViews;
+    return { bundle: { uri, html: bytes.toString("utf8") }, webOrigin } satisfies McpViews;
   });
 }
 

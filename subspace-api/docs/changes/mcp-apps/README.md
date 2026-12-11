@@ -46,29 +46,22 @@ server does not speak it yet.)
   content, and is listed without `_meta.ui`; `subspace_answer_decision` is
   neither listed nor callable (`-32602`); the view resource is not listed,
   and reading it returns `-32002`.
-- Any request whose session ID this API did not issue to the caller, or
-  that was altered or has expired, receives HTTP 404, so the client starts a
-  new session, as the transport requires. `initialize` ignores a session ID.
+- Any request with a session ID of a shape this API does not make receives
+  HTTP 404, so the client starts a new session, as the transport requires.
+  `initialize` ignores a session ID.
 - `GET /mcp` and `DELETE /mcp` receive 405 with `Allow: POST`: the server
-  offers no stream, and a session holds no state to end, so it lasts until it
-  expires, 24 hours after `initialize`. An unusable session ID receives 404
-  there as well.
+  offers no stream, and a session holds no state to end. An unusable session
+  ID receives 404 there as well.
 
-A session ID holds no server state, so API replicas need no sticky routing.
-It is `<nonce>.<expiry>.<signature>`: 16 random bytes, the expiry in Unix
-seconds, and an HMAC-SHA256 of both and the member's ID, keyed with
-`MCP_SESSION_SECRET` or `MCP_SESSION_SECRET_FILE` (at least 32 bytes).
-Without that setting the API makes a random key at start, so sessions end
-when it restarts and only that process accepts them: set the same secret on
-every replica when more than one serves `/mcp`.
+A session ID is `ui.` and 16 random bytes in base64url. It holds no server
+state and no secret, so every API replica accepts it with no sticky routing
+or shared setting, and it does not expire.
 
 The session is not access control: the bearer token still authenticates
 every request, any client may start a session that declares the extension,
 and a host that renders views can still let its model call the answer tool.
 It keeps the view and its tool away from hosts that do not declare MCP Apps,
-such as terminal clients. The signature makes the session a faithful record
-of what this member's host declared, recently: the server honours only
-sessions it issued.
+such as terminal clients, so a signature would guard nothing.
 
 The agent listener serves no views, as fleet agents' harnesses render none:
 it advertises neither the extension nor the resource, offers neither tool
