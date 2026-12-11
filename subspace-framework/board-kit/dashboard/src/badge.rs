@@ -1,8 +1,11 @@
-//! Shared geometry for compact count and key-hint badges.
+//! Shared geometry for compact count and key-hint badges, and the attention
+//! mark a navigator row shows for waiting work.
 
 use gpui_kit::{Div, Hsla, ParentElement as _, SharedString, Styled as _, div, px};
 
+mod attention;
 mod pill;
+pub use attention::{ATTENTION_LIMIT, attention, count_label};
 pub(crate) use pill::height as pill_height;
 pub use pill::{Pill, PillTone};
 

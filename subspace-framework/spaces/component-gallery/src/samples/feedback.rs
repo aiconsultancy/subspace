@@ -4,13 +4,15 @@
 //! sits in a fixed-height clipped box. Each `instance` is unique.
 
 mod lines;
+mod toasts;
 
 use gpui_kit::{Context, Window};
 use subspace_dashboard::action::{self, Intent};
-use subspace_dashboard::{DashboardEvent, Toast, Tokens, feedback};
+use subspace_dashboard::{Tokens, feedback};
 use subspace_lucide::IconName;
 
 pub(super) use self::lines::{empty_line, loading_line, skeleton, text_skeleton};
+pub(super) use self::toasts::toasts;
 use super::{Sample, bounded, ignore_click, sample};
 use crate::ComponentGallery;
 use crate::catalog::Item;
@@ -115,7 +117,7 @@ pub(crate) const ITEMS: &[Item] = &[
     Item {
         name: "Toast",
         source: "board-kit/dashboard/src/lib.rs",
-        used_in: "Short results in every board through DashboardEvent::Toast; the shell draws the stack.",
+        used_in: "Short results in every board through DashboardEvent::Toast; the shell draws the stack. Toast::action adds one command, such as the Issues Inbox's Undo after Mark read.",
         samples: toasts,
         kit: None,
     },
@@ -264,35 +266,4 @@ pub(super) fn error_banner_with_actions(
         "Error with actions",
         bounded(LINE_BOX, tokens, banner),
     )]
-}
-
-pub(super) fn toasts(
-    _: &ComponentGallery,
-    _: &Tokens,
-    _: &mut Window,
-    cx: &mut Context<ComponentGallery>,
-) -> Vec<Sample> {
-    let info = action::action_button(
-        "gallery-sample:toast-info",
-        Intent::Neutral,
-        Some(IconName::Info),
-        "Show info toast",
-    )
-    .on_click(cx.listener(|_, _, _, cx| {
-        cx.emit(DashboardEvent::Toast(Toast::info(
-            "Sample information toast from the Component gallery.",
-        )));
-    }));
-    let error = action::action_button(
-        "gallery-sample:toast-error",
-        Intent::Neutral,
-        Some(IconName::TriangleAlert),
-        "Show error toast",
-    )
-    .on_click(cx.listener(|_, _, _, cx| {
-        cx.emit(DashboardEvent::Toast(Toast::error(
-            "Sample error toast from the Component gallery.",
-        )));
-    }));
-    vec![sample("Info", info), sample("Error", error)]
 }

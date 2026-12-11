@@ -1,0 +1,107 @@
+//! Notification rows: list items that say which is selected, a click that
+//! reaches the board, a check box that chooses without the row's click, and
+//! a group heading that folds.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{
+    Context, IntoElement, ParentElement as _, Render, Role, Styled as _, TestAppContext,
+    VisualTestContext, Window, div,
+};
+use subspace_lucide::IconName;
+
+use super::{NotificationGroup, NotificationRow, Sender};
+
+type Events = Rc<RefCell<Vec<&'static str>>>;
+
+struct Inbox {
+    events: Events,
+    folded: bool,
+}
+
+impl Render for Inbox {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let toggle = self.events.clone();
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                NotificationGroup::new("group-today", "Today", 2)
+                    .folded(self.folded)
+                    .on_toggle(move |_, _, _| toggle.borrow_mut().push("fold")),
+            )
+            .child(self.row("row-a", "Draft the release checklist", true))
+            .child(self.row("row-b", "Tidy the settings copy", false))
+    }
+}
+
+impl Inbox {
+    fn row(&self, key: &'static str, title: &'static str, selected: bool) -> NotificationRow {
+        let clicks = self.events.clone();
+        let checks = self.events.clone();
+        NotificationRow::new(key, title)
+            .sender(if selected {
+                Sender::Person("Grace Fixture".into())
+            } else {
+                Sender::Agent("Orbit Fixture".into())
+            })
+            .time("09:41")
+            .unread(selected)
+            .kind(IconName::AtSign, selected)
+            .reference("EXA-12")
+            .body("Grace Fixture mentioned you.")
+            .selected(selected)
+            .on_click(move |_, _, _| clicks.borrow_mut().push(key))
+            .on_check(move |_, _, _| checks.borrow_mut().push("check"))
+    }
+}
+
+fn mount(cx: &mut TestAppContext, folded: bool) -> (Events, &mut VisualTestContext) {
+    cx.update(gpui_kit::init);
+    let events = Events::default();
+    let shown = events.clone();
+    let (_, cx) = cx.add_window_view(move |_, _| Inbox {
+        events: shown,
+        folded,
+    });
+    cx.update(|window, cx| window.render_frame(cx));
+    (events, cx)
+}
+
+#[gpui_kit::test]
+fn rows_are_list_items_that_say_which_is_selected(cx: &mut TestAppContext) {
+    let (_, cx) = mount(cx, false);
+    cx.update(|window, _| {
+        let first = window.find("row-a");
+        assert_eq!(first.role(), Some(Role::ListItem));
+        assert_eq!(first.label(), Some("Draft the release checklist"));
+        assert_eq!(first.selected(), Some(true));
+        assert_eq!(window.find("row-b").selected(), Some(false));
+        assert_eq!(window.find("row-a:check").role(), Some(Role::CheckBox));
+    });
+}
+
+#[gpui_kit::test]
+fn a_click_reaches_the_board_and_the_check_box_chooses_without_it(cx: &mut TestAppContext) {
+    let (events, cx) = mount(cx, false);
+    cx.update(|window, cx| {
+        window.click("row-b", cx);
+        window.click("row-b:check", cx);
+        assert_eq!(*events.borrow(), vec!["row-b", "check"]);
+    });
+}
+
+#[gpui_kit::test]
+fn the_heading_says_whether_it_is_folded_and_folds_on_a_click(cx: &mut TestAppContext) {
+    let (events, cx) = mount(cx, true);
+    cx.update(|window, cx| {
+        let heading = window.find("group-today");
+        assert_eq!(heading.role(), Some(Role::Heading));
+        assert_eq!(heading.label(), Some("Today, 2, folded"));
+        window.click("group-today", cx);
+        assert_eq!(*events.borrow(), vec!["fold"]);
+    });
+}

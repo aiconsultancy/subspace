@@ -235,6 +235,7 @@ fn content_and_list_builders_caption_every_state(cx: &mut TestAppContext) {
             content::gpu_cube::samples(g, t, w, cx),
             content::disclosure::samples(g, t, w, cx),
             content::badges(g, t, w, cx),
+            content::attention(g, t, w, cx),
             content::reference_cards(g, t, w, cx),
             content::reference_frames(g, t, w, cx),
             content::pills(g, t, w, cx),
@@ -256,6 +257,7 @@ fn content_and_list_builders_caption_every_state(cx: &mut TestAppContext) {
             lists::group_captions(g, t, w, cx),
             lists::native_grid(g, t, w, cx),
             lists::chart(g, t, w, cx),
+            lists::notification_rows(g, t, w, cx),
         ]
     });
     let expected = content::ITEMS.len() + lists::ITEMS.len();

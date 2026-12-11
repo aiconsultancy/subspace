@@ -259,12 +259,39 @@ pub struct ToastLink {
     pub label: SharedString,
 }
 
+/// A command in a toast, such as Undo: the shell shows it as a button that
+/// runs it and closes the toast.
+#[derive(Clone)]
+pub struct ToastAction {
+    pub label: SharedString,
+    pub run: Callback,
+}
+
+impl std::fmt::Debug for ToastAction {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ToastAction")
+            .field("label", &self.label)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Two actions are the same when they share a label and a command.
+impl PartialEq for ToastAction {
+    fn eq(&self, other: &Self) -> bool {
+        self.label == other.label && std::rc::Rc::ptr_eq(&self.run, &other.run)
+    }
+}
+
+impl Eq for ToastAction {}
+
 /// A short message at the bottom left (REQ-12).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Toast {
     pub text: SharedString,
     pub tone: ToastTone,
     pub link: Option<ToastLink>,
+    pub action: Option<ToastAction>,
 }
 
 impl Toast {
@@ -273,6 +300,7 @@ impl Toast {
             text: text.into(),
             tone: ToastTone::Info,
             link: None,
+            action: None,
         }
     }
 
@@ -291,9 +319,24 @@ impl Toast {
         self
     }
 
-    /// 4 s for information, 8 s for an error or a toast with a link.
+    /// A command the toast offers, such as Undo after marking items read.
+    /// `run` acts through a weak handle on the board that sent it.
+    pub fn action(
+        mut self,
+        label: impl Into<SharedString>,
+        run: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.action = Some(ToastAction {
+            label: label.into(),
+            run: std::rc::Rc::new(run),
+        });
+        self
+    }
+
+    /// 4 s for information, 8 s for an error or a toast with a link or an
+    /// action, which needs time to be read and chosen.
     pub fn duration(&self) -> Duration {
-        match self.tone == ToastTone::Error || self.link.is_some() {
+        match self.tone == ToastTone::Error || self.link.is_some() || self.action.is_some() {
             true => LONG_TOAST,
             false => SHORT_TOAST,
         }

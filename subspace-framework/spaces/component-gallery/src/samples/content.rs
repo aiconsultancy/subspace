@@ -21,8 +21,8 @@ pub(crate) mod gpu_cube;
 mod links;
 mod media;
 mod reference;
-pub(super) use badges::badges;
 pub(crate) use badges::pills;
+pub(super) use badges::{attention, badges};
 #[cfg(test)]
 pub(super) use links::{external, external_marked, external_marked_with_label};
 pub(super) use reference::{reference_cards, reference_frames};
@@ -101,6 +101,13 @@ pub(crate) const ITEMS: &[Item] = &[
         source: "board-kit/dashboard/src/badge.rs",
         used_in: "Host switcher tab counts and menu digit hints; no board uses it yet.",
         samples: badges,
+        kit: None,
+    },
+    Item {
+        name: "badge::attention",
+        source: "board-kit/dashboard/src/badge/attention.rs",
+        used_in: "Waiting work on a navigator row: Comms in Channels and Inbox in Issues. A red @ leads the count while a mention or an assignment waits; badge::count_label gives the same 99+ words to a Space's switcher badge.",
+        samples: attention,
         kit: None,
     },
     Item {
