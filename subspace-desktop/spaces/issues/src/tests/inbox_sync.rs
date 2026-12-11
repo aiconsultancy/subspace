@@ -147,7 +147,9 @@ pub(super) fn all_loaded_and_p28_selected(
     board: &Entity<Issues>,
     cx: &mut VisualTestContext,
 ) -> usize {
-    settle_board(board, cx, |board| board.inbox.counts.is_some());
+    settle_board(board, cx, |board| {
+        board.is_ready() && board.inbox.counts.is_some()
+    });
     press(cx, "i");
     settle_board(board, cx, |board| board.inbox.rows.items().len() == 25);
     board.update(cx, |board, cx| board.show_more_inbox(cx));

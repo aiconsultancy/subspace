@@ -95,7 +95,9 @@ fn a_decision_that_failed_to_read_is_read_again_and_opening_it_says_so(cx: &mut 
         answer(&request.method, &request.path).map(|value| (200, value.to_string()))
     });
     let (board, cx) = board_with_hub(&offline, cx);
-    settle_board(&board, cx, |board| board.inbox.counts.is_some());
+    settle_board(&board, cx, |board| {
+        board.is_ready() && board.inbox.counts.is_some()
+    });
     press(cx, "i");
     let decision = Target::Decision("decision-1".into());
     settle_board(&board, cx, |board| board.inbox.records.failed(&decision));

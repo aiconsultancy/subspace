@@ -64,7 +64,9 @@ fn a_sender_who_joined_later_is_named_and_reload_reads_the_directory(cx: &mut Te
     let phase = Arc::new(AtomicUsize::new(0));
     let offline = joining(phase.clone());
     let (board, cx) = board_with_hub(&offline, cx);
-    settle_board(&board, cx, |board| board.inbox.counts.is_some());
+    settle_board(&board, cx, |board| {
+        board.is_ready() && board.inbox.counts.is_some()
+    });
     press(cx, "i");
     let settled = |cx: &mut VisualTestContext| {
         settle_board(&board, cx, |board| {
