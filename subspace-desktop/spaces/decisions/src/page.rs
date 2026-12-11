@@ -123,7 +123,7 @@ impl Decisions {
             return;
         }
         self.history = Default::default();
-        self.comments = None;
+        self.leave_comments(cx);
         let origin = self.shown_page().and_then(|page| page.origin.clone());
         self.page = Some(Page {
             id,
@@ -226,7 +226,7 @@ impl Decisions {
         }
         self.page = None;
         self.history = Default::default();
-        self.comments = None;
+        self.leave_comments(cx);
         self.showing_page = false;
         self._page_read = None;
         self.focus.focus(window, cx);

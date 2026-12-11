@@ -50,6 +50,7 @@ pub(crate) fn new(window: &mut Window, cx: &mut Context<Decisions>) -> Decisions
         history: Default::default(),
         option_selection: None,
         comments: None,
+        comment_drafts: Default::default(),
         comment_service: crate::comments::Service::api(),
         mention_people: cx.new(|_| Default::default()),
         #[cfg(test)]

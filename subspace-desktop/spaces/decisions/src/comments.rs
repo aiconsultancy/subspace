@@ -1,156 +1,28 @@
 //! Comments on the open decision: root comments oldest first, each with
-//! its replies on demand, and a composer for a new comment, a reply or an
-//! edit. Every write sends the version shown and is attempted once; a
+//! its replies on demand, and composers for a new comment, replies and
+//! edits. Every write sends the version shown and is attempted once; a
 //! refused write keeps its text. @mentions complete from the project's
-//! people through the Framework's [`MentionCompletion`].
+//! people through the Framework's [`MentionCompletion`]. Drafts stay with
+//! their decision while the person browses others.
 
 mod actions;
 mod delete;
 mod drafts;
 mod reads;
 mod row;
+mod service;
 pub(crate) mod view;
 mod writes;
 
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::time::Instant;
 
-use gpui_kit::{AppContext as _, Context, Entity, Subscription, Task, Window};
-use subspace_api_client::Error;
-use subspace_api_client::decision_comments::DecisionCommentError;
-use subspace_api_client::mentions::MentionCandidate;
-use subspace_api_client::mentions::completion::member_markup;
-use subspace_api_client::model::{DecisionComment, Page};
-use subspace_framework::dashboard::composer::mention::{MentionCompletion, MentionPeople};
-use subspace_framework::dashboard::composer::{Composer, ComposerEvent};
+use gpui_kit::{App, Entity, Subscription, Task};
+use subspace_api_client::model::DecisionComment;
+use subspace_framework::dashboard::composer::Composer;
+use subspace_framework::dashboard::composer::mention::MentionCompletion;
 
-use crate::Decisions;
-use crate::load::{self, Lease};
-
-/// What to read.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Read {
-    Roots {
-        decision: String,
-        cursor: Option<String>,
-    },
-    Replies {
-        decision: String,
-        root: String,
-        cursor: Option<String>,
-    },
-}
-
-/// What to write.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Write {
-    Post {
-        decision: String,
-        body: String,
-        parent: Option<String>,
-    },
-    Edit {
-        decision: String,
-        comment: String,
-        version: i64,
-        body: String,
-    },
-    Delete {
-        decision: String,
-        comment: String,
-        version: i64,
-    },
-}
-
-type ReadComments =
-    Arc<dyn Fn(&Read, Option<&Lease>) -> Result<Page<DecisionComment>, Error> + Send + Sync>;
-type WriteComment = Arc<
-    dyn Fn(&Write, Option<&Lease>) -> Result<Option<DecisionComment>, DecisionCommentError>
-        + Send
-        + Sync,
->;
-type ReadPeople = Arc<dyn Fn(&str, Option<&Lease>) -> Option<Vec<MentionCandidate>> + Send + Sync>;
-
-/// How the Space reads and writes comments; tests replace it.
-#[derive(Clone)]
-pub(crate) struct Service {
-    pub(crate) read: ReadComments,
-    pub(crate) write: WriteComment,
-    pub(crate) people: ReadPeople,
-}
-
-impl Service {
-    /// The signed-in account's Subspace API.
-    pub(crate) fn api() -> Self {
-        Self {
-            read: Arc::new(|read, lease| {
-                let client = load::bound_client(lease)?;
-                let page = match read {
-                    Read::Roots { decision, cursor } => {
-                        client.decision_comments(decision, cursor.as_deref())
-                    }
-                    Read::Replies {
-                        decision,
-                        root,
-                        cursor,
-                    } => client.decision_comment_replies(decision, root, cursor.as_deref()),
-                }?;
-                still_signed_in(lease).map_err(|_| Error::SignInNeeded)?;
-                Ok(page)
-            }),
-            write: Arc::new(|write, lease| {
-                let client = load::bound_client(lease).map_err(|_| DecisionCommentError::SignIn)?;
-                send(&client, write)
-            }),
-            people: Arc::new(|project, lease| {
-                let people = load::bound_client(lease)
-                    .ok()?
-                    .mention_candidates(project)
-                    .ok()?;
-                still_signed_in(lease).ok().map(|()| people)
-            }),
-        }
-    }
-}
-
-fn send(
-    client: &subspace_api_client::Client,
-    write: &Write,
-) -> Result<Option<DecisionComment>, DecisionCommentError> {
-    match write {
-        Write::Post {
-            decision,
-            body,
-            parent,
-        } => client
-            .post_decision_comment(decision, body, parent.as_deref())
-            .map(Some),
-        Write::Edit {
-            decision,
-            comment,
-            version,
-            body,
-        } => client
-            .edit_decision_comment(decision, comment, *version, body)
-            .map(Some),
-        Write::Delete {
-            decision,
-            comment,
-            version,
-        } => client
-            .delete_decision_comment(decision, comment, *version)
-            .map(|()| None),
-    }
-}
-
-fn still_signed_in(lease: Option<&Lease>) -> Result<(), ()> {
-    if lease.is_some_and(Lease::moved) {
-        Err(())
-    } else {
-        Ok(())
-    }
-}
+pub(crate) use service::{Read, Service, Write};
 
 /// How the first page of root comments went.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -172,13 +44,12 @@ pub(crate) struct Thread {
     pub(crate) failed: bool,
 }
 
-/// Which composer a write came from.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A composer: the new comment's, a reply's under its root, or an edit's.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Slot {
     Root,
     Reply(String),
     Edit(String),
-    Delete(String),
 }
 
 impl Slot {
@@ -186,9 +57,17 @@ impl Slot {
     fn root(&self) -> Option<&str> {
         match self {
             Slot::Reply(root) => Some(root),
-            _ => None,
+            Slot::Root | Slot::Edit(_) => None,
         }
     }
+}
+
+/// Where a write came from, and so where its notice shows: a composer, or
+/// a comment's delete confirmation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Origin {
+    Composer(Slot),
+    Delete(String),
 }
 
 /// A composer with mention completion, and what its submit does.
@@ -198,6 +77,35 @@ pub(crate) struct Draft {
     _events: Subscription,
 }
 
+/// One decision's composers. The new comment's is always there; replies
+/// and edits are open by comment, so opening one keeps the others.
+pub(crate) struct Drafts {
+    pub(crate) root: Draft,
+    /// Reply composers by the root comment they answer.
+    pub(crate) replies: HashMap<String, Draft>,
+    /// Edit composers by comment, at the version each edit started from.
+    pub(crate) edits: HashMap<String, (i64, Draft)>,
+}
+
+impl Drafts {
+    /// The composer for `slot`, while it is open.
+    pub(crate) fn composer(&self, slot: &Slot) -> Option<Entity<Composer>> {
+        match slot {
+            Slot::Root => Some(&self.root),
+            Slot::Reply(root) => self.replies.get(root),
+            Slot::Edit(id) => self.edits.get(id).map(|(_, draft)| draft),
+        }
+        .map(|draft| draft.composer.clone())
+    }
+
+    /// Whether nothing would be lost by dropping these drafts.
+    fn idle(&self, cx: &App) -> bool {
+        self.replies.is_empty()
+            && self.edits.is_empty()
+            && self.root.composer.read(cx).text(cx).trim().is_empty()
+    }
+}
+
 /// The open decision's comments.
 pub(crate) struct Comments {
     pub(crate) decision: String,
@@ -205,16 +113,13 @@ pub(crate) struct Comments {
     pub(crate) next: Option<String>,
     pub(crate) status: Status,
     pub(crate) threads: HashMap<String, Thread>,
-    pub(crate) root: Draft,
-    pub(crate) reply: Option<(String, Draft)>,
-    /// The comment being edited, at the version the edit started from.
-    pub(crate) edit: Option<(String, i64, Draft)>,
+    pub(crate) drafts: Drafts,
     /// A comment waiting for its delete to be confirmed.
     pub(crate) deleting: Option<String>,
-    /// The slot a write is in flight for.
-    pub(crate) sending: Option<Slot>,
-    /// Why the last write from a slot was refused.
-    pub(crate) notice: Option<(Slot, String)>,
+    /// Where the write in flight came from.
+    pub(crate) sending: Option<Origin>,
+    /// Why the last write from an origin was refused.
+    pub(crate) notice: Option<(Origin, String)>,
     pub(crate) reads: u64,
     /// When the first page of comments last landed.
     pub(crate) read_at: Option<Instant>,
@@ -226,22 +131,14 @@ pub(crate) struct Comments {
 }
 
 impl Comments {
-    fn new(
-        decision: String,
-        people: &Entity<MentionPeople>,
-        window: &mut Window,
-        cx: &mut Context<Decisions>,
-    ) -> Self {
-        let root = draft(Slot::Root, people, "", window, cx);
+    fn new(decision: String, drafts: Drafts) -> Self {
         Self {
             decision,
             roots: Vec::new(),
             next: None,
             status: Status::Loading,
             threads: HashMap::new(),
-            root,
-            reply: None,
-            edit: None,
+            drafts,
             deleting: None,
             sending: None,
             notice: None,
@@ -274,11 +171,16 @@ impl Comments {
             .find(|comment| comment.id == id)
     }
 
-    pub(crate) fn notice_for(&self, slot: &Slot) -> Option<&str> {
+    pub(crate) fn notice_for(&self, origin: &Origin) -> Option<&str> {
         self.notice
             .as_ref()
-            .filter(|(at, _)| at == slot)
+            .filter(|(at, _)| at == origin)
             .map(|(_, words)| words.as_str())
+    }
+
+    /// The edit composer for comment `id`, while it is open.
+    pub(crate) fn editing(&self, id: &str) -> Option<&Draft> {
+        self.drafts.edits.get(id).map(|(_, draft)| draft)
     }
 }
 
@@ -289,47 +191,5 @@ pub(crate) fn merge(items: &mut Vec<DecisionComment>, page: Vec<DecisionComment>
             Some(known) => *known = comment,
             None => items.push(comment),
         }
-    }
-}
-
-/// A composer for `slot`, starting from `text`.
-pub(crate) fn draft(
-    slot: Slot,
-    people: &Entity<MentionPeople>,
-    text: &str,
-    window: &mut Window,
-    cx: &mut Context<Decisions>,
-) -> Draft {
-    let (label, placeholder, submit) = match slot {
-        Slot::Root => (
-            "New comment",
-            "Leave a comment. Type @ to mention someone.",
-            "Comment",
-        ),
-        Slot::Reply(_) => ("Reply", "Write a reply", "Reply"),
-        Slot::Edit(_) | Slot::Delete(_) => ("Edit comment", "Edit the comment", "Save"),
-    };
-    let composer = cx.new(|cx| {
-        let mut composer = Composer::new(label, placeholder, window, cx);
-        composer.set_retained(matches!(slot, Slot::Root), cx);
-        composer.set_submit_label(submit, cx);
-        composer.set_text(text, window, cx);
-        composer
-    });
-    let view = cx.new(|cx| {
-        MentionCompletion::new(composer.clone(), people.clone(), member_markup, window, cx)
-    });
-    let events = cx.subscribe_in(
-        &composer,
-        window,
-        move |this, _, event, window, cx| match event {
-            ComposerEvent::Submit(text) => this.submit_comment(slot.clone(), text, window, cx),
-            ComposerEvent::Cancel => this.cancel_comment(&slot, window, cx),
-        },
-    );
-    Draft {
-        view,
-        composer,
-        _events: events,
     }
 }

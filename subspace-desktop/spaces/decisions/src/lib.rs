@@ -31,6 +31,7 @@ mod fixtures;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashMap;
 use std::time::Instant;
 
 use gpui_kit::component::input::InputState;
@@ -76,6 +77,9 @@ pub struct Decisions {
     option_selection: Option<page::choices::Selection>,
     /// The open decision's comments, read once its page shows.
     comments: Option<comments::Comments>,
+    /// Other decisions' unsent comment drafts, by decision, while the
+    /// person browses.
+    comment_drafts: HashMap<String, comments::Drafts>,
     comment_service: comments::Service,
     /// The project's people, for @mention completion in every composer.
     mention_people: Entity<subspace_framework::dashboard::composer::mention::MentionPeople>,

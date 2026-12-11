@@ -1,6 +1,8 @@
 //! The page's Comments: threads, writes at the version shown, conflicts
-//! that keep the text, and @mention completion.
+//! that keep the text, drafts that survive browsing, and @mention
+//! completion.
 
+mod drafts;
 mod writes;
 
 use std::sync::{Arc, Mutex};
@@ -53,7 +55,8 @@ pub(super) fn comment(spec: &Spec<'_>) -> DecisionComment {
         "version": spec.version,
         "createdAt": "2026-12-01T10:00:00Z",
         "replyCount": spec.replies,
-        "mentions": [{"userId": "user-sam", "status": "member", "displayName": "Sam"}],
+        "mentions": [{"userId": "user-sam", "status": "canRead", "displayName": "Sam",
+            "role": "contributor", "reason": null}],
     }))
     .unwrap()
 }
@@ -146,7 +149,14 @@ fn a_new_comment_posts_once_and_clears_the_composer(cx: &mut TestAppContext) {
     let (board, cx) = open(service, cx);
     assert!(has(cx, "decisions-comments-empty"));
     let composer = board.read_with(cx, |board, _| {
-        board.comments.as_ref().unwrap().root.composer.clone()
+        board
+            .comments
+            .as_ref()
+            .unwrap()
+            .drafts
+            .root
+            .composer
+            .clone()
     });
     cx.update(|window, cx| {
         composer.update(cx, |composer, cx| {
@@ -185,7 +195,7 @@ fn mentions_complete_from_the_project_s_people(cx: &mut TestAppContext) {
     };
     let (board, cx) = open(service, cx);
     let (view, composer) = board.read_with(cx, |board, _| {
-        let root = &board.comments.as_ref().unwrap().root;
+        let root = &board.comments.as_ref().unwrap().drafts.root;
         (root.view.clone(), root.composer.clone())
     });
     cx.update(|window, cx| {

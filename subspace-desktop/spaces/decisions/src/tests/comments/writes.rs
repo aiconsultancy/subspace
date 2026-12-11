@@ -8,17 +8,33 @@ use subspace_api_client::decision_comments::DecisionCommentError;
 
 use super::{ALEX, ME, Spec, comment, open, page, quiet, root, writes};
 use crate::Decisions;
-use crate::comments::{Read, Service, Slot, Write};
+use crate::comments::{Origin, Read, Service, Slot, Write};
 use crate::tests::{click, has, label, render};
 
 type Sent = Arc<Mutex<Vec<Write>>>;
 
-/// Sends `text` from composer `slot`, as its submit does.
-fn submit(board: &Entity<Decisions>, slot: Slot, text: &str, cx: &mut VisualTestContext) {
+/// Sends `text` from composer `slot` on decision d1, as its submit does.
+pub(super) fn submit(
+    board: &Entity<Decisions>,
+    slot: Slot,
+    text: &str,
+    cx: &mut VisualTestContext,
+) {
     cx.update(|window, cx| {
-        board.update(cx, |board, cx| board.submit_comment(slot, text, window, cx));
+        board.update(cx, |board, cx| {
+            board.submit_comment("d1", slot, text, window, cx);
+        });
     });
     render(cx);
+}
+
+/// The text in comment `id`'s open edit composer.
+fn edit_text(board: &Entity<Decisions>, id: &str, cx: &mut VisualTestContext) -> Option<String> {
+    cx.update(|_, cx| {
+        let comments = board.read(cx).comments.as_ref()?;
+        let draft = comments.editing(id)?;
+        Some(draft.composer.read(cx).text(cx))
+    })
 }
 
 /// Comment c1 by the signed-in person, read at version 1 and at version 2
@@ -71,13 +87,24 @@ fn an_edit_conflict_keeps_the_text_and_saves_over_the_current_version(cx: &mut T
     let sent = Sent::default();
     let (board, cx) = open(edited_elsewhere(&sent), cx);
     click(cx, "decisions-comment-edit:c1");
-    submit(&board, Slot::Edit("c1".into()), "Mine.", cx);
-    let (still_open, notice) = board.read_with(cx, |board, _| {
+    let editor = board.read_with(cx, |board, _| {
         let comments = board.comments.as_ref().unwrap();
-        let notice = comments.notice_for(&Slot::Edit("c1".into()));
-        (comments.edit.is_some(), notice.map(str::to_owned))
+        comments.editing("c1").unwrap().composer.clone()
     });
-    assert!(still_open, "the edit stays open");
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| editor.set_text("Mine.", window, cx));
+    });
+    submit(&board, Slot::Edit("c1".into()), "Mine.", cx);
+    let notice = board.read_with(cx, |board, _| {
+        let comments = board.comments.as_ref().unwrap();
+        let origin = Origin::Composer(Slot::Edit("c1".into()));
+        comments.notice_for(&origin).map(str::to_owned)
+    });
+    assert_eq!(
+        edit_text(&board, "c1", cx).as_deref(),
+        Some("Mine."),
+        "the edit stays open with the person's text"
+    );
     assert!(notice.is_some_and(|words| words.contains("save again")));
     assert!(
         has(cx, "decisions-comment-body:c1"),
@@ -85,9 +112,7 @@ fn an_edit_conflict_keeps_the_text_and_saves_over_the_current_version(cx: &mut T
     );
     submit(&board, Slot::Edit("c1".into()), "Mine.", cx);
     assert_eq!(edit_versions(&sent), [1, 2]);
-    assert!(board.read_with(cx, |board, _| {
-        board.comments.as_ref().unwrap().edit.is_none()
-    }));
+    assert_eq!(edit_text(&board, "c1", cx), None, "a saved edit closes");
 }
 
 #[gpui_kit::test]
@@ -156,7 +181,14 @@ fn a_reload_reads_the_comments_again_and_keeps_drafts(cx: &mut TestAppContext) {
     let reads = Arc::new(Mutex::new(0));
     let (board, cx) = open(replying(&Sent::default(), &reads), cx);
     let composer = board.read_with(cx, |board, _| {
-        board.comments.as_ref().unwrap().root.composer.clone()
+        board
+            .comments
+            .as_ref()
+            .unwrap()
+            .drafts
+            .root
+            .composer
+            .clone()
     });
     cx.update(|window, cx| {
         composer.update(cx, |composer, cx| {
@@ -179,9 +211,7 @@ fn a_reply_posts_under_its_root(cx: &mut TestAppContext) {
     let sent = Sent::default();
     let (board, cx) = open(replying(&sent, &Arc::default()), cx);
     click(cx, "decisions-comment-reply:c1");
-    assert!(board.read_with(cx, |board, _| {
-        board.comments.as_ref().unwrap().reply.is_some()
-    }));
+    assert!(replying_to(&board, "c1", cx));
     submit(&board, Slot::Reply("c1".into()), "On it.", cx);
     assert_eq!(
         writes(&sent),
@@ -196,7 +226,16 @@ fn a_reply_posts_under_its_root(cx: &mut TestAppContext) {
         label(cx, "decisions-comment-thread:c1").as_deref(),
         Some("Hide replies")
     );
-    assert!(board.read_with(cx, |board, _| {
-        board.comments.as_ref().unwrap().reply.is_none()
-    }));
+    assert!(!replying_to(&board, "c1", cx), "a posted reply closes");
+}
+
+pub(super) fn replying_to(
+    board: &Entity<Decisions>,
+    root: &str,
+    cx: &mut VisualTestContext,
+) -> bool {
+    board.read_with(cx, |board, _| {
+        let comments = board.comments.as_ref().unwrap();
+        comments.drafts.replies.contains_key(root)
+    })
 }

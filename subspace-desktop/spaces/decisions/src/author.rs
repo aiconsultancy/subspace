@@ -24,6 +24,7 @@ use subspace_api_client::model::DecisionDetail;
 
 use crate::load::Lease;
 use draft::Draft;
+pub(crate) use entry::active;
 use job::{Fields, Job, Problem, Target};
 
 #[cfg(test)]

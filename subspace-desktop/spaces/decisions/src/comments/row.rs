@@ -12,7 +12,7 @@ use subspace_framework::dashboard::comment_thread::{CommentFacts, CommentRow};
 use subspace_framework::dashboard::row_menu::MenuChat;
 use subspace_framework::dashboard::{Tokens, dates, rich};
 
-use super::{Comments, Slot};
+use super::{Comments, Origin, Slot};
 use crate::Decisions;
 
 /// What a row shows beside the comment itself.
@@ -47,13 +47,9 @@ pub(super) fn render(
             .children(row.root.then(|| super::actions::render(row, board, cx)))
             .render(tokens);
     }
-    let editing = row
-        .comments
-        .edit
-        .as_ref()
-        .filter(|(at, _, _)| at == id)
-        .map(|(_, _, draft)| draft.view.clone());
-    let conflicted = row.comments.notice_for(&Slot::Edit(id.clone())).is_some();
+    let editing = row.comments.editing(id).map(|draft| draft.view.clone());
+    let origin = Origin::Composer(Slot::Edit(id.clone()));
+    let conflicted = row.comments.notice_for(&origin).is_some();
     let actions = editing
         .is_none()
         .then(|| super::actions::render(row, board, cx));

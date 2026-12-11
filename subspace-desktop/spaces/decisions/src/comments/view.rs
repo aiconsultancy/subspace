@@ -77,7 +77,7 @@ pub(crate) fn render(
                 .test_support()
                 .w_full()
                 .min_w_0()
-                .child(comments.root.view.clone()),
+                .child(comments.drafts.root.view.clone()),
         );
     }
     Some(section.into_any_element())
@@ -125,10 +125,11 @@ fn thread(
     };
     let head = row::render(&head_row, board, tokens, cx);
     let replying = comments
-        .reply
-        .as_ref()
-        .filter(|(at, _)| at == &root.id)
-        .map(|(_, draft)| draft.view.clone());
+        .drafts
+        .replies
+        .get(&root.id)
+        .map(|draft| draft.view.clone());
+    // A reply kept from an earlier visit shows with its thread closed.
     let open = comments.threads.get(&root.id).filter(|thread| thread.open);
     if open.is_none() && replying.is_none() {
         return head.into_any_element();

@@ -98,6 +98,7 @@ impl Decisions {
         self.page = None;
         self.option_selection = None;
         self.comments = None;
+        self.comment_drafts.clear();
         self.mention_people
             .update(cx, |people, cx| people.clear(cx));
         self.arrival = None;

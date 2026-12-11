@@ -10,7 +10,7 @@ use subspace_framework::dashboard::Tokens;
 use subspace_framework::dashboard::action::{Intent, action_button};
 use subspace_framework::lucide::IconName;
 
-use super::Slot;
+use super::Origin;
 use super::row::Row;
 use crate::Decisions;
 
@@ -27,8 +27,8 @@ pub(super) fn confirm(
     if row.comments.deleting.as_deref() != Some(id) {
         return None;
     }
-    let slot = Slot::Delete(id.to_owned());
-    let notice = row.comments.notice_for(&slot).map(|words| {
+    let origin = Origin::Delete(id.to_owned());
+    let notice = row.comments.notice_for(&origin).map(|words| {
         div()
             .id(SharedString::from(format!(
                 "decisions-comment-delete-notice:{id}"
@@ -39,7 +39,7 @@ pub(super) fn confirm(
             .text_color(tokens.red)
             .child(words.to_owned())
     });
-    let sending = row.comments.sending.as_ref() == Some(&slot);
+    let sending = row.comments.sending.as_ref() == Some(&origin);
     Some(
         v_flex()
             .id(SharedString::from(format!(

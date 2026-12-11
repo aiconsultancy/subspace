@@ -8,7 +8,9 @@ use super::{Draft, Editor, Mode, Phase, Target, available};
 use crate::Decisions;
 use crate::page::PageState;
 
-fn active(detail: &DecisionListItem) -> bool {
+/// Whether `detail`'s project is active: an archived project takes no
+/// writes.
+pub(crate) fn active(detail: &DecisionListItem) -> bool {
     detail
         .project
         .as_ref()

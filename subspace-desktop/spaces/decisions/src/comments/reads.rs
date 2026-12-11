@@ -9,14 +9,14 @@ use subspace_api_client::Error;
 use subspace_api_client::mentions::completion::people_read;
 use subspace_api_client::model::{DecisionComment, Page};
 
-use super::{Comments, Read, Status, merge};
+use super::{Read, Status, merge};
 use crate::Decisions;
 use crate::load;
 
 // qual:allow(coupling, oi) reason: "Comment reads run in the background and land in the Space's page state under the account they were read for."
 impl Decisions {
     /// Keeps the comments with the shown decision: a newly shown decision
-    /// gets its composer and its first read. Called from render, which has
+    /// gets its drafts and its first read. Called from render, which has
     /// the window the composers need.
     pub(crate) fn prepare_comments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !crate::author::available() || self.history.snapshot().is_some() {
@@ -41,7 +41,7 @@ impl Decisions {
         let source = people_read(move || read(&scope, lease.as_ref()));
         self.mention_people
             .update(cx, |people, cx| people.set_source(&project, source, cx));
-        self.comments = Some(Comments::new(decision, &self.mention_people, window, cx));
+        self.open_comments(decision, window, cx);
         self.read_comments(cx);
     }
 
@@ -129,8 +129,6 @@ impl Decisions {
             Ok(page) => {
                 if first {
                     comments.roots.clear();
-                }
-                if first {
                     comments.read_at = Some(Instant::now());
                 }
                 merge(&mut comments.roots, page.items);
