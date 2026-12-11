@@ -1,0 +1,9 @@
+{
+  "title": "@ offers the people who can see the project",
+  "description": "Typing @ in a decision comment lists the project's people and agents.",
+  "background": "#212730",
+  "crop": [340, 740, 1170, 1000],
+  "panels": [
+    {"image": "mention-completion.png"}
+  ]
+}
