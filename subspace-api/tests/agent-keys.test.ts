@@ -523,6 +523,24 @@ async function checkFleetCheckout(
       )
     ).status,
   ).toBe(204);
+  expect(
+    (
+      await api.call(
+        "/api/v1/fleet-activity",
+        await agentToken(captainKey, audience),
+        "POST",
+        checkedOut,
+      )
+    ).status,
+  ).toBe(204);
+  expect(
+    (
+      await api.call("/api/v1/fleet-activity", await asPartner(), "POST", {
+        ...checkedOut,
+        summary: "Another agent's report with the same ID.",
+      })
+    ).status,
+  ).toBe(409);
   expect(await (await api.call(`${activity}?outcome=ready`, admin)).json()).toMatchObject({
     items: [{ ...checkedOut, actorId: captainUser, actorName: "Partner-captain" }],
     nextCursor: null,

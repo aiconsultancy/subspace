@@ -2443,7 +2443,8 @@ signed connection, posts events for its own fleet to
 reporter. Organisation administrators and agents of that
 fleet can read the paginated log at `GET /api/v1/fleets/{fleetId}/activity`, with
 optional `kind`, `outcome` and `subject` filters. Events use a client-supplied
-UUID so the same report can be sent again without adding a duplicate.
+UUID so the same report can be sent again without adding a duplicate. An ID
+that another agent of the fleet already used is refused with 409.
 
 A fleet's officers find every repository their fleet works on at
 `GET /api/v1/fleets/{reference}/repositories`, by fleet ID or slug, or with the
