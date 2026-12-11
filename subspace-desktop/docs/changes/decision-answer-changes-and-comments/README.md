@@ -61,17 +61,23 @@ comments read over a minute before.
 
 ## Evidence
 
-The capture fixture now gives the accepted decision **Use one review queue**
-an answer change, `canChangeAnswer` and three comments
-(`scripts/subspace_api_fixture_decision_comments.py`). Screenshots are not
-yet taken. To capture the page, start from:
+Captured from the loopback fixture in Twilight Two. The fixture gives the
+accepted decision **Use one review queue** an answer change,
+`canChangeAnswer` and three comments
+(`scripts/subspace_api_fixture_decision_comments.py`).
+
+- [Answer changes, comments and an open thread](evidence/answer-changes-and-comments.png)
+- [Mention completion in the comment composer](evidence/mention-completion.png)
+- [The page in a 900-point window, with the evidence address wrapped](evidence/narrow-window.png)
+
+To capture the page again:
 
 ```sh
 CAPTURE_THEME="Twilight Two" \
 CAPTURE_STATE='{"app.dashboard":"decisions","app.window":"[40,40,1440,900]"}' \
 make capture OUT=docs/changes/decision-answer-changes-and-comments/evidence \
-  STEPS='wait:6000;link:decisions,subspace-decision:D-00002-SUB;wait:3000;shot:page'
+  STEPS='wait:6000;link:decisions,subspace-decision:D-00002-SUB;wait:3000;scroll:900,600,-3000;wait:1000;click:463,535;wait:2000;scroll:900,600,-3000;wait:1000;shot:thread'
 ```
 
-then scroll to the end of the page, and repeat with a narrow window
-(`resize:900,900`).
+The click opens the first comment's reply. Avoid `key:escape` in these
+steps: a `key:` step focuses the Space first, so Escape leaves the page.
