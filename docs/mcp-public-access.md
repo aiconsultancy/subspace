@@ -72,10 +72,12 @@ WorkOS verification refuses them. While both OAuth settings are set, it also
 refuses any token whose audience includes `MCP_RESOURCE_URL`, so a hosted
 client's token stays on `/mcp` even when its issuer is also `WORKOS_ISSUER`
 and it happens to carry `sid` and no `client_id`. The separate check above
-applies only to `/mcp`, and only while both OAuth settings are set. If you
-turn hosted access off, tokens already issued stay valid until they expire;
-set `WORKOS_AUDIENCE` if AuthKit gives your session tokens an audience, so the
-session verifier refuses any other audience whatever the MCP settings.
+applies only to `/mcp`, and only while both OAuth settings are set. Once you
+turn hosted access off, `/mcp` refuses hosted tokens, but one already issued
+that would also pass as a session token, as above, works on REST until it
+expires. Set `WORKOS_AUDIENCE` if AuthKit gives your session tokens an
+audience: the session verifier then refuses any other audience, whatever the
+MCP settings.
 
 ## 1. Set up WorkOS AuthKit
 
