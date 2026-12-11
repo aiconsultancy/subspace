@@ -67,8 +67,8 @@ jobs:
           PLANT_BUG: ${{ inputs.plant_bug }}
         run: |
           set +e
-          if [[ ! "$SEED" =~ ^[0-9]+$ ]]; then
-            echo "Invalid seed '$SEED': expected a non-negative integer." >&2
+          if [[ ! "$SEED" =~ ^[0-9]{1,19}$ ]]; then
+            echo "Invalid seed '$SEED': expected 1 to 19 digits." >&2
             exit 3
           fi
           if [[ ! "$DURATION" =~ ^[0-9]+[smh]$ ]]; then
@@ -210,26 +210,42 @@ jobs:
             target="$1"
             title="$2"
             dir="$3"
-            body_file="$(find "$dir" -name tear-report.md -type f | head -n 1)"
-            if [ -z "$body_file" ] || [ ! -s "$body_file" ]; then
-              echo "The $target failure has no tear-report.md." >&2
-              return 1
+            body=""
+            if [ -d "$dir" ]; then
+              body="$(find "$dir" -name tear-report.md -type f -print -quit)"
             fi
-            number="$(gh issue list -R "$GITHUB_REPOSITORY" --state open --limit 100 \
+            if [ -z "$body" ] || [ ! -s "$body" ]; then
+              body="$RUNNER_TEMP/tear-report-$target.md"
+              {
+                echo "## Tear nightly: $target"
+                echo
+                echo "The nightly run failed before it wrote a report, so there is"
+                echo "no assertion, seed or replay command for this failure."
+                echo
+                echo "- Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+              } > "$body"
+              echo "The $target failure has no tear-report.md; reporting the infrastructure failure." >&2
+            fi
+            number=""
+            if ! number="$(gh issue list -R "$GITHUB_REPOSITORY" --state open --limit 100 \
               --json number,title \
-              --jq ".[] | select(.title == \"$title\") | .number" | head -n 1)"
+              --jq ".[] | select(.title == \"$title\") | .number" | head -n 1)"; then
+              number=""
+            fi
             if [ -n "$number" ]; then
-              gh issue comment "$number" -R "$GITHUB_REPOSITORY" --body-file "$body_file"
+              gh issue comment "$number" -R "$GITHUB_REPOSITORY" --body-file "$body"
             else
-              gh issue create -R "$GITHUB_REPOSITORY" --title "$title" --body-file "$body_file"
+              gh issue create -R "$GITHUB_REPOSITORY" --title "$title" --body-file "$body"
             fi
           }
+          failed=0
           if [ "$API_RESULT" = "failure" ]; then
-            report subspace-api "Tear nightly: subspace-api" tear-report/api
+            report subspace-api "Tear nightly: subspace-api" tear-report/api || failed=1
           fi
           if [ "$DESKTOP_RESULT" = "failure" ]; then
-            report subspace-desktop "Tear nightly: subspace-desktop" tear-report/desktop
+            report subspace-desktop "Tear nightly: subspace-desktop" tear-report/desktop || failed=1
           fi
+          exit "$failed"
 
   desktop:
     name: Desktop models
@@ -264,8 +280,8 @@ jobs:
           PLANT_BUG: ${{ inputs.plant_bug }}
         run: |
           set -uo pipefail
-          if [[ ! "$SEED" =~ ^[0-9]+$ ]]; then
-            echo "Invalid seed '$SEED': expected a non-negative integer." >&2
+          if [[ ! "$SEED" =~ ^[0-9]{1,19}$ ]]; then
+            echo "Invalid seed '$SEED': expected 1 to 19 digits." >&2
             exit 3
           fi
           extra=()
