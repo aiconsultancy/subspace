@@ -9,7 +9,11 @@ use subspace_api_client::{Client, Error};
 use subspace_client_route::{PrivateCa, Route};
 use subspace_irc_core::{
     endpoint::Endpoint,
-    managed::login::{Login, ServerLogin, Unavailable},
+    managed::{
+        ids::network_id,
+        login::{Login, ServerLogin, Unavailable},
+        plan,
+    },
 };
 
 use crate::{Cancellation, DeviceKeySigner, SignerAdapter, run_blocking};
@@ -148,6 +152,37 @@ impl IssuesClient {
         .map_err(|_| ServiceError::Unknown)?
     }
 
+    /// The IRC servers the member's fleets use, found as Desktop finds its
+    /// account networks. `member_id` is the API's user ID, so each server's
+    /// `network_id` matches Desktop's for the same member.
+    pub async fn irc_servers(
+        &self,
+        member_id: String,
+        cancellation: Arc<Cancellation>,
+    ) -> Result<Vec<CoreIrcServer>, ServiceError> {
+        let client = Arc::clone(&self.client);
+        run_blocking(cancellation, move || {
+            Ok(client
+                .member_initiatives()
+                .map(|initiatives| {
+                    plan::servers(&initiatives)
+                        .into_iter()
+                        .map(|server| CoreIrcServer {
+                            network_id: network_id(&member_id, &server.endpoint).0,
+                            name: server.name(),
+                            endpoint: server.endpoint.label(),
+                            host: server.endpoint.host.clone(),
+                            port: server.endpoint.port,
+                            tls: server.endpoint.tls,
+                        })
+                        .collect()
+                })
+                .map_err(service_error))
+        })
+        .await
+        .map_err(|_| ServiceError::Unknown)?
+    }
+
     /// Drops the cached managed login for `endpoint`, for when SASL rejected it.
     pub fn forget_irc_login(&self, endpoint: String) -> Result<(), ServiceError> {
         if let Some(login) = self.server_login(&endpoint, false)? {
@@ -186,6 +221,22 @@ impl IssuesClient {
                 .clone(),
         ))
     }
+}
+
+/// One IRC server of the member's fleets. Only a TLS or loopback server is
+/// listed, so a sign-in is never sent in the clear to another host.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct CoreIrcServer {
+    /// Desktop's account network ID for this member and server.
+    pub network_id: String,
+    /// The names of the fleets on it, else its host.
+    pub name: String,
+    /// The server as `irc_credential`, `forget_irc_login` and
+    /// `retry_irc_login` take it.
+    pub endpoint: String,
+    pub host: String,
+    pub port: u16,
+    pub tls: bool,
 }
 
 /// An opaque login with no `Debug`; its password is reachable only through `password()`.

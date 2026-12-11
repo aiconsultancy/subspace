@@ -132,6 +132,10 @@ lifetime. Use the Swift cancellation wrapper and never log either the password
 or the returned credential. The login is kept until shortly before it expires;
 after a SASL failure, call `forgetIrcLogin` so the next request asks the API.
 `retryIrcLogin` lets a reload skip a failure's back-off.
+`ircServers(memberId:)` lists the IRC servers of the member's fleets as
+Desktop's account networks find them: each distinct server once, named after
+its fleets, and only over TLS or on loopback. Each carries Desktop's account
+network ID for the member and the endpoint string the login calls take.
 `RetryLater` means it is too soon to ask again, and `DeviceRevoked` is never
 replaced by a kept login.
 

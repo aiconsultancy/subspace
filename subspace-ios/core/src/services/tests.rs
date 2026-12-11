@@ -328,3 +328,40 @@ async fn a_forgotten_irc_login_is_not_reused_and_retrying_keeps_the_minimum_gap(
     ));
     assert_eq!(captured.lock().unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn lists_each_fleet_irc_server_once_with_desktops_network_id() {
+    let response = br#"HTTP/1.1 200 OK
+Connection: close
+
+{"items":[{"id":"one","name":"One","channels":"","fleetId":"aurora","fleet":{"id":"aurora","slug":"aurora","name":"Aurora","ircHost":"irc.example.com","ircPort":6697,"ircTls":true}},{"id":"two","name":"Two","channels":"","fleetId":"boreal","fleet":{"id":"boreal","slug":"boreal","name":"Boreal","ircHost":"IRC.example.com","ircPort":6697,"ircTls":true}},{"id":"plain","name":"Plain","channels":"","fleetId":"plain","fleet":{"id":"plain","slug":"plain","name":"Plain","ircHost":"irc.example.org","ircPort":6667,"ircTls":false}}],"nextCursor":null}"#;
+    let (client, captured) = client(response).await;
+    let servers = client
+        .irc_servers("user-ada".into(), Cancellation::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        servers.len(),
+        1,
+        "a plaintext remote server is never listed"
+    );
+    let server = &servers[0];
+    assert_eq!(server.name, "Aurora, Boreal");
+    assert_eq!(server.endpoint, "ircs://irc.example.com:6697");
+    assert_eq!(
+        (server.host.as_str(), server.port, server.tls),
+        ("irc.example.com", 6697, true)
+    );
+    let endpoint = subspace_irc_core::endpoint::Endpoint::parse(&server.endpoint).unwrap();
+    assert_eq!(
+        server.network_id,
+        subspace_irc_core::managed::ids::network_id("user-ada", &endpoint).0
+    );
+    let requests = captured.lock().unwrap();
+    let first = std::str::from_utf8(&requests[0])
+        .unwrap()
+        .lines()
+        .next()
+        .unwrap();
+    assert!(first.contains("/me/initiatives"), "{first}");
+}
