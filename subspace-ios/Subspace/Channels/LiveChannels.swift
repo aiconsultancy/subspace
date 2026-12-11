@@ -114,10 +114,7 @@ final class LiveChannels {
     /// inactive app, such as one under Control Centre, keeps its connection.
     func scenePhaseChanged(_ phase: ScenePhase) {
         switch phase {
-        case .active:
-            // A wiped identity must never reconnect, even if the scene returns first.
-            guard identity != nil else { return }
-            setActive(true)
+        case .active: setActive(true)
         case .background: setActive(false)
         default: break
         }
@@ -126,6 +123,7 @@ final class LiveChannels {
     private func setActive(_ active: Bool) {
         guard active != self.active else { return }
         self.active = active
+        // A wiped identity has no client, so a return after the wipe dials nothing.
         guard let client else { return }
         for network in networks {
             if active {

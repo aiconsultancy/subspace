@@ -175,7 +175,8 @@ final class RevocationRoutingTests: XCTestCase {
         lifecycle.scenePhaseChanged(.background, returnedToForeground: false)
         await gate.open()
         await launching.value
-        XCTAssertNil(live.service)
+        XCTAssertNil(live.service, "the wipe must stop Channels")
+        XCTAssertTrue(core.calls.contains("shutdown"), "the wipe must shut the client down")
 
         let callsBeforeReturn = core.calls.count
         await lifecycle.scenePhaseChanged(.active, returnedToForeground: true)?.value
