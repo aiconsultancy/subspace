@@ -172,7 +172,10 @@ approving on its own. The server answers through the decision service in one
 write, records the answer channel `mcpApp` and returns the `decision`
 envelope of the decision it wrote, so the view can redraw. A stale version or
 approval rule version returns the existing 409 problem, and the view reads
-the decision again and says it changed.
+the decision again and says it changed. `approvalRuleVersion` is described
+once, on the REST status change, which both MCP tools share. The OpenAPI
+document no longer lists `null` for it: the API never accepted `null` there,
+and a client leaves the key out when no reviewer rule applies.
 
 ### `subspace_set_decision_status`
 
