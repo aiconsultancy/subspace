@@ -2,6 +2,7 @@ import { Effect, Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 import { RelayedCrew } from "./crew";
 import { Database } from "./db";
+import { auditChangesWithoutQuotedEvidence } from "./decision-provenance";
 import { AgentRank, CurrentMember, isAdministrator } from "./identity";
 import {
   type InitiativePolicy,
@@ -162,7 +163,7 @@ function auditPage(
         const crew = Schema.is(RelayedCrew)(attribution) ? attribution : null;
         return {
           ...row,
-          changes: changes[index]!,
+          changes: auditChangesWithoutQuotedEvidence(changes[index]!),
           occurredAt: dateTime(row.occurredAt),
           correlationId: row.id,
           relayedCrewName: crew?.name ?? null,

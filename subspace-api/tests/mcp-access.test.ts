@@ -297,6 +297,15 @@ describe("hosted MCP client tokens", () => {
     const session = await hostedToken({ client_id: undefined, sid: "session" }, { audience: null });
     expect(await shared(session, { mcp: false })).not.toBeNull();
     expect(await shared(session, { mcp: true })).not.toBeNull();
+    // A hosted client's token that also looks like a session token (sid, no client_id) is still
+    // for the MCP resource, so it stays on /mcp; without OAuth on, nothing names that resource.
+    const lookalike = await hostedToken({ client_id: undefined, sid: "session" });
+    expect(await shared(lookalike, { mcp: false })).toBeNull();
+    expect(await shared(lookalike, { mcp: true })).toMatchObject({ provider: "workos", subject });
+    for (const audience of [resource, [resource, "https://other.example.com"]]) {
+      const token = await hostedToken({ client_id: undefined, sid: "session" }, { audience });
+      expect(await shared(token, { mcp: false })).toBeNull();
+    }
   });
 });
 

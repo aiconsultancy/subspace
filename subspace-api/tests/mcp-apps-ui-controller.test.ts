@@ -26,6 +26,20 @@ class FakeHost implements Host {
   openLinks = true;
   /** Replace the next tool call's result. */
   next: ToolResult | Error | null = null;
+  /** Calls held until released, by tool name, to order overlapping calls. */
+  private held = new Map<string, Promise<void>>();
+
+  /** Hold the next call to a tool; the server answers it when the returned function is called. */
+  hold(name: string) {
+    let release = () => {};
+    this.held.set(
+      name,
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    return () => release();
+  }
 
   capabilities() {
     return this.caps;
@@ -35,6 +49,11 @@ class FakeHost implements Host {
     this.calls.push({ name, args });
     const override = this.next;
     this.next = null;
+    const gate = this.held.get(name);
+    if (gate) {
+      this.held.delete(name);
+      await gate;
+    }
     if (override instanceof Error) throw override;
     return override ?? this.server.call(name, args);
   }
@@ -144,13 +163,52 @@ describe("navigation", () => {
     expect(pageOf(controller).items).toHaveLength(4);
   });
 
+  test("a page load and a Refresh wait for each other", async () => {
+    const { host, controller } = setup({ view: "decisions", filters: {} });
+    const releaseRefresh = host.hold(showTool);
+    const refreshing = controller.refresh();
+    await controller.nextPage();
+    expect(host.calls).toHaveLength(1);
+    releaseRefresh();
+    await refreshing;
+    expect(pageOf(controller).items).toHaveLength(4);
+
+    const releasePage = host.hold(showTool);
+    const paging = controller.nextPage();
+    await controller.refresh();
+    expect(host.calls).toHaveLength(2);
+    releasePage();
+    await paging;
+    expect(pageOf(controller).items).toHaveLength(8);
+    expect(controller.state.pending).toBeNull();
+  });
+
+  test("Back returns to a list whose page was left behind, with Refresh and Show more working", async () => {
+    const { host, controller } = setup({ view: "decisions", filters: {} });
+    const releasePage = host.hold(showTool);
+    const paging = controller.nextPage();
+    await controller.openDecision("D-00042-EXA");
+    // The opened card waits for the page left behind, as it would for a Refresh.
+    expect(controller.idle()).toBe(false);
+    releasePage();
+    await paging;
+    expect(controller.state.pending).toBeNull();
+    controller.back();
+    expect(pageOf(controller).items).toHaveLength(4);
+    await controller.refresh();
+    expect(host.calls).toHaveLength(3);
+    await controller.nextPage();
+    expect(host.calls).toHaveLength(4);
+    expect(pageOf(controller).items).toHaveLength(8);
+  });
+
   test("keeps the content on screen when a refresh fails", async () => {
     const { host, controller } = setup({ view: "issue", issue: "NAV-12" });
     host.next = new Error("offline");
     await controller.refresh();
     expect(issueOf(controller).identifier).toBe("NAV-12");
     expect(frame(controller).error).toBe("Couldn't reach Subspace. Try again.");
-    expect(controller.state.refreshing).toBe(false);
+    expect(controller.state.pending).toBeNull();
   });
 
   test("drops a result that arrives after a newer request", async () => {
@@ -166,6 +224,165 @@ describe("navigation", () => {
     release(host.server.show({ view: "issue", issue: "NAV-15" }));
     await pending;
     expect(issueOf(controller).identifier).toBe("NAV-12");
+  });
+});
+
+describe("Refresh and answering", () => {
+  const names = (host: FakeHost) => host.calls.map((call) => call.name);
+
+  test("an answer on its way refuses Refresh, and its result stays on screen", async () => {
+    const { host, controller } = setup({ view: "decision", decisionId: "D-00042-EXA" });
+    const release = host.hold(answerTool);
+    const answering = controller.choose("option:postgres-listen");
+    expect(controller.state.pending).toBe("answer");
+    expect(controller.idle()).toBe(false);
+    await controller.refresh();
+    expect(names(host)).toEqual([answerTool]);
+    expect(controller.state.pending).toBe("answer");
+
+    release();
+    await answering;
+    expect(controller.state.pending).toBeNull();
+    expect(controller.idle()).toBe(true);
+    expect(decisionOf(controller).status).toBe("accepted");
+    expect(frame(controller).decision.announcement).toBe(
+      "D-00042-EXA accepted: Postgres LISTEN/NOTIFY",
+    );
+    await controller.refresh();
+    expect(names(host)).toEqual([answerTool, showTool]);
+    expect(decisionOf(controller).status).toBe("accepted");
+  });
+
+  test("a Refresh on its way refuses answers, then both work again", async () => {
+    const { host, controller } = setup({ view: "decision", decisionId: "D-00042-EXA" });
+    const release = host.hold(showTool);
+    const refreshing = controller.refresh();
+    expect(controller.state.pending).toBe("refresh");
+    expect(controller.idle()).toBe(false);
+    await controller.choose("option:postgres-listen");
+    await controller.choose("option:something-else");
+    expect(names(host)).toEqual([showTool]);
+    expect(frame(controller).decision).toMatchObject({ sending: null, draft: null });
+
+    release();
+    await refreshing;
+    expect(controller.state.pending).toBeNull();
+    expect(controller.idle()).toBe(true);
+    expect(decisionOf(controller).status).toBe("proposed");
+    await controller.choose("option:postgres-listen");
+    expect(decisionOf(controller).status).toBe("accepted");
+    await controller.refresh();
+    expect(names(host)).toEqual([showTool, answerTool, showTool]);
+    expect(controller.state.pending).toBeNull();
+  });
+
+  test("a Refresh overtaken by opening an issue clears when its call returns", async () => {
+    const { host, controller } = setup({ view: "queue" });
+    const release = host.hold(showTool);
+    const refreshing = controller.refresh();
+    await controller.openIssue("NAV-12");
+    expect(issueOf(controller).identifier).toBe("NAV-12");
+    expect(controller.state.pending).toBe("refresh");
+
+    release();
+    await refreshing;
+    expect(controller.state.pending).toBeNull();
+    expect(issueOf(controller).identifier).toBe("NAV-12");
+    await controller.refresh();
+    expect(host.calls.at(-1)).toEqual({ name: showTool, args: { view: "issue", issue: "NAV-12" } });
+  });
+
+  test("an answer left behind keeps the next card's answers off until its call returns", async () => {
+    const { host, controller } = setup({ view: "decisions", filters: {} });
+    await controller.openDecision("D-00042-EXA");
+    const release = host.hold(answerTool);
+    const answering = controller.choose("option:postgres-listen");
+    controller.back();
+    await controller.openDecision("D-00044-EXA");
+    expect(decisionOf(controller).identifier).toBe("D-00044-EXA");
+    // The card's buttons are off, because the press would be ignored.
+    expect(controller.idle()).toBe(false);
+    expect(frame(controller).decision.sending).toBeNull();
+    await controller.choose("reject");
+    expect(names(host)).toEqual([showTool, answerTool, showTool]);
+
+    release();
+    await answering;
+    // The answer's late result is dropped, and the card it left behind takes answers again.
+    expect(decisionOf(controller).identifier).toBe("D-00044-EXA");
+    expect(controller.idle()).toBe(true);
+    await controller.choose("reject");
+    expect(names(host)).toEqual([showTool, answerTool, showTool, answerTool]);
+    expect(decisionOf(controller).status).toBe("rejected");
+  });
+
+  test("Back to a card whose answer was left behind shows no stale Sending…", async () => {
+    const { host, controller } = setup({ view: "decision", decisionId: "D-00042-EXA" });
+    const release = host.hold(answerTool);
+    const answering = controller.choose("option:postgres-listen");
+    expect(frame(controller).decision.sending).toBe("option:postgres-listen");
+    await controller.openIssue("NAV-12");
+    release();
+    await answering;
+
+    controller.back();
+    expect(decisionOf(controller).identifier).toBe("D-00042-EXA");
+    expect(frame(controller).decision.sending).toBeNull();
+    expect(controller.idle()).toBe(true);
+    // The dropped answer was saved, so answering again reads the decision and says it changed.
+    await controller.choose("option:postgres-listen");
+    expect(decisionOf(controller).status).toBe("accepted");
+    expect(frame(controller).decision.notice).toBe(changedNotice);
+  });
+
+  test("Back while the answer left behind is on its way keeps the card's answers off", async () => {
+    const { host, controller } = setup({ view: "decision", decisionId: "D-00042-EXA" });
+    const release = host.hold(answerTool);
+    const answering = controller.choose("option:postgres-listen");
+    await controller.openIssue("NAV-12");
+    controller.back();
+    expect(frame(controller).decision.sending).toBeNull();
+    expect(controller.idle()).toBe(false);
+
+    release();
+    await answering;
+    expect(frame(controller).decision.sending).toBeNull();
+    expect(controller.idle()).toBe(true);
+  });
+
+  test("a view that failed to open can be retried while an answer left behind is on its way", async () => {
+    const { host, controller } = setup({ view: "decision", decisionId: "D-00042-EXA" });
+    const release = host.hold(answerTool);
+    const answering = controller.choose("option:postgres-listen");
+    host.next = new Error("offline");
+    await controller.openIssue("NAV-12");
+    expect(controller.state.screen.kind).toBe("problem");
+    await controller.refresh();
+    expect(issueOf(controller).identifier).toBe("NAV-12");
+
+    release();
+    await answering;
+    expect(issueOf(controller).identifier).toBe("NAV-12");
+    expect(controller.state.pending).toBeNull();
+  });
+
+  test("a stale answer keeps answers and Refresh off until the decision is read again", async () => {
+    const { host, controller } = setup({ view: "decision", decisionId: "D-00043-EXA" });
+    host.server.touch("D-00043-EXA");
+    const release = host.hold(showTool);
+    const answering = controller.choose("option:approve-design");
+    // Let the answer's call return its 409 and the re-read start.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(names(host)).toEqual([answerTool, showTool]);
+    expect(controller.state.pending).toBe("answer");
+    expect(controller.idle()).toBe(false);
+    await controller.refresh();
+    expect(names(host)).toEqual([answerTool, showTool]);
+
+    release();
+    await answering;
+    expect(controller.state.pending).toBeNull();
+    expect(frame(controller).decision).toMatchObject({ sending: null, notice: changedNotice });
   });
 });
 
@@ -195,6 +412,25 @@ describe("a host without tool calls", () => {
   });
 });
 
+describe("a host the server offered no answer tool", () => {
+  test("reads and refreshes, and sends no answers", async () => {
+    const host = new FakeHost();
+    const controller = new Controller(host);
+    const query = { view: "decision", decisionId: "D-00042-EXA" } as const;
+    controller.receiveInput(query);
+    const shown = host.server.show(query);
+    controller.receiveResult({
+      ...shown,
+      structuredContent: { ...(shown.structuredContent as object), answerTool: false },
+    });
+    expect(controller.canCallTools()).toBe(true);
+    expect(controller.canAnswerHere()).toBe(false);
+    await controller.choose("option:postgres-listen");
+    expect(host.calls).toEqual([]);
+    expect(decisionOf(controller).status).toBe("proposed");
+  });
+});
+
 describe("links and chat", () => {
   test("opens the issue in Subspace and offers the link when the host refuses", async () => {
     const { host, controller } = setup({ view: "issue", issue: "NAV-12" });
@@ -213,9 +449,9 @@ describe("links and chat", () => {
     expect(host.messages).toEqual([]);
     host.caps = { ...host.caps, message: true };
     await controller.askAbout(issueOf(controller));
-    expect(host.messages).toEqual([
-      "Tell me about NAV-12 (Retry IRC reconnects): where it stands and what should happen next.",
-    ]);
+    expect(host.messages).toEqual(["Tell me about NAV-12."]);
+    // Any member or fleet agent can write the title, so it never goes into the person's message.
+    expect(host.messages[0]).not.toContain(issueOf(controller).title);
   });
 
   test("never sends a chat message on its own", async () => {
@@ -281,9 +517,9 @@ describe("answering decisions", () => {
     });
     expect(decisionOf(controller).status).toBe("accepted");
     expect(frame(controller).decision.draft).toBeNull();
-    expect(host.context).toEqual([
-      "D-00042-EXA accepted: Something else. Notes: Use NATS JetStream.",
-    ]);
+    // The answer's result leaves out the private comment, as MCP's general reads do, so the
+    // model's context names the outcome only.
+    expect(host.context).toEqual(["D-00042-EXA accepted: Something else"]);
   });
 
   test("cancelling the notes returns focus to the button", async () => {
@@ -302,6 +538,7 @@ describe("answering decisions", () => {
     expect(host.calls.at(-1)?.args).toEqual({
       decisionId: "decision-D-00043-EXA",
       version: 2,
+      approvalRuleVersion: decisionOf(controller).approvalProgress?.ruleVersion,
       status: "rejected",
       selectedOptionId: "request-changes",
       revisionNotes: "Move the banner below the header.",
@@ -312,11 +549,31 @@ describe("answering decisions", () => {
     ]);
   });
 
-  test("approves a design", async () => {
+  test("approves a design under the reviewer rule the card shows", async () => {
     const { host, controller } = setup({ view: "decision", decisionId: "D-00043-EXA" });
+    const rule = decisionOf(controller).approvalProgress?.ruleVersion;
+    expect(rule).toEqual(expect.any(String));
     await controller.choose("option:approve-design");
+    expect(host.calls.at(-1)?.args).toMatchObject({ approvalRuleVersion: rule });
     expect(decisionOf(controller).status).toBe("accepted");
     expect(host.context).toEqual(["D-00043-EXA approved: NAV-15-D2 revision 3"]);
+  });
+
+  test("a vote under a reviewer rule that has since changed re-reads the decision", async () => {
+    const { host, controller } = setup({ view: "decision", decisionId: "D-00043-EXA" });
+    const shown = decisionOf(controller).approvalProgress?.ruleVersion;
+    // The rule changes without a new decision version, so only the rule makes the vote stale.
+    expect(host.server.changeRule("D-00043-EXA")).toBe(true);
+    await controller.choose("option:approve-design");
+    expect(host.calls.map((call) => call.name)).toEqual([answerTool, showTool]);
+    expect(host.calls[0]?.args).toMatchObject({ version: 2, approvalRuleVersion: shown });
+    expect(decisionOf(controller)).toMatchObject({ version: 2, status: "proposed" });
+    expect(decisionOf(controller).approvalProgress?.ruleVersion).not.toBe(shown);
+    expect(frame(controller).decision.notice).toBe(changedNotice);
+    expect(host.context).toEqual([]);
+
+    await controller.choose("option:approve-design");
+    expect(decisionOf(controller).status).toBe("accepted");
   });
 
   test("a stale answer re-reads the decision and says it changed", async () => {

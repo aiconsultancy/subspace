@@ -56,6 +56,7 @@ const linksBox = element<HTMLInputElement>("cap-links");
 const toolsBox = element<HTMLInputElement>("cap-tools");
 const delayBox = element<HTMLInputElement>("delay");
 const staleButton = element<HTMLButtonElement>("stale");
+const ruleButton = element<HTMLButtonElement>("rule");
 const reloadButton = element<HTMLButtonElement>("reload");
 const resetButton = element<HTMLButtonElement>("reset");
 const frameHost = element<HTMLDivElement>("frame-host");
@@ -236,6 +237,16 @@ staleButton.addEventListener("click", () => {
     currentQuery?.view === "decision" ? String(currentQuery.decisionId) : "D-00042-EXA";
   server.touch(reference);
   write("fixtures", `${reference} edited elsewhere: the next answer from the card is stale`);
+});
+ruleButton.addEventListener("click", () => {
+  const reference =
+    currentQuery?.view === "decision" ? String(currentQuery.decisionId) : "D-00043-EXA";
+  write(
+    "fixtures",
+    server.changeRule(reference)
+      ? `${reference}'s approval rule changed: the next vote from the card is stale`
+      : `${reference} has no approval rule to change`,
+  );
 });
 
 document.documentElement.dataset.theme = theme();

@@ -68,8 +68,9 @@ Terminals show the same result as a short text summary.
 
 You can answer a proposed decision in its card, and that answer is yours: it
 needs nothing from your agent. The card answers through its own tool,
-`subspace_answer_decision`, which any MCP client could also call directly.
-The server cannot tell your click from such a call, so the decision records
+`subspace_answer_decision`, which the API offers only to hosts that declare
+they show cards. Such a host could still let its model call the tool, and
+the server cannot tell your click from such a call, so the decision records
 that the answer came through the card's tool, as your host reported it. The
 tracker skills forbid agents from calling that tool.
 

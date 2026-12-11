@@ -3,12 +3,12 @@ import { decisionUrl, issueUrl, priorityLabel } from "../contract";
 import { notesLimit } from "../../decision-constants";
 import type { Controller, Frame, State } from "./controller";
 import {
-  answerNotes,
   contextExcerpt,
   decisionActions,
   decisionHeading,
   linkedIssue,
   numberedOptions,
+  outcomeNotes,
   provenance,
   recordedBy,
   statusLabel,
@@ -106,13 +106,15 @@ function frameMessages(frame: Frame) {
   ];
 }
 
+/** Refresh is off unless the card is idle, like Show more and the answers. */
 function refreshButton(state: State, ctx: RenderContext) {
   if (!ctx.controller.canCallTools()) return null;
-  return button(state.refreshing ? "Refreshing…" : "Refresh", () => void ctx.controller.refresh(), {
+  const refreshing = state.pending === "refresh";
+  return button(refreshing ? "Refreshing…" : "Refresh", () => void ctx.controller.refresh(), {
     key: "refresh",
     quiet: true,
-    disabled: state.refreshing,
-    busy: state.refreshing,
+    disabled: !ctx.controller.idle(),
+    busy: refreshing,
   });
 }
 
@@ -235,16 +237,18 @@ function listHeader(
   );
 }
 
-function moreButton(frame: Frame, page: Page<unknown>, ctx: RenderContext) {
+/** Show more is off unless the card is idle, like Refresh and the answers. */
+function moreButton(state: State, page: Page<unknown>, ctx: RenderContext) {
   if (!page.nextCursor || !ctx.controller.canCallTools()) return null;
+  const loading = state.pending === "page";
   return h(
     "div",
     { class: "list-foot" },
-    button(frame.loadingMore ? "Loading…" : "Show more", () => void ctx.controller.nextPage(), {
+    button(loading ? "Loading…" : "Show more", () => void ctx.controller.nextPage(), {
       key: "more",
       quiet: true,
-      disabled: frame.loadingMore,
-      busy: frame.loadingMore,
+      disabled: !ctx.controller.idle(),
+      busy: loading,
     }),
   );
 }
@@ -304,7 +308,7 @@ function issueList(state: State, frame: Frame, page: Page<Issue>, ctx: RenderCon
       : isQueue
         ? emptyList("Your queue is clear", "No open issues are assigned to you.")
         : emptyList("No issues match", "Try different filters in the chat."),
-    moreButton(frame, page, ctx),
+    moreButton(state, page, ctx),
     frameMessages(frame),
   );
 }
@@ -361,7 +365,7 @@ function decisionList(state: State, frame: Frame, page: Page<Decision>, ctx: Ren
           }),
         )
       : emptyList("No decisions match", "Try different filters in the chat."),
-    moreButton(frame, page, ctx),
+    moreButton(state, page, ctx),
     frameMessages(frame),
   );
 }
@@ -424,7 +428,7 @@ function notesForm(frame: Frame, decision: Decision, ctx: RenderContext) {
       button(sending ? "Sending…" : action.sendLabel, () => void ctx.controller.sendDraft(), {
         key: "send",
         primary: true,
-        disabled: !!frame.decision.sending,
+        disabled: !ctx.controller.idle(),
         busy: sending,
       }),
       button("Cancel", () => ctx.controller.cancelDraft(), {
@@ -443,9 +447,10 @@ function decisionCard(state: State, frame: Frame, decision: Decision, ctx: Rende
   const issue = linkedIssue(decision);
   const options = numberedOptions(decision);
   const answerable = decisionActions(decision);
-  // A host that relays no tool calls can't send an answer: point to Decisions instead.
-  const actions = ctx.controller.canCallTools() ? answerable : [];
-  const notes = answerNotes(decision);
+  // A host that relays no tool calls, or wasn't offered the answer tool, can't send an answer:
+  // point to Decisions instead.
+  const actions = ctx.controller.canAnswerHere() ? answerable : [];
+  const notes = outcomeNotes(decision);
   const answeredBy = provenance(decision);
   const context = contextExcerpt(decision);
   const url = decisionUrl(frame.envelope.links.web, decision.identifier);
@@ -552,14 +557,7 @@ function decisionCard(state: State, frame: Frame, decision: Decision, ctx: Rende
           h("p", null, notes.text),
         )
       : null,
-    answeredBy
-      ? h(
-          "div",
-          { class: "provenance muted" },
-          h("p", null, answeredBy.text),
-          answeredBy.evidence ? h("blockquote", null, `“${answeredBy.evidence}”`) : null,
-        )
-      : null,
+    answeredBy ? h("p", { class: "provenance muted" }, answeredBy) : null,
     actions.length && !ui.draft
       ? h(
           "div",
@@ -571,7 +569,8 @@ function decisionCard(state: State, frame: Frame, decision: Decision, ctx: Rende
               {
                 key: action.key,
                 primary: action.primary,
-                disabled: !!ui.sending,
+                // Off exactly when the controller would ignore the press.
+                disabled: !ctx.controller.idle(),
                 busy: ui.sending === action.key,
               },
             ),

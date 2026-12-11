@@ -20,6 +20,10 @@ export const viewerName = "Tamsin Reyes";
 const minutes = (count: number, from: Date) =>
   new Date(from.valueOf() + count * 60_000).toISOString();
 
+/** The version of a reviewer rule: the first rule, then one per change. */
+const ruleVersion = (change: number) =>
+  `5e1f0c3a-0000-4000-8000-${change.toString().padStart(12, "0")}`;
+
 const ouzel = {
   userId: "a1b2c3d4-0000-4000-8000-000000000001",
   displayName: "Ouzel",
@@ -238,7 +242,6 @@ function decision(
     project,
     decidedOn: now.toISOString().slice(0, 10),
     updatedAt: minutes(-20, now),
-    answerNotes: null,
     issues: { items: [], count: 0 },
     madeByType: "agent",
     madeByAgentName: "Ouzel",
@@ -251,6 +254,7 @@ function decision(
     context: "",
     why: "",
     choices: null,
+    approvalProgress: null,
     selectedOptionId: null,
     chatExpiresAt: null,
     answerProvenance: null,
@@ -323,6 +327,12 @@ export function decisions(now: Date): Decision[] {
             documentReference: "NAV-15-D2",
           },
         },
+        approvalProgress: {
+          mode: "any",
+          approvers: [viewer.id, jonah.userId],
+          approvedBy: [],
+          ruleVersion: ruleVersion(1),
+        },
         version: 2,
       },
       now,
@@ -346,12 +356,10 @@ export function decisions(now: Date): Decision[] {
         selectedOptionId: "sqlite",
         madeByType: "human",
         madeBy: { userId: viewer.id, displayName: viewerName, kind: "human" },
-        answerNotes: "Revisit if the cache grows past 1 GB.",
         answerProvenance: {
           channel: "mcpAgent",
           agentModel: "Claude Opus 5.5",
           evidenceKind: "agentConversation",
-          evidenceExcerpt: "Go with SQLite for the local cache, it keeps the install simple.",
         },
         decidedOn: minutes(-60 * 24 * 2, now).slice(0, 10),
       },
@@ -479,6 +487,7 @@ function envelopeResult(
     result: structuredClone(result),
     viewer,
     links: { web: webOrigin },
+    answerTool: true,
   };
   return {
     content: [{ type: "text", text: summary }],
@@ -510,6 +519,8 @@ export class FixtureServer {
   readonly decisions: Decision[];
   /** Issue identifiers the viewer may not read, to show the permission state. */
   readonly hidden = new Set(["NAV-99"]);
+  /** How many reviewer rules have been in force, to give each change a new version. */
+  private ruleChanges = 1;
 
   constructor(readonly now = new Date()) {
     this.issues = issues(now);
@@ -524,6 +535,19 @@ export class FixtureServer {
   touch(reference: string) {
     const found = this.findDecision(reference);
     if (found) found.version += 1;
+  }
+
+  /**
+   * The project lead changes the reviewer rule of an approval, which leaves the decision's version
+   * alone, so the view's next vote names a stale rule.
+   */
+  changeRule(reference: string) {
+    const progress = this.findDecision(reference)?.approvalProgress;
+    if (!progress) return false;
+    this.ruleChanges += 1;
+    progress.ruleVersion = ruleVersion(this.ruleChanges);
+    progress.approvedBy = [];
+    return true;
   }
 
   call(name: string, args: Record<string, unknown>): ToolResult {
@@ -583,9 +607,19 @@ export class FixtureServer {
     if (!found.canAnswer) return problemResult(403, "You can't answer this decision.");
     if (args.version !== found.version)
       return problemResult(409, "Read the current decision before resolving it.", found.version);
+    if (
+      args.approvalRuleVersion !== undefined &&
+      args.approvalRuleVersion !== found.approvalProgress?.ruleVersion
+    )
+      return problemResult(
+        409,
+        "The approval rule changed. Read the current decision before voting.",
+        found.version,
+      );
     const status = args.status;
     const optionId = typeof args.selectedOptionId === "string" ? args.selectedOptionId : null;
     const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
+    // The person's comment is checked but not kept: the view's tools never return it.
     const notes = text(args.answerNotes);
     const changes = text(args.revisionNotes);
     if (notes.length > notesLimit || changes.length > notesLimit)
@@ -612,9 +646,6 @@ export class FixtureServer {
         return problemResult(400, "Choose an option to accept this proposal.");
       if (option?.notes === "required" && !notes)
         return problemResult(400, "Add notes for this option.");
-      found.answerNotes = notes || null;
-    } else {
-      found.answerNotes = notes || null;
     }
     found.status = status;
     found.selectedOptionId = optionId;
@@ -626,13 +657,7 @@ export class FixtureServer {
       found.madeByType = "human";
       found.madeBy = { userId: viewer.id, displayName: viewerName, kind: "human" };
     }
-    found.answerProvenance = {
-      channel: "mcpApp",
-      agentModel: null,
-      evidenceKind: null,
-      evidenceReference: null,
-      evidenceExcerpt: null,
-    };
+    found.answerProvenance = { channel: "mcpApp", agentModel: null, evidenceKind: null };
     return this.show({ view: "decision", decisionId: found.identifier });
   }
 }

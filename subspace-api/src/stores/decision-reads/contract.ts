@@ -1,4 +1,5 @@
 import { Effect } from "effect";
+import { withQuotedEvidenceNull } from "../../decision-provenance";
 import { isAdministrator, type Member, memberKind } from "../../identity";
 import { page } from "../../paging";
 import { validationProblem } from "../../problems";
@@ -246,6 +247,13 @@ export function decisionDto(
 
 export type DecisionDto = ReturnType<typeof decisionDto>;
 
+/** A decision without the person's answer comment, or the evidence quoting it, for a fleet agent. */
+const withoutAnswerComment = (decision: DecisionDto): DecisionDto => ({
+  ...decision,
+  answerNotes: null,
+  answerProvenance: decision.answerProvenance && withQuotedEvidenceNull(decision.answerProvenance),
+});
+
 /** The decision as its caller may read it: approval details, the answer and the approver it names. */
 export function decisionViewWith(
   access: DecisionAccess,
@@ -298,10 +306,9 @@ export function decisionViewWith(
       mayManage && mayWithdrawDecision(access.member, row.decision),
     );
     return {
-      ...mapped,
       ...(access.member.agentRank && !mayWithdrawDecision(access.member, row.decision)
-        ? { answerNotes: null }
-        : {}),
+        ? withoutAnswerComment(mapped)
+        : mapped),
       approvalProgress: yield* approvalProgressWith(
         access.reads,
         row.decision,
@@ -494,7 +501,7 @@ export function revisionDetailWith<E>(
     const saved =
       access.member.agentRank &&
       !mayWithdrawDecision(access.member, { recordedById: current.recordedByUserId })
-        ? { ...legacy, answerNotes: null }
+        ? withoutAnswerComment(legacy)
         : legacy;
     const snapshot: unknown = access.policy
       ? redactRevision(

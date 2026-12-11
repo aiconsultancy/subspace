@@ -3,7 +3,7 @@ import { Effect, Schema, SchemaGetter } from "effect";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import { ChatAnswerSource, ChoiceResolutionFields, DecisionChoices } from "./decision-choices";
 import { notesLimit } from "./decision-constants";
-import { AnswerProvenance } from "./decision-provenance";
+import { AnswerProvenance, withoutQuotedEvidence } from "./decision-provenance";
 import { onBackend } from "./db/selected";
 import { sqliteReadSnapshot } from "./db/sqlite";
 import { AgentRank, CurrentMember, type Member } from "./identity";
@@ -236,7 +236,10 @@ export const StatusChange = Schema.Struct({
   status: Schema.Literals(["accepted", "rejected", "withdrawn"]),
   withdrawalReason: Schema.optional(Paragraph(2000)),
   ...ChoiceResolutionFields,
-  approvalRuleVersion: Schema.optional(Uuid),
+  approvalRuleVersion: Schema.optionalKey(Uuid).annotateKey({
+    description:
+      "For a design or document approval under a reviewer rule, the approvalProgress.ruleVersion the answer was given under. A changed rule receives 409, as a stale version does.",
+  }),
   answerNotes: Schema.optionalKey(Paragraph(notesLimit)).annotateKey({
     description: "Plain text of up to 2,000 UTF-16 code units before trimming.",
   }),
@@ -288,10 +291,18 @@ export const listDecisions = (member: Member, query: typeof Query.Type) =>
       ),
   });
 
-/** A decision without the answer comment, which the MCP decision reads never return. */
-export function redactDecisionComment<T extends { answerNotes: unknown }>(decision: T) {
-  const { answerNotes: _answerNotes, ...visible } = decision;
-  return visible;
+/**
+ * A decision as the general MCP decision reads return it: without the person's private response,
+ * their answer comment and the answer evidence that can quote it. The recording officer reads both
+ * with `subspace_get_recorded_decision_response`.
+ */
+export function withoutPrivateResponse<
+  T extends { answerNotes: unknown; answerProvenance?: AnswerProvenance | null },
+>({ answerNotes: _answerNotes, answerProvenance, ...visible }: T) {
+  return {
+    ...visible,
+    answerProvenance: answerProvenance && withoutQuotedEvidence(answerProvenance),
+  };
 }
 
 export const countDecisions = (member: Member, query: typeof CountQuery.Type) =>

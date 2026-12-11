@@ -8,9 +8,18 @@ import { server } from "../src/api";
 import { mintDevToken } from "../src/auth";
 import { config, mcpApps } from "../src/config";
 import { openSqlite } from "../src/db/sqlite";
+import { agentNameValues } from "../src/db/sqlite-agent-name";
 import { notesLimit } from "../src/decision-constants";
 import { organisations, users } from "../src/db/sqlite-schema";
-import { decisionText, issueListText, issueText, loadViews, viewMimeType } from "../src/mcp-apps";
+import {
+  decisionText,
+  declaresViews,
+  issueListText,
+  issueText,
+  loadViews,
+  viewMimeType,
+} from "../src/mcp-apps";
+import { newSession } from "../src/mcp-sessions";
 import { mcpTools } from "../src/mcp-tools";
 import { storage } from "../src/storage";
 import { isolatedSqliteDatabase } from "./local-sqlite";
@@ -173,13 +182,15 @@ test("the view tools advertise one flat selector and their view metadata", () =>
   expect(mcpTools.subspace_show.annotations.readOnlyHint).toBe(true);
   expect(mcpTools.subspace_answer_decision.annotations.readOnlyHint).toBe(false);
   expect(mcpTools.subspace_answer_decision.description).toContain("subspace_set_decision_status");
+  expect(mcpTools.subspace_answer_decision.description).toContain("approval rule version");
   // One flat object, as Claude refuses a top-level union, with each note in its own field.
   const answer = mcpTools.subspace_answer_decision.inputSchema;
   expect(answer).toMatchObject({
     type: "object",
-    required: expect.arrayContaining(["decisionId", "version", "status"]),
+    required: ["decisionId", "version", "status"],
     additionalProperties: false,
     properties: {
+      approvalRuleVersion: { type: "string", format: "uuid" },
       answerNotes: { maxLength: notesLimit },
       revisionNotes: { maxLength: notesLimit },
     },
@@ -189,19 +200,54 @@ test("the view tools advertise one flat selector and their view metadata", () =>
   expect(answer).not.toHaveProperty("properties.notes");
 });
 
+test("a host declares MCP Apps with the extension and the view's MIME type", () => {
+  const declaring = (ui: unknown) => ({ extensions: { "io.modelcontextprotocol/ui": ui } });
+  expect(declaresViews(declaring({ mimeTypes: [viewMimeType] }))).toBe(true);
+  expect(
+    declaresViews({
+      roots: {},
+      extensions: {
+        "io.modelcontextprotocol/ui": { mimeTypes: ["text/html", viewMimeType] },
+        "example.com/other": {},
+      },
+    }),
+  ).toBe(true);
+  for (const capabilities of [
+    undefined,
+    null,
+    {},
+    { extensions: {} },
+    { extensions: { "example.com/other": { mimeTypes: [viewMimeType] } } },
+    declaring({}),
+    declaring({ mimeTypes: [] }),
+    declaring({ mimeTypes: ["text/html"] }),
+    declaring({ mimeTypes: viewMimeType }),
+  ]) {
+    expect([capabilities, declaresViews(capabilities)]).toEqual([capabilities, false]);
+  }
+});
+
 // The whole path over MCP, on a SQLite API with the view built and the web app configured.
 describe("MCP Apps over the API", () => {
   const organisationId = crypto.randomUUID();
   const ownerId = crypto.randomUUID();
+  const captainId = crypto.randomUUID();
+  const bystanderId = crypto.randomUUID();
   const elsewhereId = crypto.randomUUID();
   const outsiderId = crypto.randomUUID();
   const externalId = "mcp-apps";
   const signingKey = crypto.getRandomValues(new Uint8Array(32));
+  const ui = { extensions: { "io.modelcontextprotocol/ui": { mimeTypes: [viewMimeType] } } };
   let fixture: Awaited<ReturnType<typeof isolatedSqliteDatabase>>;
   let scope: Scope.Closeable;
   let bound: number;
   let owner: string;
+  let captain: string;
+  /** A fleet agent that records no decision here, so it may not read a person's comment. */
+  let bystander: string;
   let outsider: string;
+  /** The owner's session from a host that declared MCP Apps, which requests carry by default. */
+  let card: string;
 
   beforeAll(async () => {
     fixture = await isolatedSqliteDatabase();
@@ -222,6 +268,26 @@ describe("MCP Apps over the API", () => {
               subject: "owner@example.com",
               displayName: "Owner",
               role: "admin",
+            },
+            {
+              id: captainId,
+              organisationId,
+              subject: "captain@example.com",
+              ...agentNameValues({ name: "Kestrel" }),
+              agentRank: "captain",
+              agentFleet: "Example fleet",
+              agentModel: "Example model",
+              registeredById: ownerId,
+            },
+            {
+              id: bystanderId,
+              organisationId,
+              subject: "bystander@example.com",
+              ...agentNameValues({ name: "Plover" }),
+              agentRank: "captain",
+              agentFleet: "Example fleet",
+              agentModel: "Example model",
+              registeredById: ownerId,
             },
             {
               id: outsiderId,
@@ -257,6 +323,8 @@ describe("MCP Apps over the API", () => {
       ),
     );
     owner = await mintDevToken(signingKey, "owner@example.com", externalId);
+    captain = await mintDevToken(signingKey, "captain@example.com", externalId);
+    bystander = await mintDevToken(signingKey, "bystander@example.com", externalId);
     outsider = await mintDevToken(signingKey, "outsider@example.com", "mcp-apps-elsewhere");
     const project = await fetch(`http://127.0.0.1:${bound}/api/v1/projects`, {
       method: "POST",
@@ -264,6 +332,7 @@ describe("MCP Apps over the API", () => {
       body: JSON.stringify({ name: "Example project", key: "EXA" }),
     });
     expect(project.status).toBe(201);
+    card = (await initialize(ui)).session!;
   });
 
   afterAll(async () => {
@@ -275,19 +344,51 @@ describe("MCP Apps over the API", () => {
     result?: Record<string, unknown>;
     error?: { code: number; message: string; data?: unknown };
   };
-  async function rpc(method: string, params: Record<string, unknown> = {}, token = owner) {
-    const response = await fetch(`http://127.0.0.1:${bound}/mcp`, {
-      method: "POST",
+  /** Who sends a request: the member's token, and the session ID it carries, or none for null. */
+  type Caller = { token?: string; session?: string | null };
+  const send = (
+    method: string,
+    body?: Record<string, unknown>,
+    { token = owner, session = card }: Caller = {},
+  ) =>
+    fetch(`http://127.0.0.1:${bound}/mcp`, {
+      method,
       headers: {
         Authorization: `Bearer ${token}`,
         "Content-Type": "application/json",
         Accept: "application/json, text/event-stream",
         "MCP-Protocol-Version": "2025-11-25",
+        ...(session === null ? {} : { "Mcp-Session-Id": session }),
       },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+      body: body && JSON.stringify(body),
     });
+  async function rpc(method: string, params: Record<string, unknown> = {}, caller: Caller = {}) {
+    const response = await send("POST", { jsonrpc: "2.0", id: 1, method, params }, caller);
     expect(response.status).toBe(200);
     return (await response.json()) as Rpc;
+  }
+  /**
+   * A new session's initialize from a host declaring `capabilities`, sent with `session` (none by
+   * default): its result and session ID.
+   */
+  async function initialize(capabilities: unknown, session: string | null = null) {
+    const response = await send(
+      "POST",
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-11-25",
+          capabilities,
+          clientInfo: { name: "Example host", version: "1.0.0" },
+        },
+      },
+      { session },
+    );
+    expect(response.status).toBe(200);
+    const { result } = (await response.json()) as Rpc;
+    return { result, session: response.headers.get("mcp-session-id") };
   }
   type ToolResult<T> = {
     content: { type: string; text: string }[];
@@ -297,8 +398,18 @@ describe("MCP Apps over the API", () => {
   const tool = async <T = Record<string, unknown>>(
     name: string,
     args: Record<string, unknown>,
-    token = owner,
-  ) => (await rpc("tools/call", { name, arguments: args }, token)).result as ToolResult<T>;
+    caller: Caller = {},
+  ) => (await rpc("tools/call", { name, arguments: args }, caller)).result as ToolResult<T>;
+  /** Session IDs of shapes this server does not make. */
+  const unknownSessions = [
+    "not-a-session",
+    `${newSession()}A`,
+    `${"A".repeat(22)}.1796950000.${"B".repeat(43)}`,
+  ];
+  const toolNames = async (caller: Caller = {}) =>
+    ((await rpc("tools/list", {}, caller)).result as { tools: { name: string }[] }).tools.map(
+      ({ name }) => name,
+    );
   type Envelope = {
     schemaVersion: number;
     view: string;
@@ -306,15 +417,108 @@ describe("MCP Apps over the API", () => {
     result: Record<string, unknown> & { items?: Record<string, unknown>[] };
     viewer: { id: string; kind: string };
     links: { web: string | null };
+
+    answerTool: boolean;
   };
 
-  test("initialize advertises tools, resources and the view extension", async () => {
-    const init = await rpc("initialize", { protocolVersion: "2025-11-25" });
-    expect(init.result?.capabilities).toEqual({
+  test("initialize offers the view extension to every host and a session only to one that declares it", async () => {
+    const extension = {
       tools: {},
       resources: {},
       extensions: { "io.modelcontextprotocol/ui": {} },
+    };
+    const declared = await initialize(ui);
+    expect(declared.result?.capabilities).toEqual(extension);
+    expect(declared.session).toMatch(/^ui\.[\w-]{22}$/u);
+    expect(declared.session).not.toBe(card);
+    for (const capabilities of [{}, { extensions: { "io.modelcontextprotocol/ui": {} } }]) {
+      const other = await initialize(capabilities);
+      expect(other.result?.capabilities).toEqual(extension);
+      expect(other.session).toBeNull();
+    }
+  });
+
+  test("outside such a session, the view is offered but not its answer tool", async () => {
+    const plain = { session: null };
+    const listed = async (caller: Caller) =>
+      (
+        (await rpc("tools/list", {}, caller)).result as {
+          tools: { name: string; _meta?: unknown }[];
+        }
+      ).tools;
+    const tools = await listed(plain);
+    const show = tools.find(({ name }) => name === "subspace_show");
+    const inSession = (await listed({})).find(({ name }) => name === "subspace_show");
+    expect(show?._meta).toBeDefined();
+    expect(show?._meta).toEqual(inSession?._meta);
+    expect(tools.map(({ name }) => name)).not.toContain("subspace_answer_decision");
+    expect((await rpc("resources/list", {}, plain)).result).toEqual(
+      (await rpc("resources/list", {})).result,
+    );
+    expect((await rpc("resources/read", { uri: viewUri }, plain)).result).toBeDefined();
+    const answer = await rpc(
+      "tools/call",
+      {
+        name: "subspace_answer_decision",
+        arguments: { decisionId: "D-00001-EXA", version: 1, status: "accepted" },
+      },
+      plain,
+    );
+    expect(answer.error?.code).toBe(-32602);
+    const shown = await tool<Envelope>("subspace_show", { view: "queue" }, plain);
+    expect(shown.isError).toBe(false);
+    expect(shown.content).toEqual([{ type: "text", text: expect.stringMatching(/^Your queue/u) }]);
+    expect(shown.structuredContent).toMatchObject({
+      schemaVersion: 1,
+      view: "queue",
+      viewer: { id: ownerId, kind: "human" },
+      links: { web },
+      answerTool: false,
     });
+  });
+
+  test("any replica serves a session ID of the shape this API makes, and refuses others", async () => {
+    // The ID holds no state and no secret, so one another replica made serves here too.
+    expect(await toolNames({ session: newSession() })).toContain("subspace_answer_decision");
+    for (const session of unknownSessions) {
+      const response = await send(
+        "POST",
+        { jsonrpc: "2.0", id: 1, method: "tools/list" },
+        { session },
+      );
+      expect([session, response.status]).toEqual([session, 404]);
+      expect(await response.json()).toMatchObject({
+        status: 404,
+        detail: "The MCP session is unknown. Start a new one with initialize.",
+      });
+    }
+  });
+
+  test("every request with an unusable session ID gets 404, except initialize", async () => {
+    const [unknown] = unknownSessions;
+    const notification = { jsonrpc: "2.0", method: "notifications/initialized" };
+    expect((await send("POST", notification)).status).toBe(202);
+    expect((await send("POST", notification, { session: unknown })).status).toBe(404);
+    // GET would open a stream and DELETE end a session: neither is offered, so both answer 405.
+    for (const method of ["GET", "DELETE"]) {
+      for (const session of [card, null]) {
+        const response = await send(method, undefined, { session });
+        expect([method, response.status, response.headers.get("allow")]).toEqual([
+          method,
+          405,
+          "POST",
+        ]);
+      }
+      expect([method, (await send(method, undefined, { session: unknown })).status]).toEqual([
+        method,
+        404,
+      ]);
+    }
+    expect(await toolNames()).toContain("subspace_answer_decision");
+    // An empty header carries no session ID.
+    expect(await toolNames({ session: "" })).not.toContain("subspace_answer_decision");
+    // A new session's initialize ignores an unknown ID rather than refusing it.
+    expect((await initialize(ui, unknown)).session).toMatch(/^ui\./u);
   });
 
   test("tools/list names the view on the view tools only", async () => {
@@ -375,6 +579,7 @@ describe("MCP Apps over the API", () => {
       result: expect.objectContaining({ identifier, title: "Retry IRC reconnects" }),
       viewer: { id: ownerId, kind: "human" },
       links: { web },
+      answerTool: true,
     });
     const read = await tool("subspace_get_issue", { issue: identifier });
     expect(shown.structuredContent.result).toEqual(read.structuredContent);
@@ -420,7 +625,7 @@ describe("MCP Apps over the API", () => {
     const foreign = await tool<{ status: number }>(
       "subspace_show",
       { view: "issue", issue: "EXA-1" },
-      outsider,
+      { token: outsider, session: null },
     );
     expect(foreign.isError).toBe(true);
     expect(foreign.structuredContent.status).toBe(404);
@@ -459,6 +664,26 @@ describe("MCP Apps over the API", () => {
     ]);
     expect(listed.structuredContent.result.items?.[0]).not.toHaveProperty("answerNotes");
 
+    // Both answer tools pass the approval rule version to the decision write, which checks it:
+    // this proposal is under no reviewer rule, so a vote naming one is stale.
+    for (const name of ["subspace_answer_decision", "subspace_set_decision_status"]) {
+      const ruled = await tool<{ status: number; detail: string; currentVersion: number }>(name, {
+        decisionId: identifier,
+        version,
+        status: "accepted",
+        approvalRuleVersion: crypto.randomUUID(),
+        ...(name === "subspace_set_decision_status" && {
+          onBehalf: { agentModel: "Claude Opus 5.5" },
+        }),
+      });
+      expect([name, ruled.isError]).toEqual([name, true]);
+      expect(ruled.structuredContent).toMatchObject({
+        status: 409,
+        detail: "The approval rule changed. Read the current decision before voting.",
+        currentVersion: version,
+      });
+    }
+
     const answered = await tool<Envelope>("subspace_answer_decision", {
       decisionId: identifier,
       version,
@@ -473,6 +698,7 @@ describe("MCP Apps over the API", () => {
       result: expect.objectContaining({ identifier, status: "accepted", version: version + 1 }),
       viewer: { id: ownerId, kind: "human" },
       links: { web },
+      answerTool: true,
     });
     expect(answered.structuredContent.result).not.toHaveProperty("answerNotes");
     expect(answered.content[0]!.text).toStartWith(
@@ -575,6 +801,127 @@ describe("MCP Apps over the API", () => {
     });
   });
 
+  test("general reads leave out the person's words, which the recording officer can read", async () => {
+    const issue = await tool<{ id: string }>("subspace_create_issue", {
+      project: "EXA",
+      title: "Choose the cache store",
+      summary: "Pick where the outbound queue lives.",
+      ownerId,
+    });
+    expect(issue.isError).toBe(false);
+    const logged = await tool<{ identifier: string; version: number; assigneeId: string }>(
+      "subspace_log_decision",
+      {
+        project: "EXA",
+        title: "Keep the queue in SQLite",
+        decidedOn: "2026-12-10",
+        decision: "Store the outbound queue in SQLite.",
+        status: "proposed",
+        issueIds: [issue.structuredContent.id],
+      },
+      { token: captain, session: null },
+    );
+    expect(logged.isError).toBe(false);
+    const { identifier, version } = logged.structuredContent;
+    expect(logged.structuredContent.assigneeId).toBe(ownerId);
+
+    const words = "Keep it in SQLite, it keeps the install simple.";
+    const reference = "Local session about the cache";
+    const answered = await tool<Record<string, unknown>>("subspace_set_decision_status", {
+      decisionId: identifier,
+      version,
+      status: "accepted",
+      answerNotes: words,
+      onBehalf: {
+        agentModel: "Claude Opus 5.5",
+        evidenceKind: "agentConversation",
+        evidenceReference: reference,
+        evidenceExcerpt: words,
+      },
+    });
+    expect(answered.isError).toBe(false);
+    // What MCP's general reads return of how it was answered: not the evidence quoting the person.
+    const visible = {
+      channel: "mcpAgent",
+      agentModel: "Claude Opus 5.5",
+      evidenceKind: "agentConversation",
+    };
+    const shown = await tool<Envelope>("subspace_show", {
+      view: "decision",
+      decisionId: identifier,
+    });
+    const listed = await tool<Envelope>("subspace_show", {
+      view: "decisions",
+      filters: { project: "EXA", q: "Keep the queue" },
+    });
+    const read = await tool<Record<string, unknown>>("subspace_get_decision", {
+      decisionId: identifier,
+    });
+    const page = await tool<{ items: Record<string, unknown>[] }>("subspace_list_decisions", {
+      filters: { project: "EXA", q: "Keep the queue" },
+    });
+    for (const decision of [
+      answered.structuredContent,
+      shown.structuredContent.result,
+      listed.structuredContent.result.items?.[0],
+      read.structuredContent,
+      page.structuredContent.items[0],
+    ]) {
+      expect(decision).toMatchObject({ identifier, status: "accepted" });
+      expect(decision).not.toHaveProperty("answerNotes");
+      expect(decision?.answerProvenance).toEqual(visible);
+    }
+    for (const result of [answered, shown, listed, read, page])
+      expect(result.content[0]!.text).not.toContain("install simple");
+
+    // The REST read keeps the whole record for those who may read the comment.
+    const detail = await fetch(`http://127.0.0.1:${bound}/api/v1/decisions/${identifier}`, {
+      headers: { Authorization: `Bearer ${owner}` },
+    });
+    const full = { ...visible, evidenceReference: reference, evidenceExcerpt: words };
+    expect(await detail.json()).toMatchObject({ answerNotes: words, answerProvenance: full });
+    // Over REST, a fleet agent that may not read the comment reads none of the evidence quoting
+    // it either, in the decision or in its revisions.
+    const rest = async <T>(path: string) => {
+      const response = await fetch(`http://127.0.0.1:${bound}/api/v1${path}`, {
+        headers: { Authorization: `Bearer ${bystander}` },
+      });
+      expect(response.status).toBe(200);
+      return (await response.json()) as T;
+    };
+    const hidden = { ...visible, evidenceReference: null, evidenceExcerpt: null };
+    const decisionPath = `/decisions/${identifier}`;
+    expect(await rest(decisionPath)).toMatchObject({
+      answerNotes: null,
+      answerProvenance: hidden,
+    });
+    const revisions = await rest<{ items: { id: string; changedFields: string[] }[] }>(
+      `${decisionPath}/revisions`,
+    );
+    const answer = revisions.items.find(({ changedFields }) =>
+      changedFields.includes("answerNotes"),
+    );
+    expect(await rest(`${decisionPath}/revisions/${answer!.id}`)).toMatchObject({
+      snapshot: { answerNotes: null, answerProvenance: hidden },
+    });
+    const response = await tool(
+      "subspace_get_recorded_decision_response",
+      { decisionId: identifier },
+      { token: captain, session: null },
+    );
+    expect(response.structuredContent).toEqual({
+      identifier,
+      status: "accepted",
+      selectedOptionId: null,
+      answerNotes: words,
+      answerProvenance: full,
+    });
+    const notRecorder = await tool<{ status: number }>("subspace_get_recorded_decision_response", {
+      decisionId: identifier,
+    });
+    expect(notRecorder.structuredContent.status).toBe(404);
+  });
+
   test("an answer needs the decision's version and short notes in their own fields", async () => {
     const long = "x".repeat(notesLimit + 1);
     for (const args of [
@@ -583,6 +930,7 @@ describe("MCP Apps over the API", () => {
       { decisionId: "D-00001-EXA", version: 1, status: "rejected", answerNotes: long },
       { decisionId: "D-00001-EXA", version: 1, status: "rejected", revisionNotes: long },
       { decisionId: "D-00001-EXA", version: 1, status: "rejected", notes: "Not now." },
+      { decisionId: "D-00001-EXA", version: 1, status: "accepted", approvalRuleVersion: "any" },
     ]) {
       const refused = await tool<{ status: number }>("subspace_answer_decision", args);
       expect([args, refused.structuredContent.status]).toEqual([args, 400]);

@@ -128,14 +128,25 @@ export type DecisionMember = {
 
 export type DecisionSummary = { id?: string; identifier: string; title: string; status?: string };
 
-/** How an answer reached the decision, as the API's `DecisionAnswerProvenance` returns it. */
+/** A reviewer rule's progress on a design or document approval, as the API returns it. */
+export type ApprovalProgress = {
+  mode?: "any" | "all";
+  approvers?: string[];
+  approvedBy?: string[];
+  /** The rule the votes count under. An answer names it, so a changed rule refuses the vote. */
+  ruleVersion?: string;
+};
+
+/**
+ * How an answer reached the decision, as the MCP decision reads return the API's
+ * `DecisionAnswerProvenance`: without the evidence reference and excerpt, which can quote the
+ * person's private comment.
+ */
 export type AnswerProvenance = {
   /** An answer channel, or another that a later API adds: `isAnswerChannel` tells them apart. */
   channel?: AnswerChannel | string | null;
   agentModel?: string | null;
   evidenceKind?: string | null;
-  evidenceReference?: string | null;
-  evidenceExcerpt?: string | null;
 };
 
 export type Decision = {
@@ -154,7 +165,6 @@ export type Decision = {
   project?: { name: string };
   decidedOn?: string;
   updatedAt?: string;
-  answerNotes?: string | null;
   issues?: { items: IssueReference[]; count: number };
   madeByType?: "human" | "agent";
   madeByAgentName?: string | null;
@@ -168,6 +178,7 @@ export type Decision = {
   context?: string;
   why?: string;
   choices?: DecisionChoices | null;
+  approvalProgress?: ApprovalProgress | null;
   selectedOptionId?: string | null;
   chatExpiresAt?: string | null;
   withdrawalReason?: string | null;

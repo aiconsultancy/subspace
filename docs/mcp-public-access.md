@@ -68,8 +68,16 @@ act as its administrator.
 These tokens are not the API's own WorkOS session tokens. Their issuer and
 keys are the AuthKit domain's, `client_id` names the MCP client rather than
 the API's `WORKOS_CLIENT_ID`, and they need not carry `sid`, so the existing
-WorkOS verification refuses them. It is unchanged; the separate check above
-applies only to `/mcp`, and only while both OAuth settings are set.
+WorkOS verification refuses them. While both OAuth settings are set, it also
+refuses any token whose audience includes `MCP_RESOURCE_URL`, so a hosted
+client's token stays on `/mcp` even when its issuer is also `WORKOS_ISSUER`
+and it happens to carry `sid` and no `client_id`. The separate check above
+applies only to `/mcp`, and only while both OAuth settings are set. Once you
+turn hosted access off, `/mcp` refuses hosted tokens, but one already issued
+that would also pass as a session token, as above, works on REST and
+`/mcp`, as a session token, until it expires. Set `WORKOS_AUDIENCE` if AuthKit gives your session tokens an
+audience: the session verifier then refuses any other audience, whatever the
+MCP settings.
 
 ## 1. Set up WorkOS AuthKit
 
@@ -224,6 +232,12 @@ supports MCP Apps. Other clients receive the same results as text. A person
 can answer a decision from its view, which records the answer channel
 `mcpApp`. The [MCP Apps contract](../subspace-api/docs/changes/mcp-apps/README.md)
 describes the views and tools.
+
+The API offers the views to every client, and the card's answer tool only
+to a client that declares MCP Apps support when it connects, which it keeps
+in an MCP session. The route must pass the `Mcp-Session-Id` request and
+response headers unchanged. A session needs no setting and no sticky
+routing: every API process accepts it.
 
 ## Turn it off
 

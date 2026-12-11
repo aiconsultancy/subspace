@@ -2058,7 +2058,7 @@ export interface paths {
         get: operations["mcp.listen"];
         put?: never;
         post: operations["mcp.receive"];
-        delete?: never;
+        delete: operations["mcp.end"];
         options?: never;
         head?: never;
         patch?: never;
@@ -3327,7 +3327,7 @@ export interface components {
         /** @description How an answer reached the decision: its channel and, for a person's agent, the agent's model and evidence. An mcpApp answer is as the MCP host reported it, not proof that the person used the view. A decision returns null until it is answered. */
         DecisionAnswerProvenance: {
             /**
-             * @description decisions: the web app, desktop or REST. slack: the Slack relay. irc: an answer citing an IRC message. mcpApp: subspace_answer_decision, the MCP App view's answer tool, as the host reports it; any MCP client can call that tool, so it does not prove the person used the view. mcpAgent: subspace_set_decision_status.
+             * @description decisions: the web app, desktop or REST. slack: the Slack relay. irc: an answer citing an IRC message. mcpApp: subspace_answer_decision, the MCP App view's answer tool, as the host reports it; only hosts that declared MCP Apps are offered that tool, but such a host can let its model call it, so it does not prove the person used the view. mcpAgent: subspace_set_decision_status.
              * @enum {string}
              */
             channel: "decisions" | "slack" | "irc" | "mcpApp" | "mcpAgent";
@@ -18000,7 +18000,8 @@ export interface operations {
                         reference: string;
                     } | null;
                     revisionNotes?: string | null;
-                    approvalRuleVersion?: string | null;
+                    /** Format: uuid */
+                    approvalRuleVersion?: string & unknown;
                     answerNotes?: string & unknown;
                     version?: number | null;
                 };
@@ -23005,13 +23006,6 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description <No Content> */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
             /** @description Problem400 */
             400: {
                 headers: {
@@ -23047,6 +23041,13 @@ export interface operations {
                 content: {
                     "application/problem+json": components["schemas"]["Problem404"];
                 };
+            };
+            /** @description <No Content> */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Problem409 */
             409: {
@@ -23156,6 +23157,96 @@ export interface operations {
                 content: {
                     "application/problem+json": components["schemas"]["Problem404"];
                 };
+            };
+            /** @description Problem409 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem409"];
+                };
+            };
+            /** @description Problem410 */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem410"];
+                };
+            };
+            /** @description Problem500 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem500"];
+                };
+            };
+            /** @description Problem503 */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem503"];
+                };
+            };
+        };
+    };
+    "mcp.end": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Problem400 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem400"];
+                };
+            };
+            /** @description The bearer token is missing, invalid, expired, replayed, or for another audience or kind. A device token that verifies but whose credential was revoked is the exception: it receives this status with type urn:subspace:problem:device-revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
+                };
+            };
+            /** @description Problem403 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem403"];
+                };
+            };
+            /** @description Problem404 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem404"];
+                };
+            };
+            /** @description <No Content> */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Problem409 */
             409: {

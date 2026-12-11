@@ -483,14 +483,28 @@ describe("requests on the agent listener", () => {
     );
   });
 
-  test("serves no MCP Apps view", async () => {
-    const init = await rpc("Ouzel", "initialize", { protocolVersion: "2025-11-25" });
+  test("serves no MCP Apps view, even to a host that declares it, and keeps no sessions", async () => {
+    const init = await rpc("Ouzel", "initialize", {
+      protocolVersion: "2025-11-25",
+      capabilities: {
+        extensions: { "io.modelcontextprotocol/ui": { mimeTypes: ["text/html;profile=mcp-app"] } },
+      },
+    });
+    expect(init.headers.get("mcp-session-id")).toBeNull();
     expect(
       ((await init.json()) as { result: { capabilities: Record<string, unknown> } }).result
         .capabilities,
     ).toEqual({ tools: {}, resources: {} });
-    const resources = await rpc("Ouzel", "resources/list");
+    // A session ID is ignored here, as before, rather than refused.
+    const session = { "Mcp-Session-Id": "not-a-session" };
+    const body = { jsonrpc: "2.0", id: 1, method: "resources/list" };
+    const resources = await send("/mcp", "Ouzel", "POST", body, session);
+    expect(resources.status).toBe(200);
     expect(((await resources.json()) as { result: unknown }).result).toEqual({ resources: [] });
+    for (const method of ["GET", "DELETE"]) {
+      const response = await send("/mcp", "Ouzel", method, undefined, session);
+      expect([method, response.status]).toEqual([method, 405]);
+    }
   });
 
   test("let a captain relay crew work and refuse it from any other rank", async () => {

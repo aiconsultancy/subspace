@@ -106,7 +106,11 @@ export function progressLabel(issue: Pick<Issue, "type" | "progress">): string |
   return `${issue.progress.done} of ${plural(issue.progress.total, "issue")} done`;
 }
 
-/** The prompt "Ask about this" puts in the chat; the person still sends it. */
-export function askPrompt(issue: Pick<Issue, "identifier" | "title">): string {
-  return `Tell me about ${issue.identifier} (${issue.title}): where it stands and what should happen next.`;
+/**
+ * The message "Ask about this" sends to the chat as the person. It names the issue by identifier
+ * only: any member or fleet agent can write an issue's title, so the title never goes into words
+ * sent as the person.
+ */
+export function askPrompt(issue: Pick<Issue, "identifier">): string {
+  return `Tell me about ${issue.identifier}.`;
 }

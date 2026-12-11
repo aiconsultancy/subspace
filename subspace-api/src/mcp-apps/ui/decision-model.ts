@@ -168,16 +168,22 @@ export function validateNotes(notes: string, rule: NotesRule): string | null {
   return null;
 }
 
-/** The `subspace_answer_decision` arguments for an answer, with its notes in their field. */
+/**
+ * The `subspace_answer_decision` arguments for an answer, with its notes in their field. An answer
+ * to an approval under a reviewer rule names the rule the card shows, so the server refuses it as
+ * stale if the rule has changed since.
+ */
 export function answerArguments(
   decision: Decision,
   action: AnswerAction,
   notes = "",
 ): AnswerArguments {
   const trimmed = notes.trim();
+  const rule = approvalOf(decision) ? decision.approvalProgress?.ruleVersion : undefined;
   return {
     decisionId: decision.id,
     version: decision.version,
+    ...(rule ? { approvalRuleVersion: rule } : {}),
     status: action.status,
     ...(action.optionId ? { selectedOptionId: action.optionId } : {}),
     ...(action.notes && trimmed ? { [action.notesField]: trimmed } : {}),
@@ -306,15 +312,15 @@ export function decisionHeading(decision: Decision): Heading {
   };
 }
 
-/** Notes recorded with the answer: requested changes for an approval, otherwise a comment. */
-export function answerNotes(decision: Decision): { label: string; text: string } | null {
+/**
+ * Notes that explain the outcome: the changes requested on an approval, or why the decision was
+ * withdrawn. The person's comment on an answer is private, and MCP results leave it out.
+ */
+export function outcomeNotes(decision: Decision): { label: string; text: string } | null {
   const approval = approvalOf(decision);
   const changes = approval?.target.revisionNotes?.trim();
   if (decision.status === "rejected" && changes)
     return { label: "Requested changes", text: changes };
-  const comment = decision.answerNotes?.trim();
-  if (comment && (decision.status === "accepted" || decision.status === "rejected"))
-    return { label: "Comment", text: comment };
   if (decision.status === "withdrawn" && decision.withdrawalReason?.trim())
     return { label: "Reason", text: decision.withdrawalReason.trim() };
   return null;
@@ -324,8 +330,8 @@ const channelLabel = (channel: string) =>
   isAnswerChannel(channel) ? answerChannelLabels[channel] : humanise(channel);
 
 /**
- * "Answered in Slack by Jonah". The server cannot tell a card answer from another client's call to
- * the card's tool, so that answer reads as the host reported it.
+ * "Answered in Slack by Jonah". The server cannot tell a card answer from a model's call to the
+ * card's tool, so that answer reads as the host reported it.
  */
 function channelLine(channel: string, who: string | null) {
   const by = who ? ` by ${who}` : "";
@@ -334,20 +340,19 @@ function channelLine(channel: string, who: string | null) {
     : `Answered in ${channelLabel(channel)}${by}`;
 }
 
-/** "Answered through Claude Opus 5.5 for George", with the quoted evidence if any. */
-export function provenance(decision: Decision): { text: string; evidence: string | null } | null {
+/**
+ * "Answered through Claude Opus 5.5 for George". MCP results leave out the evidence that can quote
+ * the person, so the line names only the channel, the agent's model and who answered.
+ */
+export function provenance(decision: Decision): string | null {
   const record = decision.answerProvenance;
   if (!record || typeof record !== "object") return null;
   // Answering a proposal with options makes the person who answered its decision maker.
   const who = decision.selectedOptionId ? decision.madeBy?.displayName?.trim() || null : null;
   const model = record.agentModel?.trim() || null;
-  let text: string | null = null;
-  if (model) text = `Answered through ${model}${who ? ` for ${who}` : ""}`;
-  else if (record.channel) text = channelLine(record.channel, who);
-  else if (who) text = `Answered by ${who}`;
-  if (!text) return null;
-  const evidence = record.evidenceExcerpt?.trim();
-  return { text, evidence: evidence ? truncate(evidence, 280) : null };
+  if (model) return `Answered through ${model}${who ? ` for ${who}` : ""}`;
+  if (record.channel) return channelLine(record.channel, who);
+  return who ? `Answered by ${who}` : null;
 }
 
 /** One line for the model's context after an answer, such as "D-00042-EXA accepted: Postgres". */
@@ -358,9 +363,7 @@ export function modelContextLine(decision: Decision): string | null {
     if (approval)
       return `${id} approved: ${approval.target.documentReference ?? decision.title} revision ${approval.target.documentRevision}`;
     const option = optionById(decision, decision.selectedOptionId);
-    const accepted = `${id} accepted: ${option?.label ?? decision.title}`;
-    const notes = decision.answerNotes?.trim();
-    return notes ? `${accepted}. Notes: ${truncate(notes.replace(/\s+/gu, " "), 160)}` : accepted;
+    return `${id} accepted: ${option?.label ?? decision.title}`;
   }
   if (decision.status === "rejected") {
     if (approval && decision.selectedOptionId === requestDesignChanges) {

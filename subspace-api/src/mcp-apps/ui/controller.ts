@@ -55,7 +55,6 @@ export type DecisionUi = {
 export type Frame = {
   envelope: Envelope;
   decision: DecisionUi;
-  loadingMore: boolean;
   /** A failed refresh, page or link, shown without losing what is on screen. */
   error: string | null;
   /** A link the host would not open, offered as text instead. */
@@ -74,7 +73,12 @@ export type State = {
   screen: Screen;
   /** Earlier screens for Back, newest last. */
   back: Frame[];
-  refreshing: boolean;
+  /**
+   * The Refresh, answer or page load whose call has not returned, which holds off the others, so
+   * none can drop or overwrite another's result. The call clears it when it returns, whichever
+   * screen is showing by then.
+   */
+  pending: "refresh" | "answer" | "page" | null;
 };
 
 export const changedNotice = "This decision changed. Review it again.";
@@ -95,7 +99,6 @@ function frameOf(envelope: Envelope, focus: string | null = null): Frame {
   return {
     envelope,
     decision: freshDecisionUi(),
-    loadingMore: false,
     error: null,
     blockedLink: null,
     focus,
@@ -121,7 +124,11 @@ function problemMessage(problem: Problem, fallback: string) {
 const stale = Symbol("stale");
 
 export class Controller {
-  state: State = { screen: { kind: "loading", label: "Loading…" }, back: [], refreshing: false };
+  state: State = {
+    screen: { kind: "loading", label: "Loading…" },
+    back: [],
+    pending: null,
+  };
   private listeners = new Set<(state: State) => void>();
   /** Tool results that arrive after a newer request started are dropped. */
   private generation = 0;
@@ -159,6 +166,23 @@ export class Controller {
     return this.host.capabilities().tools;
   }
 
+  /**
+   * Whether this card can answer at all: the host relays tool calls and the server offered this
+   * client the answer tool. Without either, the card points to Decisions instead of its buttons.
+   */
+  canAnswerHere() {
+    return this.canCallTools() && this.frame?.envelope.answerTool === true;
+  }
+
+  /**
+   * Whether a press on Refresh, Show more or an answer would be sent now: not while a Refresh, an
+   * answer or a page load, from this card or one left behind, is on its way. Those buttons are off
+   * whenever it is false.
+   */
+  idle() {
+    return this.state.pending === null && this.canCallTools();
+  }
+
   // Host notifications.
 
   /** `ui/notifications/tool-input`: the selector, before the result arrives. */
@@ -171,11 +195,7 @@ export class Controller {
   /** `ui/notifications/tool-result`: what the model's call returned. */
   receiveResult(result: ToolResult | null | undefined) {
     this.generation += 1;
-    this.set({
-      ...this.screenFor(parseToolResult(result), this.input),
-      back: [],
-      refreshing: false,
-    });
+    this.set({ ...this.screenFor(parseToolResult(result), this.input), back: [] });
   }
 
   /** `ui/notifications/tool-cancelled`. */
@@ -198,15 +218,13 @@ export class Controller {
   /**
    * Calls a tool and resolves with its result, null when the host couldn't reach Subspace, or
    * `stale` when a newer request started meanwhile, so a late result never replaces newer content.
-   * Each call makes older ones stale, except a page load, which passes `supersede: false` so that
-   * it never cancels the read it extends.
+   * Each call makes older ones stale.
    */
   private async latest(
     name: string,
     args: Record<string, unknown>,
-    { supersede = true } = {},
   ): Promise<Parsed | null | typeof stale> {
-    const generation = supersede ? ++this.generation : this.generation;
+    const generation = ++this.generation;
     let parsed: Parsed | null;
     try {
       parsed = parseToolResult(await this.host.callTool(name, args));
@@ -218,12 +236,20 @@ export class Controller {
 
   // Reading.
 
-  /** Open an issue or decision from a list or a card, with Back to return. */
+  /**
+   * Open an issue or decision from a list or a card, with Back to return. Opening drops the result
+   * of an answer on its way, so Back shows the card as it was read, without "Sending…".
+   */
   async open(query: ShowQuery) {
     const current = this.frame;
+    const left = current && {
+      ...current,
+      decision: { ...current.decision, sending: null },
+      focus: null,
+    };
     this.set({
       screen: { kind: "loading", label: loadingLabel(query) },
-      back: current ? [...this.state.back, { ...current, focus: null }] : this.state.back,
+      back: left ? [...this.state.back, left] : this.state.back,
     });
     const parsed = await this.latest(showTool, query);
     if (parsed === stale) return;
@@ -267,14 +293,14 @@ export class Controller {
     const previous = back.pop();
     if (!previous) return;
     this.generation += 1;
-    this.set({
-      screen: { kind: "frame", frame: { ...previous, focus: "heading" } },
-      back,
-      refreshing: false,
-    });
+    this.set({ screen: { kind: "frame", frame: { ...previous, focus: "heading" } }, back });
   }
 
-  /** Read the current view again; keep it on screen until the new read arrives. */
+  /**
+   * Read the current view again; keep it on screen until the new read arrives. Refused unless
+   * `idle`: the call on its way gives the newer read or extends this one. A view that failed
+   * to open can always be retried: whatever is still on its way was left behind, and is dropped.
+   */
   async refresh() {
     if (!this.canCallTools()) return;
     const screen = this.state.screen;
@@ -287,23 +313,21 @@ export class Controller {
       return;
     }
     const frame = this.frame;
-    if (!frame || this.state.refreshing) return;
+    if (!frame || !this.idle()) return;
     const query = firstPageQuery(frame.envelope.query);
-    this.set({ refreshing: true });
+    this.set({ pending: "refresh" });
     const parsed = await this.latest(showTool, query);
+    // Clear it before drawing, so the focus can land on Refresh.
+    this.set({ pending: null });
     if (parsed === stale) return;
     if (parsed?.kind === "view") {
-      this.set({
-        screen: { kind: "frame", frame: frameOf(parsed.envelope, "refresh") },
-        refreshing: false,
-      });
+      this.set({ screen: { kind: "frame", frame: frameOf(parsed.envelope, "refresh") } });
     } else if (
       parsed?.kind === "problem" &&
       (parsed.problem.status === 403 || parsed.problem.status === 404)
     ) {
-      this.set({ ...this.screenFor(parsed, query), refreshing: false });
+      this.set(this.screenFor(parsed, query));
     } else {
-      this.set({ refreshing: false });
       this.setFrame((current) => ({
         ...current,
         error:
@@ -312,29 +336,25 @@ export class Controller {
     }
   }
 
-  /** Append the next page of a list. */
+  /** Append the next page of a list. Refused unless `idle`, like Refresh and the answers. */
   async nextPage() {
     const frame = this.frame;
-    if (!frame || frame.loadingMore || !this.canCallTools()) return;
+    if (!frame || !this.idle()) return;
     const page = listPage(frame.envelope);
     if (!page?.nextCursor) return;
     const query = nextPageQuery(frame.envelope.query, page.nextCursor);
-    this.setFrame((current) => ({ ...current, loadingMore: true, error: null }));
-    const parsed = await this.latest(showTool, query, { supersede: false });
+    this.setFrame((current) => ({ ...current, error: null }));
+    this.set({ pending: "page" });
+    const parsed = await this.latest(showTool, query);
+    this.set({ pending: null });
     if (parsed === stale) return;
     const envelope = parsed?.kind === "view" ? withNextPage(frame.envelope, parsed.envelope) : null;
     if (envelope) {
-      this.setFrame((current) => ({
-        ...current,
-        loadingMore: false,
-        envelope,
-        focus: `row:${page.items.length}`,
-      }));
+      this.setFrame((current) => ({ ...current, envelope, focus: `row:${page.items.length}` }));
       return;
     }
     this.setFrame((current) => ({
       ...current,
-      loadingMore: false,
       error: parsed?.kind === "problem" ? problemMessage(parsed.problem, unreachable) : unreachable,
     }));
   }
@@ -364,7 +384,7 @@ export class Controller {
       : undefined;
   }
 
-  /** Put a question about the issue in the chat. Only ever called from a click. */
+  /** Ask the chat about the issue, by its identifier only. Only ever called from a click. */
   async askAbout(issue: Issue) {
     if (!this.host.capabilities().message) return;
     try {
@@ -405,11 +425,14 @@ export class Controller {
     this.setDecisionUi(() => ({ draft: null, error: null }), key);
   }
 
-  /** A button press: open the notes field when the option needs notes, otherwise send. */
+  /**
+   * A button press: open the notes field when the option needs notes, otherwise send. Refused
+   * unless `idle`.
+   */
   async choose(actionKey: string) {
     const decision = this.currentDecision();
     const frame = this.frame;
-    if (!decision || !frame || frame.decision.sending || !this.canCallTools()) return;
+    if (!decision || !frame || !this.idle() || !this.canAnswerHere()) return;
     const action = decisionActions(decision).find((candidate) => candidate.key === actionKey);
     if (!action) return;
     if (action.notes === "required") {
@@ -445,8 +468,17 @@ export class Controller {
         return;
       }
     }
+    this.set({ pending: "answer" });
     this.setDecisionUi(() => ({ sending: action.key, error: null, notice: null }));
     const parsed = await this.latest(answerTool, answerArguments(decision, action, notes));
+    if (parsed !== stale && parsed?.kind === "problem" && parsed.problem.status === 409) {
+      // The answer is not settled until the decision has been read again.
+      await this.reread(decision);
+      return;
+    }
+    // Once the answer's call returns, a Refresh reads what the answer left. Clear it before
+    // drawing, so the focus can land on a control that is on.
+    this.set({ pending: null });
     if (parsed === stale) return;
     if (parsed?.kind === "view" && parsed.envelope.view === "decision") {
       const answered = parsed.envelope.result;
@@ -469,10 +501,6 @@ export class Controller {
         await this.host.updateModelContext(line).catch(() => undefined);
       return;
     }
-    if (parsed?.kind === "problem" && parsed.problem.status === 409) {
-      await this.reread(decision);
-      return;
-    }
     if (
       parsed?.kind === "problem" &&
       (parsed.problem.status === 403 || parsed.problem.status === 401)
@@ -493,7 +521,7 @@ export class Controller {
     );
   }
 
-  /** After a stale answer: read the decision again and say it changed. */
+  /** After a stale answer: read the decision again and say it changed. Ends the answer. */
   private async reread(decision: Decision) {
     const frame = this.frame;
     const query: ShowQuery =
@@ -501,6 +529,7 @@ export class Controller {
         ? frame.envelope.query
         : { view: "decision", decisionId: decision.id };
     const parsed = await this.latest(showTool, query);
+    this.set({ pending: null });
     if (parsed === stale) return;
     if (parsed?.kind === "view") {
       this.set({

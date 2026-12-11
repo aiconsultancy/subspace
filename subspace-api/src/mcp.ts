@@ -5,6 +5,8 @@ import { MediaImage } from "./media";
 import { CurrentMember } from "./identity";
 import { McpAllowedOrigins } from "./mcp-access";
 import {
+  declaresViews,
+  McpAppTools,
   McpViews,
   readViewResource,
   ToolText,
@@ -12,6 +14,7 @@ import {
   viewResources,
   viewToolMeta,
 } from "./mcp-apps";
+import { isSession, newSession, sessionHeader } from "./mcp-sessions";
 import { mcpInstructions, mcpTools, ToolName } from "./mcp-tools";
 import { BearerAuth } from "./middleware";
 import { endpointErrors, problem } from "./problems";
@@ -26,8 +29,8 @@ const Message = Schema.Struct({
   id: Schema.optional(Schema.Union([Schema.String, Schema.Int])),
   params: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
 });
-const jsonResponse = (id: string | number, result: unknown) =>
-  HttpServerResponse.jsonUnsafe({ jsonrpc: "2.0", id, result });
+const jsonResponse = (id: string | number, result: unknown, headers: Record<string, string> = {}) =>
+  HttpServerResponse.jsonUnsafe({ jsonrpc: "2.0", id, result }, { headers });
 const rpcError = (
   id: string | number | null,
   code: number,
@@ -88,6 +91,41 @@ function admitted(
   });
 }
 
+/**
+ * Whether a request may call the view's own tools, those only the view calls, and the headers its
+ * response carries. Every client of a listener with the view gets the view itself, which a host
+ * that draws none ignores and some hosts draw without declaring MCP Apps. The view's own tools are
+ * negotiated at `initialize`: a client that declares MCP Apps gets a session ID, and later
+ * requests may call them only while they carry one. A request without one (an empty header is
+ * none) may not, and one with an ID this server does not make gets 404, so that the client starts
+ * a new session. A listener without views, such as the agent listener, keeps no sessions and
+ * ignores the header.
+ */
+function negotiated(
+  request: HttpServerRequest.HttpServerRequest,
+  method: string,
+  capabilities?: unknown,
+) {
+  const use = (appTools: boolean, headers: Record<string, string> = {}) => ({ appTools, headers });
+  return Effect.gen(function* () {
+    const views = yield* McpViews;
+    if (views === null) return use(false);
+    if (method === "initialize") {
+      return declaresViews(capabilities) && views.bundle
+        ? use(true, { [sessionHeader]: newSession() })
+        : use(false);
+    }
+    const session = request.headers[sessionHeader];
+    if (!session) return use(false);
+    if (!isSession(session)) {
+      return yield* Effect.fail(
+        problem(404, "The MCP session is unknown. Start a new one with initialize."),
+      );
+    }
+    return use(views.bundle !== null);
+  });
+}
+
 function receive(request: HttpServerRequest.HttpServerRequest, hidden: ReadonlySet<string>) {
   return Effect.gen(function* () {
     yield* admitted(request);
@@ -111,13 +149,17 @@ function receive(request: HttpServerRequest.HttpServerRequest, hidden: ReadonlyS
     const decoded = Schema.decodeUnknownResult(Message)(parsed.success);
     if (Result.isFailure(decoded)) return rpcError(null, -32600, "Invalid JSON-RPC request.", 400);
     const { method, id, params } = decoded.success;
-    // Without views, as on the agent listener, the view's tools are neither listed nor callable.
     const views = yield* McpViews;
     const bundle = views?.bundle ?? null;
-    const served = (name: string): name is keyof typeof mcpTools =>
-      Object.hasOwn(mcpTools, name) &&
-      !hidden.has(name) &&
-      (views !== null || !mcpTools[name as keyof typeof mcpTools].view);
+    const { appTools, headers } = yield* negotiated(request, method, params?.capabilities);
+    // Without views, as on the agent listener, the view's tools are neither listed nor callable. A
+    // view tool the model may call is served to every client, drawn by a host that can and text
+    // for one that cannot; one only the view calls is served only to a session that negotiated it.
+    const served = (name: string): name is keyof typeof mcpTools => {
+      if (!Object.hasOwn(mcpTools, name) || hidden.has(name)) return false;
+      const view = mcpTools[name as keyof typeof mcpTools].view;
+      return !view || (views !== null && (view.includes("model") || appTools));
+    };
     if (id === undefined) {
       return method.startsWith("notifications/")
         ? HttpServerResponse.empty({ status: 202 })
@@ -127,12 +169,16 @@ function receive(request: HttpServerRequest.HttpServerRequest, hidden: ReadonlyS
       const requested = params?.protocolVersion;
       const protocolVersion =
         typeof requested === "string" && protocols.includes(requested) ? requested : protocols[0];
-      return jsonResponse(id, {
-        protocolVersion,
-        serverInfo: { name: "Subspace API", version: "1.0.0" },
-        capabilities: { tools: {}, resources: {}, extensions: viewCapabilities(bundle) },
-        instructions: mcpInstructions,
-      });
+      return jsonResponse(
+        id,
+        {
+          protocolVersion,
+          serverInfo: { name: "Subspace API", version: "1.0.0" },
+          capabilities: { tools: {}, resources: {}, extensions: viewCapabilities(bundle) },
+          instructions: mcpInstructions,
+        },
+        headers,
+      );
     }
     if (method === "ping") return jsonResponse(id, {});
     if (method === "tools/list") {
@@ -166,7 +212,7 @@ function receive(request: HttpServerRequest.HttpServerRequest, hidden: ReadonlyS
     const tool = mcpTools[input.success.name];
     const result = yield* tool
       .call({ ...member, source: "mcp" }, input.success.arguments ?? {})
-      .pipe(Effect.result);
+      .pipe(Effect.provideService(McpAppTools, appTools), Effect.result);
     return jsonResponse(
       id,
       Result.isSuccess(result) ? toolResult(result.success) : toolResult(result.failure, true),
@@ -182,11 +228,26 @@ export const mcpGroup = HttpApiGroup.make("mcp")
       error: endpointErrors,
     }),
     HttpApiEndpoint.get("listen", "/mcp", {
-      success: HttpApiSchema.NoContent,
+      success: HttpApiSchema.Empty(405),
+      error: endpointErrors,
+    }),
+    HttpApiEndpoint.delete("end", "/mcp", {
+      success: HttpApiSchema.Empty(405),
       error: endpointErrors,
     }),
   )
   .middleware(BearerAuth);
+
+/**
+ * GET, which would open a stream this server does not offer, and DELETE, which would end a
+ * session: a session keeps no state here to end. Both answer 405, once the request is admitted
+ * and any session ID it carries is one this server makes.
+ */
+const notAllowed = (request: HttpServerRequest.HttpServerRequest) =>
+  Effect.as(
+    Effect.andThen(admitted(request), negotiated(request, request.method)),
+    HttpServerResponse.empty({ status: 405, headers: { Allow: "POST" } }),
+  );
 
 const mcpHandlerSet = (
   handlers: import("effect/http-api/HttpApiBuilder").Handlers.FromGroup<typeof mcpGroup>,
@@ -194,15 +255,8 @@ const mcpHandlerSet = (
 ) =>
   handlers
     .handleRaw("receive", ({ request }) => receive(request, hidden))
-    .handleRaw("listen", ({ request }) =>
-      Effect.as(
-        admitted(request),
-        HttpServerResponse.empty({
-          status: 405,
-          headers: { Allow: "POST" },
-        }),
-      ),
-    );
+    .handleRaw("listen", ({ request }) => notAllowed(request))
+    .handleRaw("end", ({ request }) => notAllowed(request));
 
 /** The MCP handlers, without the tools named in `hidden`, which are neither listed nor callable. */
 export const mcpHandlersWithout =

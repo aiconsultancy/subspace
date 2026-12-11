@@ -10,7 +10,8 @@ import {
   getDecision,
   listDecisions,
   Query as DecisionQuery,
-  redactDecisionComment,
+  StatusChange,
+  withoutPrivateResponse,
 } from "./decisions";
 import { type Member, memberKind } from "./identity";
 import { Version } from "./initiative-contract";
@@ -32,12 +33,28 @@ import { PageQuery, Paragraph, Ref } from "./validation";
 
 /**
  * MCP Apps (the `io.modelcontextprotocol/ui` extension): the one view resource, and the tools that
- * show issues and decisions in it and answer decisions from it. Hosts that do not render the view
- * get the same results as text. See docs/changes/mcp-apps/README.md.
+ * show issues and decisions in it and answer decisions from it. Every client gets the view, which a
+ * host that draws none shows as text; only a session whose host declared the extension at
+ * `initialize` is offered its answer tool. See docs/changes/mcp-apps/README.md.
  */
 
 export const viewExtension = "io.modelcontextprotocol/ui";
 export const viewMimeType = "text/html;profile=mcp-app";
+
+const ClientViews = Schema.Struct({
+  extensions: Schema.Struct({
+    [viewExtension]: Schema.Struct({ mimeTypes: Schema.Array(Schema.Unknown) }),
+  }),
+});
+
+/**
+ * Whether a client's `initialize` capabilities declare the extension with the view's MIME type,
+ * which the extension requires of a host that renders views (ext-apps reads the same field with
+ * `getUiCapability`).
+ */
+export const declaresViews = (capabilities: unknown) =>
+  Schema.is(ClientViews)(capabilities) &&
+  capabilities.extensions[viewExtension].mimeTypes.includes(viewMimeType);
 
 // The view needs no network: it reaches Subspace only through the host's tool calls.
 const viewMeta = {
@@ -58,11 +75,19 @@ export interface McpViews {
 /**
  * The MCP Apps views of the listener serving a request. The main listener provides them, read
  * once at start from `config.mcpApps`. Anywhere else they are off (null): the MCP endpoint offers
- * no view tool, extension or resource, as on the agent listener, whose fleet agents' harnesses
- * render no views.
+ * no view tool, extension, resource or session, as on the agent listener, whose fleet agents'
+ * harnesses render no views.
  */
 export const McpViews = Context.Reference<McpViews | null>("subspace/McpViews", {
   defaultValue: () => null,
+});
+
+/**
+ * Whether the request may call the view's own tools, such as `subspace_answer_decision`: true in a
+ * session whose host declared MCP Apps. The MCP endpoint provides it for each tool call.
+ */
+export const McpAppTools = Context.Reference<boolean>("subspace/McpAppTools", {
+  defaultValue: () => false,
 });
 
 /**
@@ -88,6 +113,9 @@ export function loadViews({ bundlePath, webOrigin }: Config["mcpApps"]) {
     return { bundle: { uri, html: bytes.toString("utf8") }, webOrigin } satisfies McpViews;
   });
 }
+
+// Each `bundle` below is the listener's built view, or null when none is built or the listener
+// serves no views.
 
 /** The server capability that advertises the view, or nothing without one. */
 export const viewCapabilities = (bundle: ViewBundle | null) =>
@@ -186,6 +214,7 @@ function reply(
       result,
       viewer: { id: member.id, kind: memberKind(member) },
       links: { web },
+      answerTool: yield* McpAppTools,
     };
     return new ToolText(summary(web), envelope);
   });
@@ -227,13 +256,13 @@ export function show(member: Member, input: typeof ShowInput.Type) {
       case "decision": {
         if (!input.decisionId)
           return yield* Effect.fail(problem(400, "The decision view needs decisionId."));
-        const decision = redactDecisionComment(yield* getDecision(member, input.decisionId));
+        const decision = withoutPrivateResponse(yield* getDecision(member, input.decisionId));
         return yield* reply(member, input, decision, (web) => decisionText(decision, web));
       }
       case "decisions": {
         const filters = yield* filtersOf(DecisionQuery, view, input.filters);
         const page = yield* listDecisions(member, filters);
-        const visible = { ...page, items: page.items.map(redactDecisionComment) };
+        const visible = { ...page, items: page.items.map(withoutPrivateResponse) };
         return yield* reply(member, input, visible, (web) => decisionListText(visible, web));
       }
     }
@@ -248,6 +277,7 @@ const pageQuery = ({ limit, cursor }: { limit?: number; cursor?: string }) => ({
 export const AnswerInput = Schema.Struct({
   decisionId: DecisionRef,
   version: Version.annotate({ description: "The decision version the view shows." }),
+  approvalRuleVersion: StatusChange.fields.approvalRuleVersion,
   status: Schema.Literals(["accepted", "rejected"]),
   selectedOptionId: ChoiceResolutionFields.selectedOptionId,
   answerNotes: Schema.optionalKey(Paragraph(notesLimit)).annotateKey({
@@ -259,15 +289,16 @@ export const AnswerInput = Schema.Struct({
 });
 
 export const answerDescription =
-  "The Subspace decision view's own answer tool, for the person using the view. An agent answering for a person uses subspace_set_decision_status with onBehalf instead. The server cannot tell a call to this tool from the person's answer in the view, so it records the answer as reported by the host.";
+  "The Subspace decision view's own answer tool, for the person using the view. An agent answering for a person uses subspace_set_decision_status with onBehalf instead. An answer names the decision version the view showed and, for a design or document approval under a reviewer rule, the approval rule version it showed; if either has changed, the answer is refused as stale. The server cannot tell a call to this tool from the person's answer in the view, so it records the answer as reported by the host.";
 
 /**
- * `subspace_answer_decision`: answers at the version the view showed, so an answer from an old
- * view is refused as stale, records the `mcpApp` channel as the host reported it, and returns the decision envelope.
+ * `subspace_answer_decision`: answers at the decision version and approval rule version the view
+ * showed, so an answer from an old view is refused as stale, records the `mcpApp` channel as the
+ * host reported it, and returns the decision envelope.
  */
 export function answerDecision(member: Member, { decisionId, ...change }: AnswerArguments) {
   return Effect.gen(function* () {
-    const decision = redactDecisionComment(
+    const decision = withoutPrivateResponse(
       yield* changeDecision(member, decisionId, change, { channel: "mcpApp" }),
     );
     return yield* reply(member, { view: "decision", decisionId }, decision, (web) =>

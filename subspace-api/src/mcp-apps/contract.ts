@@ -43,6 +43,12 @@ export type Envelope<Results extends Record<ViewName, unknown> = Record<ViewName
     readonly result: Results[View];
     readonly viewer: Viewer;
     readonly links: Links;
+    /**
+     * Whether this client may answer from the view: true in a session whose host declared MCP Apps,
+     * which alone is offered `subspace_answer_decision`. A host that draws the view without
+     * declaring it shows the decision read-only.
+     */
+    readonly answerTool: boolean;
   };
 }[ViewName];
 
@@ -53,6 +59,12 @@ export type Envelope<Results extends Record<ViewName, unknown> = Record<ViewName
 export type AnswerArguments = {
   readonly decisionId: string;
   readonly version: number;
+  /**
+   * For a design or document approval under a reviewer rule, the rule version the view shows
+   * (`approvalProgress.ruleVersion`), so a vote cast under a rule that has since changed is
+   * refused as stale.
+   */
+  readonly approvalRuleVersion?: string;
   readonly status: "accepted" | "rejected";
   readonly selectedOptionId?: string;
   /** The person's comment. */
@@ -63,7 +75,8 @@ export type AnswerArguments = {
 
 /**
  * How a view names each answer channel, as in "Answered in Slack". `mcpApp` is the view's answer
- * tool, whose answers are as the host reports them: any MCP client can call that tool.
+ * tool, whose answers are as the host reports them: a host offered that tool can let its model
+ * call it.
  */
 export const answerChannelLabels: Readonly<Record<AnswerChannel, string>> = {
   decisions: "Decisions",

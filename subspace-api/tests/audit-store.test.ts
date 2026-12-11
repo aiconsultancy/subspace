@@ -316,6 +316,37 @@ function auditStoreTests(open: () => Promise<Store>) {
     });
   });
 
+  test("leaves out the answer evidence that can quote the person's comment", async () => {
+    const entityId = id();
+    const answerProvenance = {
+      channel: "mcpAgent",
+      agentModel: "Claude Opus 5.5",
+      evidenceKind: "agentConversation",
+      evidenceReference: "Session 2026-12-10",
+      evidenceExcerpt: "Go with all routes.",
+    };
+    await store.record(
+      fixture.human,
+      fields(fixture, {
+        entityId,
+        entityType: "Decision",
+        action: "decisionStatusChanged",
+        changes: { fields: ["status"], answerProvenance },
+      }),
+    );
+    for (const actor of [fixture.human, fixture.agent]) {
+      const [event] = (await store.list(actor, { entityId })).items;
+      expect(event?.changes).toEqual({
+        fields: ["status"],
+        answerProvenance: {
+          channel: "mcpAgent",
+          agentModel: "Claude Opus 5.5",
+          evidenceKind: "agentConversation",
+        },
+      });
+    }
+  });
+
   test("matches project, entity, action, actor and date filters", async () => {
     const entityType = `AuditFilter-${id()}`;
     const older = id();

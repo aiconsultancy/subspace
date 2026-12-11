@@ -21,6 +21,8 @@ import {
   requireHumanApprovals,
 } from "../src/human-approvals";
 import { getIssue } from "../src/issues";
+import { answerDecision } from "../src/mcp-apps";
+import type { AnswerArguments } from "../src/mcp-apps/contract";
 import * as postgres from "../src/schema";
 import {
   clearHumanApprovalReadinessWith,
@@ -102,6 +104,11 @@ type Backend = {
     voter: string,
     answer: typeof StatusChange.Type,
   ) => Effect.Effect<import("../src/stores/decision-reads/contract").DecisionDto, unknown>;
+  /** An answer through the decision card's tool, `subspace_answer_decision`. */
+  readonly cardAnswer: (
+    voter: string,
+    answer: AnswerArguments,
+  ) => Effect.Effect<Readonly<Record<string, unknown>>, unknown>;
   readonly ready: (issueId: string, ready: boolean) => Effect.Effect<void, unknown>;
   readonly require: (issueId: string) => Effect.Effect<void, unknown>;
   readonly status: (issueId: string) => Effect.Effect<Status, unknown>;
@@ -692,6 +699,48 @@ function cases(run: Harness) {
       }),
     ));
 
+  test("the decision card's vote counts only under the reviewer rule the card showed", () =>
+    run((b) =>
+      Effect.gen(function* () {
+        yield* b.setup();
+        const shown = (yield* b.changeRule("all", 1)).humanApprovalRules.spec!.ruleVersion!;
+        yield* b.decide({
+          n: 19,
+          status: "proposed",
+          kind: "document",
+          documentId: ids.specDoc,
+          revision: 1,
+        });
+        // The rule changes from all reviewers to any one of them and the decision's version stays
+        // the same, so a vote the card showed as one of two would otherwise approve on its own.
+        const current = (yield* b.changeRule("any", 2)).humanApprovalRules.spec!.ruleVersion!;
+        expect(current).not.toBe(shown);
+        const vote = {
+          decisionId: decisionId(19),
+          version: 1,
+          status: "accepted",
+          selectedOptionId: approveDocument,
+        } as const;
+        expect(
+          yield* Effect.flip(b.cardAnswer(ids.owner, { ...vote, approvalRuleVersion: shown })),
+        ).toMatchObject({
+          status: 409,
+          detail: "The approval rule changed. Read the current decision before voting.",
+          currentVersion: 1,
+        });
+        expect(
+          yield* b.cardAnswer(ids.owner, { ...vote, approvalRuleVersion: current }),
+        ).toMatchObject({
+          view: "decision",
+          result: {
+            status: "accepted",
+            approvalProgress: { mode: "any", ruleVersion: current, approvedBy: [ids.owner] },
+            answerProvenance: { channel: "mcpApp" },
+          },
+        });
+      }),
+    ));
+
   test("a named Design reviewer can request changes before a screenshot is ready", () =>
     run((b) =>
       Effect.gen(function* () {
@@ -1008,6 +1057,17 @@ function sqliteBackend(db: SqliteDatabase, published: string[] = []): Backend {
           }),
         );
       }),
+    cardAnswer: (voter, answer) =>
+      Effect.gen(function* () {
+        const [person] = yield* db.select().from(sqlite.users).where(eq(sqlite.users.id, voter));
+        const shown = yield* answerDecision({ ...person!, source: "rest" }, answer).pipe(
+          Effect.provideService(SelectedDatabase, {
+            backend: "sqlite",
+            ...sqliteIssueActivity(db, () => Effect.void),
+          }),
+        );
+        return shown.structuredContent;
+      }),
     ready: (issueId, ready) =>
       db
         .update(sqlite.issues)
@@ -1305,6 +1365,17 @@ function postgresBackend(db: PgDb): Backend {
         return yield* changeDecision({ ...person!, source: "rest" }, id, answer, {
           channel: "decisions",
         }).pipe(Effect.provideService(SelectedDatabase, { backend: "postgres", db }));
+      }),
+    cardAnswer: (voter, answer) =>
+      Effect.gen(function* () {
+        const [person] = yield* db
+          .select()
+          .from(postgres.users)
+          .where(eq(postgres.users.id, voter));
+        const shown = yield* answerDecision({ ...person!, source: "rest" }, answer).pipe(
+          Effect.provideService(SelectedDatabase, { backend: "postgres", db }),
+        );
+        return shown.structuredContent;
       }),
     ready: (issueId, ready) =>
       db
