@@ -82,6 +82,7 @@ impl Decisions {
     /// Stops showing comments, putting the decision's drafts aside unless
     /// they hold nothing.
     pub(crate) fn leave_comments(&mut self, cx: &mut Context<Self>) {
+        self.decision_updates = None;
         let Some(comments) = self.comments.take() else {
             return;
         };

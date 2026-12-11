@@ -81,6 +81,8 @@ pub struct Decisions {
     /// person browses.
     comment_drafts: HashMap<String, comments::Drafts>,
     comment_service: comments::Service,
+    /// The open decision's project's hints, while its page shows.
+    decision_updates: Option<comments::Follow>,
     /// The project's people, for @mention completion in every composer.
     mention_people: Entity<subspace_framework::dashboard::composer::mention::MentionPeople>,
     #[cfg(test)]

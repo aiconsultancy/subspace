@@ -1,0 +1,111 @@
+//! Changes made elsewhere: a hint for the open decision's comments reads
+//! them again, a hint for the decision reads the page again, a hint for
+//! another decision reads nothing, and the stream follows the decision's
+//! project for the account it was opened for.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use gpui_kit::{Entity, TestAppContext, VisualTestContext};
+use serde_json::json;
+use subspace_api_client::decision_updates::{DecisionChanged, DecisionUpdate, DecisionUpdates};
+
+use super::{ALEX, page, quiet, root};
+use crate::Decisions;
+use crate::comments::Service;
+use crate::load::Reader;
+use crate::tests::{has, mount_with, render};
+
+fn hint(decision: &str, action: &str) -> DecisionUpdate {
+    let hint: DecisionChanged = serde_json::from_value(json!({
+        "decisionId": decision, "projectId": "project-WARP", "identifier": "D-00001-WARP",
+        "action": action, "actorType": "human",
+    }))
+    .unwrap();
+    DecisionUpdate::Changed(hint)
+}
+
+/// How often the page and its comments have been read.
+#[derive(Default)]
+struct Reads {
+    pages: Arc<AtomicUsize>,
+    comments: Arc<AtomicUsize>,
+    followed: Arc<Mutex<Vec<String>>>,
+}
+
+impl Reads {
+    fn now(&self) -> (usize, usize) {
+        (
+            self.pages.load(Ordering::SeqCst),
+            self.comments.load(Ordering::SeqCst),
+        )
+    }
+}
+
+/// The Space with decision d1's page open, following `updates`.
+fn following<'a>(
+    updates: DecisionUpdates,
+    reads: &Reads,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Decisions>, &'a mut VisualTestContext) {
+    let stream = Mutex::new(Some(updates));
+    let (comments, followed) = (reads.comments.clone(), reads.followed.clone());
+    let service = Service {
+        read: Arc::new(move |_, _| {
+            comments.fetch_add(1, Ordering::SeqCst);
+            Ok(page(vec![root("c1", ALEX, 1, 0)]))
+        }),
+        follow: Arc::new(move |project, _| {
+            followed.lock().unwrap().push(project.to_owned());
+            stream.lock().unwrap().take()
+        }),
+        ..quiet()
+    };
+    let fixtures = crate::fixtures::reader();
+    let (pages, detail) = (reads.pages.clone(), fixtures.detail.clone());
+    let reader = Reader {
+        list: fixtures.list,
+        detail: Arc::new(move |id, lease| {
+            pages.fetch_add(1, Ordering::SeqCst);
+            detail(id, lease)
+        }),
+    };
+    let (board, cx) = mount_with(reader, cx);
+    board.update(cx, |board, _| board.comment_service = service);
+    board.update(cx, |board, cx| board.open_decision("d1", cx));
+    render(cx);
+    render(cx);
+    (board, cx)
+}
+
+#[gpui_kit::test]
+fn hints_read_the_open_decision_or_its_comments_again(cx: &mut TestAppContext) {
+    let (sender, updates) = DecisionUpdates::fixture();
+    let reads = Reads::default();
+    let (board, cx) = following(updates, &reads, cx);
+    assert_eq!(*reads.followed.lock().unwrap(), ["project-WARP"]);
+    let (pages, comments) = reads.now();
+    let mut send = |update| {
+        sender.send(update).unwrap();
+        render(cx);
+        reads.now()
+    };
+    assert_eq!(send(hint("d1", "comment.created")), (pages, comments + 1));
+    assert_eq!(
+        send(hint("d9", "decision.updated")),
+        (pages, comments + 1),
+        "another decision"
+    );
+    assert_eq!(
+        send(hint("d1", "decision.answerChanged")),
+        (pages + 1, comments + 2)
+    );
+    assert_eq!(send(DecisionUpdate::Resumed), (pages + 2, comments + 3));
+    assert!(has(cx, "decisions-comment:c1"), "what shows stays");
+    board.update(cx, |board, cx| board.forget_account(cx));
+    render(cx);
+    assert!(
+        sender.send(hint("d1", "comment.created")).is_err(),
+        "signing out closes the stream"
+    );
+}

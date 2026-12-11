@@ -1,8 +1,9 @@
 //! The page's Comments: threads, writes at the version shown, conflicts
-//! that keep the text, drafts that survive browsing, and @mention
-//! completion.
+//! that keep the text, drafts that survive browsing, live refresh and
+//! @mention completion.
 
 mod drafts;
+mod live;
 mod writes;
 
 use std::sync::{Arc, Mutex};
@@ -24,6 +25,7 @@ pub(super) fn quiet() -> Service {
         read: Arc::new(|_, _| Ok(page(Vec::new()))),
         write: Arc::new(|_, _| Err(DecisionCommentError::Unsupported)),
         people: Arc::new(|_, _| None),
+        follow: Arc::new(|_, _| None),
     }
 }
 

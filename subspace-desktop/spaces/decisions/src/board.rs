@@ -52,6 +52,7 @@ pub(crate) fn new(window: &mut Window, cx: &mut Context<Decisions>) -> Decisions
         comments: None,
         comment_drafts: Default::default(),
         comment_service: crate::comments::Service::api(),
+        decision_updates: None,
         mention_people: cx.new(|_| Default::default()),
         #[cfg(test)]
         test_writer: None,

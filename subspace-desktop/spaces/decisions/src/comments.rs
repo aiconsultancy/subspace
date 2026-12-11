@@ -8,6 +8,7 @@
 mod actions;
 mod delete;
 mod drafts;
+mod live;
 mod reads;
 mod row;
 mod service;
@@ -22,6 +23,7 @@ use subspace_api_client::model::DecisionComment;
 use subspace_framework::dashboard::composer::Composer;
 use subspace_framework::dashboard::composer::mention::MentionCompletion;
 
+pub(crate) use live::Follow;
 pub(crate) use service::{Read, Service, Write};
 
 /// How the first page of root comments went.

@@ -16,8 +16,8 @@ use crate::load;
 // qual:allow(coupling, oi) reason: "Comment reads run in the background and land in the Space's page state under the account they were read for."
 impl Decisions {
     /// Keeps the comments with the shown decision: a newly shown decision
-    /// gets its drafts and its first read. Called from render, which has
-    /// the window the composers need.
+    /// gets its drafts, its first read and its project's hints. Called from
+    /// render, which has the window the composers need.
     pub(crate) fn prepare_comments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !crate::author::available() || self.history.snapshot().is_some() {
             return;
@@ -42,6 +42,7 @@ impl Decisions {
         self.mention_people
             .update(cx, |people, cx| people.set_source(&project, source, cx));
         self.open_comments(decision, window, cx);
+        self.follow_updates(&project, cx);
         self.read_comments(cx);
     }
 

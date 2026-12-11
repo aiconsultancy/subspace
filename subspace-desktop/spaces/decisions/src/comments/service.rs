@@ -1,10 +1,12 @@
-//! How the Space reads and writes comments and reads who can be
-//! mentioned: the signed-in account's Subspace API, or a test's stand-in.
+//! How the Space reads and writes comments, reads who can be mentioned
+//! and follows decision hints: the signed-in account's Subspace API, or a
+//! test's stand-in.
 
 use std::sync::Arc;
 
 use subspace_api_client::Error;
 use subspace_api_client::decision_comments::DecisionCommentError;
+use subspace_api_client::decision_updates::DecisionUpdates;
 use subspace_api_client::mentions::MentionCandidate;
 use subspace_api_client::model::{DecisionComment, Page};
 
@@ -53,13 +55,17 @@ type WriteComment = Arc<
         + Sync,
 >;
 type ReadPeople = Arc<dyn Fn(&str, Option<&Lease>) -> Option<Vec<MentionCandidate>> + Send + Sync>;
+type FollowDecisions = Arc<dyn Fn(&str, Option<&Lease>) -> Option<DecisionUpdates> + Send + Sync>;
 
-/// How the Space reads and writes comments; tests replace it.
+/// How the Space reads and writes comments and hears about changes made
+/// elsewhere; tests replace it.
 #[derive(Clone)]
 pub(crate) struct Service {
     pub(crate) read: ReadComments,
     pub(crate) write: WriteComment,
     pub(crate) people: ReadPeople,
+    /// Follows a project's decision hints; none without an update stream.
+    pub(crate) follow: FollowDecisions,
 }
 
 impl Service {
@@ -91,6 +97,9 @@ impl Service {
                     .mention_candidates(project)
                     .ok()?;
                 still_signed_in(lease).ok().map(|()| people)
+            }),
+            follow: Arc::new(|project, lease| {
+                load::bound_client(lease).ok()?.follow_decisions(project)
             }),
         }
     }

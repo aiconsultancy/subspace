@@ -17,6 +17,7 @@ subspace-api-client = { workspace = true, features = ["gpui"] }
 subspace-framework = { workspace = true, features = ["test-support"] }
 gpui-kit = { workspace = true, features = ["test-support"] }
 serde_json.workspace = true
+subspace-api-client = { workspace = true, features = ["gpui", "test-support"] }
 
 [lints]
 workspace = true
