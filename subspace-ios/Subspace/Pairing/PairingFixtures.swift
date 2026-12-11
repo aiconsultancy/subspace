@@ -30,6 +30,9 @@ enum PairingFixture {
 
     @MainActor
     static func model(environment: [String: String]) -> PairingModel {
+        if let model = environment["SUBSPACE_PAIRING_FIXTURE"].flatMap(PairingCoreFixture.model(named:)) {
+            return model
+        }
         let scenario = environment["SUBSPACE_PAIRING_FIXTURE"].flatMap(Scenario.init(rawValue:)) ?? .unpaired
         let service = FakePairingService(
             defaultProfileOutcome: .success(DeviceTokenProfile(audience: api), apiDate: nil)
@@ -126,7 +129,7 @@ private final class UnreadablePendingStore: PairingIdentityStore, @unchecked Sen
     func clearAbandonedKeyReferences() throws { try inner.clearAbandonedKeyReferences() }
 }
 
-private struct FixturePasteboardReader: PasteboardReading {
+struct FixturePasteboardReader: PasteboardReading {
     let pinned: Bool
 
     @MainActor
@@ -136,7 +139,7 @@ private struct FixturePasteboardReader: PasteboardReading {
 }
 
 /// A monotonic clock that the fixture sleeper advances instead of waiting.
-private final class FixtureMonotonicClock: MonotonicClock, @unchecked Sendable {
+final class FixtureMonotonicClock: MonotonicClock, @unchecked Sendable {
     private let lock = NSLock()
     private let origin = ContinuousClock.now
     private var skipped: Duration = .zero
@@ -150,7 +153,7 @@ private final class FixtureMonotonicClock: MonotonicClock, @unchecked Sendable {
     }
 }
 
-private struct FixtureSleeper: RetrySleeper {
+struct FixtureSleeper: RetrySleeper {
     let clock: FixtureMonotonicClock
 
     func sleep(for duration: Duration) async throws {
