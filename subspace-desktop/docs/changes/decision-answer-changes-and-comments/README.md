@@ -68,9 +68,10 @@ yet taken. To capture the page, start from:
 
 ```sh
 CAPTURE_THEME="Twilight Two" \
-CAPTURE_STATE='{"app.dashboard":"decisions","decisions.view":"all","app.window":"[40,40,1440,900]"}' \
-make capture OUT=docs/changes/decision-answer-changes-and-comments/evidence STEPS='wait:6000;shot:list'
+CAPTURE_STATE='{"app.dashboard":"decisions","app.window":"[40,40,1440,900]"}' \
+make capture OUT=docs/changes/decision-answer-changes-and-comments/evidence \
+  STEPS='wait:6000;link:decisions,subspace-decision:D-00002-SUB;wait:3000;shot:page'
 ```
 
-then open the decision and scroll to the end of its page, and repeat with a
-narrow window (`resize:900,900`).
+then scroll to the end of the page, and repeat with a narrow window
+(`resize:900,900`).
