@@ -387,7 +387,10 @@ public final class IssuesListViewModel {
             for task in liveReads.values { task.cancel() }
             liveReads.removeAll()
             quickJumpRemoteMatches = nil
-            for model in detailViewModelsById.values { model.invalidatePendingAccess() }
+            for model in detailViewModelsById.values {
+                model.invalidatePendingAccess()
+                bindCallbacks(model, generation: accessGeneration)
+            }
             liveReloadTask?.cancel()
             let reloadTask = Task { [weak self] in
                 guard let self else { return }
@@ -763,7 +766,7 @@ public final class IssuesListViewModel {
         for model in detailViewModelsById.values {
             bindCallbacks(model, generation: generation)
         }
-        for issueID in Array(cachedDetailsById.keys) {
+        for issueID in Set(cachedDetailsById.keys).union(detailViewModelsById.keys) {
             do {
                 let latest = try await service.readIssue(id: issueID)
                 guard generation == accessGeneration else { return }

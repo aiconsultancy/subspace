@@ -1552,4 +1552,26 @@ final class IssuesTests: XCTestCase {
         XCTAssertNil(viewModel.selectedIssueID)
         XCTAssertEqual(detailVM.status, .failed(.forbidden))
     }
+
+    func testAccessChangedRebindsCallbacksImmediatelyBeforeReloadCompletes() async {
+        let service = FakeIssuesService.sample()
+        let viewModel = IssuesListViewModel(service: service, tab: .active)
+        await viewModel.load()
+        viewModel.selectedIssueID = "issue-sub-101"
+
+        let detailVM = viewModel.detailViewModel(for: "issue-sub-101")
+        await detailVM.load()
+        XCTAssertNotNil(viewModel.cachedDetail(for: "issue-sub-101"))
+
+        service.setNextListFailure(.network)
+        await viewModel.handleLiveEvent(.accessChanged)
+
+        service.setNextReadFailure(.forbidden)
+        await detailVM.load()
+
+        XCTAssertNil(viewModel.cachedDetail(for: "issue-sub-101"))
+        XCTAssertFalse(viewModel.allLoadedItems.contains { $0.id == "issue-sub-101" })
+        XCTAssertNil(viewModel.selectedIssueID)
+        XCTAssertEqual(detailVM.status, .failed(.forbidden))
+    }
 }
