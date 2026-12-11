@@ -3,6 +3,7 @@ import SwiftUI
 @main
 struct SubspaceApp: App {
     @Environment(\.scenePhase) private var scenePhase
+    @State private var foregroundReturn = ForegroundReturnDetector()
     @State private var environment: AppEnvironment = {
         #if DEBUG
         let arguments = ProcessInfo.processInfo.arguments
@@ -27,14 +28,13 @@ struct SubspaceApp: App {
                 issuesService: environment.issuesService
             )
             .task {
-                await environment.pairingModel.restoreOnLaunch()
-                environment.liveChannels?.update(identity: environment.pairingModel.confirmedIdentity)
+                await environment.lifecycle.launch()
             }
             .onChange(of: environment.pairingModel.confirmedIdentity) { _, identity in
                 environment.liveChannels?.update(identity: identity)
             }
             .onChange(of: scenePhase) { _, phase in
-                environment.liveChannels?.scenePhaseChanged(phase)
+                environment.lifecycle.scenePhaseChanged(phase, returnedToForeground: foregroundReturn.record(phase))
             }
             .onOpenURL { url in
                 Task {
@@ -67,13 +67,20 @@ struct AppEnvironment {
     var networkService: NetworkServiceProtocol = NetworkController()
     var initialSection: AppSection = .defaultSelection
 
+    var lifecycle: IdentityLifecycle {
+        IdentityLifecycle(pairingModel: pairingModel, liveChannels: liveChannels)
+    }
+
     static func live() -> AppEnvironment {
-        AppEnvironment(
-            liveChannels: LiveChannels(),
-            pairingModel: PairingModel(
-                service: CorePairingService(),
-                store: KeychainPairingIdentityStore()
-            )
+        let pairingModel = PairingModel(
+            service: CorePairingService(),
+            store: KeychainPairingIdentityStore()
+        )
+        return AppEnvironment(
+            liveChannels: LiveChannels(onDeviceRevokedSignal: {
+                Task { await pairingModel.checkConfirmedIdentity() }
+            }),
+            pairingModel: pairingModel
         )
     }
 }

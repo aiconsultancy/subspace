@@ -16,8 +16,14 @@ public struct IssuesWorkspaceView: View {
     @State private var isSplitLayout = false
     private let urlOpener: (any IssueURLOpening)?
 
-    public init(service: any IssuesService, urlOpener: (any IssueURLOpening)? = nil) {
-        _viewModel = State(initialValue: IssuesListViewModel(service: service))
+    public init(
+        service: any IssuesService,
+        urlOpener: (any IssueURLOpening)? = nil,
+        onDeviceRevokedSignal: @escaping () -> Void = {}
+    ) {
+        _viewModel = State(initialValue: IssuesListViewModel(
+            service: service, onDeviceRevokedSignal: onDeviceRevokedSignal
+        ))
         self.urlOpener = urlOpener
     }
 

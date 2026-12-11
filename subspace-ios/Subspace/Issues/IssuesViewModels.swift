@@ -80,17 +80,20 @@ public final class IssuesListViewModel {
     private var liveReloadTask: Task<Void, Never>?
     private weak var activeCreateViewModel: IssueCreateViewModel?
     private var liveReads: [String: Task<IssueDetail, Error>] = [:]
+    private let onDeviceRevokedSignal: () -> Void
 
     public init(
         service: any IssuesService,
         tab: IssueListTab = .active,
         filters: IssueFilters = IssueFilters(),
-        selectedIssueID: String? = nil
+        selectedIssueID: String? = nil,
+        onDeviceRevokedSignal: @escaping () -> Void = {}
     ) {
         self.service = service
         self.tab = tab
         self.filters = filters
         self.selectedIssueID = selectedIssueID
+        self.onDeviceRevokedSignal = onDeviceRevokedSignal
     }
 
     /// Returns the offline failure when previously loaded rows are kept under the Offline banner.
@@ -823,8 +826,10 @@ public final class IssuesListViewModel {
         status = .failed(failure)
     }
 
+    /// Clears the Issues state shown for this account and tells the identity check (REQ-09).
     func handleDeviceRevoked() {
         teardownAccountAccess(failure: .deviceRevoked)
+        onDeviceRevokedSignal()
     }
 
     func handleAccountForbidden() {

@@ -67,6 +67,24 @@ final class LiveChannelsTests: XCTestCase {
         live.update(identity: nil)
     }
 
+    func testAPairingCompletedWhileBackgroundedStillDialsOnReturn() async throws {
+        let core = FakeChannelsCore()
+        let account = Account()
+        account.servers = [Self.server("one")]
+        let live = LiveChannels(dependencies: .init(
+            makeAccount: { _ in account }, makeClient: { core }, connectionID: { "0123456789abcdef" }
+        ))
+        // The member leaves for Desktop while unpaired, then comes back paired.
+        live.scenePhaseChanged(.background)
+        live.scenePhaseChanged(.active)
+        live.update(identity: pairingTestConfirmed())
+        for _ in 0..<100 where core.configured.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+
+        let config = try XCTUnwrap(core.configured.first)
+        XCTAssertTrue(config.autoConnect, "the foreground return is recorded even while unpaired")
+        live.update(identity: nil)
+    }
+
     func testAConfirmedIdentityConfiguresEachTLSServerAndFollowsTheApp() async throws {
         let core = FakeChannelsCore()
         let account = Account()
