@@ -104,18 +104,49 @@ accepted decision **Use one review queue** an answer change from rejected,
 `canRead` and `notMember` statuses
 (`scripts/subspace_api_fixture_decision_comments.py`).
 
-- [Answer changes, comments and an open thread](evidence/answer-changes-and-comments.png)
-- [Mention completion in the comment composer](evidence/mention-completion.png)
-- [The page in a 900-point window, with the evidence address wrapped](evidence/narrow-window.png)
+Review cards, made with Capn from the captures beside them (each card's
+JSON spec sits next to it):
 
-To capture the page again:
+- [Answer changes and comments](evidence/comments-review.png), from
+  [the page at 1440 × 900 with a thread open](evidence/answer-changes-and-comments.png).
+- [@ offers the people who can see the project](evidence/mention-review.png),
+  from [the comment composer after typing @](evidence/mention-completion.png).
+- [A long evidence address wraps](evidence/wrap-review.png): before, an
+  `origin/main` build, [ending in an ellipsis](evidence/evidence-address-before.png);
+  after, [wrapped within its column](evidence/evidence-address-after.png),
+  both in a 900 × 900 window.
+- [Issue comments look the same with the shared row](evidence/issues-thread-review.png):
+  [before](evidence/issues-thread-before.png), an `origin/main` build, and
+  [after](evidence/issues-thread.png), SUB-1's activity at 1440 × 900.
+- [The page in a 900 × 900 window with a thread open](evidence/narrow-window.png).
+
+The status bar's last item is cut at the window's edge at 900 points in
+both builds; this change does not touch it.
+
+To capture the page again (the Issues thread is reached from the
+decision's linked issue SUB-1):
 
 ```sh
 CAPTURE_THEME="Twilight Two" \
 CAPTURE_STATE='{"app.dashboard":"decisions","app.window":"[40,40,1440,900]"}' \
 make capture OUT=docs/changes/decision-answer-changes-and-comments/evidence \
-  STEPS='wait:6000;link:decisions,subspace-decision:D-00002-SUB;wait:3000;scroll:900,600,-3000;wait:1000;click:463,535;wait:2000;scroll:900,600,-3000;wait:1000;shot:thread'
+  STEPS='wait:6000;link:decisions,subspace-decision:D-00002-SUB;wait:3000;scroll:900,600,-3000;wait:1000;click:463,535;wait:2000;scroll:900,600,-3000;wait:1000;shot:thread;click:700,730;wait:500;type:@;wait:1500;shot:mention;click:1273,534;wait:4000;scroll:900,600,-3000;wait:1000;shot:issue-thread'
+CAPTURE_THEME="Twilight Two" \
+CAPTURE_STATE='{"app.dashboard":"decisions","app.window":"[40,40,900,900]"}' \
+make capture OUT=docs/changes/decision-answer-changes-and-comments/evidence \
+  STEPS='wait:6000;link:decisions,subspace-decision:D-00002-SUB;wait:3000;scroll:400,450,-128;wait:1000;shot:wrap;scroll:400,450,-3000;wait:1000;click:394,511;wait:2000;scroll:400,450,-3000;wait:1000;shot:narrow-bottom'
 ```
 
-The click opens the first comment's reply. Avoid `key:escape` in these
-steps: a `key:` step focuses the Space first, so Escape leaves the page.
+The captures are at twice the window's size; scale each to 1600 pixels
+wide (`sips --resampleWidth 1600`) before committing. The first click opens
+the first comment's replies. The before captures come from an `origin/main`
+checkout with the same settings and these steps, as that build has no
+comments and no **Change answer** above SUB-1:
+
+```text
+1440 × 900: wait:6000;link:decisions,subspace-decision:D-00002-SUB;wait:3000;click:1300,490;wait:4000;scroll:900,600,-3000;wait:1000;shot:issue-thread
+900 × 900:  wait:6000;link:decisions,subspace-decision:D-00002-SUB;wait:3000;scroll:400,450,-128;wait:1000;shot:wrap
+```
+
+Avoid `key:escape` in these steps: a `key:` step focuses the Space first,
+so Escape leaves the page.
