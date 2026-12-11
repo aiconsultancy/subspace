@@ -1,10 +1,10 @@
 ---
 from: delivery.md
-status: draft
+status: completed
 created: "2026-12-10"
 approval:
-  by: null
-  date: null
+  by: Jack
+  date: "2026-12-10"
 depends-on:
   - task-01-stargate-tear-adoption.md
   - task-02-subspace-api-tear-adoption.md

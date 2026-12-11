@@ -1,10 +1,10 @@
 ---
 from: intent.md
-status: draft
+status: approved
 created: "2026-12-10"
 approval:
-  by: null
-  date: null
+  by: Jack
+  date: "2026-12-10"
 work-items: []
 ---
 
@@ -221,15 +221,19 @@ introduces one isolated increment:
 
 ## Acceptance criteria
 
-- [ ] Maintainer approves project recommendations, pinning strategy, CI cadence
+- [x] Maintainer approves project recommendations, pinning strategy, CI cadence
       and open decisions in `intent.md`.
-- [ ] Tasks 01 to 04 each land with working `make`/`mise` targets, installed
+- [x] Tasks 01 to 04 each land with working `make`/`mise` targets, installed
       agent skills, CI wiring, and model tests proven against planted bugs with
       reproducible `--replay <token> --twice` output.
-- [ ] Task 05 runs nightly in both repositories without breaking PR latency.
-- [ ] Zero shipping artifacts (Stargate runtime bundle, Subspace Desktop app,
+- [x] Task 05 runs nightly in both repositories without breaking PR latency.
+- [x] Zero shipping artifacts (Stargate runtime bundle, Subspace Desktop app,
       Subspace Framework crates, `SubspaceCore.xcframework`) include Tear code
       or dependencies.
+
+## Approval
+
+Approved by Jack on 2026-12-10 with all defaults.
 
 ## Risks and mitigations
 
@@ -258,9 +262,9 @@ introduces one isolated increment:
 
 | Task | Repository / Project | Depends on | Status |
 | --- | --- | --- | --- |
-| [01 Adopt Tear in Stargate](task-01-stargate-tear-adoption.md) | `stargate` | | draft |
-| [02 Adopt Tear in Subspace API](task-02-subspace-api-tear-adoption.md) | `subspace` (`subspace-api`) | 01 | draft |
-| [03 Adopt Tear in iOS Rust core](task-03-ios-core-channels-and-login-models.md) | `subspace` (`subspace-ios/core`) | 01 | draft |
-| [04 Adopt Tear in Subspace Desktop](task-04-desktop-hub-paging-and-irc-login-models.md) | `subspace` (`subspace-desktop`) | 03 | draft |
-| [05 Scheduled nightly Tear exploration](task-05-nightly-scheduled-exploration.md) | `subspace` and `stargate` | 01, 02, 03, 04 | draft |
-| [06 Adopt Tear in iOS Swift (deferred)](task-06-ios-swift-pairing-model.md) | `subspace` (`subspace-ios`) | 03, iOS task 09, Tear `v0.3.1+` tag | draft |
+| [01 Adopt Tear in Stargate](task-01-stargate-tear-adoption.md) | `stargate` | | done |
+| [02 Adopt Tear in Subspace API](task-02-subspace-api-tear-adoption.md) | `subspace` (`subspace-api`) | 01 | done |
+| [03 Adopt Tear in iOS Rust core](task-03-ios-core-channels-and-login-models.md) | `subspace` (`subspace-ios/core`) | 01 | done |
+| [04 Adopt Tear in Subspace Desktop](task-04-desktop-hub-paging-and-irc-login-models.md) | `subspace` (`subspace-desktop`) | 03 | done |
+| [05 Scheduled nightly Tear exploration](task-05-nightly-scheduled-exploration.md) | `subspace` and `stargate` | 01, 02, 03, 04 | done |
+| [06 Adopt Tear in iOS Swift (deferred)](task-06-ios-swift-pairing-model.md) | `subspace` (`subspace-ios`) | 03, iOS task 09, Tear `v0.3.1+` tag | deferred |
