@@ -1,16 +1,21 @@
 """Fail when a change holds a private term.
 
 The terms are regular expressions, one per line, matched without regard to
-case. They are private themselves, so they never live in this repository:
-locally they come from `SUBSPACE_PRIVATE_TERMS` (the list itself),
-`SUBSPACE_PRIVATE_TERMS_FILE`, or `~/.config/subspace-private-terms`; in
-GitHub Actions from the `PRIVATE_TERMS` secret. Blank lines and lines that
-start with `#` are ignored. Without a list the check passes and says so,
-unless `--require-terms` is given.
+case. They are private themselves, so they never live in this repository.
+There are two lists, read alike and kept apart by different people. Locally
+the first comes from `SUBSPACE_PRIVATE_TERMS` (the list itself),
+`SUBSPACE_PRIVATE_TERMS_FILE`, or `~/.config/subspace-private-terms`, and
+the extended list from `SUBSPACE_PRIVATE_TERMS_EXTENDED`,
+`SUBSPACE_PRIVATE_TERMS_EXTENDED_FILE`, or
+`~/.config/subspace-private-terms-extended`; in GitHub Actions they come from
+the `PRIVATE_TERMS` and `PRIVATE_TERMS_EXTENDED` secrets. Blank lines and
+lines that start with `#` are ignored. Without a term in either list the
+check passes and says so, unless `--require-terms` is given.
 
-A finding names the place and the number of the term (counting the list's
-terms from 1), never the text that matched. `--no-places` prints only how
-many there are and no detail of an error, for a log that anyone can read.
+A finding names the place and the number of the term, never the text that
+matched. The first list's terms count from 1 and the extended list's from
+E1, so a number says which list holds it. `--no-places` prints only how many
+there are and no detail of an error, for a log that anyone can read.
 
     check-private-terms.py --staged             what `git commit` would record
     check-private-terms.py --push               the commits a push would send
@@ -42,25 +47,38 @@ PATHS = (*DIFF, "--name-only", "-z", "--diff-filter=A")
 HUNK = re.compile(r"^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 
+# Each list: the prefix of its term numbers, the variable that holds the list
+# itself, the variable that names its file, and the file's default place.
+LISTS = (
+    ("", "SUBSPACE_PRIVATE_TERMS", "SUBSPACE_PRIVATE_TERMS_FILE", ".config/subspace-private-terms"),
+    ("E", "SUBSPACE_PRIVATE_TERMS_EXTENDED", "SUBSPACE_PRIVATE_TERMS_EXTENDED_FILE",
+     ".config/subspace-private-terms-extended"),
+)
+
+
 class TermsError(Exception):
     pass
 
 
-def terms_text():
-    text = os.environ.get("SUBSPACE_PRIVATE_TERMS")
+def terms_text(variable, file_variable, default):
+    text = os.environ.get(variable)
     if text is not None:
         return text
-    file = Path(os.environ.get("SUBSPACE_PRIVATE_TERMS_FILE") or Path.home() / ".config/subspace-private-terms")
+    file = Path(os.environ.get(file_variable) or Path.home() / default)
     return file.read_text(encoding="utf-8") if file.is_file() else ""
 
 
-def compile_terms(text):
+def all_terms():
+    return [term for prefix, *source in LISTS for term in compile_terms(terms_text(*source), prefix)]
+
+
+def compile_terms(text, prefix=""):
     terms = []
     for line in text.splitlines():
         line = line.strip()
         if not line or line.startswith("#"):
             continue
-        number = len(terms) + 1
+        number = f"{prefix}{len(terms) + 1}"
         try:
             terms.append((number, re.compile(line, re.IGNORECASE)))
         except re.error as error:
@@ -201,7 +219,7 @@ def main():
     args = parser.parse_args()
 
     try:
-        terms = compile_terms(terms_text())
+        terms = all_terms()
     except TermsError as error:
         print(f"private terms: {error}", file=sys.stderr)
         return 2

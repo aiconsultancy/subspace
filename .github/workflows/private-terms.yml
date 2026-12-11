@@ -3,11 +3,14 @@
 # or the pull request's title, description or branch name. See
 # scripts/check-private-terms.py.
 #
-# The terms are the `PRIVATE_TERMS` secret, one regular expression per line.
+# The terms are two secrets, `PRIVATE_TERMS` and `PRIVATE_TERMS_EXTENDED`,
+# one regular expression per line. Different people keep them, so each goes
+# to the script in its own variable and is numbered apart; a secret that is
+# not set is an empty list, and the check fails only when both are empty.
 # The log says how many findings there are and never where, because anyone
 # can read it.
 #
-# `pull_request_target` gives a pull request from a fork the secret. So the
+# `pull_request_target` gives a pull request from a fork the secrets. So the
 # job runs only the base branch's copy of the script and never checks out,
 # builds or runs anything from the pull request: it fetches the commits and
 # reads them with Git. The title, description and branch name come from the
@@ -15,7 +18,7 @@
 #
 # A pull request is on GitHub before this runs, so a finding means the term
 # is already published. The commit and push hooks in prek.toml run the same
-# script earlier, for whoever holds the list.
+# script earlier, for whoever holds either list.
 name: private terms
 
 on:
@@ -52,6 +55,7 @@ jobs:
       - name: Check the commits
         env:
           SUBSPACE_PRIVATE_TERMS: ${{ secrets.PRIVATE_TERMS }}
+          SUBSPACE_PRIVATE_TERMS_EXTENDED: ${{ secrets.PRIVATE_TERMS_EXTENDED }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: python3 scripts/check-private-terms.py --require-terms --no-places --range "$BASE_SHA" "$HEAD_SHA"
@@ -59,6 +63,7 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           SUBSPACE_PRIVATE_TERMS: ${{ secrets.PRIVATE_TERMS }}
+          SUBSPACE_PRIVATE_TERMS_EXTENDED: ${{ secrets.PRIVATE_TERMS_EXTENDED }}
         run: |
           set -euo pipefail
           jq --raw-output '.pull_request | .head.ref, .title, .body // ""' "$GITHUB_EVENT_PATH" |

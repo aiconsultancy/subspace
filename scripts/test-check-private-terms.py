@@ -248,6 +248,44 @@ class PrivateTerms(unittest.TestCase):
         default.write_text("zorblat\n")
         self.assertEqual(self.check("--staged")[0], 1)
 
+    def test_the_extended_list_is_read_too_and_its_terms_are_numbered_apart(self):
+        base = self.git("rev-parse", "HEAD")
+        head = self.commit("add", {"notes.txt": "zorblat\nblorp\n"})
+        env = {"SUBSPACE_PRIVATE_TERMS_EXTENDED": "# invented too\nblorp\nzorblat\n"}
+        code, output = self.check("--range", base, head, env=env)
+        self.assertEqual(code, 1)
+        found = [line for line in output.splitlines() if line.startswith("private term ")]
+        self.assertEqual(found, [f"private term 1: commit {head[:9]}: notes.txt:1",
+                                 f"private term E2: commit {head[:9]}: notes.txt:1",
+                                 f"private term E1: commit {head[:9]}: notes.txt:2"])
+        self.assertIn("3 finding(s)", output)
+        code, output = self.check("--range", base, head, "--no-places", env=env)
+        self.assertTrue(output.startswith("private terms: 3 finding(s). This log does not say where."), output)
+
+    def test_the_extended_list_comes_from_a_file_when_its_variable_is_unset(self):
+        self.write({"notes.txt": "blorp\n"})
+        self.assertEqual(self.check("--staged")[0], 0)
+        named = self.repo / ".git/extended"
+        named.write_text("blorp\n")
+        code, output = self.check("--staged", env={"SUBSPACE_PRIVATE_TERMS_EXTENDED_FILE": str(named)})
+        self.assertEqual(code, 1)
+        self.assertIn("private term E1: notes.txt:1\n", output)
+        default = Path(self.env["HOME"]) / ".config/subspace-private-terms-extended"
+        default.parent.mkdir(parents=True)
+        default.write_text("blorp\n")
+        self.assertEqual(self.check("--staged")[0], 1)
+        # Each list has its own variable: setting the first leaves the extended file in use.
+        self.assertEqual(self.check("--staged", env={"SUBSPACE_PRIVATE_TERMS": "fine\n"})[0], 1)
+        self.assertEqual(self.check("--staged", env={"SUBSPACE_PRIVATE_TERMS_EXTENDED": ""})[0], 0)
+
+    def test_either_list_alone_is_enough_when_one_is_required(self):
+        self.write({"notes.txt": "blorp\n"})
+        only_extended = {"SUBSPACE_PRIVATE_TERMS": "", "SUBSPACE_PRIVATE_TERMS_EXTENDED": "blorp\n"}
+        self.assertEqual(self.check("--staged", "--require-terms", env=only_extended)[0], 1)
+        both_empty = {"SUBSPACE_PRIVATE_TERMS": "", "SUBSPACE_PRIVATE_TERMS_EXTENDED": "# nothing\n"}
+        self.assertEqual(self.check("--staged", "--require-terms", env=both_empty),
+                         (2, "private terms: no list of terms is configured\n"))
+
     def test_without_a_list_it_passes_unless_one_is_required(self):
         self.write({"notes.txt": "zorblat\n"})
         empty = {"SUBSPACE_PRIVATE_TERMS": "# nothing\n\n"}
@@ -266,6 +304,8 @@ class PrivateTerms(unittest.TestCase):
     def test_an_invalid_term_is_reported_without_its_text(self):
         code, output = self.check("--staged", env={"SUBSPACE_PRIVATE_TERMS": "fine\n(?P<zorb>a)(?P=blat)\n"})
         self.assertEqual((code, output), (2, "private terms: term 2 is not a valid regular expression\n"))
+        code, output = self.check("--staged", env={"SUBSPACE_PRIVATE_TERMS_EXTENDED": "# x\nfine\n(?P<zorb>a)(?P=blat)\n"})
+        self.assertEqual((code, output), (2, "private terms: term E2 is not a valid regular expression\n"))
 
 
 class Wiring(unittest.TestCase):
@@ -283,10 +323,15 @@ class Wiring(unittest.TestCase):
         for line in ("  pull_request_target:\n", "permissions: {}\n", "      contents: read\n",
                      "          persist-credentials: false\n",
                      "          SUBSPACE_PRIVATE_TERMS: ${{ secrets.PRIVATE_TERMS }}\n",
+                     "          SUBSPACE_PRIVATE_TERMS_EXTENDED: ${{ secrets.PRIVATE_TERMS_EXTENDED }}\n",
                      '--range "$BASE_SHA" "$HEAD_SHA"\n'):
             self.assertIn(line, workflow)
         steps = workflow.split("\n    steps:\n", 1)[1]
-        self.assertEqual(steps.count("--require-terms --no-places"), steps.count("check-private-terms.py"))
+        # Every run of the script has the flags and both lists.
+        runs = steps.count("check-private-terms.py")
+        self.assertEqual(steps.count("--require-terms --no-places"), runs)
+        self.assertEqual(steps.count("SUBSPACE_PRIVATE_TERMS: ${{ secrets.PRIVATE_TERMS }}"), runs)
+        self.assertEqual(steps.count("SUBSPACE_PRIVATE_TERMS_EXTENDED: ${{ secrets.PRIVATE_TERMS_EXTENDED }}"), runs)
         # The base branch's script; the pull request only as fetched objects and environment text.
         # Nor its title, description or branch name in `env`, which the log prints.
         for text in ("write", "continue-on-error", " ref:", "git checkout", "git switch", "git merge",

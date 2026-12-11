@@ -125,13 +125,16 @@ See the [Framework glossary](subspace-framework/docs/glossary.md) and
   providers and service endpoints at build or run time.
 - Private terms, such as a real name, address or employer, are kept out by
   [`scripts/check-private-terms.py`](scripts/check-private-terms.py). The
-  list is private too: it lives in the `PRIVATE_TERMS` secret, which the
-  [`private terms`](.github/workflows/private-terms.yml) check reads on every
-  pull request, and in `~/.config/subspace-private-terms` on the machine of
-  anyone who holds it, where the commit and push hooks read it. Never write a
-  term from the list, or the text a finding points at, in a commit, pull
+  terms are private too. They are in two lists, kept by different
+  maintainers: the `PRIVATE_TERMS` and `PRIVATE_TERMS_EXTENDED` secrets,
+  which the [`private terms`](.github/workflows/private-terms.yml) check
+  reads on every pull request, and `~/.config/subspace-private-terms` and
+  `~/.config/subspace-private-terms-extended` on the machine of anyone who
+  holds them, where the commit and push hooks read them. A finding numbers
+  the first list's terms from 1 and the extended list's from E1. Never write
+  a term from either list, or the text a finding points at, in a commit, pull
   request, issue or review. When the check fails, the term is already on
-  GitHub: tell a maintainer, who can find it with the list, and rewrite the
+  GitHub: tell a maintainer, who can find it with the lists, and rewrite the
   branch instead of adding a commit that removes it. The push hook reads one
   branch per push and not the name of a branch pushed with no new commits,
   and nothing reads comments or the content of images.
