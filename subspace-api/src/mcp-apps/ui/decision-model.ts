@@ -312,15 +312,15 @@ export function decisionHeading(decision: Decision): Heading {
   };
 }
 
-/** Notes recorded with the answer: requested changes for an approval, otherwise a comment. */
-export function answerNotes(decision: Decision): { label: string; text: string } | null {
+/**
+ * Notes that explain the outcome: the changes requested on an approval, or why the decision was
+ * withdrawn. The person's comment on an answer is private, and MCP results leave it out.
+ */
+export function outcomeNotes(decision: Decision): { label: string; text: string } | null {
   const approval = approvalOf(decision);
   const changes = approval?.target.revisionNotes?.trim();
   if (decision.status === "rejected" && changes)
     return { label: "Requested changes", text: changes };
-  const comment = decision.answerNotes?.trim();
-  if (comment && (decision.status === "accepted" || decision.status === "rejected"))
-    return { label: "Comment", text: comment };
   if (decision.status === "withdrawn" && decision.withdrawalReason?.trim())
     return { label: "Reason", text: decision.withdrawalReason.trim() };
   return null;
@@ -363,9 +363,7 @@ export function modelContextLine(decision: Decision): string | null {
     if (approval)
       return `${id} approved: ${approval.target.documentReference ?? decision.title} revision ${approval.target.documentRevision}`;
     const option = optionById(decision, decision.selectedOptionId);
-    const accepted = `${id} accepted: ${option?.label ?? decision.title}`;
-    const notes = decision.answerNotes?.trim();
-    return notes ? `${accepted}. Notes: ${truncate(notes.replace(/\s+/gu, " "), 160)}` : accepted;
+    return `${id} accepted: ${option?.label ?? decision.title}`;
   }
   if (decision.status === "rejected") {
     if (approval && decision.selectedOptionId === requestDesignChanges) {

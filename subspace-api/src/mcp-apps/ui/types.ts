@@ -165,7 +165,6 @@ export type Decision = {
   project?: { name: string };
   decidedOn?: string;
   updatedAt?: string;
-  answerNotes?: string | null;
   issues?: { items: IssueReference[]; count: number };
   madeByType?: "human" | "agent";
   madeByAgentName?: string | null;

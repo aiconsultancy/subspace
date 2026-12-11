@@ -22,6 +22,7 @@ import {
   notesRequiredMessage,
   notesTooLongMessage,
   numberedOptions,
+  outcomeNotes,
   provenance,
   recordedBy,
   statusLabel,
@@ -536,13 +537,24 @@ describe("decision card", () => {
     );
   });
 
+  test("shows the notes that explain the outcome", () => {
+    expect(outcomeNotes(fixtureDecision("D-00039-EXA"))).toBeNull();
+    const changes = fixtureDecision("D-00043-EXA");
+    changes.status = "rejected";
+    changes.selectedOptionId = "request-changes";
+    changes.choices!.designApproval!.revisionNotes = " Move the banner below the header. ";
+    expect(outcomeNotes(changes)).toEqual({
+      label: "Requested changes",
+      text: "Move the banner below the header.",
+    });
+    expect(outcomeNotes(fixtureDecision("D-00025-EXA"))).toEqual({
+      label: "Reason",
+      text: "Out of scope for this cycle.",
+    });
+  });
+
   test("writes one line for the model's context", () => {
-    const accepted = fixtureDecision("D-00039-EXA");
-    expect(modelContextLine(accepted)).toBe(
-      "D-00039-EXA accepted: SQLite. Notes: Revisit if the cache grows past 1 GB.",
-    );
-    accepted.answerNotes = null;
-    expect(modelContextLine(accepted)).toBe("D-00039-EXA accepted: SQLite");
+    expect(modelContextLine(fixtureDecision("D-00039-EXA"))).toBe("D-00039-EXA accepted: SQLite");
     expect(modelContextLine(fixtureDecision("D-00031-EXA"))).toBe(
       "D-00031-EXA approved: NAV-12-D1 revision 3",
     );

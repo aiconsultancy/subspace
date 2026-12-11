@@ -242,7 +242,6 @@ function decision(
     project,
     decidedOn: now.toISOString().slice(0, 10),
     updatedAt: minutes(-20, now),
-    answerNotes: null,
     issues: { items: [], count: 0 },
     madeByType: "agent",
     madeByAgentName: "Ouzel",
@@ -357,7 +356,6 @@ export function decisions(now: Date): Decision[] {
         selectedOptionId: "sqlite",
         madeByType: "human",
         madeBy: { userId: viewer.id, displayName: viewerName, kind: "human" },
-        answerNotes: "Revisit if the cache grows past 1 GB.",
         answerProvenance: {
           channel: "mcpAgent",
           agentModel: "Claude Opus 5.5",
@@ -497,9 +495,6 @@ function envelopeResult(
   };
 }
 
-/** A decision as MCP's general reads return it: without the person's private comment. */
-const withoutComment = ({ answerNotes: _comment, ...visible }: Decision): Decision => visible;
-
 const pageSize = 4;
 
 function paged<T>(items: T[], cursor: unknown) {
@@ -586,19 +581,14 @@ export class FixtureServer {
       case "decision": {
         const found = this.findDecision(query.decisionId);
         if (!found) return problemResult(404, "Decision not found.");
-        return envelopeResult(
-          "decision",
-          query,
-          withoutComment(found),
-          `${found.identifier} · ${found.title}`,
-        );
+        return envelopeResult("decision", query, found, `${found.identifier} · ${found.title}`);
       }
       case "decisions": {
         const filters = record(query.filters);
         return envelopeResult(
           "decisions",
           query,
-          paged(this.decisions.map(withoutComment), filters.cursor),
+          paged(this.decisions, filters.cursor),
           "Decisions",
         );
       }
@@ -628,6 +618,7 @@ export class FixtureServer {
     const status = args.status;
     const optionId = typeof args.selectedOptionId === "string" ? args.selectedOptionId : null;
     const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
+    // The person's comment is checked but not kept: the view's tools never return it.
     const notes = text(args.answerNotes);
     const changes = text(args.revisionNotes);
     if (notes.length > notesLimit || changes.length > notesLimit)
@@ -654,9 +645,6 @@ export class FixtureServer {
         return problemResult(400, "Choose an option to accept this proposal.");
       if (option?.notes === "required" && !notes)
         return problemResult(400, "Add notes for this option.");
-      found.answerNotes = notes || null;
-    } else {
-      found.answerNotes = notes || null;
     }
     found.status = status;
     found.selectedOptionId = optionId;

@@ -3,12 +3,12 @@ import { decisionUrl, issueUrl, priorityLabel } from "../contract";
 import { notesLimit } from "../../decision-constants";
 import type { Controller, Frame, State } from "./controller";
 import {
-  answerNotes,
   contextExcerpt,
   decisionActions,
   decisionHeading,
   linkedIssue,
   numberedOptions,
+  outcomeNotes,
   provenance,
   recordedBy,
   statusLabel,
@@ -447,7 +447,7 @@ function decisionCard(state: State, frame: Frame, decision: Decision, ctx: Rende
   const answerable = decisionActions(decision);
   // A host that relays no tool calls can't send an answer: point to Decisions instead.
   const actions = ctx.controller.canCallTools() ? answerable : [];
-  const notes = answerNotes(decision);
+  const notes = outcomeNotes(decision);
   const answeredBy = provenance(decision);
   const context = contextExcerpt(decision);
   const url = decisionUrl(frame.envelope.links.web, decision.identifier);
