@@ -37,10 +37,12 @@ pub(crate) const DETAIL_CONTEXT: &str = "IssueDetail";
 /// The key context around the search field.
 pub(crate) const SEARCH_CONTEXT: &str = "IssuesSearch";
 
-pub(crate) const HELP: &[KeyHelp] = &[
+/// The keys, the Inbox's last so a service without an inbox leaves them
+/// out (see [`help`]).
+const HELP: &[KeyHelp] = &[
     KeyHelp::new("j / ↓", "Next row"),
     KeyHelp::new("k / ↑", "Previous row"),
-    KeyHelp::new("Enter", "Open issue or notification, or fold group"),
+    KeyHelp::new("Enter", "Open issue"),
     KeyHelp::new("Esc", "Close the attachment or decision, else go back"),
     KeyHelp::new(
         "↑ / ↓, Page Up / Down, Home / End",
@@ -49,10 +51,6 @@ pub(crate) const HELP: &[KeyHelp] = &[
     KeyHelp::new("j / k", "Next or previous issue in detail"),
     KeyHelp::new("1–4", "My issues / Active / Backlog / All issues"),
     KeyHelp::new("5", "Issue activity"),
-    KeyHelp::new("i", "Inbox"),
-    KeyHelp::new("Shift+j / Shift+k", "Add the next or previous notification"),
-    KeyHelp::new("x", "Add or remove the notification from the selection"),
-    KeyHelp::new("u", "Mark the selected notifications read or unread"),
     KeyHelp::new("m", "Focus comments and activity"),
     KeyHelp::new("y / Cmd/Ctrl+.", "Copy issue identifier"),
     KeyHelp::new("Shift+S", "Show or hide sub-issues"),
@@ -60,7 +58,27 @@ pub(crate) const HELP: &[KeyHelp] = &[
     KeyHelp::new("e", "Edit issue"),
     KeyHelp::new("⌘/Ctrl+Enter", "Save issue draft"),
     KeyHelp::new("/", "Search issues"),
+    KeyHelp::new("i", "Inbox"),
+    KeyHelp::new(
+        "Enter",
+        "Open notification; Enter or Space folds a focused day",
+    ),
+    KeyHelp::new("Shift+j / Shift+k", "Add the next or previous notification"),
+    KeyHelp::new("x", "Add or remove the notification from the selection"),
+    KeyHelp::new("u", "Mark the selected notifications read or unread"),
 ];
+
+/// How many of [`HELP`]'s keys, at its end, are the Inbox's.
+const INBOX_KEYS: usize = 5;
+
+/// The keys help lists: the Inbox's only where the service has an inbox.
+pub(crate) fn help(inbox: bool) -> &'static [KeyHelp] {
+    if inbox {
+        HELP
+    } else {
+        &HELP[..HELP.len() - INBOX_KEYS]
+    }
+}
 
 pub(crate) fn bind(cx: &mut App) {
     let context = view_keys(crate::ID);
@@ -194,5 +212,28 @@ fn navigation_handlers(root: Div, cx: &mut Context<Issues>) -> Div {
 fn key_tab(issues: &mut Issues, tab: Tab, cx: &mut Context<Issues>) {
     if issues.issue_view.snapshot.is_none() && issues.is_ready() {
         issues.set_tab(tab, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::help;
+
+    #[test]
+    fn the_inbox_keys_show_only_where_the_service_has_an_inbox() {
+        let meanings = |inbox| {
+            help(inbox)
+                .iter()
+                .map(|key| key.meaning)
+                .collect::<Vec<_>>()
+        };
+        assert!(meanings(true).contains(&"Inbox"));
+        let hidden = meanings(false);
+        assert!(
+            !hidden
+                .iter()
+                .any(|meaning| meaning.contains("notification"))
+        );
+        assert!(!hidden.contains(&"Inbox") && hidden.contains(&"Search issues"));
     }
 }

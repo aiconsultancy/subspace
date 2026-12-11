@@ -120,6 +120,17 @@ fn row(
         .menu(menu::builder(item.id.clone(), cx))
 }
 
+/// Follow or Unfollow for the issue, once its detail says which applies:
+/// the verb, its icon and whether choosing it follows.
+fn follow_choice(issues: &Issues, issue: &str) -> Option<(&'static str, IconName, bool)> {
+    let following = issues.inbox.records.following(issue)?;
+    Some(if following {
+        ("Unfollow", IconName::BellOff, false)
+    } else {
+        ("Follow", IconName::Bell, true)
+    })
+}
+
 /// The element key of a notification's row.
 pub(crate) fn row_key(id: &str) -> SharedString {
     format!("issues-inbox-row:{id}").into()

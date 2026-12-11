@@ -42,17 +42,12 @@ pub(super) fn for_one(
 
 /// Follow or Unfollow, once the issue says which applies.
 fn follow_button(issues: &Issues, issue: &str, cx: &mut Context<Issues>) -> Option<AnyElement> {
-    let following = issues.inbox.records.following(issue)?;
-    let (label, icon) = if following {
-        ("Unfollow", IconName::BellOff)
-    } else {
-        ("Follow", IconName::Bell)
-    };
+    let (label, icon, follow) = super::super::follow_choice(issues, issue)?;
     let issue = issue.to_owned();
     Some(
         action_button("issues-inbox-follow", Intent::Neutral, Some(icon), label)
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.set_inbox_following(issue.clone(), !following, cx);
+                this.set_inbox_following(issue.clone(), follow, cx);
             }))
             .into_any_element(),
     )

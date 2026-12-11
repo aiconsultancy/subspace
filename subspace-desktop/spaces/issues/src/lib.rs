@@ -414,7 +414,7 @@ impl Dashboard for Issues {
     }
 
     fn keys(&self) -> &'static [KeyHelp] {
-        keys::HELP
+        keys::help(self.inbox.available())
     }
 
     fn reload(&mut self, _window: &mut Window, cx: &mut Context<Self>) {

@@ -1,5 +1,6 @@
 //! A notification row's context menu. It acts on the selection, which a
-//! right-click on a row outside it first makes that row alone: Open for one
+//! right-click on a row outside it first makes that row alone, without
+//! reading it: Open for one
 //! row, Mark read or unread, adding the row to the selection or taking it
 //! away, and Follow or Unfollow for one row about an issue.
 
@@ -110,7 +111,7 @@ fn follow(issues: &Issues, id: &str, weak: &WeakEntity<Issues>) -> Option<MenuCo
     let Some(Target::Issue(issue)) = Target::of(item) else {
         return None;
     };
-    let following = issues.inbox.records.following(&issue)?;
+    let (verb, icon, follow) = super::follow_choice(issues, &issue)?;
     let reference = issues
         .inbox
         .records
@@ -118,11 +119,6 @@ fn follow(issues: &Issues, id: &str, weak: &WeakEntity<Issues>) -> Option<MenuCo
         .and_then(Record::identifier)
         .unwrap_or_default()
         .to_owned();
-    let (verb, icon) = if following {
-        ("Unfollow", IconName::BellOff)
-    } else {
-        ("Follow", IconName::Bell)
-    };
     let weak = weak.clone();
     Some(MenuCommand::new(
         MenuGroup::Act,
@@ -130,7 +126,7 @@ fn follow(issues: &Issues, id: &str, weak: &WeakEntity<Issues>) -> Option<MenuCo
         icon,
         move |_, cx| {
             _ = weak.update(cx, |this, cx| {
-                this.set_inbox_following(issue.clone(), !following, cx)
+                this.set_inbox_following(issue.clone(), follow, cx)
             });
         },
     ))
