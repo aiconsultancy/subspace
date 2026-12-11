@@ -18,9 +18,10 @@
 //! The host mirrors the board's own glue (`spaces/issues/src/seam/dispatch.rs`)
 //! because that needs GPUI. Planted bug `drop-refused-deferred-more` declines a
 //! page the way the board did before #265: it drops the refusal, so the group
-//! stays `Loading` and the model's `no-stuck-loading` rule fails.
+//! is never read again. `--bug-name clear-rows-on-network-failure` plants the
+//! other: a lost connection clears the rows it must keep.
 
-// qual:allow(srp, file_length=820) reason: "One model host, its fixture and its rules read best whole; splitting the fixture from the invariants it serves hides what a trial proves."
+// qual:allow(srp, file_length=860) reason: "One model host, its fixture and its rules read best whole; splitting the fixture from the invariants it serves hides what a trial proves."
 
 use std::collections::BTreeSet;
 use std::sync::{
@@ -30,7 +31,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use subspace_api_client::hub::{Hub, HubSnapshot, HubStatus, PageRequest};
+use subspace_api_client::hub::{Hub, HubSnapshot, HubStatus, PageRequest, ReadError};
 use subspace_api_client::{Client, ListQuery, ListTab};
 use subspace_framework::client_test_support::{Mock, Request};
 use subspace_issues_core::listing::{Failure as ListFailure, Listing, More, PageRead, Status};
@@ -39,6 +40,9 @@ use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Test, TestInfo, World, se
 
 /// The bug `--plant-bug` turns on.
 const BUG: &str = "drop-refused-deferred-more";
+/// The bug `--bug-name` can also turn on: a lost connection clears the rows
+/// the Offline banner keeps.
+const OFFLINE_BUG: &str = "clear-rows-on-network-failure";
 /// How long a settled app waits for a change before it counts as quiet.
 const QUIET: Duration = Duration::from_millis(3);
 /// The most snapshots one pump adopts before it gives up on a feedback loop.
@@ -422,13 +426,15 @@ pub struct HubApp {
     install: Option<(u64, u32)>,
     folded: BTreeSet<String>,
     pending: BTreeSet<String>,
-    bug: bool,
+    /// A lost connection must keep the rows the listing showed before it.
+    expected_offline: bool,
+    bug: Option<String>,
     _mock: Option<Mock>,
 }
 
 impl HubApp {
     /// Opens the fixture, the hub and the listing for one trial.
-    fn open(bug: bool) -> Result<Self, Failure> {
+    fn open(bug: Option<String>) -> Result<Self, Failure> {
         let fixture = Arc::new(Fixture::new());
         let handler = {
             let fixture = fixture.clone();
@@ -448,6 +454,7 @@ impl HubApp {
             install: None,
             folded: BTreeSet::from(["state-2".to_owned(), "completed".to_owned()]),
             pending: BTreeSet::new(),
+            expected_offline: false,
             bug,
             _mock: Some(mock),
         };
@@ -481,6 +488,28 @@ impl HubApp {
         .to_owned()
     }
 
+    /// Whether `--plant-bug`/`--bug-name` turned `name` on.
+    fn planted(&self, name: &str) -> bool {
+        self.bug.as_deref() == Some(name)
+    }
+
+    /// Records what a network failure must keep, and plants the bug that
+    /// clears it. A list the hub has released keeps nothing: a scope change
+    /// clears the rows itself.
+    fn note_failure(&mut self, snapshot: &HubSnapshot, had_rows: bool) {
+        let network = matches!(snapshot.status(), HubStatus::Error(ReadError::Network));
+        let keeps_rows = network && snapshot.list_id().is_some();
+        if keeps_rows && had_rows {
+            self.expected_offline = true;
+        }
+        if !keeps_rows {
+            self.expected_offline = false;
+        }
+        if keeps_rows && self.planted(OFFLINE_BUG) {
+            self.listing.drop_content();
+        }
+    }
+
     /// Adopts every snapshot the hub has, in order, and asks for the pages
     /// each one opens.
     fn pump(&mut self) {
@@ -491,6 +520,7 @@ impl HubApp {
             }
             self.seen = snapshot.version();
             self.note_install(&snapshot);
+            let had_rows = self.listing.groups().is_some();
             let parts = sync::view(&snapshot).into_parts();
             let folded = self.folded.clone();
             let adopted = self.listing.apply_snapshot(
@@ -499,6 +529,7 @@ impl HubApp {
                 |group| !folded.contains(&group.key),
                 |_| None,
             );
+            self.note_failure(&snapshot, had_rows);
             for page in adopted.first_pages {
                 self.dispatch(page, true);
             }
@@ -538,7 +569,7 @@ impl HubApp {
     /// group is never read again; the model still expects the read it asked
     /// for.
     fn decline(&mut self, page: PageRead, first: bool) {
-        if !self.bug {
+        if !self.planted(BUG) {
             self.listing.refuse_page(&page.group, first, true);
         }
         self.pending.insert(page.group);
@@ -691,7 +722,7 @@ impl Host for HubHost {
     type Snap = HubState;
 
     fn open(&self, ctx: &HostCtx) -> Result<HubApp, Failure> {
-        HubApp::open(ctx.bug.as_deref() == Some(BUG))
+        HubApp::open(ctx.bug.clone())
     }
 
     fn act(
@@ -892,7 +923,7 @@ impl Test for HubTest {
         check_no_stuck_loading(&app.listing)?;
         check_deferred_read(app)?;
         check_rows_belong_to_installation(app)?;
-        check_offline_keeps_rows(&app.listing)?;
+        check_offline_keeps_rows(app)?;
         check_other_failures_clear(&app.listing)
     }
 }
@@ -980,18 +1011,22 @@ fn check_rows_belong_to_installation(app: &HubApp) -> Result<(), Failure> {
     ))
 }
 
-/// A lost connection keeps the rows under the Offline banner.
-fn check_offline_keeps_rows(listing: &Listing) -> Result<(), Failure> {
-    let Some(why) = offline_problem(listing) else {
+/// A lost connection keeps the rows shown before it, under the banner.
+fn check_offline_keeps_rows(app: &HubApp) -> Result<(), Failure> {
+    let Some(why) = offline_problem(
+        app.expected_offline,
+        app.listing.groups().is_some(),
+        app.listing.offline().is_some(),
+    ) else {
         return Ok(());
     };
     Err(Failure::assert("offline-keeps-rows", why))
 }
 
-/// The banner over no rows: a lost connection that cleared what it keeps.
-fn offline_problem(listing: &Listing) -> Option<String> {
-    (listing.offline().is_some() && listing.groups().is_none())
-        .then(|| "the Offline banner showed over no rows".to_owned())
+/// A lost connection that cleared or un-bannered the rows it keeps.
+fn offline_problem(expected: bool, has_rows: bool, keeping: bool) -> Option<String> {
+    (expected && (!has_rows || !keeping))
+        .then(|| "a lost connection dropped the rows it keeps".to_owned())
 }
 
 /// Every failure but a lost connection clears the rows.
