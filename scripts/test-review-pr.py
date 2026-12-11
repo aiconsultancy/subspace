@@ -172,7 +172,7 @@ class ReviewPrBriefGuard(unittest.TestCase):
 
 
 class ReviewPrSnapshot(unittest.TestCase):
-    MEDIA_PLACEHOLDER = "(unchanged binary image, PDF or font, not included in the snapshot)"
+    MEDIA_PLACEHOLDER = "(unchanged image, PDF or font, not included in the snapshot)"
     LARGE_PLACEHOLDER = "(file larger than 10 MB, not included in the snapshot)"
     PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR"
 
@@ -215,33 +215,33 @@ class ReviewPrSnapshot(unittest.TestCase):
         self.assertIn(original, self.step)
         return self.step.replace(original, f"MAX_BLOB, MAX_TOTAL = 10_000_000, {cap}")
 
-    def test_unchanged_binary_media_and_large_files_become_placeholders(self):
+    def test_unchanged_media_and_large_files_become_placeholders(self):
         base = self.commit({
             "real.png": self.PNG,
             "copy.png": self.PNG,  # the same blob under a second path
             "fonts/mono.TTF": b"\x00\x01\x00\x00font",
-            "Code.PNG": b"fn main() {}\n",  # text under a media name stays readable
-            "text.pdf": b"%PDF-1.4\nno NUL bytes\n",
-            "late.png": b"A" * 8000 + b"\x00",  # Git's test reads only the first 8000 bytes
+            "notes/Code.PNG": b"fn main() {}\n",  # unchanged, so left out by its name alone
             "notes.txt": b"hello\n",
             "big.bin": b"\x00" * 10_000_001,
-        }, links={"link.png": "real.png"})
-        self.commit({"added.png": self.PNG + b"added", "fonts/mono.TTF": b"\x00\x01\x00\x00changed"})
+        }, links={"link": "real.png"})
+        self.commit({
+            "added.png": self.PNG + b"added",
+            "fonts/mono.TTF": b"\x00\x01\x00\x00changed",
+            "text.PDF": b"%PDF-1.4\ntext the pull request adds\n",
+        })
         res, tree = self.snapshot(base)
         self.assertEqual(res.returncode, 0, res.stderr)
         read = lambda rel: (tree / rel).read_bytes()
-        self.assertEqual(read("real.png"), self.MEDIA_PLACEHOLDER.encode())
-        self.assertEqual(read("copy.png"), self.MEDIA_PLACEHOLDER.encode())
+        for rel in ("real.png", "copy.png", "notes/Code.PNG"):
+            self.assertEqual(read(rel), self.MEDIA_PLACEHOLDER.encode(), rel)
         self.assertEqual(read("big.bin"), self.LARGE_PLACEHOLDER.encode())
         # Media the pull request adds or changes stay as committed.
         self.assertEqual(read("added.png"), self.PNG + b"added")
         self.assertEqual(read("fonts/mono.TTF"), b"\x00\x01\x00\x00changed")
-        self.assertEqual(read("Code.PNG"), b"fn main() {}\n")
-        self.assertEqual(read("text.pdf"), b"%PDF-1.4\nno NUL bytes\n")
-        self.assertEqual(read("late.png"), b"A" * 8000 + b"\x00")
+        self.assertEqual(read("text.PDF"), b"%PDF-1.4\ntext the pull request adds\n")
         self.assertEqual(read("notes.txt"), b"hello\n")
-        self.assertEqual(read("link.png"), b"symbolic link to: real.png")
-        self.assertFalse((tree / "link.png").is_symlink())
+        self.assertEqual(read("link"), b"symbolic link to: real.png")
+        self.assertFalse((tree / "link").is_symlink())
 
     def test_left_out_media_does_not_count_towards_the_cap(self):
         head = self.commit({"a.txt": b"a" * 600, "image.png": b"\x00" * 50_000})
