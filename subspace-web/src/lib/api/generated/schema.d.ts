@@ -2000,6 +2000,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/fleets/{reference}/repositories": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The repositories a fleet works on, by fleet ID or slug, in name order. An initiative is the fleet's when the fleet is in its nearest nonempty set of fleet assignments, its own or an ancestor's. A repository counts when one of the fleet's unarchived initiatives lists it or one of their unarchived projects links it, and comes with those initiatives and projects. Archived initiatives and everything below them are left out. Available to the fleet's agents and organisation administrators. */
+        get: operations["github.fleetRepositories"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{reference}/repositories/fleet-checkout": {
         parameters: {
             query?: never;
@@ -3233,6 +3250,23 @@ export interface components {
                     ruleVersion?: string | null;
                 };
             };
+        };
+        FleetRepository: {
+            repository: string;
+            url: string;
+            initiatives: {
+                /** Format: uuid */
+                id: string;
+                name: string;
+            }[];
+            projects: {
+                /** Format: uuid */
+                id: string;
+                key: string;
+                name: string;
+                /** Format: uuid */
+                initiativeId: string;
+            }[];
         };
         IssuePullRequest: {
             /** Format: uuid */
@@ -22867,6 +22901,106 @@ export interface operations {
                 content: {
                     "application/json": {
                         repositories: string[];
+                    };
+                };
+            };
+            /** @description Problem400 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem400"];
+                };
+            };
+            /** @description The bearer token is missing, invalid, expired, replayed, or for another audience or kind. A device token that verifies but whose credential was revoked is the exception: it receives this status with type urn:subspace:problem:device-revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
+                };
+            };
+            /** @description Problem403 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem403"];
+                };
+            };
+            /** @description Problem404 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem404"];
+                };
+            };
+            /** @description Problem409 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem409"];
+                };
+            };
+            /** @description Problem410 */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem410"];
+                };
+            };
+            /** @description Problem500 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem500"];
+                };
+            };
+            /** @description Problem503 */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem503"];
+                };
+            };
+        };
+    };
+    "github.fleetRepositories": {
+        parameters: {
+            query?: {
+                limit?: string;
+                cursor?: string;
+            };
+            header?: never;
+            path: {
+                reference: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: components["schemas"]["FleetRepository"][];
+                        nextCursor: string | null;
                     };
                 };
             };
