@@ -1018,6 +1018,34 @@ final class NetworkModeTests: XCTestCase {
         controller.stopMonitoring()
     }
 
+    @MainActor
+    func testLateCancelledRefreshDoesNotDropItsReplacement() async throws {
+        let api = RouteTarget.api(URL(string: "https://api.example.com")!)
+        let node = FakeEmbeddedNode(initialJoined: true)
+        let rawEndpoint = await node.snapshot().endpoint
+        let endpoint = try XCTUnwrap(rawEndpoint)
+        let prober = HoldingProber()
+        let controller = NetworkController(
+            store: UserDefaultsNetworkModeStore(defaults: defaults, key: "mode"),
+            embeddedNode: node,
+            prober: prober,
+            pathMonitor: FakeNetworkPathMonitor(),
+            targetsProvider: { [api] }
+        )
+        let replacement = Task { await controller.refresh() }
+        await prober.waitUntilStarted(1)
+
+        // The refresh it replaced only starts running now, cancelled, with its own generation.
+        let stale = Task { await controller.performRefresh(expectedGeneration: 0) }
+        stale.cancel()
+        await stale.value
+
+        await prober.releaseAll(with: .unreachable(.connect))
+        await replacement.value
+        XCTAssertEqual(controller.routes[api], .embedded(endpoint))
+        controller.stopMonitoring()
+    }
+
     func testUnavailableEmbeddedNodeIsAlwaysUnjoined() async {
         let node = UnavailableEmbeddedNode()
         let snapshot = node.snapshot()
@@ -1052,9 +1080,15 @@ private struct DelayedProber: NetworkProbing {
 
 private actor CountingProber: NetworkProbing {
     private(set) var count = 0
+    private var outcome: ProbeOutcome
+
+    init(outcome: ProbeOutcome = .reachable) {
+        self.outcome = outcome
+    }
+
     func probe(_ target: RouteTarget) -> ProbeOutcome {
         count += 1
-        return .reachable
+        return outcome
     }
 }
 

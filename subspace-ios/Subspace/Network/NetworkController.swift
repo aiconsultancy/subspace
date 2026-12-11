@@ -115,20 +115,24 @@ final class NetworkController: NetworkServiceProtocol {
     /// Runs a refresh the controller owns, replacing any refresh still running. A caller that is
     /// cancelled, such as a view's `.task`, stops waiting but does not cancel the refresh.
     private func replaceRefresh() async {
+        // Claim the generation now, so a replaced task that only starts later cannot claim it.
+        generation &+= 1
+        let expectedGeneration = generation
         refreshTask?.cancel()
         let task = Task { [weak self] in
             guard let self else { return }
-            await self.performRefresh()
+            await self.performRefresh(expectedGeneration: expectedGeneration)
         }
         refreshTask = task
         await task.value
     }
 
-    private func performRefresh() async {
-        generation &+= 1
-        let currentGeneration = generation
+    /// Publishes routes only while `expectedGeneration` is still current and the task is live.
+    /// Internal so tests can run a replaced refresh late.
+    func performRefresh(expectedGeneration: UInt64) async {
+        guard isCurrent(expectedGeneration) else { return }
         let snapshot = await embeddedNode.snapshot()
-        guard generation == currentGeneration else { return }
+        guard isCurrent(expectedGeneration) else { return }
         let targets = targetsProvider()
         let workingIrcIds = workingIrcIdsProvider()
         var workingRoutes: [RouteTarget: SelectedRoute] = [:]
@@ -149,13 +153,17 @@ final class NetworkController: NetworkServiceProtocol {
         } catch {
             return
         }
-        guard generation == currentGeneration else { return }
+        guard isCurrent(expectedGeneration) else { return }
         nodeState = selection.node.state
         membership = selection.node.membership
         isNodeJoined = selection.node.readyEndpoint != nil
         routes = SelectedRoutes(mode: mode, values: selection.routes)
         effectiveMode = Self.effectiveMode(for: mode, routes: selection.routes, nodeReady: isNodeJoined)
         lastError = selection.startFailed ? "Could not start the embedded node." : nil
+    }
+
+    private func isCurrent(_ expectedGeneration: UInt64) -> Bool {
+        !Task.isCancelled && generation == expectedGeneration
     }
 
     func selectMode(_ mode: NetworkMode) async {
