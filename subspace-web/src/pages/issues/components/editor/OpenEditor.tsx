@@ -1,7 +1,7 @@
-import { Drawer } from "@/components/patterns/Drawer.tsx";
-import { FormFooter } from "@/components/patterns/FormFooter.tsx";
-import { useDiscardGuard } from "@/components/patterns/use-discard-guard.ts";
+import { NewIssueFiles } from "@/pages/issues/components/files/NewIssueFiles.tsx";
+import { useNewIssueFiles } from "@/pages/issues/components/files/use-new-issue-files.ts";
 
+import { EditorDrawerFrame } from "./EditorDrawerFrame.tsx";
 import { EditorProblemCallout } from "./EditorProblemCallout.tsx";
 import { IssueEditorFields } from "./IssueEditorFields.tsx";
 import { drawerTitle, submitLabel } from "./editor-mode.ts";
@@ -16,7 +16,8 @@ const formId = "issue-editor";
 
 /**
  * The drawer, mounted afresh for each opening (see `IssueEditorDrawer`).
- * Closing a filled-in draft asks first.
+ * A new issue can take files, sent once it is created. Closing a
+ * filled-in draft, or one with files chosen, asks first.
  */
 export function OpenEditor({
   open,
@@ -33,43 +34,32 @@ export function OpenEditor({
   );
 
   const choices = useEditorChoices(mode, values);
+  const files = useNewIssueFiles(open && !edit);
 
   const save = useEditorSave({
     edit,
     values,
     start,
     effective: { stateId: choices.stateId, assigneeId: choices.assigneeId },
-    onSubmit,
+    onSubmit: async (...saved) => onSubmit(...saved, files.accepted),
     onReload,
     focusField,
     rebase,
   });
 
-  const guard = useDiscardGuard({
-    dirty: open && filledIn && !save.submitting,
-    onClose: () => {
-      onOpenChange(false);
-    },
-  });
-
   return (
-    <Drawer
+    <EditorDrawerFrame
       open={open}
-      onOpenChange={(next) => {
-        if (!next) guard.handleClose();
+      onClose={() => {
+        onOpenChange(false);
       }}
-      size="lg"
+      dirty={open && (filledIn || files.entries.length > 0) && !save.submitting}
       caption={choices.caption}
       title={drawerTitle(mode)}
-      footer={
-        <FormFooter
-          formId={formId}
-          guard={guard}
-          question={edit ? "Discard your changes?" : "Discard this issue?"}
-          submitLabel={submitLabel(save.submitting, edit)}
-          submitting={save.submitting}
-        />
-      }
+      formId={formId}
+      question={edit ? "Discard your changes?" : "Discard this issue?"}
+      submitLabel={submitLabel(save.submitting, edit)}
+      submitting={save.submitting}
     >
       <form
         id={formId}
@@ -80,35 +70,53 @@ export function OpenEditor({
           if (!save.submitting) void save.submit();
         }}
       >
-        {save.problem ? (
-          <EditorProblemCallout
-            problem={save.problem}
-            loading={save.reloading}
-            onLoad={() => {
-              void save.loadTheirs();
+        {/* Dropping files is a shortcut for "Add files", which the keyboard reaches. */}
+        <div
+          onDragEnter={files.drop.handleDragEnter}
+          onDragOver={files.drop.handleDragOver}
+          onDragLeave={files.drop.handleDragLeave}
+          onDrop={files.drop.handleDrop}
+        >
+          {save.problem ? (
+            <EditorProblemCallout
+              problem={save.problem}
+              loading={save.reloading}
+              onLoad={() => {
+                void save.loadTheirs();
+              }}
+            />
+          ) : null}
+          <IssueEditorFields
+            values={values}
+            set={set}
+            errors={save.errors}
+            register={register}
+            projects={choices.projects}
+            onProjectChange={(projectId) => {
+              set("projectId", projectId);
+              set("stateId", "");
+              set("parentId", "");
             }}
+            trackers={choices.trackers}
+            states={choices.states}
+            stateId={choices.stateId}
+            people={choices.people}
+            assigneeId={choices.assigneeId}
+            priorities={choices.priorities}
+            labels={choices.labels}
           />
-        ) : null}
-        <IssueEditorFields
-          values={values}
-          set={set}
-          errors={save.errors}
-          register={register}
-          projects={choices.projects}
-          onProjectChange={(projectId) => {
-            set("projectId", projectId);
-            set("stateId", "");
-            set("parentId", "");
-          }}
-          trackers={choices.trackers}
-          states={choices.states}
-          stateId={choices.stateId}
-          people={choices.people}
-          assigneeId={choices.assigneeId}
-          priorities={choices.priorities}
-          labels={choices.labels}
-        />
+          {edit ? null : (
+            <div className="mt-4">
+              <NewIssueFiles
+                entries={files.entries}
+                dragging={files.drop.dragging}
+                onFiles={files.handleFiles}
+                onRemove={files.handleRemove}
+              />
+            </div>
+          )}
+        </div>
       </form>
-    </Drawer>
+    </EditorDrawerFrame>
   );
 }

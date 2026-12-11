@@ -17,6 +17,7 @@ import type {
   EditorStart,
   Effective,
   IssueEditorDrawerProps,
+  SaveValues,
 } from "./editor-mode.ts";
 
 export interface EditorSaveOptions {
@@ -24,7 +25,7 @@ export interface EditorSaveOptions {
   readonly values: EditorValues;
   readonly start: EditorStart;
   readonly effective: Effective;
-  readonly onSubmit: IssueEditorDrawerProps["onSubmit"];
+  readonly onSubmit: SaveValues;
   readonly onReload: IssueEditorDrawerProps["onReload"];
   readonly focusField: (field: EditorField | null) => void;
   /** Moves the edit onto the issue as it is now; the fields both people changed. */
