@@ -6,6 +6,7 @@ use subspace_framework::dashboard::{PaletteCommand, PaletteOption, SubList, link
 use crate::Issues;
 use crate::keys;
 use crate::model::ProjectScope;
+use crate::navigator::Pane;
 use subspace_issues_core::scope::{self, Body, ScreenAction};
 
 // qual:allow(coupling, oi) reason: "The board owns its palette composition and callbacks; its other state and view concerns remain in their existing modules."
@@ -26,10 +27,8 @@ impl Issues {
             return commands;
         }
         let body = scope::body(&self.access, &self.listing);
-        if self.activity.visible && self.is_ready() {
-            commands.extend(tab_commands());
-            commands.push(self.project_command());
-            commands.extend(self.activity_row_command());
+        if let Some(view) = self.other_view_commands() {
+            commands.extend(view);
             return commands;
         }
         if body.controls() {
@@ -154,8 +153,36 @@ impl Issues {
             .collect()
     }
 
+    /// Activity's or the Inbox's commands while one shows in place of the
+    /// issue list. The Inbox covers every project, so it takes none of the
+    /// list's commands, which would act on the list it hides.
+    fn other_view_commands(&self) -> Option<Vec<PaletteCommand>> {
+        if !self.is_ready() || matches!(self.pane, Pane::List) {
+            return None;
+        }
+        let mut commands = self.view_commands();
+        if matches!(self.pane, Pane::Activity) {
+            commands.push(self.project_command());
+            commands.extend(self.activity_row_command());
+        } else {
+            commands.extend(crate::view::inbox_palette(self));
+        }
+        Some(commands)
+    }
+
+    /// The views to switch to: the Inbox first, where the service has one
+    /// and it is not showing, then the issue lists and Activity.
+    fn view_commands(&self) -> Vec<PaletteCommand> {
+        let inbox = (self.inbox.available() && !matches!(self.pane, Pane::Inbox)).then(|| {
+            PaletteCommand::new("Inbox", keys::Inbox)
+                .shortcut("i")
+                .keywords("notifications")
+        });
+        inbox.into_iter().chain(tab_commands()).collect()
+    }
+
     fn list_commands(&self) -> Vec<PaletteCommand> {
-        let mut commands = tab_commands().to_vec();
+        let mut commands = self.view_commands();
         commands.extend([
             PaletteCommand::new(self.sub_issues.action(), keys::ToggleSubIssues)
                 .shortcut("Shift+S"),

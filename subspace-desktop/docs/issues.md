@@ -41,8 +41,8 @@ around the list and `view/issue.rs` around the issue page.
 
 - **Navigator** (`view/shell.rs` `navigator`, pure rows in `navigator.rs`):
   the title **Issues**, the NETT organisation menu and **New issue** in its
-  header, then Views (My issues with its count, Active, Backlog, All issues,
-  Activity), Projects (Teams in NETT: the project picker's options) and
+  header, then Views (Inbox with its badge where the service has an inbox,
+  My issues with its count, Active, Backlog, All issues, Activity), Projects (Teams in NETT: the project picker's options) and
   Initiatives (the initiative picker's options, once there is a choice).
   Rows call the existing `set_tab`, `open_activity`, `set_project` and
   `Catalog::pick`; from the issue page they close it first. Issues shows
@@ -91,6 +91,127 @@ more lines and activity rows still act on one click.
 default. A window too narrow for both docks and a 440 px pane holds the
 inspector back first, then the navigator, without changing the choice; a
 switch for a held-back dock says so in a toast.
+
+## Inbox
+
+The Inbox lists the signed-in person's notifications. It is a view in
+Issues, the first row under Views, not a Space of its own. The pure rules
+are in `subspace-issues-core`'s `inbox` module (filters and chips, the
+unread counts, day groups, the rows a page adds and the selection); the
+board's `inbox/` reads and writes, and `view/inbox/` draws the toolbar, the
+rows, the inspector and the context menu. See the
+[change record](changes/desktop-notification-inbox/intent.md).
+
+- **Where it shows.** Only where `Capabilities::notifications` holds: the
+  Subspace API always, NETT once its capability list names
+  `notificationInbox`, and never in a build with `api_backend: "none"`.
+  A 404 from the notification routes hides it, whatever the capabilities
+  say, for that API origin and account (`Hub::origin_and_account`): an
+  access change or a reconnect leaves it hidden, and only another origin
+  or account asks again.
+- **Badge.** `GET /notifications/unread-counts`, read without a filter,
+  gives the navigator row's badge and, through `Dashboard::badge`, the
+  number on the Space's title-bar tab: the important unread ones, by the
+  API's rule (a mention, an assignment, or anything from a person). A
+  red `@` (`badge::attention`) shows while a mention or assignment
+  waits. An agent's comments alone never raise it. The same read gives the
+  type chips their counts.
+- **Reads.** `GET /notifications` a page of 25 at a time, in the service's
+  order (newest first, then by id), with the toolbar's filter (`types`,
+  `from`, `important`, `unreadOnly`). Senders are named from `GET /users`,
+  read one read at a time after a read of the list whose rows name a
+  sender not yet named, as at first or after someone joined, and on
+  Reload. A sender the last read did not name, such as a removed account,
+  is not asked for again until Reload (`ActorsRead`). The issue or
+  decision a row points to is read with the existing `Client::issue` and
+  `Client::decision` calls, which fill the identifier, the inspector and,
+  for an issue, whether the person follows it. The focused row's record is read first. Refresh reads every listed
+  record again, a hint reads those of new or changed rows, and a record
+  that failed is read again with the next page or when its row is
+  selected. A record that may have changed stays due until a read of it
+  lands, so one that fails is tried again with the next read of the list;
+  the old record shows until the new one lands.
+- **Its own hub.** The Inbox keeps the Issues hub it reads with, and its
+  own watch attaches it every five seconds whether Issues shows or not.
+  So the title-bar badge counts from a fresh start on another Space, and a
+  new sign-in while Issues is hidden starts the Inbox again with the new
+  account's counts. When access changes (`Hub::generation` moves) or the
+  service starts or stops naming an inbox, the Inbox starts again from
+  nothing: rows, badge, records and the Undo of a mark go, and replies
+  still on their way are dropped. A scope epoch that moves alone, as NETT's
+  update stream moves it whenever it ends, reads the rows and every record
+  again in place, since a record may have changed while the stream was
+  down.
+- **Following changes.** The API streams no notification event. The
+  counts, and the listed rows while the Inbox shows, are read again when
+  the Space activates, on Refresh, after the Inbox's own writes, when the
+  Issues update stream for the same account reports any issue or decision
+  change or becomes ready after a reconnect (`Hub::hints`), and every three
+  minutes, since the stream follows only the Issues project scope while
+  the Inbox covers every project. The three-minute read runs only while
+  `refresh::enabled` holds (Settings › General › Load and refresh Spaces
+  automatically). A read again covers every listed row,
+  through the service's cursors past its 200-row pages, keeps the
+  selection and keeps what shows until it lands. Opening the Inbox again
+  (`open_inbox`) reads that way (`PageRead::Follow`) once it has been read
+  for its filters (`Inbox::refreshed`); a fresh Inbox, or one whose filters
+  changed before their first page landed, reads its first page.
+- **Writes.** A click marks the row read (`POST /notifications/:id/read`),
+  in the list first; Mark read and Mark unread in the inspector footer and
+  the context menu do the same for a selection. Marks go one after another,
+  so two marks of one notification land in the order they were made, and
+  a run that fails part-way puts back only the rows the service did not
+  take. **Mark N read** reads the unread ids the filter matches, then sends
+  `POST /notifications/read-all` with the same filter. If read-all marks
+  more than it found, the toast says how many arrived and stay read after
+  Undo, and the list is read again. Its Undo marks those ids unread one by
+  one, puts rows back here only when the filters are those it marked under,
+  and reads the list and counts again; after a new sign-in or an access
+  change it does nothing. Follow and Unfollow
+  use `PUT /issues/:reference/subscription`, with an Undo toast; mentions
+  and assignments reach the person either way.
+- **Unread stays put.** In Unread, a row read here stays listed until the
+  filters change or Refresh reads again, so the list does not jump. Its
+  read state is the service's whenever a read lists it, unless the read
+  was asked for before a mark made here landed: then the row keeps the
+  mark (`Rows::hold`, `Rows::landed`). New filters keep nothing of the old
+  ones: rows read under them, the selection and the next page's cursor go
+  (`Rows::change_filters`), so no read, whichever lands first, lists a row
+  the new filters do not match.
+- **Right-click.** The context menu selects a row outside the selection
+  without marking it read (`NotificationRow::on_menu_select`).
+- **Palette.** While the Inbox shows, `palette_commands` offers the views,
+  then the Inbox's own commands (`view/inbox/palette.rs`): Mark selected
+  read or unread (`u`), Add to or Remove from selection (`x`), Open and
+  Follow or Unfollow for a selection of one, the Unread or All, From and
+  type filters as lists, Important only and Mark N read. Each runs the
+  handler its key, menu or button runs. None of the issue list's commands
+  shows, since they would act on the list the Inbox hides. The shell's
+  Reload reads the Inbox again, and the issue lists and Activity offer
+  **Inbox** (`i`).
+- **Day groups.** Days and times are the reader's local ones, with each
+  notification taking the zone's offset at its own time, so one from
+  before a daylight-saving change keeps its hour and its day
+  (`subspace-issues-core::inbox::days`, generic over the zone, `Local` in
+  the app). Each day heading is a disclosure that folds on a click,
+  or on Enter or Space once Tab reaches it. A click leaves the focus with
+  the list, and `j`, `k` or the arrows from a heading give it back, so
+  Enter then opens the selected row.
+- **Opening.** Double-click, Enter or the inspector's Open opens an issue
+  as a tab beside the Inbox, and a decision through the
+  `decisions::OpenDecision` contract. Without a Space that answers it, a
+  toast says Decisions is unavailable. A decision whose record is not read
+  yet is read, and a toast says to open it again in a moment.
+
+### Search and cache coverage
+
+Notifications are not indexed for App-wide Search, not kept in the search
+cache and not offered to chat or MCP by the desktop. The list is short-lived
+and personal, and the API's own MCP server already serves
+`subspace_list_notifications`, the mark read and unread tools and
+`subspace_set_issue_subscription` for agents. The issue and decision reads
+behind the inspector use the existing calls, so what they read joins the
+search cache as any other issue or decision read does.
 
 ## Connect and sign in
 
@@ -569,12 +690,14 @@ Run the portable fixture checks with:
 
 ```bash
 python3 -I scripts/test-subspace-api-test-server.py
+python3 -I scripts/test-subspace-api-fixture-notifications.py
 ```
 
-When the API checkout is available, add
-`--openapi /path/to/api/docs/openapi/subspace-api.v1.json` to verify nested
-response property names, types, enum values, UUIDs and dates against the source
-contract with no third-party Python packages.
+The second file holds the notification and issue-following checks and shares
+the first file's server and request helpers. When the API checkout is
+available, add `--openapi /path/to/api/docs/openapi/subspace-api.v1.json` to
+the first to verify nested response property names, types, enum values, UUIDs
+and dates against the source contract with no third-party Python packages.
 
 These checks cover HTTP authentication, camelCase wire shapes, discovery,
 filters, groups and continuation, detail, relations, activity, root/reply

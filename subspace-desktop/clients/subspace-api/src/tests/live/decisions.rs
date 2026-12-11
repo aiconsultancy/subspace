@@ -2,16 +2,12 @@
 //! opens the stream again after a drop and stops when refused.
 use std::time::Duration;
 
-use super::server::{Peer, Server};
+use super::server::Server;
 use super::{client, connect, sse};
 use crate::decision_updates::{DecisionAction, DecisionUpdate, DecisionUpdates};
 use crate::live::{LiveError, Record};
 
-const HINT: &str = r#"{"decisionId":"00000000-0000-0000-0000-0000000000d1","projectId":"00000000-0000-0000-0000-0000000000f1","identifier":"D-0042","action":"comment.created","actorType":"agent"}"#;
-
-fn decision_hint(peer: &mut Peer, data: &str) {
-    peer.chunk(format!("event: decisionChanged\ndata: {data}\n\n").as_bytes());
-}
+pub(super) const HINT: &str = r#"{"decisionId":"00000000-0000-0000-0000-0000000000d1","projectId":"00000000-0000-0000-0000-0000000000f1","identifier":"D-0042","action":"comment.created","actorType":"agent"}"#;
 
 async fn next(updates: &mut DecisionUpdates) -> Option<DecisionUpdate> {
     tokio::time::timeout(Duration::from_secs(15), updates.next())
@@ -25,12 +21,9 @@ async fn a_decision_hint_reads_as_a_typed_record() {
     let mut stream = connect(&server).await.unwrap();
     let mut peer = server.peer();
     peer.ready();
-    decision_hint(&mut peer, HINT);
-    decision_hint(
-        &mut peer,
-        &HINT.replace("comment.created", "decision.archived"),
-    );
-    decision_hint(&mut peer, r#"{"identifier":"D-0042"}"#);
+    peer.decision_hint(HINT);
+    peer.decision_hint(&HINT.replace("comment.created", "decision.archived"));
+    peer.decision_hint(r#"{"identifier":"D-0042"}"#);
     assert!(matches!(stream.next().await, Ok(Record::Ready)));
     let Ok(Record::DecisionChanged(hint)) = stream.next().await else {
         panic!("expected a decision hint");
@@ -55,7 +48,7 @@ async fn the_follower_forwards_hints_and_resumes_after_a_drop() {
     assert_eq!(peer.seen.path, "/api/v1/updates?project=SUB");
     peer.ready();
     peer.changed("SUB-1", 2);
-    decision_hint(&mut peer, HINT);
+    peer.decision_hint(HINT);
     let Some(DecisionUpdate::Changed(hint)) = next(&mut updates).await else {
         panic!("expected the hint");
     };

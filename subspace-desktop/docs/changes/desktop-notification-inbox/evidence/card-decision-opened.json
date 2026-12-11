@@ -1,0 +1,34 @@
+{
+  "title": "Enter opens the decision in Decisions",
+  "description": "Through the decisions contract.",
+  "panels": [
+    {
+      "image": "inbox-decision-opened.png",
+      "callouts": [
+        {
+          "kind": "number",
+          "at": [
+            801,
+            60
+          ],
+          "number": 1,
+          "placement": "overlay",
+          "color": "#f9d34b",
+          "label": "Decisions Space shown, above"
+        },
+        {
+          "kind": "number",
+          "at": [
+            630,
+            61
+          ],
+          "number": 2,
+          "placement": "overlay",
+          "color": "#f9d34b",
+          "label": "The decision opened in its own tab"
+        }
+      ]
+    }
+  ],
+  "background": "#1b1a17"
+}

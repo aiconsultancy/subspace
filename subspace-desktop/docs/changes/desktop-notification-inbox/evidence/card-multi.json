@@ -1,0 +1,45 @@
+{
+  "title": "Several notifications selected",
+  "description": "Shift+j twice from the first row.",
+  "panels": [
+    {
+      "image": "inbox-multi-selection.png",
+      "callouts": [
+        {
+          "kind": "number",
+          "at": [
+            900,
+            258
+          ],
+          "number": 1,
+          "placement": "overlay",
+          "color": "#f9d34b",
+          "label": "Ticked rows are chosen (Shift+j twice)"
+        },
+        {
+          "kind": "number",
+          "at": [
+            900,
+            360
+          ],
+          "number": 2,
+          "placement": "overlay",
+          "color": "#f9d34b",
+          "label": "The focused row: an even ring, no side stripe"
+        },
+        {
+          "kind": "number",
+          "at": [
+            1460,
+            940
+          ],
+          "number": 3,
+          "placement": "overlay",
+          "color": "#f9d34b",
+          "label": "Mark read, Mark unread and Clear selection"
+        }
+      ]
+    }
+  ],
+  "background": "#1b1a17"
+}

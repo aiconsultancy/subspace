@@ -32,6 +32,7 @@ pub mod mentions;
 pub mod model;
 mod native;
 pub mod nett;
+pub mod notifications;
 mod opencode_pairing;
 mod pacing;
 pub mod pairing;

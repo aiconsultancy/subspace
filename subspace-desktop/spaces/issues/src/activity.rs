@@ -13,12 +13,12 @@ use subspace_framework::dashboard::{ListState, Row, RowMenu};
 
 use crate::Issues;
 use crate::model::ProjectScope;
+use crate::navigator::Pane;
 use crate::requests::Request;
 use rows::{Entry, Intent};
 
 #[derive(Default)]
 pub(crate) struct Feed {
-    pub(crate) visible: bool,
     pub(crate) list: ListState,
     query: Option<ActivityQuery>,
     rows: HashMap<SharedString, Entry>,
@@ -27,10 +27,6 @@ pub(crate) struct Feed {
 }
 
 impl Feed {
-    fn open(&mut self) {
-        self.visible = true;
-    }
-
     pub(crate) fn clear(&mut self) {
         self.query = None;
         self.drop_content();
@@ -56,9 +52,6 @@ impl Feed {
     }
 
     fn apply(&mut self, shown: Option<&ActivitySnapshot>) {
-        if !self.visible {
-            return;
-        }
         self.loading =
             shown.is_none_or(|view| view.trackers().loading() || view.recent().loading());
         self.refreshed =
@@ -150,14 +143,14 @@ impl Feed {
 impl Issues {
     pub(crate) fn open_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel_search_fallback();
-        self.activity.open();
+        self.pane = Pane::Activity;
         self.focus_list(window, cx);
         self.read_activity(false, cx);
     }
 
     pub(crate) fn read_visible(&mut self, cx: &mut Context<Self>) {
         crate::initiative::clear_empty_scope(self);
-        if self.activity.visible {
+        if matches!(self.pane, Pane::Activity) {
             self.read_activity(false, cx);
         } else {
             self.read_list(cx);
@@ -178,7 +171,7 @@ impl Issues {
     }
 
     pub(crate) fn follow_activity(&mut self, hub: &HubSnapshot) {
-        if crate::initiative::no_initiative_projects(self) {
+        if !matches!(self.pane, Pane::Activity) || crate::initiative::no_initiative_projects(self) {
             return;
         }
         let shown = hub.activity().filter(|view| {

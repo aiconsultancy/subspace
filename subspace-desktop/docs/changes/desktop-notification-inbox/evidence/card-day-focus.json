@@ -1,0 +1,34 @@
+{
+  "title": "A day heading by keyboard",
+  "description": "Tab twice from the Space reaches Yesterday; Enter folds it.",
+  "panels": [
+    {
+      "image": "inbox-day-folded.png",
+      "callouts": [
+        {
+          "kind": "number",
+          "at": [
+            1180,
+            753
+          ],
+          "number": 1,
+          "placement": "overlay",
+          "color": "#f9d34b",
+          "label": "Keyboard focus: an even accent ring, inset like a row"
+        },
+        {
+          "kind": "number",
+          "at": [
+            470,
+            753
+          ],
+          "number": 2,
+          "placement": "overlay",
+          "color": "#f9d34b",
+          "label": "Enter folded it: the chevron points right"
+        }
+      ]
+    }
+  ],
+  "background": "#1b1a17"
+}

@@ -6,7 +6,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled, div, px,
 };
 use subspace_dashboard::action::{Intent, action_button, icon_button};
-use subspace_dashboard::{Toast, ToastTone, Tokens, links};
+use subspace_dashboard::{Toast, ToastAction, ToastTone, Tokens, links};
 use subspace_lucide::IconName;
 
 use super::{SubspaceApp, about_dialog::update_panel::UpdateNotice};
@@ -114,22 +114,46 @@ impl SubspaceApp {
         cx.notify();
     }
 
+    /// The toast's one command: an update's, the board's action, such as
+    /// Undo, or a safe link.
     fn toast_link(
         shown: &ShownToast,
         tokens: &Tokens,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let id = shown.id;
-        if let Some(notice) = shown.update.clone() {
-            return Some(
-                action_button(("toast-link", id), Intent::Quiet, None, notice.label())
-                    .compact()
-                    .on_click(cx.listener(move |app, _, window, cx| {
-                        notice.activate(app, window, cx);
-                    }))
-                    .into_any_element(),
-            );
-        }
+        let update = shown
+            .update
+            .clone()
+            .map(|notice| Self::update_command(id, notice, cx));
+        update
+            .or_else(|| {
+                (shown.toast.action.clone()).map(|action| Self::action_command(id, action, cx))
+            })
+            .or_else(|| Self::safe_link(shown, tokens))
+    }
+
+    fn update_command(id: u64, notice: UpdateNotice, cx: &mut Context<Self>) -> AnyElement {
+        action_button(("toast-link", id), Intent::Quiet, None, notice.label())
+            .compact()
+            .on_click(cx.listener(move |app, _, window, cx| {
+                notice.activate(app, window, cx);
+            }))
+            .into_any_element()
+    }
+
+    /// The board's action runs, and the toast it answers goes.
+    fn action_command(id: u64, action: ToastAction, cx: &mut Context<Self>) -> AnyElement {
+        action_button(("toast-action", id), Intent::Quiet, None, action.label)
+            .compact()
+            .on_click(cx.listener(move |app, _, window, cx| {
+                (action.run)(window, cx);
+                app.dismiss_toast(id, cx);
+            }))
+            .into_any_element()
+    }
+
+    fn safe_link(shown: &ShownToast, tokens: &Tokens) -> Option<AnyElement> {
         let link = shown.toast.link.as_ref()?;
         if !link_is_safe(&link.href) {
             return None;
@@ -137,7 +161,7 @@ impl SubspaceApp {
         let href = link.href.clone();
         Some(
             div()
-                .id(("toast-link", id))
+                .id(("toast-link", shown.id))
                 .text_color(tokens.accent)
                 .cursor_pointer()
                 .child(link.label.clone())

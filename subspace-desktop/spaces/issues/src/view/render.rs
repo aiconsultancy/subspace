@@ -1,6 +1,7 @@
 use super::shell::{self, Head};
 use super::{Issues, Tokens, body_element, issue};
 use crate::keys;
+use crate::navigator::Pane;
 use gpui_kit::component::v_flex;
 use gpui_kit::{
     AnyElement, Context, InteractiveElement as _, IntoElement, KeyContext, ParentElement as _,
@@ -37,7 +38,7 @@ fn content(issues: &mut Issues, window: &mut Window, cx: &mut Context<Issues>) -
 
     let body = scope::body(&issues.access, &issues.listing);
     let list_inspector_visible = matches!(body, Body::List)
-        && !issues.activity.visible
+        && matches!(issues.pane, Pane::List)
         && issues.issue_view.snapshot.is_none()
         && issues.shown_docks(&tokens, cx).inspector;
     issues.sync_peek(list_inspector_visible, cx);
@@ -83,6 +84,10 @@ fn list_workspace(
         let state = no_projects_state(issues, tokens, cx);
         return shell::list(issues, state, head, cx);
     }
+    if head == Head::Inbox {
+        let inbox = super::inbox::list(issues, window, cx);
+        return shell::list(issues, inbox, Head::Inbox, cx);
+    }
     if head == Head::Activity {
         let feed = div()
             .flex_1()
@@ -97,7 +102,9 @@ fn list_workspace(
 }
 
 fn list_head(issues: &Issues, body: &Body) -> Head {
-    if issues.activity.visible && issues.is_ready() {
+    if matches!(issues.pane, Pane::Inbox) && issues.is_ready() {
+        Head::Inbox
+    } else if matches!(issues.pane, Pane::Activity) && issues.is_ready() {
         Head::Activity
     } else if body.controls()
         || (crate::initiative::no_initiative_projects(issues) && issues.is_ready())

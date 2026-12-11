@@ -7,7 +7,7 @@ use std::time::Instant;
 use gpui_kit::component::input::InputState;
 use gpui_kit::{AppContext as _, Context, SharedString, Window};
 use subspace_api_client::model::IssueListItem;
-use subspace_framework::dashboard::{ListState, prefs};
+use subspace_framework::dashboard::{ListState, Tokens, prefs, workspace};
 
 use crate::Issues;
 use crate::lines::{self, Folds, Line};
@@ -42,7 +42,9 @@ pub(crate) fn new(window: &mut Window, cx: &mut Context<Issues>) -> Issues {
         weak: cx.entity().downgrade(),
         focus: cx.focus_handle(),
         list: ListState::default(),
+        pane: Default::default(),
         activity: Default::default(),
+        inbox: crate::inbox::Inbox::new(cx),
         issue_view: Default::default(),
         media: Default::default(),
         decision: None,
@@ -83,9 +85,7 @@ pub(crate) fn new(window: &mut Window, cx: &mut Context<Issues>) -> Issues {
         menu: None,
         docks: crate::docks::saved(cx),
         width: f32::default(),
-        text_edge: subspace_framework::dashboard::workspace::text_edge(
-            &subspace_framework::dashboard::Tokens::current(cx),
-        ),
+        text_edge: workspace::text_edge(&Tokens::current(cx)),
         _search_task: None,
         _subscriptions: vec![typing, initiative_changes],
     }
@@ -175,10 +175,10 @@ impl Issues {
     }
 
     pub(crate) fn set_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
-        let leaving_activity = std::mem::take(&mut self.activity.visible);
+        let leaving = !matches!(std::mem::take(&mut self.pane), crate::navigator::Pane::List);
         if self.tab == tab {
             self.cancel_search_fallback();
-            if leaving_activity {
+            if leaving {
                 self.read_list(cx);
             }
             return;

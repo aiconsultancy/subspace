@@ -11,6 +11,10 @@ use std::time::{Duration, Instant};
 
 use crate::Error;
 
+mod feature;
+
+pub use feature::Feature;
+
 /// Which service the Issues client talks to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Backend {
@@ -136,63 +140,6 @@ pub fn service_name() -> &'static str {
     match backend() {
         Backend::Subspace => "Subspace API",
         Backend::Nett => "NETT",
-    }
-}
-
-/// Features a backend may or may not serve. Subspace API serves them all.
-/// NETT is adding most of them, and says which it serves for the selected
-/// organisation; until it does, a NETT build leaves them out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Feature {
-    /// Initiatives with IRC channels, stakeholders and a fleet.
-    InitiativeChannels,
-    /// Temporary chat uploads for pastes and files in Channels.
-    ChatUploads,
-    /// Standalone issue attachments, and uploading comment images.
-    Attachments,
-    /// Moving an issue to another project with a preview.
-    IssueMoves,
-    /// NETT records each move confirmation under its plan token, so an
-    /// identical confirmation after a lost reply replays the recorded
-    /// result instead of being refused.
-    IssueMoveReplay,
-    /// Repository mapping, the reverse lookup and deployment statuses. The
-    /// desktop does not use NETT's yet.
-    Repositories,
-    /// The issue update stream.
-    Updates,
-}
-
-impl Feature {
-    const ALL: [Self; 7] = [
-        Self::InitiativeChannels,
-        Self::ChatUploads,
-        Self::Attachments,
-        Self::IssueMoves,
-        Self::IssueMoveReplay,
-        Self::Repositories,
-        Self::Updates,
-    ];
-
-    /// The name NETT uses for the feature in its capability list.
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            Self::InitiativeChannels => "initiativeChannels",
-            Self::ChatUploads => "chatUploads",
-            Self::Attachments => "attachments",
-            Self::IssueMoves => "issueMoves",
-            Self::IssueMoveReplay => "issueMoveReplay",
-            Self::Repositories => "repositories",
-            Self::Updates => "updates",
-        }
-    }
-
-    fn bit(self) -> u8 {
-        1 << Self::ALL
-            .iter()
-            .position(|feature| *feature == self)
-            .unwrap_or(0)
     }
 }
 
@@ -357,6 +304,8 @@ pub struct Capabilities {
     pub standalone_attachments: bool,
     /// Changes made elsewhere arrive over the issue update stream.
     pub live_updates: bool,
+    /// The notification inbox in Issues, with its badge.
+    pub notifications: bool,
 }
 
 impl Capabilities {
@@ -371,6 +320,7 @@ impl Capabilities {
         issue_parent_search: false,
         standalone_attachments: false,
         live_updates: false,
+        notifications: false,
     };
 
     /// What `backend` offers: everything for Subspace API, and for NETT what
@@ -396,6 +346,7 @@ impl Capabilities {
             issue_parent_search: subspace,
             standalone_attachments: serves(Feature::Attachments),
             live_updates: serves(Feature::Updates),
+            notifications: serves(Feature::NotificationInbox),
         }
     }
 }
@@ -485,6 +436,7 @@ mod tests {
     fn nett_offers_only_what_it_says_it_serves_for_each_organisation() {
         let subspace = Capabilities::of(Backend::Subspace);
         assert!(subspace.chat_uploads && subspace.initiative_channels && subspace.issue_summaries);
+        assert!(subspace.notifications && !Capabilities::NONE.notifications);
         let origin = "http://127.0.0.1:1/api";
         let served = parse_features(&[
             "chatUploads".into(),
@@ -504,14 +456,22 @@ mod tests {
         assert!(a.chat_uploads && a.initiative_channels && !a.captain_notices);
         assert!(!a.issue_moves && !a.issue_summaries && !a.issue_owners && !a.live_updates);
         assert!(!a.standalone_attachments && subspace.standalone_attachments);
+        assert!(
+            !a.notifications,
+            "NETT's unread notifications are not the inbox"
+        );
         record_served(
             origin,
             "org-c",
             1,
-            &parse_features(&["updates".into(), "attachments".into()]),
+            &parse_features(&[
+                "updates".into(),
+                "attachments".into(),
+                "notificationInbox".into(),
+            ]),
         );
         let c = Capabilities::with(Backend::Nett, scope("org-c"));
-        assert!(c.live_updates && c.standalone_attachments);
+        assert!(c.live_updates && c.standalone_attachments && c.notifications);
         let b = Capabilities::with(Backend::Nett, scope("org-b"));
         assert!(!b.chat_uploads && !b.initiative_channels);
         assert!(!nett_serves(origin, None, 1, Feature::ChatUploads));

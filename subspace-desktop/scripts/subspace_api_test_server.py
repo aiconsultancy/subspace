@@ -22,6 +22,7 @@ from subspace_api_fixture_attachments import (
 )
 from subspace_api_fixture_decision_comments import decision_comments, seed_conversation
 from subspace_api_fixture_http import Problem, instant, number, page
+from subspace_api_fixture_notifications import NotificationStore, notification_route
 from subspace_api_fixture_parents import parent_candidates
 
 STATE_TYPES = ('triage', 'backlog', 'unstarted', 'started', 'completed', 'canceled', 'duplicate')
@@ -1535,6 +1536,9 @@ class FixtureServer(ThreadingHTTPServer):
             self.approval_document = self.seed_document_approval()
         if decision_scenario == 'named-approval-group':
             self.seed_named_approval_group()
+        self.notifications = NotificationStore(
+            dict(grace=GRACE, orbit=AGENT), self.fixture.issues,
+            [row for row, _ in self.fixture.decisions.values()][:3])
         self.fixture.decision_revisions = {}
         self.fixture.decision_conflicts = set()
         for row, detail in self.fixture.decisions.values():
@@ -1827,6 +1831,9 @@ class Handler(AttachmentHandler, BaseHTTPRequestHandler):
         write_route = issue_write_route(self, method, path, query)
         if write_route is not None:
             return write_route
+        notifications = notification_route(self, method, path, query)
+        if notifications is not None:
+            return notifications
         chat = self.chat_route(method, path)
         if chat is not None:
             return chat
@@ -2070,7 +2077,7 @@ class Handler(AttachmentHandler, BaseHTTPRequestHandler):
             if row['identifier'] == 'SUB-1' and self.server.change_after is not None:
                 seconds, self.server.change_after = self.server.change_after, None
                 self.server.change_later(seconds)
-            return 200, fixture.detail(row)
+            return 200, dict(fixture.detail(row), subscription=self.server.notifications.subscription(row['id']))
         if method == 'GET' and suffix == '/pull-requests':
             if not fixture.pull_requests_available:
                 raise Problem(404, 'Route not found.')

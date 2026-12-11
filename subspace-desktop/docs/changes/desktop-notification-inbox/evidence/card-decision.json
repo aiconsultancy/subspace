@@ -1,0 +1,33 @@
+{
+  "title": "A decision notification selected",
+  "panels": [
+    {
+      "image": "inbox-decision.png",
+      "callouts": [
+        {
+          "kind": "number",
+          "at": [
+            1420,
+            61
+          ],
+          "number": 1,
+          "placement": "overlay",
+          "color": "#f9d34b",
+          "label": "Open, or double-click or Enter"
+        },
+        {
+          "kind": "number",
+          "at": [
+            1360,
+            369
+          ],
+          "number": 2,
+          "placement": "overlay",
+          "color": "#f9d34b",
+          "label": "The decision's status and linked issue"
+        }
+      ]
+    }
+  ],
+  "background": "#1b1a17"
+}

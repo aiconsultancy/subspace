@@ -24,7 +24,7 @@ const PULL_REQUESTS: &str = "/api/v1/issues/SUB-1/pull-requests";
 
 /// What the loopback API serves; the test moves it as another person would.
 #[derive(Default)]
-struct Shown {
+pub(super) struct Shown {
     version: AtomicI64,
     comments: AtomicI64,
     files: AtomicI64,
@@ -41,7 +41,7 @@ struct Shown {
 }
 
 impl Shown {
-    fn new() -> Arc<Self> {
+    pub(super) fn new() -> Arc<Self> {
         let shown = Self::default();
         shown.version.store(1, Ordering::SeqCst);
         *shown.title.lock().unwrap() = "A fixture issue".into();
@@ -126,7 +126,7 @@ impl Shown {
 
 /// A live hub with the open issue and the list shown, after the stream's
 /// resync has settled.
-fn live(shown: &Arc<Shown>) -> (Server, Hub, super::server::Peer) {
+pub(super) fn live(shown: &Arc<Shown>) -> (Server, Hub, super::server::Peer) {
     let answer = shown.clone();
     let server = Server::new(move |seen| answer.answer(seen));
     let hub = hub(&server);

@@ -1,11 +1,11 @@
 use subspace_framework::dashboard::menu::MenuOption;
 use subspace_framework::lucide::IconName;
 
-use super::{Entry, View, initiatives, projects, views};
+use super::{Entry, Pane, View, initiatives, projects, views};
 use crate::model::{ProjectScope, Tab};
 
 fn selected_views(current: View) -> Vec<&'static str> {
-    views(current, None)
+    views(current, None, true)
         .into_iter()
         .filter(|entry| entry.selected)
         .map(|entry| entry.view.label())
@@ -14,7 +14,7 @@ fn selected_views(current: View) -> Vec<&'static str> {
 
 #[test]
 fn the_views_keep_their_order_and_the_current_one_is_selected() {
-    let labels: Vec<_> = views(View::Tab(Tab::Active), None)
+    let labels: Vec<_> = views(View::Tab(Tab::Active), None, false)
         .into_iter()
         .map(|entry| entry.view.label())
         .collect();
@@ -22,6 +22,10 @@ fn the_views_keep_their_order_and_the_current_one_is_selected() {
         labels,
         ["My issues", "Active", "Backlog", "All issues", "Activity"]
     );
+    let with_inbox = views(View::Inbox, None, true);
+    assert_eq!(with_inbox[0].view, View::Inbox);
+    assert_eq!(with_inbox.len(), 6);
+    assert_eq!(selected_views(View::Inbox), ["Inbox"]);
     assert_eq!(crate::model::tab_icon(Tab::Backlog), IconName::CircleDashed);
     assert_eq!(selected_views(View::Tab(Tab::Active)), ["Active"]);
     assert_eq!(selected_views(View::Tab(Tab::All)), ["All issues"]);
@@ -29,31 +33,33 @@ fn the_views_keep_their_order_and_the_current_one_is_selected() {
 }
 
 #[test]
-fn the_activity_feed_covers_the_chosen_tab() {
-    assert_eq!(View::current(Tab::Backlog, false), View::Tab(Tab::Backlog));
-    assert_eq!(View::current(Tab::Backlog, true), View::Activity);
+fn the_activity_feed_and_the_inbox_cover_the_chosen_tab() {
+    assert_eq!(Pane::List.view(Tab::Backlog), View::Tab(Tab::Backlog));
+    assert_eq!(Pane::Activity.view(Tab::Backlog), View::Activity);
+    assert_eq!(Pane::Inbox.view(Tab::Backlog), View::Inbox);
 }
 
 #[test]
 fn only_my_issues_carries_a_count() {
-    let counted = views(View::Tab(Tab::Active), Some(3));
+    let counted = views(View::Tab(Tab::Active), Some(3), false);
     let counts: Vec<_> = counted.iter().map(|entry| entry.count.as_deref()).collect();
     assert_eq!(counts, [Some("3"), None, None, None, None]);
     assert!(
-        views(View::Tab(Tab::MyIssues), None)
+        views(View::Tab(Tab::MyIssues), None, false)
             .iter()
             .all(|entry| entry.count.is_none()),
         "no count before it is read"
     );
-    let zero = views(View::Activity, Some(0));
+    let zero = views(View::Activity, Some(0), false);
     assert_eq!(zero[0].count.as_deref(), Some("0"));
 }
 
 #[test]
 fn a_view_reads_back_from_its_key() {
-    for view in View::ALL {
+    for view in View::offered(true) {
         assert_eq!(View::from_key(view.key()), Some(view));
     }
+    assert_eq!(View::Inbox.key(), "inbox");
     assert_eq!(View::Activity.key(), "activity");
     assert_eq!(View::Tab(Tab::MyIssues).key(), "my-issues");
     assert_eq!(View::from_key("elsewhere"), None);

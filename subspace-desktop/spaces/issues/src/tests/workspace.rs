@@ -15,6 +15,7 @@ use super::{
 };
 use crate::Issues;
 use crate::model::{SubIssues, Tab};
+use crate::navigator::Pane;
 use crate::view::lanes::{OPEN_ROW_ID, lead_id};
 
 fn click(cx: &mut VisualTestContext, id: &str) {
@@ -48,12 +49,12 @@ fn navigator_rows_choose_the_view_and_show_the_current_one(cx: &mut TestAppConte
         Some("Issues")
     );
     click(cx, "issues-nav-view:activity");
-    cx.update(|_, cx| assert!(board.read(cx).activity.visible));
+    cx.update(|_, cx| assert_eq!(board.read(cx).pane, Pane::Activity));
     assert!(!has(cx, "issues-peek"), "the feed has no peek");
     click(cx, "issues-nav-view:all");
     cx.update(|_, cx| {
         let board = board.read(cx);
-        assert!(!board.activity.visible);
+        assert_eq!(board.pane, Pane::List);
         assert_eq!(board.tab, Tab::All);
     });
 }

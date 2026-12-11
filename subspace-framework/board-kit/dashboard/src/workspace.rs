@@ -27,6 +27,10 @@ mod navigator_position_tests;
 pub mod navigator_title;
 #[cfg(test)]
 mod navigator_title_tests;
+mod notification_group;
+mod notification_row;
+#[cfg(test)]
+mod notification_row_tests;
 mod pane;
 mod resize;
 mod row_order;
@@ -47,6 +51,8 @@ pub use inspector::{
     INSPECTOR_MAX_TABS, Inspector, InspectorTab, fact, fact_with_wide_label, section,
 };
 pub use navigator::{NavRow, Navigator, nav_section};
+pub use notification_group::NotificationGroup;
+pub use notification_row::{NotificationRow, Sender, notification_sender};
 pub use pane::{Pane, Toolbar, pane_head};
 pub use resize::{InspectorResize, NavigatorResize, inspector_width, navigator_width};
 

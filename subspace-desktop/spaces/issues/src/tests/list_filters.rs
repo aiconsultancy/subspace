@@ -147,7 +147,7 @@ fn list_fidelity_options_preserve_the_activity_layout(cx: &mut TestAppContext) {
         assert!(board.read(cx).group_count_after_name());
         assert!(board.read(cx).comfortable_rows());
     });
-    board.update(cx, |board, _| board.activity.visible = true);
+    board.update(cx, |board, _| board.pane = crate::navigator::Pane::Activity);
     cx.update(|_, cx| {
         assert_eq!(board.read(cx).list_side_inset(), Some(edge));
         assert!(!board.read(cx).group_count_after_name());

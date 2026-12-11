@@ -8,6 +8,7 @@ mod debug;
 mod decision;
 mod initiative;
 mod media;
+mod notification;
 mod person;
 mod project;
 pub use decision::{
@@ -20,6 +21,10 @@ pub use decision::{
 pub use initiative::{Fleet, FleetAgent, FleetShip, MemberInitiative};
 pub use media::IssueMedia;
 pub(crate) use media::MediaBinding;
+pub use notification::{
+    Actor, IssueSubscription, Notification, NotificationFilter, NotificationFrom, NotificationType,
+    UnreadCounts, UnreadGroup, important,
+};
 pub use person::{Agent, Me, Person, ScopedAccess};
 pub use project::{Project, ProjectAccess};
 mod pull_request;
@@ -154,6 +159,10 @@ pub struct IssueDetail {
     pub relations: Option<Page<Relation>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub human_approval: Option<HumanApprovalStatus>,
+    /// Whether the person follows the issue; `None` from a service that
+    /// does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subscription: Option<IssueSubscription>,
 }
 
 #[derive(Clone, Deserialize, serde::Serialize)]

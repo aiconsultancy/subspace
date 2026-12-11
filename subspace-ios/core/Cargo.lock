@@ -2726,6 +2726,7 @@ dependencies = [
 name = "subspace-issues-core"
 version = "0.15.0"
 dependencies = [
+ "chrono",
  "subspace-api-client",
 ]
 

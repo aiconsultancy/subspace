@@ -36,6 +36,7 @@ impl Issues {
             }
         }
         self.pull_snapshot(cx);
+        self.watch_inbox(cx);
     }
 
     fn attach(&mut self, link: Option<Link>, cx: &mut Context<Self>) {
@@ -50,6 +51,7 @@ impl Issues {
         // the shell has just named the view it came from.
         self.back.closed();
         self.activity.clear();
+        self.attach_inbox(link.clone(), cx);
         self.hub_id = link.as_ref().map(|link| link.id);
         self.hub = link.map(|link| link.hub);
         self.seen = None;
@@ -132,7 +134,7 @@ impl Issues {
             self.request(Request::ReloadProjects, cx);
             return;
         }
-        if self.activity.visible {
+        if matches!(self.pane, crate::navigator::Pane::Activity) {
             return self.read_activity(true, cx);
         }
         if self.is_ready() {

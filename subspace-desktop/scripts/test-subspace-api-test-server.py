@@ -29,7 +29,9 @@ DETAIL_FIELDS = set('archivedBy canceledAt children completedAt createdBy descri
                     'relations startedAt subscription todos'.split())
 
 
-class FixtureTests(unittest.TestCase):
+class FixtureCase(unittest.TestCase):
+    """Starts a fixture server for each test and holds the request helpers the fixture tests share."""
+
     def setUp(self):
         self.server = FIXTURE.FixtureServer(0, 'fixture-access')
         self.worker = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -61,6 +63,8 @@ class FixtureTests(unittest.TestCase):
         self.assertEqual(headers['X-Correlation-Id'], 'fixture')
         return value
 
+
+class FixtureTests(FixtureCase):
     def updates(self, *projects):
         query = urlencode([('project', key) for key in projects])
         headers = {'Authorization': 'Bearer fixture-access', 'Accept': 'text/event-stream'}
@@ -890,6 +894,9 @@ def schema_shape(schema, schemas):
         return dict(type='object', properties=properties)
     if 'oneOf' in schema:
         return dict(schema_shape(schema['oneOf'][0], schemas), nullable=schema.get('nullable', False))
+    if 'anyOf' in schema:
+        options = [option for option in schema['anyOf'] if option.get('type') != 'null']
+        return dict(schema_shape(options[0], schemas), nullable=len(options) < len(schema['anyOf']))
     return schema
 
 
@@ -919,7 +926,7 @@ def check_scalar(value, shape):
     assert isinstance(value, types[shape['type']]), value
     if shape['type'] in ('integer', 'number'):
         assert not isinstance(value, bool), value
-    if shape.get('format') == 'guid':
+    if shape.get('format') in ('guid', 'uuid'):
         assert str(uuid.UUID(value)) == value, value
     if shape.get('format') == 'date-time':
         assert datetime.fromisoformat(value.replace('Z', '+00:00')).tzinfo is not None, value
@@ -937,6 +944,8 @@ def openapi_response_shapes(self):
              ('/issues/SUB-1/relations', '/issues/{issueRef}/relations'),
              ('/issues/SUB-1/activity', '/issues/{issueRef}/activity'),
              ('/issues/SUB-1/comments', '/issues/{issueRef}/comments')]
+    cases += [('/notifications?limit=25', '/notifications'), ('/notifications/unread-counts',
+              '/notifications/unread-counts')]
     root = self.get('/issues/SUB-1/comments')['items'][0]['id']
     cases.append((f'/issues/SUB-1/comments/{root}/replies', '/issues/{issueRef}/comments/{rootId}/replies'))
     for actual, template in cases:
@@ -947,7 +956,11 @@ def openapi_response_shapes(self):
     self.assertEqual(status, 201)
     check_shape(posted, response['content']['application/json']['schema'], contract['components']['schemas'])
 
+    notification = self.get('/notifications?limit=1')['items'][0]['id']
     for method, path, template, payload, code in [
+        ('post', f'/notifications/{notification}/read', '/notifications/{notificationId}/read', {}, '200'),
+        ('post', '/notifications/read-all', '/notifications/read-all', {'from': 'agents'}, '200'),
+        ('put', '/issues/SUB-2/subscription', '/issues/{reference}/subscription', {'subscribed': True}, '200'),
         ('post', '/issues', '/issues', dict(projectId=FIXTURE.uid('SUB'), title='OpenAPI create', summary='Check the create contract so integrations send valid issues.'), '201'),
         ('patch', '/issues/SUB-2', '/issues/{issueRef}', dict(version=1, description='OpenAPI edit'), '200'),
     ]:

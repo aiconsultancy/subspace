@@ -11,6 +11,7 @@ mod editing;
 mod filter_menu;
 #[cfg(debug_assertions)]
 mod fixture;
+mod inbox;
 mod initiative;
 mod keys;
 mod lines;
@@ -55,6 +56,7 @@ use subspace_framework::lucide::IconName;
 
 use crate::lines::Folds;
 use crate::model::{ProjectScope, SubIssues, Tab};
+use crate::navigator::Pane;
 use crate::requests::Request;
 use subspace_issues_core::scope::Access;
 
@@ -74,7 +76,11 @@ pub struct Issues {
     weak: WeakEntity<Self>,
     focus: FocusHandle,
     list: ListState,
+    /// What fills the pane: the issue list, the activity feed or the Inbox.
+    pane: navigator::Pane,
     activity: activity::Feed,
+    /// The signed-in person's notifications, where the service has them.
+    inbox: inbox::Inbox,
     issue_view: detail::IssueView,
     /// The fixed Subspace API scope id.
     profile: String,
@@ -278,6 +284,7 @@ impl Dashboard for Issues {
 
     fn bind_keys(cx: &mut App) {
         keys::bind(cx);
+        inbox::keys::bind(cx);
         editing::view::bind(cx);
         media::bind_keys(cx);
     }
@@ -305,6 +312,7 @@ impl Dashboard for Issues {
         self.restore_editor_issue(cx);
         self.restore_selection();
         self.read_if_stale(cx);
+        self.follow_inbox(cx);
         self.start_polling(cx);
     }
 
@@ -342,6 +350,13 @@ impl Dashboard for Issues {
         Some(self.status_line(std::time::Instant::now()).into())
     }
 
+    /// The title bar's badge: the Inbox's important unread notifications.
+    fn badge(&self, _cx: &App) -> Option<SharedString> {
+        let important = self.inbox.important();
+        (important > 0 && self.inbox.available())
+            .then(|| subspace_framework::dashboard::badge::count_label(important))
+    }
+
     fn docks(&self, cx: &App) -> SpaceDocks {
         self.space_docks(cx)
     }
@@ -354,8 +369,12 @@ impl Dashboard for Issues {
         if self.issue_editor_busy() {
             return true;
         }
-        if self.issue_view.snapshot.is_none() && self.activity.visible {
-            return self.activity.busy();
+        if self.issue_view.snapshot.is_none() {
+            match self.pane {
+                Pane::Activity => return self.activity.busy(),
+                Pane::Inbox => return self.inbox.loading,
+                Pane::List => {}
+            }
         }
         self.issue_view.snapshot.as_ref().map_or(
             *self.listing.status() == subspace_issues_core::listing::Status::Loading,
@@ -399,7 +418,7 @@ impl Dashboard for Issues {
     }
 
     fn keys(&self) -> &'static [KeyHelp] {
-        keys::HELP
+        keys::help(self.inbox.available())
     }
 
     fn reload(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
@@ -407,10 +426,12 @@ impl Dashboard for Issues {
         initiative::refresh(self, cx);
         if self.issue_view.snapshot.is_some() {
             self.reload_detail(cx);
-        } else if self.activity.visible {
-            self.read_activity(true, cx);
-        } else {
-            self.reload_list(cx);
+            return;
+        }
+        match self.pane {
+            Pane::Activity => self.read_activity(true, cx),
+            Pane::Inbox => self.refresh_inbox(cx),
+            Pane::List => self.reload_list(cx),
         }
     }
 }
@@ -422,19 +443,19 @@ impl ListDashboard for Issues {
     }
 
     fn group_count_after_name(&self) -> bool {
-        !self.activity.visible
+        !matches!(self.pane, Pane::Activity)
     }
 
     fn group_heading_matches_row(&self) -> bool {
-        !self.activity.visible
+        !matches!(self.pane, Pane::Activity)
     }
 
     fn comfortable_rows(&self) -> bool {
-        !self.activity.visible
+        !matches!(self.pane, Pane::Activity)
     }
 
     fn list(&self) -> &ListState {
-        if self.activity.visible {
+        if matches!(self.pane, Pane::Activity) {
             &self.activity.list
         } else {
             &self.list
@@ -442,7 +463,7 @@ impl ListDashboard for Issues {
     }
 
     fn list_mut(&mut self) -> &mut ListState {
-        if self.activity.visible {
+        if matches!(self.pane, Pane::Activity) {
             &mut self.activity.list
         } else {
             &mut self.list
@@ -455,14 +476,14 @@ impl ListDashboard for Issues {
     }
 
     fn row_leading(&self, row: &Row, cx: &App) -> Option<AnyElement> {
-        if self.activity.visible {
+        if matches!(self.pane, Pane::Activity) {
             return self.activity.leading(row, cx);
         }
         Some(view::lanes::leading(self, row, cx))
     }
 
     fn row_trailing(&self, row: &Row, cx: &App) -> Option<AnyElement> {
-        if self.activity.visible {
+        if matches!(self.pane, Pane::Activity) {
             return self.activity.trailing(row, cx);
         }
         view::lanes::trailing(self, row, cx)
@@ -473,7 +494,7 @@ impl ListDashboard for Issues {
     }
 
     fn row_accessible_label(&self, row: &Row, _cx: &App) -> SharedString {
-        if self.activity.visible {
+        if matches!(self.pane, Pane::Activity) {
             return self.activity.label(row);
         }
         view::row_label(self, row)
@@ -481,7 +502,7 @@ impl ListDashboard for Issues {
 
     /// The row menu opens the same page as a click or Enter.
     fn row_menu(&self, row: &Row) -> RowMenu {
-        if self.activity.visible {
+        if matches!(self.pane, Pane::Activity) {
             return self.activity.row_menu(row);
         }
         RowMenu {
@@ -549,7 +570,7 @@ impl ListDashboard for Issues {
     }
 
     fn on_activate(&mut self, key: &SharedString, cx: &mut Context<Self>) -> bool {
-        if self.activity.visible {
+        if matches!(self.pane, Pane::Activity) {
             self.activate_activity_row(key, cx);
             return true;
         }
@@ -560,11 +581,12 @@ impl ListDashboard for Issues {
     /// inspector's peek; a double click, Enter or the row's Open opens the
     /// page. Group headers, "more" lines and activity rows act on one click.
     fn activates_on_click(&self, row: &Row) -> bool {
-        self.activity.visible || !matches!(lines::line(&row.key), Some(lines::Line::Issue(_)))
+        matches!(self.pane, Pane::Activity)
+            || !matches!(lines::line(&row.key), Some(lines::Line::Issue(_)))
     }
 
     fn on_selection_changed(&mut self, selected: Option<SharedString>, cx: &mut Context<Self>) {
-        if !self.activity.visible {
+        if !matches!(self.pane, Pane::Activity) {
             self.load_more_near(selected, cx);
         }
     }

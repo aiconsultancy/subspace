@@ -44,6 +44,8 @@ pub(crate) mod terminal_fixture;
 mod terminal_tests;
 mod theme_designer;
 pub(crate) mod titlebar;
+#[cfg(test)]
+mod toast_tests;
 mod toasts;
 mod toolbar;
 mod window;

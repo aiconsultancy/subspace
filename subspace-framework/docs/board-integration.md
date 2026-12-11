@@ -295,7 +295,11 @@ its states: `workspace::Navigator`, `workspace::Toolbar`,
 - **What**: `modal` tells the shell a board menu or dialog is open, so shell
   and board keys stand down; `dismiss` closes it before the palette opens.
   `DashboardEvent::Toast` shows a short message (`Toast::info`, `Toast::error`,
-  with an optional https link).
+  with an optional https link, or an action such as Undo through
+  `Toast::action`, which stays up longer and closes when its button runs).
+  Build toasts with these constructors rather than a struct literal. An
+  action is `Send` and `Sync`, so it captures a weak entity handle rather
+  than an `Rc`.
 - **Use it when**: the board opens its own menu or dialog.
 - **Example**: `spaces/irc/src/lib.rs` (`modal`, `dismiss` for the join dialog).
 

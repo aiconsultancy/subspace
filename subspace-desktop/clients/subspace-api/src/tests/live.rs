@@ -3,6 +3,7 @@
 mod catalogue;
 mod decisions;
 mod during_load;
+mod hints;
 mod logging;
 mod refresh;
 mod scope;

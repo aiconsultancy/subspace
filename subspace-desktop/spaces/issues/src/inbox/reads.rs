@@ -1,0 +1,302 @@
+//! The Inbox's reads: the unread counts, pages of notifications, the
+//! records they are about and who sent them. Each runs off the UI thread
+//! with the hub's account, and an older reply gives way to a newer read.
+
+use std::collections::HashSet;
+use std::time::Instant;
+
+use gpui_kit::{AppContext as _, Context};
+use subspace_api_client::model::{Actor, Notification, NotificationFilter, Page, UnreadCounts};
+use subspace_api_client::{Error, PageRequest};
+use subspace_issues_core::inbox::{Counts, Rows};
+
+use super::{PAGE, Record, Target};
+use crate::Issues;
+
+/// When to read who sends notifications.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ActorsRead {
+    /// After a read of the list, when a listed row names a sender that no
+    /// read has named or failed to name yet, as after they joined.
+    Unknown,
+    /// On Reload.
+    Always,
+}
+
+/// The most notifications the service lists in one page.
+const MAX_PAGE: u32 = 200;
+
+/// Why the list is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PageRead {
+    /// The first page for filters just chosen.
+    Start,
+    /// Refresh: the listed rows again, the rows read here leaving Unread.
+    Refresh,
+    /// A hint from the update stream: the listed rows again, the rows read
+    /// here kept.
+    Follow,
+    /// Show more: the page after the listed rows.
+    More,
+}
+
+impl PageRead {
+    /// How many rows the read covers: a page to start or to show more; to
+    /// read the list again, every listed row in whole pages, so no loaded
+    /// page and no selection in it is lost.
+    fn wanted(self, listed: usize) -> u32 {
+        match self {
+            Self::Start | Self::More => PAGE,
+            Self::Refresh | Self::Follow => {
+                let listed = u32::try_from(listed).unwrap_or(u32::MAX);
+                listed.div_ceil(PAGE).max(1).saturating_mul(PAGE)
+            }
+        }
+    }
+
+    /// The first page to ask for, given how many rows the read covers and
+    /// where the next page starts.
+    fn request(self, wanted: u32, next: Option<&String>) -> PageRequest {
+        let mut page = PageRequest::default();
+        page.limit = wanted.min(MAX_PAGE);
+        page.cursor = (self == Self::More).then(|| next.cloned()).flatten();
+        page
+    }
+}
+
+/// Reads `wanted` rows from `page` on, following the service's cursors
+/// past its page size. Blocking: call it off the UI thread.
+fn read_range(
+    client: &subspace_api_client::Client,
+    (filter, unread_only): (&NotificationFilter, bool),
+    mut page: PageRequest,
+    wanted: u32,
+) -> Result<Page<Notification>, Error> {
+    let mut range = client.notifications(filter, unread_only, &page)?;
+    let read = |range: &Page<Notification>| u32::try_from(range.items.len()).unwrap_or(u32::MAX);
+    while read(&range) < wanted
+        && let Some(cursor) = range.next_cursor.take()
+    {
+        page.cursor = Some(cursor);
+        page.limit = (wanted - read(&range)).min(MAX_PAGE);
+        let next = client.notifications(filter, unread_only, &page)?;
+        range.items.extend(next.items);
+        range.next_cursor = next.next_cursor;
+    }
+    Ok(range)
+}
+
+// qual:allow(coupling, oi) reason: "The Inbox's reads hand the hub's client to the background and apply each reply to the board's Inbox state."
+impl Issues {
+    pub(crate) fn read_inbox_counts(&mut self, cx: &mut Context<Self>) {
+        let Some(hub) = self.inbox.hub() else { return };
+        if !self.inbox.available() {
+            return;
+        }
+        self.inbox.counts_asked += 1;
+        let asked = (self.inbox.era(), self.inbox.counts_asked);
+        cx.spawn(async move |this, cx| {
+            let read = cx
+                .background_spawn(async move { hub.call(|client| client.notification_counts()) })
+                .await;
+            _ = this.update(cx, |this, cx| this.counts_read(asked, read, cx));
+        })
+        .detach();
+    }
+
+    fn counts_read(
+        &mut self,
+        (era, asked): (u64, u64),
+        read: Result<UnreadCounts, Error>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.inbox.current(era) || asked != self.inbox.counts_asked {
+            return;
+        }
+        match read {
+            Ok(counts) => self.inbox.counts = Some(Counts::new(counts)),
+            Err(Error::NotFound) => return self.drop_inbox(cx),
+            Err(_) => {}
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn read_inbox_page(&mut self, read: PageRead, cx: &mut Context<Self>) {
+        let Some(hub) = self.inbox.hub() else { return };
+        if read == PageRead::More && (self.inbox.loading || self.inbox.next.is_none()) {
+            return;
+        }
+        if read != PageRead::More {
+            self.inbox.generation += 1;
+            self.inbox.rows.read_asked();
+        }
+        let generation = (self.inbox.era(), self.inbox.generation);
+        let filter = self.inbox.filter.request();
+        let unread_only = self.inbox.unread_only();
+        let wanted = read.wanted(self.inbox.rows.items().len());
+        let page = read.request(wanted, self.inbox.next.as_ref());
+        self.inbox.loading = true;
+        cx.spawn(async move |this, cx| {
+            let reply = cx
+                .background_spawn(async move {
+                    hub.call(|client| read_range(client, (&filter, unread_only), page, wanted))
+                })
+                .await;
+            _ = this.update(cx, |this, cx| this.page_read(read, generation, reply, cx));
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn page_read(
+        &mut self,
+        read: PageRead,
+        (era, generation): (u64, u64),
+        reply: Result<Page<Notification>, Error>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.inbox.current(era) || generation != self.inbox.generation {
+            return;
+        }
+        self.inbox.loading = false;
+        match reply {
+            Ok(page) => self.adopt_page(read, page, cx),
+            Err(Error::NotFound) => return self.drop_inbox(cx),
+            Err(error) => self.inbox.failure = Some(error.to_string()),
+        }
+        cx.notify();
+    }
+
+    fn adopt_page(&mut self, read: PageRead, page: Page<Notification>, cx: &mut Context<Self>) {
+        let inbox = &mut self.inbox;
+        let stale = read.stale(&inbox.rows, &page.items);
+        match read {
+            PageRead::Start | PageRead::Refresh => inbox.rows.start(page.items),
+            PageRead::Follow => inbox.rows.refresh(page.items),
+            PageRead::More => inbox.rows.append(page.items),
+        }
+        inbox.next = page.next_cursor;
+        inbox.failure = None;
+        inbox.refreshed = Some(Instant::now());
+        inbox.selection.retain(&inbox.rows.ids());
+        self.read_inbox_records(&stale, cx);
+        self.read_inbox_actors(ActorsRead::Unknown, cx);
+    }
+
+    /// Reads the records of listed rows that are not read, failed last time
+    /// or `stale`. The focused row's record comes first, on its own.
+    pub(super) fn read_inbox_records(&mut self, stale: &HashSet<Target>, cx: &mut Context<Self>) {
+        let inbox = &mut self.inbox;
+        let focus = inbox.selection.focus().and_then(|id| inbox.rows.get(id));
+        let first = inbox.records.take_wanted(focus, stale);
+        let rest = inbox.records.take_wanted(inbox.rows.items(), stale);
+        for wanted in [first, rest] {
+            self.spawn_record_reads(wanted, cx);
+        }
+    }
+
+    fn spawn_record_reads(&mut self, wanted: Vec<Target>, cx: &mut Context<Self>) {
+        let Some(hub) = self.inbox.hub().filter(|_| !wanted.is_empty()) else {
+            return;
+        };
+        let era = self.inbox.era();
+        cx.spawn(async move |this, cx| {
+            let reads = cx
+                .background_spawn(async move { hub.call(|client| Ok(read_all(&wanted, client))) })
+                .await;
+            _ = this.update(cx, |this, cx| {
+                // A hub that stopped meanwhile replaced the records already.
+                if let Ok(reads) = reads
+                    && this.inbox.current(era)
+                {
+                    this.inbox.records.finish(reads);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Reads who sends notifications, one read at a time: at most once for
+    /// each read of the list, and on Reload.
+    pub(crate) fn read_inbox_actors(&mut self, when: ActorsRead, cx: &mut Context<Self>) {
+        let Some(hub) = self.inbox.hub() else { return };
+        let wanted = when == ActorsRead::Always || self.inbox.unknown_senders().next().is_some();
+        if self.inbox.actors_reading || !wanted {
+            return;
+        }
+        self.inbox.actors_reading = true;
+        let era = self.inbox.era();
+        cx.spawn(async move |this, cx| {
+            let read = cx
+                .background_spawn(async move { hub.call(|client| client.notification_actors()) })
+                .await;
+            _ = this.update(cx, |this, cx| this.actors_read(era, read, cx));
+        })
+        .detach();
+    }
+
+    fn actors_read(&mut self, era: u64, read: Result<Vec<Actor>, Error>, cx: &mut Context<Self>) {
+        if !self.inbox.current(era) {
+            return;
+        }
+        self.inbox.actors_reading = false;
+        // On failure, asked again with the next read of the list.
+        if let Ok(actors) = read {
+            let named = actors.into_iter().map(|actor| (actor.id.clone(), actor));
+            self.inbox.actors = named.collect();
+            self.inbox.actors_unnamed.clear();
+            self.inbox.actors_unnamed = self.inbox.unknown_senders().cloned().collect();
+        }
+        cx.notify();
+    }
+}
+
+impl PageRead {
+    /// The records a read says may have changed: every listed one on
+    /// Refresh, and on a hint those of rows that are new or changed.
+    fn stale(self, before: &Rows, fresh: &[Notification]) -> HashSet<Target> {
+        let changed = |item: &&Notification| match self {
+            Self::Refresh => true,
+            Self::Follow => before.get(&item.id) != Some(*item),
+            Self::Start | Self::More => false,
+        };
+        fresh
+            .iter()
+            .filter(changed)
+            .filter_map(Target::of)
+            .collect()
+    }
+}
+
+fn read_all(
+    wanted: &[Target],
+    client: &subspace_api_client::Client,
+) -> Vec<(Target, Result<Record, Error>)> {
+    wanted
+        .iter()
+        .map(|target| (target.clone(), target.read(client)))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PageRead;
+
+    #[test]
+    fn a_reread_covers_the_listed_rows_in_whole_pages() {
+        let next = "after".to_owned();
+        assert_eq!(PageRead::Start.wanted(60), 25);
+        assert_eq!(PageRead::Start.request(25, Some(&next)).cursor, None);
+        assert_eq!(PageRead::Refresh.wanted(0), 25);
+        assert_eq!(PageRead::Follow.wanted(26), 50);
+        assert_eq!(PageRead::Refresh.wanted(900), 900);
+        assert_eq!(
+            PageRead::Refresh.request(900, None).limit,
+            200,
+            "then the cursors"
+        );
+        let more = PageRead::More.request(25, Some(&next));
+        assert_eq!((more.limit, more.cursor.as_deref()), (25, Some("after")));
+    }
+}

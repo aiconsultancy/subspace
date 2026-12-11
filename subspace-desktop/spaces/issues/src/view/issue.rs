@@ -55,7 +55,6 @@ use panel::section_title;
 
 use crate::Issues;
 use crate::docks::Dock;
-use crate::navigator::View;
 
 pub(super) fn render(
     issues: &Issues,
@@ -100,7 +99,7 @@ pub(super) fn render(
 /// The tab strip: the list's view, which goes back to the list, and the
 /// open issue, selected, whose Close goes back as Back does.
 fn open_tabs(issues: &Issues, open: &IssueSnapshot, cx: &mut Context<Issues>) -> impl IntoElement {
-    let view = View::current(issues.tab, issues.activity.visible);
+    let view = issues.view();
     let title = header::tab_title(open.detail().map(|detail| detail.fields.title.as_str()));
     let list = tabs::tab(TabSpec::new(view.label(), view.icon()))
         .on_click(cx.listener(|this, _, window, cx| this.back_to_list(window, cx)));
