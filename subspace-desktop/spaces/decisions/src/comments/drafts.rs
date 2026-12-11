@@ -75,9 +75,9 @@ impl Decisions {
     }
 
     /// Stops showing comments, putting the decision's drafts aside unless
-    /// they hold nothing.
+    /// they hold nothing. The project's update stream stays for the next
+    /// decision; closing the page or signing out ends it.
     pub(crate) fn leave_comments(&mut self, cx: &mut Context<Self>) {
-        self.decision_updates = None;
         let Some(comments) = self.comments.take() else {
             return;
         };

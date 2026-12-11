@@ -227,6 +227,7 @@ impl Decisions {
         self.page = None;
         self.history = Default::default();
         self.leave_comments(cx);
+        self.decision_updates = None;
         self.showing_page = false;
         self._page_read = None;
         self.focus.focus(window, cx);

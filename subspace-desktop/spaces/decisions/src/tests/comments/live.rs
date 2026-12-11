@@ -1,7 +1,7 @@
 //! Changes made elsewhere: a hint for the open decision's comments reads
 //! them again, a hint for the decision reads the page again, a hint for
 //! another decision reads nothing, and the stream follows the decision's
-//! project for the account it was opened for.
+//! project for the account it was opened for until the page closes.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -107,5 +107,30 @@ fn hints_read_the_open_decision_or_its_comments_again(cx: &mut TestAppContext) {
     assert!(
         sender.send(hint("d1", "comment.created")).is_err(),
         "signing out closes the stream"
+    );
+}
+
+#[gpui_kit::test]
+fn the_stream_stays_across_one_project_s_decisions_until_the_page_closes(cx: &mut TestAppContext) {
+    let (sender, updates) = DecisionUpdates::fixture();
+    let reads = Reads::default();
+    let (board, cx) = following(updates, &reads, cx);
+    board.update(cx, |board, cx| board.open_decision("d4", cx));
+    render(cx);
+    render(cx);
+    assert_eq!(
+        *reads.followed.lock().unwrap(),
+        ["project-WARP"],
+        "d4 is in d1's project, so the stream stays"
+    );
+    let (_, comments) = reads.now();
+    sender.send(hint("d4", "comment.created")).unwrap();
+    render(cx);
+    assert_eq!(reads.now().1, comments + 1, "and reads d4's comments");
+    cx.update(|window, cx| board.update(cx, |board, cx| board.close_page(window, cx)));
+    render(cx);
+    assert!(
+        sender.send(hint("d4", "comment.created")).is_err(),
+        "closing the page closes the stream"
     );
 }
