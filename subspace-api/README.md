@@ -1158,7 +1158,8 @@ See the [issue reply audit change record](docs/changes/issue-reply-audit/README.
 The MCP endpoint supports the MCP Apps extension
 (`io.modelcontextprotocol/ui`). A host that declares it when it connects
 shows issues and decisions as interactive views; every other client gets the
-same results as text. See the [MCP Apps contract](docs/changes/mcp-apps/README.md).
+same results as text. See the
+[MCP Apps contract](docs/changes/mcp-apps/README.md).
 
 - `subspace_show` shows an issue, the caller's queue, a list of issues, a
   decision or a list of decisions. It takes only a selector (`view` with
@@ -1188,9 +1189,9 @@ built, `initialize` advertises the extension and returns an `Mcp-Session-Id`
 header, which the host sends with its later requests, so the declaration
 lasts for that session. A request without one gets `subspace_show` as text,
 without the view or the answer tool. A session ID is signed for the member,
-holds no server state and expires after 24 hours. A request with one that the API did not issue to
-the caller, or that was altered or has expired, receives 404, so the client
-starts a new session. `GET` and `DELETE` on `/mcp` receive 405: sessions end
+holds no server state and expires after 24 hours. A request with one that the
+API did not issue to the caller, or that was altered or has expired, receives
+404, so the client starts a new session. `GET` and `DELETE` on `/mcp` receive 405: sessions end
 only by expiring. Set `MCP_SESSION_SECRET` or `MCP_SESSION_SECRET_FILE`, at
 least 32 bytes, to the same secret on every replica when more than one API
 process serves `/mcp`. Without it the API signs sessions with a key it makes

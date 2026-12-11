@@ -10,7 +10,8 @@ import { Redacted } from "effect";
  *
  * Signing is no access control: any client may start a session that declares the extension. It
  * makes the session a faithful record of what this member's host declared, recently, at
- * `initialize`, so this server honours only sessions it issued. See docs/changes/mcp-apps/README.md.
+ * `initialize`, so this server honours only sessions it issued. See
+ * docs/changes/mcp-apps/README.md.
  */
 
 /** The request and response header, as Effect gives header names: in lower case. */
