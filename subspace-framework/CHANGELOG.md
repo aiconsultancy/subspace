@@ -4,6 +4,15 @@ Release Please adds an entry for each release of the Subspace Framework, from
 the conventional commits that touch `subspace-framework/`. See
 [Publishing the Framework](docs/publishing.md).
 
+## [0.19.0](https://github.com/aiconsultancy/subspace/compare/subspace-framework-v0.18.0...subspace-framework-v0.19.0) (2026-12-11)
+
+
+### Features
+
+* **desktop:** change decision answers, comment on decisions and [@mention](https://github.com/mention) people ([5b09a67](https://github.com/aiconsultancy/subspace/commit/5b09a6731fd78b980b25b2ef38e1c28eed9c59b7))
+* **framework:** add [@mention](https://github.com/mention) completion to the composer ([3ee340e](https://github.com/aiconsultancy/subspace/commit/3ee340e3e6190e8a8b6d3c2b0c2d20ebdef1a311))
+* **framework:** add a shared comment row and thread ([1d069df](https://github.com/aiconsultancy/subspace/commit/1d069df09d3992ec499c34840b8f892c2342d260))
+
 ## [0.18.0](https://github.com/aiconsultancy/subspace/compare/subspace-framework-v0.17.0...subspace-framework-v0.18.0) (2026-12-10)
 
 
