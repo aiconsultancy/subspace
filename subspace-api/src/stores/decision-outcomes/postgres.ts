@@ -9,7 +9,11 @@ import { decisionOutcomes, decisions, users } from "../../schema";
 import { decisionApprovalReadsPostgres } from "../decision-access/postgres";
 import { postgresInitiativeAuthorisation } from "../initiative-access/postgres";
 import type { DecisionOutcomeStore, OutcomeAcknowledgement, OutcomeSelection } from "./policy";
-import { acknowledgeDecisionOutcomeStatement, decisionOutcomeQuery } from "./query";
+import {
+  acknowledgeDecisionOutcomeStatement,
+  decisionOutcomeQuery,
+  outcomeVersionStatement,
+} from "./query";
 
 type Db = (typeof Database)["Service"];
 const selection = decisionOutcomeQuery({ decisionOutcomes, decisions, users });
@@ -29,6 +33,7 @@ function selectDecisionOutcomesPostgres(db: Db, member: Member, query: OutcomeSe
       hasAnswerNotes: selection.hasAnswerNotes,
       recordedByUserId: decisionOutcomes.recordedById,
       status: decisionOutcomes.status,
+      version: decisionOutcomes.version,
       createdAt: decisionOutcomes.createdAt,
       cursorTime: cursorTime(decisionOutcomes.createdAt),
     })
@@ -52,18 +57,21 @@ function selectDecisionOutcomesPostgres(db: Db, member: Member, query: OutcomeSe
 function acknowledgeDecisionOutcomePostgres(
   db: Db,
   member: Member,
-  { fleetId, id, policy }: OutcomeAcknowledgement,
+  { fleetId, id, policy, version }: OutcomeAcknowledgement,
 ) {
-  return db
-    .execute<{ id: string }>(
-      acknowledgeDecisionOutcomeStatement(
-        { decisionOutcomes, decisions },
-        { organisationId: member.organisationId, fleetId, id },
-        sql`now()`,
-        policy ? readableProjectIds(member, policy) : undefined,
-      ),
-    )
-    .pipe(Effect.map(({ rows }) => rows.length > 0));
+  return Effect.gen(function* () {
+    const scope = { organisationId: member.organisationId, fleetId, id, version };
+    const tables = { decisionOutcomes, decisions };
+    const readable = policy ? readableProjectIds(member, policy) : undefined;
+    const { rows } = yield* db.execute<{ version: number }>(
+      acknowledgeDecisionOutcomeStatement(tables, scope, sql`now()`, readable),
+    );
+    if (rows[0] || version === undefined) return rows[0]?.version;
+    const result = yield* db.execute<{ version: number }>(
+      outcomeVersionStatement(tables, scope, readable),
+    );
+    return result.rows[0]?.version;
+  });
 }
 
 export function decisionOutcomeStorePostgres(db: Db, member: Member): DecisionOutcomeStore {

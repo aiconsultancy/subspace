@@ -1461,6 +1461,7 @@ export const decisionOutcomes = sqliteTable(
     recordedById: uuid("recorded_by_id").notNull(),
     recordedByRank: text("recorded_by_rank", { enum: outcomeRecorderRanks }).notNull(),
     status: text({ enum: outcomeStatuses }).notNull(),
+    version: integer("version").default(1).notNull(),
     createdAt: createdAt(),
     deliveredAt: timestamp("delivered_at"),
   },

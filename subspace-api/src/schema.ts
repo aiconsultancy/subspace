@@ -1252,6 +1252,7 @@ export const decisionOutcomes = pgTable(
     recordedById: uuid("recorded_by_id").notNull(),
     recordedByRank: text("recorded_by_rank", { enum: ["captain", "rearAdmiral"] }).notNull(),
     status: text({ enum: ["accepted", "rejected"] }).notNull(),
+    version: integer("version").default(1).notNull(),
     createdAt: createdAt(),
     deliveredAt: timestamp("delivered_at", { withTimezone: true }),
   },

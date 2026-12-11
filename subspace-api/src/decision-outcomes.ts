@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 import { onBackend } from "./db/selected";
 import { sqliteReadSnapshot } from "./db/sqlite";
+import { Version } from "./initiative-contract";
 import type { Member } from "./identity";
 import {
   acknowledgeDecisionOutcomeWith,
@@ -14,6 +15,7 @@ export const DecisionOutcome = Schema.Struct({
   id: Uuid,
   identifier: Schema.String,
   recordedByUserId: Uuid,
+  version: Version,
   status: Schema.Literals(["accepted", "rejected"]),
   createdAt: Timestamp,
   designDocument: Schema.optional(Schema.String),
@@ -51,7 +53,12 @@ export function listDecisionOutcomes(
   });
 }
 
-export function acknowledgeDecisionOutcome(member: Member, fleetId: string, id: string) {
+export function acknowledgeDecisionOutcome(
+  member: Member,
+  fleetId: string,
+  id: string,
+  version?: number,
+) {
   return onBackend({
     postgres: (db) =>
       db.transaction((tx) =>
@@ -60,11 +67,18 @@ export function acknowledgeDecisionOutcome(member: Member, fleetId: string, id: 
           member,
           fleetId,
           id,
+          version,
         ),
       ),
     sqlite: ({ db }) =>
       db.transaction((tx) =>
-        acknowledgeDecisionOutcomeWith(decisionOutcomeStoreSqlite(tx, member), member, fleetId, id),
+        acknowledgeDecisionOutcomeWith(
+          decisionOutcomeStoreSqlite(tx, member),
+          member,
+          fleetId,
+          id,
+          version,
+        ),
       ),
   });
 }

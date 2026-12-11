@@ -5,6 +5,8 @@ import * as sqlite from "../../db/sqlite-schema";
 import type { StatusChange } from "../../decisions";
 import type { Member } from "../../identity";
 import { recordAuditSqlite } from "../audit/sqlite";
+import { hasAnswer } from "../decision-access/policy";
+import { queueDecisionOutcomeSqlite } from "../decision-outcomes/queue-sqlite";
 import { decisionApprovalReadsSqlite } from "../decision-access/sqlite";
 import {
   decisionSnapshotSqlite,
@@ -251,44 +253,21 @@ export function decisionWritesSqlite(
         .pipe(Effect.map(([row]) => row)),
     updateDecision: (id, values) =>
       Effect.gen(function* () {
-        const outcome =
-          values.status === "accepted" || values.status === "rejected" ? values.status : undefined;
+        const { status } = values;
+        const outcome = status === "proposed" || (status && hasAnswer(status)) ? status : undefined;
         const [before] = outcome
           ? yield* tx
-              .select({
-                status: sqlite.decisions.status,
-                recordedById: sqlite.decisions.recordedById,
-              })
+              .select({ status: sqlite.decisions.status })
               .from(sqlite.decisions)
               .where(decisionIn(id))
           : [];
         yield* tx.update(sqlite.decisions).set(updateValues(values)).where(decisionIn(id));
-        if (outcome === undefined || before?.status !== "proposed") return;
-        const [recorder] = yield* tx
-          .select({
-            id: sqlite.users.id,
-            active: sqlite.users.active,
-            rank: sqlite.users.agentRank,
-            fleetId: sqlite.users.agentFleetId,
-          })
-          .from(sqlite.users)
-          .where(
-            and(eq(sqlite.users.organisationId, org), eq(sqlite.users.id, before.recordedById)),
-          );
         if (
-          !recorder?.active ||
-          !recorder.fleetId ||
-          (recorder.rank !== "captain" && recorder.rank !== "rearAdmiral")
+          outcome &&
+          before &&
+          (hasAnswer(before.status) || (before.status === "proposed" && hasAnswer(outcome)))
         )
-          return;
-        yield* tx.insert(sqlite.decisionOutcomes).values({
-          organisationId: org,
-          decisionId: canonical(id),
-          fleetId: recorder.fleetId,
-          recordedById: recorder.id,
-          recordedByRank: recorder.rank,
-          status: outcome,
-        });
+          yield* queueDecisionOutcomeSqlite(tx, org, canonical(id), outcome);
       }),
     editLinks: (decisionId, add, remove) =>
       Effect.gen(function* () {

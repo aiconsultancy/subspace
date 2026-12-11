@@ -270,6 +270,7 @@ const fleetGroup = HttpApiGroup.make("fleets")
       "/fleets/:fleetId/decision-outcomes/:id/delivered",
       {
         params: { fleetId: Uuid, id: Uuid },
+        query: { version: Schema.optional(Version) },
         success: Schema.Void.pipe(HttpApiSchema.status(204)),
         error: endpointErrors,
       },
@@ -589,10 +590,10 @@ const fleetLive = HttpApiBuilder.group(api, "fleets", (handlers) =>
         ),
       ),
     )
-    .handle("acknowledgeDecisionOutcome", ({ params }) =>
+    .handle("acknowledgeDecisionOutcome", ({ params, query }) =>
       handleDb(
         Effect.flatMap(CurrentMember, (member) =>
-          acknowledgeDecisionOutcome(member, params.fleetId, params.id),
+          acknowledgeDecisionOutcome(member, params.fleetId, params.id, query.version),
         ),
       ),
     )
