@@ -982,7 +982,7 @@ controls.
 ## Initiative access
 
 See the [initiative access contract](docs/changes/initiative-access/README.md)
-for membership roles, scoped access and downstream integration fixtures.
+for membership roles, scoped access and the HTTP fixtures clients test against.
 
 Human organisation administrators can list and update direct memberships at
 `/api/v1/initiatives/{id}/members` and inspect memberships and recent activity

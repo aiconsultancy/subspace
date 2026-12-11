@@ -55,7 +55,7 @@ commits.
 
 ## 4. Known copies (19 November 2026)
 
-The exclusions also cover copies in the main clone, other worktrees, a downstream fork snapshot,
+The exclusions also cover copies in the main clone, other worktrees, a snapshot of a fork,
 coordination logs and patches, and the specification author's temporary work and build artefacts.
 
 ## 5. Soft exclusions (no code, but written by people who read the code)

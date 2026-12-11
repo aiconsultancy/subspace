@@ -73,7 +73,7 @@ the surrounding workspace" ([research §1](research.md#1-adding-nsh-to-an-existi
   the Space, revoke or remove it.
 - **Maintainers**: a new dependency family (nsh, GPUI Fast, a second
   QuickJS), a capability with privacy weight, and more build combinations.
-- **Downstream apps** that vendor this repository: they inherit the build
+- **Other apps** that vendor this repository: they inherit the build
   options and must be able to leave TSX Spaces out entirely or trust only
   their own signing roots.
 - **Systems**: the desktop product, the Framework's workspace shell (as
@@ -245,7 +245,7 @@ local file comes first.
 | 2 | Does GPUI Fast stay limited to TSX Spaces builds, or become the default for every build? | A product feature `tsx-spaces` within `unreleased-spaces`; release builds unchanged. Making GPUI Fast the default is a separate owner decision. |
 | 3 | Where does the code live? | `subspace-desktop/spaces/tsx`, with the capability in `spaces/tsx/crates/`. Nothing in the Framework until a second user appears. |
 | 4 | What does the package draw? | The content pane only. The navigator header shows the package name; no package-defined navigator rows, toolbar actions or inspector in the first version. |
-| 5 | Which signing roots are trusted? | None by default. The user adds root public keys in Settings. The demo's root public key ships with the example; its secret key stays outside the repository. Downstream apps supply their roots at build time. |
+| 5 | Which signing roots are trusted? | None by default. The user adds root public keys in Settings. The demo's root public key ships with the example; its secret key stays outside the repository. Apps built on this repository supply their roots at build time. |
 | 6 | Developer mode? | Off. When on: install from a folder as JS source and connect to `nsh dev` on loopback, marked Unsigned; grants still required. |
 | 7 | Capability names and tiers? | `subspace.system.metrics`, `subspace.system.facts`, `subspace.system.apps`, each declared and granted separately. |
 | 8 | What is a grant bound to? | App ID, release key and declared set. A build that declares more asks again; an update with the same set keeps the grant. |
