@@ -419,37 +419,41 @@ describe("MCP Apps over the API", () => {
     links: { web: string | null };
   };
 
-  test("initialize offers the view extension and a session only to a host that declares it", async () => {
-    const declared = await initialize(ui);
-    expect(declared.result?.capabilities).toEqual({
+  test("initialize offers the view extension to every host and a session only to one that declares it", async () => {
+    const extension = {
       tools: {},
       resources: {},
       extensions: { "io.modelcontextprotocol/ui": {} },
-    });
+    };
+    const declared = await initialize(ui);
+    expect(declared.result?.capabilities).toEqual(extension);
     expect(declared.session).toMatch(/^ui\.[\w-]{22}$/u);
     expect(declared.session).not.toBe(card);
     for (const capabilities of [{}, { extensions: { "io.modelcontextprotocol/ui": {} } }]) {
       const other = await initialize(capabilities);
-      expect(other.result?.capabilities).toEqual({ tools: {}, resources: {} });
+      expect(other.result?.capabilities).toEqual(extension);
       expect(other.session).toBeNull();
     }
   });
 
-  test("outside such a session, subspace_show answers as text without the view or its tool", async () => {
+  test("outside such a session, the view is offered but not its answer tool", async () => {
     const plain = { session: null };
-    const { tools } = (await rpc("tools/list", {}, plain)).result as {
-      tools: { name: string; _meta?: unknown }[];
-    };
+    const listed = async (caller: Caller) =>
+      (
+        (await rpc("tools/list", {}, caller)).result as {
+          tools: { name: string; _meta?: unknown }[];
+        }
+      ).tools;
+    const tools = await listed(plain);
     const show = tools.find(({ name }) => name === "subspace_show");
-    expect(show).toBeDefined();
-    expect(show).not.toHaveProperty("_meta");
+    const inSession = (await listed({})).find(({ name }) => name === "subspace_show");
+    expect(show?._meta).toBeDefined();
+    expect(show?._meta).toEqual(inSession?._meta);
     expect(tools.map(({ name }) => name)).not.toContain("subspace_answer_decision");
-    expect((await rpc("resources/list", {}, plain)).result).toEqual({ resources: [] });
-    expect((await rpc("resources/read", { uri: viewUri }, plain)).error).toEqual({
-      code: -32002,
-      message: "Resource not found.",
-      data: { uri: viewUri },
-    });
+    expect((await rpc("resources/list", {}, plain)).result).toEqual(
+      (await rpc("resources/list", {})).result,
+    );
+    expect((await rpc("resources/read", { uri: viewUri }, plain)).result).toBeDefined();
     const answer = await rpc(
       "tools/call",
       {

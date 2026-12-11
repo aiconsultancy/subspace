@@ -10,7 +10,6 @@ import {
   readViewResource,
   ToolText,
   viewCapabilities,
-  type ViewBundle,
   viewResources,
   viewToolMeta,
 } from "./mcp-apps";
@@ -92,38 +91,37 @@ function admitted(
 }
 
 /**
- * The view a request may use, and the headers its response carries. MCP Apps is negotiated at
- * `initialize`: a client that declares it, on a listener with a view, gets a session ID, and later
- * requests use the view only while they carry one. A request without one (an empty header is
- * none) gets no view, and one with an ID this server does not make gets 404, so that the client
- * starts a new session. A listener without views, such as the agent listener, keeps no sessions
- * and ignores the header.
+ * Whether a request may call the view's own tools, those only the view calls, and the headers its
+ * response carries. Every client of a listener with the view gets the view itself, which a host
+ * that draws none ignores and some hosts draw without declaring MCP Apps. The view's own tools are
+ * negotiated at `initialize`: a client that declares MCP Apps gets a session ID, and later
+ * requests may call them only while they carry one. A request without one (an empty header is
+ * none) may not, and one with an ID this server does not make gets 404, so that the client starts
+ * a new session. A listener without views, such as the agent listener, keeps no sessions and
+ * ignores the header.
  */
 function negotiated(
   request: HttpServerRequest.HttpServerRequest,
   method: string,
   capabilities?: unknown,
 ) {
-  const use = (bundle: ViewBundle | null, headers: Record<string, string> = {}) => ({
-    bundle,
-    headers,
-  });
+  const use = (appTools: boolean, headers: Record<string, string> = {}) => ({ appTools, headers });
   return Effect.gen(function* () {
     const views = yield* McpViews;
-    if (views === null) return use(null);
+    if (views === null) return use(false);
     if (method === "initialize") {
       return declaresViews(capabilities) && views.bundle
-        ? use(views.bundle, { [sessionHeader]: newSession() })
-        : use(null);
+        ? use(true, { [sessionHeader]: newSession() })
+        : use(false);
     }
     const session = request.headers[sessionHeader];
-    if (!session) return use(null);
+    if (!session) return use(false);
     if (!isSession(session)) {
       return yield* Effect.fail(
         problem(404, "The MCP session is unknown. Start a new one with initialize."),
       );
     }
-    return use(views.bundle);
+    return use(views.bundle !== null);
   });
 }
 
@@ -151,14 +149,15 @@ function receive(request: HttpServerRequest.HttpServerRequest, hidden: ReadonlyS
     if (Result.isFailure(decoded)) return rpcError(null, -32600, "Invalid JSON-RPC request.", 400);
     const { method, id, params } = decoded.success;
     const views = yield* McpViews;
-    const { bundle, headers } = yield* negotiated(request, method, params?.capabilities);
+    const bundle = views?.bundle ?? null;
+    const { appTools, headers } = yield* negotiated(request, method, params?.capabilities);
     // Without views, as on the agent listener, the view's tools are neither listed nor callable. A
-    // view tool the model may call answers as text without the view; one only the view calls is
-    // served only to a session that negotiated it.
+    // view tool the model may call is served to every client, drawn by a host that can and text
+    // for one that cannot; one only the view calls is served only to a session that negotiated it.
     const served = (name: string): name is keyof typeof mcpTools => {
       if (!Object.hasOwn(mcpTools, name) || hidden.has(name)) return false;
       const view = mcpTools[name as keyof typeof mcpTools].view;
-      return !view || (views !== null && (bundle !== null || view.includes("model")));
+      return !view || (views !== null && (view.includes("model") || appTools));
     };
     if (id === undefined) {
       return method.startsWith("notifications/")

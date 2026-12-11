@@ -35,17 +35,19 @@ on each request, so the main listener negotiates the extension at
 2026-07-28 revision sends client capabilities with every request; this
 server does not speak it yet.)
 
-- When the host declares the extension and the view is built, `initialize`
-  advertises `tools`, `resources` and
-  `extensions["io.modelcontextprotocol/ui"]`, and returns an
-  `Mcp-Session-Id` response header. Requests that carry that session ID get
-  the view resource and both tools below, each with its `_meta.ui`.
-- Any other `initialize` advertises only `tools` and `resources`, and
-  returns no session ID. A request without a session ID gets none of the
-  above: `subspace_show` still answers, with its text summary and structured
-  content, and is listed without `_meta.ui`; `subspace_answer_decision` is
-  neither listed nor callable (`-32602`); the view resource is not listed,
-  and reading it returns `-32002`.
+Some hosts render views without declaring the extension: Claude Code
+2.1.332, in the Claude desktop app's Code tab, sends only `roots` and
+`elicitation`. So the view itself goes to every client, and the declaration
+decides only the answer tool.
+
+- With the view built, every `initialize` advertises `tools`, `resources`
+  and `extensions["io.modelcontextprotocol/ui"]`, and every request gets the
+  view resource and `subspace_show` with its `_meta.ui`. A client that
+  renders no views gets the text summary and structured content.
+- When the host declares the extension, `initialize` also returns an
+  `Mcp-Session-Id` response header. Requests that carry that session ID are
+  offered `subspace_answer_decision` too. A request without one is not: the
+  tool is neither listed nor callable (`-32602`).
 - Any request with a session ID of a shape this API does not make receives
   HTTP 404, so the client starts a new session, as the transport requires.
   `initialize` ignores a session ID.
@@ -60,14 +62,14 @@ or shared setting, and it does not expire.
 The session is not access control: the bearer token still authenticates
 every request, any client may start a session that declares the extension,
 and a host that renders views can still let its model call the answer tool.
-It keeps the view and its tool away from hosts that do not declare MCP Apps,
-such as terminal clients, so a signature would guard nothing.
+It keeps the answer tool away from hosts that do not declare MCP Apps, such
+as terminal clients, so a signature would guard nothing.
 
 The agent listener serves no views, as fleet agents' harnesses render none:
 it advertises neither the extension nor the resource, offers neither tool
 below, returns no session ID and ignores one.
 
-In a session that negotiated the extension:
+With the view built:
 
 | Method                     | Result                                                             |
 | -------------------------- | ------------------------------------------------------------------ |

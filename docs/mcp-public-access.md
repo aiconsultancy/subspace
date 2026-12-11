@@ -231,10 +231,11 @@ can answer a decision from its view, which records the answer channel
 `mcpApp`. The [MCP Apps contract](../subspace-api/docs/changes/mcp-apps/README.md)
 describes the views and tools.
 
-The API offers the views only to a client that declares MCP Apps support
-when it connects, and keeps that in an MCP session. The route must pass the
-`Mcp-Session-Id` request and response headers unchanged. A session needs no
-setting and no sticky routing: every API process accepts it.
+The API offers the views to every client, and the card's answer tool only
+to a client that declares MCP Apps support when it connects, which it keeps
+in an MCP session. The route must pass the `Mcp-Session-Id` request and
+response headers unchanged. A session needs no setting and no sticky
+routing: every API process accepts it.
 
 ## Turn it off
 

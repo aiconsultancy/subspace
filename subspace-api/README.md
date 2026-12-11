@@ -1157,9 +1157,9 @@ See the [issue reply audit change record](docs/changes/issue-reply-audit/README.
 ### MCP Apps
 
 The MCP endpoint supports the MCP Apps extension
-(`io.modelcontextprotocol/ui`). A host that declares it when it connects
-shows issues and decisions as interactive views; every other client gets the
-same results as text. See the
+(`io.modelcontextprotocol/ui`). A host that renders it shows issues and
+decisions as interactive views; every other client gets the same results as
+text. See the
 [MCP Apps contract](docs/changes/mcp-apps/README.md).
 
 - `subspace_show` shows an issue, the caller's queue, a list of issues, a
@@ -1185,11 +1185,13 @@ same results as text. See the
   answering for a person to `subspace_set_decision_status` with `onBehalf`.
   See [Decision questions](#decision-questions).
 
-A host declares MCP Apps in `initialize`. When it does and the view is
-built, `initialize` advertises the extension and returns an `Mcp-Session-Id`
-header, which the host sends with its later requests, so the declaration
-lasts for that session. A request without one gets `subspace_show` as text,
-without the view or the answer tool. A session ID holds no server state and
+Every client gets the view and `subspace_show` with it, since some hosts
+render views without declaring MCP Apps, and a client that renders none gets
+the text. The answer tool needs the declaration: a host declares MCP Apps in
+`initialize`, and when it does and the view is built, `initialize` returns an
+`Mcp-Session-Id` header, which the host sends with its later requests, so the
+declaration lasts for that session. A request without one is not offered the
+answer tool. A session ID holds no server state and
 no secret, so every replica accepts it, and it does not expire. A request with
 an ID of a shape the API does not make receives 404, so the client starts a
 new session. `GET` and `DELETE` on `/mcp` receive 405, since a session holds
