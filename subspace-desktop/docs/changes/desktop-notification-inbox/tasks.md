@@ -160,8 +160,8 @@ Layout and UI
       An empty result shows the empty state for the filters, with Clear
       filters where they apply, and the inspector has its own empty states.
       Sign-in and access stay with the board's screens, because the Inbox
-      shows only once the board is ready. A 404 hides the Inbox for the
-      session.
+      shows only once the board is ready. A 404 hides the Inbox for that
+      origin and account, through access changes and reconnects.
 - [x] `quit_warnings`: not applicable because the Inbox holds nothing
       unsaved. Each mark and each Follow is sent at once, and Undo sends
       only the opposite mark.

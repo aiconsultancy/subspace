@@ -191,6 +191,13 @@ impl Hub {
     pub fn service(&self) -> crate::Backend {
         self.0.client.service()
     }
+    /// The API origin and account this hub's client acts for (see
+    /// [`Client::account_key`]). A reconnect keeps both; another sign-in,
+    /// or on NETT another organisation, changes the account.
+    pub fn origin_and_account(&self) -> (String, u64) {
+        let client = &self.0.client;
+        (client.api_origin().to_owned(), client.account_key())
+    }
     pub fn activate(&self, query: ListQuery) -> Result<(), HubError> {
         self.request_list(query)
     }

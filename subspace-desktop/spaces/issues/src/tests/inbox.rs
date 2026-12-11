@@ -1,5 +1,5 @@
 //! The Inbox against a synthetic Subspace API: rows under days, the badge,
-//! selection, keys, opening a decision, and a service without an inbox.
+//! selection, keys and opening a decision.
 //! The fixture serves `inbox_sync` as well.
 
 use std::cell::RefCell;
@@ -287,23 +287,4 @@ fn a_decision_notification_opens_its_decision(cx: &mut TestAppContext) {
         .last()
         .map(|navigation| navigation.url.to_string());
     assert_eq!(opened, link(DECISION));
-}
-
-#[gpui_kit::test]
-fn a_service_without_an_inbox_shows_no_trace_of_it(cx: &mut TestAppContext) {
-    let offline = offline_with(|request| {
-        request
-            .path
-            .starts_with("/api/v1/notifications")
-            .then(|| (404, "{}".into()))
-    });
-    let (board, cx) = board_with_hub(&offline, cx);
-    settle_board(&board, cx, |board| {
-        board.is_ready() && !board.inbox.available()
-    });
-    press(cx, "i");
-    render(cx);
-    assert!(!has(cx, "issues-nav-view:inbox"));
-    assert!(!has(cx, "issues-inbox"));
-    assert_eq!(cx.update(|_, cx| board.read(cx).badge(cx)), None);
 }

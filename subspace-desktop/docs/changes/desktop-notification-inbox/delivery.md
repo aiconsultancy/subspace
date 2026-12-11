@@ -41,9 +41,8 @@ See the [intent](intent.md), [spec](spec.md) and [tasks](tasks.md). Back to
   `ready` after a reconnect. The Inbox's scope decision has unit tests
   beside it in `inbox/watch.rs`.
 - Headless board tests in `spaces/issues/src/tests/inbox.rs`,
-  `inbox_sync.rs`, `inbox_keys.rs`, `inbox_records.rs`, `inbox_palette.rs`
-  and `inbox_refresh.rs` run against a
-  synthetic API:
+  `inbox_sync.rs`, `inbox_keys.rs`, `inbox_missing.rs`, `inbox_records.rs`,
+  `inbox_palette.rs` and `inbox_refresh.rs` run against a synthetic API:
   - rows under days, and the badge counting important unread items;
   - the badge before Issues first shows, and starting again for a new hub;
   - a click selecting, reading and keeping the row in Unread;
@@ -64,7 +63,9 @@ See the [intent](intent.md), [spec](spec.md) and [tasks](tasks.md). Back to
     Tab reached folding on Enter and Space until `j` gives the keys back;
   - a decision notification opening its decision;
   - the narrow Types menu, which stays open for several picks;
-  - a service without an inbox.
+  - a service without an inbox, which stays hidden through an access
+    change and a new hub for the same account, and asks again for another
+    account.
 - The Framework's component tests cover the new rows, a right-click's
   selection, the group's keyboard folding, its click leaving the focus
   where it was, and the badge.

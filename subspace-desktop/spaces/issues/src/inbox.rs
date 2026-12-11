@@ -32,8 +32,11 @@ pub(crate) const PAGE: u32 = 25;
 
 #[derive(Default)]
 pub(crate) struct Inbox {
-    /// The service answered that it has no inbox, whatever its capabilities say.
-    missing: bool,
+    /// The origin and account (`Hub::origin_and_account`) whose service
+    /// answered that it has no inbox, whatever its capabilities say. It
+    /// stays while the Inbox starts again for them, as after an access
+    /// change or a reconnect.
+    missing: Option<(String, u64)>,
     pub(crate) filter: InboxFilter,
     pub(crate) rows: Rows,
     pub(crate) selection: Selection,
@@ -88,7 +91,7 @@ impl Inbox {
     /// Whether this service has an inbox: Subspace API's, or NETT's once its
     /// capability list names it, until its routes say otherwise.
     pub(crate) fn available(&self) -> bool {
-        !self.missing && subspace_api_client::capabilities().notifications
+        self.missing.is_none() && subspace_api_client::capabilities().notifications
     }
 
     /// The important unread notifications: the badge's count.
@@ -159,9 +162,16 @@ impl Inbox {
 
     /// Everything read under the last hub or scope goes with it: rows,
     /// counts, records, senders and the Undo of a mark. Replies still on
-    /// their way are dropped when they land.
+    /// their way are dropped when they land. A service without an inbox
+    /// stays without one for the same origin and account.
     fn forget(&mut self) {
+        let serving = self.hub.as_ref().map(Hub::origin_and_account);
+        let missing = self
+            .missing
+            .take()
+            .filter(|missing| serving.as_ref() == Some(missing));
         *self = Self {
+            missing,
             watch: self.watch.take(),
             hub: self.hub.take(),
             hub_id: self.hub_id,
@@ -211,9 +221,10 @@ impl Issues {
         cx.notify();
     }
 
-    /// The service has no inbox: it goes, and the pane shows a list.
+    /// The service has no inbox: it goes, and the pane shows a list, until
+    /// another origin or account.
     fn drop_inbox(&mut self, cx: &mut Context<Self>) {
-        self.inbox.missing = true;
+        self.inbox.missing = self.inbox.hub.as_ref().map(Hub::origin_and_account);
         if matches!(self.pane, Pane::Inbox) {
             self.pane = Pane::List;
             self.read_list(cx);

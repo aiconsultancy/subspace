@@ -11,6 +11,7 @@ mod first_pages;
 mod http_details;
 mod inbox;
 mod inbox_keys;
+mod inbox_missing;
 mod inbox_palette;
 mod inbox_records;
 mod inbox_refresh;

@@ -105,8 +105,10 @@ rows, the inspector and the context menu. See the
 - **Where it shows.** Only where `Capabilities::notifications` holds: the
   Subspace API always, NETT once its capability list names
   `notificationInbox`, and never in a build with `api_backend: "none"`.
-  A 404 from the notification routes hides it for the session, whatever
-  the capabilities say.
+  A 404 from the notification routes hides it, whatever the capabilities
+  say, for that API origin and account (`Hub::origin_and_account`): an
+  access change or a reconnect leaves it hidden, and only another origin
+  or account asks again.
 - **Badge.** `GET /notifications/unread-counts`, read without a filter,
   gives the navigator row's badge and, through `Dashboard::badge`, the
   number on the Space's title-bar tab: the important unread ones, by the

@@ -16,8 +16,9 @@ added here because the build needs it, with the reason. The Issues guide's
 - It shows only where `Capabilities::notifications` holds: the Subspace API
   always; NETT only once the selected organisation's capability list names
   `notificationInbox`; never in a build with `api_backend: "none"`. A 404
-  from the notification routes hides it for the rest of the session [S: the
-  desktop's rule for code that needs the API].
+  from the notification routes hides it for that API origin and account,
+  through access changes and reconnects, until another origin or account
+  [S: the desktop's rule for code that needs the API].
 - The navigator row's badge counts the important unread notifications: a
   mention, an assignment, or anything from a person, the API's own rule. It
   is led by a red `@` while a mention or an assignment is unread. An agent's
