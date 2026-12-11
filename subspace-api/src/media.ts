@@ -30,7 +30,7 @@ import type {
 } from "./stores/media-reads/contract";
 import { mediaReadStorePostgres } from "./stores/media-reads/postgres";
 import { mediaReadStoreSqlite } from "./stores/media-reads/sqlite";
-import type { MediaWriteStore } from "./stores/media-writes/contract";
+import type { MediaWriteStore, ReservedFile } from "./stores/media-writes/contract";
 import { mediaWriteStorePostgres } from "./stores/media-writes/postgres";
 import { mediaWriteStoreSqlite } from "./stores/media-writes/sqlite";
 import { purgeUploadsPostgres } from "./stores/upload-cleanup/postgres";
@@ -163,8 +163,8 @@ function releaseDeletedBlob(
  * transaction. A failure that leaves the row unpublished releases the blob only if the row is
  * verified deleted; pending and ready rows keep their bytes.
  */
-function commitBlob<E>(
-  finalise: (row: Row) => Effect.Effect<Row | undefined, E>,
+function commitBlob<E, R>(
+  finalise: (row: Row) => Effect.Effect<Row | undefined, E, R>,
   stateOf: ChatUploadStore["stateOf"],
   store: (typeof Storage)["Service"],
   row: Row,
@@ -285,7 +285,8 @@ function verifiedBytes(row: Row) {
   });
 }
 
-function readBytes(row: Row) {
+/** Serves a verified file with the headers every managed file uses. */
+export function readBytes(row: Row) {
   return Effect.map(verifiedBytes(row), (bytes) =>
     HttpServerResponse.uint8Array(bytes, {
       contentType: row.contentType,
@@ -501,7 +502,21 @@ export const listRemovedFilesWith = (
 export const listRemovedFiles = (member: Member, issue: string, query: MediaQuery) =>
   withStores(({ reads }) => listRemovedFilesWith(reads, member, issue, query));
 
-type UploadedFile = { path: string; name: string; contentType: string };
+export type UploadedFile = { path: string; name: string; contentType: string };
+
+/** The largest image an issue or an evidence entry takes. */
+export const maxImageBytes = 10 * 1024 * 1024;
+
+/** Reads an uploaded file's bytes once its declared type and size are allowed. */
+export function uploadedBytes(file: UploadedFile, allowed: readonly string[], maxBytes: number) {
+  return Effect.gen(function* () {
+    const local = Bun.file(file.path);
+    if (local.size > maxBytes || !allowed.includes(file.contentType)) {
+      return yield* Effect.fail(problem(400, "This file type or size is not supported."));
+    }
+    return Buffer.from(yield* storageOperation(() => local.arrayBuffer()));
+  });
+}
 
 const addIssueMedia = (
   writes: MediaWriteStore,
@@ -511,18 +526,52 @@ const addIssueMedia = (
   file: UploadedFile,
 ) =>
   Effect.gen(function* () {
-    const local = Bun.file(file.path);
     const image = kind === "image";
-    const allowed: readonly string[] = image ? imageTypes : issueFileTypes;
-    if (
-      local.size > (image ? 10 * 1024 * 1024 : maxIssueBytes) ||
-      !allowed.includes(file.contentType)
-    ) {
-      return yield* Effect.fail(problem(400, "This file type or size is not supported."));
-    }
-    const bytes = Buffer.from(yield* storageOperation(() => local.arrayBuffer()));
+    const bytes = yield* uploadedBytes(
+      file,
+      image ? imageTypes : issueFileTypes,
+      image ? maxImageBytes : maxIssueBytes,
+    );
     return yield* storeIssueMedia(writes, member, ref, kind, file, bytes);
   });
+
+/** The steps of one stored file: its owner's reservation and publication, and the upload state. */
+export type FileReservation<E, R = never> = {
+  readonly reserve: (file: ReservedFile) => Effect.Effect<Row, E, R>;
+  readonly publish: (row: Row) => Effect.Effect<Row | undefined, E, R>;
+  readonly stateOf: ChatUploadStore["stateOf"];
+  readonly discardPending: (row: Row) => Effect.Effect<void, unknown>;
+};
+
+/**
+ * Checks the bytes against the file's name and type, reserves its row, writes the bytes and
+ * publishes it. With `settle`, the save runs uninterrupted and a failure discards the pending row,
+ * so no reservation outlives the request.
+ */
+export function storeReservedFile<E, R>(
+  steps: FileReservation<E, R>,
+  file: { name: string; contentType: string },
+  bytes: Buffer,
+  { settle }: { readonly settle: boolean },
+) {
+  const save = Effect.gen(function* () {
+    const store = yield* Storage;
+    if (!validContent(file.name, file.contentType, bytes)) {
+      return yield* Effect.fail(problem(400, "The file does not match its name and media type."));
+    }
+    const row = yield* steps.reserve({
+      name: file.name,
+      contentType: file.contentType,
+      sizeBytes: bytes.length,
+      sha256: digest(bytes),
+    });
+    if (row.state === "ready") return row;
+    const commit = commitBlob(steps.publish, steps.stateOf, store, row, bytes);
+    if (!settle) return yield* commit;
+    return yield* commit.pipe(Effect.tapError(() => Effect.ignore(steps.discardPending(row))));
+  });
+  return settle ? Effect.uninterruptible(save) : save;
+}
 
 function storeIssueMedia(
   writes: MediaWriteStore,
@@ -533,36 +582,18 @@ function storeIssueMedia(
   bytes: Buffer,
   reuseOriginal = false,
 ) {
-  const save = Effect.gen(function* () {
-    const store = yield* Storage;
-    if (!validContent(file.name, file.contentType, bytes)) {
-      return yield* Effect.fail(problem(400, "The file does not match its name and media type."));
-    }
-    const row = yield* writes.reserve(
-      member,
-      ref,
-      kind,
-      {
-        name: file.name,
-        contentType: file.contentType,
-        sizeBytes: bytes.length,
-        sha256: digest(bytes),
-      },
-      reuseOriginal,
-    );
-    if (row.state === "ready") return row;
-    const commit = commitBlob(
-      (row) => writes.publish(member, row),
-      writes.stateOf,
-      store,
-      row,
-      bytes,
-    );
-    if (!reuseOriginal) return yield* commit;
-    return yield* commit.pipe(Effect.tapError(() => Effect.ignore(writes.discardPending(row))));
-  });
-  // Finish or release the reservation if the MCP caller disconnects during the blob write.
-  return reuseOriginal ? Effect.uninterruptible(save) : save;
+  return storeReservedFile(
+    {
+      reserve: (reserved) => writes.reserve(member, ref, kind, reserved, reuseOriginal),
+      publish: (row) => writes.publish(member, row),
+      stateOf: writes.stateOf,
+      discardPending: writes.discardPending,
+    },
+    file,
+    bytes,
+    // Finish or release the reservation if the MCP caller disconnects during the blob write.
+    { settle: reuseOriginal },
+  );
 }
 
 export const addImageWith = (
