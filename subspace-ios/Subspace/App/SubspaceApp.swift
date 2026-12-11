@@ -2,6 +2,7 @@ import SwiftUI
 
 @main
 struct SubspaceApp: App {
+    @Environment(\.scenePhase) private var scenePhase
     @State private var environment: AppEnvironment = {
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--uitesting-fixture") {
@@ -13,9 +14,20 @@ struct SubspaceApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView(channelsService: environment.channelsService, pairingModel: environment.pairingModel)
+            RootView(
+                channelsService: environment.channelsService,
+                liveChannels: environment.liveChannels,
+                pairingModel: environment.pairingModel
+            )
                 .task {
                     await environment.pairingModel.restoreOnLaunch()
+                    environment.liveChannels?.update(identity: environment.pairingModel.confirmedIdentity)
+                }
+                .onChange(of: environment.pairingModel.confirmedIdentity) { _, identity in
+                    environment.liveChannels?.update(identity: identity)
+                }
+                .onChange(of: scenePhase) { _, phase in
+                    environment.liveChannels?.scenePhaseChanged(phase)
                 }
                 .onOpenURL { url in
                     Task {
@@ -41,10 +53,13 @@ struct SubspaceApp: App {
 struct AppEnvironment {
     var isFixture = false
     var channelsService: (any ChannelsService)?
+    /// Channels over the Rust core for the confirmed identity; never in fixture mode.
+    var liveChannels: LiveChannels?
     var pairingModel: PairingModel
 
     static func live() -> AppEnvironment {
         AppEnvironment(
+            liveChannels: LiveChannels(),
             pairingModel: PairingModel(
                 service: UnwiredPairingService(),
                 store: KeychainPairingIdentityStore()

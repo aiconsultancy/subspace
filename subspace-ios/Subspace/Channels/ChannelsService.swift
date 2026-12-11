@@ -75,8 +75,10 @@ enum ChannelSendOutcome: Sendable, Equatable { case sent, failed, uncertain }
 
 struct ChannelBuffer: Identifiable, Sendable, Equatable {
     typealias Kind = ChannelBufferKey.Kind
+    // The core's opaque buffer identity, which survives a display-name
+    // change. Fakes without one use the encoded key.
+    var id: String
     var key: ChannelBufferKey
-    var id: String { key.encoded }
     var name: String { key.name }
     var kind: Kind { key.kind }
     var unread: Int
@@ -84,6 +86,19 @@ struct ChannelBuffer: Identifiable, Sendable, Equatable {
     var lines: [ChannelLine]
     var historyState: ChannelHistoryState
     var joined: Bool
+
+    init(
+        id: String? = nil, key: ChannelBufferKey, unread: Int, mentions: Int,
+        lines: [ChannelLine], historyState: ChannelHistoryState, joined: Bool
+    ) {
+        self.id = id ?? key.encoded
+        self.key = key
+        self.unread = unread
+        self.mentions = mentions
+        self.lines = lines
+        self.historyState = historyState
+        self.joined = joined
+    }
 }
 
 struct ChannelNetwork: Identifiable, Sendable, Equatable {

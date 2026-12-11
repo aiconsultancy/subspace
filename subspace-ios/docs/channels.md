@@ -74,7 +74,7 @@ The preview and UI tests use a fake service. They include channel and direct
 message navigation, joining and leaving, and replies to messages with server
 IDs. Keyboard navigation uses Command-Option-Up/Down, Command-Shift-U for
 the next unread conversation, Command-Shift-M to focus the composer and
-Command-Return to send. These controls are not connected to IRC yet.
+Command-Return to send.
 
 Opening a conversation shows its newest line. While the transcript follows
 the latest line, new lines keep it at the bottom, and the displayed buffer is
@@ -132,6 +132,10 @@ lifetime. Use the Swift cancellation wrapper and never log either the password
 or the returned credential. The login is kept until shortly before it expires;
 after a SASL failure, call `forgetIrcLogin` so the next request asks the API.
 `retryIrcLogin` lets a reload skip a failure's back-off.
+`ircServers(memberId:)` lists the IRC servers of the member's fleets as
+Desktop's account networks find them: each distinct server once, named after
+its fleets, and only over TLS or on loopback. Each carries Desktop's account
+network ID for the member and the endpoint string the login calls take.
 `RetryLater` means it is too soon to ask again, and `DeviceRevoked` is never
 replaced by a kept login.
 
@@ -147,3 +151,39 @@ is joined. The provider then receives
 `SignInRefused` until it redials with a fresh login after its back-off. A
 provider error or a missing provider is retried with the same back-off.
 Shutdown releases the provider.
+
+## The app over the core
+
+`CoreChannelsService` is the production `ChannelsService`. It registers a
+`ChannelsObserver` that merges callbacks on the delivery thread, so the main
+actor applies the latest union of changes once. It keeps one line window per
+conversation, by opaque buffer ID; `ChannelBuffer.id` is that ID as a string,
+so a selection survives a display-name change. A `reload` or `state_changed`
+refetches the snapshot and drops the windows of conversations that are gone. A
+buffer change with `reset` or `changed_in_place` refetches that window: its
+newest lines, then older pages until it holds as many as the reader asked for.
+Otherwise the window catches up with `after` from its newest line, page by
+page, skipping any line it already holds, so each line appears once and in
+order. An anchor the core no longer holds refetches the window. "Load earlier
+messages" first shows older lines the core holds, and asks the server's
+history only when it holds none. Send outcomes map one to one.
+
+`ManagedIrcCredentialProvider` issues the SASL login for each dial from the
+device-signed managed IRC credential: the nick is the account and the SASL
+username is `<account>@<connection id>`. The connection ID is 16 random
+lower-case hexadecimal digits, made once per installation and kept in the
+Keychain. `issueLogin` waits for the API on the core's blocking thread, with a
+30-second limit. `loginRefused` runs on a runtime worker, so it only queues
+`forgetIrcLogin` on a serial queue; the next `issueLogin` waits for that queue
+first, so a refused login is never reused.
+
+`LiveChannels` runs Channels for the confirmed identity in the composition
+root. It builds the device's `IssuesClient`, reads the fleets' servers, asks
+one login of each for its account name and configures a SASL network for each
+TLS server with the identity's pinned root, over the existing network. It
+retries with back-off until that works, and decides whether to connect only
+after its last wait, so no sign-in dials once the app is in the background. It
+disconnects when the app moves to the background, not when it is only
+inactive, reconnects when it is active again, and stops when the identity is
+removed or replaced. Fixture mode uses `FakeChannelsService` and never builds
+it.
