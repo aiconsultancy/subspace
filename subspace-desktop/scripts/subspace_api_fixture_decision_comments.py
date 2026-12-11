@@ -1,0 +1,61 @@
+"""Answer changes and comments on the loopback fixture's accepted decision.
+
+Read-only: the capture shows them, and writes answer 405 so a capture never
+pretends one landed.
+"""
+
+from datetime import datetime, timedelta
+
+from subspace_api_fixture_http import Problem, page
+
+
+def member(person):
+    return dict(userId=person['userId'], displayName=person['displayName'],
+                available=True, kind=person['kind'])
+
+
+def stamp(now, minutes):
+    at = datetime.fromisoformat(now.replace('Z', '+00:00')) - timedelta(minutes=minutes)
+    return at.isoformat().replace('+00:00', 'Z')
+
+
+def seed_conversation(detail, row, people, now):
+    """Gives the decision one answer change, its flag and three comments."""
+    ada, grace = people
+    row['canChangeAnswer'] = True
+    detail['answerChanges'] = [dict(
+        id=f"{row['id']}-change-1",
+        **{'from': dict(status='proposed', selectedOptionId=None, optionLabel=None, answerNotes=None)},
+        to=dict(status='accepted', selectedOptionId=None, optionLabel=None,
+                answerNotes='Start with the shared queue and review it after a week.'),
+        reason='The trial week showed reviews were not being missed.',
+        changedBy=member(ada), changedAt=stamp(now, 20),
+    )]
+
+    def comment(key, author, body, minutes, parent=None, replies=0, edited=False):
+        return dict(id=f"{row['id']}-comment-{key}", decisionId=row['id'], parentCommentId=parent,
+                    authorUserId=author['userId'], author=member(author), body=body, version=1,
+                    createdAt=stamp(now, minutes), editedAt=stamp(now, minutes - 1) if edited else None,
+                    deletedAt=None, replyCount=replies,
+                    mentions=[dict(userId=grace['userId'], status='member',
+                                   displayName=grace['displayName'])])
+
+    root = comment('1', grace, 'Should the queue have an owner each week?', 15, replies=1)
+    reply = comment('2', ada, f"Yes. @[{grace['displayName']}](member:{grace['userId']}) "
+                    'takes the first week.', 12, parent=root['id'])
+    second = comment('3', ada, 'Recorded the owner rota in the handover note.', 8, edited=True)
+    return dict(roots=[root, second], replies={root['id']: [reply]})
+
+
+def decision_comments(conversation, method, suffix, query, decision_id):
+    """GET …/comments and GET …/comments/:root/replies."""
+    if method != 'GET':
+        raise Problem(405, 'The fixture keeps its comments as they are.')
+    if conversation is None:
+        return page([], query, decision_id, maximum=100)
+    if suffix == 'comments':
+        return page(conversation['roots'], query, decision_id, maximum=100)
+    root, _, rest = suffix.removeprefix('comments/').partition('/')
+    if rest != 'replies':
+        raise Problem(404, 'Route not found.')
+    return page(conversation['replies'].get(root, []), query, root, maximum=100)

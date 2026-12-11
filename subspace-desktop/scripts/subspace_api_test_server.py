@@ -20,6 +20,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from subspace_api_fixture_attachments import (
     AttachmentHandler, AttachmentStore, FIXTURE_PLAN, MediaBytes, descriptor, fixture_png,
 )
+from subspace_api_fixture_decision_comments import decision_comments, seed_conversation
 from subspace_api_fixture_http import Problem, instant, number, page
 from subspace_api_fixture_parents import parent_candidates
 
@@ -1059,6 +1060,9 @@ class Fixture(IssueWrites, AttachmentStore):
         self.issues[0]['commentCount'] = 2
         self.events = {r['id']: [activity(r, created)] for r in self.issues}
         self.decisions = seed_decisions(self.projects[0], self.issues[0], self.issues[3], now)
+        shared = self.decisions[uid('decision-shared-queue')]
+        self.decision_conversations = {
+            shared[0]['id']: seed_conversation(shared[1], shared[0], (ADA, GRACE), now)}
         for decision, _ in self.decisions.values():
             maker = AGENT if decision['madeByType'] == 'agent' else ADA
             for link in decision['issues']['items']:
@@ -2035,6 +2039,9 @@ class Handler(AttachmentHandler, BaseHTTPRequestHandler):
             return 200, dict(row, **detail)
         if method == 'GET' and (suffix == 'revisions' or suffix.startswith('revisions/')):
             return 200, self.decision_revisions(row, suffix, query)
+        if suffix == 'comments' or suffix.startswith('comments/'):
+            conversation = fixture.decision_conversations.get(row['id'])
+            return 200, decision_comments(conversation, method, suffix, query, row['id'])
         raise Problem(404, 'Route not found.')
 
     def decision_revisions(self, row, suffix, query):
