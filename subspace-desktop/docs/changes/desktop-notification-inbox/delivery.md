@@ -8,8 +8,9 @@ See the [intent](intent.md), [spec](spec.md) and [tasks](tasks.md). Back to
 
 - **Framework:** `badge::attention`, `workspace::NotificationRow` (with
   `on_menu_select`, so a right-click selects without the row's click),
-  `workspace::NotificationGroup` (a focusable disclosure folding on a click,
-  Enter or Space) and `Toast::action`, each with a Component gallery card
+  `workspace::NotificationGroup` (a disclosure folding on a click, or on
+  Enter or Space once Tab reaches it; its click leaves the focus where it
+  was) and `Toast::action`, each with a Component gallery card
   and a catalogue entry. Channels' unread badge now uses `badge::attention`
   too.
 - **Subspace API client:** the `notifications` module, unread counts,
@@ -30,26 +31,32 @@ See the [intent](intent.md), [spec](spec.md) and [tasks](tasks.md). Back to
 
 - `subspace-issues-core` tests cover filters and chips, counts, day groups,
   paging, the read rows Unread keeps (taking the service's read state when
-  listed), the service's order by id, and selection.
+  listed, unless the read may predate a mark made here), the service's
+  order by id, and selection.
 - `subspace-api-client` tests cover the notification routes, counts, marking,
   following, capabilities and the update-stream hints, including a hint on
-  `ready` after a reconnect.
-- Headless board tests in `spaces/issues/src/tests/inbox.rs` and
-  `inbox_sync.rs` run against a synthetic API:
+  `ready` after a reconnect. The Inbox's scope decision has unit tests
+  beside it in `inbox/watch.rs`.
+- Headless board tests in `spaces/issues/src/tests/inbox.rs`,
+  `inbox_sync.rs` and `inbox_keys.rs` run against a synthetic API:
   - rows under days, and the badge counting important unread items;
   - the badge before Issues first shows, and starting again for a new hub;
   - a click selecting, reading and keeping the row in Unread;
   - a right-click selecting a row without reading it;
   - Mark N read and its Undo, Undo after the filters change, and read-all
     marking more than it found;
-  - a refresh keeping every loaded page and the selection in them;
+  - a refresh keeping every loaded page and the selection in them, and a
+    scope epoch that moved alone reading them again in place;
   - a decision record read again after a failure, and opening it saying so;
   - the keys, and the key help without an inbox;
+  - a click on a day heading leaving the keys with the rows, and a heading
+    Tab reached folding on Enter and Space until `j` gives the keys back;
   - a decision notification opening its decision;
   - the narrow Types menu, which stays open for several picks;
   - a service without an inbox.
 - The Framework's component tests cover the new rows, a right-click's
-  selection, the group's keyboard folding and the badge.
+  selection, the group's keyboard folding, its click leaving the focus
+  where it was, and the badge.
 - The fixture server's tests cover the notification routes.
 - Desktop `make check`, `mise run quality` and `rustqual . --findings` pass,
   and so do the Framework's `make check`, `mise run quality` and

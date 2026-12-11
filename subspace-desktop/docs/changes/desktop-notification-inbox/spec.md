@@ -154,7 +154,8 @@ a catalogue entry [S: the component rules]:
   and the sender mark; `on_menu_select` selects for the menu without the
   row's click.
 - `workspace::NotificationGroup`: a foldable day heading with a count, a
-  focusable disclosure that folds on a click, Enter or Space.
+  disclosure that folds on a click, or on Enter or Space once Tab reaches
+  it; its click leaves the focus where it was.
 - `Toast::action`: a toast with one action, such as Undo, that stays up
   longer and closes when its button runs.
 

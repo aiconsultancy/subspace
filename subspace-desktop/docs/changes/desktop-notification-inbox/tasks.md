@@ -51,6 +51,16 @@ passed; [delivery](delivery.md) says how each was checked.
 - [x] A right-click that selects without reading; day headings folded by
       keyboard; one Follow choice; key help without an inbox.
 
+## Focus, scope, marks and records
+
+- [x] A click on a day heading leaves the focus with the list, and the
+      list keys take it back from a heading Tab reached, so Enter opens the
+      selected row.
+- [x] Only an access change, a new hub or a change in whether the service
+      has an inbox starts the Inbox again; a scope epoch that moves alone,
+      as at each end of NETT's update stream, reads the rows again in place.
+- [x] A list read asked for before a mark landed keeps the mark.
+
 ## Fixtures, docs and evidence
 
 - [x] Notification routes and a seeded set in the capture fixture server,
