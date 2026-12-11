@@ -29,6 +29,10 @@ private final class StubDeviceServices: IssuesClientProtocol, @unchecked Sendabl
         throw ServiceError.NotFound
     }
 
+    func ircServers(memberId: String, cancellation: Cancellation) async throws -> [CoreIrcServer] {
+        throw ServiceError.Offline
+    }
+
     func forgetIrcLogin(endpoint: String) throws {
         throw ServiceError.Unknown
     }
@@ -71,6 +75,20 @@ final class DeviceServiceBindingTests: XCTestCase {
         } catch {
             XCTFail("Unexpected error type")
         }
+    }
+
+    func testChannelsAccountKeepsTheServiceErrors() async throws {
+        let account = DeviceChannelsAccount(issues: StubDeviceServices())
+        do {
+            _ = try await account.servers(memberID: "u1")
+            XCTFail("Expected offline")
+        } catch ServiceError.Offline {
+            // Channels retries later and keeps the identity.
+        }
+        do {
+            _ = try await account.login(endpoint: "ircs://irc.example.test:6697")
+            XCTFail("Expected an unavailable server")
+        } catch ServiceError.NotFound {}
     }
 
     func testSetupNamesEachInvalidPartOfTheIdentity() async throws {

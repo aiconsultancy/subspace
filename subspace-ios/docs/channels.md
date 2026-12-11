@@ -167,3 +167,12 @@ page, skipping any line it already holds, so each line appears once and in
 order. An anchor the core no longer holds refetches the window. "Load earlier
 messages" first shows older lines the core holds, and asks the server's
 history only when it holds none. Send outcomes map one to one.
+
+`ManagedIrcCredentialProvider` issues the SASL login for each dial from the
+device-signed managed IRC credential: the nick is the account and the SASL
+username is `<account>@<connection id>`. The connection ID is 16 random
+lower-case hexadecimal digits, made once per installation and kept in the
+Keychain. `issueLogin` waits for the API on the core's blocking thread, with a
+30-second limit. `loginRefused` runs on a runtime worker, so it only queues
+`forgetIrcLogin` on a serial queue; the next `issueLogin` waits for that queue
+first, so a refused login is never reused.
