@@ -1,6 +1,6 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { Context, Effect, Schema } from "effect";
+import { Context, Effect, Redacted, Schema } from "effect";
 import type { Config } from "./config";
 import { approvalTarget, ChoiceResolutionFields, type DecisionChoices } from "./decision-choices";
 import { notesLimit, requestDesignChanges } from "./decision-constants";
@@ -32,12 +32,28 @@ import { PageQuery, Paragraph, Ref } from "./validation";
 
 /**
  * MCP Apps (the `io.modelcontextprotocol/ui` extension): the one view resource, and the tools that
- * show issues and decisions in it and answer decisions from it. Hosts that do not render the view
- * get the same results as text. See docs/changes/mcp-apps/README.md.
+ * show issues and decisions in it and answer decisions from it. Only a session whose host declared
+ * the extension at `initialize` is offered the view and its answer tool; every other client gets
+ * the same results as text. See docs/changes/mcp-apps/README.md.
  */
 
 export const viewExtension = "io.modelcontextprotocol/ui";
 export const viewMimeType = "text/html;profile=mcp-app";
+
+const ClientViews = Schema.Struct({
+  extensions: Schema.Struct({
+    [viewExtension]: Schema.Struct({ mimeTypes: Schema.Array(Schema.Unknown) }),
+  }),
+});
+
+/**
+ * Whether a client's `initialize` capabilities declare the extension with the view's MIME type,
+ * which the extension requires of a host that renders views (ext-apps reads the same field with
+ * `getUiCapability`).
+ */
+export const declaresViews = (capabilities: unknown) =>
+  Schema.is(ClientViews)(capabilities) &&
+  capabilities.extensions[viewExtension].mimeTypes.includes(viewMimeType);
 
 // The view needs no network: it reaches Subspace only through the host's tool calls.
 const viewMeta = {
@@ -49,17 +65,21 @@ export interface ViewBundle {
   readonly html: string;
 }
 
-/** What a listener serves of MCP Apps: the built view, if any, and the web app's origin. */
+/**
+ * What a listener serves of MCP Apps: the built view, if any, the web app's origin, and the secret
+ * that signs the MCP sessions through which hosts that declared the extension use the view.
+ */
 export interface McpViews {
   readonly bundle: ViewBundle | null;
   readonly webOrigin: string | null;
+  readonly sessionSecret: Redacted.Redacted<string>;
 }
 
 /**
  * The MCP Apps views of the listener serving a request. The main listener provides them, read
  * once at start from `config.mcpApps`. Anywhere else they are off (null): the MCP endpoint offers
- * no view tool, extension or resource, as on the agent listener, whose fleet agents' harnesses
- * render no views.
+ * no view tool, extension, resource or session, as on the agent listener, whose fleet agents'
+ * harnesses render no views.
  */
 export const McpViews = Context.Reference<McpViews | null>("subspace/McpViews", {
   defaultValue: () => null,
@@ -68,9 +88,14 @@ export const McpViews = Context.Reference<McpViews | null>("subspace/McpViews", 
 /**
  * The views from `config.mcpApps`, reading the built view once. Its URI names the SHA-256 of its
  * bytes, so each build gets a new one. A missing or empty file is logged, and leaves no bundle.
+ * Without MCP_SESSION_SECRET, sessions are signed with a key made here, so they end when the API
+ * restarts and only this process accepts them.
  */
-export function loadViews({ bundlePath, webOrigin }: Config["mcpApps"]) {
+export function loadViews({ bundlePath, webOrigin, sessionSecret }: Config["mcpApps"]) {
   return Effect.gen(function* () {
+    const secret =
+      sessionSecret ??
+      (yield* Effect.sync(() => Redacted.make(randomBytes(32).toString("base64url"))));
     const bytes = yield* Effect.sync(() => {
       try {
         return readFileSync(bundlePath);
@@ -82,12 +107,15 @@ export function loadViews({ bundlePath, webOrigin }: Config["mcpApps"]) {
       yield* Effect.logWarning(
         `The MCP Apps view is missing, so MCP tools return text only. Build it with bun run build:mcp-apps or set MCP_APPS_BUNDLE: ${bundlePath}`,
       );
-      return { bundle: null, webOrigin } satisfies McpViews;
+      return { bundle: null, webOrigin, sessionSecret: secret } satisfies McpViews;
     }
     const uri = `ui://subspace/views/v1/${createHash("sha256").update(bytes).digest("hex")}.html`;
-    return { bundle: { uri, html: bytes.toString("utf8") }, webOrigin } satisfies McpViews;
+    const bundle = { uri, html: bytes.toString("utf8") };
+    return { bundle, webOrigin, sessionSecret: secret } satisfies McpViews;
   });
 }
+
+// Each `bundle` below is the view a request may use: null unless its session negotiated MCP Apps.
 
 /** The server capability that advertises the view, or nothing without one. */
 export const viewCapabilities = (bundle: ViewBundle | null) =>

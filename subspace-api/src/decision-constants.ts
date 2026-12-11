@@ -13,7 +13,8 @@ export const notesLimit = 2000;
 
 /**
  * Where a decision's answer came from. It follows from the endpoint or tool called, so a client
- * cannot write it; any MCP client can call the card's tool, so `mcpApp` is as the host reported it.
+ * cannot write it; a host offered the card's tool can let its model call it, so `mcpApp` is as the
+ * host reported it.
  */
 export const answerChannels = ["decisions", "slack", "irc", "mcpApp", "mcpAgent"] as const;
 export type AnswerChannel = (typeof answerChannels)[number];

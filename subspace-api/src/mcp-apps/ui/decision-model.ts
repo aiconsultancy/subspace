@@ -324,8 +324,8 @@ const channelLabel = (channel: string) =>
   isAnswerChannel(channel) ? answerChannelLabels[channel] : humanise(channel);
 
 /**
- * "Answered in Slack by Jonah". The server cannot tell a card answer from another client's call to
- * the card's tool, so that answer reads as the host reported it.
+ * "Answered in Slack by Jonah". The server cannot tell a card answer from a model's call to the
+ * card's tool, so that answer reads as the host reported it.
  */
 function channelLine(channel: string, who: string | null) {
   const by = who ? ` by ${who}` : "";

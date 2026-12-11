@@ -901,10 +901,11 @@ approver rules are unchanged. There are two ways:
   decision from `subspace_show` as a card with the options and the
   recommendation. The person answers there, with a comment where the option
   needs one, and the card asks for no evidence. The card answers through its
-  own tool, `subspace_answer_decision`, which any MCP client can also call
-  directly. The server cannot tell a card answer from such a call, so the
-  record says the answer came through the card's tool, as the host reported
-  it. The tracker skills forbid agents from calling that tool.
+  own tool, `subspace_answer_decision`, which the API offers only to hosts
+  that declared MCP Apps. Such a host can still let its model call it, and
+  the server cannot tell a card answer from such a call, so the record says
+  the answer came through the card's tool, as the host reported it. The
+  tracker skills forbid agents from calling that tool.
 - **Through their local agent.** A person's local agent answers only when
   the person asks it to, with `subspace_set_decision_status`. It sends the
   current `version`, any `answerNotes` and an `onBehalf` object with
@@ -919,8 +920,8 @@ The server derives the answer channel from the route: `decisions` (web app,
 desktop and REST), `slack` (the relay), `irc` (an answer with an IRC
 `chatAnswerSource`), `mcpApp` (the card's tool, as the host reported it)
 or `mcpAgent` (`subspace_set_decision_status`). A client cannot write the
-channel: it follows from the endpoint or tool called, and any MCP client can
-call the card's tool. The channel, agent model and evidence are saved with the outcome,
+channel: it follows from the endpoint or tool called, and a host offered the
+card's tool can let its model call it. The channel, agent model and evidence are saved with the outcome,
 its revision and the audit event, and every decision returns them as
 `answerProvenance`, which is `null` until it is answered. So the record
 shows who answered, through which channel and on what evidence, and a model
@@ -1143,9 +1144,9 @@ See the [issue reply audit change record](docs/changes/issue-reply-audit/README.
 ### MCP Apps
 
 The MCP endpoint supports the MCP Apps extension
-(`io.modelcontextprotocol/ui`). A host that renders it shows issues and
-decisions as interactive views; every other host gets the same results as
-text. See the [MCP Apps contract](docs/changes/mcp-apps/README.md).
+(`io.modelcontextprotocol/ui`). A host that declares it when it connects
+shows issues and decisions as interactive views; every other client gets the
+same results as text. See the [MCP Apps contract](docs/changes/mcp-apps/README.md).
 
 - `subspace_show` shows an issue, the caller's queue, a list of issues, a
   decision or a list of decisions. It takes only a selector (`view` with
@@ -1158,12 +1159,26 @@ text. See the [MCP Apps contract](docs/changes/mcp-apps/README.md).
 - `subspace_answer_decision` is the decision view's own tool: a person
   answers from the card with `decisionId`, `version`, `status`, an optional
   `selectedOptionId`, and an optional comment as `answerNotes` or requested
-  design or document changes as `revisionNotes`. Hosts that render views
-  hide it from the model, but the server offers it to every MCP client and
-  cannot tell a card answer from a direct call, so the answer is recorded as
-  coming through the card's tool, as the host reported it. Its description
-  sends an agent answering for a person to `subspace_set_decision_status`
-  with `onBehalf`. See [Decision questions](#decision-questions).
+  design or document changes as `revisionNotes`. The server offers it only
+  to hosts that declared MCP Apps, and those hide it from the model. Such a
+  host can still let its model call it, and the server cannot tell a card
+  answer from a direct call, so the answer is recorded as coming through the
+  card's tool, as the host reported it. Its description sends an agent
+  answering for a person to `subspace_set_decision_status` with `onBehalf`.
+  See [Decision questions](#decision-questions).
+
+A host declares MCP Apps in `initialize`. When it does and the view is
+built, `initialize` advertises the extension and returns an `Mcp-Session-Id`
+header, which the host sends with its later requests, so the declaration
+lasts for that session. A request without one gets `subspace_show` as text,
+without the view or the answer tool. A session ID is signed for the member, holds no server state
+and expires after 24 hours. A request with one that the API did not issue to
+the caller, or that was altered or has expired, receives 404, so the client
+starts a new session. `GET` and `DELETE` on `/mcp` receive 405: sessions end
+only by expiring. Set `MCP_SESSION_SECRET` or `MCP_SESSION_SECRET_FILE`, at
+least 32 bytes, to the same secret on every replica when more than one API
+process serves `/mcp`. Without it the API signs sessions with a key it makes
+at start, so they end when it restarts, and hosts start new ones.
 
 Claude Desktop renders the views for a server in its
 `claude_desktop_config.json`, which `./install.sh skills --agents
@@ -1179,8 +1194,9 @@ agents' harnesses render none, and offers neither tool.
 `bun run build:mcp-apps` builds the view into one self-contained HTML
 document, `dist/mcp-apps/subspace-views.html`, which is not committed.
 `MCP_APPS_BUNDLE` serves the document from another path. The API reads it
-once, when it starts. Without it the API logs that and advertises no UI
-metadata, and the tools still answer as text. Set `MCP_APPS_WEB_URL` to the
+once, when it starts. Without it the API logs that and negotiates MCP Apps
+with no host, so `subspace_show` still answers as text and no client is
+offered the answer tool. Set `MCP_APPS_WEB_URL` to the
 web app's HTTPS origin, with no path, so that views and summaries link to its
 `/issues/<identifier>` and `/decisions/<identifier>` pages. The API refuses
 to start with any other value.

@@ -8,7 +8,7 @@ import { Line, Paragraph } from "./validation";
 export const AnswerProvenance = Schema.Struct({
   channel: Schema.Literals(answerChannels).annotate({
     description:
-      "decisions: the web app, desktop or REST. slack: the Slack relay. irc: an answer citing an IRC message. mcpApp: subspace_answer_decision, the MCP App view's answer tool, as the host reports it; any MCP client can call that tool, so it does not prove the person used the view. mcpAgent: subspace_set_decision_status.",
+      "decisions: the web app, desktop or REST. slack: the Slack relay. irc: an answer citing an IRC message. mcpApp: subspace_answer_decision, the MCP App view's answer tool, as the host reports it; only hosts that declared MCP Apps are offered that tool, but such a host can let its model call it, so it does not prove the person used the view. mcpAgent: subspace_set_decision_status.",
   }),
   agentModel: Schema.NullOr(Schema.String),
   evidenceKind: Schema.NullOr(Schema.Literals(answerEvidenceKinds)),

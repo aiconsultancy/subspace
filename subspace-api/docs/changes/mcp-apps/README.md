@@ -26,12 +26,55 @@ answer a decision that needs a person.
 
 ## Protocol
 
-`initialize` advertises `tools`, `resources` and
-`extensions["io.modelcontextprotocol/ui"]`. Every client of the main
-listener receives the same tool list; hosts without the extension ignore the
-UI metadata. The agent listener serves no views, as fleet agents' harnesses
-render none: it advertises neither the extension nor the resource, and
-offers neither tool below.
+A host declares MCP Apps in its `initialize` capabilities, as the extension
+requires: `extensions["io.modelcontextprotocol/ui"].mimeTypes` includes
+`text/html;profile=mcp-app`. The protocol versions this server speaks, up to
+2025-11-25, declare client capabilities only there, with no way to send them
+on each request, so the main listener negotiates the extension at
+`initialize` and keeps the outcome in a Streamable HTTP session. (The
+2026-07-28 revision sends client capabilities with every request; this
+server does not speak it yet.)
+
+- When the host declares the extension and the view is built, `initialize`
+  advertises `tools`, `resources` and
+  `extensions["io.modelcontextprotocol/ui"]`, and returns an
+  `Mcp-Session-Id` response header. Requests that carry that session ID get
+  the view resource and both tools below, each with its `_meta.ui`.
+- Any other `initialize` advertises only `tools` and `resources`, and
+  returns no session ID. A request without a session ID gets none of the
+  above: `subspace_show` still answers, with its text summary and structured
+  content, and is listed without `_meta.ui`; `subspace_answer_decision` is
+  neither listed nor callable (`-32602`); the view resource is not listed,
+  and reading it returns `-32002`.
+- Any request whose session ID this API did not issue to the caller, or
+  that was altered or has expired, receives HTTP 404, so the client starts a
+  new session, as the transport requires. `initialize` ignores a session ID.
+- `GET /mcp` and `DELETE /mcp` receive 405 with `Allow: POST`: the server
+  offers no stream, and a session holds no state to end, so it lasts until it
+  expires, 24 hours after `initialize`. An unusable session ID receives 404
+  there as well.
+
+A session ID holds no server state, so API replicas need no sticky routing.
+It is `<nonce>.<expiry>.<signature>`: 16 random bytes, the expiry in Unix
+seconds, and an HMAC-SHA256 of both and the member's ID, keyed with
+`MCP_SESSION_SECRET` or `MCP_SESSION_SECRET_FILE` (at least 32 bytes).
+Without that setting the API makes a random key at start, so sessions end
+when it restarts and only that process accepts them: set the same secret on
+every replica when more than one serves `/mcp`.
+
+The session is not access control: the bearer token still authenticates
+every request, any client may start a session that declares the extension,
+and a host that renders views can still let its model call the answer tool.
+It keeps the view and its tool away from hosts that do not declare MCP Apps,
+such as terminal clients. The signature makes the session a faithful record
+of what this member's host declared, recently: the server honours only
+sessions it issued.
+
+The agent listener serves no views, as fleet agents' harnesses render none:
+it advertises neither the extension nor the resource, offers neither tool
+below, returns no session ID and ignores one.
+
+In a session that negotiated the extension:
 
 | Method                     | Result                                                             |
 | -------------------------- | ------------------------------------------------------------------ |
@@ -51,18 +94,21 @@ The resource:
   `bun run build:mcp-apps` into `dist/mcp-apps/subspace-views.html`.
   `MCP_APPS_BUNDLE` overrides the path. Build output is not committed.
   The API reads the file once, when it starts. When the file is missing,
-  it logs that and advertises no UI metadata, so the tools still work as
-  text.
+  it logs that and negotiates the extension with no host, so
+  `subspace_show` still works as text and the answer tool is offered to
+  no one.
 
 ## Tools
 
 ### `subspace_show`
 
 Read-only presentation tool, visible to the model and the view:
-`_meta.ui = { resourceUri, visibility: ["model", "app"] }`. It takes a
-selector only and re-reads the current record through the existing
-services with the caller's authority. It never accepts titles, HTML, links
-or outcomes.
+`_meta.ui = { resourceUri, visibility: ["model", "app"] }` in a session
+that negotiated the extension. Every client of the main listener may call
+it; without the extension it is listed without `_meta.ui` and answers as
+text. It takes a selector only and re-reads the current record through the
+existing services with the caller's authority. It never accepts titles,
+HTML, links or outcomes.
 
 The input is one flat object, because some hosts refuse a top-level union.
 `view` is required; the server rejects fields that do not belong to it.
@@ -105,13 +151,14 @@ the existing `isError` result.
 ### `subspace_answer_decision`
 
 The view's answer tool: `_meta.ui = { resourceUri, visibility: ["app"] }`,
-so rendering hosts hide it from the model. The server is stateless and
-serves the tool to every client of the main listener, so any MCP client can
-call it directly, and the server cannot tell a card answer from such a call.
-The record therefore says the answer came through the card's tool, as the
-host reported it, not that the person used the view. Its description tells
-an agent answering for a person to use `subspace_set_decision_status` with
-`onBehalf` instead, and the tracker skills forbid agents from calling it.
+so rendering hosts hide it from the model. It is listed and callable only
+in a session whose host declared MCP Apps (see [Protocol](#protocol)). Such
+a host can still let its model call it, and the server cannot tell a card
+answer from such a call. The record therefore says the answer came through
+the card's tool, as the host reported it, not that the person used the
+view. Its description tells an agent answering for a person to use
+`subspace_set_decision_status` with `onBehalf` instead, and the tracker
+skills forbid agents from calling it.
 
 Input: one flat object, a subset of the decision status change:
 `decisionId`, `version`, `status` (`accepted` or `rejected`),
@@ -148,8 +195,9 @@ Its answers record the channel `mcpAgent`.
 - The server derives the answer channel: `decisions` (web app, desktop and
   REST), `slack` (relay), `irc` (an IRC chat answer source), `mcpApp` (the
   card's tool, as the host reported it) and `mcpAgent`. A client cannot
-  write the channel: it follows from the endpoint or tool called, and any MCP
-  client can call the card's tool.
+  write the channel: it follows from the endpoint or tool called. Only a
+  host that declared MCP Apps is offered the card's tool, and it can still
+  let its model call it.
 - The channel, agent model and evidence are saved with the outcome, its
   revision and the audit event, and are returned on the decision as
   `answerProvenance` (`null` until answered).

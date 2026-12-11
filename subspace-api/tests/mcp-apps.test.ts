@@ -3,14 +3,22 @@ import { createHash } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { Effect, Exit, Layer, Scope } from "effect";
+import { Effect, Exit, Layer, Redacted, Scope } from "effect";
 import { server } from "../src/api";
 import { mintDevToken } from "../src/auth";
 import { config, mcpApps } from "../src/config";
 import { openSqlite } from "../src/db/sqlite";
 import { notesLimit } from "../src/decision-constants";
 import { organisations, users } from "../src/db/sqlite-schema";
-import { decisionText, issueListText, issueText, loadViews, viewMimeType } from "../src/mcp-apps";
+import {
+  decisionText,
+  declaresViews,
+  issueListText,
+  issueText,
+  loadViews,
+  viewMimeType,
+} from "../src/mcp-apps";
+import { issueSession, sessionLifetimeSeconds } from "../src/mcp-sessions";
 import { mcpTools } from "../src/mcp-tools";
 import { storage } from "../src/storage";
 import { isolatedSqliteDatabase } from "./local-sqlite";
@@ -65,16 +73,33 @@ describe("the view bundle", () => {
   });
   afterAll(() => rm(directory, { recursive: true, force: true }));
 
-  const load = (name: string) =>
-    Effect.runSync(loadViews({ bundlePath: join(directory, name), webOrigin: web }));
+  const secret = Redacted.make("example-mcp-session-secret-of-32-bytes");
+  const load = (name: string, sessionSecret: Redacted.Redacted<string> | null = secret) =>
+    Effect.runSync(loadViews({ bundlePath: join(directory, name), webOrigin: web, sessionSecret }));
 
   test("is named by the SHA-256 of its bytes", () => {
-    expect(load("views.html")).toEqual({ bundle: { uri: viewUri, html }, webOrigin: web });
+    expect(load("views.html")).toEqual({
+      bundle: { uri: viewUri, html },
+      webOrigin: web,
+      sessionSecret: secret,
+    });
   });
 
   test("is absent when the file is missing or empty", () => {
-    expect(load("missing.html")).toEqual({ bundle: null, webOrigin: web });
-    expect(load("empty.html")).toEqual({ bundle: null, webOrigin: web });
+    expect(load("missing.html")).toEqual({ bundle: null, webOrigin: web, sessionSecret: secret });
+    expect(load("empty.html")).toEqual({ bundle: null, webOrigin: web, sessionSecret: secret });
+  });
+
+  test("signs sessions with MCP_SESSION_SECRET, or with a key made at start", () => {
+    expect(mcpApps({}).sessionSecret).toBeNull();
+    const configured = mcpApps({ MCP_SESSION_SECRET: Redacted.value(secret) }).sessionSecret;
+    expect(configured && Redacted.value(configured)).toBe(Redacted.value(secret));
+    expect(() => mcpApps({ MCP_SESSION_SECRET: "too short" })).toThrow(
+      "MCP_SESSION_SECRET must be at least 32 bytes",
+    );
+    const made = Redacted.value(load("views.html", null).sessionSecret);
+    expect(made).toHaveLength(43);
+    expect(Redacted.value(load("views.html", null).sessionSecret)).not.toBe(made);
   });
 
   test("is read from MCP_APPS_BUNDLE, relative to the working directory", () => {
@@ -189,6 +214,33 @@ test("the view tools advertise one flat selector and their view metadata", () =>
   expect(answer).not.toHaveProperty("properties.notes");
 });
 
+test("a host declares MCP Apps with the extension and the view's MIME type", () => {
+  const declaring = (ui: unknown) => ({ extensions: { "io.modelcontextprotocol/ui": ui } });
+  expect(declaresViews(declaring({ mimeTypes: [viewMimeType] }))).toBe(true);
+  expect(
+    declaresViews({
+      roots: {},
+      extensions: {
+        "io.modelcontextprotocol/ui": { mimeTypes: ["text/html", viewMimeType] },
+        "example.com/other": {},
+      },
+    }),
+  ).toBe(true);
+  for (const capabilities of [
+    undefined,
+    null,
+    {},
+    { extensions: {} },
+    { extensions: { "example.com/other": { mimeTypes: [viewMimeType] } } },
+    declaring({}),
+    declaring({ mimeTypes: [] }),
+    declaring({ mimeTypes: ["text/html"] }),
+    declaring({ mimeTypes: viewMimeType }),
+  ]) {
+    expect([capabilities, declaresViews(capabilities)]).toEqual([capabilities, false]);
+  }
+});
+
 // The whole path over MCP, on a SQLite API with the view built and the web app configured.
 describe("MCP Apps over the API", () => {
   const organisationId = crypto.randomUUID();
@@ -197,11 +249,15 @@ describe("MCP Apps over the API", () => {
   const outsiderId = crypto.randomUUID();
   const externalId = "mcp-apps";
   const signingKey = crypto.getRandomValues(new Uint8Array(32));
+  const sessionSecret = Redacted.make("example-mcp-session-secret-of-32-bytes");
+  const ui = { extensions: { "io.modelcontextprotocol/ui": { mimeTypes: [viewMimeType] } } };
   let fixture: Awaited<ReturnType<typeof isolatedSqliteDatabase>>;
   let scope: Scope.Closeable;
   let bound: number;
   let owner: string;
   let outsider: string;
+  /** The owner's session from a host that declared MCP Apps, which requests carry by default. */
+  let card: string;
 
   beforeAll(async () => {
     fixture = await isolatedSqliteDatabase();
@@ -247,6 +303,7 @@ describe("MCP Apps over the API", () => {
       PORT: String(bound),
       MCP_APPS_BUNDLE: bundlePath,
       MCP_APPS_WEB_URL: web,
+      MCP_SESSION_SECRET: Redacted.value(sessionSecret),
     });
     await Effect.runPromise(
       Layer.buildWithScope(
@@ -264,6 +321,7 @@ describe("MCP Apps over the API", () => {
       body: JSON.stringify({ name: "Example project", key: "EXA" }),
     });
     expect(project.status).toBe(201);
+    card = (await initialize(ui)).session!;
   });
 
   afterAll(async () => {
@@ -275,19 +333,48 @@ describe("MCP Apps over the API", () => {
     result?: Record<string, unknown>;
     error?: { code: number; message: string; data?: unknown };
   };
-  async function rpc(method: string, params: Record<string, unknown> = {}, token = owner) {
-    const response = await fetch(`http://127.0.0.1:${bound}/mcp`, {
-      method: "POST",
+  /** Who sends a request: the member's token, and the session ID it carries, or none for null. */
+  type Caller = { token?: string; session?: string | null };
+  const send = (
+    method: string,
+    body?: Record<string, unknown>,
+    { token = owner, session = card }: Caller = {},
+  ) =>
+    fetch(`http://127.0.0.1:${bound}/mcp`, {
+      method,
       headers: {
         Authorization: `Bearer ${token}`,
         "Content-Type": "application/json",
         Accept: "application/json, text/event-stream",
         "MCP-Protocol-Version": "2025-11-25",
+        ...(session === null ? {} : { "Mcp-Session-Id": session }),
       },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+      body: body && JSON.stringify(body),
     });
+  async function rpc(method: string, params: Record<string, unknown> = {}, caller: Caller = {}) {
+    const response = await send("POST", { jsonrpc: "2.0", id: 1, method, params }, caller);
     expect(response.status).toBe(200);
     return (await response.json()) as Rpc;
+  }
+  /** A new session's initialize from a host declaring `capabilities`: its result and session ID. */
+  async function initialize(capabilities: unknown, token = owner) {
+    const response = await send(
+      "POST",
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-11-25",
+          capabilities,
+          clientInfo: { name: "Example host", version: "1.0.0" },
+        },
+      },
+      { token, session: null },
+    );
+    expect(response.status).toBe(200);
+    const { result } = (await response.json()) as Rpc;
+    return { result, session: response.headers.get("mcp-session-id") };
   }
   type ToolResult<T> = {
     content: { type: string; text: string }[];
@@ -297,8 +384,15 @@ describe("MCP Apps over the API", () => {
   const tool = async <T = Record<string, unknown>>(
     name: string,
     args: Record<string, unknown>,
-    token = owner,
-  ) => (await rpc("tools/call", { name, arguments: args }, token)).result as ToolResult<T>;
+    caller: Caller = {},
+  ) => (await rpc("tools/call", { name, arguments: args }, caller)).result as ToolResult<T>;
+  /** The owner's session, issued with this API's secret, that expired just now. */
+  const expiredSession = () =>
+    issueSession(sessionSecret, ownerId, Date.now() - sessionLifetimeSeconds * 1000);
+  const toolNames = async (caller: Caller = {}) =>
+    ((await rpc("tools/list", {}, caller)).result as { tools: { name: string }[] }).tools.map(
+      ({ name }) => name,
+    );
   type Envelope = {
     schemaVersion: number;
     view: string;
@@ -308,13 +402,125 @@ describe("MCP Apps over the API", () => {
     links: { web: string | null };
   };
 
-  test("initialize advertises tools, resources and the view extension", async () => {
-    const init = await rpc("initialize", { protocolVersion: "2025-11-25" });
-    expect(init.result?.capabilities).toEqual({
+  test("initialize offers the view extension and a session only to a host that declares it", async () => {
+    const declared = await initialize(ui);
+    expect(declared.result?.capabilities).toEqual({
       tools: {},
       resources: {},
       extensions: { "io.modelcontextprotocol/ui": {} },
     });
+    expect(declared.session).toMatch(/^[\w-]{22}\.\d{10}\.[\w-]{43}$/u);
+    expect(declared.session).not.toBe(card);
+    for (const capabilities of [{}, { extensions: { "io.modelcontextprotocol/ui": {} } }]) {
+      const other = await initialize(capabilities);
+      expect(other.result?.capabilities).toEqual({ tools: {}, resources: {} });
+      expect(other.session).toBeNull();
+    }
+  });
+
+  test("outside such a session, subspace_show answers as text without the view or its tool", async () => {
+    const plain = { session: null };
+    const { tools } = (await rpc("tools/list", {}, plain)).result as {
+      tools: { name: string; _meta?: unknown }[];
+    };
+    const show = tools.find(({ name }) => name === "subspace_show");
+    expect(show).toBeDefined();
+    expect(show).not.toHaveProperty("_meta");
+    expect(tools.map(({ name }) => name)).not.toContain("subspace_answer_decision");
+    expect((await rpc("resources/list", {}, plain)).result).toEqual({ resources: [] });
+    expect((await rpc("resources/read", { uri: viewUri }, plain)).error).toEqual({
+      code: -32002,
+      message: "Resource not found.",
+      data: { uri: viewUri },
+    });
+    const answer = await rpc(
+      "tools/call",
+      {
+        name: "subspace_answer_decision",
+        arguments: { decisionId: "D-00001-EXA", version: 1, status: "accepted" },
+      },
+      plain,
+    );
+    expect(answer.error?.code).toBe(-32602);
+    const shown = await tool<Envelope>("subspace_show", { view: "queue" }, plain);
+    expect(shown.isError).toBe(false);
+    expect(shown.content).toEqual([{ type: "text", text: expect.stringMatching(/^Your queue/u) }]);
+    expect(shown.structuredContent).toMatchObject({
+      schemaVersion: 1,
+      view: "queue",
+      viewer: { id: ownerId, kind: "human" },
+      links: { web },
+    });
+  });
+
+  test("a session serves only its member, as this API signed it, until it expires", async () => {
+    // Another replica with the same MCP_SESSION_SECRET issued this one.
+    const replica = issueSession(sessionSecret, ownerId, Date.now());
+    expect(await toolNames({ session: replica })).toContain("subspace_answer_decision");
+    const [nonce, expires, signature] = card.split(".");
+    const flip = (text: string) => text.slice(0, -1) + (text.endsWith("A") ? "B" : "A");
+    const refused: [string, string][] = [
+      [outsider, card],
+      [owner, `${nonce}.${Number(expires) + 60}.${signature}`],
+      [owner, `${flip(nonce!)}.${expires}.${signature}`],
+      [owner, `${nonce}.${expires}.${flip(signature!)}`],
+      [owner, "not-a-session"],
+      [owner, expiredSession()],
+      [
+        owner,
+        issueSession(Redacted.make("another-mcp-session-secret-32-bytes"), ownerId, Date.now()),
+      ],
+    ];
+    for (const [token, session] of refused) {
+      const response = await send(
+        "POST",
+        { jsonrpc: "2.0", id: 1, method: "tools/list" },
+        { token, session },
+      );
+      expect([session, response.status]).toEqual([session, 404]);
+      expect(await response.json()).toMatchObject({
+        status: 404,
+        detail: "The MCP session is unknown or has expired. Start a new one with initialize.",
+      });
+    }
+  });
+
+  test("every request with an unusable session ID gets 404, except initialize", async () => {
+    const expired = expiredSession();
+    const notification = { jsonrpc: "2.0", method: "notifications/initialized" };
+    expect((await send("POST", notification)).status).toBe(202);
+    expect((await send("POST", notification, { session: expired })).status).toBe(404);
+    // GET would open a stream and DELETE end a session: neither is offered, so both answer 405.
+    for (const method of ["GET", "DELETE"]) {
+      for (const session of [card, null]) {
+        const response = await send(method, undefined, { session });
+        expect([method, response.status, response.headers.get("allow")]).toEqual([
+          method,
+          405,
+          "POST",
+        ]);
+      }
+      expect([method, (await send(method, undefined, { session: expired })).status]).toEqual([
+        method,
+        404,
+      ]);
+    }
+    expect(await toolNames()).toContain("subspace_answer_decision");
+    // An empty header carries no session ID.
+    expect(await toolNames({ session: "" })).not.toContain("subspace_answer_decision");
+    // A new session's initialize ignores a stale ID rather than refusing it.
+    const restarted = await send(
+      "POST",
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: { protocolVersion: "2025-11-25", capabilities: ui },
+      },
+      { session: expired },
+    );
+    expect(restarted.status).toBe(200);
+    expect(restarted.headers.get("mcp-session-id")).toMatch(/^[\w-]{22}\./u);
   });
 
   test("tools/list names the view on the view tools only", async () => {
@@ -420,7 +626,7 @@ describe("MCP Apps over the API", () => {
     const foreign = await tool<{ status: number }>(
       "subspace_show",
       { view: "issue", issue: "EXA-1" },
-      outsider,
+      { token: outsider, session: null },
     );
     expect(foreign.isError).toBe(true);
     expect(foreign.structuredContent.status).toBe(404);
