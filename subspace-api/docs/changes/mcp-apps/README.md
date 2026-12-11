@@ -206,7 +206,9 @@ Its answers record the channel `mcpAgent`.
   let its model call it.
 - The channel, agent model and evidence are saved with the outcome, its
   revision and the audit event, and are returned on the decision as
-  `answerProvenance` (`null` until answered).
+  `answerProvenance` (`null` until answered). The audit event's
+  `changes.answerProvenance` never returns `evidenceReference` or
+  `evidenceExcerpt`, to any reader, in new or earlier events.
 - The person's comment is private, and the evidence reference and excerpt
   can repeat its words. MCP's general decision reads leave out the comment,
   `evidenceReference` and `evidenceExcerpt`, and keep `channel`, `agentModel`

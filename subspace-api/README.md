@@ -936,7 +936,8 @@ shows who answered, through which channel and on what evidence, and a model
 that answers outside its remit can be identified. The evidence reference and
 excerpt can repeat the person's private comment, so MCP's general decision
 reads leave them out, as they leave out the comment, and keep the channel,
-agent model and evidence kind. Fleet agents keep their
+agent model and evidence kind. Audit events never return them to any reader,
+over REST or MCP, as they never hold the comment. Fleet agents keep their
 rules: an agent with a rank still cannot answer a decision that needs a
 person or a proposal with options, cannot send `onBehalf`, and an answer it
 may give records its registered model.

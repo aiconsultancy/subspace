@@ -24,8 +24,8 @@ export type AnswerProvenance = typeof AnswerProvenance.Type;
 /*
  * The answer evidence that can quote the person's private comment, its reference and excerpt, is
  * hidden with the comment from a reader who may not read it: REST returns it as null, as it does
- * the comment, and MCP leaves it out, as it does the comment. The channel, agent model and
- * evidence kind stay.
+ * the comment, and MCP leaves it out, as it does the comment. Audit events, which never hold the
+ * comment, leave it out for every reader. The channel, agent model and evidence kind stay.
  */
 
 /** A provenance with the quoting evidence as null, as REST returns it. */
@@ -35,12 +35,12 @@ export const withQuotedEvidenceNull = (provenance: AnswerProvenance): AnswerProv
   evidenceExcerpt: null,
 });
 
-/** A provenance without the quoting evidence, as MCP returns it. */
-export const withoutQuotedEvidence = ({
+/** A provenance without the quoting evidence, as MCP and audit events return it. */
+export const withoutQuotedEvidence = <T extends object>({
   evidenceReference: _reference,
   evidenceExcerpt: _excerpt,
   ...kept
-}: AnswerProvenance) => kept;
+}: T & { readonly evidenceReference?: unknown; readonly evidenceExcerpt?: unknown }) => kept;
 
 /** What a person's agent states about itself when it answers for them over MCP. */
 export const OnBehalf = Schema.Struct({

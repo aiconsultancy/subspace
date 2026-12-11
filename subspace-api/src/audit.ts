@@ -2,6 +2,7 @@ import { Effect, Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 import { RelayedCrew } from "./crew";
 import { Database } from "./db";
+import { withoutQuotedEvidence } from "./decision-provenance";
 import { AgentRank, CurrentMember, isAdministrator } from "./identity";
 import {
   type InitiativePolicy,
@@ -126,6 +127,18 @@ function readAuditProject(
   });
 }
 
+/**
+ * An event's changes without the answer evidence that can quote the person's private comment.
+ * The event never holds the comment, and the decision shows the full provenance to those who may
+ * read it, so no audit reader gets the evidence's reference or excerpt, in new or older events.
+ */
+function withoutQuotedAnswer(changes: Record<string, unknown>) {
+  const provenance = changes.answerProvenance;
+  return typeof provenance === "object" && provenance !== null
+    ? { ...changes, answerProvenance: withoutQuotedEvidence(provenance) }
+    : changes;
+}
+
 function auditPage(
   store: AuditStore,
   member: AuditActor,
@@ -162,7 +175,7 @@ function auditPage(
         const crew = Schema.is(RelayedCrew)(attribution) ? attribution : null;
         return {
           ...row,
-          changes: changes[index]!,
+          changes: withoutQuotedAnswer(changes[index]!),
           occurredAt: dateTime(row.occurredAt),
           correlationId: row.id,
           relayedCrewName: crew?.name ?? null,
