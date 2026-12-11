@@ -2,18 +2,19 @@
 //! records they are about and who sent them. Each runs off the UI thread
 //! with the hub's account, and an older reply gives way to a newer read.
 
+use std::collections::HashSet;
 use std::time::Instant;
 
 use gpui_kit::{AppContext as _, Context};
-use subspace_api_client::model::{Actor, Notification, Page, UnreadCounts};
+use subspace_api_client::model::{Actor, Notification, NotificationFilter, Page, UnreadCounts};
 use subspace_api_client::{Error, PageRequest};
-use subspace_issues_core::inbox::Counts;
+use subspace_issues_core::inbox::{Counts, Rows};
 
 use super::{PAGE, Record, Target};
 use crate::Issues;
 
-/// The most notifications one read lists again.
-const MAX_REREAD: u32 = 200;
+/// The most notifications the service lists in one page.
+const MAX_PAGE: u32 = 200;
 
 /// Why the list is read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,25 +31,49 @@ pub(crate) enum PageRead {
 }
 
 impl PageRead {
-    /// The page to ask for, given how many rows are listed and where the
-    /// next page starts.
-    fn request(self, listed: usize, next: Option<&String>) -> PageRequest {
-        let limit = match self {
+    /// How many rows the read covers: a page to start or to show more; to
+    /// read the list again, every listed row in whole pages, so no loaded
+    /// page and no selection in it is lost.
+    fn wanted(self, listed: usize) -> u32 {
+        match self {
             Self::Start | Self::More => PAGE,
             Self::Refresh | Self::Follow => {
-                let listed = u32::try_from(listed).unwrap_or(MAX_REREAD);
-                listed
-                    .div_ceil(PAGE)
-                    .max(1)
-                    .saturating_mul(PAGE)
-                    .min(MAX_REREAD)
+                let listed = u32::try_from(listed).unwrap_or(u32::MAX);
+                listed.div_ceil(PAGE).max(1).saturating_mul(PAGE)
             }
-        };
+        }
+    }
+
+    /// The first page to ask for, given how many rows the read covers and
+    /// where the next page starts.
+    fn request(self, wanted: u32, next: Option<&String>) -> PageRequest {
         let mut page = PageRequest::default();
-        page.limit = limit;
+        page.limit = wanted.min(MAX_PAGE);
         page.cursor = (self == Self::More).then(|| next.cloned()).flatten();
         page
     }
+}
+
+/// Reads `wanted` rows from `page` on, following the service's cursors
+/// past its page size. Blocking: call it off the UI thread.
+fn read_range(
+    client: &subspace_api_client::Client,
+    (filter, unread_only): (&NotificationFilter, bool),
+    mut page: PageRequest,
+    wanted: u32,
+) -> Result<Page<Notification>, Error> {
+    let mut range = client.notifications(filter, unread_only, &page)?;
+    let read = |range: &Page<Notification>| u32::try_from(range.items.len()).unwrap_or(u32::MAX);
+    while read(&range) < wanted
+        && let Some(cursor) = range.next_cursor.take()
+    {
+        page.cursor = Some(cursor);
+        page.limit = (wanted - read(&range)).min(MAX_PAGE);
+        let next = client.notifications(filter, unread_only, &page)?;
+        range.items.extend(next.items);
+        range.next_cursor = next.next_cursor;
+    }
+    Ok(range)
 }
 
 // qual:allow(coupling, oi) reason: "The Inbox's reads hand the hub's client to the background and apply each reply to the board's Inbox state."
@@ -97,12 +122,13 @@ impl Issues {
         let generation = (self.inbox.era(), self.inbox.generation);
         let filter = self.inbox.filter.request();
         let unread_only = self.inbox.unread_only();
-        let page = read.request(self.inbox.rows.items().len(), self.inbox.next.as_ref());
+        let wanted = read.wanted(self.inbox.rows.items().len());
+        let page = read.request(wanted, self.inbox.next.as_ref());
         self.inbox.loading = true;
         cx.spawn(async move |this, cx| {
             let reply = cx
                 .background_spawn(async move {
-                    hub.call(|client| client.notifications(&filter, unread_only, &page))
+                    hub.call(|client| read_range(client, (&filter, unread_only), page, wanted))
                 })
                 .await;
             _ = this.update(cx, |this, cx| this.page_read(read, generation, reply, cx));
@@ -132,6 +158,7 @@ impl Issues {
 
     fn adopt_page(&mut self, read: PageRead, page: Page<Notification>, cx: &mut Context<Self>) {
         let inbox = &mut self.inbox;
+        let stale = read.stale(&inbox.rows, &page.items);
         match read {
             PageRead::Start | PageRead::Refresh => inbox.rows.start(page.items),
             PageRead::Follow => inbox.rows.refresh(page.items),
@@ -141,17 +168,26 @@ impl Issues {
         inbox.failure = None;
         inbox.refreshed = Some(Instant::now());
         inbox.selection.retain(&inbox.rows.ids());
-        self.read_inbox_records(cx);
+        self.read_inbox_records(&stale, cx);
         self.read_inbox_actors(cx);
     }
 
-    /// Reads the records of listed rows that are not read yet.
-    fn read_inbox_records(&mut self, cx: &mut Context<Self>) {
-        let Some(hub) = self.inbox.hub() else { return };
-        let wanted = self.inbox.records.take_wanted(self.inbox.rows.items());
-        if wanted.is_empty() {
-            return;
+    /// Reads the records of listed rows that are not read, failed last time
+    /// or `stale`. The focused row's record comes first, on its own.
+    pub(super) fn read_inbox_records(&mut self, stale: &HashSet<Target>, cx: &mut Context<Self>) {
+        let inbox = &mut self.inbox;
+        let focus = inbox.selection.focus().and_then(|id| inbox.rows.get(id));
+        let first = inbox.records.take_wanted(focus, stale);
+        let rest = inbox.records.take_wanted(inbox.rows.items(), stale);
+        for wanted in [first, rest] {
+            self.spawn_record_reads(wanted, cx);
         }
+    }
+
+    fn spawn_record_reads(&mut self, wanted: Vec<Target>, cx: &mut Context<Self>) {
+        let Some(hub) = self.inbox.hub().filter(|_| !wanted.is_empty()) else {
+            return;
+        };
         let era = self.inbox.era();
         cx.spawn(async move |this, cx| {
             let reads = cx
@@ -202,6 +238,23 @@ impl Issues {
     }
 }
 
+impl PageRead {
+    /// The records a read says may have changed: every listed one on
+    /// Refresh, and on a hint those of rows that are new or changed.
+    fn stale(self, before: &Rows, fresh: &[Notification]) -> HashSet<Target> {
+        let changed = |item: &&Notification| match self {
+            Self::Refresh => true,
+            Self::Follow => before.get(&item.id) != Some(*item),
+            Self::Start | Self::More => false,
+        };
+        fresh
+            .iter()
+            .filter(changed)
+            .filter_map(Target::of)
+            .collect()
+    }
+}
+
 fn read_all(
     wanted: &[Target],
     client: &subspace_api_client::Client,
@@ -219,11 +272,16 @@ mod tests {
     #[test]
     fn a_reread_covers_the_listed_rows_in_whole_pages() {
         let next = "after".to_owned();
-        assert_eq!(PageRead::Start.request(60, Some(&next)).limit, 25);
-        assert_eq!(PageRead::Start.request(60, Some(&next)).cursor, None);
-        assert_eq!(PageRead::Refresh.request(0, None).limit, 25);
-        assert_eq!(PageRead::Follow.request(26, None).limit, 50);
-        assert_eq!(PageRead::Refresh.request(900, None).limit, 200);
+        assert_eq!(PageRead::Start.wanted(60), 25);
+        assert_eq!(PageRead::Start.request(25, Some(&next)).cursor, None);
+        assert_eq!(PageRead::Refresh.wanted(0), 25);
+        assert_eq!(PageRead::Follow.wanted(26), 50);
+        assert_eq!(PageRead::Refresh.wanted(900), 900);
+        assert_eq!(
+            PageRead::Refresh.request(900, None).limit,
+            200,
+            "then the cursors"
+        );
         let more = PageRead::More.request(25, Some(&next));
         assert_eq!((more.limit, more.cursor.as_deref()), (25, Some("after")));
     }

@@ -1,7 +1,9 @@
-//! The issues and decisions the listed notifications are about, read once
-//! each for the rows' identifiers and the inspector, and who sent each one.
+//! The issues and decisions the listed notifications are about, for the
+//! rows' identifiers and the inspector, and who sent each one. A record is
+//! read when its row first lists, again when a refresh or a new row says it
+//! may have changed, and again after a read that failed.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use gpui_kit::SharedString;
 use subspace_api_client::model::{
@@ -55,27 +57,28 @@ impl Record {
 }
 
 enum State {
-    Loading,
     Read(Record),
     Failed,
 }
 
-/// The records read so far, by target.
+/// The records read so far, by target, and those being read.
 #[derive(Default)]
 pub(crate) struct Records {
     states: HashMap<Target, State>,
+    pending: HashSet<Target>,
 }
 
 impl Records {
     pub(crate) fn get(&self, target: &Target) -> Option<&Record> {
         match self.states.get(target)? {
             State::Read(record) => Some(record),
-            State::Loading | State::Failed => None,
+            State::Failed => None,
         }
     }
 
+    /// Whether the last read failed and no other is on its way.
     pub(crate) fn failed(&self, target: &Target) -> bool {
-        matches!(self.states.get(target), Some(State::Failed))
+        matches!(self.states.get(target), Some(State::Failed)) && !self.pending.contains(target)
     }
 
     /// The record `notification` is about, once read.
@@ -90,26 +93,32 @@ impl Records {
             .unwrap_or_default()
     }
 
-    /// The targets of `items` not read or being read, now marked as being
-    /// read.
+    /// The targets of `items` to read, now marked as being read: those not
+    /// read, those whose read failed and those in `stale`, leaving out any
+    /// being read already. A stale record shows until its new read lands.
     pub(crate) fn take_wanted<'a>(
         &mut self,
         items: impl IntoIterator<Item = &'a Notification>,
+        stale: &HashSet<Target>,
     ) -> Vec<Target> {
         let mut wanted = Vec::new();
         for target in items.into_iter().filter_map(Target::of) {
-            if !self.states.contains_key(&target) {
-                self.states.insert(target.clone(), State::Loading);
+            let read = matches!(self.states.get(&target), Some(State::Read(_)));
+            if (!read || stale.contains(&target)) && self.pending.insert(target.clone()) {
                 wanted.push(target);
             }
         }
         wanted
     }
 
+    /// The reads landed. A failed read keeps a record read before.
     pub(crate) fn finish(&mut self, reads: Vec<(Target, Result<Record, Error>)>) {
         for (target, read) in reads {
-            let state = read.map_or(State::Failed, State::Read);
-            self.states.insert(target, state);
+            self.pending.remove(&target);
+            match read {
+                Ok(record) => _ = self.states.insert(target, State::Read(record)),
+                Err(_) => _ = self.states.entry(target).or_insert(State::Failed),
+            }
         }
     }
 
