@@ -57,22 +57,34 @@ for.
 When you ask about an issue, your queue, a list of issues or a decision, the
 skills tell your agent to show it with `subspace_show`. A host that renders
 MCP Apps draws it as a card with the state, owner, pull requests, reviews and,
-for a decision, the options and the recommendation. Claude Desktop does, with
-the server the installer writes to its settings (see
-[Claude Desktop](#claude-desktop)). OpenCode's desktop app does with its
-experimental MCP Apps setting turned on (see [OpenCode](#opencode)). In the
-Claude desktop app's Code tab, a server registered for Claude Code itself can
-show cards whose buttons do not work yet
-([claude-code#106708](https://github.com/anthropics/claude-code/issues/106708)).
-Terminals show the same result as a short text summary.
+for a decision, the options and the recommendation. Other hosts show the same
+result as a short text summary. Which you get depends on the host:
+
+| Host | What it shows |
+| --- | --- |
+| Claude desktop app, chat, with the server from [Claude Desktop](#claude-desktop) | Cards, and you can answer decisions in them |
+| Claude desktop app, Code tab | Read-only cards: answer in Decisions or ask your agent |
+| Codex desktop app | Cards and answers where OpenAI has turned MCP Apps on for your account, text elsewhere |
+| OpenCode desktop app, with its experimental setting (see [OpenCode](#opencode)) | Cards; answering in them is not yet checked |
+| Claude Code, Codex and OpenCode in a terminal | Text |
+
+These were checked in December 2026 with Claude Code 2.1.332, Codex CLI
+0.170.0 and the Codex desktop app's 0.176 core.
+
+It does not depend on where `subspace` is registered, so a repository needs
+nothing of its own for cards: the installer registers the server for your
+user, and it works in every folder. A repository can still register it for
+everyone who clones it, as [a deployment repository](#in-a-deployment-repository)
+does. Register the helper there, never a token.
 
 You can answer a proposed decision in its card, and that answer is yours: it
 needs nothing from your agent. The card answers through its own tool,
 `subspace_answer_decision`, which the API offers only to hosts that declare
-they show cards. Such a host could still let its model call the tool, and
-the server cannot tell your click from such a call, so the decision records
-that the answer came through the card's tool, as your host reported it. The
-tracker skills forbid agents from calling that tool.
+they show cards. A host that draws cards without declaring it, such as the
+Code tab, shows them read-only. A declaring host could still let its model
+call the tool, and the server cannot tell your click from such a call, so
+the decision records that the answer came through the card's tool, as your
+host reported it. The tracker skills forbid agents from calling that tool.
 
 You can also ask your agent to answer for you, for example "accept option A
 for me". It answers only when you ask, never on its own initiative and never
