@@ -1214,4 +1214,27 @@ final class IssuesTests: XCTestCase {
         XCTAssertEqual(viewModel.filters.projectScope, .allProjects)
         XCTAssertEqual(viewModel.allLoadedItems.map(\.identifier), ["SAMPLE-20"])
     }
+
+    func testHandleDeviceRevokedCancelsPendingSearchWithoutAPICall() async {
+        let service = DelayedListService()
+        let viewModel = IssuesListViewModel(service: service, tab: .active)
+        await viewModel.load()
+        let initialListCalls = service.listCallCount
+        let initialReadCalls = service.readCallCount
+
+        let pendingSearch = Task { await viewModel.setSearchQuery("DEMO-12") }
+        viewModel.openQuickJump()
+        let pendingQuickJump = Task { await viewModel.updateQuickJumpQuery("DEMO") }
+        await Task.yield()
+
+        viewModel.handleDeviceRevoked()
+        await pendingSearch.value
+        await pendingQuickJump.value
+        try? await Task.sleep(for: .milliseconds(350))
+
+        XCTAssertEqual(service.listCallCount, initialListCalls)
+        XCTAssertEqual(service.readCallCount, initialReadCalls)
+        XCTAssertEqual(viewModel.status, .failed(.deviceRevoked))
+        XCTAssertFalse(viewModel.isShowingQuickJump)
+    }
 }
