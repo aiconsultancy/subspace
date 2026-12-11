@@ -61,7 +61,7 @@ struct AppEnvironment {
         AppEnvironment(
             liveChannels: LiveChannels(),
             pairingModel: PairingModel(
-                service: UnwiredPairingService(),
+                service: CorePairingService(),
                 store: KeychainPairingIdentityStore()
             )
         )

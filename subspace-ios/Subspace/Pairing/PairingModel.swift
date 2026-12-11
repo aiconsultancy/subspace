@@ -166,8 +166,6 @@ final class PairingModel {
     private var activeAttempt: UUID?
     private var activeTask: Task<Void, Never>?
 
-    var isAvailable: Bool { service.isAvailable }
-
     /// Seconds left on the link while its profile is fetched, ending on whichever of the
     /// monotonic and wall-clock deadlines comes first (task 09).
     func linkExpiryRemaining() -> TimeInterval? {
@@ -259,9 +257,7 @@ final class PairingModel {
         self.pasteboard = pasteboard
         self.deviceLabelProvider = deviceLabelProvider
 
-        if isAvailable {
-            loadInitialStateSync()
-        }
+        loadInitialStateSync()
     }
 
     /// True while an attempt, an unpair, a pairing in flight or an unfinished cleanup owns the state.
@@ -284,6 +280,7 @@ final class PairingModel {
         guard !hasRestoredOnLaunch else { return }
         hasRestoredOnLaunch = true
         await restoreStoredState()
+        await checkConfirmedIdentity()
     }
 
     /// Reads the store again after a storage error and resumes from what it now holds.
@@ -293,7 +290,7 @@ final class PairingModel {
     }
 
     private func restoreStoredState() async {
-        guard isAvailable, activeAttempt == nil, !isUnpairing, pendingCleanup == nil else { return }
+        guard activeAttempt == nil, !isUnpairing, pendingCleanup == nil else { return }
         loadInitialStateSync()
         if case .confirming = state, case .success(let record?) = readPendingRecord() {
             await startAttempt { model, token in
@@ -304,7 +301,6 @@ final class PairingModel {
 
     /// Reads the pasteboard through the injected service and opens the link if present.
     func pasteLinkFromClipboard() async {
-        guard isAvailable else { return }
         transientBanner = nil
         // Refuse before touching the clipboard, which may prompt the member.
         guard !refusesNewLink() else { return }
@@ -322,7 +318,6 @@ final class PairingModel {
     /// Opens a `subspace://pair#…` link from the camera (`.external`), the in-app scanner or
     /// Paste link (`.inApp`).
     func openLink(_ rawLink: String, source: PairingLinkSource = .inApp) async {
-        guard isAvailable else { return }
         transientBanner = nil
         guard !refusesNewLink() else { return }
 

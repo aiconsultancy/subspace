@@ -28,10 +28,18 @@ final class FakePairingService: PairingService, @unchecked Sendable {
     private(set) var confirmCalls: [RecordedConfirmCall] = []
     private(set) var deletedKeyReferences: [String] = []
     private(set) var unpairCallCount = 0
+    private(set) var checkedKeyReferences: [String] = []
 
     var defaultProfileOutcome: PairingCallOutcome<DeviceTokenProfile>
     var defaultRedeemOutcome: PairingCallOutcome<Void>
     var defaultConfirmOutcome: PairingCallOutcome<PairedMember>
+    /// The confirmed identity's launch check; it stands unless a test says otherwise.
+    var defaultCheckOutcome: PairingCallOutcome<PairedMember> = .success(
+        PairedMember(userID: "member-1", displayName: "Corin Tarrowmere"),
+        apiDate: nil
+    )
+    /// Awaited at the start of the identity check, so a test can hold it open.
+    var onCheckIdentity: (@Sendable () async -> Void)?
     var defaultUnpairOutcome: UnpairOutcome
     /// Awaited at the start of the call, so a test can hold the call open.
     var onFetchProfile: (@Sendable () async -> Void)?
@@ -145,6 +153,16 @@ final class FakePairingService: PairingService, @unchecked Sendable {
                 )
             )
             return confirmOutcomes.isEmpty ? defaultConfirmOutcome : confirmOutcomes.removeFirst()
+        }
+    }
+
+    func checkIdentity(_ identity: ConfirmedPairingIdentity) async -> PairingCallOutcome<PairedMember> {
+        if let hook = lock.withLock({ onCheckIdentity }) {
+            await hook()
+        }
+        return lock.withLock {
+            checkedKeyReferences.append(identity.deviceKey.keyReference)
+            return defaultCheckOutcome
         }
     }
 
