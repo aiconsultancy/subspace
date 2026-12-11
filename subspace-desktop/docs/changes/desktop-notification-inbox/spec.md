@@ -146,6 +146,11 @@ added here because the build needs it, with the reason. The Issues guide's
   in place, as a hint does, and keeps the selection. A fresh Inbox, or one
   whose filters changed before their first page landed, reads its first
   page [S: keep the person's place].
+- Senders are named from the directory of people and agents, read again
+  after a read of the list names a sender it has not named, at most once
+  for each read of the list, and on Reload; a sender the last read did not
+  name is not asked for again until Reload [S: someone who joined later is
+  named, without a read for each hint].
 - Records are read for listed rows, the focused row's first; Refresh reads
   them all again, a hint those of new or changed rows, and a failed one is
   read again with the next page. A record that may have changed is read

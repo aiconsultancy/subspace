@@ -13,6 +13,16 @@ use subspace_issues_core::inbox::{Counts, Rows};
 use super::{PAGE, Record, Target};
 use crate::Issues;
 
+/// When to read who sends notifications.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ActorsRead {
+    /// After a read of the list, when a listed row names a sender that no
+    /// read has named or failed to name yet, as after they joined.
+    Unknown,
+    /// On Reload.
+    Always,
+}
+
 /// The most notifications the service lists in one page.
 const MAX_PAGE: u32 = 200;
 
@@ -170,7 +180,7 @@ impl Issues {
         inbox.refreshed = Some(Instant::now());
         inbox.selection.retain(&inbox.rows.ids());
         self.read_inbox_records(&stale, cx);
-        self.read_inbox_actors(cx);
+        self.read_inbox_actors(ActorsRead::Unknown, cx);
     }
 
     /// Reads the records of listed rows that are not read, failed last time
@@ -207,12 +217,15 @@ impl Issues {
         .detach();
     }
 
-    /// Reads who sends notifications, once for each hub.
-    fn read_inbox_actors(&mut self, cx: &mut Context<Self>) {
+    /// Reads who sends notifications, one read at a time: at most once for
+    /// each read of the list, and on Reload.
+    pub(crate) fn read_inbox_actors(&mut self, when: ActorsRead, cx: &mut Context<Self>) {
         let Some(hub) = self.inbox.hub() else { return };
-        if std::mem::replace(&mut self.inbox.actors_asked, true) {
+        let wanted = when == ActorsRead::Always || self.inbox.unknown_senders().next().is_some();
+        if self.inbox.actors_reading || !wanted {
             return;
         }
+        self.inbox.actors_reading = true;
         let era = self.inbox.era();
         cx.spawn(async move |this, cx| {
             let read = cx
@@ -227,13 +240,13 @@ impl Issues {
         if !self.inbox.current(era) {
             return;
         }
-        match read {
-            Ok(actors) => {
-                let named = actors.into_iter().map(|actor| (actor.id.clone(), actor));
-                self.inbox.actors = named.collect();
-            }
-            // Asked again with the next page.
-            Err(_) => self.inbox.actors_asked = false,
+        self.inbox.actors_reading = false;
+        // On failure, asked again with the next read of the list.
+        if let Ok(actors) = read {
+            let named = actors.into_iter().map(|actor| (actor.id.clone(), actor));
+            self.inbox.actors = named.collect();
+            self.inbox.actors_unnamed.clear();
+            self.inbox.actors_unnamed = self.inbox.unknown_senders().cloned().collect();
         }
         cx.notify();
     }

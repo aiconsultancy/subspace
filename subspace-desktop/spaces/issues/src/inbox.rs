@@ -13,7 +13,7 @@ mod records;
 mod watch;
 mod writes;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::Instant;
 
 use gpui_kit::{Context, ScrollHandle, Task, Window};
@@ -26,6 +26,7 @@ pub(crate) use records::{Record, Records, Target, sender, sender_name};
 
 use crate::Issues;
 use crate::navigator::Pane;
+use reads::ActorsRead;
 
 /// How many notifications a page lists.
 pub(crate) const PAGE: u32 = 25;
@@ -54,7 +55,12 @@ pub(crate) struct Inbox {
     pub(crate) records: Records,
     /// Who sends notifications, by user id.
     pub(crate) actors: HashMap<String, Actor>,
-    actors_asked: bool,
+    /// A read of who sends notifications is on its way.
+    pub(crate) actors_reading: bool,
+    /// Senders of listed rows that the last read of who sends notifications
+    /// did not name, such as a removed account: no list read asks for them
+    /// again, though Reload does.
+    actors_unnamed: HashSet<String>,
     /// The update-stream hints counted at the last read.
     hints: Option<u64>,
     /// When the list was last read for the current filters.
@@ -110,6 +116,15 @@ impl Inbox {
 
     pub(crate) fn notification(&self, id: &str) -> Option<&Notification> {
         self.rows.get(id)
+    }
+
+    /// Senders of listed rows that no read of who sends notifications has
+    /// named, or failed to name.
+    fn unknown_senders(&self) -> impl Iterator<Item = &String> {
+        let items = self.rows.items().iter();
+        items
+            .filter_map(|item| item.actor_user_id.as_ref())
+            .filter(|id| !self.actors.contains_key(*id) && !self.actors_unnamed.contains(*id))
     }
 
     /// The list's lines: day headings, and the rows outside folded days.
@@ -249,6 +264,7 @@ impl Issues {
     pub(crate) fn refresh_inbox(&mut self, cx: &mut Context<Self>) {
         self.read_inbox_counts(cx);
         self.read_inbox_page(PageRead::Refresh, cx);
+        self.read_inbox_actors(ActorsRead::Always, cx);
     }
 
     /// Keeps the focused row in view.

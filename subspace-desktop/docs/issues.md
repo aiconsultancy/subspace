@@ -119,10 +119,13 @@ rows, the inspector and the context menu. See the
 - **Reads.** `GET /notifications` a page of 25 at a time, in the service's
   order (newest first, then by id), with the toolbar's filter (`types`,
   `from`, `important`, `unreadOnly`). Senders are named from `GET /users`,
-  read once. The issue or decision a row points to is read with the
-  existing `Client::issue` and `Client::decision` calls, which fill the
-  identifier, the inspector and, for an issue, whether the person follows
-  it. The focused row's record is read first. Refresh reads every listed
+  read one read at a time after a read of the list whose rows name a
+  sender not yet named, as at first or after someone joined, and on
+  Reload. A sender the last read did not name, such as a removed account,
+  is not asked for again until Reload (`ActorsRead`). The issue or
+  decision a row points to is read with the existing `Client::issue` and
+  `Client::decision` calls, which fill the identifier, the inspector and,
+  for an issue, whether the person follows it. The focused row's record is read first. Refresh reads every listed
   record again, a hint reads those of new or changed rows, and a record
   that failed is read again with the next page or when its row is
   selected. A record that may have changed stays due until a read of it

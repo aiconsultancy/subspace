@@ -64,6 +64,8 @@ passed; [delivery](delivery.md) says how each was checked.
       keeps the selection; a fresh Inbox or new filters read the first page.
 - [x] New filters drop the rows read under the old ones, the selection and
       the next page's cursor, whichever read lands first.
+- [x] Senders are read again when a listed row names one not yet named, at
+      most once for each read of the list, and on Reload.
 - [x] After a gap in the update stream every record is read again, and a
       record that may have changed is tried again until a read of it lands.
 

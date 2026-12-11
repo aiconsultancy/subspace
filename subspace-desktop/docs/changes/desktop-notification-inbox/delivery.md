@@ -42,8 +42,8 @@ See the [intent](intent.md), [spec](spec.md) and [tasks](tasks.md). Back to
   beside it in `inbox/watch.rs`.
 - Headless board tests in `spaces/issues/src/tests/inbox.rs`,
   `inbox_sync.rs`, `inbox_keys.rs`, `inbox_missing.rs`, `inbox_records.rs`,
-  `inbox_palette.rs`, `inbox_place.rs` and `inbox_refresh.rs` run against a
-  synthetic API:
+  `inbox_palette.rs`, `inbox_place.rs`, `inbox_refresh.rs` and
+  `inbox_senders.rs` run against a synthetic API:
   - rows under days, and the badge counting important unread items;
   - the badge before Issues first shows, and starting again for a new hub;
   - a click selecting, reading and keeping the row in Unread;
@@ -57,6 +57,9 @@ See the [intent](intent.md), [spec](spec.md) and [tasks](tasks.md). Back to
     before it landed;
   - new filters listing no row read under the old ones, with no
     selection, when a hint's read lands before theirs;
+  - a sender who joined after the directory was read named at the next
+    read of the list, a sender the directory does not name asked for once,
+    and Reload reading the directory again;
   - a decision record read again after a failure, and opening it saying so;
   - every record read again after a gap in the update stream, and again
     after that read fails, while the notifications stay the same;

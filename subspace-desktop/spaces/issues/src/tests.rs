@@ -16,6 +16,7 @@ mod inbox_palette;
 mod inbox_place;
 mod inbox_records;
 mod inbox_refresh;
+mod inbox_senders;
 mod inbox_sync;
 mod initiative;
 mod issue_panels;
