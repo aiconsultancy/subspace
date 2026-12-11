@@ -1369,4 +1369,32 @@ final class IssuesTests: XCTestCase {
         XCTAssertTrue(viewModel.allLoadedItems.isEmpty)
         XCTAssertNil(viewModel.cachedDetail(for: created.id))
     }
+
+    func testLiveIssueChangedForbiddenEvictsRowAndCachedDetail() async {
+        let service = FakeIssuesService.sample()
+        let viewModel = IssuesListViewModel(service: service, tab: .active)
+        await viewModel.load()
+        XCTAssertTrue(viewModel.allLoadedItems.contains { $0.id == "issue-sub-101" })
+
+        let detailVM = viewModel.detailViewModel(for: "issue-sub-101")
+        await detailVM.load()
+        XCTAssertNotNil(viewModel.cachedDetail(for: "issue-sub-101"))
+
+        service.setNextReadFailure(.forbidden)
+        await viewModel.handleLiveEvent(
+            .issueChanged(
+                IssueChangedEvent(
+                    projectKey: "DEMO",
+                    issueId: "issue-sub-101",
+                    identifier: "DEMO-12",
+                    version: 99
+                )
+            )
+        )
+
+        XCTAssertFalse(viewModel.allLoadedItems.contains { $0.id == "issue-sub-101" })
+        XCTAssertNil(viewModel.cachedDetail(for: "issue-sub-101"))
+        XCTAssertNil(detailVM.detail)
+        XCTAssertEqual(detailVM.status, .failed(.forbidden))
+    }
 }

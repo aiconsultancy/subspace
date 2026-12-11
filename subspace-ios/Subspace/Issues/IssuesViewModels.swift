@@ -416,8 +416,11 @@ public final class IssuesListViewModel {
                     existing.fields.version > latest.fields.version { return }
                 recordUpdatedDetail(latest, expectedGeneration: generation)
             } catch .notFound(let missingID) as IssueServiceError {
-                cachedDetailsById.removeValue(forKey: missingID)
-                removeRowFromGroups(issueId: missingID)
+                guard generation == accessGeneration else { return }
+                evictIssue(missingID)
+            } catch IssueServiceError.failure(.forbidden), IssueServiceError.failure(.notFound) {
+                guard generation == accessGeneration else { return }
+                evictIssue(changed.issueId)
             } catch IssueServiceError.failure(.deviceRevoked) {
                 handleDeviceRevoked()
             } catch {
