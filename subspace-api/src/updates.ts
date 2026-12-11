@@ -40,25 +40,34 @@ const Change = Schema.Struct({
 });
 const Notification = Schema.fromJsonString(
   Schema.Union([
+    Schema.Struct({ organisationId: Uuid, accessChanged: Schema.Literal(true) }),
     Schema.Struct({ organisationId: Uuid, projectId: Uuid, ...Change.fields }),
     Schema.Struct({ organisationId: Uuid, ...DecisionChangeEvent.fields }),
   ]),
 );
-const ScopeNotification = Schema.fromJsonString(
-  Schema.Struct({
-    organisationId: Uuid,
-    accessChanged: Schema.Literal(true),
-  }),
-);
-const decodeChange = Schema.decodeUnknownOption(Notification);
-const decodeScope = Schema.decodeUnknownOption(ScopeNotification);
+const decodeNotification = Schema.decodeUnknownOption(Notification);
 type Db = (typeof Database)["Service"];
 type Mode = "organisation" | "scoped";
 
 export type IssueChange = typeof Change.Type;
 type DecisionChange = typeof DecisionChangeEvent.Type;
-export type ProjectUpdate = { projectId: string; data: IssueChange | DecisionChange };
-export type Update = ProjectUpdate | "accessChanged";
+type IssueUpdate = { event: "issueChanged"; projectId: string; data: IssueChange };
+type DecisionUpdate = { event: "decisionChanged"; projectId: string; data: DecisionChange };
+export type Update = IssueUpdate | DecisionUpdate | "accessChanged";
+
+function decodeUpdate(payload: string): { organisationId: string; update: Update } | undefined {
+  const decoded = decodeNotification(payload);
+  if (Option.isNone(decoded)) return;
+  const { organisationId, ...data } = decoded.value;
+  if ("accessChanged" in data) return { organisationId, update: "accessChanged" };
+  if ("decisionId" in data)
+    return {
+      organisationId,
+      update: { event: "decisionChanged", projectId: data.projectId, data },
+    };
+  const { projectId, ...issue } = data;
+  return { organisationId, update: { event: "issueChanged", projectId, data: issue } };
+}
 
 export type Subscriber = {
   organisationId: string;
@@ -114,28 +123,17 @@ export function updateHubLayer(limits: Config["updates"]) {
         );
         yield* Stream.runForEach(changes, (payload) =>
           Effect.sync(() => {
-            const access = decodeScope(payload);
-            if (Option.isSome(access)) {
-              for (const subscriber of subscribers) {
-                if (subscriber.organisationId === access.value.organisationId) {
-                  subscriber.accessRevision++;
-                  enqueue(subscriber, "accessChanged");
-                }
-              }
-              return;
-            }
-            const result = decodeChange(payload);
-            if (Option.isNone(result)) return;
-            const { organisationId, projectId, ...data } = result.value;
+            const notice = decodeUpdate(payload);
+            if (!notice) return;
+            const { organisationId, update } = notice;
             for (const subscriber of subscribers) {
-              if (
-                subscriber.organisationId === organisationId &&
-                subscriber.projects.has(projectId)
-              )
-                enqueue(subscriber, {
-                  projectId,
-                  data: "decisionId" in data ? { ...data, projectId } : data,
-                });
+              if (subscriber.organisationId !== organisationId) continue;
+              if (update === "accessChanged") {
+                subscriber.accessRevision++;
+                enqueue(subscriber, update);
+              } else if (subscriber.projects.has(update.projectId)) {
+                enqueue(subscriber, update);
+              }
             }
           }),
         );
@@ -208,9 +206,9 @@ function scopedAccess<E, R>(
   requested: ReadonlySet<string>,
   update: Update | undefined,
   visibleUpdate: (
-    update: ProjectUpdate,
+    update: IssueUpdate,
     visible: string[],
-  ) => Effect.Effect<IssueChange | DecisionChange | null, E, R>,
+  ) => Effect.Effect<IssueChange | null, E, R>,
 ): Effect.Effect<Access, E, R> {
   return Effect.gen(function* () {
     const ids = [...readable].sort();
@@ -223,7 +221,9 @@ function scopedAccess<E, R>(
     const allowed = new Set(ids.filter((id) => requested.has(id)));
     const data =
       update && update !== "accessChanged" && allowed.has(update.projectId)
-        ? yield* visibleUpdate(update, ids)
+        ? update.event === "decisionChanged"
+          ? update.data
+          : yield* visibleUpdate(update, ids)
         : null;
     const access: Access = {
       mode: "scoped",
@@ -320,9 +320,9 @@ export function streamAccess(member: Member, requested: ReadonlySet<string>, upd
   });
 }
 
-function visiblePostgresUpdate(db: Db, actor: Member, update: ProjectUpdate, visible: string[]) {
+function visiblePostgresUpdate(db: Db, actor: Member, update: IssueUpdate, visible: string[]) {
   return Effect.gen(function* () {
-    if (isAdministrator(actor) || "decisionId" in update.data) return update.data;
+    if (isAdministrator(actor)) return update.data;
     const { organisationId } = actor;
     const [row] = yield* db
       .select({ id: issues.id, parentId: issues.parentId })
@@ -354,11 +354,11 @@ function visiblePostgresUpdate(db: Db, actor: Member, update: ProjectUpdate, vis
 function visibleSqliteUpdate(
   db: Pick<SqliteDatabase, "select">,
   actor: Member,
-  update: ProjectUpdate,
+  update: IssueUpdate,
   visible: string[],
 ) {
   return Effect.gen(function* () {
-    if (isAdministrator(actor) || "decisionId" in update.data) return update.data;
+    if (isAdministrator(actor)) return update.data;
     const { organisationId } = actor;
     const [row] = yield* db
       .select({ id: sqlite.issues.id, parentId: sqlite.issues.parentId })
@@ -456,8 +456,7 @@ function subscribe(references: readonly string[]) {
           if (update === "accessChanged" || !access.projects.has(update.projectId)) return null;
           const { data } = current;
           if (!data) return null;
-          const event = "decisionId" in data ? "decisionChanged" : "issueChanged";
-          return `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+          return `event: ${update.event}\ndata: ${JSON.stringify(data)}\n\n`;
         }),
       ),
       Stream.filter((event): event is string => event !== null),

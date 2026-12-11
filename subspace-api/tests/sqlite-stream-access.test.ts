@@ -228,12 +228,14 @@ describe("the SQLite stream access", () => {
         };
 
         const visible = yield* readAccess(db, viewer, requested, {
+          event: "issueChanged",
           projectId: fixture.home.id,
           data: change,
         });
         expect(visible.data).toMatchObject({ identifier: "HOM-1", version: 2 });
 
         const hidden = yield* readAccess(db, viewer, requested, {
+          event: "issueChanged",
           projectId: fixture.other.id,
           data: { ...change, projectKey: "OTH", identifier: "OTH-1" },
         });
