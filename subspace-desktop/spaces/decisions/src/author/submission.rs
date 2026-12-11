@@ -137,7 +137,7 @@ impl Decisions {
         let Phase::Current(detail) = &editor.phase else {
             return;
         };
-        if !self.can_change(detail) || editor.requires_new_review(detail) {
+        if !self.may_retarget(&editor.mode, detail) || editor.requires_new_review(detail) {
             return;
         }
         let Some(editor) = self.author.as_mut() else {
@@ -157,7 +157,7 @@ impl Decisions {
                 target.version = version;
                 draft.rebase_collections(detail, window, cx);
             }
-            Mode::Review { target, title, .. } => {
+            Mode::Review { target, title, .. } | Mode::Answer { target, title, .. } => {
                 target.version = version;
                 title.clone_from(&detail.title);
             }

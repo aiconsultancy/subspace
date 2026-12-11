@@ -78,6 +78,7 @@ fn loaded(
     if board.history.snapshot().is_none() {
         let choices = super::choices::render(board, detail, tokens, cx);
         content.extend(reading_with_options(detail, tokens, cx, choices));
+        content.extend(super::answers::render(detail, tokens));
     }
     content
 }

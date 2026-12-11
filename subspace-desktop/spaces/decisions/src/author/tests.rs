@@ -1,3 +1,4 @@
+mod answer;
 mod approval;
 
 use gpui_kit::test::TestWindowExt as _;

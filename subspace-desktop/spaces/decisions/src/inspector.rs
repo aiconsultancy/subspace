@@ -15,6 +15,7 @@ use gpui_kit::{
     TestSupportExt as _, div,
 };
 use subspace_api_client::decision_writes::DecisionReview;
+use subspace_api_client::model::DecisionDetail;
 use subspace_framework::dashboard::action::{Intent, action_button};
 use subspace_framework::dashboard::avatar::FleetUniverse;
 use subspace_framework::dashboard::row_menu::MenuChat;
@@ -136,9 +137,34 @@ fn page_body(
             }
         }
     }
+    parts.extend(change_answer_button(this, detail, cx));
     // The page shows the evidence itself.
     parts.extend(relation_parts(&relations, Evidenced::No, tokens, cx));
     parts
+}
+
+/// Change answer, on an accepted or rejected decision the account may
+/// change.
+fn change_answer_button(
+    this: &Decisions,
+    detail: &DecisionDetail,
+    cx: &mut Context<Decisions>,
+) -> Option<AnyElement> {
+    let version = detail.version.filter(|_| this.can_change_answer(detail))?;
+    let id = detail.id.clone();
+    Some(
+        action_button(
+            "decision-change-answer",
+            Intent::Neutral,
+            Some(IconName::Pencil),
+            "Change answer",
+        )
+        .accessibility_label("Change the decision's answer")
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.change_answer(&id, version, window, cx);
+        }))
+        .into_any_element(),
+    )
 }
 
 /// The status in words beside its glyph, then the title.

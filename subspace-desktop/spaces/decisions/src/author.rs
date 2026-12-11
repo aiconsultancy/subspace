@@ -1,5 +1,7 @@
 //! Creating and reviewing proposed decisions in the standalone Space.
 
+mod answer;
+mod current;
 mod draft;
 mod entry;
 mod evidence;
@@ -50,6 +52,12 @@ enum Mode {
         title: String,
         review: DecisionReview,
     },
+    /// Change answer on an accepted or rejected decision.
+    Answer {
+        target: Target,
+        title: String,
+        form: Box<answer::AnswerForm>,
+    },
 }
 
 enum Phase {
@@ -75,13 +83,17 @@ pub(crate) struct Editor {
 
 impl Editor {
     fn requires_new_review(&self, detail: &DecisionDetail) -> bool {
-        matches!(self.mode, Mode::Review { .. }) && detail.choices.is_some()
+        match &self.mode {
+            Mode::Review { .. } => detail.choices.is_some(),
+            Mode::Answer { form, .. } => !form.still_fits(detail),
+            Mode::Draft { .. } => false,
+        }
     }
 
     fn target(&self) -> Option<&Target> {
         match &self.mode {
             Mode::Draft { target, .. } => target.as_ref(),
-            Mode::Review { target, .. } => Some(target),
+            Mode::Review { target, .. } | Mode::Answer { target, .. } => Some(target),
         }
     }
 
@@ -92,6 +104,12 @@ impl Editor {
                 return Ok(Job::Review {
                     target: target.clone(),
                     review: self.review(review, cx)?,
+                });
+            }
+            Mode::Answer { target, form, .. } => {
+                return Ok(Job::Answer {
+                    target: target.clone(),
+                    change: form.change(cx)?,
                 });
             }
         };

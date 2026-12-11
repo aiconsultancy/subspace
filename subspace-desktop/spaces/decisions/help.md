@@ -186,6 +186,20 @@ The recording officer or an authorised administrator can use **Withdraw
 proposal** and enter a reason. Withdrawn proposals remain visible with their
 reason and revision history.
 
+### Change an answer
+
+On a server that supports answer changes, **Change answer** in the
+inspector changes an accepted or rejected decision's answer. Choose another
+option, switch between accepted and rejected, or **Reopen as proposed**,
+then give the reason. Notes follow the chosen option's rule; a reopen clears
+the answer and its notes. The project lead, an administrator or the
+decision's assignee can change an answer. If the decision changed
+meanwhile, the dialog keeps your choice and reason and shows the current
+record: choose **Use current version** to send the change again, or close
+the dialog when the answer itself changed elsewhere. The page lists every
+change under **Answer changes**, newest first, with who made it, when and
+why.
+
 To replace an accepted decision, open it and choose **Propose replacement**.
 The earlier decision is superseded when the replacement is accepted.
 

@@ -3,7 +3,8 @@
 use std::collections::BTreeSet;
 
 use subspace_api_client::decision_writes::{
-    DecisionAttribution, DecisionChanges, DecisionReview, DecisionWriteError,
+    AnswerChange, AnswerChangeError, DecisionAttribution, DecisionChanges, DecisionReview,
+    DecisionWriteError,
 };
 use subspace_api_client::model::DecisionDetail;
 use subspace_api_client::{Client, Error};
@@ -24,6 +25,10 @@ pub(crate) enum Job {
     Review {
         target: Target,
         review: DecisionReview,
+    },
+    Answer {
+        target: Target,
+        change: AnswerChange,
     },
 }
 
@@ -49,6 +54,8 @@ pub(crate) enum Problem {
     ChooseProject,
     Assignees,
     ChooseAssignee,
+    ChooseAnswer,
+    Answer(AnswerChangeError),
 }
 
 impl Problem {
@@ -67,6 +74,8 @@ impl Problem {
             Self::Link => "Choose up to 100 available issues from the decision’s project.".into(),
             Self::Empty => "Change a field before saving.".into(),
             Self::ChooseProject => "Choose the project for this decision.".into(),
+            Self::ChooseAnswer => "Choose the new answer.".into(),
+            Self::Answer(error) => error.to_string(),
         }
     }
 }
@@ -108,6 +117,13 @@ impl Job {
                     .edit_decision(&target.id, target.version, &changes)
                     .map_err(Problem::Write)
             }
+            Self::Answer { target, change } => client
+                .change_decision_answer(
+                    &target.id,
+                    target.version,
+                    &change.under_rule(target.rule_version.as_deref()),
+                )
+                .map_err(Problem::Write),
             Self::Review { target, review } => if target.document_approval {
                 client.review_document_approval(
                     &target.id,

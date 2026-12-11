@@ -6,10 +6,8 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div,
 };
 use subspace_api_client::decision_writes::DecisionReview;
-use subspace_api_client::model::DecisionDetail;
 use subspace_framework::dashboard::action::{Intent, action_button, dialog_button};
 use subspace_framework::dashboard::dialog::{self, DialogWidth};
-use subspace_framework::dashboard::fields;
 use subspace_framework::dashboard::{Tokens, feedback};
 use subspace_framework::lucide::IconName;
 
@@ -40,6 +38,7 @@ pub(crate) fn render(board: &Decisions, cx: &mut Context<Decisions>) -> Option<A
             Mode::Review { title, review, .. } => {
                 review_fields(editor, title, review, loading_assignees, &tokens)
             }
+            Mode::Answer { title, form, .. } => super::answer::render(form, title, sending, cx),
         });
     let frame = dialog::frame(&tokens, DialogWidth::D600, title)
         .id("decision-author-dialog")
@@ -141,6 +140,12 @@ fn words(mode: &Mode) -> (&'static str, &'static str, IconName, Intent) {
             Intent::Primary,
         ),
         Mode::Review { review, .. } => review_words(review),
+        Mode::Answer { .. } => (
+            "Change answer",
+            "Change answer",
+            IconName::Pencil,
+            Intent::Primary,
+        ),
     }
 }
 
@@ -224,7 +229,7 @@ fn progress(
             )
             .into_any_element(),
         ),
-        Phase::Current(detail) => Some(current(board, editor, detail, tokens, cx)),
+        Phase::Current(detail) => Some(super::current::render(board, editor, detail, tokens, cx)),
         Phase::ReadFailed => Some(
             v_flex()
                 .gap_2()
@@ -252,61 +257,6 @@ fn progress(
     }
 }
 
-fn current(
-    board: &Decisions,
-    editor: &Editor,
-    detail: &DecisionDetail,
-    tokens: &Tokens,
-    cx: &mut Context<Decisions>,
-) -> AnyElement {
-    let can_edit = board.can_change(detail);
-    let review_again = editor.requires_new_review(detail);
-    let intro = if can_edit && review_again {
-        "The options may have changed. Close this dialog and review the current proposal."
-    } else if can_edit {
-        "The save was refused because the decision or its replacement changed. Your draft is still here. Review the current record before continuing."
-    } else {
-        "This decision is no longer editable. You can review the current record and copy your draft."
-    };
-    let use_version = action_button(
-        "decision-use-current",
-        Intent::Neutral,
-        Some(IconName::RotateCw),
-        "Use current version",
-    )
-    .on_click(cx.listener(|this, _, window, cx| this.use_current(window, cx)));
-    let sections = crate::peek::prose(detail)
-        .into_iter()
-        .map(|(heading, body)| fields::form_field(heading, div().child(body.to_owned())));
-    let body = v_flex()
-        .gap_2()
-        .child(message(tokens, intro))
-        .child(div().child(format!(
-            "Current revision {} · {}",
-            detail.revision_number, detail.title
-        )))
-        .child(div().child(format!("Decided on {}", detail.decided_on)))
-        .children(
-            detail
-                .supersedes
-                .as_ref()
-                .map(|prior| div().child(format!("Replaces {}", prior.title))),
-        )
-        .children(
-            (!detail.tags.is_empty())
-                .then(|| div().child(format!("Tags · {}", detail.tags.join(", ")))),
-        )
-        .children((detail.issues.count > 0).then(|| {
-            div().child(format!(
-                "Linked issues · {}",
-                super::draft::issue_identifiers(detail)
-            ))
-        }))
-        .children(sections)
-        .children((can_edit && !review_again).then(|| h_flex().child(use_version)));
-    body.into_any_element()
-}
-
-fn message(tokens: &Tokens, words: impl Into<gpui_kit::SharedString>) -> AnyElement {
+pub(super) fn message(tokens: &Tokens, words: impl Into<gpui_kit::SharedString>) -> AnyElement {
     feedback::empty_line(tokens, "decision-author-message", words).into_any_element()
 }
