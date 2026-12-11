@@ -5,6 +5,7 @@ use super::{Hub, HubSnapshot, HubStatus, ScopeGeneration, lock};
 use crate::issue_writes::{
     ChoiceSource, CreateKey, IssueChanges, IssueChoice, IssueSave, IssueSaveError,
 };
+use crate::mentions::MentionCandidate;
 use crate::model::IssueDetail;
 pub(super) use creation::Attempt;
 use std::collections::HashMap;
@@ -71,6 +72,18 @@ impl Hub {
         let choices = self.0.client.issue_choices(source)?;
         self.require_issue_scope(scope)?;
         Ok(choices)
+    }
+
+    /// Who a comment in `project` can mention, fenced like the choices.
+    pub fn mention_candidates(
+        &self,
+        scope: &IssueWriteScope,
+        project: &str,
+    ) -> Result<Vec<MentionCandidate>, IssueSaveError> {
+        self.require_issue_scope(scope)?;
+        let people = self.0.client.mention_candidates(Some(project))?;
+        self.require_issue_scope(scope)?;
+        Ok(people)
     }
 
     pub fn latest_issue(

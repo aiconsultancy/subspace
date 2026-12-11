@@ -280,7 +280,7 @@ impl Client {
             .map_err(|_| DecisionWriteError::Unconfirmed)
     }
 
-    fn write_decision(
+    pub(super) fn write_decision(
         &self,
         path: &[&str],
         body: &Value,

@@ -7,7 +7,9 @@ use ureq::http::StatusCode;
 
 use crate::{Backend, Client, model::DecisionDetail, transport};
 
+mod answer;
 mod authoring;
+pub use answer::{AnswerChange, AnswerChangeError, AnswerTarget};
 pub use authoring::{DecisionAttribution, DecisionChanges, DecisionReview};
 
 const TITLE_LIMIT: usize = 200;
