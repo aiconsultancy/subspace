@@ -180,7 +180,24 @@ describe("navigation", () => {
     releasePage();
     await paging;
     expect(pageOf(controller).items).toHaveLength(8);
-    expect(frame(controller).loadingMore).toBe(false);
+    expect(controller.state.pending).toBeNull();
+  });
+
+  test("Back returns to a list whose page was left behind, with Refresh and Show more working", async () => {
+    const { host, controller } = setup({ view: "decisions", filters: {} });
+    const releasePage = host.hold(showTool);
+    const paging = controller.nextPage();
+    await controller.openDecision("D-00042-EXA");
+    releasePage();
+    await paging;
+    expect(controller.state.pending).toBeNull();
+    controller.back();
+    expect(pageOf(controller).items).toHaveLength(4);
+    await controller.refresh();
+    expect(host.calls).toHaveLength(3);
+    await controller.nextPage();
+    expect(host.calls).toHaveLength(4);
+    expect(pageOf(controller).items).toHaveLength(8);
   });
 
   test("keeps the content on screen when a refresh fails", async () => {
@@ -216,7 +233,7 @@ describe("Refresh and answering", () => {
     const release = host.hold(answerTool);
     const answering = controller.choose("option:postgres-listen");
     expect(controller.state.pending).toBe("answer");
-    expect(controller.canAnswer()).toBe(false);
+    expect(controller.idle()).toBe(false);
     await controller.refresh();
     expect(names(host)).toEqual([answerTool]);
     expect(controller.state.pending).toBe("answer");
@@ -224,7 +241,7 @@ describe("Refresh and answering", () => {
     release();
     await answering;
     expect(controller.state.pending).toBeNull();
-    expect(controller.canAnswer()).toBe(true);
+    expect(controller.idle()).toBe(true);
     expect(decisionOf(controller).status).toBe("accepted");
     expect(frame(controller).decision.announcement).toBe(
       "D-00042-EXA accepted: Postgres LISTEN/NOTIFY",
@@ -239,7 +256,7 @@ describe("Refresh and answering", () => {
     const release = host.hold(showTool);
     const refreshing = controller.refresh();
     expect(controller.state.pending).toBe("refresh");
-    expect(controller.canAnswer()).toBe(false);
+    expect(controller.idle()).toBe(false);
     await controller.choose("option:postgres-listen");
     await controller.choose("option:something-else");
     expect(names(host)).toEqual([showTool]);
@@ -248,7 +265,7 @@ describe("Refresh and answering", () => {
     release();
     await refreshing;
     expect(controller.state.pending).toBeNull();
-    expect(controller.canAnswer()).toBe(true);
+    expect(controller.idle()).toBe(true);
     expect(decisionOf(controller).status).toBe("proposed");
     await controller.choose("option:postgres-listen");
     expect(decisionOf(controller).status).toBe("accepted");
@@ -282,7 +299,7 @@ describe("Refresh and answering", () => {
     await controller.openDecision("D-00044-EXA");
     expect(decisionOf(controller).identifier).toBe("D-00044-EXA");
     // The card's buttons are off, because the press would be ignored.
-    expect(controller.canAnswer()).toBe(false);
+    expect(controller.idle()).toBe(false);
     expect(frame(controller).decision.sending).toBeNull();
     await controller.choose("reject");
     expect(names(host)).toEqual([showTool, answerTool, showTool]);
@@ -291,7 +308,7 @@ describe("Refresh and answering", () => {
     await answering;
     // The answer's late result is dropped, and the card it left behind takes answers again.
     expect(decisionOf(controller).identifier).toBe("D-00044-EXA");
-    expect(controller.canAnswer()).toBe(true);
+    expect(controller.idle()).toBe(true);
     await controller.choose("reject");
     expect(names(host)).toEqual([showTool, answerTool, showTool, answerTool]);
     expect(decisionOf(controller).status).toBe("rejected");
@@ -309,7 +326,7 @@ describe("Refresh and answering", () => {
     controller.back();
     expect(decisionOf(controller).identifier).toBe("D-00042-EXA");
     expect(frame(controller).decision.sending).toBeNull();
-    expect(controller.canAnswer()).toBe(true);
+    expect(controller.idle()).toBe(true);
     // The dropped answer was saved, so answering again reads the decision and says it changed.
     await controller.choose("option:postgres-listen");
     expect(decisionOf(controller).status).toBe("accepted");
@@ -323,12 +340,12 @@ describe("Refresh and answering", () => {
     await controller.openIssue("NAV-12");
     controller.back();
     expect(frame(controller).decision.sending).toBeNull();
-    expect(controller.canAnswer()).toBe(false);
+    expect(controller.idle()).toBe(false);
 
     release();
     await answering;
     expect(frame(controller).decision.sending).toBeNull();
-    expect(controller.canAnswer()).toBe(true);
+    expect(controller.idle()).toBe(true);
   });
 
   test("a view that failed to open can be retried while an answer left behind is on its way", async () => {
@@ -356,7 +373,7 @@ describe("Refresh and answering", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(names(host)).toEqual([answerTool, showTool]);
     expect(controller.state.pending).toBe("answer");
-    expect(controller.canAnswer()).toBe(false);
+    expect(controller.idle()).toBe(false);
     await controller.refresh();
     expect(names(host)).toEqual([answerTool, showTool]);
 

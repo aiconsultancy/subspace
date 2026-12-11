@@ -106,18 +106,14 @@ function frameMessages(frame: Frame) {
   ];
 }
 
-/**
- * Refresh is off while a Refresh or an answer is on its way, whose result is the newer read, and
- * while a page loads, which extends the list on screen.
- */
+/** Refresh is off unless the card is idle, like Show more and the answers. */
 function refreshButton(state: State, ctx: RenderContext) {
   if (!ctx.controller.canCallTools()) return null;
   const refreshing = state.pending === "refresh";
-  const loadingMore = state.screen.kind === "frame" && state.screen.frame.loadingMore;
   return button(refreshing ? "Refreshing…" : "Refresh", () => void ctx.controller.refresh(), {
     key: "refresh",
     quiet: true,
-    disabled: state.pending !== null || loadingMore,
+    disabled: !ctx.controller.idle(),
     busy: refreshing,
   });
 }
@@ -241,17 +237,18 @@ function listHeader(
   );
 }
 
-/** Show more is off while a page loads, and while a Refresh or an answer is on its way. */
-function moreButton(frame: Frame, page: Page<unknown>, ctx: RenderContext) {
+/** Show more is off unless the card is idle, like Refresh and the answers. */
+function moreButton(state: State, page: Page<unknown>, ctx: RenderContext) {
   if (!page.nextCursor || !ctx.controller.canCallTools()) return null;
+  const loading = state.pending === "page";
   return h(
     "div",
     { class: "list-foot" },
-    button(frame.loadingMore ? "Loading…" : "Show more", () => void ctx.controller.nextPage(), {
+    button(loading ? "Loading…" : "Show more", () => void ctx.controller.nextPage(), {
       key: "more",
       quiet: true,
-      disabled: frame.loadingMore || ctx.controller.state.pending !== null,
-      busy: frame.loadingMore,
+      disabled: !ctx.controller.idle(),
+      busy: loading,
     }),
   );
 }
@@ -311,7 +308,7 @@ function issueList(state: State, frame: Frame, page: Page<Issue>, ctx: RenderCon
       : isQueue
         ? emptyList("Your queue is clear", "No open issues are assigned to you.")
         : emptyList("No issues match", "Try different filters in the chat."),
-    moreButton(frame, page, ctx),
+    moreButton(state, page, ctx),
     frameMessages(frame),
   );
 }
@@ -368,7 +365,7 @@ function decisionList(state: State, frame: Frame, page: Page<Decision>, ctx: Ren
           }),
         )
       : emptyList("No decisions match", "Try different filters in the chat."),
-    moreButton(frame, page, ctx),
+    moreButton(state, page, ctx),
     frameMessages(frame),
   );
 }
@@ -431,7 +428,7 @@ function notesForm(frame: Frame, decision: Decision, ctx: RenderContext) {
       button(sending ? "Sending…" : action.sendLabel, () => void ctx.controller.sendDraft(), {
         key: "send",
         primary: true,
-        disabled: !ctx.controller.canAnswer(),
+        disabled: !ctx.controller.idle(),
         busy: sending,
       }),
       button("Cancel", () => ctx.controller.cancelDraft(), {
@@ -572,7 +569,7 @@ function decisionCard(state: State, frame: Frame, decision: Decision, ctx: Rende
                 key: action.key,
                 primary: action.primary,
                 // Off exactly when the controller would ignore the press.
-                disabled: !ctx.controller.canAnswer(),
+                disabled: !ctx.controller.idle(),
                 busy: ui.sending === action.key,
               },
             ),
