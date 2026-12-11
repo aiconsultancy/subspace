@@ -145,7 +145,11 @@ export function changeAnswerWith(
       changedAt: now,
       decisionVersion: prior.version + 1,
     });
-    const updated = yield* saveRevision(store, actor, id, ["answerChange", "status"]);
+    const changedFields = ["answerChange"];
+    if (fromStatus !== status) changedFields.push("status");
+    if (prior.selectedOptionId !== selectedOptionId) changedFields.push("selectedOptionId");
+    if (prior.answerNotes !== answerNotes) changedFields.push("answerNotes");
+    const updated = yield* saveRevision(store, actor, id, changedFields);
     yield* auditDecision(store, updated, "decision.answer-changed", {
       before: prior.status,
       after: status,

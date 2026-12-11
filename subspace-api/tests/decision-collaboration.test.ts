@@ -157,7 +157,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
         });
         expect(mcpDetail.answerChanges[0].from).not.toHaveProperty("answerNotes");
         expect(await json(200, admin, `${path(changed)}/revisions`)).toMatchObject({
-          items: [{ changedFields: expect.arrayContaining(["answerChange"]) }, {}, {}],
+          items: [{ changedFields: ["answerChange", "selectedOptionId", "answerNotes"] }, {}, {}],
         });
 
         const rejected = await change(changed, { status: "rejected", reason: "Reconsider" }, admin);
@@ -166,6 +166,17 @@ for (const engine of ["sqlite", "postgres"] as const) {
           rejectedByUserId: admin.id,
           selectedOptionId: null,
         });
+        const revisions = await json<Page<{ changedFields: string[] }>>(
+          200,
+          admin,
+          `${path(rejected)}/revisions`,
+        );
+        expect(revisions.items[0]?.changedFields).toEqual([
+          "answerChange",
+          "status",
+          "selectedOptionId",
+          "answerNotes",
+        ]);
         expect(await json(200, lead, path(predecessor))).toMatchObject({
           status: "accepted",
           supersededById: null,

@@ -270,13 +270,12 @@ export function decisionViewWith(
   row: DecisionJoin,
   links: readonly DecisionIssueLink[],
   related: ReadonlyMap<string, DecisionSummaryRow>,
+  approvalExposed?: boolean,
 ) {
   return Effect.gen(function* () {
-    const exposed = yield* canReadDecisionApproval(
-      access.reads,
-      access.policy,
-      row.decision.choices,
-    );
+    const exposed =
+      approvalExposed ??
+      (yield* canReadDecisionApproval(access.reads, access.policy, row.decision.choices));
     const requiredApprover = yield* requiredApproverWith(
       access.reads,
       row.decision,

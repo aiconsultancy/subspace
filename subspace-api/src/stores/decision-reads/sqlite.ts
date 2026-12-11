@@ -1,4 +1,4 @@
-import { answerHistoryItem, answerHistoryQuery } from "./answer-history";
+import { decisionDetailWith } from "./answer-history";
 import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import { Effect } from "effect";
@@ -31,7 +31,6 @@ import {
   decisionMember,
   decisionNotFound,
   decisionViewWith,
-  mayReadAnswerNotes,
   groupDecisionLinks,
   pageRevisions,
   relatedDecisionIds,
@@ -195,7 +194,7 @@ function decisionProjectionSqlite(
   });
 }
 
-function currentDecisionSqlite(
+function currentDecisionProjection(
   db: Reader,
   member: DecisionScope,
   access: DecisionAccess,
@@ -204,7 +203,7 @@ function currentDecisionSqlite(
   return Effect.gen(function* () {
     const data = yield* decisionProjectionSqlite(db, member, reference, access.policy);
     if (!data) return yield* decisionMissingWith(access.authorisation, member, decisionNotFound);
-    return yield* decisionViewWith(access, data.row, data.links, data.related);
+    return data;
   });
 }
 
@@ -236,26 +235,8 @@ export function decisionSnapshotSqlite(db: Reader, member: DecisionScope, id: st
 export function getDecisionSqlite(db: Reader, member: DecisionScope, reference: string) {
   return Effect.gen(function* () {
     const access = yield* loadAccessSqlite(db, member);
-    const detail = yield* currentDecisionSqlite(db, member, access, reference);
-    const { decisionAnswerChanges, users } = schema;
-    const query = answerHistoryQuery(schema, member.organisationId, detail.id);
-    const rows = yield* db
-      .select({
-        change: decisionAnswerChanges,
-        actor: {
-          id: users.id,
-          displayName: users.displayName,
-          active: users.active,
-          agentRank: users.agentRank,
-        },
-      })
-      .from(decisionAnswerChanges)
-      .innerJoin(users, query.join)
-      .where(query.where)
-      .orderBy(query.order);
-    const choices = !detail.hasChoices || detail.choices !== null;
-    const notes = choices && mayReadAnswerNotes(member, { recordedById: detail.recordedByUserId });
-    return { ...detail, answerChanges: rows.map((row) => answerHistoryItem(row, choices, notes)) };
+    const data = yield* currentDecisionProjection(db, member, access, reference);
+    return yield* decisionDetailWith((statement) => db.all(statement), access, data);
   });
 }
 
@@ -339,7 +320,8 @@ function revisionsSqlite(
   reference: string,
 ) {
   return Effect.gen(function* () {
-    const current = yield* currentDecisionSqlite(db, member, access, reference);
+    const { row, links, related } = yield* currentDecisionProjection(db, member, access, reference);
+    const current = yield* decisionViewWith(access, row, links, related);
     const rows = yield* db
       .select()
       .from(decisionRevisions)
