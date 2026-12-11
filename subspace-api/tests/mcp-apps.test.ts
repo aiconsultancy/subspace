@@ -695,23 +695,25 @@ describe("MCP Apps over the API", () => {
     ]);
     expect(listed.structuredContent.result.items?.[0]).not.toHaveProperty("answerNotes");
 
-    // The tool passes the approval rule version to the decision write, which checks it: this
-    // proposal is under no reviewer rule, so a vote naming one is stale.
-    const ruled = await tool<{ status: number; detail: string; currentVersion: number }>(
-      "subspace_answer_decision",
-      {
+    // Both answer tools pass the approval rule version to the decision write, which checks it:
+    // this proposal is under no reviewer rule, so a vote naming one is stale.
+    for (const name of ["subspace_answer_decision", "subspace_set_decision_status"]) {
+      const ruled = await tool<{ status: number; detail: string; currentVersion: number }>(name, {
         decisionId: identifier,
         version,
         status: "accepted",
         approvalRuleVersion: crypto.randomUUID(),
-      },
-    );
-    expect(ruled.isError).toBe(true);
-    expect(ruled.structuredContent).toMatchObject({
-      status: 409,
-      detail: "The approval rule changed. Read the current decision before voting.",
-      currentVersion: version,
-    });
+        ...(name === "subspace_set_decision_status" && {
+          onBehalf: { agentModel: "Claude Opus 5.5" },
+        }),
+      });
+      expect([name, ruled.isError]).toEqual([name, true]);
+      expect(ruled.structuredContent).toMatchObject({
+        status: 409,
+        detail: "The approval rule changed. Read the current decision before voting.",
+        currentVersion: version,
+      });
+    }
 
     const answered = await tool<Envelope>("subspace_answer_decision", {
       decisionId: identifier,

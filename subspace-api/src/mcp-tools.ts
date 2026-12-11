@@ -708,6 +708,10 @@ export const mcpTools = {
         chatAnswerSource,
         answerNotes,
         version,
+        approvalRuleVersion: Schema.optionalKey(Uuid).annotateKey({
+          description:
+            "For a design or document approval under a reviewer rule, the approvalProgress.ruleVersion you read; a changed rule is refused as stale.",
+        }),
         onBehalf: Schema.optional(OnBehalf),
       }),
     ),

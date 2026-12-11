@@ -911,7 +911,9 @@ approver rules are unchanged. There are two ways:
   tracker skills forbid agents from calling that tool.
 - **Through their local agent.** A person's local agent answers only when
   the person asks it to, with `subspace_set_decision_status`. It sends the
-  current `version`, any `answerNotes` and an `onBehalf` object with
+  current `version`, for a design or document approval under a reviewer
+  rule the `approvalProgress.ruleVersion` it read as `approvalRuleVersion`
+  (a changed rule receives 409), any `answerNotes` and an `onBehalf` object with
   `agentModel`, the model and version (at most 100 characters). An answer
   from a person's agent without `onBehalf.agentModel` receives 400. The
   evidence is optional: `evidenceKind` (one of the decision evidence kinds,
