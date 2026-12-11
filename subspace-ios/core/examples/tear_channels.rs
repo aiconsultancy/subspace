@@ -330,7 +330,7 @@ impl ChannelsApp {
             alt_nicks: Vec::new(),
             username: "ada".to_owned(),
             realname: realname.to_owned(),
-            sasl: None,
+            sasl: false,
             channels: vec![CHANNEL.to_owned()],
             auto_connect: true,
             highlights: Vec::new(),
