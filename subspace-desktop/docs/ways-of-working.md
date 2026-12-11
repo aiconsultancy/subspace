@@ -176,7 +176,7 @@ hook runs it for desktop changes and
 [the nightly workflow](../../.github/workflows/tear-nightly.yml) explores a new
 seed every night. The hosts are `[[example]]` targets in UI-free crates and
 `tear-host` is a dev-dependency, so no app, release archive or iOS core links
-Tear. Load the [Tear skill](../../.agents/skills/tear/SKILL.md) before adding
+Tear. Load the [Tear skill](../.agents/skills/tear/SKILL.md) before adding
 an action or an invariant.
 
 To prove a model catches the regression it guards, run its planted bug and

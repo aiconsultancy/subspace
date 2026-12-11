@@ -2,7 +2,7 @@
 
 Two [Tear](https://github.com/anomalyco/tear) model tests, run by
 `mise run tear`, the pre-push hook and
-[the nightly workflow](../../../.github/workflows/tear-nightly.yml), cover the
+[the nightly workflow](../../../../.github/workflows/tear-nightly.yml), cover the
 desktop state that has broken before. Tear is pinned to the commit
 `0ec1fd441f5b0ab795ccaf195c20804da3d31a1a` in `[workspace.dependencies]` and
 reaches only the UI-free crates, through `[dev-dependencies]`; see
@@ -26,15 +26,19 @@ the list and fail reads. The rules:
   failure clears them.
 
 The planted bug `drop-refused-deferred-more` drops the refusal as the board did
-before #265, so the declined page is never read again.
+before #265, so the declined page is never read again. `--bug-name
+clear-rows-on-network-failure` plants a second one: the host clears the content
+a lost connection must keep, and `offline-keeps-rows` fails because the model
+recorded rows before the network-failed read.
 
 ## Server login cache
 
 `spaces/irc/crates/core/examples/tear_server_login.rs` drives `ServerLogin`
 through `ask_at`, the test-support seam added to `managed/login.rs` for the
 account and clock a native client provides. Two accounts, an account switch
-during a fetch, `forget`, `retry_now` and a clock the model moves across the
-renewal, minimum-interval and backoff windows. The rules:
+during a fetch, `forget` (through `forget_at`, the same seam on the model's
+clock), `retry_now` and a clock the model moves across the renewal,
+minimum-interval and backoff windows. The rules:
 
 - a login is only ever offered to the account it was issued for, never after
   that account is superseded;
@@ -55,6 +59,7 @@ with `--replay <token> --twice`:
 | Model | Shrunk failure | Replay token |
 | --- | --- | --- |
 | `tear_hub_listing` | `deferred-more-read` at step 1 (`ShowMoreDuringReload`), shrunk from 9 steps | `tpbt1_VFBCVAEBAxkeFdZKI4UBAAYOAAAAAIqIa7I` |
+| `tear_hub_listing` with `--bug-name clear-rows-on-network-failure` | `offline-keeps-rows` at step 2 (`FailNext` network, `Reload`), shrunk from 9 steps | `tpbt1_VFBCVAEBAxkeFdZKI4UCAAwOAAAAAAAADAAAAAA_MvoV` |
 | `tear_server_login` | `login-account` at step 3 (`Ask` Ada, `Switch` Bob, `Ask` Bob), shrunk from 4 steps | `tpbt1_VFBCVAEB1vbgYTnIFL8DAAQLAAAAAAADCwAAAAAABAsAAAAAw9EufQ` |
 
 Replay for the first:
