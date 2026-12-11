@@ -67,11 +67,10 @@ Call `subspace_whoami` first. It decides how you write.
   login, so everything you write appears under their name. Start every text
   you write (issue descriptions, comments, decisions, documents, project
   updates) with `**On behalf of <Name> (<Model and version>):**`, using your
-  exact model and version. Keep titles clean. For a change without text of its
-  own (state, assignee, labels, cycle, a move), add a one-line comment saying
-  what you changed, with the marker, unless the person tells you not to. Send
-  only what the person asked for: the fleet's agents take orders from their
-  account.
+  exact model and version. Keep titles clean. A change without text of its
+  own (state, assignee, labels, cycle, a move) needs no comment: the issue's
+  activity records it. Send only what the person asked for: the fleet's agents
+  take orders from their account.
 
 **Crew work.** Crew members have no records of their own. When a captain or
 rear admiral records work a crew member did, it adds
@@ -108,12 +107,25 @@ rules in brief.
   combine, so use `stateType` only to narrow a search on purpose.
 - **Size an issue to one working session.** Give it a clear outcome and
   group the related findings, review notes and follow-ups that can be finished
-  together. Add small items to the open issue that owns the work as comments
-  or to-dos. If that issue is already complete and the work still matters,
-  use an existing open issue for the area or file one grouped follow-up.
+  together. Add small items to the open issue that owns the work as to-dos,
+  or as one comment that groups them. If that issue is already complete and
+  the work still matters, use an existing open issue for the area or file one
+  grouped follow-up.
+- **Comment only when a person needs to read or act.** People read issue and
+  decision comments; a page of agent traffic hides the few that matter.
+  Comment for a question, a blocker, a decision request or a finished result,
+  such as a merged pull request or a completed review outcome. Do not comment
+  to say you received a request, started, are still waiting or found nothing
+  changed: answer in the IRC thread the request came from, or not at all. Keep
+  an issue's progress in one status comment per working session and edit it
+  with `subspace_edit_comment` rather than adding another. Say a blocker once
+  and do not repeat it while nothing changes. Put long records (plans, status
+  tables, reassignments) in an issue document or to-dos (or the description
+  when you wrote it); link them from a comment only when a person needs to
+  read them. Do not restate IDs, times or unchanged state from earlier
+  comments.
 - **Keep review requests in IRC.** Never ask for a review or re-review in an
-  issue comment. Use issue comments for progress, blockers, decisions and
-  completed review outcomes.
+  issue comment.
 - **Let an issue span PRs when review or merge order calls for it.** Use
   `Refs NAV-12` in intermediate PR descriptions. Use `Closes NAV-12` only in
   the PR that completes the issue, once the prerequisite PRs have merged.

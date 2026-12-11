@@ -174,12 +174,13 @@ const generalUpdatesGuidance =
  */
 export const mcpInstructions = `This is the Subspace tracker. The subspace-tracker skill holds its full rules; if you have it, read it before you write. Rules for filing work:
 
-1. Call subspace_whoami first. With kind "human" you are a person's local agent: start every text with ${onBehalfMarker}, using your exact model and version, and for a change with no text of its own add a one-line comment with that marker saying what you changed. With kind "agent" you are a fleet agent: write as yourself, with no marker.
-2. Search before you create: subspace_list_issues with filters.q and includeArchived true, adding type "tracker" for trackers. Without stateType the search covers every state, open and closed, and includeArchived adds archived issues; filters combine, so use stateType only to narrow on purpose. Extend an issue or tracker that covers the work rather than filing a duplicate.
-3. Size an issue to one working session. Do not file one issue per small finding, review note or follow-up: add it as a comment (subspace_create_comment) or a to-do (subspace_add_todos) on the issue it belongs to, or batch small related items into one issue per area.
-4. Give every issue and tracker a one-line summary (required on create, at most 300 characters) that says plainly what it is for, so a list of issues reads without opening them; a tracker's summary says what it groups. Keep it current with subspace_update_issue when the scope changes, especially after folding or regrouping.
+1. Call subspace_whoami first. With kind "human" you are a person's local agent: start every text with ${onBehalfMarker}, using your exact model and version; a change without text needs no comment. With kind "agent" you are a fleet agent: write as yourself, with no marker.
+2. Search before you create: subspace_list_issues with filters.q and includeArchived true, adding type "tracker" for trackers. Without stateType it covers open and closed issues; use stateType only to narrow on purpose. Extend an issue or tracker that covers the work rather than filing a duplicate.
+3. Size an issue to one working session. Do not file one issue per small finding, review note or follow-up: add it as a to-do (subspace_add_todos) or a comment (subspace_create_comment) on the issue it belongs to, or batch small related items into one issue per area.
+4. Give every issue and tracker a one-line summary (required on create, at most 300 characters) that says what it is for; a tracker's summary says what it groups. Keep it current with subspace_update_issue when the scope changes.
 5. Group related issues under a tracker (type "tracker", children by parentId). Reuse a suitable tracker. ${generalUpdatesGuidance} Keep trees shallow: state follows direct children.
-6. With kind "human", record a choice about how the system should work as a proposed decision (subspace_log_decision with choices and assigneeId), show it with subspace_show, and wait for the answer. Ask small questions as usual.`;
+6. With kind "human", record a choice about how the system should work as a proposed decision (subspace_log_decision with choices and assigneeId), show it with subspace_show, and wait for the answer. Ask small questions as usual.
+7. Comment only when a person needs to read or act (a question, blocker, decision request or result), never to acknowledge, report waiting or restate unchanged state; keep issue progress in one edited status comment (subspace_edit_comment).`;
 
 const document = { document: Ref };
 const comment = { ...issue, commentId: Uuid };
@@ -363,7 +364,7 @@ export const mcpTools = {
     (member, { commentId }) => locateComment(member, commentId),
   ),
   subspace_edit_comment: tool(
-    "Edit a comment that you authored.",
+    "Edit a comment that you authored. Update your status comment this way rather than adding another.",
     false,
     Schema.Struct({ ...comment, ...EditComment.fields }),
     (member, { issue, commentId, ...input }) =>
@@ -726,7 +727,7 @@ export const mcpTools = {
       }),
   ),
   subspace_update_issue: tool(
-    `Patch an issue using its current version. Extend an existing issue (description, to-dos, comments) rather than filing a new one for a small follow-up. Keep the one-line summary current when the scope changes, especially after folding or regrouping issues; a tracker's summary says what it groups. Use parentId to group an issue under its dedicated tracker or the project's General updates tracker for one-off work. On a tracker, assigneeId only changes the tracker unless assignUnassignedChildren is true. Ask for confirmation before setting that flag. A tracker state change needs moveOpenChildren: true and a Backlog or Todo stateId; ask for confirmation before moving the open direct issue children. ${asPerson} any description you write with ${onBehalfMarker}, and add a one-line comment with that marker for a change with no text of its own; a fleet agent (kind "agent") uses no marker. ${fullRules} A fleet agent that sets a non-null assigneeId or sends readyForAgents receives 403 when the issue's project belongs to another fleet.`,
+    `Patch an issue using its current version. Extend an existing issue (description, to-dos, comments) rather than filing a new one for a small follow-up. Keep the one-line summary current when the scope changes, especially after folding or regrouping issues; a tracker's summary says what it groups. Use parentId to group an issue under its dedicated tracker or the project's General updates tracker for one-off work. On a tracker, assigneeId only changes the tracker unless assignUnassignedChildren is true. Ask for confirmation before setting that flag. A tracker state change needs moveOpenChildren: true and a Backlog or Todo stateId; ask for confirmation before moving the open direct issue children. ${asPerson} any description you write with ${onBehalfMarker}; a change with no text of its own needs no comment, as the activity records it; a fleet agent (kind "agent") uses no marker. ${fullRules} A fleet agent that sets a non-null assigneeId or sends readyForAgents receives 403 when the issue's project belongs to another fleet.`,
     false,
     Schema.Struct({ ...issue, changes: EditIssue }),
     (member, args) => editIssue(member, args.issue, args.changes),
@@ -792,7 +793,7 @@ export const mcpTools = {
     (member, { issue, rootId, ...query }) => issueComments(member, issue, query, rootId),
   ),
   subspace_create_comment: tool(
-    `Add a root comment or reply. Record a small finding, review note or follow-up here, on the issue it belongs to, rather than filing a new issue. ${asPerson} it with ${onBehalfMarker}.`,
+    `Add a root comment or reply when a person needs to read or act on it: a question, a blocker, a decision request or a finished result. Not for acknowledging a request, saying you started or are still waiting, or restating unchanged state; keep an issue's progress in one status comment you edit with subspace_edit_comment. Record a small finding, review note or follow-up as a to-do (subspace_add_todos), or here when a person should read it, on the issue it belongs to rather than in a new issue. Put long records (plans, status tables) in an issue document or to-dos and link them. ${asPerson} it with ${onBehalfMarker}.`,
     false,
     Schema.Struct({ ...issue, ...CommentInput.fields }),
     (member, { issue, ...input }) => createComment(member, issue, input),
