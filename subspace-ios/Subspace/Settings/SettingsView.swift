@@ -129,7 +129,10 @@ struct SettingsView: View {
                 }
             }
         } message: {
-            Text("This device will no longer use the embedded network.")
+            Text("""
+                This device will stop using the embedded network. Rejoining needs a new pre-auth key, \
+                and a deployment that can only be reached through the tailnet will become unreachable.
+                """)
         }
         .task {
             await networkService.refresh()

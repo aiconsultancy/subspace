@@ -58,6 +58,10 @@ final class SettingsSmokeTests: XCTestCase {
         leaveButton.tap()
         let confirmation = app.alerts["Leave tailnet?"]
         XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
+        let warning = "This device will stop using the embedded network. Rejoining needs a new pre-auth key, "
+            + "and a deployment that can only be reached through the tailnet will become unreachable."
+        let warningText = confirmation.staticTexts.matching(NSPredicate(format: "label == %@", warning))
+        XCTAssertEqual(warningText.count, 1, "The leave alert must explain its consequences")
         confirmation.buttons["Cancel"].tap()
         XCTAssertTrue(joinedStatus.label.contains("Joined"))
         leaveButton.tap()
