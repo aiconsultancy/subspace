@@ -254,7 +254,7 @@ def seed_issues(now):
     rows[0].update(pullRequestSummary=dict(total=5, open=1, closed=0, merged=4,
                                          closingPending=0, checksState='success', lastObservedAt=now),
                    dueDate=(datetime.now(timezone.utc) + timedelta(days=4)).date().isoformat())
-    tile_agent = dict(AGENT, displayName='protostar',
+    tile_agent = dict(AGENT, displayName='andromeda',
                       agent=dict(rank='captain', fleet='fixture', ship='fixture'))
     rows[1].update(assignee=tile_agent, owner=GRACE,
                    dueDate=datetime.now(timezone.utc).date().isoformat(),
@@ -285,7 +285,7 @@ FLEET_CAPTAINS = {'lark': ('aurora-lark', 'aurora'), 'ouzel': ('aurora-ouzel', '
 # --fleet: the aurora fleet's initiative, so Channels knows its roles: on the
 # fleet's connection (any loopback one in a capture) the API's agents give
 # each rank by IRC nick: aurora-admiral is the rear admiral (named
-# admiral-vance, so no name rule could guess it), aurora-lark, aurora-ouzel,
+# admiral-titan, so no name rule could guess it), aurora-lark, aurora-ouzel,
 # aurora-castor and aurora-vireo are the captains of the ships Lark, Ouzel,
 # Castor and Vireo (a captain is named by its ship), and Wren is Lark's crew.
 # The fleet records #aurora-starbase and #aurora-command; each captain's ship
@@ -293,7 +293,7 @@ FLEET_CAPTAINS = {'lark': ('aurora-lark', 'aurora'), 'ouzel': ('aurora-ouzel', '
 # Fleet API address is the Fleet API fixture's default port unless
 # --fleet-api-url names the one a capture started.
 FLEET_API_URL = 'http://127.0.0.1:18484'
-FLEET_AGENTS = [dict(userId='fixture-agent-admiral', name='admiral-vance', rank='rearAdmiral', shipId=None,
+FLEET_AGENTS = [dict(userId='fixture-agent-admiral', name='admiral-titan', rank='rearAdmiral', shipId=None,
                      ship=None, ircNick='aurora-admiral', shipChannel=None, available=True)] + [
     dict(userId=f'fixture-agent-{code}', name=f'aurora-{code}', rank='captain', shipId=f'fixture-ship-{code}',
          ship=code.title(), ircNick=f'aurora-{code}', shipChannel=None, available=True)
@@ -303,7 +303,7 @@ FLEET_AGENTS = [dict(userId='fixture-agent-admiral', name='admiral-vance', rank=
 FLEET_INITIATIVE = dict(
     id='5d1f0c2e-5b7a-4f0e-9a51-2a8f3c6d7e10', name='Fallow Reach', channels='#aurora-starbase, #aurora-lark',
     fleetId='aurora', fleet=dict(id='aurora', slug='aurora', name='Aurora', ircHost='irc.example.test', ircPort=6697,
-                                 ircTls=True, ircWebsocketUrl=None, rearAdmiralName='admiral-vance',
+                                 ircTls=True, ircWebsocketUrl=None, rearAdmiralName='admiral-titan',
                                  captainNames=['aurora-castor', 'aurora-lark', 'aurora-ouzel', 'aurora-vireo'],
                                  vmHost=None, fleetApiUrl=FLEET_API_URL,
                                  starbaseChannel='#aurora-starbase', commandChannel='#aurora-command',

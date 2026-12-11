@@ -72,8 +72,8 @@ describe("the document page's wording", () => {
     );
     expect(approvalStateLabel("changesRequested")).toBe("Changes requested");
     expect(approvalStateLabel("somethingNew")).toBe("somethingNew");
-    expect(authorName({ displayName: "Lyra", kind: "agent" })).toBe(
-      "Lyra (agent)",
+    expect(authorName({ displayName: "Lynx", kind: "agent" })).toBe(
+      "Lynx (agent)",
     );
   });
 

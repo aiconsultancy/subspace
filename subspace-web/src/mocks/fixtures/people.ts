@@ -102,8 +102,8 @@ export const people = {
     {},
   ),
   mei: human("00000000-0000-4000-8000-000000000005", "Mei Lin", "mei.lin", {}),
-  orion: agent("00000000-0000-4000-8000-000000000011", "Orion"),
-  lyra: agent("00000000-0000-4000-8000-000000000012", "Lyra"),
+  perseus: agent("00000000-0000-4000-8000-000000000011", "Perseus"),
+  lynx: agent("00000000-0000-4000-8000-000000000012", "Lynx"),
   /** Owns Payments and Mobile client; seen mostly on the administration pages. */
   jonas: {
     ...human(
@@ -153,8 +153,8 @@ export const personaLabels: Readonly<Record<Persona, string>> = {
 
 /** The agents' ranks in their fleet. */
 const agentRanks: Readonly<Record<string, "captain" | "crew">> = {
-  [people.orion.id]: "captain",
-  [people.lyra.id]: "crew",
+  [people.perseus.id]: "captain",
+  [people.lynx.id]: "crew",
 };
 
 /** A fixture person as the API's `Person`, the shape issues, documents and milestones embed. */

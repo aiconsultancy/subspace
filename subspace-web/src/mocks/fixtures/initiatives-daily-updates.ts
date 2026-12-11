@@ -64,7 +64,7 @@ function publishedAt(day: string) {
 export const dailyUpdates: readonly DailyUpdate[] = days.map((day) => ({
   initiativeId: initiativeIds.platform,
   reportDate: day,
-  authorId: people.orion.id,
+  authorId: people.perseus.id,
   body: body(day),
   publishedAt: publishedAt(day),
 }));

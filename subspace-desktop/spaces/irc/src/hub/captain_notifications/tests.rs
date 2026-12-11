@@ -17,7 +17,7 @@ use super::{
 use crate::hub;
 
 const REPO: &str = "example-org/fixture";
-const CHANNEL: &str = "#apollo-phoenix";
+const CHANNEL: &str = "#apollo-pelican";
 const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 
 fn pull(number: u32, body: &str, merged_at: &str) -> Value {
@@ -65,7 +65,7 @@ fn github(request: &Request) -> (u16, String) {
 fn route() -> Route {
     Route {
         issue: "APL-7".into(),
-        ship: "phoenix".into(),
+        ship: "pelican".into(),
         channel: CHANNEL.into(),
         endpoint: None,
     }
@@ -74,17 +74,17 @@ fn route() -> Route {
 fn api(request: &Request) -> (u16, String) {
     let body = match request.path.split('?').next().unwrap_or_default() {
         "/api/v1/me/initiatives" => json!({"items":[
-            {"id":"other-initiative", "name":"Other", "channels":"#other-phoenix, #general-discovery"},
-            {"id":"initiative-1", "name":"Apollo", "channels":"#apollo-general #Apollo-Phoenix, #apollo-phoenix-crew"}
+            {"id":"other-initiative", "name":"Other", "channels":"#other-pelican, #general-excelsior"},
+            {"id":"initiative-1", "name":"Apollo", "channels":"#apollo-general #Apollo-Pelican, #apollo-pelican-crew"}
         ]}),
         "/api/v1/projects" => json!({"items":[
             {"id":"project-1", "key":"APL", "name":"Apollo", "initiativeId":"initiative-1", "defaultStateId":"state-1"},
             {"id":"project-2", "key":"SUB", "name":"Subspace", "defaultStateId":"state-1"}
         ]}),
-        "/api/v1/issues/APL-7" => issue("APL-7", "project-1", Some("phoenix")),
+        "/api/v1/issues/APL-7" => issue("APL-7", "project-1", Some("pelican")),
         "/api/v1/issues/APL-8" => issue("APL-8", "project-1", None),
-        "/api/v1/issues/APL-9" => issue("APL-9", "project-1", Some("discovery")),
-        "/api/v1/issues/SUB-7" => issue("SUB-7", "project-2", Some("phoenix")),
+        "/api/v1/issues/APL-9" => issue("APL-9", "project-1", Some("excelsior")),
+        "/api/v1/issues/SUB-7" => issue("SUB-7", "project-2", Some("pelican")),
         _ => return (404, "{}".into()),
     };
     (200, body.to_string())
@@ -154,7 +154,7 @@ fn polls_report_merges_and_each_deployment_transition_in_order() {
     );
     assert_eq!(
         notices[2].text(),
-        "@phoenix [Subspace] APL-7 · Deployment succeeded (staging) — https://github.com/example-org/fixture/pull/7"
+        "@pelican [Subspace] APL-7 · Deployment succeeded (staging) — https://github.com/example-org/fixture/pull/7"
     );
     assert!(
         !server
@@ -197,7 +197,7 @@ fn delivery_requires_the_exact_joined_channel_and_sends_each_event_once(cx: &mut
                     status: ConnectionStatus::Connected { nick: "fixture-user".into() },
                 },
                 Event::Joined {
-                    buffer: BufferKey { network: network.clone(), target: Target::Channel("#other-phoenix".into()) },
+                    buffer: BufferKey { network: network.clone(), target: Target::Channel("#other-pelican".into()) },
                 },
             ], time, cx);
             deliver(hub, &wanted, notice(), cx);
@@ -221,7 +221,7 @@ fn delivery_requires_the_exact_joined_channel_and_sends_each_event_once(cx: &mut
             }).collect();
             assert_eq!(messages.len(), 1);
             assert_eq!(messages[0].0, &target);
-            assert_eq!(messages[0].1, &["@phoenix [Subspace] APL-7 · PR merged — https://github.com/example-org/fixture/pull/7"]);
+            assert_eq!(messages[0].1, &["@pelican [Subspace] APL-7 · PR merged — https://github.com/example-org/fixture/pull/7"]);
         });
     });
 }

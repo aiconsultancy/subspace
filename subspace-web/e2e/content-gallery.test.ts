@@ -158,7 +158,7 @@ test.describe("reference tiles", () => {
     await expect(card).toContainText(
       "Keep sessions in the API, not the browser",
     );
-    await expect(card).toContainText("Proposed by Orion");
+    await expect(card).toContainText("Proposed by Perseus");
     await expect(link).toHaveAttribute("aria-describedby", "ui-ref-card");
 
     await page.keyboard.press("Escape");

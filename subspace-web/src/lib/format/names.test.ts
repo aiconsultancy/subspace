@@ -7,7 +7,7 @@ describe("initialsOf", () => {
   it.each([
     ["Ada Kim", "AK"],
     ["Rui Barros Silva", "RB"],
-    ["orion", "OR"],
+    ["perseus", "PE"],
     ["  ", ""],
     ["Å", "Å"],
   ])("gives %s the initials %s", (name, initials) => {

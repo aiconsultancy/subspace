@@ -133,7 +133,7 @@ function revisions(seeds: readonly RevisionSeed[]): FixtureRevision[] {
 function designRevision(number: number): RevisionSeed {
   return {
     title: "Session storage design",
-    author: number === 1 ? people.ada : people.lyra,
+    author: number === 1 ? people.ada : people.lynx,
     createdAt: `2026-11-${String(20 + number * 2).padStart(2, "0")}T10:00:00Z`,
     content: [
       "# Summary",

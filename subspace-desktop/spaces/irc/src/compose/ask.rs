@@ -99,7 +99,7 @@ mod tests {
         let aurora = fleet_with(
             "aurora",
             vec![
-                agent("admiral-vance", "rearAdmiral", Some("aurora-admiral"), None),
+                agent("admiral-titan", "rearAdmiral", Some("aurora-admiral"), None),
                 agent("aurora-lark", "captain", Some("aurora-lark"), Some("Lark")),
             ],
             serde_json::json!({"starbaseChannel": "#aurora-starbase"}),
@@ -161,7 +161,7 @@ mod tests {
         let aurora = fleet_with(
             "aurora",
             vec![
-                agent("admiral-vance", "rearAdmiral", Some("aurora-admiral"), None),
+                agent("admiral-titan", "rearAdmiral", Some("aurora-admiral"), None),
                 agent("admiral-reyes", "rearAdmiral", Some("aurora-deputy"), None),
             ],
             serde_json::json!({"starbaseChannel": "#aurora-starbase"}),

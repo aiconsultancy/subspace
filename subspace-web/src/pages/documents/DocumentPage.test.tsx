@@ -28,7 +28,7 @@ describe("an issue document at its latest revision", () => {
     ).toBeVisible();
     await expect(
       screen.findByText(
-        /^PLAT-DOC-4 · revision 5, the latest · by Lyra \(agent\), 30 Nov 2026 · on/u,
+        /^PLAT-DOC-4 · revision 5, the latest · by Lynx \(agent\), 30 Nov 2026 · on/u,
       ),
     ).resolves.toBeVisible();
     await waitFor(() => {
