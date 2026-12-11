@@ -2,7 +2,7 @@ import { getRouteApi } from "@tanstack/react-router";
 
 import { issueViews } from "@/pages/issues/query.ts";
 
-import { ToggleTabs } from "./ToggleTabs.tsx";
+import { ToggleTabs } from "@/components/patterns/ToggleTabs.tsx";
 
 import type { IssueView } from "@/pages/issues/query.ts";
 

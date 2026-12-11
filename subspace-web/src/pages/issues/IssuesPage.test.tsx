@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 
 import { groupNames, loaded, rowKeys } from "@/test/issues.ts";
 import { server } from "@/test/msw-server.ts";
+import { directoryOfProjectOnlyMember } from "@/test/project-only-member.ts";
 import { renderApp } from "@/test/render.tsx";
 
 import type { Persona } from "@/mocks/state.ts";
@@ -160,6 +161,21 @@ describe("project issues", () => {
 
     await user.click(screen.getByRole("button", { name: "Clear filters" }));
     expect(owner).toHaveValue("");
+  });
+
+  it("offers the project's people as owners to a member of the project alone", async () => {
+    const user = userEvent.setup();
+
+    directoryOfProjectOnlyMember();
+    await projectIssues("/issues?project=PLAT");
+    await loaded("Live updates for the web app");
+    await user.click(screen.getByRole("button", { name: /^Filters/u }));
+
+    const owner = screen.getByRole("combobox", { name: "Owner" });
+
+    await expect(
+      within(owner).findByRole("option", { name: "Rui Barros" }),
+    ).resolves.toBeInTheDocument();
   });
 
   it("says when a project isn't available, archived ones included", async () => {

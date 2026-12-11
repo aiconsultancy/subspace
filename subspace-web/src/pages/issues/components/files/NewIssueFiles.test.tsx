@@ -1,0 +1,242 @@
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { axe } from "jest-axe";
+import { HttpResponse, http } from "msw";
+import { describe, expect, it, vi } from "vitest";
+
+import { loaded } from "@/test/issues.ts";
+import { server } from "@/test/msw-server.ts";
+import { renderApp } from "@/test/render.tsx";
+
+import type { Attachment } from "@/components/content/types.ts";
+
+/** The key the mock gives the next PLAT issue. */
+const newKey = "PLAT-42";
+
+const names = ["first.md", "second.md"];
+
+function attachment(index: number): Attachment {
+  const id = `00000000-0000-4000-8000-00000000f00${String(index)}`;
+
+  return {
+    mediaId: id,
+    version: 1,
+    kind: "file",
+    fileName: names[index] ?? "file.md",
+    contentType: "text/markdown",
+    sizeBytes: 5,
+    sha256: "0".repeat(64),
+    url: `/api/v1/issues/attachments/${id}`,
+    expiresAt: null,
+    publicFileId: id,
+    removal: "available",
+  };
+}
+
+/**
+ * Takes uploads to the new issue and lists them, refusing the requests
+ * whose numbers (from 1) are in `failing`, once each. jsdom cannot hand a
+ * File's bytes to the test server, so the listed files are named in the
+ * order they land.
+ */
+function acceptUploads(failing: readonly number[] = []) {
+  const listed: Attachment[] = [];
+  const posted = vi.fn<() => void>();
+  const refusals = new Set(failing);
+  let requests = 0;
+
+  server.use(
+    http.post(`*/api/v1/issues/${newKey}/attachments`, () => {
+      requests += 1;
+      posted();
+
+      if (refusals.delete(requests))
+        return HttpResponse.json(
+          { title: "Unavailable", status: 503 },
+          {
+            status: 503,
+            headers: { "Content-Type": "application/problem+json" },
+          },
+        );
+
+      const added = attachment(listed.length);
+
+      listed.push(added);
+
+      return HttpResponse.json(added, { status: 201 });
+    }),
+    http.get(`*/api/v1/issues/${newKey}/attachments`, () =>
+      HttpResponse.json({ items: listed, nextCursor: null }),
+    ),
+  );
+
+  return { posted };
+}
+
+function file(name: string, type = "") {
+  return new File(["bytes"], name, { type });
+}
+
+async function openDrawer() {
+  const user = userEvent.setup();
+  const rendered = await renderApp("/issues?project=PLAT");
+
+  await loaded("Live updates for the web app");
+  await user.click(screen.getByRole("button", { name: "New issue" }));
+
+  const drawer = await screen.findByRole("dialog", { name: "New issue" });
+
+  return { user, drawer, ...rendered };
+}
+
+/** Fills the required fields and creates the issue. */
+async function create(
+  user: ReturnType<typeof userEvent.setup>,
+  drawer: HTMLElement,
+) {
+  await user.click(within(drawer).getByRole("textbox", { name: "Title" }));
+  await user.paste("Show who is typing");
+  await user.click(within(drawer).getByRole("textbox", { name: "Summary" }));
+  await user.paste("People can't tell a reply is coming. Show who is typing.");
+  await user.click(
+    within(drawer).getByRole("button", { name: "Create issue" }),
+  );
+}
+
+async function attachmentsPanel() {
+  await screen.findByRole("heading", { level: 1, name: newKey });
+
+  return screen.findByRole(
+    "region",
+    { name: /^Attachments/u },
+    { timeout: 4000 },
+  );
+}
+
+describe("files on a new issue", () => {
+  it("creates the issue with its files, which land on its page", async () => {
+    const { posted } = acceptUploads();
+    const { user, drawer } = await openDrawer();
+
+    await user.upload(within(drawer).getByLabelText("Add files"), [
+      file("first.md"),
+      file("second.md"),
+    ]);
+    expect(
+      within(drawer).getByRole("list", { name: "Files to add" }),
+    ).toHaveTextContent(/first\.md.*second\.md/u);
+    await expect(axe(drawer)).resolves.toHaveNoViolations();
+
+    await create(user, drawer);
+
+    const panel = await attachmentsPanel();
+
+    await expect(
+      within(panel).findByRole("button", { name: /^second\.md/u }),
+    ).resolves.toBeInTheDocument();
+    expect(posted).toHaveBeenCalledTimes(2);
+  });
+
+  it("says why a file will not be added, and sends only the others", async () => {
+    const { posted } = acceptUploads();
+    const { user, drawer } = await openDrawer();
+
+    await user.upload(within(drawer).getByLabelText("Add files"), [
+      file("archive.zip"),
+      file("first.md"),
+    ]);
+    expect(
+      within(drawer).getByText(/^Issues take images, PDF, Word, Excel/u),
+    ).toBeVisible();
+
+    await create(user, drawer);
+
+    const panel = await attachmentsPanel();
+
+    await within(panel).findByRole("button", { name: /^first\.md/u });
+    expect(posted).toHaveBeenCalledTimes(1);
+  });
+
+  it("takes a chosen file out before the issue is created", async () => {
+    const { posted } = acceptUploads();
+    const { user, drawer } = await openDrawer();
+
+    await user.upload(within(drawer).getByLabelText("Add files"), [
+      file("first.md"),
+      file("second.md"),
+    ]);
+    await user.click(
+      within(drawer).getByRole("button", { name: "Remove second.md" }),
+    );
+    expect(
+      within(drawer).getByRole("list", { name: "Files to add" }),
+    ).not.toHaveTextContent("second.md");
+
+    await create(user, drawer);
+    await attachmentsPanel();
+    await waitFor(() => {
+      expect(posted).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("creates the issue when a file fails, and offers Retry on its page", async () => {
+    acceptUploads([2]);
+
+    const { user, drawer } = await openDrawer();
+
+    await user.upload(within(drawer).getByLabelText("Add files"), [
+      file("first.md"),
+      file("second.md"),
+    ]);
+    await create(user, drawer);
+
+    const panel = await attachmentsPanel();
+    const retry = await within(panel).findByRole("button", { name: /^Retry / });
+
+    expect(
+      within(panel).getByText(/^Subspace is briefly unavailable/u),
+    ).toBeVisible();
+    await user.click(retry);
+    await expect(
+      within(panel).findByRole("button", { name: /^second\.md/u }),
+    ).resolves.toBeInTheDocument();
+  });
+
+  it("takes a screenshot pasted in the drawer, but not one pasted into a field", async () => {
+    const { drawer } = await openDrawer();
+
+    const screenshot = {
+      clipboardData: { files: [file("image.png", "image/png")] },
+    };
+
+    fireEvent.paste(
+      within(drawer).getByRole("textbox", { name: "Title" }),
+      screenshot,
+    );
+    expect(
+      within(drawer).queryByRole("list", { name: "Files to add" }),
+    ).not.toBeInTheDocument();
+
+    fireEvent.paste(
+      within(drawer).getByRole("heading", { name: "Files" }),
+      screenshot,
+    );
+    expect(
+      within(drawer).getByRole("list", { name: "Files to add" }),
+    ).toHaveTextContent(/screenshot-\d{4}-\d{2}-\d{2}-\d{6}\.png/u);
+  });
+
+  it("asks before discarding a draft with files chosen", async () => {
+    const { user, drawer } = await openDrawer();
+
+    await user.upload(
+      within(drawer).getByLabelText("Add files"),
+      file("first.md"),
+    );
+    await user.click(within(drawer).getByRole("button", { name: "Cancel" }));
+
+    expect(within(drawer).getByRole("alert")).toHaveTextContent(
+      "Discard this issue? What you entered is lost.",
+    );
+  });
+});

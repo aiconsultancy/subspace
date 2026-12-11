@@ -4,7 +4,7 @@ import { useDiscardGuard } from "@/components/patterns/use-discard-guard.ts";
 import { Drawer } from "@/components/patterns/Drawer.tsx";
 import { FormFooter } from "@/components/patterns/FormFooter.tsx";
 import { useIdentity } from "@/integrations/identity/queries.ts";
-import { useHumans } from "@/integrations/people/queries.ts";
+import { useDecisionMakers } from "@/integrations/people/queries.ts";
 import { localToday } from "@/pages/decisions/log-decision.ts";
 import { useLogSubmit } from "@/pages/decisions/use-log-submit.ts";
 
@@ -65,7 +65,7 @@ export function LogDecisionDrawer({
   onClose,
 }: LogDecisionDrawerProps) {
   const identity = useIdentity();
-  const makers = useHumans(true);
+  const makers = useDecisionMakers(true);
   const me = { id: identity.me.userId, name: identity.me.displayName };
 
   const { submit, errors, setErrors, formError } = useLogSubmit(

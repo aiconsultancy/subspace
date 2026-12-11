@@ -116,6 +116,49 @@ describe("the conversation", () => {
     ).toBeVisible();
   });
 
+  it("keeps a reply's draft while other comments are shown", async () => {
+    const { user, panel } = await activity();
+    const whose = within(panel).getByRole("group", { name: "Whose comments" });
+
+    await user.click(
+      within(article(panel, "Should the stream share")).getByRole("button", {
+        name: "Reply",
+      }),
+    );
+    await user.type(
+      within(panel).getByRole("textbox", { name: "Reply" }),
+      "Half a thought",
+    );
+    await user.click(within(whose).getByRole("button", { name: /^Agents/u }));
+    expect(
+      within(panel).queryByRole("textbox", { name: "Reply" }),
+    ).not.toBeInTheDocument();
+
+    await user.click(within(whose).getByRole("button", { name: /^People/u }));
+    expect(within(panel).getByRole("textbox", { name: "Reply" })).toHaveValue(
+      "Half a thought",
+    );
+  });
+
+  it("shows people's comments after posting one while agents' are shown", async () => {
+    const { user, panel } = await activity();
+    const whose = within(panel).getByRole("group", { name: "Whose comments" });
+
+    await user.click(within(whose).getByRole("button", { name: /^Agents/u }));
+    await user.type(
+      within(panel).getByRole("textbox", { name: "Add a comment" }),
+      "Shipping on Friday.",
+    );
+    await user.click(within(panel).getByRole("button", { name: "Comment" }));
+
+    await expect(
+      within(panel).findByText("Shipping on Friday."),
+    ).resolves.toBeVisible();
+    expect(
+      within(whose).getByRole("button", { name: /^People/u }),
+    ).toHaveAttribute("aria-pressed", "true");
+  });
+
   it("posts a comment, and asks for text first", async () => {
     const { user, panel } = await activity();
 
@@ -230,7 +273,7 @@ describe("the conversation", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("says when there are no comments, without the Comments heading", async () => {
+  it("says when there are no comments, with every choice at none", async () => {
     await renderApp("/issues/PLAT-1");
 
     const panel = await screen.findByRole(
@@ -243,8 +286,8 @@ describe("the conversation", () => {
       within(panel).findByText("No comments yet."),
     ).resolves.toBeInTheDocument();
     expect(
-      within(panel).queryByRole("heading", { name: "Comments" }),
-    ).not.toBeInTheDocument();
+      within(panel).getByRole("group", { name: "Whose comments" }),
+    ).toHaveTextContent("All0People0Agents0");
   });
 
   it("hides a comment's actions while it is edited", async () => {

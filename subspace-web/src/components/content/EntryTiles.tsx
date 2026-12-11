@@ -1,5 +1,5 @@
 import { cn } from "cn";
-import { useId } from "react";
+import { useId, useMemo } from "react";
 
 import { EntryTile } from "./EntryTile.tsx";
 import { openFileViewer } from "./file-viewer-store.ts";
@@ -9,22 +9,22 @@ import { entryKey } from "./viewer-entry.ts";
 import type { ReactNode } from "react";
 import type { ViewerItem } from "./types.ts";
 
+/** One tile: what it opens, and anything shown under it. */
+export interface EntryTile {
+  readonly item: ViewerItem;
+  readonly action?: ReactNode | undefined;
+}
+
 export interface EntryTilesProps {
-  readonly items: readonly ViewerItem[];
+  readonly tiles: readonly EntryTile[];
   readonly label: string;
   readonly compact: boolean;
-  /** Controls under a tile, by its index. */
-  readonly renderAction?: ((index: number) => ReactNode) | undefined;
 }
 
 /** A grid of tiles; each opens the viewer on itself with the whole grid as its list. */
-export function EntryTiles({
-  items,
-  label,
-  compact,
-  renderAction,
-}: EntryTilesProps) {
+export function EntryTiles({ tiles, label, compact }: EntryTilesProps) {
   const owner = useId();
+  const items = useMemo(() => tiles.map((tile) => tile.item), [tiles]);
 
   return (
     <>
@@ -37,7 +37,7 @@ export function EntryTiles({
             : "grid-cols-[repeat(auto-fill,minmax(156px,1fr))] gap-3",
         )}
       >
-        {items.map((item, index) => (
+        {tiles.map(({ item, action }, index) => (
           <li key={entryKey(item)} className="flex min-w-0 flex-col gap-1">
             <EntryTile
               item={item}
@@ -46,7 +46,7 @@ export function EntryTiles({
                 openFileViewer(owner, items, index, opener);
               }}
             />
-            {renderAction?.(index)}
+            {action}
           </li>
         ))}
       </ul>

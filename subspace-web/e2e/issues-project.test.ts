@@ -94,3 +94,39 @@ test.describe("project issues by keyboard", () => {
     await expect(row("PLAT-1")).toBeHidden();
   });
 });
+
+test.describe("creating an issue with files", () => {
+  test("sends the chosen file once the issue exists, and shows it there", async ({
+    page,
+  }) => {
+    await openProject(page);
+    await page.getByRole("button", { name: "New issue" }).click();
+
+    const drawer = page.getByRole("dialog", { name: "New issue" });
+
+    await drawer
+      .getByRole("textbox", { name: "Title" })
+      .fill("Show who is typing");
+    await drawer
+      .getByRole("textbox", { name: "Summary" })
+      .fill("People can't tell a reply is coming. Show who is typing.");
+    await drawer.getByLabel("Add files").setInputFiles({
+      name: "typing-notes.md",
+      mimeType: "text/markdown",
+      buffer: Buffer.from("# Typing notes\n"),
+    });
+    await expect(
+      drawer.getByRole("list", { name: "Files to add" }),
+    ).toContainText("typing-notes.md");
+    await expectNoViolations(page);
+
+    await drawer.getByRole("button", { name: "Create issue" }).click();
+
+    const panel = page.getByRole("region", { name: /^Attachments/u });
+    const tile = panel.getByRole("button", { name: /^typing-notes\.md/u });
+
+    await expect(tile).toBeVisible();
+    await tile.click();
+    await expect(page.getByRole("dialog")).toContainText("Typing notes");
+  });
+});

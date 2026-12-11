@@ -54,7 +54,8 @@ export function CommentThread({
         <div className="ml-7">
           <CommentForm
             label="Reply"
-            initial=""
+            value={conversation.draft}
+            onChange={conversation.handleDraftChange}
             submitLabel="Reply"
             busy={conversation.busy}
             onCancel={() => {

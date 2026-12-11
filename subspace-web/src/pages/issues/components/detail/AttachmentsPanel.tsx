@@ -1,14 +1,15 @@
 import { Panel } from "@/components/patterns/Panel.tsx";
 import { useAttachments } from "@/integrations/issues/queries.ts";
 
-import { AttachmentDropZone } from "./AttachmentDropZone.tsx";
+import { AttachmentDropZone } from "@/pages/issues/components/files/AttachmentDropZone.tsx";
+import { UploadList } from "@/pages/issues/components/files/UploadList.tsx";
+import { useFileDrop } from "@/pages/issues/components/files/use-file-drop.ts";
+import { useIssueUploads } from "@/pages/issues/components/files/use-issue-uploads.ts";
+import { usePastedFiles } from "@/pages/issues/components/files/use-pasted-files.ts";
+
 import { AttachmentTiles } from "./AttachmentTiles.tsx";
 import { RemovedAttachments } from "./RemovedAttachments.tsx";
-import { UploadList } from "./UploadList.tsx";
 import { useAttachmentRemoval } from "./use-attachment-removal.ts";
-import { useAttachmentUploads } from "./use-attachment-uploads.ts";
-import { useFileDrop } from "./use-file-drop.ts";
-import { usePastedFiles } from "./use-pasted-files.ts";
 
 export interface AttachmentsPanelProps {
   readonly issueKey: string;
@@ -19,12 +20,12 @@ export interface AttachmentsPanelProps {
 /**
  * The issue's files as tiles that open the file viewer. People who may
  * edit the issue add files (picked, dropped or pasted, each with its
- * progress) and remove them, with Undo and a list of removed files to
+ * progress, and Retry if sending failed) and remove them, with Undo and a list of removed files to
  * restore from. Without files or rights to add them, the panel is hidden.
  */
 export function AttachmentsPanel({ issueKey, canEdit }: AttachmentsPanelProps) {
   const attachments = useAttachments(issueKey, true);
-  const uploads = useAttachmentUploads(issueKey);
+  const uploads = useIssueUploads(issueKey);
   const removal = useAttachmentRemoval(issueKey);
   const drop = useFileDrop(canEdit, uploads.handleFiles);
   const items = attachments.data ?? [];
@@ -57,8 +58,10 @@ export function AttachmentsPanel({ issueKey, canEdit }: AttachmentsPanelProps) {
         {canEdit ? (
           <>
             <UploadList
+              label="Files being added"
               entries={uploads.entries}
               onDismiss={uploads.handleDismiss}
+              onRetry={uploads.handleRetry}
             />
             <AttachmentDropZone
               dragging={drop.dragging}

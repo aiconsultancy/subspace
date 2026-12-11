@@ -5,10 +5,8 @@ import {
   TokenUnavailableError,
 } from "@/lib/auth/adapter.ts";
 import { apiErrorFor, toApiError } from "./errors.ts";
-import { postForm } from "./form-upload.ts";
 
 import type { ApiError } from "./errors.ts";
-import type { UploadProgress } from "./form-upload.ts";
 import type { paths } from "./generated/schema.d.ts";
 
 export interface ApiClientOptions {
@@ -118,44 +116,7 @@ export function createApiClient(options: ApiClientOptions) {
     );
   }
 
-  /**
-   * POSTs a form to an API path, reporting the bytes sent, and returns the
-   * parsed answer or throws an `ApiError` as `unwrap` does. For file
-   * uploads, whose progress `client` cannot report. The caller types the
-   * answer from the generated schema.
-   */
-  async function upload(
-    path: `/api/${string}`,
-    form: FormData,
-    onProgress?: UploadProgress,
-  ): Promise<unknown> {
-    let token: string;
-
-    try {
-      token = await options.getAccessToken();
-    } catch (error) {
-      return fail(tokenFailure(error));
-    }
-
-    let answer;
-
-    try {
-      answer = await postForm(
-        new URL(path, globalThis.location.origin).href,
-        token,
-        form,
-        onProgress,
-      );
-    } catch (error) {
-      return fail(toApiError(error));
-    }
-
-    if (answer.status >= 200 && answer.status < 300) return answer.body;
-
-    return fail(apiErrorFor(answer.status, answer.body, answer.correlationId));
-  }
-
-  return { client, unwrap, fail, upload };
+  return { client, unwrap, fail };
 }
 
 export type ApiClient = ReturnType<typeof createApiClient>;

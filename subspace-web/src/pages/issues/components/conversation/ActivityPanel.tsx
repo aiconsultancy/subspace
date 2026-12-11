@@ -4,6 +4,7 @@ import { Panel } from "@/components/patterns/Panel.tsx";
 
 import { ActivityList } from "./ActivityList.tsx";
 import { CommentThreads } from "./CommentThreads.tsx";
+import { useCommentFilter } from "./comment-filter.ts";
 import { Composer } from "./Composer.tsx";
 import { useConversation } from "./use-conversation.ts";
 
@@ -27,7 +28,8 @@ export function ActivityPanel({
   canDiscuss,
   userId,
 }: ActivityPanelProps) {
-  const conversation = useConversation(issue, states);
+  const comments = useCommentFilter();
+  const conversation = useConversation(issue, states, comments.handlePosted);
   const { lines, threads, problem } = conversation;
 
   if (problem)
@@ -56,6 +58,8 @@ export function ActivityPanel({
       <ActivityList lines={lines} more={conversation.moreActivity} />
       <CommentThreads
         threads={threads}
+        filter={comments.filter}
+        onFilterChange={comments.handleFilterChange}
         conversation={conversation}
         canDiscuss={canDiscuss}
         userId={userId}

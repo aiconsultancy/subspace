@@ -6,6 +6,7 @@ import type { EditorField, EditorValues } from "./editor-model.ts";
 import type { IssueDetail } from "@/integrations/issues/types.ts";
 import type { Project } from "@/integrations/projects/types.ts";
 import type { ApiError } from "@/lib/api/errors.ts";
+import type { CheckedFile } from "@/pages/issues/components/files/upload-entry.ts";
 
 /** What the drawer reports after a failed save, or after loading their changes. */
 export interface EditorProblem {
@@ -40,15 +41,26 @@ export interface Effective {
   readonly assigneeId: string;
 }
 
+/** Sends the drawer's values; resolves when saved. */
+export type SaveValues = (
+  values: EditorValues,
+  effective: Effective,
+  start: EditorStart,
+) => Promise<void>;
+
 export interface IssueEditorDrawerProps {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly mode: EditorMode;
-  /** Sends the values; resolves when saved, or rejects with the API's error. */
+  /**
+   * Sends the values; resolves when saved, or rejects with the API's error.
+   * A new issue also gets the files chosen for it (none on edit).
+   */
   readonly onSubmit: (
     values: EditorValues,
     effective: Effective,
     start: EditorStart,
+    files: readonly CheckedFile[],
   ) => Promise<void>;
   /** Edit: reads the issue again after a conflict; resolves with it. */
   readonly onReload?: (() => Promise<IssueDetail>) | undefined;

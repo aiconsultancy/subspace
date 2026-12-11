@@ -59,6 +59,8 @@ export function IssuesPage() {
             project ? `Search ${project.name}` : "Search issues"
           }
           fields={page.fields}
+          applied={page.applied}
+          ownerProjects={page.ownerProjects}
           instead={
             project ? undefined : (
               <ProjectProblem

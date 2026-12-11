@@ -1,4 +1,4 @@
-import { queryOptions, useQuery } from "@tanstack/react-query";
+import { queryOptions, useQueries, useQuery } from "@tanstack/react-query";
 
 import { useServices } from "@/app/services-context.ts";
 
@@ -65,14 +65,41 @@ export function useDecisionAssignees(projectKey: string, enabled: boolean) {
   });
 }
 
-/**
- * Every person, agents left out, while `enabled`: who may be named as a
- * decision's maker, and whom issue lists filter by owner.
- */
-export function useHumans(enabled: boolean) {
+/** People who may be named as a decision's maker, while `enabled`. */
+export function useDecisionMakers(enabled: boolean) {
   const { api } = useServices();
 
   return useQuery({ ...usersQuery(api, {}), select: humans, enabled });
+}
+
+/**
+ * The people, agents left out, who reach any of `projectKeys`, each once,
+ * while `enabled`. The organisation-wide list leaves out people whose only
+ * access is to a project, so lists of a project's work ask by project.
+ */
+export function useProjectPeople(
+  projectKeys: readonly string[],
+  enabled: boolean,
+) {
+  const { api } = useServices();
+
+  return useQueries({
+    queries: projectKeys.map((project) => ({
+      ...usersQuery(api, { project }),
+      enabled,
+      staleTime: 5 * 60_000,
+    })),
+    combine: (results) => {
+      const people = new Map<string, UserChoice>();
+
+      for (const person of humans(
+        results.flatMap((result) => result.data ?? []),
+      ))
+        people.set(person.id, person);
+
+      return [...people.values()];
+    },
+  });
 }
 
 /**

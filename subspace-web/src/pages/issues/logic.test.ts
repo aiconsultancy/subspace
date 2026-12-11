@@ -14,6 +14,8 @@ import { assigneeChoices, ownerChoices, parentChoices } from "./choices.ts";
 import { changeFor, editableFields } from "./properties.ts";
 import {
   activeFilterCount,
+  allFilterFields,
+  applicableFilters,
   isFiltered,
   myIssuesFilterFields,
   myIssuesQuery,
@@ -72,14 +74,21 @@ describe("issue queries", () => {
     });
   });
 
-  it("counts only the filters a list offers", () => {
+  it("blanks the filters a list does not offer, so they neither count nor narrow", () => {
     const filters = { ...noFilters, owner: "none", assignee: "me" as const };
 
-    expect(activeFilterCount(filters)).toBe(2);
-    expect(activeFilterCount(filters, myIssuesFilterFields("following"))).toBe(
-      1,
+    const following = applicableFilters(
+      filters,
+      myIssuesFilterFields("following"),
     );
-    expect(isFiltered(filters, myIssuesFilterFields("owned"))).toBe(false);
+
+    const owned = applicableFilters(filters, myIssuesFilterFields("owned"));
+
+    expect(applicableFilters(filters, allFilterFields)).toStrictEqual(filters);
+    expect(activeFilterCount(filters)).toBe(2);
+    expect(following).toStrictEqual({ ...filters, assignee: "" });
+    expect(activeFilterCount(following)).toBe(1);
+    expect(isFiltered(owned)).toBe(false);
   });
 
   it("keeps the backlog's manual order and the active state types", () => {

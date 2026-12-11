@@ -23,6 +23,7 @@ import {
   findIssue,
   issueById,
   issueByKey,
+  issueStore,
   keyOf,
   nextId,
 } from "./issues-store.ts";
@@ -64,6 +65,32 @@ export function addedFile(id: string) {
   return added.find((file) => file.attachment.mediaId === id);
 }
 
+/** True when the issue's description or one of its comments links to the file. */
+function isLinked(issue: IssueRecord, id: string) {
+  return (
+    (issue.description ?? "").includes(id) ||
+    issueStore().comments.some(
+      (comment) =>
+        comment.issueId === issue.id &&
+        comment.deletedAt === null &&
+        comment.mediaIds.includes(id),
+    )
+  );
+}
+
+/**
+ * A file as the attachment routes list it: always a file (a PNG added
+ * through them is one), and whether it can be removed.
+ */
+function listed(issue: IssueRecord, file: Attachment): Attachment {
+  let removal: Attachment["removal"] = "available";
+
+  if (issue.archivedAt !== null) removal = "archived";
+  else if (isLinked(issue, file.mediaId)) removal = "linked";
+
+  return { ...file, kind: "file", removal };
+}
+
 /** Every file of the issue, removed ones included. */
 function filesOf(issue: IssueRecord): Attachment[] {
   const projectKey = carriers[keyOf(issue)];
@@ -73,7 +100,7 @@ function filesOf(issue: IssueRecord): Attachment[] {
     ...added
       .filter((file) => file.issueId === issue.id)
       .map((file) => file.attachment),
-  ];
+  ].map((file) => listed(issue, file));
 }
 
 /** The issue a file belongs to, and the file. */
@@ -125,7 +152,7 @@ function attachmentFrom(file: File, bytes: Uint8Array): Attachment | Response {
   return {
     mediaId: id,
     version: 1,
-    kind: type.startsWith("image/") ? "image" : "file",
+    kind: "file",
     fileName: file.name,
     contentType: type,
     sizeBytes: bytes.length,
@@ -212,6 +239,12 @@ export const handlers = [
 
       if (removed.has(found.attachment.mediaId))
         return HttpResponse.json(false);
+
+      if (isLinked(found.issue, found.attachment.mediaId))
+        return problem(
+          409,
+          "The file is referenced by an issue, comment or document.",
+        );
 
       removed.add(found.attachment.mediaId);
 
