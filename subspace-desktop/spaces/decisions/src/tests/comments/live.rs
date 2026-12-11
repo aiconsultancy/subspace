@@ -1,7 +1,8 @@
 //! Changes made elsewhere: a hint for the open decision's comments reads
 //! them again, a hint for the decision reads the page again, a hint for
-//! another decision reads nothing, and the stream follows the decision's
-//! project for the account it was opened for until the page closes.
+//! another decision reads nothing, the stream follows the decision's
+//! project for the account it was opened for until the page closes, and a
+//! thread opened again reads its replies again.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -10,11 +11,11 @@ use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 use serde_json::json;
 use subspace_api_client::decision_updates::{DecisionChanged, DecisionUpdate, DecisionUpdates};
 
-use super::{ALEX, page, quiet, root};
+use super::{ALEX, Spec, comment, open, page, quiet, root};
 use crate::Decisions;
-use crate::comments::Service;
+use crate::comments::{Read, Service};
 use crate::load::Reader;
-use crate::tests::{has, mount_with, render};
+use crate::tests::{click, has, mount_with, render};
 
 fn hint(decision: &str, action: &str) -> DecisionUpdate {
     let hint: DecisionChanged = serde_json::from_value(json!({
@@ -132,5 +133,51 @@ fn the_stream_stays_across_one_project_s_decisions_until_the_page_closes(cx: &mu
     assert!(
         sender.send(hint("d4", "comment.created")).is_err(),
         "closing the page closes the stream"
+    );
+}
+
+fn reply(id: &str) -> subspace_api_client::model::DecisionComment {
+    comment(&Spec {
+        id,
+        author: ("user-sam", "Sam"),
+        body: "Agreed.",
+        version: 1,
+        parent: Some("c1"),
+        replies: 0,
+    })
+}
+
+#[gpui_kit::test]
+fn a_thread_opened_again_reads_replies_added_while_it_was_closed(cx: &mut TestAppContext) {
+    let replies = Arc::new(AtomicUsize::new(0));
+    let asked = replies.clone();
+    let service = Service {
+        read: Arc::new(move |read, _| {
+            Ok(match read {
+                Read::Roots { .. } => page(vec![root("c1", ALEX, 1, 2)]),
+                Read::Replies { .. } if asked.fetch_add(1, Ordering::SeqCst) == 0 => {
+                    page(vec![reply("r1")])
+                }
+                Read::Replies { .. } => page(vec![reply("r1"), reply("r2")]),
+            })
+        }),
+        ..quiet()
+    };
+    let (_board, cx) = open(service, cx);
+    click(cx, "decisions-comment-thread:c1");
+    assert!(has(cx, "decisions-comment:r1"));
+    assert!(!has(cx, "decisions-comment:r2"));
+    click(cx, "decisions-comment-thread:c1");
+    assert!(!has(cx, "decisions-comment:r1"), "the thread closed");
+    click(cx, "decisions-comment-thread:c1");
+    assert_eq!(
+        replies.load(Ordering::SeqCst),
+        2,
+        "opening again reads again"
+    );
+    assert!(has(cx, "decisions-comment:r1"));
+    assert!(
+        has(cx, "decisions-comment:r2"),
+        "the reply added meanwhile shows"
     );
 }

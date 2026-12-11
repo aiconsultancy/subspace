@@ -148,15 +148,16 @@ impl Decisions {
         cx.notify();
     }
 
-    /// Opens or closes root `root`'s replies, reading them the first time.
+    /// Opens or closes root `root`'s replies. Opening reads them again: the
+    /// live refresh skips closed threads, so replies kept from before show
+    /// until the read lands in their place.
     pub(crate) fn toggle_thread(&mut self, root: &str, cx: &mut Context<Self>) {
         let Some(comments) = self.comments.as_mut() else {
             return;
         };
         let thread = comments.threads.entry(root.to_owned()).or_default();
         thread.open = !thread.open;
-        let unread = thread.open && thread.items.is_empty() && !thread.loading;
-        if unread {
+        if thread.open && !thread.loading {
             self.read_replies(root, None, cx);
         }
         cx.notify();
