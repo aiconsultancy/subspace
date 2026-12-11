@@ -1,0 +1,19 @@
+{
+  "title": "Channels in the Business universe",
+  "description": "Office and teams in the navigator; the Team tab and its engineers in the inspector.",
+  "background": "#212730",
+  "crop": [
+    0,
+    30,
+    1440,
+    400
+  ],
+  "panels": [
+    {
+      "image": "channels-business-before.png"
+    },
+    {
+      "image": "channels-business-after.png"
+    }
+  ]
+}

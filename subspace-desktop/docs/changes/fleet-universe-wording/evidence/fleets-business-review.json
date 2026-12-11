@@ -1,0 +1,19 @@
+{
+  "title": "Settings \u203a Engineering groups in the Business universe",
+  "description": "The page's title, icon and text name engineering groups.",
+  "background": "#212730",
+  "crop": [
+    180,
+    85,
+    1260,
+    560
+  ],
+  "panels": [
+    {
+      "image": "fleets-business-before.png"
+    },
+    {
+      "image": "fleets-business-after.png"
+    }
+  ]
+}
