@@ -31,7 +31,7 @@ function readsPostgres(db: Reader): NotificationReads {
     scope: (actor) => scopedInitiativePolicy(db, actor),
     selectInbox: (actor, policy, filters, limit, after) =>
       db
-        .select(item)
+        .select({ ...item, issueId: inbox.visibleIssueId(actor, policy) })
         .from(issueNotifications)
         .where(
           and(
@@ -69,7 +69,7 @@ function writesPostgres(tx: EffectPgDatabase): NotificationWrites {
     currentScopedActor: (actor) => currentScopedActor(tx, actor),
     lockInboxItem: (actor, id, policy) =>
       tx
-        .select(item)
+        .select({ ...item, issueId: inbox.visibleIssueId(actor, policy) })
         .from(issueNotifications)
         .where(inbox.visible(actor, policy, id))
         .for("update")

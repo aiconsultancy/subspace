@@ -33,7 +33,7 @@ function readsSqlite(db: Reader): NotificationReads {
     scope: (actor) => sqliteInitiativeAuthorisation(db).scoped(actor),
     selectInbox: (actor, policy, filters, limit, after) =>
       db
-        .select(item)
+        .select({ ...item, issueId: inbox.visibleIssueId(actor, policy) })
         .from(issueNotifications)
         .where(
           and(
@@ -72,7 +72,7 @@ function writesSqlite(tx: SqliteTransaction): NotificationWrites {
     currentScopedActor: (actor) => sqliteInitiativeAuthorisation(tx).currentScopedActor(actor),
     lockInboxItem: (actor, id, policy) =>
       tx
-        .select(item)
+        .select({ ...item, issueId: inbox.visibleIssueId(actor, policy) })
         .from(issueNotifications)
         .where(inbox.visible(actor, policy, id))
         .pipe(Effect.map(([row]) => row)),
