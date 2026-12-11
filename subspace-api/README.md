@@ -2437,11 +2437,14 @@ fields continue to describe the direct primary assignment.
 
 A signed rear admiral reads the distinct enabled repositories for its fleet at
 `GET /api/v1/fleet-checkouts`. The list includes active branches assigned to
-that fleet, directly or through inheritance. The fleet posts checkout events to
-`POST /api/v1/fleet-activity`. Organisation administrators and agents of that
+that fleet, directly or through inheritance. Any of a fleet's agents, on a
+signed connection, posts events for its own fleet to
+`POST /api/v1/fleet-activity`, and each event records that agent as its
+reporter. Organisation administrators and agents of that
 fleet can read the paginated log at `GET /api/v1/fleets/{fleetId}/activity`, with
 optional `kind`, `outcome` and `subject` filters. Events use a client-supplied
-UUID so the same report can be sent again without adding a duplicate.
+UUID so the same report can be sent again without adding a duplicate. An ID
+that another agent of the fleet already used is refused with 409.
 
 A fleet's officers find every repository their fleet works on at
 `GET /api/v1/fleets/{reference}/repositories`, by fleet ID or slug, or with the
