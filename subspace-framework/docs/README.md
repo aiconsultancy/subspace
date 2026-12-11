@@ -151,3 +151,6 @@ If you want to build a Space or know what the Framework offers one, read
   `core::copilot_task_queue` and the Copilot Agents Queue view.
 - [Navigator at the top](changes/navigator-position-top/README.md):
   Settings › Layout › Navigator position and `lozenge::LozengeGroup`.
+- [Comment thread and @mention completion](changes/comment-thread-and-mentions/README.md):
+  `comment_thread::CommentRow`, `composer::mention::MentionCompletion` and
+  `chat_input::completion::popup`, shared by Issues and Decisions.
