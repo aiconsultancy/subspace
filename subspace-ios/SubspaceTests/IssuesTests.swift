@@ -1237,4 +1237,24 @@ final class IssuesTests: XCTestCase {
         XCTAssertEqual(viewModel.status, .failed(.deviceRevoked))
         XCTAssertFalse(viewModel.isShowingQuickJump)
     }
+
+    func testTransientReadFailureDuringAccessReconciliationRetriesOnNextLoad() async {
+        let service = FakeIssuesService.sample()
+        let viewModel = IssuesListViewModel(service: service, tab: .active)
+        await viewModel.load()
+
+        let detailVM = viewModel.detailViewModel(for: "issue-sub-101")
+        await detailVM.load()
+        XCTAssertNotNil(viewModel.cachedDetail(for: "issue-sub-101"))
+
+        service.setNextReadFailure(.network)
+        await viewModel.handleLiveEvent(.accessChanged)
+        XCTAssertNotNil(viewModel.cachedDetail(for: "issue-sub-101"))
+
+        service.setNextReadFailure(.forbidden)
+        await viewModel.load()
+        XCTAssertNil(viewModel.cachedDetail(for: "issue-sub-101"))
+        XCTAssertNil(detailVM.detail)
+        XCTAssertEqual(detailVM.status, .failed(.forbidden))
+    }
 }

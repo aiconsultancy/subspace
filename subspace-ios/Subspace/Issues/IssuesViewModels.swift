@@ -720,10 +720,11 @@ public final class IssuesListViewModel {
                 case .failure(.forbidden), .failure(.notFound), .notFound:
                     evictIssue(issueID)
                 default:
-                    break
+                    pendingAccessReconciliation = true
                 }
             } catch {
                 guard generation == accessGeneration else { return }
+                pendingAccessReconciliation = true
             }
         }
     }
