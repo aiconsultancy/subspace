@@ -65,9 +65,55 @@ describe("the conversation", () => {
     expect(
       within(panel).getByText("This comment was deleted."),
     ).toBeInTheDocument();
+  });
+
+  it("shows people's comments first, counting each kind's threads", async () => {
+    const { panel } = await activity();
+    const whose = within(panel).getByRole("group", { name: "Whose comments" });
+
+    expect(
+      within(whose).getByRole("button", { name: /^People/u }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(whose).toHaveTextContent("All3People2Agents1");
+    expect(within(panel).getByText(/Should the stream share/u)).toBeVisible();
+    expect(
+      within(panel).queryByText(/sends a keepalive/u),
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows agents' threads or everyone's on request", async () => {
+    const { user, panel } = await activity();
+    const whose = within(panel).getByRole("group", { name: "Whose comments" });
+
+    await user.click(within(whose).getByRole("button", { name: /^Agents/u }));
+    expect(within(panel).getByText(/sends a keepalive/u)).toBeVisible();
     expect(
       within(panel).getByText("Resolved by Rui Barros"),
     ).toBeInTheDocument();
+    expect(
+      within(panel).queryByText(/Should the stream share/u),
+    ).not.toBeInTheDocument();
+
+    await user.click(within(whose).getByRole("button", { name: /^All/u }));
+    expect(within(panel).getAllByRole("article")).toHaveLength(5);
+  });
+
+  it("says when nobody of the chosen kind has commented", async () => {
+    await renderApp("/issues/PLAT-4");
+
+    const panel = await screen.findByRole(
+      "region",
+      { name: "Activity" },
+      { timeout: 4000 },
+    );
+
+    await expect(
+      within(panel).findByText("No comments from people yet."),
+    ).resolves.toBeInTheDocument();
+    await userEvent.click(within(panel).getByRole("button", { name: /^All/u }));
+    expect(
+      within(panel).getByText(/Lists refresh after a change/u),
+    ).toBeVisible();
   });
 
   it("posts a comment, and asks for text first", async () => {

@@ -44,6 +44,7 @@ export function MyIssuesPage() {
           list={page.list}
           tabs={
             <ToggleTabs
+              label="Which issues"
               items={myIssuesTabs.map((item, index) => ({
                 id: item.id,
                 label: item.label,

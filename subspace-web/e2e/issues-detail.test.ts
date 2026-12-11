@@ -173,6 +173,25 @@ test.describe("comments on the issue page by keyboard", () => {
     await expect(comment).toContainText("Nginx too.");
   });
 
+  test("shows people's comments first, and everyone's on request", async ({
+    page,
+  }) => {
+    await openIssue(page);
+
+    const activity = page.getByRole("region", { name: "Activity" });
+    const whose = activity.getByRole("group", { name: "Whose comments" });
+    const agentNote = activity.getByText(/sends a keepalive/u);
+
+    await expect(
+      whose.getByRole("button", { name: /^People/u }),
+    ).toHaveAttribute("aria-pressed", "true");
+    await expect(agentNote).toHaveCount(0);
+
+    await whose.getByRole("button", { name: /^All/u }).focus();
+    await page.keyboard.press("Enter");
+    await expect(agentNote).toBeVisible();
+  });
+
   test("a tracker without comments says so", async ({ page }) => {
     await openIssue(page, "PLAT-1");
 
