@@ -1257,4 +1257,49 @@ final class IssuesTests: XCTestCase {
         XCTAssertNil(detailVM.detail)
         XCTAssertEqual(detailVM.status, .failed(.forbidden))
     }
+
+    func testInvalidateAccessClearsConflictFieldsNoticesAndMetadata() async throws {
+        let service = FakeIssuesService.sample()
+        let catalogue = try await service.catalogue()
+        let detailVM = IssueDetailViewModel(
+            issueId: "issue-sub-101",
+            service: service,
+            projects: catalogue.projects,
+            assignees: catalogue.assignees
+        )
+        await detailVM.load()
+        detailVM.beginEditing()
+        detailVM.draftTitle = "Local title"
+        detailVM.draftDescription = "Local description"
+
+        let remote = service.simulateServerEdit(
+            issueId: "issue-sub-101",
+            title: "Remote title",
+            description: "Remote description"
+        )
+        service.setNextWriteError(.staleVersion(latest: remote))
+        let saved = await detailVM.saveEdits()
+        XCTAssertFalse(saved)
+        _ = await detailVM.saveEdits()
+
+        XCTAssertTrue(detailVM.requiresConflictResolution)
+        XCTAssertEqual(detailVM.conflictingServerTitle, "Remote title")
+        XCTAssertEqual(detailVM.conflictingServerDescription, "Remote description")
+        XCTAssertNotNil(detailVM.staleVersionNotice)
+        XCTAssertNotNil(detailVM.writeErrorMessage)
+        XCTAssertFalse(detailVM.projects.isEmpty)
+        XCTAssertFalse(detailVM.assignees.isEmpty)
+
+        detailVM.invalidateAccess(failure: .forbidden)
+
+        XCTAssertNil(detailVM.conflictingServerTitle)
+        XCTAssertNil(detailVM.conflictingServerDescription)
+        XCTAssertFalse(detailVM.requiresConflictResolution)
+        XCTAssertNil(detailVM.staleVersionNotice)
+        XCTAssertNil(detailVM.writeErrorMessage)
+        XCTAssertTrue(detailVM.projects.isEmpty)
+        XCTAssertTrue(detailVM.assignees.isEmpty)
+        XCTAssertNil(detailVM.detail)
+        XCTAssertEqual(detailVM.status, .failed(.forbidden))
+    }
 }
