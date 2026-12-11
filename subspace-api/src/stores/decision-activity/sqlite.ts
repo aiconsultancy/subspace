@@ -60,7 +60,7 @@ export function recordDecisionActivitySqlite(
         select ${org}, r.id, (
             select i.id from project_decision_issues l join issues i
               on i.organisation_id = l.organisation_id and i.id = l.issue_id
-            where l.organisation_id = ${org} and l.decision_id = ${id} and i.project_id = ${decision.projectId}
+            where l.organisation_id = ${org} and l.decision_id = ${id}
             order by case when i.id = ${decision.primaryIssueId} then 0 else 1 end, i.number, i.id limit 1
           ),
           ${decision.projectId}, ${id}, ${commentId}, ${actor.id}, ${audit.id},

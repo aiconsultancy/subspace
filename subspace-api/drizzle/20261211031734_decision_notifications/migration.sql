@@ -46,7 +46,6 @@ BEGIN
   FROM project_decision_issues links JOIN issues i
     ON i.organisation_id = links.organisation_id AND i.id = links.issue_id
   WHERE links.organisation_id = NEW.organisation_id AND links.decision_id = decision_row.id
-    AND i.project_id = decision_row.project_id
   ORDER BY CASE WHEN i.id = decision_row.primary_issue_id THEN 0 ELSE 1 END, i.number, i.id
   LIMIT 1;
 

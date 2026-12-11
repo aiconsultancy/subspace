@@ -64,7 +64,7 @@ they are active members who can see the decision. A comment mention in
 Edits send mention notices only to people newly mentioned. The actor never
 receives a notice for their own action. Decision inbox entries contain
 `decisionId` and, for comment notices, `commentId`. The `issueId` is the primary
-or first linked issue in the project when available, otherwise null.
+or first linked issue when the recipient can read it, otherwise null.
 
 `GET /api/v1/updates?project=ACME` emits `decisionChanged` to subscribers
 who can read that project. Its JSON data contains `decisionId`, `projectId`,
