@@ -1,10 +1,8 @@
 //! The Repositories control end to end against an offline GitHub: search,
 //! star, the saved config, the running config, All open and Favourites only.
 
-use std::cell::RefCell;
 use std::path::Path;
-use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui_kit::test::TestWindowExt as _;
@@ -167,12 +165,11 @@ fn search_star_saves_at_once_and_all_open_follows(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
     let mock = Mock::new(answer);
     let (board, cx) = setup(root.path(), &["acme/web"], &mock, cx);
-    // Toasts can carry a command, so events stay on the test's thread.
-    let events = Rc::new(RefCell::new(Vec::new()));
+    let events = Arc::new(Mutex::new(Vec::new()));
     let seen = events.clone();
     let _subscription = cx.update(|_, cx| {
         cx.subscribe(&board, move |_, event: &DashboardEvent, _| {
-            seen.borrow_mut().push(event.clone());
+            seen.lock().unwrap().push(event.clone());
         })
     });
     board.update_in(cx, |board, window, cx| {
@@ -192,7 +189,12 @@ fn search_star_saves_at_once_and_all_open_follows(cx: &mut TestAppContext) {
             ["acme/web", "external/tools"]
         );
     });
-    assert!(events.borrow().contains(&DashboardEvent::ConfigChanged));
+    assert!(
+        events
+            .lock()
+            .unwrap()
+            .contains(&DashboardEvent::ConfigChanged)
+    );
     assert_eq!(open_items(&board, cx), ["acme/web#7", "external/tools#7"]);
     assert!(searches(&mock).iter().any(|query| {
         query.contains("repo:acme/web repo:external/tools") && !query.contains("@me")

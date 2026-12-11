@@ -259,12 +259,16 @@ pub struct ToastLink {
     pub label: SharedString,
 }
 
+/// A toast's command. It is `Send` and `Sync`, so a toast, and the
+/// `DashboardEvent` carrying it, can still cross threads.
+pub type ToastCommand = std::sync::Arc<dyn Fn(&mut Window, &mut App) + Send + Sync>;
+
 /// A command in a toast, such as Undo: the shell shows it as a button that
 /// runs it and closes the toast.
 #[derive(Clone)]
 pub struct ToastAction {
     pub label: SharedString,
-    pub run: Callback,
+    pub run: ToastCommand,
 }
 
 impl std::fmt::Debug for ToastAction {
@@ -279,7 +283,7 @@ impl std::fmt::Debug for ToastAction {
 /// Two actions are the same when they share a label and a command.
 impl PartialEq for ToastAction {
     fn eq(&self, other: &Self) -> bool {
-        self.label == other.label && std::rc::Rc::ptr_eq(&self.run, &other.run)
+        self.label == other.label && std::sync::Arc::ptr_eq(&self.run, &other.run)
     }
 }
 
@@ -320,15 +324,16 @@ impl Toast {
     }
 
     /// A command the toast offers, such as Undo after marking items read.
-    /// `run` acts through a weak handle on the board that sent it.
+    /// `run` acts through a weak handle on the board that sent it, which
+    /// can be sent across threads.
     pub fn action(
         mut self,
         label: impl Into<SharedString>,
-        run: impl Fn(&mut Window, &mut App) + 'static,
+        run: impl Fn(&mut Window, &mut App) + Send + Sync + 'static,
     ) -> Self {
         self.action = Some(ToastAction {
             label: label.into(),
-            run: std::rc::Rc::new(run),
+            run: std::sync::Arc::new(run),
         });
         self
     }

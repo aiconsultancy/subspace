@@ -1,6 +1,9 @@
 //! A toast's action, such as Undo: its button runs the action once and
 //! closes the toast.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, TestAppContext};
 use subspace_dashboard::{Toast, prefs};
@@ -15,12 +18,13 @@ fn a_toasts_action_runs_once_and_closes_the_toast(cx: &mut TestAppContext) {
         cx.set_global(crate::registry::BoardFactories(Vec::new()));
     });
     let window = cx.add_window(|window, cx| super::SubspaceApp::new(Vec::new(), window, cx));
-    let runs = std::rc::Rc::new(std::cell::Cell::new(0));
+    let runs = Arc::new(AtomicUsize::new(0));
     let counted = runs.clone();
     let id = window
         .update(cx, |app, _, cx| {
-            let toast = Toast::info("Marked 3 read.")
-                .action("Undo", move |_, _| counted.set(counted.get() + 1));
+            let toast = Toast::info("Marked 3 read.").action("Undo", move |_, _| {
+                counted.fetch_add(1, Ordering::Relaxed);
+            });
             app.push_toast(toast, cx);
             app.toasts[0].id
         })
@@ -31,11 +35,21 @@ fn a_toasts_action_runs_once_and_closes_the_toast(cx: &mut TestAppContext) {
         window.click(("toast-action", id), cx);
     })
     .unwrap();
-    assert_eq!(runs.get(), 1);
+    assert_eq!(runs.load(Ordering::Relaxed), 1);
     window
         .update(cx, |app, window, _| {
             assert!(app.toasts.is_empty(), "the action closes its toast");
             window.remove_window();
         })
         .unwrap();
+}
+
+/// A toast with an action still crosses threads, and so does the event that
+/// carries it.
+#[test]
+fn a_toast_with_an_action_stays_send_and_sync() {
+    fn crosses_threads<T: Send + Sync>(_: &T) {}
+    let toast = Toast::info("Marked 3 read.").action("Undo", |_, _| {});
+    crosses_threads(&toast);
+    crosses_threads(&subspace_dashboard::DashboardEvent::Toast(toast));
 }

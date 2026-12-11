@@ -10,7 +10,8 @@ See the [intent](intent.md), [spec](spec.md) and [tasks](tasks.md). Back to
   `on_menu_select`, so a right-click selects without the row's click),
   `workspace::NotificationGroup` (a disclosure folding on a click, or on
   Enter or Space once Tab reaches it; its click leaves the focus where it
-  was) and `Toast::action`, each with a Component gallery card
+  was) and `Toast::action`, whose command is `Send` and `Sync` so a toast
+  still crosses threads, each with a Component gallery card
   and a catalogue entry. Channels' unread badge now uses `badge::attention`
   too.
 - **Subspace API client:** the `notifications` module, unread counts,

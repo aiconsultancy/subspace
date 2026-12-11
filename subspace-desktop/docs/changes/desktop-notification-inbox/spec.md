@@ -160,6 +160,8 @@ a catalogue entry [S: the component rules]:
   disclosure that folds on a click, or on Enter or Space once Tab reaches
   it; its click leaves the focus where it was.
 - `Toast::action`: a toast with one action, such as Undo, that stays up
-  longer and closes when its button runs.
+  longer and closes when its button runs. The action is `Send` and `Sync`,
+  so a toast still crosses threads. `Toast` gains a public field, so code
+  that builds one as a struct literal moves to the constructors.
 
 Channels' unread badge now uses `badge::attention` too.

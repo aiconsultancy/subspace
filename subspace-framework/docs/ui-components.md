@@ -275,7 +275,7 @@ components:
 | Root export | Purpose |
 | --- | --- |
 | `Dashboard`, `DashboardHandle`, `EventSink` | Board lifecycle, toolbar/status contribution, search, modal state, reload, and type-erased shell integration. |
-| `DashboardEvent`, `Toast`, `ToastTone`, `ToastLink`, `ToastAction` | Board-to-shell requests and the data rendered by the shell toast stack. `Toast::action(label, run)` adds one command, such as Undo, which the shell shows as a quiet button that runs it and closes the toast; such a toast stays for the long duration. |
+| `DashboardEvent`, `Toast`, `ToastTone`, `ToastLink`, `ToastAction` | Board-to-shell requests and the data rendered by the shell toast stack. `Toast::action(label, run)` adds one command, such as Undo, which the shell shows as a quiet button that runs it and closes the toast; such a toast stays for the long duration. The command (`ToastCommand`) is `Send` and `Sync`, so toasts and events still cross threads. Build toasts with `Toast::info` or `Toast::error` and these methods. |
 | `PaletteCommand`, `PaletteOption`, `SubList`, `Search`, `ItemSearch` | Commands and item-search results rendered by the shell palette. |
 | `Modal`, `DASHBOARD_CONTEXT`, `MODAL_CONTEXT`, `view_keys`, `KeyHelp` | Shared keyboard and modal boundaries. |
 | `Wrap`, `Selection`, `Services`, `CurrentProduct` | Globals set by the shell and read by boards and shared widgets. |
