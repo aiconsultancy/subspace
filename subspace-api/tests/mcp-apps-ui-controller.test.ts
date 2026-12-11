@@ -362,9 +362,9 @@ describe("answering decisions", () => {
     });
     expect(decisionOf(controller).status).toBe("accepted");
     expect(frame(controller).decision.draft).toBeNull();
-    expect(host.context).toEqual([
-      "D-00042-EXA accepted: Something else. Notes: Use NATS JetStream.",
-    ]);
+    // The answer's result leaves out the private comment, as MCP's general reads do, so the
+    // model's context names the outcome only.
+    expect(host.context).toEqual(["D-00042-EXA accepted: Something else"]);
   });
 
   test("cancelling the notes returns focus to the button", async () => {

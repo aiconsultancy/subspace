@@ -497,6 +497,9 @@ function envelopeResult(
   };
 }
 
+/** A decision as MCP's general reads return it: without the person's private comment. */
+const withoutComment = ({ answerNotes: _comment, ...visible }: Decision): Decision => visible;
+
 const pageSize = 4;
 
 function paged<T>(items: T[], cursor: unknown) {
@@ -583,14 +586,19 @@ export class FixtureServer {
       case "decision": {
         const found = this.findDecision(query.decisionId);
         if (!found) return problemResult(404, "Decision not found.");
-        return envelopeResult("decision", query, found, `${found.identifier} · ${found.title}`);
+        return envelopeResult(
+          "decision",
+          query,
+          withoutComment(found),
+          `${found.identifier} · ${found.title}`,
+        );
       }
       case "decisions": {
         const filters = record(query.filters);
         return envelopeResult(
           "decisions",
           query,
-          paged(this.decisions, filters.cursor),
+          paged(this.decisions.map(withoutComment), filters.cursor),
           "Decisions",
         );
       }
