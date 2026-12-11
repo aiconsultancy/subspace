@@ -14,7 +14,7 @@ final class IssuesSmokeTests: XCTestCase {
             sidebarIssues.tap()
         }
 
-        XCTAssertTrue(app.staticTexts["Not paired yet"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Pairing is not available in this build yet."].firstMatch.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["issues.row.DEMO-12"].exists)
     }
 
