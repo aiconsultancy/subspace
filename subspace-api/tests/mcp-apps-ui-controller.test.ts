@@ -188,6 +188,8 @@ describe("navigation", () => {
     const releasePage = host.hold(showTool);
     const paging = controller.nextPage();
     await controller.openDecision("D-00042-EXA");
+    // The opened card waits for the page left behind, as it would for a Refresh.
+    expect(controller.idle()).toBe(false);
     releasePage();
     await paging;
     expect(controller.state.pending).toBeNull();

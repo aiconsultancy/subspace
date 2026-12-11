@@ -210,15 +210,13 @@ export class Controller {
   /**
    * Calls a tool and resolves with its result, null when the host couldn't reach Subspace, or
    * `stale` when a newer request started meanwhile, so a late result never replaces newer content.
-   * Each call makes older ones stale, except a page load, which passes `supersede: false` so that
-   * it never cancels the read it extends.
+   * Each call makes older ones stale.
    */
   private async latest(
     name: string,
     args: Record<string, unknown>,
-    { supersede = true } = {},
   ): Promise<Parsed | null | typeof stale> {
-    const generation = supersede ? ++this.generation : this.generation;
+    const generation = ++this.generation;
     let parsed: Parsed | null;
     try {
       parsed = parseToolResult(await this.host.callTool(name, args));
@@ -339,7 +337,7 @@ export class Controller {
     const query = nextPageQuery(frame.envelope.query, page.nextCursor);
     this.setFrame((current) => ({ ...current, error: null }));
     this.set({ pending: "page" });
-    const parsed = await this.latest(showTool, query, { supersede: false });
+    const parsed = await this.latest(showTool, query);
     this.set({ pending: null });
     if (parsed === stale) return;
     const envelope = parsed?.kind === "view" ? withNextPage(frame.envelope, parsed.envelope) : null;
