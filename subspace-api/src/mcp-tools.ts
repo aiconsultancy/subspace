@@ -1,3 +1,5 @@
+import { DecisionCommentInput } from "./decision-comments";
+import { createDecisionComment, listDecisionComments } from "./stores/decision-comments/store";
 import { changeProjectMember, listProjectMembers } from "./project-members";
 import {
   CreateFleet,
@@ -651,11 +653,23 @@ export const mcpTools = {
     (member, { filters }) => countDecisions(member, filters ?? {}),
   ),
   subspace_get_decision: tool(
-    "Get the current project decision by UUID or identifier, such as D-00042-EXA.",
+    "Get the current project decision and answer history by UUID or decision identifier.",
     true,
     Schema.Struct(decision),
     (member, { decisionId }) =>
       getDecision(member, decisionId).pipe(Effect.map(withoutPrivateResponse)),
+  ),
+  subspace_list_decision_comments: tool(
+    "List root comments on a decision, oldest first.",
+    true,
+    Schema.Struct({ ...decision, ...PageQuery }),
+    (member, { decisionId, ...query }) => listDecisionComments(member, decisionId, query),
+  ),
+  subspace_create_decision_comment: tool(
+    "Comment on a decision or reply to a root comment using parentCommentId.",
+    false,
+    Schema.Struct({ ...decision, ...DecisionCommentInput.fields }),
+    (member, { decisionId, ...input }) => createDecisionComment(member, decisionId, input),
   ),
   subspace_get_recorded_decision_response: tool(
     "Read the private response to a decision you recorded as a fleet officer: the person's comment, and the answer's full provenance, whose evidence can quote them. Other MCP decision reads leave out the comment and that evidence.",

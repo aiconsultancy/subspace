@@ -1,3 +1,4 @@
+import { decisionCommentGroup, decisionCommentHandlers } from "./decision-comments";
 import {
   changeProjectMember,
   listProjectMembers,
@@ -478,6 +479,7 @@ const groups = [
   updatesGroup,
   mediaGroup,
   decisionGroup,
+  decisionCommentGroup,
   documentGroup,
   projectDocumentGroup,
   reviewGroup,
@@ -502,6 +504,7 @@ const api = HttpApi.make("subspace")
     updatesGroup,
     mediaGroup,
     decisionGroup,
+    decisionCommentGroup,
     documentGroup,
     projectDocumentGroup,
     reviewGroup,
@@ -875,6 +878,7 @@ function handlerLayers(hiddenTools: ReadonlySet<string>) {
     HttpApiBuilder.group(api, "updates", updatesHandlers),
     HttpApiBuilder.group(api, "media", mediaHandlers),
     HttpApiBuilder.group(api, "decisions", decisionHandlers),
+    HttpApiBuilder.group(api, "decisionComments", decisionCommentHandlers),
     HttpApiBuilder.group(api, "documents", documentHandlers),
     HttpApiBuilder.group(api, "projectDocuments", projectDocumentHandlers),
     HttpApiBuilder.group(api, "reviews", reviewHandlers),
