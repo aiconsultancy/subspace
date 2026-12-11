@@ -227,7 +227,7 @@ impl LoginApp {
                 LoginReply::default()
             }
             LoginAction::Forget => {
-                self.login.forget();
+                self.login.forget_at(self.now());
                 LoginReply::default()
             }
             LoginAction::RetryNow => {

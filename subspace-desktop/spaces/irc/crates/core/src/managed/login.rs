@@ -198,9 +198,20 @@ impl ServerLogin {
     /// The server refused the kept login: drop it, so the next connect
     /// asks again once that is allowed.
     pub fn forget(&self) {
+        self.forget_at_inner(Instant::now());
+    }
+
+    /// [`Self::forget`] on the model test's clock, so the wait it sets is the
+    /// one the model advances across.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn forget_at(&self, now: Instant) {
+        self.forget_at_inner(now);
+    }
+
+    fn forget_at_inner(&self, now: Instant) {
         let mut held = self.held();
         held.kept = None;
-        held.fail(Instant::now());
+        held.fail(now);
     }
 
     fn held(&self) -> std::sync::MutexGuard<'_, Held> {
@@ -305,7 +316,7 @@ mod tests {
     use subspace_api_client::{Error, IrcCredential};
     use subspace_framework::core::Secret;
 
-    use super::{Account, Held, ServerLogin, Step, Unavailable};
+    use super::{Account, Held, RETRY_FIRST, ServerLogin, Step, Unavailable};
     use crate::endpoint::Endpoint;
 
     /// The accounts the tests act for.
@@ -520,6 +531,37 @@ mod tests {
             Step::Wait,
             "the shortest gap still holds"
         );
+    }
+
+    #[test]
+    fn forgetting_at_a_given_time_holds_the_next_request_like_forgetting_now() {
+        let now = Instant::now();
+        let by_clock = server();
+        let by_now = server();
+        for login in [&by_clock, &by_now] {
+            login
+                .held()
+                .take(credential(Duration::from_secs(600)), (ADA, now), now)
+                .unwrap();
+        }
+        by_clock.forget_at(now);
+        by_now.forget();
+        assert_eq!(by_clock.held().retry_at, Some(now + RETRY_FIRST));
+        for login in [&by_clock, &by_now] {
+            assert!(login.held().kept.is_none(), "the kept login goes");
+            assert_eq!(
+                login.held().step(now + Duration::from_secs(1), ADA),
+                Step::Wait,
+                "the failure's wait holds"
+            );
+            assert_eq!(
+                login
+                    .held()
+                    .step(now + RETRY_FIRST + Duration::from_secs(1), ADA),
+                Step::Ask,
+                "and it ends after the first wait"
+            );
+        }
     }
 
     #[test]
