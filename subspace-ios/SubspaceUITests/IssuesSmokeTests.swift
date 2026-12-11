@@ -5,16 +5,10 @@ final class IssuesSmokeTests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
 
-        let issuesTabButton = app.tabBars.buttons["Issues"]
-        if issuesTabButton.waitForExistence(timeout: 5) {
-            issuesTabButton.tap()
-        } else {
-            let sidebarIssues = app.buttons["Issues"].firstMatch
-            XCTAssertTrue(sidebarIssues.waitForExistence(timeout: 5))
-            sidebarIssues.tap()
-        }
-
-        XCTAssertTrue(app.staticTexts["Pairing is not available in this build yet."].firstMatch.waitForExistence(timeout: 5))
+        let paste = app.buttons["pairing.pasteLinkButton"]
+        let storageError = app.buttons["pairing.retryStorageButton"]
+        XCTAssertTrue(paste.waitForExistence(timeout: 5) || storageError.exists)
+        XCTAssertFalse(app.descendants(matching: .any)["subspace.fixture-mode"].exists)
         XCTAssertFalse(app.buttons["issues.row.DEMO-12"].exists)
     }
 
