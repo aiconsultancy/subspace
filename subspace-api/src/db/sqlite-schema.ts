@@ -17,6 +17,7 @@ import {
 } from "drizzle-orm/sqlite-core";
 import type { ChatAnswerSource, DecisionChoices } from "../decision-choices";
 import type { AnswerProvenance } from "../decision-provenance";
+import { issueEvidenceSources } from "../issue-evidence-sources";
 import { notificationTypes } from "../notification-types";
 
 // SQLite declarations of the final PostgreSQL schema, for the baseline in drizzle-sqlite/. Names
@@ -158,7 +159,7 @@ const cycleOutcomes = ["completed", "canceled", "carriedOver", "notCompleted"] a
 const activitySources = ["rest", "mcp", "github"] as const;
 const auditSources = ["rest", "mcp", "github", "cli"] as const;
 const actorTypes = ["human", "agent", "integration"] as const;
-const uploadKinds = ["chat", "image", "file"] as const;
+const uploadKinds = ["chat", "image", "file", "evidence"] as const;
 const uploadStates = ["pending", "ready", "removed", "deleted"] as const;
 const relationKinds = ["blocks", "relatedTo", "duplicateOf"] as const;
 export const decisionStatuses = [
@@ -1226,12 +1227,72 @@ export const issueActivity = sqliteTable(
   ],
 );
 
+/** The SQLite mirror of `issue_evidence`: see the PostgreSQL schema. */
+export const issueEvidence = sqliteTable(
+  "issue_evidence",
+  {
+    id: id(),
+    organisationId: organisationId(),
+    issueId: uuid("issue_id").notNull(),
+    title: text().notNull(),
+    note: text(),
+    pullRequestUrl: text("pull_request_url"),
+    commitSha: text("commit_sha"),
+    createdById: uuid("created_by_id").notNull(),
+    updatedById: uuid("updated_by_id"),
+    removedById: uuid("removed_by_id"),
+    source: text({ enum: issueEvidenceSources }).notNull().default("rest"),
+    relayedCrew: json<{ name: string; model: string }>("relayed_crew"),
+    version: integer().notNull().default(1),
+    removedAt: timestamp("removed_at"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.id] }),
+    ...canonicalUuids(
+      "issue_evidence",
+      t.id,
+      t.organisationId,
+      t.issueId,
+      t.createdById,
+      t.updatedById,
+      t.removedById,
+    ),
+    unique().on(t.organisationId, t.issueId, t.id),
+    index("issue_evidence_organisation_id_issue_id_created_at_index").on(
+      t.organisationId,
+      t.issueId,
+      t.createdAt,
+    ),
+    enumCheck("issue_evidence", t.source, issueEvidenceSources),
+    jsonCheck("issue_evidence", t.relayedCrew, "object"),
+    foreignKey({
+      columns: [t.organisationId, t.issueId],
+      foreignColumns: [issues.organisationId, issues.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.createdById],
+      foreignColumns: [users.organisationId, users.id],
+    }),
+    foreignKey({
+      columns: [t.organisationId, t.updatedById],
+      foreignColumns: [users.organisationId, users.id],
+    }),
+    foreignKey({
+      columns: [t.organisationId, t.removedById],
+      foreignColumns: [users.organisationId, users.id],
+    }),
+  ],
+);
+
 export const uploads = sqliteTable(
   "uploads",
   {
     id: id(),
     organisationId: organisationId(),
     issueId: uuid("issue_id"),
+    evidenceId: uuid("evidence_id"),
     sourceIssueId: uuid("source_issue_id"),
     chatSourceVerified: bool("chat_source_verified").notNull().default(false),
     clientId: uuid("client_id"),
@@ -1253,15 +1314,21 @@ export const uploads = sqliteTable(
       t.id,
       t.organisationId,
       t.issueId,
+      t.evidenceId,
       t.sourceIssueId,
       t.clientId,
       t.uploadedById,
     ),
     unique().on(t.organisationId, t.clientId),
     index("uploads_organisation_id_issue_id_kind_index").on(t.organisationId, t.issueId, t.kind),
+    index("uploads_organisation_id_evidence_id_index").on(t.organisationId, t.evidenceId),
     foreignKey({
       columns: [t.organisationId, t.issueId],
       foreignColumns: [issues.organisationId, issues.id],
+    }),
+    foreignKey({
+      columns: [t.organisationId, t.issueId, t.evidenceId],
+      foreignColumns: [issueEvidence.organisationId, issueEvidence.issueId, issueEvidence.id],
     }),
     foreignKey({
       columns: [t.organisationId, t.sourceIssueId],
@@ -1277,9 +1344,11 @@ export const uploads = sqliteTable(
     check(
       "upload_ownership",
       sql`(
-    (${t.kind} = 'chat' and ${t.issueId} is null and ${t.clientId} is not null and ${t.expiresAt} is not null)
+    (${t.kind} = 'chat' and ${t.issueId} is null and ${t.clientId} is not null and ${t.expiresAt} is not null and ${t.evidenceId} is null)
     or
-    (${t.kind} in ('image', 'file') and ${t.issueId} is not null and ${t.clientId} is null and ${t.expiresAt} is null)
+    (${t.kind} in ('image', 'file') and ${t.issueId} is not null and ${t.clientId} is null and ${t.expiresAt} is null and ${t.evidenceId} is null)
+    or
+    (${t.kind} = 'evidence' and ${t.issueId} is not null and ${t.evidenceId} is not null and ${t.clientId} is null and ${t.expiresAt} is null)
   )`,
     ),
     check("upload_size", sql`${t.sizeBytes} between 1 and 25000000`),

@@ -286,6 +286,47 @@ linked to the project with the newest current revisions. Each summary includes
 `lastEditedAt`, the timestamp of that revision. Adding a reference to a
 project leaves the document's edit date intact.
 
+## Issue evidence
+
+Issue evidence shows that an issue's work was done right. Each entry has a
+title that says what it shows, an optional Markdown note of up to 10,000
+characters, an optional pull request URL and commit, and up to 12
+screenshots. Anyone who can read the issue can read its evidence. Changing it
+needs the same access as the issue's to-dos, and an archived issue or project
+refuses every change with 409. An agent can change only the entries it added
+and their screenshots. A person with write access can change any entry.
+
+| Route under `/api/v1`                                                    | What it does                                                                                                                                                                      |
+| ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /issues/{reference}/evidence`                                       | Lists live entries, newest first, each with its screenshots in upload order.                                                                                                      |
+| `POST /issues/{reference}/evidence`                                      | Adds an entry from `title`, with optional `note`, `pullRequestUrl` (https), `commitSha` (7 to 64 hexadecimal characters) and `relayedCrew`. Returns 201.                          |
+| `PATCH /issues/{reference}/evidence/{evidenceId}`                        | Changes any of those fields. Send the entry's `version`. A stale version returns 409 with `currentVersion`, and `null` clears an optional field.                                  |
+| `POST /issues/{reference}/evidence/{evidenceId}/remove`                  | Removes the entry, given its `version`. The record stays for the audit trail, but neither it nor its screenshots are listed or served again.                                      |
+| `POST /issues/{reference}/evidence/{evidenceId}/images`                  | Adds one screenshot as the multipart part `file`: a PNG, JPEG, GIF or WebP image of at most 10 MiB. It takes no version, so several can upload at once. A thirteenth returns 409. |
+| `GET /issues/{reference}/evidence/{evidenceId}/images/{mediaId}`         | Serves a screenshot with the same headers and checks as an issue image. Each screenshot's `url` names this route.                                                                 |
+| `POST /issues/{reference}/evidence/{evidenceId}/images/{mediaId}/remove` | Removes one screenshot and returns the entry.                                                                                                                                     |
+
+Every change, screenshots included, records issue activity
+(`evidence.added`, `evidence.edited` or `evidence.removed`, holding IDs
+only), so the audit log and live issue updates follow. Evidence sends no inbox
+notification. Moving an issue to another project carries its evidence with it.
+
+Evidence screenshots are not attachments. They are uploads of their own kind,
+tied to their entry, and the two never mix:
+
+- The images, attachments and removed attachments lists never include an
+  evidence screenshot. The attachment routes and MCP tools cannot read, view,
+  share, remove, restore or delete one.
+- An evidence screenshot has no `subspace-media:` reference, so a
+  description, comment or document cannot embed one.
+- An evidence screenshot never counts towards frontend design approval. That
+  still needs an issue image embedded in the design document.
+- The evidence routes never list, serve or remove an attachment.
+
+Removing a screenshot or its entry is final. The upload record stays, and the
+upload cleanup deletes its bytes. See the
+[issue evidence change record](docs/changes/issue-evidence/README.md).
+
 ## Frontend design approval
 
 Projects can set `requireFrontendDesignApproval` in the project update. It

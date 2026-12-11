@@ -4,10 +4,11 @@ import type * as postgres from "../../schema";
 import type { InitiativePolicy } from "../initiative-access/policy";
 import { visibleProjectFilter } from "../initiative-access/query";
 import { projectIdScope } from "../project-lookup/query";
-import { uploadRowFilter } from "../uploads/query";
+import { attachmentKinds, uploadRowFilter } from "../uploads/query";
 import type { MediaFilter } from "./contract";
 
 type Uploads = typeof postgres.uploads | typeof sqlite.uploads;
+
 type Users = typeof postgres.users | typeof sqlite.users;
 
 export const mediaProjectVisibilityFilter = (
@@ -33,7 +34,8 @@ export const issueMediaFilter = (
   and(
     eq(uploads.organisationId, organisationId),
     eq(uploads.issueId, issueId),
-    kind === "all" ? undefined : eq(uploads.kind, kind),
+    // "all" is an issue's images and files. Evidence screenshots are never attachments.
+    kind === "all" ? inArray(uploads.kind, attachmentKinds) : eq(uploads.kind, kind),
     eq(uploads.state, state),
   );
 
@@ -45,6 +47,6 @@ export const readyMediaFilter = (
 ) =>
   and(
     uploadRowFilter(uploads, { organisationId, id, kind }),
-    kind === undefined ? inArray(uploads.kind, ["image", "file"]) : undefined,
+    kind === undefined ? inArray(uploads.kind, attachmentKinds) : undefined,
     eq(uploads.state, "ready"),
   );

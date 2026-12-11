@@ -22,6 +22,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import { issuePriorityOrder, issueTimeOrder } from "./issue-order";
+import { issueEvidenceSources } from "./issue-evidence-sources";
 import { notificationTypes } from "./notification-types";
 
 const createdAt = () => timestamp("created_at", { withTimezone: true }).defaultNow().notNull();
@@ -1047,17 +1048,66 @@ export const issueActivity = pgTable(
   ],
 );
 
+/**
+ * An issue evidence entry: what it shows, an optional note and pull request, and its screenshots,
+ * which are `evidence` uploads that name the entry. A removed entry keeps its row for the audit
+ * trail and is no longer listed or served.
+ */
+export const issueEvidence = pgTable(
+  "issue_evidence",
+  {
+    id: id(),
+    organisationId: organisationId(),
+    issueId: uuid("issue_id").notNull(),
+    title: text().notNull(),
+    note: text(),
+    pullRequestUrl: text("pull_request_url"),
+    commitSha: text("commit_sha"),
+    createdById: uuid("created_by_id").notNull(),
+    updatedById: uuid("updated_by_id"),
+    removedById: uuid("removed_by_id"),
+    source: text({ enum: issueEvidenceSources }).notNull().default("rest"),
+    relayedCrew: jsonb("relayed_crew").$type<{ name: string; model: string }>(),
+    version: integer().default(1).notNull(),
+    removedAt: timestamp("removed_at", { withTimezone: true }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (table) => [
+    unique().on(table.organisationId, table.issueId, table.id),
+    index().on(table.organisationId, table.issueId, table.createdAt),
+    foreignKey({
+      columns: [table.organisationId, table.issueId],
+      foreignColumns: [issues.organisationId, issues.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.organisationId, table.createdById],
+      foreignColumns: [users.organisationId, users.id],
+    }),
+    foreignKey({
+      columns: [table.organisationId, table.updatedById],
+      foreignColumns: [users.organisationId, users.id],
+    }),
+    foreignKey({
+      columns: [table.organisationId, table.removedById],
+      foreignColumns: [users.organisationId, users.id],
+    }),
+  ],
+);
+
 export const uploads = pgTable(
   "uploads",
   {
     id: id(),
     organisationId: organisationId(),
     issueId: uuid("issue_id"),
+    /** The evidence entry an `evidence` upload belongs to. Every other kind has none. */
+    evidenceId: uuid("evidence_id"),
     sourceIssueId: uuid("source_issue_id"),
     chatSourceVerified: boolean("chat_source_verified").notNull().default(false),
     clientId: uuid("client_id"),
     uploadedById: uuid("uploaded_by_id").notNull(),
-    kind: text({ enum: ["chat", "image", "file"] }).notNull(),
+    kind: text({ enum: ["chat", "image", "file", "evidence"] }).notNull(),
     state: text({ enum: ["pending", "ready", "removed", "deleted"] })
       .notNull()
       .default("pending"),
@@ -1072,9 +1122,14 @@ export const uploads = pgTable(
   (table) => [
     unique().on(table.organisationId, table.clientId),
     index().on(table.organisationId, table.issueId, table.kind),
+    index().on(table.organisationId, table.evidenceId),
     foreignKey({
       columns: [table.organisationId, table.issueId],
       foreignColumns: [issues.organisationId, issues.id],
+    }),
+    foreignKey({
+      columns: [table.organisationId, table.issueId, table.evidenceId],
+      foreignColumns: [issueEvidence.organisationId, issueEvidence.issueId, issueEvidence.id],
     }),
     foreignKey({
       columns: [table.organisationId, table.sourceIssueId],
@@ -1087,9 +1142,11 @@ export const uploads = pgTable(
     check(
       "upload_ownership",
       sql`(
-    (${table.kind} = 'chat' and ${table.issueId} is null and ${table.clientId} is not null and ${table.expiresAt} is not null)
+    (${table.kind} = 'chat' and ${table.issueId} is null and ${table.clientId} is not null and ${table.expiresAt} is not null and ${table.evidenceId} is null)
     or
-    (${table.kind} in ('image', 'file') and ${table.issueId} is not null and ${table.clientId} is null and ${table.expiresAt} is null)
+    (${table.kind} in ('image', 'file') and ${table.issueId} is not null and ${table.clientId} is null and ${table.expiresAt} is null and ${table.evidenceId} is null)
+    or
+    (${table.kind} = 'evidence' and ${table.issueId} is not null and ${table.evidenceId} is not null and ${table.clientId} is null and ${table.expiresAt} is null)
   )`,
     ),
     check("upload_size", sql`${table.sizeBytes} between 1 and 25000000`),

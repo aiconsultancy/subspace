@@ -1,0 +1,127 @@
+import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
+import type { Effect } from "effect";
+import type { issueEvidenceSources } from "../../issue-evidence-sources";
+import type { issueEvidence, uploads } from "../../schema";
+import type { RelayedCrew } from "../issue-activity/activity";
+import type { IssueScopeReads, IssueScopeWrites } from "../issue-scope/contract";
+
+/** An evidence entry as either backend returns it. */
+export type IssueEvidenceRow = typeof issueEvidence.$inferSelect;
+/** An evidence screenshot: an `evidence` upload that names its entry. */
+export type IssueEvidenceImageRow = typeof uploads.$inferSelect;
+
+/** The fields a person or agent writes on an entry. */
+export type IssueEvidenceFields = {
+  readonly title: string;
+  readonly note: string | null;
+  readonly pullRequestUrl: string | null;
+  readonly commitSha: string | null;
+};
+
+export type NewIssueEvidence = IssueEvidenceFields & {
+  readonly createdById: string;
+  readonly source: (typeof issueEvidenceSources)[number];
+  readonly relayedCrew: RelayedCrew | null;
+};
+
+/** An entry's new version and who changed it. Only the fields given are written. */
+export type IssueEvidenceChange = {
+  readonly [Field in keyof IssueEvidenceFields]?: IssueEvidenceFields[Field] | undefined;
+} & {
+  readonly version: number;
+  readonly updatedById: string;
+};
+
+/** The upload row of a checked and hashed screenshot, and the entry it belongs to. */
+export type NewIssueEvidenceImage = {
+  readonly evidenceId: string;
+  readonly uploadedById: string;
+  readonly fileName: string;
+  readonly contentType: string;
+  readonly sizeBytes: number;
+  readonly sha256: string;
+};
+
+type Query<A> = Effect.Effect<A, EffectDrizzleQueryError>;
+
+/** The reads an evidence list, a served screenshot and every write's preconditions use. */
+export type IssueEvidenceReadStore = IssueScopeReads & {
+  /**
+   * Live entries of an issue, newest first, at most `limit`. With `after`, only those older than
+   * that entry, compared with its own stored creation time so no precision is lost.
+   */
+  readonly entries: (
+    organisationId: string,
+    issueId: string,
+    limit: number,
+    after?: string,
+  ) => Query<readonly IssueEvidenceRow[]>;
+  /** The ready screenshots of the given entries, in upload order. */
+  readonly images: (
+    organisationId: string,
+    issueId: string,
+    evidenceIds: readonly string[],
+  ) => Query<readonly IssueEvidenceImageRow[]>;
+  /** A ready screenshot of the entry on the issue. */
+  readonly servedImage: (
+    organisationId: string,
+    issueId: string,
+    evidenceId: string,
+    mediaId: string,
+  ) => Query<IssueEvidenceImageRow | undefined>;
+  /** An entry, live or removed. */
+  readonly entry: (
+    organisationId: string,
+    issueId: string,
+    evidenceId: string,
+  ) => Query<IssueEvidenceRow | undefined>;
+};
+
+/** The reads and writes of one evidence operation, in a single transaction. */
+export type IssueEvidenceStore = IssueEvidenceReadStore &
+  IssueScopeWrites & {
+    readonly insert: (
+      organisationId: string,
+      issueId: string,
+      entry: NewIssueEvidence,
+    ) => Query<IssueEvidenceRow | undefined>;
+    readonly update: (
+      organisationId: string,
+      issueId: string,
+      evidenceId: string,
+      change: IssueEvidenceChange,
+    ) => Query<IssueEvidenceRow | undefined>;
+    readonly markRemoved: (
+      organisationId: string,
+      issueId: string,
+      evidenceId: string,
+      change: { readonly version: number; readonly removedById: string },
+    ) => Query<IssueEvidenceRow | undefined>;
+    /** The pending and ready screenshots of an entry, which count towards its limit. */
+    readonly imageCount: (organisationId: string, evidenceId: string) => Query<number>;
+    readonly insertPendingImage: (
+      organisationId: string,
+      issueId: string,
+      image: NewIssueEvidenceImage,
+    ) => Query<IssueEvidenceImageRow | undefined>;
+    /** A pending or ready screenshot of the entry. */
+    readonly image: (
+      organisationId: string,
+      evidenceId: string,
+      mediaId: string,
+    ) => Query<IssueEvidenceImageRow | undefined>;
+    /** Makes a pending screenshot ready, or returns nothing if it is no longer pending. */
+    readonly markImageReady: (
+      organisationId: string,
+      mediaId: string,
+    ) => Query<IssueEvidenceImageRow | undefined>;
+    /**
+     * Marks pending and ready screenshots deleted, so they are no longer listed or served and the
+     * cleanup removes their bytes. Without `mediaId`, every one on the entry.
+     */
+    readonly deleteImages: (
+      organisationId: string,
+      evidenceId: string,
+      mediaId?: string,
+    ) => Query<void>;
+  };
