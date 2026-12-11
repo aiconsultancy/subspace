@@ -97,6 +97,11 @@ impl Decisions {
         self.listing = Listing::default();
         self.page = None;
         self.option_selection = None;
+        self.comments = None;
+        self.comment_drafts.clear();
+        self.decision_updates = None;
+        self.mention_people
+            .update(cx, |people, cx| people.clear(cx));
         self.arrival = None;
         self.showing_page = false;
         self.choice.tag = None;

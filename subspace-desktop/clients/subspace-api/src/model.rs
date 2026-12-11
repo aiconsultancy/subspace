@@ -11,10 +11,11 @@ mod media;
 mod person;
 mod project;
 pub use decision::{
-    AgentRank, DecisionChatSource, DecisionChoices, DecisionDetail, DecisionEvidenceKind,
-    DecisionIssue, DecisionIssues, DecisionListItem, DecisionMakerType, DecisionMember,
-    DecisionOption, DecisionOptionNotes, DecisionProvenance, DecisionRevision,
-    DecisionRevisionDetail, DecisionScope, DecisionStatus, DecisionSummary, DesignApproval,
+    AgentRank, DecisionAnswer, DecisionAnswerChange, DecisionChatSource, DecisionChoices,
+    DecisionComment, DecisionDetail, DecisionEvidenceKind, DecisionIssue, DecisionIssues,
+    DecisionListItem, DecisionMakerType, DecisionMember, DecisionOption, DecisionOptionNotes,
+    DecisionProvenance, DecisionRevision, DecisionRevisionDetail, DecisionScope, DecisionStatus,
+    DecisionSummary, DesignApproval,
 };
 pub use initiative::{Fleet, FleetAgent, FleetShip, MemberInitiative};
 pub use media::IssueMedia;

@@ -37,7 +37,7 @@ pub(crate) fn new(window: &mut Window, cx: &mut Context<Issues>) -> Issues {
     Issues {
         editor: None,
         project_move: None,
-        authoring: crate::authoring::AuthoringView::new(window),
+        authoring: crate::authoring::AuthoringView::new(window, cx),
         back: Default::default(),
         weak: cx.entity().downgrade(),
         focus: cx.focus_handle(),

@@ -134,7 +134,7 @@ fn composer(
         }
         body = body.child(confirmation(draft, tokens, cx));
     }
-    body.child(editor.entity.clone()).into_any_element()
+    body.child(editor.view.clone()).into_any_element()
 }
 
 fn confirmation(

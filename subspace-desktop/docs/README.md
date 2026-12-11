@@ -191,6 +191,10 @@ shared quick-start fragments live in `subspace/includes/`.
 - [Decision assignment and comments](changes/decision-assignment/README.md)
   records decision assignment, responses and withdrawal.
 
+- [Decision answer changes, comments and mentions](changes/decision-answer-changes-and-comments/README.md)
+  records Change answer, the page's answer changes and comments, and
+  @mention completion in Decisions and Issues.
+
 - [Fleet universe](changes/fleet-universe/README.md) records the Space,
   Movies and Business presentations and the installer choice.
 

@@ -19,7 +19,7 @@ const VIEW_PREF: &str = "decisions.view";
 const MAKER_PREF: &str = "decisions.maker";
 const PROJECT_PREF: &str = "decisions.project";
 /// Showing the Space reads the list again when it is older than this.
-const STALE_AFTER: Duration = Duration::from_secs(60);
+pub(crate) const STALE_AFTER: Duration = Duration::from_secs(60);
 
 /// Which groups have had their first fold: Superseded and Rejected start
 /// folded in All decisions. A new view or search starts again.
@@ -49,6 +49,11 @@ pub(crate) fn new(window: &mut Window, cx: &mut Context<Decisions>) -> Decisions
         author: None,
         history: Default::default(),
         option_selection: None,
+        comments: None,
+        comment_drafts: Default::default(),
+        comment_service: crate::comments::Service::api(),
+        decision_updates: None,
+        mention_people: cx.new(|_| Default::default()),
         #[cfg(test)]
         test_writer: None,
         showing_page: false,
@@ -73,12 +78,14 @@ pub(crate) fn new(window: &mut Window, cx: &mut Context<Decisions>) -> Decisions
     }
 }
 
-/// The saved view, maker and project. The assignee starts at Me and the tag starts clear.
+/// The saved view, maker and project. With no saved view the list opens
+/// on Proposed, the decisions waiting for an answer. The assignee starts at
+/// Me and the tag starts clear.
 fn saved_choice(cx: &App) -> Choice {
     Choice {
         view: prefs::get(cx, VIEW_PREF)
             .and_then(|key| View::from_key(&key))
-            .unwrap_or_default(),
+            .unwrap_or(View::Proposed),
         maker: prefs::get(cx, MAKER_PREF)
             .and_then(|key| Maker::from_key(&key))
             .unwrap_or_default(),

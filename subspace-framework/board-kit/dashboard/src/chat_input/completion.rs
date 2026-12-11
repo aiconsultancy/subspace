@@ -13,6 +13,9 @@
 //!
 //! Rows use the GPUI Kit `Command` list with filtering off, because the
 //! query lives in the chat input rather than in a search field of its own.
+//!
+//! Under a form field or a composer's text area, [`popup`] floats the list
+//! below the focused input in the shared framed surface.
 
 use std::ops::Range;
 
@@ -20,14 +23,17 @@ use gpui_kit::component::command::{Command, CommandItem, CommandState};
 use gpui_kit::component::{IndexPath, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AppContext as _, Context, Div, Entity, EventEmitter, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Window, div,
+    AnyElement, AppContext as _, Bounds, Context, Div, Entity, EventEmitter,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
+    Styled as _, Window, div, px,
 };
 
-use crate::{Tokens, avatar};
+use crate::{Tokens, anchored, avatar};
 
 /// How much a dimmed row, such as an away member, fades.
 const DIMMED_OPACITY: f32 = 0.55;
+/// The space between a field and the list floating under it.
+const POPUP_GAP_PX: f32 = 6.;
 
 /// One choice in the list. A plain row shows only its label; a rich row
 /// adds an avatar, an argument hint, a description or a trailing mark.
@@ -252,6 +258,29 @@ fn rich_row(item: &CompletionItem, tokens: &Tokens) -> Div {
                 .text_color(tokens.muted)
                 .child(mark)
         }))
+}
+
+/// `list` floating under the focused input at `input`, framed and at most
+/// `width` wide, above what is drawn later. Render it while the input has
+/// focus and the list is open.
+pub fn popup(
+    list: &Entity<CompletionList>,
+    input: Bounds<Pixels>,
+    width: Pixels,
+    tokens: &Tokens,
+) -> AnyElement {
+    anchored::floating_below(
+        input,
+        px(POPUP_GAP_PX),
+        h_flex()
+            .w(width)
+            .bg(tokens.pane)
+            .border_1()
+            .border_color(tokens.line)
+            .rounded(tokens.control_radius)
+            .shadow_md()
+            .child(list.clone()),
+    )
 }
 
 impl Render for CompletionList {

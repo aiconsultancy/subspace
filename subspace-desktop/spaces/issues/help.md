@@ -286,6 +286,12 @@ create a duplicate. Subspace never retries an unclear creation automatically.
 2. Choose **Comment**. For a thread, choose **Reply**, enter text and submit.
 3. Wait for the result. Drafts remain in memory while you browse issues.
 
+To mention someone, type `@` and the start of their name. The list offers
+the issue's project members, or the organisation's people and agents when
+the project's members can't be read. Up and Down move through it, Enter or
+Tab inserts the person, and Escape closes it. A mention shows as the
+person's name. Decisions offers the same list in its comments.
+
 If the result is unclear, the draft freezes. Choose **Check discussion** to
 look for your matching comment. This reads the discussion and does not send
 another comment. If no match is found, **Post again** becomes available.

@@ -4,6 +4,7 @@
 mod account;
 mod author;
 mod board;
+mod comments;
 mod docks;
 mod history;
 mod initiative;
@@ -30,6 +31,7 @@ mod fixtures;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashMap;
 use std::time::Instant;
 
 use gpui_kit::component::input::InputState;
@@ -73,6 +75,16 @@ pub struct Decisions {
     author: Option<author::Editor>,
     history: history::History,
     option_selection: Option<page::choices::Selection>,
+    /// The open decision's comments, read once its page shows.
+    comments: Option<comments::Comments>,
+    /// Other decisions' unsent comment drafts, by decision, while the
+    /// person browses.
+    comment_drafts: HashMap<String, comments::Drafts>,
+    comment_service: comments::Service,
+    /// The open decision's project's hints, while its page shows.
+    decision_updates: Option<comments::Follow>,
+    /// The project's people, for @mention completion in every composer.
+    mention_people: Entity<subspace_framework::dashboard::composer::mention::MentionPeople>,
     #[cfg(test)]
     test_writer: Option<author::TestWriter>,
     /// Whether the pane shows the page rather than the list.
@@ -206,6 +218,7 @@ impl Dashboard for Decisions {
         self.follow_account(cx);
         self.tidy(window, cx);
         self.read_if_stale(cx);
+        self.read_page_if_stale(cx);
     }
 
     fn deactivate(&mut self, window: &mut Window, cx: &mut Context<Self>) {

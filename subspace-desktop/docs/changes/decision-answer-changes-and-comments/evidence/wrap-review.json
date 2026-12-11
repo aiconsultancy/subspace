@@ -1,0 +1,11 @@
+{
+  "title": "A long evidence address wraps",
+  "description": "In a 900-point window the reference wraps within its column instead of ending in an ellipsis.",
+  "background": "#212730",
+  "layout": "side-by-side",
+  "crop": [430, 1280, 1030, 1545],
+  "panels": [
+    {"image": "evidence-address-before.png"},
+    {"image": "evidence-address-after.png"}
+  ]
+}

@@ -24,6 +24,7 @@ pub mod chat_bubble;
 pub mod chat_input;
 pub mod chat_sessions;
 pub mod code;
+pub mod comment_thread;
 pub mod composer;
 pub mod context_text;
 pub mod contracts;

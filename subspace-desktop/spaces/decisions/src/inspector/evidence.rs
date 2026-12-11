@@ -1,3 +1,4 @@
+use gpui_kit::component::{Icon, Sizable as _, h_flex};
 use gpui_kit::{
     AnyElement, App, Context, IntoElement as _, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div,
@@ -5,6 +6,7 @@ use gpui_kit::{
 use subspace_framework::core::text::safe_url;
 use subspace_framework::dashboard::row_menu::MenuChat;
 use subspace_framework::dashboard::{Tokens, links, rich, workspace};
+use subspace_framework::lucide::IconName;
 
 use crate::Decisions;
 use crate::page::references;
@@ -23,12 +25,7 @@ pub(crate) fn evidence(
         .map(|kind| fact_line("Kind", kind, SharedString::from(kind), cx));
     let reference = evidence.reference.as_deref().map(|reference| {
         let value = match safe_url(reference) {
-            Some(url) => links::external_marked(
-                SharedString::from(format!("decisions-{scope}-evidence-link")),
-                reference.to_owned(),
-                url,
-                tokens,
-            ),
+            Some(url) => wrapping_link(reference, url, scope, tokens),
             None => references::evidence_reference(reference, scope, cx),
         };
         fact_line("Reference", reference, value, cx)
@@ -44,6 +41,30 @@ pub(crate) fn evidence(
         .children(kind)
         .children(reference)
         .children(excerpt)
+        .into_any_element()
+}
+
+/// An address that wraps within its column, as the reference's other
+/// forms do, with the glyph that says it opens outside the app.
+fn wrapping_link(reference: &str, url: String, scope: &'static str, tokens: &Tokens) -> AnyElement {
+    h_flex()
+        .w_full()
+        .min_w_0()
+        .items_start()
+        .gap_1()
+        // Sized to the address, shrinking to wrap it, so the glyph follows it.
+        .child(div().min_w_0().child(links::external(
+            SharedString::from(format!("decisions-{scope}-evidence-link")),
+            reference.to_owned(),
+            url,
+            tokens,
+        )))
+        .child(
+            Icon::from(IconName::ExternalLink)
+                .xsmall()
+                .flex_shrink_0()
+                .text_color(tokens.accent),
+        )
         .into_any_element()
 }
 

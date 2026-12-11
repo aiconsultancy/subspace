@@ -10617,13 +10617,11 @@ dependencies = [
 name = "subspace-issues-core"
 version = "0.15.0"
 dependencies = [
- "markdown",
  "serde",
  "serde_json",
  "subspace-api-client",
  "subspace-framework",
  "tear-host",
- "url",
 ]
 
 [[package]]

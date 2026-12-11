@@ -26,11 +26,63 @@ pub struct IssueChanged {
     pub occurred_at: Option<String>,
 }
 
+/// One decision hint. The decision and its comments are read again
+/// through the REST API.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct DecisionChanged {
+    pub decision_id: String,
+    pub project_id: String,
+    pub identifier: String,
+    pub action: DecisionAction,
+    #[serde(default)]
+    pub actor_type: Option<String>,
+}
+
+impl DecisionChanged {
+    /// Whether the decision's comments changed, rather than the decision.
+    pub fn touches_comments(&self) -> bool {
+        matches!(
+            self.action,
+            DecisionAction::CommentCreated
+                | DecisionAction::CommentEdited
+                | DecisionAction::CommentDeleted
+        )
+    }
+}
+
+/// What happened to a decision. An action this client does not know reads
+/// as `Other`, and the decision is read again all the same.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[non_exhaustive]
+pub enum DecisionAction {
+    #[serde(rename = "decision.logged")]
+    Logged,
+    #[serde(rename = "decision.statusChanged")]
+    StatusChanged,
+    #[serde(rename = "decision.updated")]
+    Updated,
+    #[serde(rename = "decision.superseded")]
+    Superseded,
+    #[serde(rename = "decision.answerChanged")]
+    AnswerChanged,
+    #[serde(rename = "comment.created")]
+    CommentCreated,
+    #[serde(rename = "comment.edited")]
+    CommentEdited,
+    #[serde(rename = "comment.deleted")]
+    CommentDeleted,
+    #[serde(other)]
+    Other,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Record {
     Ready,
     AccessChanged,
     Changed(IssueChanged),
+    DecisionChanged(DecisionChanged),
     Other,
 }
 
@@ -106,6 +158,9 @@ impl Records {
             "accessChanged" => Ok(Some(Record::AccessChanged)),
             "issueChanged" => serde_json::from_slice(data)
                 .map(|hint| Some(Record::Changed(hint)))
+                .map_err(|_| LiveError::Protocol),
+            "decisionChanged" => serde_json::from_slice(data)
+                .map(|hint| Some(Record::DecisionChanged(hint)))
                 .map_err(|_| LiveError::Protocol),
             _ => Ok(Some(Record::Other)),
         }

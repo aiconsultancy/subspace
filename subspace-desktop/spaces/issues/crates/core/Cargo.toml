@@ -11,10 +11,8 @@ publish.workspace = true
 test-support = ["dep:serde_json"]
 
 [dependencies]
-markdown = "=1.0.0"
 serde_json = { workspace = true, optional = true }
 subspace-api-client.workspace = true
-url.workspace = true
 
 [dev-dependencies]
 serde.workspace = true

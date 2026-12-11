@@ -3,7 +3,9 @@ use chrono::NaiveDate;
 use serde::Deserialize;
 use std::ops::Deref;
 
+mod conversation;
 mod kinds;
+pub use conversation::{DecisionAnswer, DecisionAnswerChange, DecisionComment};
 pub use kinds::{AgentRank, DecisionEvidenceKind, DecisionMakerType, DecisionStatus};
 
 #[derive(Clone, Deserialize, serde::Serialize)]
@@ -25,6 +27,10 @@ pub struct DecisionListItem {
     pub approval_progress: Option<ApprovalProgress>,
     pub can_reassign: Option<bool>,
     pub can_withdraw: Option<bool>,
+    /// Whether the caller may change this accepted or rejected decision's
+    /// answer now. An API without answer changes leaves it out.
+    #[serde(default)]
+    pub can_change_answer: Option<bool>,
     pub assignee_id: Option<String>,
     pub assignee: Option<DecisionMember>,
     pub required_approver: Option<DecisionMember>,
@@ -117,6 +123,9 @@ pub struct DecisionDetail {
     pub withdrawal_reason: Option<String>,
     pub provenance: DecisionProvenance,
     pub recorded_by: DecisionMember,
+    /// The answer's changes, newest first.
+    #[serde(default)]
+    pub answer_changes: Vec<DecisionAnswerChange>,
 }
 
 #[derive(Clone, Deserialize, serde::Serialize)]

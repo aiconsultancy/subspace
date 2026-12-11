@@ -8,8 +8,9 @@ publish.workspace = true
 
 [features]
 # The desktop half: the GPUI initiative catalogue and pickers, document
-# previews, the search cache's GPUI binding and the account readiness check.
-# A client that builds no GPUI, such as the iOS app, leaves it off.
+# previews, the search cache's GPUI binding, the account readiness check and
+# the people and markup for the Framework's @mention completion. A client
+# that builds no GPUI, such as the iOS app, leaves it off.
 gpui = ["dep:gpui-kit", "subspace-framework/space"]
 test-support = []
 

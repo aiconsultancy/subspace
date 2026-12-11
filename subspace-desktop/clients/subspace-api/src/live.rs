@@ -1,8 +1,10 @@
-//! A cancellable HTTP stream for project-scoped issue hints.
+//! A cancellable HTTP stream for project-scoped issue and decision hints.
+mod backoff;
 mod protocol;
 
-pub use protocol::IssueChanged;
+pub(crate) use backoff::{Backoff, STABLE};
 pub(crate) use protocol::Record;
+pub use protocol::{DecisionAction, DecisionChanged, IssueChanged};
 
 use crate::{Client, Error, NativeLease, fixture, native, pacing, transport};
 use protocol::Records;

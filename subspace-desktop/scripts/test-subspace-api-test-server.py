@@ -495,6 +495,24 @@ class FixtureTests(unittest.TestCase):
                               [{key: row[key] for key in ('id', 'title', 'status')} for row in rows])
         self.assertEqual(self.get('/issues/SUB-2/activity')['references']['decisions'], [])
 
+    def test_the_accepted_decision_has_an_answer_change_and_comments(self):
+        rows = self.get('/decisions?issue=SUB-1')['items']
+        accepted = next(row for row in rows if row['status'] == 'accepted')
+        detail = self.get('/decisions/' + accepted['id'])
+        self.assertTrue(detail['canChangeAnswer'])
+        change, = detail['answerChanges']
+        self.assertEqual((change['from']['status'], change['to']['status']), ('rejected', 'accepted'))
+        roots = self.get(f"/decisions/{accepted['id']}/comments")
+        self.assertEqual([root['replyCount'] for root in roots['items']], [1, 0])
+        self.assertIsNone(roots['nextCursor'])
+        self.assertEqual([m['status'] for m in roots['items'][1]['mentions']], ['notMember'])
+        replies = self.get(f"/decisions/{accepted['id']}/comments/{roots['items'][0]['id']}/replies")
+        self.assertEqual(replies['items'][0]['parentCommentId'], roots['items'][0]['id'])
+        self.assertEqual([m['status'] for m in replies['items'][0]['mentions']], ['canRead'])
+        proposed = next(row for row in rows if row['status'] == 'proposed')
+        self.assertEqual(self.get(f"/decisions/{proposed['id']}/comments")['items'], [])
+        self.assertEqual(self.request(f"/decisions/{accepted['id']}/comments", body={'body': 'x'})[0], 405)
+
     def test_the_fleet_option_adds_a_neutral_project_and_its_issues(self):
         self.assertNotIn('FLT', [row['key'] for row in self.get('/projects')['items']])
         self.assertEqual(self.request('/issues/FLT-212')[0], 404)

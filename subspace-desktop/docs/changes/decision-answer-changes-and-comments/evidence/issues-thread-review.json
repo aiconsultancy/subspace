@@ -1,0 +1,11 @@
+{
+  "title": "Issue comments look the same with the shared row",
+  "description": "Issues now draws comments with the Framework's comment row. Only the time differs between the two runs.",
+  "background": "#212730",
+  "layout": "side-by-side",
+  "crop": [340, 395, 1170, 950],
+  "panels": [
+    {"image": "issues-thread-before.png"},
+    {"image": "issues-thread.png"}
+  ]
+}

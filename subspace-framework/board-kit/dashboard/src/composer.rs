@@ -44,6 +44,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
         ),
         KeyBinding::new("escape", ComposerEscape, Some(COMPOSER_CONTEXT)),
     ]);
+    // After the composer's own keys, so an open mention list wins.
+    mention::bind_keys(cx);
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -327,6 +329,7 @@ impl Composer {
     }
 }
 
+pub mod mention;
 mod view;
 
 #[cfg(test)]

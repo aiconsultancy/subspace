@@ -4,18 +4,16 @@ use std::{ops::Range, time::Duration};
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::select::SelectEvent;
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, Bounds, Context, Entity, Focusable as _, InteractiveElement as _,
-    IntoElement, KeyBinding, ParentElement as _, Pixels, Render, Styled as _, Subscription, Task,
-    WeakEntity, Window, actions, px,
+    App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
+    KeyBinding, ParentElement as _, Render, Subscription, Task, WeakEntity, Window, actions,
 };
 use subspace_api_client::{DecisionQuery, IssueQuery, PageRequest};
 use subspace_framework::dashboard::Tokens;
-use subspace_framework::dashboard::anchored;
 use subspace_framework::dashboard::chat_input::completion::{
-    CompletionEvent, CompletionItem, CompletionList,
+    self, CompletionEvent, CompletionItem, CompletionList,
 };
 use subspace_framework::dashboard::fields::{self, InputRole};
 
@@ -30,7 +28,6 @@ const CONTEXT: &str = "DecisionSuggestions";
 const PENDING_CONTEXT: &str = "DecisionSuggestionsPending";
 const SEARCH_DELAY: Duration = Duration::from_millis(180);
 const MAX_SUGGESTIONS: usize = 6;
-const MENU_GAP: f32 = 6.;
 
 actions!(decision_suggestions, [Previous, Next, Choose, Dismiss]);
 
@@ -474,21 +471,6 @@ impl Suggestions {
             field.replace(replacement, window, cx);
         });
     }
-
-    fn menu(&self, bounds: Bounds<Pixels>, tokens: &Tokens) -> impl IntoElement {
-        anchored::floating_below(
-            bounds,
-            px(MENU_GAP),
-            h_flex()
-                .w(bounds.size.width)
-                .bg(tokens.pane)
-                .border_1()
-                .border_color(tokens.line)
-                .rounded(tokens.control_radius)
-                .shadow_md()
-                .child(self.list.clone()),
-        )
-    }
 }
 
 impl Render for Suggestions {
@@ -519,7 +501,12 @@ impl Render for Suggestions {
                             this.accept(index, window, cx);
                         }
                     }))
-                    .child(self.menu(bounds, &tokens))
+                    .child(completion::popup(
+                        &self.list,
+                        bounds,
+                        bounds.size.width,
+                        &tokens,
+                    ))
             })
     }
 }

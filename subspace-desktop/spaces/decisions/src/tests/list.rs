@@ -6,10 +6,32 @@ use subspace_api_client::Error;
 use subspace_framework::dashboard::workspace::{SpaceDock, SpaceDocks};
 use subspace_framework::dashboard::{Dashboard as _, ListDashboard as _, prefs};
 
+use crate::model::View;
 use crate::tests::{
-    click, click_row, has, label, labelled, mount, mount_with, render, rows, selected,
+    click, click_row, has, label, labelled, mount, mount_saved, mount_with, render, rows, selected,
 };
 use crate::{Decisions, fixtures, search};
+
+#[gpui_kit::test]
+fn with_no_saved_view_the_list_opens_on_proposed(cx: &mut TestAppContext) {
+    let (board, cx) = mount_saved(fixtures::reader(), None, cx);
+    assert!(cx.update(|_, cx| board.read(cx).choice.view == View::Proposed));
+    assert_eq!(rows(&board, cx), ["decision:d1"]);
+    click(cx, "decisions-view:all");
+    assert_eq!(
+        cx.update(|_, cx| prefs::get(cx, "decisions.view"))
+            .as_deref(),
+        Some("all"),
+        "a chosen view is saved"
+    );
+}
+
+#[gpui_kit::test]
+fn a_saved_view_wins_over_the_default(cx: &mut TestAppContext) {
+    let (board, cx) = mount_saved(fixtures::reader(), Some("accepted"), cx);
+    assert!(cx.update(|_, cx| board.read(cx).choice.view == View::Accepted));
+    assert!(!rows(&board, cx).contains(&"decision:d1".to_owned()));
+}
 
 #[gpui_kit::test]
 fn the_first_read_groups_decisions_and_folds_the_settled_ones(cx: &mut TestAppContext) {

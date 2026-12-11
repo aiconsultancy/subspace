@@ -1,0 +1,15 @@
+{
+  "title": "Answer changes and comments on a decision",
+  "description": "An answer changed from rejected to accepted, two comments with one thread open, and the new comment field.",
+  "background": "#212730",
+  "crop": [266, 120, 1245, 965],
+  "panels": [
+    {
+      "image": "answer-changes-and-comments.png",
+      "callouts": [
+        {"kind": "number", "at": [272, 107], "number": 1, "label": "Answer change"},
+        {"kind": "number", "at": [444, 440], "number": 2, "label": "A reply in its thread"}
+      ]
+    }
+  ]
+}

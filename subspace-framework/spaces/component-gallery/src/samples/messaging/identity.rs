@@ -1,13 +1,36 @@
-//! The agent and external avatars and the crew meter, beside the sender
-//! and member avatars.
+//! The avatars: sender, member, agent and external, and the crew meter.
 
-use gpui_kit::{Context, Window};
+use gpui_kit::{Context, ParentElement as _, Window, div};
 use subspace_dashboard::avatar::{AgentIcons, AgentRank};
 use subspace_dashboard::{Tokens, avatar};
 
 use super::PEOPLE;
 use crate::ComponentGallery;
 use crate::samples::{Sample, sample};
+
+pub(crate) fn senders(
+    _: &ComponentGallery,
+    tokens: &Tokens,
+    _: &mut Window,
+    _: &mut Context<ComponentGallery>,
+) -> Vec<Sample> {
+    vec![sample(
+        "Initials in a rounded square",
+        div().child(avatar::sender(PEOPLE[0], tokens)),
+    )]
+}
+
+pub(crate) fn members(
+    _: &ComponentGallery,
+    tokens: &Tokens,
+    _: &mut Window,
+    _: &mut Context<ComponentGallery>,
+) -> Vec<Sample> {
+    vec![sample(
+        "Extra small, control radius",
+        div().child(avatar::member(PEOPLE[1], tokens)),
+    )]
+}
 
 pub(crate) fn agents(
     _: &ComponentGallery,

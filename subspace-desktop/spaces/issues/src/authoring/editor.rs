@@ -2,9 +2,12 @@ use crate::Issues;
 use gpui_kit::{AppContext as _, Context, Entity, FocusHandle, Subscription, Window};
 use subspace_api_client::hub::{CommentDraft, CommentState};
 use subspace_framework::dashboard::composer::Composer;
+use subspace_framework::dashboard::composer::mention::MentionCompletion;
 
 pub(super) struct Editor {
     pub(super) entity: Entity<Composer>,
+    /// The composer with @mention completion, as the page draws it.
+    pub(super) view: Entity<MentionCompletion>,
     pub(super) parent: Option<String>,
     pub(super) notice_focus: FocusHandle,
     pub(super) state: CommentState,

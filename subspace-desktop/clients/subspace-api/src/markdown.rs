@@ -6,7 +6,7 @@ mod rewrite;
 
 use markdown::{Constructs, ParseOptions};
 
-use subspace_api_client::media::{
+use crate::media::{
     ISSUE_ATTACHMENT_PATH, ISSUE_IMAGE_PATH, LEGACY_MARKDOWN_MEDIA_PREFIX, MARKDOWN_MEDIA_PREFIX,
 };
 
