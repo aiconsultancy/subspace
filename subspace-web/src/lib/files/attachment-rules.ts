@@ -1,0 +1,81 @@
+/**
+ * What the API takes as an issue attachment, checked before a file is sent
+ * so a person learns at once why one cannot be added. The API checks a
+ * file's name against its type, so the type sent is the one its extension
+ * names, whatever the browser guessed.
+ */
+import {
+  DOCX_TYPE,
+  PDF_TYPE,
+  PPTX_TYPE,
+  XLSX_TYPE,
+  fileExtension,
+  formatFileSize,
+} from "./file-kind.ts";
+
+/** The API's limit for one issue file. */
+export const maxAttachmentBytes = 10_000_000;
+
+/** The API's limit for a file name. */
+const maxNameLength = 200;
+
+const attachmentTypes: Readonly<Record<string, string>> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+  txt: "text/plain",
+  text: "text/plain",
+  md: "text/markdown",
+  markdown: "text/markdown",
+  pdf: PDF_TYPE,
+  docx: DOCX_TYPE,
+  xlsx: XLSX_TYPE,
+  pptx: PPTX_TYPE,
+};
+
+/** The kinds of file an issue takes, for the drop zone's hint. */
+export const attachmentKinds =
+  "images, PDF, Word, Excel, PowerPoint, text and Markdown";
+
+/** The type the API expects for a file name, or undefined when it takes none. */
+export function attachmentType(name: string): string | undefined {
+  return attachmentTypes[fileExtension(name)];
+}
+
+/** Why a file cannot be attached, in a sentence, or null when it can be. */
+export function attachmentRefusal(file: {
+  readonly name: string;
+  readonly size: number;
+}): string | null {
+  if (attachmentType(file.name) === undefined)
+    return `Issues take ${attachmentKinds} files (PNG, JPEG, GIF, WebP, PDF, DOCX, XLSX, PPTX, TXT, MD), not this type.`;
+
+  if (file.size > maxAttachmentBytes)
+    return `This file is too big: issue files can be up to ${formatFileSize(maxAttachmentBytes)}.`;
+
+  if (file.size === 0) return "This file is empty.";
+
+  if (file.name.length > maxNameLength || file.name.trim() !== file.name)
+    return `Rename the file first: a name has at most ${maxNameLength} characters, with no space at either end.`;
+
+  return null;
+}
+
+/**
+ * A name for a pasted file. Browsers call a pasted screenshot "image.png";
+ * it becomes "screenshot-2026-12-11-104500.png" (UTC) so several pastes
+ * stay apart. A copied file keeps its own name.
+ */
+export function pastedFileName(name: string, now: Date): string {
+  if (!/^image\.[a-z]+$/u.test(name)) return name;
+
+  const stamp = now
+    .toISOString()
+    .slice(0, 19)
+    .replace("T", "-")
+    .replaceAll(":", "");
+
+  return `screenshot-${stamp}.${fileExtension(name)}`;
+}

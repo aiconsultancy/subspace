@@ -14,6 +14,7 @@ export function ProjectViewTabs({ current }: { readonly current: IssueView }) {
 
   return (
     <ToggleTabs
+      label="Which issues"
       items={issueViews}
       current={current}
       onSelect={(next) => {

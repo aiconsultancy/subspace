@@ -76,4 +76,21 @@ test.describe("project issues by keyboard", () => {
     await page.getByRole("button", { name: "Show sub-issues" }).first().click();
     await expect(page.getByRole("link", { name: /PLAT-31/u })).toBeVisible();
   });
+
+  test("filters by owner", async ({ page }) => {
+    await openProject(page);
+    await page.getByRole("button", { name: /^Filters/u }).click();
+
+    const owner = page.getByRole("combobox", { name: "Owner" });
+    // A row's name also names its parent, so find each row by its address.
+    const row = (key: string) => page.locator(`a[href="/issues/${key}"]`);
+
+    await owner.selectOption({ label: "Owned by me" });
+    await expect(row("PLAT-4")).toBeHidden();
+    await expect(row("PLAT-1")).toBeVisible();
+
+    await owner.selectOption({ label: "Rui Barros" });
+    await expect(row("PLAT-4")).toBeVisible();
+    await expect(row("PLAT-1")).toBeHidden();
+  });
 });

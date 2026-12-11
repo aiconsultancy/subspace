@@ -1,7 +1,12 @@
 import { useIdentity } from "@/integrations/identity/queries.ts";
 import { editableProjects } from "@/integrations/issues/access.ts";
 import { useWorkflow } from "@/integrations/issues/queries.ts";
-import { issueViews, projectIssuesQuery, readView } from "./query.ts";
+import {
+  allFilterFields,
+  issueViews,
+  projectIssuesQuery,
+  readView,
+} from "./query.ts";
 import { useProjectDirectory } from "@/integrations/projects/directory.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 
@@ -51,6 +56,7 @@ export function useProjectIssues(
 
   return {
     view,
+    fields: allFilterFields,
     emptyText: issueViews.find((item) => item.id === view)?.empty ?? "",
     project,
     projects: projects.filter((item) => !item.archived),

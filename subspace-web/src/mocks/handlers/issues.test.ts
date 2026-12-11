@@ -65,6 +65,17 @@ describe("the issue mock", () => {
     expect(found.body.items.length).toBeGreaterThan(0);
   });
 
+  it("filters by owner: a person, me or nobody", async () => {
+    setPersona("contributor");
+
+    const rui = await call<Page>("/issues?owner=me&project=PLAT&limit=200");
+    const none = await call<Page>("/issues?owner=none&project=PLAT");
+
+    expect(keys(rui.body)).toContain("PLAT-4");
+    expect(keys(rui.body)).not.toContain("PLAT-1");
+    expect(keys(none.body)).toStrictEqual(["PLAT-14"]);
+  });
+
   it("counts by state type for the tabs", async () => {
     const { body } = await call<{ groups: { count: number }[] }>(
       "/issues/groups?project=PLAT&groupBy=stateType&limitPerGroup=0",

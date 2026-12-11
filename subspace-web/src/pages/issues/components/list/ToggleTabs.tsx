@@ -8,6 +8,8 @@ export interface TabItem<Id extends string> {
 }
 
 export interface ToggleTabsProps<Id extends string> {
+  /** The group's accessible name, such as "Which issues". */
+  readonly label: string;
   readonly items: readonly TabItem<Id>[];
   readonly current: Id | null;
   readonly onSelect: (id: Id) => void;
@@ -15,13 +17,14 @@ export interface ToggleTabsProps<Id extends string> {
 
 /** Toggle buttons for a list's tabs; the pressed one is the list shown. */
 export function ToggleTabs<Id extends string>({
+  label,
   items,
   current,
   onSelect,
 }: ToggleTabsProps<Id>) {
   return (
     <fieldset
-      aria-label="Which issues"
+      aria-label={label}
       className="m-0 flex min-w-0 flex-wrap gap-1 border-0 p-0"
     >
       {items.map((item) => {

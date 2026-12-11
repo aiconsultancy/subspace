@@ -1,8 +1,10 @@
 /** Calls to the issue endpoints and the lists issue pages choose from. */
 import { collectPages } from "@/lib/api/pages.ts";
 import { sortByName } from "@/integrations/identity/identity.ts";
+import { attachmentType } from "@/lib/files/attachment-rules.ts";
 
 import type { ApiClient } from "@/lib/api/client.ts";
+import type { UploadProgress } from "@/lib/api/form-upload.ts";
 import type {
   ActivityPage,
   Attachment,
@@ -111,6 +113,69 @@ export async function fetchAttachments(
   );
 
   return items;
+}
+
+/** The files removed from an issue, which may be restored. */
+export async function fetchRemovedAttachments(
+  api: ApiClient,
+  reference: string,
+): Promise<readonly Attachment[]> {
+  const { items } = await collectPages(async (page) =>
+    api.unwrap(
+      api.client.GET("/api/v1/issues/{reference}/attachments/removed", {
+        params: { path: { reference }, query: page },
+      }),
+    ),
+  );
+
+  return items;
+}
+
+/**
+ * Attaches a file to an issue, reporting the bytes sent. The file goes
+ * with the type its name calls for, which the API checks it against.
+ * The issue's files are read again afterwards, so the answer is not kept.
+ */
+export async function uploadAttachment(
+  api: ApiClient,
+  reference: string,
+  file: File,
+  onProgress?: UploadProgress,
+): Promise<void> {
+  const form = new FormData();
+
+  form.append(
+    "file",
+    new File([file], file.name, { type: attachmentType(file.name) ?? "" }),
+  );
+
+  await api.upload(
+    `/api/v1/issues/${encodeURIComponent(reference)}/attachments`,
+    form,
+    onProgress,
+  );
+}
+
+/** Removes a file from its issue; it can be restored. */
+export async function removeAttachment(api: ApiClient, id: string) {
+  return api.unwrap(
+    api.client.POST("/api/v1/issues/attachments/{id}/remove", {
+      params: { path: { id } },
+    }),
+  );
+}
+
+/** Puts a removed file back on its issue. */
+export async function restoreAttachment(
+  api: ApiClient,
+  reference: string,
+  id: string,
+) {
+  return api.unwrap(
+    api.client.POST("/api/v1/issues/{reference}/attachments/{id}/restore", {
+      params: { path: { reference, id } },
+    }),
+  );
 }
 
 /** The latest page of activity, and whether older entries exist. */

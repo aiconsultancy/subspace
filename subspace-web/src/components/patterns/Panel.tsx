@@ -9,7 +9,7 @@ export interface PanelProps {
   /** The panel's `h3` heading; it also names the panel. */
   readonly title?: string;
   /** Muted text after the title, such as "2 of 5 done". */
-  readonly count?: string;
+  readonly count?: string | undefined;
   /** The panel's name when it has no title. */
   readonly label?: string;
   readonly className?: string;

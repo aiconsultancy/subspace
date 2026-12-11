@@ -1,0 +1,283 @@
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { axe } from "jest-axe";
+import { HttpResponse, http } from "msw";
+import { describe, expect, it, onTestFinished } from "vitest";
+
+import { server } from "@/test/msw-server.ts";
+import { renderApp } from "@/test/render.tsx";
+
+import type { Attachment } from "@/components/content/types.ts";
+import type { Persona } from "@/mocks/state.ts";
+
+const firstLoadMs = 4000;
+
+async function attachmentsOf(key: string, persona: Persona = "admin") {
+  const user = userEvent.setup();
+  const rendered = await renderApp(`/issues/${key}`, { persona });
+
+  await screen.findByRole("heading", { level: 1, name: key });
+
+  const panel = await screen.findByRole(
+    "region",
+    { name: /^Attachments/u },
+    { timeout: firstLoadMs },
+  );
+
+  return { user, panel, ...rendered };
+}
+
+function attachment(name: string, type: string): Attachment {
+  const id = `00000000-0000-4000-8000-0000000a${String(name.length).padStart(4, "0")}`;
+
+  return {
+    mediaId: id,
+    version: 1,
+    kind: "file",
+    fileName: name,
+    contentType: type,
+    sizeBytes: 5,
+    sha256: "0".repeat(64),
+    url: `/api/v1/issues/attachments/${id}`,
+    expiresAt: null,
+    publicFileId: id,
+    removal: "available",
+  };
+}
+
+/**
+ * Takes uploads to PLAT-4 and lists what was sent. jsdom cannot hand a
+ * File's bytes to the test server, so the test names the files it sends;
+ * each upload waits until `release` when `hold` is set.
+ */
+function acceptUploads(
+  files: readonly Attachment[],
+  { hold = false }: { readonly hold?: boolean } = {},
+) {
+  const listed: Attachment[] = [];
+  const { promise: held, resolve: release } = Promise.withResolvers<void>();
+
+  onTestFinished(() => {
+    release();
+  });
+
+  if (!hold) release();
+
+  server.use(
+    http.post("*/api/v1/issues/PLAT-4/attachments", async () => {
+      const next = files[listed.length];
+
+      await held;
+
+      if (next === undefined) return HttpResponse.json({}, { status: 500 });
+
+      listed.push(next);
+
+      return HttpResponse.json(next, { status: 201 });
+    }),
+    http.get("*/api/v1/issues/PLAT-4/attachments", () =>
+      HttpResponse.json({ items: listed, nextCursor: null }),
+    ),
+  );
+
+  return { release };
+}
+
+function file(name: string, type = "") {
+  return new File(["bytes"], name, { type });
+}
+
+describe("adding files to an issue", () => {
+  it("offers Add files to editors, even before there are files", async () => {
+    const { panel, container } = await attachmentsOf("PLAT-4");
+
+    expect(
+      within(panel).getByRole("button", { name: "Add files" }),
+    ).toBeVisible();
+    expect(
+      within(panel).getByText(/Up to 9\.5 MB each: images, PDF, Word, Excel/u),
+    ).toBeInTheDocument();
+    await expect(axe(container)).resolves.toHaveNoViolations();
+  });
+
+  it("shows each file's progress, then the file once it lands", async () => {
+    const budget = attachment(
+      "budget.xlsx",
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    );
+
+    const { release } = acceptUploads([budget], { hold: true });
+    const { user, panel } = await attachmentsOf("PLAT-4");
+
+    await user.upload(
+      within(panel).getByLabelText("Add files"),
+      file("budget.xlsx"),
+    );
+
+    await expect(
+      within(panel).findByRole("progressbar", { name: "Adding budget.xlsx" }),
+    ).resolves.toBeInTheDocument();
+
+    release();
+
+    await expect(
+      within(panel).findByRole("button", { name: /^budget\.xlsx/u }),
+    ).resolves.toHaveAttribute("aria-haspopup", "dialog");
+    expect(within(panel).queryByRole("progressbar")).not.toBeInTheDocument();
+  });
+
+  it("says why a file is refused, before or after sending, until dismissed", async () => {
+    server.use(
+      http.post("*/api/v1/issues/PLAT-4/attachments", () =>
+        HttpResponse.json(
+          {
+            type: "about:blank",
+            title: "Bad request",
+            status: 400,
+            detail: "The file does not match its name and media type.",
+          },
+          {
+            status: 400,
+            headers: { "Content-Type": "application/problem+json" },
+          },
+        ),
+      ),
+    );
+
+    const { user, panel } = await attachmentsOf("PLAT-4");
+
+    await user.upload(within(panel).getByLabelText("Add files"), [
+      file("archive.zip"),
+      file("renamed.pdf"),
+    ]);
+
+    const uploads = within(panel).getByRole("list", {
+      name: "Files being added",
+    });
+
+    expect(
+      within(uploads).getByText(/^Issues take images, PDF, Word, Excel/u),
+    ).toBeVisible();
+    await expect(
+      within(uploads).findByText(
+        "The file does not match its name and media type.",
+      ),
+    ).resolves.toBeVisible();
+
+    await user.click(
+      within(uploads).getByRole("button", { name: "Dismiss archive.zip" }),
+    );
+    expect(within(uploads).queryByText("archive.zip")).not.toBeInTheDocument();
+  });
+
+  it("takes dropped files and a pasted screenshot, but not a paste into a field", async () => {
+    acceptUploads([attachment("notes.md", "text/markdown")], { hold: true });
+
+    const { panel } = await attachmentsOf("PLAT-4");
+    const zone = within(panel).getByText(/Or drop files here/u);
+
+    const dropped = {
+      dataTransfer: { files: [file("notes.md")], types: ["Files"] },
+    };
+
+    fireEvent.dragEnter(zone, dropped);
+    expect(within(panel).getByText("Drop to add the files.")).toBeVisible();
+    fireEvent.drop(zone, dropped);
+
+    await expect(
+      within(panel).findByRole("progressbar", { name: "Adding notes.md" }),
+    ).resolves.toBeInTheDocument();
+
+    fireEvent.paste(screen.getByRole("textbox", { name: /comment/iu }), {
+      clipboardData: { files: [file("image.png", "image/png")] },
+    });
+    expect(
+      within(panel).queryByRole("progressbar", { name: /screenshot/u }),
+    ).not.toBeInTheDocument();
+
+    fireEvent.paste(document.body, {
+      clipboardData: { files: [file("image.png", "image/png")] },
+    });
+    await expect(
+      within(panel).findByRole("progressbar", {
+        name: /^Adding screenshot-\d{4}-\d{2}-\d{2}-\d{6}\.png$/u,
+      }),
+    ).resolves.toBeInTheDocument();
+  });
+
+  it("offers viewers the files only", async () => {
+    const { panel } = await attachmentsOf("PLAT-31", "viewer");
+
+    await within(panel).findByRole("button", { name: /^budget\.xlsx/u });
+    expect(
+      within(panel).queryByRole("button", { name: "Add files" }),
+    ).not.toBeInTheDocument();
+    expect(
+      within(panel).queryByRole("button", { name: /^Remove/u }),
+    ).not.toBeInTheDocument();
+  });
+});
+
+describe("removing files from an issue", () => {
+  it("removes a file, and Undo puts it back", async () => {
+    const { user, panel } = await attachmentsOf("PLAT-31");
+
+    const tile = () =>
+      within(panel).queryByRole("button", { name: /^budget\.xlsx/u });
+
+    await user.click(
+      await within(panel).findByRole(
+        "button",
+        { name: "Remove budget.xlsx" },
+        { timeout: firstLoadMs },
+      ),
+    );
+
+    await expect(
+      screen.findByText("budget.xlsx removed."),
+    ).resolves.toBeVisible();
+    await waitFor(() => {
+      expect(tile()).not.toBeInTheDocument();
+    });
+
+    // A pointer press on a toast captures the pointer, which jsdom lacks.
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+
+    await expect(
+      screen.findByText("budget.xlsx is back."),
+    ).resolves.toBeVisible();
+    await waitFor(() => {
+      expect(tile()).toBeInTheDocument();
+    });
+  });
+
+  it("lists removed files to restore", async () => {
+    const { user, panel } = await attachmentsOf("PLAT-31");
+
+    await user.click(
+      await within(panel).findByRole(
+        "button",
+        { name: "Remove build.log" },
+        { timeout: firstLoadMs },
+      ),
+    );
+    await user.click(
+      within(panel).getByRole("button", { name: "Show removed files" }),
+    );
+
+    const removed = await within(panel).findByRole("list", {
+      name: "Removed files",
+    });
+
+    await user.click(
+      within(removed).getByRole("button", { name: "Restore build.log" }),
+    );
+
+    await expect(
+      within(panel).findByText("No files have been removed."),
+    ).resolves.toBeVisible();
+    expect(
+      within(panel).getByRole("button", { name: /^build\.log/u }),
+    ).toBeInTheDocument();
+  });
+});

@@ -4,7 +4,7 @@ import { activeFilterCount } from "@/pages/issues/query.ts";
 import { FilterSelect } from "./FilterSelect.tsx";
 
 import type { Option } from "./FilterSelect.tsx";
-import type { IssueFilters } from "@/pages/issues/query.ts";
+import type { FilterFields, IssueFilters } from "@/pages/issues/query.ts";
 import type { Label } from "@/integrations/issues/types.ts";
 
 const typeOptions: readonly Option[] = [
@@ -28,6 +28,12 @@ const assigneeOptions: readonly Option[] = [
   { value: "none", label: "Unassigned" },
 ];
 
+const ownerOptions: readonly Option[] = [
+  { value: "", label: "Anyone" },
+  { value: "me", label: "Owned by me" },
+  { value: "none", label: "No owner" },
+];
+
 function readType(value: string): IssueFilters["type"] {
   return value === "issue" || value === "tracker" ? value : "";
 }
@@ -41,16 +47,19 @@ export interface FiltersPanelProps {
   readonly onChange: (filters: IssueFilters) => void;
   /** The label catalogue, by name. */
   readonly labels: readonly Label[];
-  /** Project issues filter by assignee; My issues' tabs already say who. */
-  readonly showAssignee: boolean;
+  /** The people other than the viewer who may own issues, by name. */
+  readonly owners: readonly Option[];
+  /** The people filters this list offers. */
+  readonly fields: FilterFields;
 }
 
-/** The toolbar's filters: type, priority, (assignee,) label, and Clear filters. */
+/** The toolbar's filters: type, priority, (assignee, owner,) label, and Clear filters. */
 export function FiltersPanel({
   filters,
   onChange,
   labels,
-  showAssignee,
+  owners,
+  fields,
 }: FiltersPanelProps) {
   const labelOptions: Option[] = [
     { value: "", label: "Any label" },
@@ -78,13 +87,24 @@ export function FiltersPanel({
           onChange({ ...filters, priority: value });
         }}
       />
-      {showAssignee ? (
+      {fields.assignee ? (
         <FilterSelect
           label="Assignee"
           value={filters.assignee}
           options={assigneeOptions}
           onChange={(value) => {
             onChange({ ...filters, assignee: readAssignee(value) });
+          }}
+        />
+      ) : null}
+      {fields.owner ? (
+        <FilterSelect
+          label="Owner"
+          value={filters.owner}
+          options={ownerOptions}
+          group={{ label: "People", options: owners }}
+          onChange={(value) => {
+            onChange({ ...filters, owner: value });
           }}
         />
       ) : null}
@@ -99,13 +119,14 @@ export function FiltersPanel({
       <Button
         variant="ghost"
         size="sm"
-        disabled={activeFilterCount(filters) === 0}
+        disabled={activeFilterCount(filters, fields) === 0}
         onClick={() => {
           onChange({
             ...filters,
             type: "",
             priority: "",
             assignee: "",
+            owner: "",
             label: "",
           });
         }}

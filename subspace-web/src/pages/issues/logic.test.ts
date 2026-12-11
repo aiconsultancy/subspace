@@ -14,6 +14,8 @@ import { assigneeChoices, ownerChoices, parentChoices } from "./choices.ts";
 import { changeFor, editableFields } from "./properties.ts";
 import {
   activeFilterCount,
+  isFiltered,
+  myIssuesFilterFields,
   myIssuesQuery,
   noFilters,
   projectIssuesQuery,
@@ -51,6 +53,33 @@ describe("issue queries", () => {
       subscribed: "true",
     });
     expect(activeFilterCount(filters)).toBe(1);
+  });
+
+  it("asks for the owner on project issues and on every tab of My issues but I own", () => {
+    const filters = { ...noFilters, owner: "user-2" };
+
+    expect(projectIssuesQuery("PLAT", "all", filters).owner).toStrictEqual([
+      "user-2",
+    ]);
+    expect(myIssuesQuery("assigned", filters)).toStrictEqual({
+      order: "priority",
+      assignee: ["me"],
+      owner: ["user-2"],
+    });
+    expect(myIssuesQuery("owned", filters)).toStrictEqual({
+      order: "priority",
+      owner: ["me"],
+    });
+  });
+
+  it("counts only the filters a list offers", () => {
+    const filters = { ...noFilters, owner: "none", assignee: "me" as const };
+
+    expect(activeFilterCount(filters)).toBe(2);
+    expect(activeFilterCount(filters, myIssuesFilterFields("following"))).toBe(
+      1,
+    );
+    expect(isFiltered(filters, myIssuesFilterFields("owned"))).toBe(false);
   });
 
   it("keeps the backlog's manual order and the active state types", () => {

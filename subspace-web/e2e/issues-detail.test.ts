@@ -173,6 +173,25 @@ test.describe("comments on the issue page by keyboard", () => {
     await expect(comment).toContainText("Nginx too.");
   });
 
+  test("shows people's comments first, and everyone's on request", async ({
+    page,
+  }) => {
+    await openIssue(page);
+
+    const activity = page.getByRole("region", { name: "Activity" });
+    const whose = activity.getByRole("group", { name: "Whose comments" });
+    const agentNote = activity.getByText(/sends a keepalive/u);
+
+    await expect(
+      whose.getByRole("button", { name: /^People/u }),
+    ).toHaveAttribute("aria-pressed", "true");
+    await expect(agentNote).toHaveCount(0);
+
+    await whose.getByRole("button", { name: /^All/u }).focus();
+    await page.keyboard.press("Enter");
+    await expect(agentNote).toBeVisible();
+  });
+
   test("a tracker without comments says so", async ({ page }) => {
     await openIssue(page, "PLAT-1");
 
@@ -225,6 +244,47 @@ test.describe("references and files on the issue page", () => {
     await page.keyboard.press("Escape");
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await expect(attachment).toBeFocused();
+  });
+});
+
+test.describe("adding and removing files on the issue page", () => {
+  test("adds picked files, says why one is refused, removes one and puts it back", async ({
+    page,
+  }) => {
+    await openIssue(page, "PLAT-4");
+
+    const panel = page.getByRole("region", { name: /^Attachments/u });
+
+    await panel.getByLabel("Add files").setInputFiles([
+      {
+        name: "notes.md",
+        mimeType: "text/markdown",
+        buffer: Buffer.from("# Release notes\n"),
+      },
+      {
+        name: "archive.zip",
+        mimeType: "application/zip",
+        buffer: Buffer.from("PK"),
+      },
+    ]);
+
+    const tile = panel.getByRole("button", { name: /^notes\.md/u });
+
+    await expect(tile).toBeVisible();
+    await expect(
+      panel.getByText(/^Issues take images, PDF, Word, Excel/u),
+    ).toBeVisible();
+    await expectNoViolations(page);
+
+    await panel.getByRole("button", { name: "Remove notes.md" }).click();
+    await expect(page.getByText("notes.md removed.")).toBeVisible();
+    await expect(tile).toHaveCount(0);
+
+    await page.getByRole("button", { name: "Undo" }).click();
+    await expect(tile).toBeVisible();
+
+    await tile.click();
+    await expect(page.getByRole("dialog")).toContainText("Release notes");
   });
 });
 

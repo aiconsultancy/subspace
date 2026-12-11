@@ -58,7 +58,7 @@ export function IssuesPage() {
           searchPlaceholder={
             project ? `Search ${project.name}` : "Search issues"
           }
-          showAssignee
+          fields={page.fields}
           instead={
             project ? undefined : (
               <ProjectProblem

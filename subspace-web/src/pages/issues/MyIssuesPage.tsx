@@ -44,6 +44,7 @@ export function MyIssuesPage() {
           list={page.list}
           tabs={
             <ToggleTabs
+              label="Which issues"
               items={myIssuesTabs.map((item, index) => ({
                 id: item.id,
                 label: item.label,
@@ -56,7 +57,7 @@ export function MyIssuesPage() {
             />
           }
           searchPlaceholder="Search issues"
-          showAssignee={false}
+          fields={page.fields}
           what="list"
           loadingLabel="Loading your issues"
           skeletonRows={6}
