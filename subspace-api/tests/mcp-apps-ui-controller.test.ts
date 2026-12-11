@@ -294,9 +294,9 @@ describe("links and chat", () => {
     expect(host.messages).toEqual([]);
     host.caps = { ...host.caps, message: true };
     await controller.askAbout(issueOf(controller));
-    expect(host.messages).toEqual([
-      "Tell me about NAV-12 (Retry IRC reconnects): where it stands and what should happen next.",
-    ]);
+    expect(host.messages).toEqual(["Tell me about NAV-12."]);
+    // Any member or fleet agent can write the title, so it never goes into the person's message.
+    expect(host.messages[0]).not.toContain(issueOf(controller).title);
   });
 
   test("never sends a chat message on its own", async () => {

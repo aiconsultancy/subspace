@@ -372,7 +372,7 @@ export class Controller {
       : undefined;
   }
 
-  /** Put a question about the issue in the chat. Only ever called from a click. */
+  /** Ask the chat about the issue, by its identifier only. Only ever called from a click. */
   async askAbout(issue: Issue) {
     if (!this.host.capabilities().message) return;
     try {
