@@ -1,15 +1,17 @@
-import { Effect, Schema } from "effect";
-import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
+import { Effect, Schema, SchemaGetter } from "effect";
+import { HttpApi, HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/http-api";
 import { CurrentMember } from "./identity";
 import { IssueSubscriptionState } from "./issue-contract";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
-import { byKey, page } from "./paging";
+import { notificationFromValues, notificationTypes } from "./notification-types";
+import { byKey, encodeInboxCursor, page, readInboxCursor } from "./paging";
 import { endpointErrors, problem } from "./problems";
 import { Person, person } from "./projects";
 import type { AuditActor } from "./stores/audit/contract";
 import { type InitiativePolicy, waitingForInitiative } from "./stores/initiative-access/policy";
 import type {
   NotificationReads,
+  NotificationFilters,
   NotificationRow,
   NotificationStore,
   SubscriberRow,
@@ -17,9 +19,11 @@ import type {
 import { Notifications } from "./stores/notifications/contract";
 import { dateTime, PageQuery, pageOf, Ref, Timestamp, Uuid } from "./validation";
 
+const NotificationType = Schema.Literals(notificationTypes);
+const NotificationFrom = Schema.Literals(notificationFromValues);
 const Notification = Schema.Struct({
   id: Uuid,
-  type: Schema.Literals(["mentioned", "issueCommentAdded", "issueStateChanged"]),
+  type: NotificationType,
   title: Schema.String,
   body: Schema.String,
   isRead: Schema.Boolean,
@@ -30,16 +34,57 @@ const Notification = Schema.Struct({
   issueId: Uuid,
   commentId: Schema.NullOr(Uuid),
   actorUserId: Schema.NullOr(Uuid),
+  actorKind: Schema.NullOr(Schema.Literals(["human", "agent"])),
   changeId: Uuid,
 });
 const Subscription = Schema.Struct({
   issueId: Uuid,
   ...IssueSubscriptionState.fields,
 });
-export const NotificationQuery = Schema.Struct({
+const filterFields = {
+  from: Schema.optionalKey(NotificationFrom),
+  important: Schema.optionalKey(Schema.Boolean),
+};
+const types = Schema.Array(NotificationType).check(Schema.isMinLength(1));
+export const NotificationFilterBody = Schema.Struct({
+  types: Schema.optionalKey(types),
+  ...filterFields,
+});
+
+const listFields = {
   ...PageQuery,
   unreadOnly: Schema.optional(Schema.Boolean),
+};
+export const NotificationQuery = Schema.Struct({
+  ...listFields,
+  ...NotificationFilterBody.fields,
 });
+
+const FilterQuery = {
+  types: Schema.optionalKey(
+    Schema.ArrayEnsure(Schema.String).pipe(
+      Schema.decodeTo(Schema.Array(Schema.String), {
+        decode: SchemaGetter.transform((values: readonly string[]) =>
+          values.flatMap((value) => value.split(",").map((type) => type.trim())),
+        ),
+        encode: SchemaGetter.passthrough(),
+      }),
+      Schema.decodeTo(types),
+    ),
+  ),
+  ...filterFields,
+};
+
+const UnreadCounts = Schema.Struct({
+  total: Schema.Int,
+  groups: Schema.Array(
+    Schema.Struct({ type: NotificationType, from: NotificationFrom, count: Schema.Int }),
+  ),
+});
+
+function normaliseTypes(types: NotificationFilters["types"]) {
+  return types === undefined ? undefined : [...new Set(types)].sort();
+}
 
 function dto(row: NotificationRow) {
   return {
@@ -57,6 +102,7 @@ function dto(row: NotificationRow) {
     issueId: row.issueId,
     commentId: row.commentId,
     actorUserId: row.actorUserId,
+    actorKind: row.actorKind,
     changeId: row.changeId,
   };
 }
@@ -70,17 +116,20 @@ export function listNotificationsWith(
   return Effect.gen(function* () {
     const policy = yield* store.scope(member);
     if (policy?.waiting) return yield* Effect.fail(waitingForInitiative());
-    const rows = yield* store.selectInbox(member, Boolean(query.unreadOnly), policy);
-    const key = (row: NotificationRow) =>
-      `${String(Number.MAX_SAFE_INTEGER - row.createdAt.valueOf()).padStart(16, "0")}:${row.id}`;
-    const result = yield* page(
-      [...rows].sort(byKey(key)),
-      { inbox: member.id, org: member.organisationId, unreadOnly: Boolean(query.unreadOnly) },
-      key,
-      query.limit,
-      query.cursor,
-    );
-    return { ...result, items: result.items.map(dto) };
+    const filter = {
+      inbox: member.id,
+      org: member.organisationId,
+      unreadOnly: Boolean(query.unreadOnly),
+      types: normaliseTypes(query.types),
+      from: query.from,
+      important: query.important || undefined,
+    };
+    const after = yield* readInboxCursor(filter, query.cursor);
+    const limit = query.limit ?? 50;
+    const rows = yield* store.selectInbox(member, policy, filter, limit + 1, after);
+    const last = rows.length > limit ? rows[limit - 1] : undefined;
+    const nextCursor = last ? encodeInboxCursor(filter, last) : null;
+    return { items: rows.slice(0, limit).map(dto), nextCursor };
   });
 }
 
@@ -113,14 +162,21 @@ export function markNotificationWith(
   );
 }
 
-export function markAllNotificationsWith(store: NotificationStore, member: AuditActor) {
+export function markAllNotificationsWith(
+  store: NotificationStore,
+  member: AuditActor,
+  filters: NotificationFilters = {},
+) {
   return store.transaction((tx) =>
     Effect.gen(function* () {
       yield* tx.lockIssues(member.organisationId);
       const actor = yield* tx.currentScopedActor(member);
       const policy = yield* tx.scope(actor);
       if (policy?.waiting) return yield* Effect.fail(waitingForInitiative());
-      const rows = yield* tx.markAllRead(actor, policy);
+      const rows = yield* tx.markAllRead(actor, policy, {
+        ...filters,
+        types: normaliseTypes(filters.types),
+      });
       for (const [projectId, items] of Map.groupBy(rows, (row) => row.projectId)) {
         yield* tx.audit(member, {
           action: "notificationsAllRead",
@@ -203,8 +259,27 @@ export const listNotifications = (member: AuditActor, query: typeof Notification
 export const markNotification = (member: AuditActor, id: string, read: boolean) =>
   Effect.flatMap(Notifications, (store) => markNotificationWith(store, member, id, read));
 
-export const markAllNotifications = (member: AuditActor) =>
-  Effect.flatMap(Notifications, (store) => markAllNotificationsWith(store, member));
+export const markAllNotifications = (member: AuditActor, filters: NotificationFilters = {}) =>
+  Effect.flatMap(Notifications, (store) => markAllNotificationsWith(store, member, filters));
+
+export function unreadCountsWith(
+  store: NotificationReads,
+  member: AuditActor,
+  filters: NotificationFilters,
+) {
+  return Effect.gen(function* () {
+    const policy = yield* store.scope(member);
+    if (policy?.waiting) return yield* Effect.fail(waitingForInitiative());
+    const groups = yield* store.unreadCounts(member, policy, {
+      ...filters,
+      types: normaliseTypes(filters.types),
+    });
+    return { total: groups.reduce((total, { count }) => total + count, 0), groups };
+  });
+}
+
+const unreadCounts = (member: AuditActor, filters: NotificationFilters) =>
+  Effect.flatMap(Notifications, (store) => unreadCountsWith(store, member, filters));
 
 export const chooseSubscription = (member: AuditActor, reference: string, subscribed: boolean) =>
   Effect.flatMap(Notifications, (store) =>
@@ -223,14 +298,27 @@ const issueParams = { reference: Ref };
 export const notificationsGroup = HttpApiGroup.make("notifications")
   .add(
     HttpApiEndpoint.get("notifications", "/notifications", {
-      query: NotificationQuery,
+      query: { ...listFields, ...FilterQuery },
       success: pageOf(Notification),
       error: endpointErrors,
     }),
-    HttpApiEndpoint.post("readAll", "/notifications/read-all", {
-      success: Schema.Struct({ count: Schema.Int }),
+    HttpApiEndpoint.get("unreadCounts", "/notifications/unread-counts", {
+      query: FilterQuery,
+      success: UnreadCounts,
       error: endpointErrors,
     }),
+    HttpApiEndpoint.post("readAll", "/notifications/read-all", {
+      // Keep the empty body as undefined when decoding the JSON payload.
+      disableCodecs: true,
+      payload: [NotificationFilterBody, Schema.Undefined.pipe(Schema.decodeTo(Schema.Void))],
+      success: Schema.Struct({ count: Schema.Int }),
+      error: endpointErrors,
+    })
+      .annotate(HttpApi.PayloadParseOptions, { onExcessProperty: "error" })
+      .annotate(OpenApi.Transform, (operation) => ({
+        ...operation,
+        requestBody: { ...operation.requestBody, required: false },
+      })),
     HttpApiEndpoint.post("read", "/notifications/:notificationId/read", {
       params: notificationParams,
       success: Notification,
@@ -265,7 +353,14 @@ export const notificationHandlers = (
     .handle("notifications", ({ query }) =>
       handleDb(Effect.flatMap(CurrentMember, (member) => listNotifications(member, query))),
     )
-    .handle("readAll", () => handleDb(Effect.flatMap(CurrentMember, markAllNotifications)))
+    .handle("unreadCounts", ({ query }) =>
+      handleDb(Effect.flatMap(CurrentMember, (member) => unreadCounts(member, query))),
+    )
+    .handle("readAll", ({ payload }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) => markAllNotifications(member, payload ?? {})),
+      ),
+    )
     .handle("read", ({ params }) =>
       handleDb(
         Effect.flatMap(CurrentMember, (member) =>

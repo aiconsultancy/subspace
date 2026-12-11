@@ -1,3 +1,4 @@
+import { and, getColumns } from "drizzle-orm";
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import {
@@ -19,16 +20,36 @@ import { inboxQueries, subscriberQuery, writeSubscription } from "./query";
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
 type Reader = Pick<SqliteDatabase, "select">;
 
-const inbox = inboxQueries(issueNotifications, readableProjectIdsSqlite, readableIssueIdsSqlite);
+const inbox = inboxQueries(
+  issueNotifications,
+  users,
+  readableProjectIdsSqlite,
+  readableIssueIdsSqlite,
+);
+const item = { ...getColumns(issueNotifications), actorKind: inbox.actorKind };
 
 function readsSqlite(db: Reader): NotificationReads {
   return {
     scope: (actor) => sqliteInitiativeAuthorisation(db).scoped(actor),
-    selectInbox: (actor, unreadOnly, policy) =>
+    selectInbox: (actor, policy, filters, limit, after) =>
       db
-        .select()
+        .select(item)
         .from(issueNotifications)
-        .where(unreadOnly ? inbox.unread(actor, policy) : inbox.visible(actor, policy)),
+        .where(
+          and(
+            inbox.matches(actor, policy, filters, Boolean(filters.unreadOnly)),
+            after && inbox.after(after),
+          ),
+        )
+        .orderBy(...inbox.order)
+        .limit(limit),
+    unreadCounts: (actor, policy, filters) =>
+      db
+        .select(inbox.counts)
+        .from(issueNotifications)
+        .where(inbox.matches(actor, policy, filters, true))
+        .groupBy(...inbox.groups)
+        .orderBy(...inbox.groups),
     lookupIssue: (actor, policy, reference) =>
       lookupReadableIssueSqlite(db, actor, policy, reference),
     selectSubscribers: (organisationId, issueId) => {
@@ -51,17 +72,17 @@ function writesSqlite(tx: SqliteTransaction): NotificationWrites {
     currentScopedActor: (actor) => sqliteInitiativeAuthorisation(tx).currentScopedActor(actor),
     lockInboxItem: (actor, id, policy) =>
       tx
-        .select()
+        .select(item)
         .from(issueNotifications)
         .where(inbox.visible(actor, policy, id))
         .pipe(Effect.map(([row]) => row)),
     setReadAt: (actor, id, readAt) =>
       tx.run(inbox.setReadAt(actor, id, readAt)).pipe(Effect.asVoid),
-    markAllRead: (actor, policy) =>
+    markAllRead: (actor, policy, filters) =>
       tx
         .update(issueNotifications)
         .set({ readAt: epochMilliseconds })
-        .where(inbox.unread(actor, policy))
+        .where(inbox.matches(actor, policy, filters, true))
         .returning({ projectId: issueNotifications.projectId }),
     subscribe: (actor, issueId, subscribed) =>
       writeSubscription(

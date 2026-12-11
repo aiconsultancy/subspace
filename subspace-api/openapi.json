@@ -46886,6 +46886,48 @@
               ]
             },
             "required": false
+          },
+          {
+            "name": "types",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              ]
+            },
+            "required": false
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "people",
+                "agents"
+              ]
+            },
+            "required": false
+          },
+          {
+            "name": "important",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            },
+            "required": false
           }
         ],
         "security": [
@@ -46916,7 +46958,8 @@
                             "enum": [
                               "mentioned",
                               "issueCommentAdded",
-                              "issueStateChanged"
+                              "issueStateChanged",
+                              "issueAssigned"
                             ]
                           },
                           "title": {
@@ -46975,6 +47018,20 @@
                               }
                             ]
                           },
+                          "actorKind": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "human",
+                                  "agent"
+                                ]
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
                           "changeId": {
                             "type": "string",
                             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
@@ -46994,6 +47051,7 @@
                           "issueId",
                           "commentId",
                           "actorUserId",
+                          "actorKind",
                           "changeId"
                         ],
                         "additionalProperties": false
@@ -47013,6 +47071,202 @@
                   "required": [
                     "items",
                     "nextCursor"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Problem400",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem400"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The bearer token is missing, invalid, expired, replayed, or for another audience or kind. A device token that verifies but whose credential was revoked is the exception: it receives this status with type urn:subspace:problem:device-revoked.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BearerUnauthorised"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Problem403",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem403"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Problem404",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem404"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Problem409",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem409"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Problem410",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem410"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Problem500",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem500"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Problem503",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem503"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/notifications/unread-counts": {
+      "get": {
+        "tags": [
+          "notifications"
+        ],
+        "operationId": "notifications.unreadCounts",
+        "parameters": [
+          {
+            "name": "types",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              ]
+            },
+            "required": false
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "people",
+                "agents"
+              ]
+            },
+            "required": false
+          },
+          {
+            "name": "important",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            },
+            "required": false
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "total": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "groups": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "string",
+                            "enum": [
+                              "mentioned",
+                              "issueCommentAdded",
+                              "issueStateChanged",
+                              "issueAssigned"
+                            ]
+                          },
+                          "from": {
+                            "type": "string",
+                            "enum": [
+                              "people",
+                              "agents"
+                            ]
+                          },
+                          "count": {
+                            "type": "integer",
+                            "minimum": -9007199254740991,
+                            "maximum": 9007199254740991
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "from",
+                          "count"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "total",
+                    "groups"
                   ],
                   "additionalProperties": false
                 }
@@ -47216,6 +47470,42 @@
               }
             }
           }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "types": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "mentioned",
+                        "issueCommentAdded",
+                        "issueStateChanged",
+                        "issueAssigned"
+                      ]
+                    },
+                    "minItems": 1
+                  },
+                  "from": {
+                    "type": "string",
+                    "enum": [
+                      "people",
+                      "agents"
+                    ]
+                  },
+                  "important": {
+                    "type": "boolean"
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": false
         }
       }
     },
@@ -47260,7 +47550,8 @@
                       "enum": [
                         "mentioned",
                         "issueCommentAdded",
-                        "issueStateChanged"
+                        "issueStateChanged",
+                        "issueAssigned"
                       ]
                     },
                     "title": {
@@ -47319,6 +47610,20 @@
                         }
                       ]
                     },
+                    "actorKind": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "human",
+                            "agent"
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "changeId": {
                       "type": "string",
                       "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
@@ -47338,6 +47643,7 @@
                     "issueId",
                     "commentId",
                     "actorUserId",
+                    "actorKind",
                     "changeId"
                   ],
                   "additionalProperties": false
@@ -47469,7 +47775,8 @@
                       "enum": [
                         "mentioned",
                         "issueCommentAdded",
-                        "issueStateChanged"
+                        "issueStateChanged",
+                        "issueAssigned"
                       ]
                     },
                     "title": {
@@ -47528,6 +47835,20 @@
                         }
                       ]
                     },
+                    "actorKind": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "human",
+                            "agent"
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "changeId": {
                       "type": "string",
                       "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
@@ -47547,6 +47868,7 @@
                     "issueId",
                     "commentId",
                     "actorUserId",
+                    "actorKind",
                     "changeId"
                   ],
                   "additionalProperties": false

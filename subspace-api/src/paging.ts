@@ -65,6 +65,26 @@ function encodeScopedCursor(scope: string, key: string) {
 export const cursorAfter = (filter: object, key: string) =>
   encodeScopedCursor(cursorScope(filter), key);
 
+export type InboxCursorAnchor = { createdAt: Date; id: string };
+
+// Keep the millisecond sort key and UUID tie-breaker used by existing inbox cursors.
+export function encodeInboxCursor(filter: object, { createdAt, id }: InboxCursorAnchor) {
+  const time = String(Number.MAX_SAFE_INTEGER - createdAt.valueOf()).padStart(16, "0");
+  return cursorAfter(filter, `${time}:${id}`);
+}
+
+export function readInboxCursor(filter: object, cursor?: string) {
+  return Effect.flatMap(cursorAnchor(filter, cursor), (anchor) => {
+    if (anchor === undefined) return Effect.succeed(undefined);
+    const [, time, id] = /^(\d{16}):([^:]+)$/u.exec(anchor) ?? [];
+    if (time && id && isUuid(id)) {
+      const createdAt = new Date(Number.MAX_SAFE_INTEGER - Number(time));
+      if (!Number.isNaN(createdAt.valueOf())) return Effect.succeed({ createdAt, id });
+    }
+    return Effect.fail(problem(400, "The cursor is invalid for these filters."));
+  });
+}
+
 export function cursorTime(column: SQLWrapper) {
   return sql<string>`to_char(${column} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') || '0+00:00'`;
 }

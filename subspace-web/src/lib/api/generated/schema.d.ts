@@ -2604,6 +2604,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/notifications/unread-counts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["notifications.unreadCounts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/notifications/read-all": {
         parameters: {
             query?: never;
@@ -27170,6 +27186,9 @@ export interface operations {
                 limit?: string;
                 cursor?: string;
                 unreadOnly?: "true" | "false";
+                types?: string | string[];
+                from?: "people" | "agents";
+                important?: "true" | "false";
             };
             header?: never;
             path?: never;
@@ -27188,7 +27207,7 @@ export interface operations {
                             /** Format: uuid */
                             id: string;
                             /** @enum {string} */
-                            type: "mentioned" | "issueCommentAdded" | "issueStateChanged";
+                            type: "mentioned" | "issueCommentAdded" | "issueStateChanged" | "issueAssigned";
                             title: string;
                             body: string;
                             isRead: boolean;
@@ -27202,10 +27221,116 @@ export interface operations {
                             issueId: string;
                             commentId: string | null;
                             actorUserId: string | null;
+                            actorKind: ("human" | "agent") | null;
                             /** Format: uuid */
                             changeId: string;
                         }[];
                         nextCursor: string | null;
+                    };
+                };
+            };
+            /** @description Problem400 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem400"];
+                };
+            };
+            /** @description The bearer token is missing, invalid, expired, replayed, or for another audience or kind. A device token that verifies but whose credential was revoked is the exception: it receives this status with type urn:subspace:problem:device-revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
+                };
+            };
+            /** @description Problem403 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem403"];
+                };
+            };
+            /** @description Problem404 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem404"];
+                };
+            };
+            /** @description Problem409 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem409"];
+                };
+            };
+            /** @description Problem410 */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem410"];
+                };
+            };
+            /** @description Problem500 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem500"];
+                };
+            };
+            /** @description Problem503 */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem503"];
+                };
+            };
+        };
+    };
+    "notifications.unreadCounts": {
+        parameters: {
+            query?: {
+                types?: string | string[];
+                from?: "people" | "agents";
+                important?: "true" | "false";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        total: number;
+                        groups: {
+                            /** @enum {string} */
+                            type: "mentioned" | "issueCommentAdded" | "issueStateChanged" | "issueAssigned";
+                            /** @enum {string} */
+                            from: "people" | "agents";
+                            count: number;
+                        }[];
                     };
                 };
             };
@@ -27290,7 +27415,16 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": {
+                    types?: ("mentioned" | "issueCommentAdded" | "issueStateChanged" | "issueAssigned")[];
+                    /** @enum {string} */
+                    from?: "people" | "agents";
+                    important?: boolean;
+                };
+            };
+        };
         responses: {
             /** @description Success */
             200: {
@@ -27398,7 +27532,7 @@ export interface operations {
                         /** Format: uuid */
                         id: string;
                         /** @enum {string} */
-                        type: "mentioned" | "issueCommentAdded" | "issueStateChanged";
+                        type: "mentioned" | "issueCommentAdded" | "issueStateChanged" | "issueAssigned";
                         title: string;
                         body: string;
                         isRead: boolean;
@@ -27412,6 +27546,7 @@ export interface operations {
                         issueId: string;
                         commentId: string | null;
                         actorUserId: string | null;
+                        actorKind: ("human" | "agent") | null;
                         /** Format: uuid */
                         changeId: string;
                     };
@@ -27512,7 +27647,7 @@ export interface operations {
                         /** Format: uuid */
                         id: string;
                         /** @enum {string} */
-                        type: "mentioned" | "issueCommentAdded" | "issueStateChanged";
+                        type: "mentioned" | "issueCommentAdded" | "issueStateChanged" | "issueAssigned";
                         title: string;
                         body: string;
                         isRead: boolean;
@@ -27526,6 +27661,7 @@ export interface operations {
                         issueId: string;
                         commentId: string | null;
                         actorUserId: string | null;
+                        actorKind: ("human" | "agent") | null;
                         /** Format: uuid */
                         changeId: string;
                     };

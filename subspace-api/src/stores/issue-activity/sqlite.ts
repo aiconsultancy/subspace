@@ -17,7 +17,6 @@ import {
   activityData,
   auditAction,
   eventAction,
-  hasField,
   type IssueActivity,
 } from "./activity";
 import { touchIssueStatement } from "./query";
@@ -86,6 +85,13 @@ const notificationTypeOf = (activity: IssueActivity) =>
         activity.source === "github"
       ? ("issueStateChanged" as const)
       : null;
+
+const noticeMessages = {
+  mentioned: " mentioned you.",
+  issueAssigned: " assigned you an issue.",
+  issueCommentAdded: " commented on an issue you follow.",
+  issueStateChanged: " changed the state of an issue you follow.",
+} as const;
 
 /**
  * The SQLite activity writes bound to the one connection and publisher the runtime selected. A
@@ -206,20 +212,15 @@ function appendSqliteIssueActivity(
       changes: data,
     });
 
-    const inbox = inboxKinds.has(activity.kind);
-    if (inbox) {
+    if (inboxKinds.has(activity.kind)) {
+      const assigneeId = Object.hasOwn(data, "previousAssigneeId") ? issue.assigneeId : null;
       const subscribers = new Set<string>();
       if (
         (activity.kind === "issue.created" || activity.kind === "comment.created") &&
         activity.actorId
       )
         subscribers.add(activity.actorId);
-      if (
-        issue.assigneeId &&
-        (activity.kind === "issue.created" ||
-          (activity.kind === "issue.changed" && hasField(data.fields, "assigneeId")))
-      )
-        subscribers.add(issue.assigneeId);
+      if (assigneeId) subscribers.add(assigneeId);
       const active = subscribers.size
         ? yield* tx
             .select({ id: users.id })
@@ -243,12 +244,15 @@ function appendSqliteIssueActivity(
             })),
           )
           .onConflictDoNothing();
-    }
-
-    if (inbox) {
       const noticeType = notificationTypeOf(storedActivity);
-      const candidates = new Map<string, boolean>();
-      for (const userId of mentionedIdsOf(data)) candidates.set(userId, true);
+      const candidates = new Map<string, keyof typeof noticeMessages>();
+      for (const userId of mentionedIdsOf(data)) candidates.set(userId, "mentioned");
+      if (
+        assigneeId &&
+        activity.actorId &&
+        (activity.source === "rest" || activity.source === "mcp")
+      )
+        candidates.set(assigneeId, "issueAssigned");
       if (noticeType) {
         const subscriptions = yield* tx
           .select({ userId: issueSubscriptions.userId })
@@ -261,7 +265,7 @@ function appendSqliteIssueActivity(
             ),
           );
         for (const { userId } of subscriptions)
-          if (!candidates.has(userId)) candidates.set(userId, false);
+          if (!candidates.has(userId)) candidates.set(userId, noticeType);
       }
       const wanted = [...candidates.keys()].filter((userId) => userId !== activity.actorId);
       const recipients: { id: string }[] = [];
@@ -280,10 +284,8 @@ function appendSqliteIssueActivity(
         );
       const actorName = actor?.displayName ?? "GitHub";
       const notificationRows = recipients.flatMap(({ id }) => {
-        const mentioned = candidates.get(id) === true;
-        if (!mentioned && noticeType === null) return [];
-        const type = mentioned ? ("mentioned" as const) : noticeType;
-        if (type === null) return [];
+        const type = candidates.get(id);
+        if (!type) return [];
         return [
           {
             organisationId: activity.organisationId,
@@ -295,13 +297,7 @@ function appendSqliteIssueActivity(
             changeId: stored.id,
             type,
             title: issue.title,
-            body:
-              actorName +
-              (mentioned
-                ? " mentioned you."
-                : type === "issueCommentAdded"
-                  ? " commented on an issue you follow."
-                  : " changed the state of an issue you follow."),
+            body: actorName + noticeMessages[type],
           },
         ];
       });

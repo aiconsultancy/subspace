@@ -124,6 +124,7 @@ function applyTrackerChildren(
           ...(assign ? ["assigneeId", ...(issue.readyForAgents ? ["readyForAgents"] : [])] : []),
           ...(stateId ? ["stateId"] : []),
         ],
+        ...(assign && { previousAssigneeId: issue.assigneeId }),
         ...(stateId && { previousStateId: issue.stateId, stateId }),
       });
     }
@@ -299,6 +300,7 @@ export function editIssueWith(
     if (ready.changed && !fields.includes("readyForAgents")) fields.push("readyForAgents");
     yield* store.recordActivity(actor, issue.id, "issue.changed", {
       fields,
+      ...(issue.assigneeId !== updated.assigneeId ? { previousAssigneeId: issue.assigneeId } : {}),
       mentionUserIds: yield* validatedMentionsWith(
         (ids) => store.mentionPeople(ids),
         editable.description,

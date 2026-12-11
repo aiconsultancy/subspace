@@ -22,6 +22,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import { issuePriorityOrder, issueTimeOrder } from "./issue-order";
+import { notificationTypes } from "./notification-types";
 
 const createdAt = () => timestamp("created_at", { withTimezone: true }).defaultNow().notNull();
 const updatedAt = () => timestamp("updated_at", { withTimezone: true }).defaultNow().notNull();
@@ -1500,7 +1501,7 @@ export const issueNotifications = pgTable(
     commentId: uuid("comment_id"),
     actorUserId: uuid("actor_user_id"),
     changeId: uuid("change_id").notNull(),
-    type: text({ enum: ["mentioned", "issueCommentAdded", "issueStateChanged"] }).notNull(),
+    type: text({ enum: notificationTypes }).notNull(),
     title: text().notNull(),
     body: text().notNull(),
     readAt: timestamp("read_at", { withTimezone: true }),

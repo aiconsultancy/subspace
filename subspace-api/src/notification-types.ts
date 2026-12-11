@@ -1,0 +1,14 @@
+export const notificationTypes = [
+  "mentioned",
+  "issueCommentAdded",
+  "issueStateChanged",
+  "issueAssigned",
+] as const;
+
+export const notificationFromValues = ["people", "agents"] as const;
+export type NotificationFrom = (typeof notificationFromValues)[number];
+
+export const importantNotificationTypes = [
+  "mentioned",
+  "issueAssigned",
+] as const satisfies readonly (typeof notificationTypes)[number][];

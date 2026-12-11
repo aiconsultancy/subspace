@@ -19,7 +19,7 @@ export type IssueInsert = typeof issues.$inferInsert;
 /** The issue columns a creation reads back, as either backend returns them. */
 export type CreatedIssue = Pick<
   typeof issues.$inferSelect,
-  "id" | "projectId" | "stateId" | "type" | "archivedAt" | "parentId"
+  "id" | "projectId" | "stateId" | "type" | "archivedAt" | "parentId" | "assigneeId"
 >;
 
 type MediaProblem = ReturnType<typeof problem<400>>;

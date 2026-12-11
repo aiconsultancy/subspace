@@ -445,6 +445,7 @@ describe("the SQLite issue activity store", () => {
                 fixture.issue,
                 "issue.created",
                 {
+                  previousAssigneeId: null,
                   mentionUserIds: [
                     fixture.mentioned,
                     fixture.inactive,
@@ -515,8 +516,14 @@ describe("the SQLite issue activity store", () => {
           .select()
           .from(sqlite.issueNotifications)
           .where(eq(sqlite.issueNotifications.issueId, fixture.issue));
-        expect(notifications).toHaveLength(1);
-        expect(notifications[0]).toMatchObject({
+        expect(notifications).toHaveLength(2);
+        expect(notifications.find(({ type }) => type === "issueAssigned")).toMatchObject({
+          userId: fixture.assignee,
+          actorUserId: fixture.actor,
+          changeId: activity?.id,
+          body: "Ada Actor assigned you an issue.",
+        });
+        expect(notifications.find(({ type }) => type === "mentioned")).toMatchObject({
           organisationId: fixture.org,
           userId: fixture.mentioned,
           issueId: fixture.issue,
@@ -564,6 +571,7 @@ describe("the SQLite issue activity store", () => {
           append(
             issueActivityInput(actorOf(fixture), fixture.issue, "issue.created", {
               mentionUserIds: [],
+              previousAssigneeId: null,
             }),
           ),
         );
@@ -620,6 +628,11 @@ describe("the SQLite issue activity store", () => {
         expect(notifications.sort((left, right) => left.type.localeCompare(right.type))).toEqual([
           {
             userId: fixture.assignee,
+            type: "issueAssigned",
+            body: "Ada Actor assigned you an issue.",
+          },
+          {
+            userId: fixture.assignee,
             type: "issueStateChanged",
             body: "Ada Actor changed the state of an issue you follow.",
           },
@@ -641,7 +654,7 @@ describe("the SQLite issue activity store", () => {
     );
   }, 20000);
 
-  test("records an integration write as GitHub", async () => {
+  test("an actorless assignment subscribes the assignee without an assignment notice", async () => {
     await withSqlite((db) =>
       Effect.gen(function* () {
         const fixture = yield* seedSqlite(db);
@@ -651,7 +664,8 @@ describe("the SQLite issue activity store", () => {
             issueActivityInput(
               { organisationId: fixture.org, id: null, source: "mcp" },
               fixture.issue,
-              "issue.created",
+              "issue.changed",
+              { previousAssigneeId: null },
             ),
           ),
         );
@@ -660,7 +674,7 @@ describe("the SQLite issue activity store", () => {
           .from(sqlite.auditLogs)
           .where(eq(sqlite.auditLogs.organisationId, fixture.org));
         expect(audit).toMatchObject({
-          action: "issueCreated",
+          action: "issueStatusChanged",
           actorType: "integration",
           actorId: null,
           actorDisplayName: "GitHub",
@@ -686,7 +700,7 @@ describe("the SQLite issue activity store", () => {
     );
   }, 20000);
 
-  test("reads the changed field list as JSONB does when assigning an issue", async () => {
+  test("an assignee field alone creates neither a subscription nor an assignment notice", async () => {
     await withSqlite((db) =>
       Effect.gen(function* () {
         const fixture = yield* seedSqlite(db);
@@ -703,7 +717,7 @@ describe("the SQLite issue activity store", () => {
           .select({ userId: sqlite.issueSubscriptions.userId })
           .from(sqlite.issueSubscriptions)
           .where(eq(sqlite.issueSubscriptions.issueId, fixture.issue));
-        expect(subscriptions.map(({ userId }) => userId)).toEqual([fixture.assignee]);
+        expect(subscriptions).toEqual([]);
         expect(
           yield* db
             .select()
@@ -1059,6 +1073,7 @@ describe.skipIf(!testDatabase)("the PostgreSQL issue activity path", () => {
               fixture.issue,
               "issue.created",
               {
+                previousAssigneeId: null,
                 mentionUserIds: [
                   fixture.mentioned,
                   fixture.inactive,
@@ -1114,8 +1129,14 @@ describe.skipIf(!testDatabase)("the PostgreSQL issue activity path", () => {
           .select()
           .from(postgres.issueNotifications)
           .where(eq(postgres.issueNotifications.issueId, fixture.issue));
-        expect(notifications).toHaveLength(1);
-        expect(notifications[0]).toMatchObject({
+        expect(notifications).toHaveLength(2);
+        expect(notifications.find(({ type }) => type === "issueAssigned")).toMatchObject({
+          userId: fixture.assignee,
+          actorUserId: fixture.actor,
+          changeId: activity?.id,
+          body: "Ada Actor assigned you an issue.",
+        });
+        expect(notifications.find(({ type }) => type === "mentioned")).toMatchObject({
           userId: fixture.mentioned,
           type: "mentioned",
           title: "A mentioned issue",
@@ -1140,7 +1161,7 @@ describe.skipIf(!testDatabase)("the PostgreSQL issue activity path", () => {
     );
   }, 20000);
 
-  test("the trigger reads the changed field list as JSONB does when assigning", async () => {
+  test("an assignee field alone creates neither a subscription nor an assignment notice", async () => {
     await withPostgres((db) =>
       Effect.gen(function* () {
         const fixture = yield* seedPostgres(db);
@@ -1154,7 +1175,7 @@ describe.skipIf(!testDatabase)("the PostgreSQL issue activity path", () => {
           .select({ userId: postgres.issueSubscriptions.userId })
           .from(postgres.issueSubscriptions)
           .where(eq(postgres.issueSubscriptions.issueId, fixture.issue));
-        expect(subscriptions.map(({ userId }) => userId)).toEqual([fixture.assignee]);
+        expect(subscriptions).toEqual([]);
         expect(
           yield* db
             .select()
@@ -1166,6 +1187,33 @@ describe.skipIf(!testDatabase)("the PostgreSQL issue activity path", () => {
           .from(postgres.auditLogs)
           .where(eq(postgres.auditLogs.organisationId, fixture.org));
         expect(audit).toEqual({ action: "issueUpdated" });
+      }),
+    );
+  }, 20000);
+
+  test("an actorless assignment subscribes the assignee without an assignment notice", async () => {
+    await withPostgres((db) =>
+      Effect.gen(function* () {
+        const fixture = yield* seedPostgres(db);
+        yield* db.transaction((tx) =>
+          addActivity(
+            tx,
+            { organisationId: fixture.org, id: null },
+            fixture.issue,
+            "issue.changed",
+            {
+              previousAssigneeId: null,
+            },
+          ),
+        );
+        const notifications = yield* db
+          .select({
+            type: postgres.issueNotifications.type,
+            userId: postgres.issueNotifications.userId,
+          })
+          .from(postgres.issueNotifications)
+          .where(eq(postgres.issueNotifications.issueId, fixture.issue));
+        expect(notifications).toEqual([{ userId: fixture.assignee, type: "issueStateChanged" }]);
       }),
     );
   }, 20000);

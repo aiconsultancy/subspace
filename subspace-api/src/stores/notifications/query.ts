@@ -1,14 +1,42 @@
-import { and, eq, inArray, isNull, ne, or, sql, type SQL } from "drizzle-orm";
+import {
+  and,
+  asc,
+  count,
+  desc,
+  eq,
+  gt,
+  inArray,
+  isNull,
+  lt,
+  ne,
+  or,
+  sql,
+  type SQL,
+} from "drizzle-orm";
 import { Effect } from "effect";
 import type * as sqlite from "../../db/sqlite-schema";
+import {
+  importantNotificationTypes,
+  notificationFromValues,
+  type NotificationFrom,
+} from "../../notification-types";
+import type { InboxCursorAnchor } from "../../paging";
 import type * as postgres from "../../schema";
 import type { AuditActor } from "../audit/contract";
 import type { InitiativePolicy } from "../initiative-access/policy";
+import type { NotificationFilters, NotificationRow, NotificationType } from "./contract";
 
 type Inbox = typeof postgres.issueNotifications | typeof sqlite.issueNotifications;
+type Users = typeof postgres.users | typeof sqlite.users;
 type VisibleIds = (actor: AuditActor, policy: InitiativePolicy) => SQL;
 
-export function inboxQueries(inbox: Inbox, projects: VisibleIds, issues: VisibleIds) {
+export function inboxQueries(
+  inbox: Inbox,
+  users: Users,
+  projects: VisibleIds,
+  issues: VisibleIds,
+  milliseconds = sql`${inbox.createdAt}`,
+) {
   const owned = (actor: AuditActor, id?: string) =>
     and(
       eq(inbox.organisationId, actor.organisationId),
@@ -23,18 +51,54 @@ export function inboxQueries(inbox: Inbox, projects: VisibleIds, issues: Visible
       policy ? inArray(inbox.projectId, projects(actor, policy)) : undefined,
       policy ? inArray(inbox.issueId, issues(actor, policy)) : undefined,
     );
-  const unread = (actor: AuditActor, policy: InitiativePolicy | null) =>
-    and(visible(actor, policy), isNull(inbox.readAt));
+  // Use the current actor record, including former members. A missing record has no kind.
+  const actorKind = sql<NotificationRow["actorKind"]>`(
+    select case when ${users.agentRank} is null then 'human' else 'agent' end
+    from ${users}
+    where ${users.organisationId} = ${inbox.organisationId} and ${users.id} = ${inbox.actorUserId}
+  )`;
+  const [people, agents] = notificationFromValues;
+  const from =
+    sql<NotificationFrom>`case when ${actorKind} = 'human' then ${people} else ${agents} end`.inlineParams();
+  const type = sql<NotificationType>`${inbox.type}`;
+  const matches = (
+    actor: AuditActor,
+    policy: InitiativePolicy | null,
+    filters: NotificationFilters,
+    unreadOnly: boolean,
+  ) =>
+    and(
+      visible(actor, policy),
+      unreadOnly ? isNull(inbox.readAt) : undefined,
+      filters.types ? inArray(inbox.type, filters.types) : undefined,
+      filters.from ? eq(from, filters.from) : undefined,
+      filters.important
+        ? or(inArray(inbox.type, importantNotificationTypes), eq(actorKind, "human"))
+        : undefined,
+    );
+
+  const after = (anchor: InboxCursorAnchor) => {
+    const time = sql.param(anchor.createdAt, inbox.createdAt);
+    return or(lt(milliseconds, time), and(eq(milliseconds, time), gt(inbox.id, anchor.id)));
+  };
 
   const setReadAt = (actor: AuditActor, id: string, readAt: Date | null) =>
     sql`update ${inbox} set ${sql.identifier(inbox.readAt.name)} = ${sql.param(readAt, inbox.readAt)}
         where ${owned(actor, id)}`;
 
-  return { visible, unread, setReadAt };
+  return {
+    visible,
+    matches,
+    actorKind,
+    after,
+    order: [desc(milliseconds), asc(inbox.id)],
+    counts: { type, from, count: count() },
+    groups: [type, from],
+    setReadAt,
+  };
 }
 
 type Subscriptions = typeof postgres.issueSubscriptions | typeof sqlite.issueSubscriptions;
-type Users = typeof postgres.users | typeof sqlite.users;
 
 export function subscriberQuery(
   subscriptions: Subscriptions,

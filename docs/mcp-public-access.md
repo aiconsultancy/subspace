@@ -224,6 +224,9 @@ ChatGPT supports OAuth only, through the same metadata, with Client ID
 Metadata Documents or Dynamic Client Registration. Add it in ChatGPT's
 connector settings with the same URL.
 
+Connected clients can list and mark the signed-in member's inbox using the
+[notification tools](../subspace-api/docs/notifications.md#mcp-tools).
+
 ## MCP Apps views
 
 Once connected, Claude renders Subspace's issue, queue and decision views
