@@ -137,6 +137,69 @@ export function currentApprovalDocument(
   });
 }
 
+type ApprovalReply = { readonly approving: boolean; readonly ruleVersion?: string };
+type ApprovalRuleCheck = { readonly ruleVersion?: string; readonly decisionVersion: number };
+type ApprovalReviewer = { readonly member: Actor; readonly decision: Proposal };
+
+export function requireApprovalRule(
+  project: Project,
+  document: Pick<ApprovalDocument, "type" | "documentTypeId"> | undefined,
+  { ruleVersion, decisionVersion }: ApprovalRuleCheck,
+) {
+  const rule = document && project.humanApprovalRules[approvalType(document)];
+  return ruleVersion !== undefined && ruleVersion !== rule?.ruleVersion
+    ? Effect.fail(
+        problem(
+          409,
+          "The approval rule changed. Read the current decision before voting.",
+          decisionVersion,
+        ),
+      )
+    : Effect.void;
+}
+
+export function requireCurrentApproval(
+  reads: Pick<ApprovalReads, "currentDocument" | "hasDesignEvidence" | "isCandidate">,
+  project: Project,
+  approval: Target | undefined,
+  options: ApprovalReply & ApprovalRuleCheck & { readonly reviewer?: ApprovalReviewer },
+) {
+  return Effect.gen(function* () {
+    const document = approval
+      ? yield* currentApprovalDocument(reads, project.id, approval)
+      : undefined;
+    yield* requireApprovalRule(project, document, options);
+    const progress =
+      document && options.reviewer
+        ? yield* requireApprovalReviewer(reads, project, document, options.reviewer)
+        : null;
+    if (
+      options.approving &&
+      approval?.field === "designApproval" &&
+      project.requiredHumanApprovalTypes.includes("design") &&
+      !(yield* reads.hasDesignEvidence(approval.target, true))
+    )
+      return yield* Effect.fail(
+        problem(409, "Embed a ready screenshot in the current frontend Design revision."),
+      );
+    return progress;
+  });
+}
+
+export function carriesAnswer(input: {
+  readonly selectedOptionId?: string;
+  readonly chatAnswerSource?: object;
+  readonly revisionNotes?: string;
+  readonly answerNotes?: string;
+}) {
+  return (
+    input.selectedOptionId !== undefined ||
+    input.chatAnswerSource !== undefined ||
+    input.revisionNotes !== undefined ||
+    input.answerNotes !== undefined
+  );
+}
+
 function currentProgress(
   decision: Proposal,
   project: Project,
@@ -146,6 +209,39 @@ function currentProgress(
   if (!rule?.ruleVersion) return null;
   if (decision.approvalProgress?.ruleVersion === rule.ruleVersion) return decision.approvalProgress;
   return { ...rule, ruleVersion: rule.ruleVersion, approvedBy: [] };
+}
+
+function requireApprovalReviewer(
+  reads: Pick<ApprovalReads, "isCandidate">,
+  project: Project,
+  document: ApprovalDocument,
+  { member, decision }: ApprovalReviewer,
+) {
+  return Effect.gen(function* () {
+    const progress = currentProgress(decision, project, document);
+    if (progress) {
+      if (!progress.approvers.includes(member.id) || progress.approvedBy.includes(member.id))
+        return yield* Effect.fail(
+          problem(403, "Only a selected reviewer who has not voted can answer."),
+        );
+      const eligible = progress.mode === "all" ? progress.approvers : [member.id];
+      for (const id of eligible) {
+        if (!(yield* reads.isCandidate(project.initiativeId, id, project.id)))
+          return yield* Effect.fail(problem(403, "The selected reviewer is unavailable."));
+      }
+    } else {
+      const requiredUser = project.humanApprovalApprovers[approvalType(document)];
+      if (
+        requiredUser &&
+        (member.id !== requiredUser ||
+          !(yield* reads.isCandidate(project.initiativeId, requiredUser, project.id)))
+      )
+        return yield* Effect.fail(
+          problem(403, "The project’s selected approver must resolve this decision."),
+        );
+    }
+    return progress;
+  });
 }
 
 export function approvalProgressWith(
@@ -188,7 +284,7 @@ export function mayReassignDecision(
   );
 }
 
-export function mayChangeAnswer(
+function mayChangeAnswer(
   member: Actor,
   decision: Pick<OwnedProposal, "assigneeId">,
   project: { readonly leadId: string },
@@ -202,6 +298,63 @@ export function mayChangeAnswer(
 export const hasAnswer = (status: string): status is "accepted" | "rejected" =>
   status === "accepted" || status === "rejected";
 
+type Contribution = ReturnType<typeof requireProjectContributor>;
+
+export function requireDecisionContributor(
+  member: Actor,
+  policy: InitiativePolicy | null,
+  project: Project,
+): Contribution {
+  return !project.initiativeId && isAdministrator(member)
+    ? Effect.succeed(undefined)
+    : requireProjectContributor(policy, project);
+}
+
+export function requireAnswerChangeWith(
+  member: Actor,
+  decision: OwnedProposal,
+  project: Project & { readonly leadId: string },
+  exposed: boolean,
+  contribution: Contribution,
+  version?: number,
+) {
+  return Effect.gen(function* () {
+    if (!mayChangeAnswer(member, decision, project))
+      return yield* Effect.fail(
+        problem(
+          403,
+          "Only the project lead, an administrator or the assignee can change this answer.",
+        ),
+      );
+    yield* contribution;
+    if (!exposed) return yield* Effect.fail(problem(404, "Decision not found."));
+    if (version !== undefined && version !== decision.version)
+      return yield* Effect.fail(problem(409, "The decision version is stale.", decision.version));
+    if (!hasAnswer(decision.status) || project.archivedAt)
+      return yield* Effect.fail(
+        problem(
+          409,
+          "Only answered decisions on active projects can have their answer changed.",
+          decision.version,
+        ),
+      );
+    return decision.status;
+  });
+}
+
+export function canChangeAnswerWith(
+  member: Actor,
+  decision: OwnedProposal,
+  project: Project & { readonly leadId: string },
+  exposed: boolean,
+  contribution: Contribution,
+) {
+  return requireAnswerChangeWith(member, decision, project, exposed, contribution).pipe(
+    Effect.as(true),
+    Effect.catch(() => Effect.succeed(false)),
+  );
+}
+
 /** Use the same answer rules for the client's canAnswer and the locked decision write. */
 export function requireDecisionAnswerWith(
   reads: ApprovalReads,
@@ -209,11 +362,12 @@ export function requireDecisionAnswerWith(
   policy: InitiativePolicy | null,
   decision: OwnedProposal,
   project: Project,
-  reply?: { readonly approving: boolean; readonly ruleVersion?: string },
+  reply?: ApprovalReply,
+  contribution = requireDecisionContributor(member, policy, project),
 ) {
   return Effect.gen(function* () {
     const admin = isAdministrator(member);
-    if (project.initiativeId || !admin) yield* requireProjectContributor(policy, project);
+    yield* contribution;
     if (decision.status !== "proposed" || project.archivedAt)
       return yield* Effect.fail(
         problem(
@@ -233,50 +387,12 @@ export function requireDecisionAnswerWith(
     const approval = approvalTarget(decision.choices);
     if (!admin && !(yield* canReadDecisionApproval(reads, policy, decision.choices)))
       return yield* Effect.fail(problem(404, "Document not found."));
-    const document = approval
-      ? yield* currentApprovalDocument(reads, decision.projectId, approval)
-      : undefined;
-    const progress = document ? currentProgress(decision, project, document) : null;
-    if (reply?.ruleVersion !== undefined && reply.ruleVersion !== progress?.ruleVersion)
-      return yield* Effect.fail(
-        problem(
-          409,
-          "The approval rule changed. Read the current decision before voting.",
-          decision.version,
-        ),
-      );
-    if (!approval || !document) return null;
-    if (progress) {
-      if (!progress.approvers.includes(member.id) || progress.approvedBy.includes(member.id))
-        return yield* Effect.fail(
-          problem(403, "Only a selected reviewer who has not voted can answer."),
-        );
-      const eligible = progress.mode === "all" ? progress.approvers : [member.id];
-      for (const id of eligible) {
-        if (!(yield* reads.isCandidate(project.initiativeId, id, project.id)))
-          return yield* Effect.fail(problem(403, "The selected reviewer is unavailable."));
-      }
-    } else {
-      const requiredUser = project.humanApprovalApprovers[approvalType(document)];
-      if (
-        requiredUser &&
-        (member.id !== requiredUser ||
-          !(yield* reads.isCandidate(project.initiativeId, requiredUser, project.id)))
-      )
-        return yield* Effect.fail(
-          problem(403, "The project’s selected approver must resolve this decision."),
-        );
-    }
-    if (
-      reply?.approving &&
-      approval.field === "designApproval" &&
-      project.requiredHumanApprovalTypes.includes("design") &&
-      !(yield* reads.hasDesignEvidence(approval.target, true))
-    )
-      return yield* Effect.fail(
-        problem(409, "Embed a ready screenshot in the current frontend Design revision."),
-      );
-    return progress;
+    return yield* requireCurrentApproval(reads, project, approval, {
+      approving: reply?.approving ?? false,
+      ruleVersion: reply?.ruleVersion,
+      decisionVersion: decision.version,
+      reviewer: { member, decision },
+    });
   });
 }
 
@@ -286,9 +402,18 @@ export function canAnswerDecisionWith(
   policy: InitiativePolicy | null,
   decision: OwnedProposal,
   project: Project,
+  contribution = requireDecisionContributor(member, policy, project),
 ) {
   if (member.agentRank && decision.recordedById !== member.id) return Effect.succeed(false);
-  return requireDecisionAnswerWith(reads, member, policy, decision, project).pipe(
+  return requireDecisionAnswerWith(
+    reads,
+    member,
+    policy,
+    decision,
+    project,
+    undefined,
+    contribution,
+  ).pipe(
     Effect.as(true),
     Effect.catchIf(
       (failure) => "status" in failure && failure.status < 500,

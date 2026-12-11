@@ -543,6 +543,66 @@ for (const engine of ["sqlite", "postgres"] as const) {
         });
       });
 
+      test("a lead can revoke or reopen a readable approval after a new revision", async () => {
+        const { admin, lead, recorder, json } = fixture;
+        const project = await json<{ id: string }>(201, admin, "/projects", "POST", {
+          key: "SPEC",
+          name: "Example specification",
+          leadId: lead.id,
+          requiredHumanApprovalTypes: ["spec"],
+        });
+        const issue = await json<{ id: string }>(201, admin, "/issues", "POST", {
+          title: "Example specification",
+          summary: "Review the specification.",
+          projectId: project.id,
+        });
+        const issuePath = `/issues/${issue.id}`;
+        const document = await json<{ reference: string }>(
+          201,
+          recorder,
+          `${issuePath}/documents`,
+          "POST",
+          {
+            title: "Example specification",
+            type: "spec",
+            content: "Review this example.",
+          },
+        );
+        const gate = `${issuePath}/human-approval-status`;
+        const { items } = await json<Page<{ decisionReference: string }>>(200, lead, gate);
+        const decision = await json<Decision>(
+          200,
+          lead,
+          `/decisions/${items[0]!.decisionReference}`,
+        );
+        const approved = await accepted(decision, { selectedOptionId: "approve-document" }, lead);
+        await json(200, recorder, `/documents/${document.reference}`, "PUT", {
+          baseRevision: 1,
+          content: "Review the updated example.",
+        });
+
+        expect(await json(200, lead, path(approved))).toMatchObject({ canChangeAnswer: true });
+        await change(
+          approved,
+          { status: "accepted", selectedOptionId: "approve-document", reason: "Confirm" },
+          lead,
+          409,
+        );
+        const rejected = await change(approved, {
+          status: "rejected",
+          selectedOptionId: "request-changes",
+          revisionNotes: "Review the evidence.",
+          reason: "Revoke",
+        });
+        expect(rejected).toMatchObject({ status: "rejected", canChangeAnswer: true });
+        const reopened = await change(rejected, { status: "proposed", reason: "Revisit" });
+        expect(reopened).toMatchObject({ status: "proposed", canChangeAnswer: false });
+        expect(await json(200, lead, gate)).toMatchObject({
+          allMet: false,
+          items: [{ revision: 2, status: "proposed" }],
+        });
+      });
+
       test("project viewers may comment and archived projects reject both writes", async () => {
         const { admin, lead, reader, projectId, outsideId, org, run, json } = fixture;
         const decision = await create({ status: "accepted" });

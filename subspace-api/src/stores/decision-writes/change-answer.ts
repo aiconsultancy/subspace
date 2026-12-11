@@ -1,20 +1,20 @@
 import { Effect } from "effect";
 import { approvalTarget, resolveChoice } from "../../decision-choices";
 import type { AnswerChange } from "../../decision-answer-contract";
-import { approvalType } from "../../document-approval-policy";
 import { resolveAnswerProvenance } from "../../decision-provenance";
-import { isAdministrator, type Member } from "../../identity";
+import { type Member } from "../../identity";
 import { problem } from "../../problems";
 import {
   canReadDecisionApproval,
-  currentApprovalDocument,
+  carriesAnswer,
   decisionActionPolicyWith,
   decisionMissingWith,
-  hasAnswer,
-  mayChangeAnswer,
+  requireAnswerChangeWith,
+  requireApprovalRule,
+  requireCurrentApproval,
+  requireDecisionContributor,
 } from "../decision-access/policy";
 import { decisionNotFound, type DecisionRecord } from "../decision-reads/contract";
-import { requireProjectContributor } from "../initiative-access/policy";
 import type { DecisionWriteStore } from "./contract";
 import { auditDecision, predecessor, saveRevision, statusFields, supersede } from "./shared";
 
@@ -43,31 +43,16 @@ export function changeAnswerWith(
     if (!joined) return yield* decisionMissingWith(store.authorisation, member, decisionNotFound);
     const { decision: prior, project } = joined;
     const actor = yield* store.authorisation.currentActor(member);
-    if (!mayChangeAnswer(actor, prior, project))
-      return yield* Effect.fail(
-        problem(
-          403,
-          "Only the project lead, an administrator or the assignee can change this answer.",
-        ),
-      );
     const policy = yield* store.authorisation.scoped(actor);
-    if (project.initiativeId || !isAdministrator(actor))
-      yield* requireProjectContributor(
-        yield* decisionActionPolicyWith(store.authorisation, actor, policy),
-        project,
-      );
-    if (!(yield* canReadDecisionApproval(store.approvals, policy, prior.choices)))
-      return yield* Effect.fail(problem(404, "Decision not found."));
-    if (input.version !== prior.version)
-      return yield* Effect.fail(problem(409, "The decision version is stale.", prior.version));
-    if (!hasAnswer(prior.status) || project.archivedAt)
-      return yield* Effect.fail(
-        problem(
-          409,
-          "Only answered decisions on active projects can have their answer changed.",
-          prior.version,
-        ),
-      );
+    const actionPolicy = yield* decisionActionPolicyWith(store.authorisation, actor, policy);
+    const fromStatus = yield* requireAnswerChangeWith(
+      actor,
+      prior,
+      project,
+      yield* canReadDecisionApproval(store.approvals, policy, prior.choices),
+      requireDecisionContributor(actor, actionPolicy, project),
+      input.version,
+    );
 
     const { id } = prior;
     const { status, reason } = input;
@@ -75,41 +60,25 @@ export function changeAnswerWith(
     const choices = clearRevisionNotes(prior.choices);
     if (input.chatAnswerSource?.kind === "slackMessage")
       return yield* Effect.fail(problem(403, "Submit Slack answers through the Slack relay."));
-    if (
-      status === "proposed" &&
-      (input.selectedOptionId ||
-        input.chatAnswerSource ||
-        input.revisionNotes !== undefined ||
-        input.answerNotes !== undefined)
-    )
+    if (status === "proposed" && carriesAnswer(input))
       return yield* Effect.fail(
         problem(400, "Reopen the decision with a reason and the current version."),
       );
 
     const approval = approvalTarget(choices);
-    if (approval && status !== "proposed") {
-      const document = yield* currentApprovalDocument(store.approvals, project.id, approval);
-      if (
-        input.approvalRuleVersion !== undefined &&
-        input.approvalRuleVersion !==
-          project.humanApprovalRules[approvalType(document)]?.ruleVersion
-      )
-        return yield* Effect.fail(
-          problem(
-            409,
-            "The approval rule changed. Read the current decision before voting.",
-            prior.version,
-          ),
-        );
-      if (
-        status === "accepted" &&
-        approval.field === "designApproval" &&
-        project.requiredHumanApprovalTypes.includes("design") &&
-        !(yield* store.approvals.hasDesignEvidence(approval.target, true))
-      )
-        return yield* Effect.fail(
-          problem(409, "Embed a ready screenshot in the current frontend Design revision."),
-        );
+    if (approval && status === "accepted") {
+      yield* requireCurrentApproval(store.approvals, project, approval, {
+        approving: true,
+        ruleVersion: input.approvalRuleVersion,
+        decisionVersion: prior.version,
+      });
+    } else if (approval && status === "rejected" && input.approvalRuleVersion !== undefined) {
+      // A readable historical approval can be rejected after the document has advanced.
+      const document = yield* store.approvals.documentType(approval.target);
+      yield* requireApprovalRule(project, document, {
+        ruleVersion: input.approvalRuleVersion,
+        decisionVersion: prior.version,
+      });
     }
 
     const resolution: Pick<
@@ -163,7 +132,7 @@ export function changeAnswerWith(
     }
     yield* store.insertAnswerChange({
       decisionId: id,
-      fromStatus: prior.status,
+      fromStatus,
       fromOptionId: prior.selectedOptionId,
       fromOptionLabel: labelFor(prior.choices, prior.selectedOptionId),
       fromAnswerNotes: prior.answerNotes,

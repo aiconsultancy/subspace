@@ -7,6 +7,7 @@ import { problem } from "../../problems";
 import type { ApprovalProgress } from "../../human-approval-rules";
 import {
   canReadDecisionApproval,
+  carriesAnswer,
   decisionActionPolicyWith,
   decisionMissingWith,
   requireDecisionAnswerWith,
@@ -141,13 +142,7 @@ function changeDecisionAs(
           problem(409, "Read the current proposal before withdrawing it.", prior.version),
         );
       const reason = input.withdrawalReason?.trim();
-      if (
-        !reason ||
-        input.selectedOptionId ||
-        input.chatAnswerSource ||
-        input.revisionNotes !== undefined ||
-        input.answerNotes !== undefined
-      )
+      if (!reason || carriesAnswer(input))
         return yield* Effect.fail(problem(400, "Withdraw with a reason and the current version."));
       const now = new Date();
       yield* saveRevision(store, actor, id, [], true);

@@ -1,7 +1,7 @@
 import type { AnswerChangeItem } from "./answer-history";
 import { Effect } from "effect";
 import { withQuotedEvidenceNull } from "../../decision-provenance";
-import { isAdministrator, type Member, memberKind } from "../../identity";
+import { type Member, memberKind } from "../../identity";
 import { page } from "../../paging";
 import { validationProblem } from "../../problems";
 import type { decisions, projects } from "../../schema";
@@ -13,8 +13,8 @@ import {
   canReadDecisionApproval,
   decisionActionPolicyWith,
   decisionMissingWith,
-  hasAnswer,
-  mayChangeAnswer,
+  canChangeAnswerWith,
+  requireDecisionContributor,
   mayReassignDecision,
   mayWithdrawDecision,
   requiredApproverWith,
@@ -22,7 +22,6 @@ import {
 import {
   type initiativeAuthorisation,
   type InitiativePolicy,
-  requireProjectContributor,
   waitingForInitiative,
 } from "../initiative-access/policy";
 
@@ -170,6 +169,7 @@ export function decisionDto(
   assignee: ReturnType<typeof decisionMember> | null = null,
   canReassign = false,
   canWithdraw = false,
+  canChangeAnswer = false,
 ) {
   const { decision: record, project, actor } = row;
   const provenance = {
@@ -192,7 +192,7 @@ export function decisionDto(
     requiredApprover,
     approvalProgress: exposeApproval ? record.approvalProgress : null,
     canAnswer,
-    canChangeAnswer: false as boolean,
+    canChangeAnswer,
     canReassign,
     canWithdraw,
     primaryIssueId: links.some(
@@ -283,12 +283,17 @@ export function decisionViewWith(
       row.project,
       exposed,
     );
+    const contributor = yield* Effect.result(
+      requireDecisionContributor(access.member, access.actionPolicy, row.project),
+    );
+    const contribution = Effect.fromResult(contributor);
     const canAnswer = yield* canAnswerDecisionWith(
       access.reads,
       access.member,
       access.actionPolicy,
       row.decision,
       row.project,
+      contribution,
     );
     const assigned = row.decision.assigneeId
       ? yield* access.reads.member(row.decision.assigneeId)
@@ -297,9 +302,14 @@ export function decisionViewWith(
       exposed &&
       row.decision.status === "proposed" &&
       !row.project.archivedAt &&
-      ((!row.project.initiativeId && isAdministrator(access.member)) ||
-        (yield* Effect.result(requireProjectContributor(access.actionPolicy, row.project)))._tag ===
-          "Success");
+      contributor._tag === "Success";
+    const canChangeAnswer = yield* canChangeAnswerWith(
+      access.member,
+      row.decision,
+      row.project,
+      exposed,
+      contribution,
+    );
     const primary = row.decision.primaryIssueId;
     const issueOwner = links.find(
       ({ id, projectId }) => id === primary && projectId === row.project.id,
@@ -314,17 +324,10 @@ export function decisionViewWith(
       assigned ? decisionMember(assigned) : null,
       mayManage && mayReassignDecision(access.member, row.decision, row.project.leadId, issueOwner),
       mayManage && mayWithdrawDecision(access.member, row.decision),
+      canChangeAnswer,
     );
     return {
       ...(!mayReadAnswerNotes(access.member, row.decision) ? withoutAnswerComment(mapped) : mapped),
-      canChangeAnswer:
-        exposed &&
-        hasAnswer(row.decision.status) &&
-        !row.project.archivedAt &&
-        mayChangeAnswer(access.member, row.decision, row.project) &&
-        ((!row.project.initiativeId && isAdministrator(access.member)) ||
-          (yield* Effect.result(requireProjectContributor(access.actionPolicy, row.project)))
-            ._tag === "Success"),
       approvalProgress: yield* approvalProgressWith(
         access.reads,
         row.decision,
@@ -515,11 +518,9 @@ export function revisionDetailWith<E>(
         "Decision revision not found.",
       );
     const legacy = withMadeBy(row.snapshot) as DecisionDto;
-    const saved =
-      access.member.agentRank &&
-      !mayWithdrawDecision(access.member, { recordedById: current.recordedByUserId })
-        ? withoutAnswerComment(legacy)
-        : legacy;
+    const saved = !mayReadAnswerNotes(access.member, { recordedById: current.recordedByUserId })
+      ? withoutAnswerComment(legacy)
+      : legacy;
     const snapshot: unknown = access.policy
       ? redactRevision(
           saved,
