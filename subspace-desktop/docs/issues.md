@@ -149,7 +149,10 @@ rows, the inspector and the context menu. See the
   `refresh::enabled` holds (Settings › General › Load and refresh Spaces
   automatically). A read again covers every listed row,
   through the service's cursors past its 200-row pages, keeps the
-  selection and keeps what shows until it lands.
+  selection and keeps what shows until it lands. Opening the Inbox again
+  (`open_inbox`) reads that way (`PageRead::Follow`) once it has been read
+  for its filters (`Inbox::refreshed`); a fresh Inbox, or one whose filters
+  changed before their first page landed, reads its first page.
 - **Writes.** A click marks the row read (`POST /notifications/:id/read`),
   in the list first; Mark read and Mark unread in the inspector footer and
   the context menu do the same for a selection. Marks go one after another,

@@ -26,7 +26,7 @@ pub(super) fn requested(offline: &Offline, method: &str, route: &str) -> usize {
     matching.count()
 }
 
-fn listed(offline: &Offline) -> usize {
+pub(super) fn listed(offline: &Offline) -> usize {
     requested(offline, "GET", "/api/v1/notifications")
 }
 
@@ -71,7 +71,7 @@ fn the_badge_counts_before_issues_shows_and_starts_again_for_a_new_hub(cx: &mut 
 
 /// Thirty notifications, newest first, which the service lists at most ten
 /// at a time, so a read of more follows its cursors.
-fn paged() -> Offline {
+pub(super) fn paged() -> Offline {
     offline_with(|request| {
         let (route, query) = request.path.split_once('?').unwrap_or((&request.path, ""));
         if request.method != "GET" || route != "/api/v1/notifications" {
@@ -142,7 +142,7 @@ fn a_scope_epoch_that_moved_alone_reads_the_rows_again_in_place(cx: &mut TestApp
 
 /// Opens the Inbox, loads all 30 rows and selects p-28. Returns how many
 /// list reads that took.
-fn all_loaded_and_p28_selected(
+pub(super) fn all_loaded_and_p28_selected(
     offline: &Offline,
     board: &Entity<Issues>,
     cx: &mut VisualTestContext,
@@ -156,7 +156,7 @@ fn all_loaded_and_p28_selected(
     listed(offline)
 }
 
-fn assert_kept(board: &Entity<Issues>, cx: &mut VisualTestContext) {
+pub(super) fn assert_kept(board: &Entity<Issues>, cx: &mut VisualTestContext) {
     cx.update(|_, cx| {
         let inbox = &board.read(cx).inbox;
         assert_eq!(inbox.rows.items().len(), 30);

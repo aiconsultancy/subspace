@@ -139,6 +139,10 @@ added here because the build needs it, with the reason. The Issues guide's
   its 200-row pages, keeps the service's order (newest first, then id) and
   the selection, and keeps what shows until it lands [S: API-backed view
   rule].
+- Coming back to the Inbox from another view reads every loaded page again
+  in place, as a hint does, and keeps the selection. A fresh Inbox, or one
+  whose filters changed before their first page landed, reads its first
+  page [S: keep the person's place].
 - Records are read for listed rows, the focused row's first; Refresh reads
   them all again, a hint those of new or changed rows, and a failed one is
   read again with the next page. A record that may have changed is read

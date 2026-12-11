@@ -210,6 +210,8 @@ impl Issues {
         let before = self.inbox.filter.clone();
         change(&mut self.inbox.filter);
         if self.inbox.filter != before {
+            // Not read for these filters yet: reopening reads their first page.
+            self.inbox.refreshed = None;
             self.inbox.scroll.scroll_to_item(0);
             self.read_inbox_page(PageRead::Start, cx);
         }

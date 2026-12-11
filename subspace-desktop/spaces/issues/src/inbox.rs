@@ -57,6 +57,7 @@ pub(crate) struct Inbox {
     actors_asked: bool,
     /// The update-stream hints counted at the last read.
     hints: Option<u64>,
+    /// When the list was last read for the current filters.
     pub(crate) refreshed: Option<Instant>,
     pub(crate) scroll: ScrollHandle,
     watch: Option<Task<()>>,
@@ -183,6 +184,17 @@ impl Inbox {
     }
 }
 
+/// Back in an Inbox already read for its filters, every loaded page is
+/// read again in place and the selection stays; a fresh Inbox, or one whose
+/// filters changed before their first page landed, reads its first page.
+fn reopened(inbox: &Inbox) -> PageRead {
+    if inbox.refreshed.is_some() {
+        PageRead::Follow
+    } else {
+        PageRead::Start
+    }
+}
+
 /// The reader's time, for day groups and row times.
 pub(crate) fn now() -> chrono::DateTime<chrono::FixedOffset> {
     chrono::Local::now().fixed_offset()
@@ -198,7 +210,7 @@ impl Issues {
         self.pane = Pane::Inbox;
         self.focus_list(window, cx);
         self.read_inbox_counts(cx);
-        self.read_inbox_page(PageRead::Start, cx);
+        self.read_inbox_page(reopened(&self.inbox), cx);
     }
 
     /// A new hub or scope, as after an account or organisation change,

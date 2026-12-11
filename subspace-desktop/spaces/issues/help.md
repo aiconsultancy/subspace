@@ -145,7 +145,8 @@ you mark or follow something, when issues or decisions change elsewhere or
 the connection comes back, and every few minutes while **Load and refresh
 Spaces automatically** is on in Settings. The Issues tab's badge
 keeps up even before you first open Issues, and follows a new sign-in.
-Reading again keeps every page you loaded and your selection.
+Reading again keeps every page you loaded and your selection, and so does
+coming back to the Inbox from another view.
 Notifications are not added to app-wide Search.
 
 ## Toolbar and filters

@@ -42,7 +42,8 @@ See the [intent](intent.md), [spec](spec.md) and [tasks](tasks.md). Back to
   beside it in `inbox/watch.rs`.
 - Headless board tests in `spaces/issues/src/tests/inbox.rs`,
   `inbox_sync.rs`, `inbox_keys.rs`, `inbox_missing.rs`, `inbox_records.rs`,
-  `inbox_palette.rs` and `inbox_refresh.rs` run against a synthetic API:
+  `inbox_palette.rs`, `inbox_place.rs` and `inbox_refresh.rs` run against a
+  synthetic API:
   - rows under days, and the badge counting important unread items;
   - the badge before Issues first shows, and starting again for a new hub;
   - a click selecting, reading and keeping the row in Unread;
@@ -51,6 +52,9 @@ See the [intent](intent.md), [spec](spec.md) and [tasks](tasks.md). Back to
     marking more than it found;
   - a refresh keeping every loaded page and the selection in them, and a
     scope epoch that moved alone reading them again in place;
+  - coming back from another view keeping every loaded page and the
+    selection, and reading only the first page when the filters changed
+    before it landed;
   - a decision record read again after a failure, and opening it saying so;
   - every record read again after a gap in the update stream, and again
     after that read fails, while the notifications stay the same;
