@@ -34,15 +34,9 @@ import type {
   EarlierApproval,
   RevisionInsert,
 } from "./contract";
-import {
-  changeDecisionWith,
-  createDecisionWith,
-  type DecisionChangeArgs,
-  type NewDecisionInput,
-  queueDocumentApprovalWith,
-  relaySlackAnswerWith,
-  supersedePendingApprovalsWith,
-} from "./policy";
+import { changeDecisionWith, type DecisionChangeArgs, relaySlackAnswerWith } from "./policy";
+import { createDecisionWith, type NewDecisionInput, queueDocumentApprovalWith } from "./creation";
+import { supersedePendingApprovalsWith } from "./supersession";
 
 // SQLite stores canonical lower-case UUID text, which its CHECK constraints enforce. Inputs keep
 // the case the client sent, as PostgreSQL's UUID type compares them.

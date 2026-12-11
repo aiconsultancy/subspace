@@ -41,11 +41,10 @@ import type { EarlierApproval } from "./stores/decision-writes/contract";
 import {
   type CallerAnswerRoute,
   changeDecisionWith,
-  createDecisionWith,
   type DecisionChangeArgs,
-  queueDocumentApprovalWith,
-  supersedePendingApprovalsWith,
 } from "./stores/decision-writes/policy";
+import { createDecisionWith, queueDocumentApprovalWith } from "./stores/decision-writes/creation";
+import { supersedePendingApprovalsWith } from "./stores/decision-writes/supersession";
 import { changeAnswerWith } from "./stores/decision-writes/change-answer";
 import type { AnswerChangeItem } from "./stores/decision-reads/answer-history";
 import { decisionWritesPostgres } from "./stores/decision-writes/postgres";

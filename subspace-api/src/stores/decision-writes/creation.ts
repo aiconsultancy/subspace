@@ -7,19 +7,15 @@ import { problem } from "../../problems";
 import { isUuid, today } from "../../validation";
 import { currentApprovalDocument } from "../decision-access/policy";
 import type { DecisionWriteStore, ProjectRow } from "./contract";
+import { auditDecision, saveRevision } from "./revisions";
+import { chatExpiry, statusFields } from "./answer-fields";
 import {
-  auditDecision,
-  chatExpiry,
   notifyDecision,
-  predecessor,
   primaryIssueForProposal,
   replaceIssueLinks,
-  saveRevision,
-  statusFields,
-  supersede,
-  supersedePendingApprovalsWith,
   validateAssignee,
-} from "./shared";
+} from "./proposal-routing";
+import { predecessor, supersede, supersedePendingApprovalsWith } from "./supersession";
 
 export type NewDecisionInput = typeof NewDecision.Type;
 

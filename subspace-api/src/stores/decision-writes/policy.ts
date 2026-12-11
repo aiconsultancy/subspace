@@ -16,21 +16,16 @@ import {
 } from "../decision-access/policy";
 import { decisionNotFound, type DecisionRecord } from "../decision-reads/contract";
 import type { DecisionWriteStore } from "./contract";
+import { auditDecision, saveRevision } from "./revisions";
+import { chatExpiry, statusFields } from "./answer-fields";
 import {
-  auditDecision,
-  chatExpiry,
   notifyDecision,
-  predecessor,
   primaryIssueForProposal,
   replaceIssueLinks,
-  saveRevision,
-  statusFields,
-  supersede,
   validateAssignee,
-} from "./shared";
+} from "./proposal-routing";
+import { predecessor, supersede } from "./supersession";
 
-export { createDecisionWith, queueDocumentApprovalWith, type NewDecisionInput } from "./creation";
-export { supersedePendingApprovalsWith } from "./shared";
 export type DecisionChange = typeof DecisionEdit.Type | typeof StatusChange.Type;
 
 /** The routes a caller of `changeDecisionWith` states. The Slack relay has its own entry point. */

@@ -16,7 +16,9 @@ import {
 } from "../decision-access/policy";
 import { decisionNotFound, type DecisionRecord } from "../decision-reads/contract";
 import type { DecisionWriteStore } from "./contract";
-import { auditDecision, predecessor, saveRevision, statusFields, supersede } from "./shared";
+import { auditDecision, saveRevision } from "./revisions";
+import { predecessor, supersede, restoreSuperseded } from "./supersession";
+import { statusFields } from "./answer-fields";
 
 function clearRevisionNotes(choices: DecisionRecord["choices"]) {
   if (!choices) return null;
@@ -95,11 +97,6 @@ export function changeAnswerWith(
       status === "accepted" && prior.status === "rejected"
         ? yield* predecessor(store, actor, project.id, prior.supersedesId, id)
         : null;
-    const restore =
-      status !== "accepted" && prior.status === "accepted" && prior.supersedesId
-        ? (yield* store.decision(prior.supersedesId, project.id))?.decision
-        : undefined;
-
     yield* saveRevision(store, actor, id, [], true);
     yield* store.updateDecision(id, {
       status,
@@ -117,19 +114,8 @@ export function changeAnswerWith(
       version: prior.version + 1,
     });
     if (target) yield* supersede(store, actor, target, id);
-    if (restore?.status === "superseded" && restore.supersededById === id) {
-      yield* saveRevision(store, actor, restore.id, [], true);
-      yield* store.updateDecision(restore.id, {
-        status: "accepted",
-        supersededById: null,
-        version: restore.version + 1,
-      });
-      const restored = yield* saveRevision(store, actor, restore.id, ["status", "supersededById"]);
-      yield* auditDecision(store, restored, "decisionStatusChanged", {
-        before: "superseded",
-        after: "accepted",
-      });
-    }
+    if (fromStatus === "accepted" && status !== "accepted")
+      yield* restoreSuperseded(store, actor, prior);
     yield* store.insertAnswerChange({
       decisionId: id,
       fromStatus,

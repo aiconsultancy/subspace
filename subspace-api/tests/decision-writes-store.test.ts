@@ -26,10 +26,12 @@ import {
   type DecisionChange,
   type DecisionChangeArgs,
   changeDecisionWith,
+} from "../src/stores/decision-writes/policy";
+import {
   createDecisionWith,
   type NewDecisionInput,
   queueDocumentApprovalWith,
-} from "../src/stores/decision-writes/policy";
+} from "../src/stores/decision-writes/creation";
 import { decisionWritesSqlite } from "../src/stores/decision-writes/sqlite";
 import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
