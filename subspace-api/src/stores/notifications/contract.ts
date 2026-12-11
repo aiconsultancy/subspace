@@ -1,5 +1,7 @@
 import { Context, type Effect } from "effect";
 import type { SqlError } from "effect/sql/SqlError";
+import type { NotificationFrom } from "../../notification-types";
+import type { InboxCursorAnchor } from "../../paging";
 import type { issueNotifications, issues, users } from "../../schema";
 import type { AuditActor, AuditFields } from "../audit/contract";
 import type { InitiativeFailure, InitiativePolicy } from "../initiative-access/policy";
@@ -10,13 +12,11 @@ export type NotificationStoreError = InitiativeFailure;
 type Query<A> = Effect.Effect<A, NotificationStoreError>;
 
 export type NotificationType = (typeof issueNotifications.$inferSelect)["type"];
-export type NotificationFrom = "people" | "agents";
 export type NotificationFilters = {
   types?: readonly NotificationType[];
   from?: NotificationFrom;
   important?: boolean;
 };
-export type NotificationAnchor = { createdAt: Date; id: string };
 export type NotificationRow = typeof issueNotifications.$inferSelect & {
   actorKind: "human" | "agent" | null;
 };
@@ -34,7 +34,7 @@ export type NotificationReads = {
     policy: InitiativePolicy | null,
     filters: NotificationFilters & { unreadOnly?: boolean },
     limit: number,
-    after?: NotificationAnchor,
+    after?: InboxCursorAnchor,
   ) => Query<readonly NotificationRow[]>;
   readonly unreadCounts: (
     actor: AuditActor,

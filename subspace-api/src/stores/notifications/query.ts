@@ -15,16 +15,16 @@ import {
 } from "drizzle-orm";
 import { Effect } from "effect";
 import type * as sqlite from "../../db/sqlite-schema";
+import {
+  importantNotificationTypes,
+  notificationFromValues,
+  type NotificationFrom,
+} from "../../notification-types";
+import type { InboxCursorAnchor } from "../../paging";
 import type * as postgres from "../../schema";
 import type { AuditActor } from "../audit/contract";
 import type { InitiativePolicy } from "../initiative-access/policy";
-import type {
-  NotificationAnchor,
-  NotificationFilters,
-  NotificationFrom,
-  NotificationRow,
-  NotificationType,
-} from "./contract";
+import type { NotificationFilters, NotificationRow, NotificationType } from "./contract";
 
 type Inbox = typeof postgres.issueNotifications | typeof sqlite.issueNotifications;
 type Users = typeof postgres.users | typeof sqlite.users;
@@ -57,7 +57,9 @@ export function inboxQueries(
     from ${users}
     where ${users.organisationId} = ${inbox.organisationId} and ${users.id} = ${inbox.actorUserId}
   )`;
-  const from = sql<NotificationFrom>`case when ${actorKind} = 'human' then 'people' else 'agents' end`;
+  const [people, agents] = notificationFromValues;
+  const from =
+    sql<NotificationFrom>`case when ${actorKind} = 'human' then ${people} else ${agents} end`.inlineParams();
   const type = sql<NotificationType>`${inbox.type}`;
   const matches = (
     actor: AuditActor,
@@ -68,14 +70,14 @@ export function inboxQueries(
     and(
       visible(actor, policy),
       unreadOnly ? isNull(inbox.readAt) : undefined,
-      filters.types?.length ? inArray(inbox.type, [...new Set(filters.types)]) : undefined,
+      filters.types ? inArray(inbox.type, filters.types) : undefined,
       filters.from ? eq(from, filters.from) : undefined,
       filters.important
-        ? or(inArray(inbox.type, ["mentioned", "issueAssigned"]), eq(actorKind, "human"))
+        ? or(inArray(inbox.type, importantNotificationTypes), eq(actorKind, "human"))
         : undefined,
     );
 
-  const after = (anchor: NotificationAnchor) => {
+  const after = (anchor: InboxCursorAnchor) => {
     const time = sql.param(anchor.createdAt, inbox.createdAt);
     return or(lt(milliseconds, time), and(eq(milliseconds, time), gt(inbox.id, anchor.id)));
   };
