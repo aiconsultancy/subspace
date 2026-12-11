@@ -6,6 +6,7 @@ mod comments;
 mod issues;
 mod list;
 mod page;
+mod wrapping;
 
 use std::cell::RefCell;
 use std::rc::Rc;
