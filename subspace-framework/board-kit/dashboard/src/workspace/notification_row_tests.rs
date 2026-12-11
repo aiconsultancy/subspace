@@ -1,7 +1,7 @@
 //! Notification rows: list items that say which is selected, a click that
 //! reaches the board, a check box that chooses without the row's click, a
 //! menu that selects without the click, and a group heading that folds by
-//! pointer or keyboard.
+//! pointer or keyboard and takes focus only from the keyboard.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -118,8 +118,16 @@ fn the_heading_is_a_disclosure_that_folds_on_a_click_enter_or_space(cx: &mut Tes
         assert_eq!(heading.role(), Some(Role::Button));
         assert_eq!(heading.label(), Some("Today, 2, folded"));
         assert_eq!(heading.expanded(), Some(false));
-        // The click also gives it focus, for the keys.
         window.click("group-today", cx);
+        assert_eq!(
+            window.find("group-today").focused(),
+            Some(false),
+            "a click leaves the focus where it was"
+        );
+        // Tab brings the focus here, for the keys.
+        window.focus_next(cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("group-today").focused(), Some(true));
     });
     cx.update(|window, cx| {
         for key in ["enter", "space", "shift-enter"] {

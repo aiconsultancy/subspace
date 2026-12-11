@@ -1,7 +1,8 @@
 //! The heading of a group of notifications, such as *Today*: a chevron that
 //! says whether it is folded, its name and how many it holds. It is a
 //! disclosure: a click, or Enter or Space while it has focus, folds or
-//! unfolds it.
+//! unfolds it. A click leaves the keyboard focus where it was, as a
+//! navigator row's does; Tab brings it here.
 
 use std::rc::Rc;
 
@@ -9,8 +10,9 @@ use gpui_kit::component::{Icon, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, TestSupportExt as _, Window, div, px, transparent_black,
+    MouseButton, ParentElement as _, RenderOnce, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, px,
+    transparent_black,
 };
 use subspace_lucide::IconName;
 
@@ -118,6 +120,7 @@ impl RenderOnce for NotificationGroup {
             .id(id)
             .test_support()
             .track_focus(&focus)
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .role(Role::Button)
             .aria_label(self.label())
             .aria_expanded(!self.folded)
