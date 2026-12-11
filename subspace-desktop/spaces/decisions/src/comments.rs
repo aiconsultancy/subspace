@@ -218,6 +218,8 @@ pub(crate) struct Comments {
     /// When the first page of comments last landed.
     pub(crate) read_at: Option<Instant>,
     _read: Option<Task<()>>,
+    /// Load more comments, apart from a refresh's first page.
+    _page: Option<Task<()>>,
     _more: HashMap<String, Task<()>>,
     _write: Option<Task<()>>,
 }
@@ -245,6 +247,7 @@ impl Comments {
             reads: 0,
             read_at: None,
             _read: None,
+            _page: None,
             _more: HashMap::new(),
             _write: None,
         }

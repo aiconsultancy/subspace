@@ -49,10 +49,6 @@ pub(super) fn confirm(
             .w_full()
             .min_w_0()
             .gap_2()
-            .p_3()
-            .border_1()
-            .border_color(tokens.line)
-            .rounded(tokens.surface_radius)
             .child(div().w_full().min_w_0().child(ASK))
             .children(notice)
             .child(buttons(id, sending, cx))
@@ -69,8 +65,8 @@ fn buttons(id: &str, sending: bool, cx: &mut Context<Decisions>) -> AnyElement {
         .child(
             action_button(
                 SharedString::from(format!("decisions-comment-delete-cancel:{id}")),
-                Intent::Neutral,
-                None,
+                Intent::Quiet,
+                Some(IconName::Undo2),
                 "Keep comment",
             )
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.ask_delete(None, cx))),

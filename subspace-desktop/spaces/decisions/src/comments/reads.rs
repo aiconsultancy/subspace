@@ -64,6 +64,8 @@ impl Decisions {
             return;
         };
         comments.reads = comments.reads.wrapping_add(1);
+        // A later page read for the previous first page no longer fits.
+        comments._page = None;
         let number = comments.reads;
         let read = Read::Roots {
             decision: comments.decision.clone(),
@@ -103,7 +105,7 @@ impl Decisions {
         let service = self.comment_service.read.clone();
         let lease = self.lease.clone();
         let task = cx.background_spawn(async move { service(&read, lease.as_ref()) });
-        comments._read = Some(cx.spawn(async move |this, cx| {
+        comments._page = Some(cx.spawn(async move |this, cx| {
             let result = task.await;
             _ = this.update(cx, |this, cx| this.land_roots(number, false, result, cx));
         }));
