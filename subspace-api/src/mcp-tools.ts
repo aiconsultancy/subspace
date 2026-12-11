@@ -121,6 +121,7 @@ import {
 import { Add, Edit, Reorder, add, edit, list, reorder } from "./todos";
 import { Line, PageQuery, Ref, Uuid } from "./validation";
 import { listPullRequests, repoList, SetRepos, setRepos } from "./github";
+import { fleetRepositories } from "./fleet-repositories";
 import { changeView, EditView, getView, listViews, NewView } from "./views";
 import {
   addCycleIssues,
@@ -542,6 +543,12 @@ export const mcpTools = {
     true,
     Schema.Struct({ reference: FleetRef }),
     (member, { reference }) => getFleet(member, reference),
+  ),
+  subspace_list_fleet_repositories: tool(
+    "List the repositories a fleet works on, by fleet ID or slug: those its unarchived initiatives list or their unarchived projects link, each with those initiatives and projects. For the fleet's agents and organisation administrators.",
+    true,
+    Schema.Struct({ reference: FleetRef, ...PageQuery }),
+    (member, { reference, ...query }) => fleetRepositories(member, reference, query),
   ),
   subspace_create_fleet: tool(
     "Create a fleet. Requires a human administrator.",

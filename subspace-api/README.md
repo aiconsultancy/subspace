@@ -2443,6 +2443,16 @@ fleet can read the paginated log at `GET /api/v1/fleets/{fleetId}/activity`, wit
 optional `kind`, `outcome` and `subject` filters. Events use a client-supplied
 UUID so the same report can be sent again without adding a duplicate.
 
+A fleet's officers find every repository their fleet works on at
+`GET /api/v1/fleets/{reference}/repositories`, by fleet ID or slug, or with the
+MCP tool `subspace_list_fleet_repositories`. A repository counts when one of
+the fleet's initiatives lists it or one of their unarchived projects links it.
+An initiative is the fleet's when the fleet is in its nearest nonempty set of
+fleet assignments, and archived initiatives and everything below them are left
+out. Each repository comes once, in name order, with those initiatives and
+projects. The list ignores the checkout setting. The fleet's agents and
+organisation administrators can read it.
+
 ```sh
 bun install --frozen-lockfile
 bun run typecheck
