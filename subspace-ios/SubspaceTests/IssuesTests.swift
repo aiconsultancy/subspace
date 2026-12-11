@@ -1186,4 +1186,32 @@ final class IssuesTests: XCTestCase {
         XCTAssertNil(viewModel.selectedIssueID)
         XCTAssertEqual(viewModel.status, .failed(.forbidden))
     }
+
+    func testFilteredProjectRevokedResetsScopeAndEvictsBeforeListIssues() async {
+        let service = DelayedListService()
+        let viewModel = IssuesListViewModel(service: service, tab: .all)
+        await viewModel.selectProjectScope(.project("DEMO"))
+        XCTAssertEqual(viewModel.filters.projectScope, .project("DEMO"))
+        XCTAssertTrue(viewModel.allLoadedItems.contains { $0.projectKey == "DEMO" })
+
+        viewModel.selectedIssueID = "issue-sub-101"
+        let detailVM = viewModel.detailViewModel(for: "issue-sub-101")
+        await detailVM.load()
+        XCTAssertNotNil(viewModel.cachedDetail(for: "issue-sub-101"))
+
+        service.excludeProject("project-sub")
+        service.base.setNextListFailure(.network)
+        await viewModel.handleLiveEvent(.accessChanged)
+
+        XCTAssertEqual(viewModel.filters.projectScope, .allProjects)
+        XCTAssertFalse(viewModel.allLoadedItems.contains { $0.projectKey == "DEMO" })
+        XCTAssertNil(viewModel.cachedDetail(for: "issue-sub-101"))
+        XCTAssertNil(viewModel.selectedIssueID)
+        XCTAssertNil(detailVM.detail)
+        XCTAssertEqual(detailVM.status, .failed(.forbidden))
+
+        await viewModel.load()
+        XCTAssertEqual(viewModel.filters.projectScope, .allProjects)
+        XCTAssertEqual(viewModel.allLoadedItems.map(\.identifier), ["SAMPLE-20"])
+    }
 }

@@ -176,7 +176,7 @@ public final class IssuesListViewModel {
         listRevision += 1
         let revision = listRevision
         let requestedTab = tab
-        let requestedFilters = filters
+        var requestedFilters = filters
         status = .loading
         do {
             let catalogue = try await service.catalogue()
@@ -184,6 +184,15 @@ public final class IssuesListViewModel {
             projects = catalogue.projects
             assignees = catalogue.assignees
             currentUser = catalogue.currentUser
+            let allowedProjectIDs = Set(catalogue.projects.map(\.id))
+            let allowedProjectKeys = Set(catalogue.projects.map(\.key))
+            if case .project(let key) = requestedFilters.projectScope,
+                !allowedProjectKeys.contains(key)
+            {
+                requestedFilters.projectScope = .allProjects
+                filters.projectScope = .allProjects
+            }
+            evictDisallowedProjects(allowedProjectIDs: allowedProjectIDs)
             let response = try await service.listIssues(tab: requestedTab, filters: requestedFilters)
             guard revision == listRevision else { return }
             groups = response.groups
@@ -556,6 +565,38 @@ public final class IssuesListViewModel {
                 removeRow(at: rowIndex, inGroupAt: groupIndex)
                 return
             }
+        }
+    }
+
+    private func evictDisallowedProjects(allowedProjectIDs: Set<String>) {
+        for groupIndex in groups.indices.reversed() {
+            var removedCount = 0
+            groups[groupIndex].rows.removeAll { row in
+                let shouldRemove = !allowedProjectIDs.contains(row.projectId)
+                if shouldRemove { removedCount += 1 }
+                return shouldRemove
+            }
+            if let currentTotal = groups[groupIndex].total {
+                groups[groupIndex].total = max(0, currentTotal - removedCount)
+            }
+            if groups[groupIndex].rows.isEmpty && groups[groupIndex].more == .none {
+                groups.remove(at: groupIndex)
+            }
+        }
+        quickJumpRemoteMatches?.removeAll { !allowedProjectIDs.contains($0.projectId) }
+        for (id, model) in detailViewModelsById
+        where model.detail.map({ !allowedProjectIDs.contains($0.fields.projectId) }) == true {
+            model.invalidateAccess()
+            detailViewModelsById.removeValue(forKey: id)
+            cachedDetailsById.removeValue(forKey: id)
+            if selectedIssueID == id { selectedIssueID = nil }
+            if activeDetailViewModelStorage?.issueId == id { activeDetailViewModelStorage = nil }
+        }
+        for (id, detail) in cachedDetailsById where !allowedProjectIDs.contains(detail.fields.projectId) {
+            cachedDetailsById.removeValue(forKey: id)
+            detailViewModelsById.removeValue(forKey: id)?.invalidateAccess()
+            if selectedIssueID == id { selectedIssueID = nil }
+            if activeDetailViewModelStorage?.issueId == id { activeDetailViewModelStorage = nil }
         }
     }
 
