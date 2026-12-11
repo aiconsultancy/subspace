@@ -14,12 +14,14 @@ private final class DelayedListService: IssuesService, @unchecked Sendable {
     private var pending: CheckedContinuation<Void, Never>?
     private var excludedProjectID: String?
     private var shouldDelayRead = false
+    private var shouldDelayNextList = false
     private var pendingRead: CheckedContinuation<Void, Never>?
     private var listCalls = 0
     private var readCalls = 0
     private var cancelList = false
     var isWaiting: Bool { lock.withLock { pending != nil } }
     func excludeProject(_ id: String) { lock.withLock { excludedProjectID = id } }
+    func delayNextList() { lock.withLock { shouldDelayNextList = true } }
     func delayNextRead() { lock.withLock { shouldDelayRead = true } }
     func cancelNextList() { lock.withLock { cancelList = true } }
     var isReadWaiting: Bool { lock.withLock { pendingRead != nil } }
@@ -61,11 +63,17 @@ private final class DelayedListService: IssuesService, @unchecked Sendable {
             return value
         }
         if cancelled { throw CancellationError() }
-        if filters.searchQuery == "DEMO-13" {
+        let shouldWait = lock.withLock {
+            let value = shouldDelayNextList
+            shouldDelayNextList = false
+            return value
+        }
+        if shouldWait || filters.searchQuery == "DEMO-13" {
             await withCheckedContinuation { continuation in
                 lock.withLock { pending = continuation }
             }
         }
+        try Task.checkCancellation()
         let response = try await base.listIssues(tab: tab, filters: filters)
         let excluded = lock.withLock { excludedProjectID }
         guard let excluded else { return response }
@@ -1301,5 +1309,43 @@ final class IssuesTests: XCTestCase {
         XCTAssertTrue(detailVM.assignees.isEmpty)
         XCTAssertNil(detailVM.detail)
         XCTAssertEqual(detailVM.status, .failed(.forbidden))
+    }
+
+    func testAccessChangedReloadReconcilesEvenWhenLiveStreamTaskIsCancelled() async {
+        let service = DelayedListService()
+        let viewModel = IssuesListViewModel(service: service, tab: .active)
+        await viewModel.load()
+        let initialProjectKeys = viewModel.projects.map(\.key).sorted()
+
+        let detailVM = viewModel.detailViewModel(for: "issue-sub-101")
+        await detailVM.load()
+        XCTAssertNotNil(viewModel.cachedDetail(for: "issue-sub-101"))
+
+        let streamTask = Task { await viewModel.observeLiveUpdates() }
+        await Task.yield()
+
+        service.excludeProject("project-flt")
+        service.delayNextList()
+        service.base.setNextReadFailure(.forbidden)
+        service.base.emitAccessChanged()
+
+        while !service.isWaiting {
+            await Task.yield()
+        }
+        XCTAssertNotEqual(viewModel.projects.map(\.key).sorted(), initialProjectKeys)
+
+        // Simulate SwiftUI cancelling .task(id: liveTaskKey) when projects changed.
+        streamTask.cancel()
+        service.release()
+        await streamTask.value
+
+        while viewModel.status == .loading {
+            await Task.yield()
+        }
+
+        XCTAssertNil(viewModel.cachedDetail(for: "issue-sub-101"))
+        XCTAssertNil(detailVM.detail)
+        XCTAssertEqual(detailVM.status, .failed(.forbidden))
+        XCTAssertEqual(viewModel.status, .idle)
     }
 }

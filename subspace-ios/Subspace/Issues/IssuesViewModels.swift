@@ -77,6 +77,7 @@ public final class IssuesListViewModel {
     private var displayedFilters: IssueFilters?
     private var searchTask: Task<Void, Never>?
     private var quickJumpTask: Task<Void, Never>?
+    private var liveReloadTask: Task<Void, Never>?
     private var liveReads: [String: Task<IssueDetail, Error>] = [:]
 
     public init(
@@ -378,12 +379,24 @@ public final class IssuesListViewModel {
             liveReads.removeAll()
             quickJumpRemoteMatches = nil
             for model in detailViewModelsById.values { model.invalidatePendingAccess() }
-            await load()
-        case .resyncRequired:
-            await load()
-            if let active = activeDetailViewModelStorage {
-                await active.load()
+            liveReloadTask?.cancel()
+            let reloadTask = Task { [weak self] in
+                guard let self else { return }
+                await self.load()
             }
+            liveReloadTask = reloadTask
+            await reloadTask.value
+        case .resyncRequired:
+            liveReloadTask?.cancel()
+            let reloadTask = Task { [weak self] in
+                guard let self else { return }
+                await self.load()
+                if let active = self.activeDetailViewModelStorage {
+                    await active.load()
+                }
+            }
+            liveReloadTask = reloadTask
+            await reloadTask.value
         case .issueChanged(let changed):
             let generation = accessGeneration
             let existing = liveReads[changed.issueId]
@@ -737,6 +750,8 @@ public final class IssuesListViewModel {
         searchTask = nil
         quickJumpTask?.cancel()
         quickJumpTask = nil
+        liveReloadTask?.cancel()
+        liveReloadTask = nil
         for task in liveReads.values { task.cancel() }
         liveReads.removeAll()
         groups = []
