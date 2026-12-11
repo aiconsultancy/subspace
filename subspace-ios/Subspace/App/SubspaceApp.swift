@@ -34,10 +34,7 @@ struct SubspaceApp: App {
                 environment.liveChannels?.update(identity: identity)
             }
             .onChange(of: scenePhase) { _, phase in
-                environment.liveChannels?.scenePhaseChanged(phase)
-                if foregroundReturn.record(phase) {
-                    environment.lifecycle.foregroundReturned()
-                }
+                environment.lifecycle.scenePhaseChanged(phase, returnedToForeground: foregroundReturn.record(phase))
             }
             .onOpenURL { url in
                 Task {

@@ -165,6 +165,9 @@ final class PairingModel {
     /// The identity check in flight, shared by every request made while it runs.
     var identityCheck: Task<Void, Never>?
     var identityCheckRequestedAgain = false
+    /// Runs on the main actor after every identity check, whatever started it, so that Channels
+    /// follows a wipe at once rather than when SwiftUI next delivers a change (REQ-09).
+    var onIdentityCheckFinished: (@MainActor () -> Void)?
 
     /// The one attempt allowed to change pairing state; reserved before its first `await`.
     private var activeAttempt: UUID?

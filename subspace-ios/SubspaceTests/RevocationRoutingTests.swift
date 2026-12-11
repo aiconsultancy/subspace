@@ -119,24 +119,151 @@ final class RevocationRoutingTests: XCTestCase {
     }
 
     func testARevocationFoundByTheCheckStopsChannels() async throws {
+        let gate = TestGate()
         let service = FakePairingService()
         service.defaultCheckOutcome = .deviceRevoked(apiDate: nil)
+        service.onCheckIdentity = { await gate.wait() }
         let model = pairingTestModel(
             service: service,
             store: InMemoryPairingIdentityStore(confirmedIdentity: pairingTestConfirmed())
         )
+        let core = FakeChannelsCore()
         let live = LiveChannels(dependencies: .init(
             makeAccount: { _ in LiveChannelsTests.Account() },
+            makeClient: { core },
+            connectionID: { "0123456789abcdef" }
+        ))
+        let lifecycle = IdentityLifecycle(pairingModel: model, liveChannels: live)
+
+        let launching = Task { await lifecycle.launch() }
+        await gate.waitForArrival()
+        XCTAssertNotNil(live.service, "Channels runs while the check waits")
+
+        await gate.open()
+        await launching.value
+
+        XCTAssertNil(model.confirmedIdentity)
+        XCTAssertNil(live.service)
+        XCTAssertTrue(core.calls.contains("shutdown"))
+    }
+
+    func testABackgroundedWipeDoesNotReconnectOnReturn() async throws {
+        let gate = TestGate()
+        let service = FakePairingService()
+        service.defaultCheckOutcome = .deviceRevoked(apiDate: nil)
+        service.onCheckIdentity = { await gate.wait() }
+        let model = pairingTestModel(
+            service: service,
+            store: InMemoryPairingIdentityStore(confirmedIdentity: pairingTestConfirmed())
+        )
+        let core = FakeChannelsCore()
+        let account = LiveChannelsTests.Account()
+        account.servers = [
+            CoreIrcServer(
+                networkId: "@account.a.one", name: "One", endpoint: "ircs://one.example.com:6697",
+                host: "one.example.com", port: 6697, tls: true
+            ),
+        ]
+        let live = LiveChannels(dependencies: .init(
+            makeAccount: { _ in account }, makeClient: { core }, connectionID: { "0123456789abcdef" }
+        ))
+        let lifecycle = IdentityLifecycle(pairingModel: model, liveChannels: live)
+
+        let launching = Task { await lifecycle.launch() }
+        await gate.waitForArrival()
+        for _ in 0..<100 where core.configured.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        lifecycle.scenePhaseChanged(.background, returnedToForeground: false)
+        await gate.open()
+        await launching.value
+        XCTAssertNil(live.service)
+
+        let callsBeforeReturn = core.calls.count
+        await lifecycle.scenePhaseChanged(.active, returnedToForeground: true)?.value
+
+        XCTAssertFalse(core.calls.dropFirst(callsBeforeReturn).contains { $0.hasPrefix("connect") })
+    }
+
+    func testAForegroundReturnAfterAWipeStartsNoChannels() async throws {
+        let store = InMemoryPairingIdentityStore()
+        let model = pairingTestModel(service: FakePairingService(), store: store)
+        var accountsMade = 0
+        let live = LiveChannels(dependencies: .init(
+            makeAccount: { _ in
+                accountsMade += 1
+                return LiveChannelsTests.Account()
+            },
             makeClient: { FakeChannelsCore() },
             connectionID: { "0123456789abcdef" }
         ))
         let lifecycle = IdentityLifecycle(pairingModel: model, liveChannels: live)
 
-        await lifecycle.launch()
-        lifecycle.syncChannels()
+        await lifecycle.scenePhaseChanged(.active, returnedToForeground: true)?.value
 
-        XCTAssertNil(model.confirmedIdentity)
+        XCTAssertEqual(accountsMade, 0)
         XCTAssertNil(live.service)
+    }
+
+    func testLoginReportsARevocation() async throws {
+        final class LoginRevokedAccount: ChannelsAccount, @unchecked Sendable {
+            func servers(memberID: String) async throws -> [CoreIrcServer] {
+                [CoreIrcServer(
+                    networkId: "@account.a.one", name: "One", endpoint: "ircs://one.example.com:6697",
+                    host: "one.example.com", port: 6697, tls: true
+                )]
+            }
+
+            func login(endpoint: String) async throws -> ManagedIrcLogin {
+                throw ServiceError.DeviceRevoked
+            }
+
+            func forget(endpoint: String) {}
+        }
+        var reports = 0
+        let live = LiveChannels(
+            dependencies: .init(
+                makeAccount: { _ in LoginRevokedAccount() },
+                makeClient: { FakeChannelsCore() },
+                connectionID: { "0123456789abcdef" },
+                retryDelay: .seconds(60)
+            ),
+            onDeviceRevokedSignal: { reports += 1 }
+        )
+
+        live.update(identity: pairingTestConfirmed())
+        for _ in 0..<100 where reports == 0 { try await Task.sleep(for: .milliseconds(20)) }
+        live.update(identity: nil)
+
+        XCTAssertEqual(reports, 1)
+    }
+
+    func testOfflineDoesNotReportARevocation() async throws {
+        final class OfflineAccount: ChannelsAccount, @unchecked Sendable {
+            func servers(memberID: String) async throws -> [CoreIrcServer] {
+                throw ServiceError.Offline
+            }
+
+            func login(endpoint: String) async throws -> ManagedIrcLogin {
+                throw ServiceError.Offline
+            }
+
+            func forget(endpoint: String) {}
+        }
+        var reports = 0
+        let live = LiveChannels(
+            dependencies: .init(
+                makeAccount: { _ in OfflineAccount() },
+                makeClient: { FakeChannelsCore() },
+                connectionID: { "0123456789abcdef" },
+                retryDelay: .seconds(60)
+            ),
+            onDeviceRevokedSignal: { reports += 1 }
+        )
+
+        live.update(identity: pairingTestConfirmed())
+        try await Task.sleep(for: .milliseconds(200))
+        live.update(identity: nil)
+
+        XCTAssertEqual(reports, 0)
     }
 
     func testAForegroundReturnRunsTheIdentityCheck() async throws {
@@ -147,7 +274,7 @@ final class RevocationRoutingTests: XCTestCase {
         )
         let lifecycle = IdentityLifecycle(pairingModel: model, liveChannels: nil)
 
-        await lifecycle.foregroundReturned().value
+        await lifecycle.scenePhaseChanged(.active, returnedToForeground: true)?.value
 
         XCTAssertEqual(service.checkedKeyReferences, ["confirmed-key"])
     }
