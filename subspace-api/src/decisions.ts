@@ -2,7 +2,13 @@ import { ApprovalProgress } from "./human-approval-rules";
 import { Effect, Schema, SchemaGetter } from "effect";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import { ChatAnswerSource, ChoiceResolutionFields, DecisionChoices } from "./decision-choices";
-import { notesLimit } from "./decision-constants";
+import {
+  AnswerChange,
+  AnswerHistory,
+  AnswerNotes,
+  ApprovalRuleVersion,
+  DecisionMember,
+} from "./decision-answer-contract";
 import { AnswerProvenance, withoutQuotedEvidence } from "./decision-provenance";
 import { onBackend } from "./db/selected";
 import { sqliteReadSnapshot } from "./db/sqlite";
@@ -40,9 +46,12 @@ import {
   queueDocumentApprovalWith,
   supersedePendingApprovalsWith,
 } from "./stores/decision-writes/policy";
+import { changeAnswerWith } from "./stores/decision-writes/change-answer";
+import type { AnswerChangeItem } from "./stores/decision-reads/answer-history";
 import { decisionWritesPostgres } from "./stores/decision-writes/postgres";
 import {
   changeDecisionSqlite,
+  decisionWritesSqlite,
   createDecisionSqlite,
   queueDocumentApprovalSqlite,
   supersedePendingApprovalsSqlite,
@@ -84,12 +93,6 @@ const DecisionSummary = Schema.Struct({
   title: Line(200),
   status: Status,
 });
-const DecisionMember = Schema.Struct({
-  userId: Uuid,
-  displayName: Line(120),
-  available: Schema.Boolean,
-  kind: Maker,
-});
 const Decision = Schema.Struct({
   id: Uuid,
   identifier: DecisionIdentifier,
@@ -98,6 +101,7 @@ const Decision = Schema.Struct({
   requiredApprover: Schema.optional(Schema.NullOr(DecisionMember)),
   hasChoices: Schema.optional(Schema.Boolean),
   canAnswer: Schema.Boolean,
+  canChangeAnswer: Schema.Boolean,
   canReassign: Schema.optional(Schema.Boolean),
   canWithdraw: Schema.optional(Schema.Boolean),
   assigneeId: Schema.optional(Schema.NullOr(Uuid)),
@@ -125,6 +129,7 @@ const Decision = Schema.Struct({
   updatedAt: Timestamp,
 }).annotate({ identifier: "Decision" });
 const Detail = Schema.Struct({
+  answerChanges: AnswerHistory,
   decision: Schema.String,
   context: Schema.String,
   why: Schema.String,
@@ -236,13 +241,8 @@ export const StatusChange = Schema.Struct({
   status: Schema.Literals(["accepted", "rejected", "withdrawn"]),
   withdrawalReason: Schema.optional(Paragraph(2000)),
   ...ChoiceResolutionFields,
-  approvalRuleVersion: Schema.optionalKey(Uuid).annotateKey({
-    description:
-      "For a design or document approval under a reviewer rule, the approvalProgress.ruleVersion the answer was given under. A changed rule receives 409, as a stale version does.",
-  }),
-  answerNotes: Schema.optionalKey(Paragraph(notesLimit)).annotateKey({
-    description: "Plain text of up to 2,000 UTF-16 code units before trimming.",
-  }),
+  approvalRuleVersion: ApprovalRuleVersion,
+  answerNotes: AnswerNotes,
   version: Schema.optional(Version),
 });
 const RevisionMetadata = Schema.Struct({
@@ -297,10 +297,21 @@ export const listDecisions = (member: Member, query: typeof Query.Type) =>
  * with `subspace_get_recorded_decision_response`.
  */
 export function withoutPrivateResponse<
-  T extends { answerNotes: unknown; answerProvenance?: AnswerProvenance | null },
->({ answerNotes: _answerNotes, answerProvenance, ...visible }: T) {
+  T extends {
+    answerNotes: unknown;
+    answerProvenance?: AnswerProvenance | null;
+    answerChanges?: readonly AnswerChangeItem[];
+  },
+>({ answerNotes: _answerNotes, answerProvenance, answerChanges, ...visible }: T) {
   return {
     ...visible,
+    ...(answerChanges && {
+      answerChanges: answerChanges.map((change) => {
+        const { answerNotes: _from, ...from } = change.from;
+        const { answerNotes: _to, ...to } = change.to;
+        return { ...change, from, to };
+      }),
+    }),
     answerProvenance: answerProvenance && withoutQuotedEvidence(answerProvenance),
   };
 }
@@ -404,6 +415,23 @@ export function changeDecision(member: Member, reference: string, ...change: Dec
   });
 }
 
+export function changeDecisionAnswer(
+  member: Member,
+  reference: string,
+  input: typeof AnswerChange.Type,
+) {
+  return onBackend({
+    postgres: (db) =>
+      db.transaction((tx) =>
+        changeAnswerWith(decisionWritesPostgres(tx, member), member, reference, input),
+      ),
+    sqlite: (activity) =>
+      activity.withIssueActivity((tx, append) =>
+        changeAnswerWith(decisionWritesSqlite(tx, member, append), member, reference, input),
+      ),
+  });
+}
+
 /** The route of an answer through the REST API: IRC when it cites an IRC message, else Decisions. */
 const restAnswerRoute = (change: typeof StatusChange.Type): CallerAnswerRoute => ({
   channel: change.chatAnswerSource?.kind === "ircMessage" ? "irc" : "decisions",
@@ -484,6 +512,12 @@ export const decisionGroup = HttpApiGroup.make("decisions")
       success: Detail,
       error: endpointErrors,
     }),
+    HttpApiEndpoint.put("changeAnswer", "/decisions/:id/answer", {
+      params: { id: DecisionRef },
+      payload: AnswerChange,
+      success: Detail,
+      error: endpointErrors,
+    }),
     HttpApiEndpoint.get("listRevisions", "/decisions/:id/revisions", {
       params: { id: DecisionRef },
       query: PageQuery,
@@ -528,6 +562,11 @@ export const decisionHandlers = (
         Effect.flatMap(CurrentMember, (member) =>
           changeDecision(member, params.id, payload, restAnswerRoute(payload)),
         ),
+      ),
+    )
+    .handle("changeAnswer", ({ params, payload }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) => changeDecisionAnswer(member, params.id, payload)),
       ),
     )
     .handle("listRevisions", ({ params, query }) =>

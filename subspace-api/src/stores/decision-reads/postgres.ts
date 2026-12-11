@@ -1,3 +1,4 @@
+import { answerHistoryItem, answerHistoryQuery } from "./answer-history";
 import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
 import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import { alias } from "drizzle-orm/pg-core";
@@ -28,6 +29,7 @@ import {
   decisionMember,
   decisionNotFound,
   decisionViewWith,
+  mayReadAnswerNotes,
   groupDecisionLinks,
   pageRevisions,
   relatedDecisionIds,
@@ -222,9 +224,29 @@ export function decisionSnapshotPostgres(db: Reader, member: DecisionScope, id: 
 }
 
 export function getDecisionPostgres(db: Reader, member: DecisionScope, reference: string) {
-  return Effect.flatMap(loadAccess(db, member), (access) =>
-    currentDecision(db, member, access, reference),
-  );
+  return Effect.gen(function* () {
+    const access = yield* loadAccess(db, member);
+    const detail = yield* currentDecision(db, member, access, reference);
+    const { decisionAnswerChanges, users } = schema;
+    const query = answerHistoryQuery(schema, member.organisationId, detail.id);
+    const rows = yield* db
+      .select({
+        change: decisionAnswerChanges,
+        actor: {
+          id: users.id,
+          displayName: users.displayName,
+          active: users.active,
+          agentRank: users.agentRank,
+        },
+      })
+      .from(decisionAnswerChanges)
+      .innerJoin(users, query.join)
+      .where(query.where)
+      .orderBy(query.order);
+    const choices = !detail.hasChoices || detail.choices !== null;
+    const notes = choices && mayReadAnswerNotes(member, { recordedById: detail.recordedByUserId });
+    return { ...detail, answerChanges: rows.map((row) => answerHistoryItem(row, choices, notes)) };
+  });
 }
 
 export function listDecisionsPostgres(db: Db, member: DecisionScope, query: DecisionListQuery) {

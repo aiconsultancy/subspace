@@ -1,3 +1,4 @@
+import type { AnswerChangeItem } from "./answer-history";
 import { Effect } from "effect";
 import { withQuotedEvidenceNull } from "../../decision-provenance";
 import { isAdministrator, type Member, memberKind } from "../../identity";
@@ -12,6 +13,8 @@ import {
   canReadDecisionApproval,
   decisionActionPolicyWith,
   decisionMissingWith,
+  hasAnswer,
+  mayChangeAnswer,
   mayReassignDecision,
   mayWithdrawDecision,
   requiredApproverWith,
@@ -148,7 +151,7 @@ export function requireNotWaiting(policy: InitiativePolicy | null) {
   return policy?.waiting ? Effect.fail(waitingForInitiative()) : Effect.void;
 }
 
-export function decisionMember(actor: DecisionActor) {
+export function decisionMember(actor: Omit<DecisionActor, "agentIrcNick">) {
   return {
     userId: actor.id,
     displayName: actor.displayName,
@@ -189,6 +192,7 @@ export function decisionDto(
     requiredApprover,
     approvalProgress: exposeApproval ? record.approvalProgress : null,
     canAnswer,
+    canChangeAnswer: false as boolean,
     canReassign,
     canWithdraw,
     primaryIssueId: links.some(
@@ -246,6 +250,12 @@ export function decisionDto(
 }
 
 export type DecisionDto = ReturnType<typeof decisionDto>;
+export type DecisionDetailDto = DecisionDto & { answerChanges: readonly AnswerChangeItem[] };
+
+export const mayReadAnswerNotes = (
+  member: Member,
+  decision: Pick<DecisionRecord, "recordedById">,
+) => !member.agentRank || mayWithdrawDecision(member, decision);
 
 /** A decision without the person's answer comment, or the evidence quoting it, for a fleet agent. */
 const withoutAnswerComment = (decision: DecisionDto): DecisionDto => ({
@@ -306,9 +316,15 @@ export function decisionViewWith(
       mayManage && mayWithdrawDecision(access.member, row.decision),
     );
     return {
-      ...(access.member.agentRank && !mayWithdrawDecision(access.member, row.decision)
-        ? withoutAnswerComment(mapped)
-        : mapped),
+      ...(!mayReadAnswerNotes(access.member, row.decision) ? withoutAnswerComment(mapped) : mapped),
+      canChangeAnswer:
+        exposed &&
+        hasAnswer(row.decision.status) &&
+        !row.project.archivedAt &&
+        mayChangeAnswer(access.member, row.decision, row.project) &&
+        ((!row.project.initiativeId && isAdministrator(access.member)) ||
+          (yield* Effect.result(requireProjectContributor(access.actionPolicy, row.project)))
+            ._tag === "Success"),
       approvalProgress: yield* approvalProgressWith(
         access.reads,
         row.decision,
@@ -460,6 +476,7 @@ function redactRevision(
   const supersededBy = saved.supersededById === current.supersededById ? saved.supersededBy : null;
   return {
     ...saved,
+    canChangeAnswer: false,
     canReassign: false,
     canWithdraw: false,
     withdrawalReason: canReadApproval ? (saved.withdrawalReason ?? null) : null,

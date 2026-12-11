@@ -1,10 +1,16 @@
 import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import type { Effect } from "effect";
 import type { problem } from "../../problems";
-import type { decisionRevisions, decisions, issues, projects } from "../../schema";
+import type {
+  decisionAnswerChanges,
+  decisionRevisions,
+  decisions,
+  issues,
+  projects,
+} from "../../schema";
 import type { AuditFields } from "../audit/contract";
 import type { ApprovalReads } from "../decision-access/policy";
-import type { DecisionDto, DecisionRecord } from "../decision-reads/contract";
+import type { DecisionDetailDto, DecisionDto, DecisionRecord } from "../decision-reads/contract";
 import type { initiativeAuthorisation } from "../initiative-access/policy";
 
 type Query<A, E = never> = Effect.Effect<A, EffectDrizzleQueryError | E>;
@@ -56,7 +62,7 @@ export type DecisionWriteStore = {
     reference: string,
     projectId?: string,
   ) => Query<DecisionState | undefined, ProblemError>;
-  readonly detail: (reference: string) => Query<DecisionDto, ProblemError>;
+  readonly detail: (reference: string) => Query<DecisionDetailDto, ProblemError>;
   readonly snapshot: (decisionId: string) => Query<DecisionDto, ProblemError>;
   readonly hasAssignmentRevision: (decisionId: string) => Query<boolean>;
   readonly linkedIssueIds: (decisionId: string) => Query<readonly string[], ProblemError>;
@@ -89,6 +95,9 @@ export type DecisionWriteStore = {
     decisionId: string,
     add: readonly string[],
     remove: readonly string[],
+  ) => Query<void>;
+  readonly insertAnswerChange: (
+    values: Omit<typeof decisionAnswerChanges.$inferInsert, "organisationId">,
   ) => Query<void>;
   readonly insertRevision: (values: RevisionInsert) => Query<void>;
   readonly touchIssue: (issueId: string) => Query<void>;

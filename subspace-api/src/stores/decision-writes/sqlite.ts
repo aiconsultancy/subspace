@@ -312,6 +312,11 @@ export function decisionWritesSqlite(
             })),
           );
       }),
+    insertAnswerChange: (values) =>
+      tx
+        .insert(sqlite.decisionAnswerChanges)
+        .values({ ...values, organisationId: org })
+        .pipe(Effect.asVoid),
     insertRevision: (values: RevisionInsert) =>
       tx
         .insert(sqlite.decisionRevisions)

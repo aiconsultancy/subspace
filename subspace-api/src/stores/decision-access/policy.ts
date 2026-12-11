@@ -188,6 +188,20 @@ export function mayReassignDecision(
   );
 }
 
+export function mayChangeAnswer(
+  member: Actor,
+  decision: Pick<OwnedProposal, "assigneeId">,
+  project: { readonly leadId: string },
+) {
+  return (
+    !member.agentRank &&
+    (isAdministrator(member) || member.id === project.leadId || member.id === decision.assigneeId)
+  );
+}
+
+export const hasAnswer = (status: string): status is "accepted" | "rejected" =>
+  status === "accepted" || status === "rejected";
+
 /** Use the same answer rules for the client's canAnswer and the locked decision write. */
 export function requireDecisionAnswerWith(
   reads: ApprovalReads,
