@@ -39,6 +39,12 @@ export SUBSPACE_API_TOKEN="$(python3 ~/.subspace/bin/subspace_token.py)"
 opencode
 ```
 
+If no `subspace` tools are in your tool list, the server is not connected in
+this session. Tell the person, with the fix: check `mcp.subspace` in
+`~/.config/opencode/opencode.json`, run `./install.sh skills` from a Subspace
+checkout if it is missing, then restart OpenCode. Do not reach the tracker another way in its place, such as `curl` with the
+helper's token: this skill's rules are written for the MCP tools.
+
 **A fleet agent** (a rear admiral or captain on a fleet VM, and the crew
 on a captain's server) uses the fleet installer's MCP registration. It
 connects to the API's agent listener on the VM's loopback

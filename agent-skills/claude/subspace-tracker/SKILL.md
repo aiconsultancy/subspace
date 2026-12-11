@@ -35,6 +35,13 @@ request separately. WorkOS and development use a remote MCP registration
 with `headersHelper`. Check the registration with `claude mcp get subspace`.
 In a deployment repository Claude Code uses the approved `.mcp.json`
 registration bound to its own `agent-kit/agent.json`.
+
+If no `subspace` tools are in your tool list, the server is not connected in
+this session. Tell the person, with the fix: check it with
+`claude mcp get subspace`, run `./install.sh skills` from a Subspace checkout
+if it is missing, then start a new session. Do not reach the tracker another way in its place, such as `curl` with the
+helper's token: this skill's rules are written for the MCP tools.
+
 To talk to the fleet's officers on IRC, use the `subspace-irc` skill.
 
 A fleet's own agents use the API's agent listener and their agent records.
