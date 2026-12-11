@@ -143,7 +143,9 @@ rows, the inspector and the context menu. See the
   Issues update stream for the same account reports any issue or decision
   change or becomes ready after a reconnect (`Hub::hints`), and every three
   minutes, since the stream follows only the Issues project scope while
-  the Inbox covers every project. A read again covers every listed row,
+  the Inbox covers every project. The three-minute read runs only while
+  `refresh::enabled` holds (Settings › General › Load and refresh Spaces
+  automatically). A read again covers every listed row,
   through the service's cursors past its 200-row pages, keeps the
   selection and keeps what shows until it lands.
 - **Writes.** A click marks the row read (`POST /notifications/:id/read`),

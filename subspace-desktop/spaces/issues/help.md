@@ -142,7 +142,8 @@ lists, choose **Inbox** in the palette to open it.
 
 The inbox is read again when you return to Issues, when you reload, after
 you mark or follow something, when issues or decisions change elsewhere or
-the connection comes back, and every few minutes. The Issues tab's badge
+the connection comes back, and every few minutes while **Load and refresh
+Spaces automatically** is on in Settings. The Issues tab's badge
 keeps up even before you first open Issues, and follows a new sign-in.
 Reading again keeps every page you loaded and your selection.
 Notifications are not added to app-wide Search.

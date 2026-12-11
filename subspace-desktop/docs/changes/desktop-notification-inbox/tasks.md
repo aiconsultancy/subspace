@@ -189,13 +189,15 @@ Data caching and refresh
 - [x] Store-first loading: not applicable because nothing is stored. On a
       return, the rows read before show at once and stay until the next
       read lands (section 6).
-- [ ] Automatic refresh: not done for the setting. Reads and writes run in
-      `background_spawn` through the hub, and the five-second watch
-      compares the hub's state in memory, so nothing blocks the UI thread.
-      The three-minute reconcile does not read `refresh::enabled`: with
-      Load and refresh Spaces automatically turned off, it still reads the
-      counts, and the rows while the Inbox shows. The board has no interval
-      control (`background_updates: false`).
+- [x] Automatic refresh: the Inbox's one timed read, the three-minute
+      reconcile, runs only while `refresh::enabled` holds, at
+      `refresh::interval` with three minutes as the default
+      (`inbox/watch.rs`). Reload, activation, a new hub or scope, the
+      Inbox's own writes and update-stream hints still read. Reads and
+      writes run in `background_spawn` through the hub, and the five-second
+      watch compares the hub's state in memory, so nothing blocks the UI
+      thread. The board has no interval control of its own
+      (`background_updates: false`). Test: `tests/inbox_refresh.rs`.
 
 Search
 - [x] Cmd/Ctrl+F: not applicable because the Inbox has no toolbar search.
@@ -267,8 +269,8 @@ Testing and evidence
 - [x] Pure logic and headless tests: `subspace-issues-core::inbox` with
       `tests/inbox_marks.rs`; the scope decision's unit tests in
       `inbox/watch.rs`; headless board tests in `tests/inbox.rs`,
-      `inbox_sync.rs`, `inbox_keys.rs`, `inbox_records.rs` and
-      `inbox_palette.rs` against a
+      `inbox_sync.rs`, `inbox_keys.rs`, `inbox_records.rs`,
+      `inbox_palette.rs` and `inbox_refresh.rs` against a
       synthetic API; the client's route tests; and the Framework's
       component tests for the rows, the day heading and the badge.
       [Delivery](delivery.md) lists them under Verification.

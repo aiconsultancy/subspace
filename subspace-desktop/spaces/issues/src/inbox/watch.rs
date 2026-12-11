@@ -1,12 +1,14 @@
 //! The Inbox's own watch, which runs whether Issues shows or not: it
 //! attaches a hub that started or changed, starts again from nothing when
-//! access changes, follows update-stream hints and every few minutes reads
-//! the counts, and the list while it shows, across every project.
+//! access changes, follows update-stream hints and, while automatic refresh
+//! is on, every few minutes reads the counts, and the list while it shows,
+//! across every project.
 
 use std::time::{Duration, Instant};
 
 use gpui_kit::{Context, Task};
 use subspace_api_client::hub::{Hub, ScopeGeneration};
+use subspace_framework::dashboard::refresh;
 
 use super::PageRead;
 use crate::Issues;
@@ -15,8 +17,9 @@ use crate::link::{self, Link};
 /// How often the watch looks, so the title bar's badge follows changes made
 /// elsewhere while Issues is hidden.
 const WATCH: Duration = Duration::from_secs(5);
-/// How often the Inbox reads again on its own. The update stream follows
-/// the Issues project scope while the Inbox covers every project.
+/// How often the Inbox reads again on its own, unless a saved interval
+/// says otherwise. The update stream follows the Issues project scope while
+/// the Inbox covers every project.
 const RECONCILE: Duration = Duration::from_secs(180);
 
 /// What the Inbox reads under: the hub's scope generation, which moves when
@@ -133,12 +136,12 @@ impl Issues {
 
     /// Every few minutes the counts, and the list while it shows, are read
     /// again, for changes in projects the update stream does not follow.
+    /// Only while automatic refresh is on: Reload, activation, a new hub and
+    /// the Inbox's own writes read whatever it says.
     fn reconcile_inbox(&mut self, cx: &mut Context<Self>) {
-        if self
-            .inbox
-            .reconciled
-            .is_some_and(|at| at.elapsed() < RECONCILE)
-        {
+        let every = refresh::interval(crate::ID, RECONCILE, cx);
+        let recent = self.inbox.reconciled.is_some_and(|at| at.elapsed() < every);
+        if recent || !refresh::enabled(crate::ID, cx) {
             return;
         }
         self.follow_inbox(cx);
@@ -153,6 +156,15 @@ impl Issues {
         if self.inbox.visible {
             self.read_inbox_page(PageRead::Follow, cx);
         }
+    }
+}
+
+/// As if the Inbox last read on its own schedule longer ago than the
+/// schedule's interval.
+#[cfg(test)]
+impl Issues {
+    pub(crate) fn overdue_inbox_reconcile(&mut self) {
+        self.inbox.reconciled = Instant::now().checked_sub(RECONCILE + WATCH);
     }
 }
 

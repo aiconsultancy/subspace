@@ -13,6 +13,7 @@ mod inbox;
 mod inbox_keys;
 mod inbox_palette;
 mod inbox_records;
+mod inbox_refresh;
 mod inbox_sync;
 mod initiative;
 mod issue_panels;

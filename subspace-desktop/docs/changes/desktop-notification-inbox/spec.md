@@ -124,7 +124,9 @@ added here because the build needs it, with the reason. The Issues guide's
   stream for the same account and each `ready` after a reconnect
   (`Hub::hints`), and every three minutes, because the stream follows the
   Issues project scope while the Inbox covers every project [A][S: no live
-  event].
+  event]. The three-minute read runs only while Load and refresh Spaces
+  automatically is on (`refresh::enabled`) [S: the rule for automatic
+  reads].
 - The Inbox keeps its own hub, attached by a watch that looks every five
   seconds whether Issues shows or not, so the title-bar badge counts from a
   fresh start elsewhere and follows a new sign-in. A new hub, an access

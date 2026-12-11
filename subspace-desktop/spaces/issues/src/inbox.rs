@@ -3,7 +3,7 @@
 //! unread counts for its badge and filters. The API has no live notification
 //! event, so the Inbox reads again when the Space activates, on Refresh,
 //! after its own writes, when the update stream hints at a change or comes
-//! back, and every few minutes on its own.
+//! back, and every few minutes on its own while automatic refresh is on.
 //! Notifications are not indexed for search or kept in the search cache.
 
 mod choose;
