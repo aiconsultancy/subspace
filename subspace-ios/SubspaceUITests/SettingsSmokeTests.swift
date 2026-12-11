@@ -26,6 +26,8 @@ final class SettingsSmokeTests: XCTestCase {
     func testSettingsAllowsEmbeddedAndLeaveTailnetWhenJoined() {
         let app = XCUIApplication()
         app.launchArguments = ["--uitesting-joined-node"]
+        // The fixture shows the pairing screen until the device is paired.
+        app.launchEnvironment["SUBSPACE_PAIRING_FIXTURE"] = "paired"
         app.launch()
 
         let settingsTab = app.tabBars.buttons["Settings"].firstMatch
@@ -38,22 +40,27 @@ final class SettingsSmokeTests: XCTestCase {
         }
 
         let embeddedButton = app.buttons["network-mode-embedded"]
+        reveal(embeddedButton, in: app)
         XCTAssertTrue(embeddedButton.waitForExistence(timeout: 5))
         expectation(for: NSPredicate(format: "enabled == true"), evaluatedWith: embeddedButton)
         waitForExpectations(timeout: 5)
         XCTAssertTrue(embeddedButton.isEnabled)
         let joinedStatus = app.staticTexts["embedded-node-status"]
+        reveal(joinedStatus, in: app)
         XCTAssertTrue(joinedStatus.waitForExistence(timeout: 5))
         XCTAssertTrue(joinedStatus.label.contains("Joined"), "Unexpected status label: \(joinedStatus.label)")
 
+        reveal(embeddedButton, in: app)
         embeddedButton.tap()
         let effectiveMode = app.staticTexts["effective-network-mode"]
+        reveal(effectiveMode, in: app)
         let embedded = NSPredicate(format: "label == %@", "Effective mode, Embedded")
         expectation(for: embedded, evaluatedWith: effectiveMode)
         waitForExpectations(timeout: 5)
         XCTAssertEqual(effectiveMode.label, "Effective mode, Embedded")
 
         let leaveButton = app.buttons["leave-tailnet-button"]
+        reveal(leaveButton, in: app)
         XCTAssertTrue(leaveButton.waitForExistence(timeout: 5))
         leaveButton.tap()
         let confirmation = app.alerts["Leave tailnet?"]
@@ -73,5 +80,12 @@ final class SettingsSmokeTests: XCTestCase {
         waitForExpectations(timeout: 5)
         XCTAssertTrue(joinedStatus.label.contains("Not joined"), "Unexpected status label: \(joinedStatus.label)")
         XCTAssertFalse(app.buttons["network-mode-embedded"].isEnabled)
+    }
+
+    /// Scrolls until the element is on screen; the network rows sit below the paired identity.
+    private func reveal(_ element: XCUIElement, in app: XCUIApplication) {
+        for _ in 0..<4 where !(element.exists && element.isHittable) {
+            app.swipeUp()
+        }
     }
 }
