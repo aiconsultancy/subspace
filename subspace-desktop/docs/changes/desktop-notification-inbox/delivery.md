@@ -162,3 +162,12 @@ row's old state until the next read:
   row unread can drop that row. It comes back with the next read.
 - In All, a **Show 25 more** page read before Mark N read can land after
   it and show its rows as unread.
+
+These clear on the next read too:
+
+- An Undo of Mark N read that races a read or mark made in another
+  session can leave a row showing the wrong read state.
+- If two marks of a row both fail while the connection drops, the row can
+  keep the first mark's state.
+- An issue's record read that lands after a confirmed Unfollow can show
+  the issue as followed.
