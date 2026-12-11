@@ -1,7 +1,7 @@
 //! Blocking calls a view makes beside the hub's own reads, with the hub's
 //! account and organisation, such as the notification inbox's.
 
-use super::{Hub, lock};
+use super::{Hub, ScopeGeneration, lock};
 use crate::{Client, Error};
 
 impl Hub {
@@ -25,8 +25,23 @@ impl Hub {
     }
 
     /// The snapshot's scope epoch, which moves when the update stream says
-    /// access changed. Cheap: no snapshot.
+    /// access may have changed: on NETT also at every end of a live stream.
+    /// Cheap: no snapshot.
     pub fn scope_epoch(&self) -> u64 {
         lock(&self.0.state).snapshot.scope_epoch
+    }
+
+    /// The snapshot's scope generation, which moves only when what the
+    /// account may see has changed, or the hub stops. Cheap: no snapshot.
+    pub fn generation(&self) -> ScopeGeneration {
+        lock(&self.0.state).snapshot.generation
+    }
+
+    /// Moves the scope epoch alone, as NETT's update stream does at each end
+    /// of a live stream.
+    #[cfg(feature = "test-support")]
+    // qual:test_helper
+    pub fn announce_scope_for_test(&self) {
+        lock(&self.0.state).announce_scope();
     }
 }

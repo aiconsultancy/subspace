@@ -1,7 +1,17 @@
-//! A verified account transition retires jobs and cached account data.
+//! A verified account transition retires jobs and cached account data. A
+//! scope that may have changed without one only tells the Spaces.
 
 use super::State;
 use crate::Error;
+
+#[cfg(feature = "test-support")]
+impl super::ScopeGeneration {
+    /// The generation `n`, for a test that compares two.
+    // qual:test_helper
+    pub fn for_test(n: u64) -> Self {
+        Self(n)
+    }
+}
 
 impl State {
     pub(in crate::hub) fn retire_if_account_changed(
@@ -37,6 +47,15 @@ impl State {
         self.snapshot.scope_epoch = self.snapshot.scope_epoch.wrapping_add(1);
         self.snapshot.status = HubStatus::Loading;
         self.changed();
+    }
+
+    /// Tells the Spaces, while the hub runs, to read their initiatives
+    /// again: the scope epoch moves and the generation stays.
+    pub(in crate::hub) fn announce_scope(&mut self) {
+        if self.is_running() {
+            self.snapshot.scope_epoch = self.snapshot.scope_epoch.wrapping_add(1);
+            self.changed();
+        }
     }
 
     fn retire_account(&mut self) {
