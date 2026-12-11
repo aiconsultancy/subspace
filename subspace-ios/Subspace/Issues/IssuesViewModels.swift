@@ -71,7 +71,7 @@ public final class IssuesListViewModel {
     private var activeDetailViewModelStorage: IssueDetailViewModel?
     private var detailViewModelsById: [String: IssueDetailViewModel] = [:]
     private var listRevision = 0
-    private var accessGeneration = 0
+    public private(set) var accessGeneration = 0
     private var pendingAccessReconciliation = false
     private var displayedTab: IssueListTab?
     private var displayedFilters: IssueFilters?
@@ -159,8 +159,7 @@ public final class IssuesListViewModel {
             projects: projects,
             assignees: assignees,
             onIssueUpdated: { [weak self] updated in
-                guard self?.accessGeneration == generation else { return }
-                self?.recordUpdatedDetail(updated)
+                self?.recordUpdatedDetail(updated, expectedGeneration: generation)
             }
         )
         created.onDeviceRevoked = { [weak self] in self?.handleDeviceRevoked() }
@@ -415,7 +414,7 @@ public final class IssuesListViewModel {
                 guard generation == accessGeneration else { return }
                 if let existing = cachedDetailsById[latest.id],
                     existing.fields.version > latest.fields.version { return }
-                recordUpdatedDetail(latest)
+                recordUpdatedDetail(latest, expectedGeneration: generation)
             } catch .notFound(let missingID) as IssueServiceError {
                 cachedDetailsById.removeValue(forKey: missingID)
                 removeRowFromGroups(issueId: missingID)
@@ -428,7 +427,14 @@ public final class IssuesListViewModel {
     }
 
     /// Applies an authoritative issue update from a detail edit, creation or live update stream.
-    public func recordUpdatedDetail(_ detail: IssueDetail) {
+    @discardableResult
+    public func recordUpdatedDetail(
+        _ detail: IssueDetail,
+        expectedGeneration: Int? = nil
+    ) -> Bool {
+        if let expectedGeneration, expectedGeneration != accessGeneration {
+            return false
+        }
         cachedDetailsById[detail.id] = detail
         if let active = activeDetailViewModelStorage, active.issueId == detail.id {
             active.applyLiveUpdate(detail)
@@ -441,7 +447,7 @@ public final class IssuesListViewModel {
             if let rowIndex = groups[groupIndex].rows.firstIndex(where: { $0.id == updatedItem.id }) {
                 if !matchesScope {
                     removeRow(at: rowIndex, inGroupAt: groupIndex)
-                    return
+                    return true
                 }
                 if groupMatches(groups[groupIndex], item: updatedItem) {
                     groups[groupIndex].rows[rowIndex] = updatedItem
@@ -449,13 +455,14 @@ public final class IssuesListViewModel {
                     removeRow(at: rowIndex, inGroupAt: groupIndex)
                     insertIntoMatchingGroup(updatedItem)
                 }
-                return
+                return true
             }
         }
 
         if matchesScope {
             insertIntoMatchingGroup(updatedItem)
         }
+        return true
     }
 
     public func openQuickJump() {
@@ -711,15 +718,14 @@ public final class IssuesListViewModel {
         }
         for model in detailViewModelsById.values {
             model.onIssueUpdated = { [weak self] updated in
-                guard self?.accessGeneration == generation else { return }
-                self?.recordUpdatedDetail(updated)
+                self?.recordUpdatedDetail(updated, expectedGeneration: generation)
             }
         }
         for issueID in Array(cachedDetailsById.keys) {
             do {
                 let latest = try await service.readIssue(id: issueID)
                 guard generation == accessGeneration else { return }
-                recordUpdatedDetail(latest)
+                recordUpdatedDetail(latest, expectedGeneration: generation)
                 if let model = detailViewModelsById[issueID],
                     model !== activeDetailViewModelStorage {
                     model.applyLiveUpdate(latest)

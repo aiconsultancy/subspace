@@ -1348,4 +1348,25 @@ final class IssuesTests: XCTestCase {
         XCTAssertEqual(detailVM.status, .failed(.forbidden))
         XCTAssertEqual(viewModel.status, .idle)
     }
+
+    func testRecordUpdatedDetailIgnoresStaleGenerationAfterTeardown() async throws {
+        let service = FakeIssuesService.sample()
+        let viewModel = IssuesListViewModel(service: service, tab: .active)
+        await viewModel.load()
+        let createGeneration = viewModel.accessGeneration
+
+        let created = try await service.createIssue(
+            IssueCreateRequest(
+                projectId: "project-sub",
+                title: "In-flight create"
+            )
+        )
+
+        viewModel.handleDeviceRevoked()
+        let recorded = viewModel.recordUpdatedDetail(created, expectedGeneration: createGeneration)
+
+        XCTAssertFalse(recorded)
+        XCTAssertTrue(viewModel.allLoadedItems.isEmpty)
+        XCTAssertNil(viewModel.cachedDetail(for: created.id))
+    }
 }

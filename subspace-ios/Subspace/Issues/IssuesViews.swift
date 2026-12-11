@@ -61,14 +61,16 @@ public struct IssuesWorkspaceView: View {
             }
         }
         .sheet(isPresented: $viewModel.isShowingCreateSheet) {
+            let createGeneration = viewModel.accessGeneration
             IssueCreateSheet(
                 service: viewModel.service,
                 projects: viewModel.editableProjects,
                 defaultProjectScope: viewModel.filters.projectScope,
                 onDeviceRevoked: { viewModel.handleDeviceRevoked() }
             ) { created in
-                viewModel.recordUpdatedDetail(created)
-                selectIssue(id: created.id)
+                if viewModel.recordUpdatedDetail(created, expectedGeneration: createGeneration) {
+                    selectIssue(id: created.id)
+                }
             }
         }
         .sheet(isPresented: $viewModel.isShowingQuickJump) {
