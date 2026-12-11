@@ -1,0 +1,33 @@
+{
+  "title": "Navigator hidden: the toolbar starts with the view menu",
+  "panels": [
+    {
+      "image": "inbox-navigator-hidden.png",
+      "callouts": [
+        {
+          "kind": "number",
+          "at": [
+            140,
+            60
+          ],
+          "number": 1,
+          "placement": "overlay",
+          "color": "#f9d34b",
+          "label": "The view menu, below left, names the Inbox"
+        },
+        {
+          "kind": "number",
+          "at": [
+            180,
+            177
+          ],
+          "number": 2,
+          "placement": "overlay",
+          "color": "#f9d34b",
+          "label": "Inbox leads the views"
+        }
+      ]
+    }
+  ],
+  "background": "#1b1a17"
+}

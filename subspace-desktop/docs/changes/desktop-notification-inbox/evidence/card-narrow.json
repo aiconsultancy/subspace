@@ -1,0 +1,45 @@
+{
+  "title": "900 \u00d7 900: the chips fold into a Types menu",
+  "description": "Comments picked: the menu stays open for another pick. The inspector yields first.",
+  "panels": [
+    {
+      "image": "inbox-narrow-types.png",
+      "callouts": [
+        {
+          "kind": "number",
+          "at": [
+            690,
+            214
+          ],
+          "number": 1,
+          "placement": "overlay",
+          "color": "#f9d34b",
+          "label": "Types \u00b7 1: one type chosen"
+        },
+        {
+          "kind": "number",
+          "at": [
+            436,
+            430
+          ],
+          "number": 2,
+          "placement": "overlay",
+          "color": "#f9d34b",
+          "label": "Each type's unread count, before its name"
+        },
+        {
+          "kind": "number",
+          "at": [
+            960,
+            477
+          ],
+          "number": 3,
+          "placement": "overlay",
+          "color": "#f9d34b",
+          "label": "Comments chosen; the list follows"
+        }
+      ]
+    }
+  ],
+  "background": "#1b1a17"
+}

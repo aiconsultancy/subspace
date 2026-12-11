@@ -1,0 +1,56 @@
+{
+  "title": "Inbox in the Issues navigator, one notification selected",
+  "description": "1440 \u00d7 900, Twilight Two, fixture data.",
+  "panels": [
+    {
+      "image": "inbox-selection.png",
+      "callouts": [
+        {
+          "kind": "number",
+          "at": [
+            190,
+            141
+          ],
+          "number": 1,
+          "placement": "overlay",
+          "color": "#f9d34b",
+          "label": "Inbox row: important unread, red @ while a mention waits"
+        },
+        {
+          "kind": "number",
+          "at": [
+            1530,
+            938
+          ],
+          "number": 2,
+          "placement": "overlay",
+          "color": "#f9d34b",
+          "label": "Inspector: the issue, Mark unread and Follow"
+        },
+        {
+          "kind": "number",
+          "at": [
+            800,
+            223
+          ],
+          "number": 3,
+          "placement": "overlay",
+          "color": "#f9d34b",
+          "label": "A click selects, marks read and keeps the row"
+        },
+        {
+          "kind": "number",
+          "at": [
+            1158,
+            134
+          ],
+          "number": 4,
+          "placement": "overlay",
+          "color": "#f9d34b",
+          "label": "Mark N read, above: what the filters match"
+        }
+      ]
+    }
+  ],
+  "background": "#1b1a17"
+}

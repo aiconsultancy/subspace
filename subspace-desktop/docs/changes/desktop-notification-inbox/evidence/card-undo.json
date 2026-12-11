@@ -1,0 +1,33 @@
+{
+  "title": "After Mark 5 read",
+  "panels": [
+    {
+      "image": "inbox-mark-read-undo.png",
+      "callouts": [
+        {
+          "kind": "number",
+          "at": [
+            290,
+            955
+          ],
+          "number": 1,
+          "placement": "overlay",
+          "color": "#f9d34b",
+          "label": "Toast with Undo"
+        },
+        {
+          "kind": "number",
+          "at": [
+            640,
+            301
+          ],
+          "number": 2,
+          "placement": "overlay",
+          "color": "#f9d34b",
+          "label": "Empty state for Unread with filters"
+        }
+      ]
+    }
+  ],
+  "background": "#1b1a17"
+}

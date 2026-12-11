@@ -1,0 +1,27 @@
+{
+  "title": "Issues title-bar badge while another Space shows",
+  "crop": [
+    80,
+    0,
+    1180,
+    44
+  ],
+  "panels": [
+    {
+      "image": "inbox-decision-opened.png",
+      "rail": "below",
+      "callouts": [
+        {
+          "kind": "number",
+          "at": [
+            240,
+            20
+          ],
+          "number": 1,
+          "label": "Important unread notifications"
+        }
+      ]
+    }
+  ],
+  "background": "#1b1a17"
+}
