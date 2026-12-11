@@ -53,6 +53,7 @@ pub struct NotificationRow {
     checking: bool,
     on_click: Option<ClickHandler>,
     on_check: Option<ClickHandler>,
+    on_menu_select: Option<ClickHandler>,
     menu: Option<MenuBuilder>,
 }
 
@@ -78,6 +79,7 @@ impl NotificationRow {
             checking: false,
             on_click: None,
             on_check: None,
+            on_menu_select: None,
             menu: None,
         }
     }
@@ -161,8 +163,16 @@ impl NotificationRow {
         self
     }
 
+    /// What opening the menu on a row that is not selected does first, so
+    /// the menu acts on that row: select it, without what a click also
+    /// does, such as marking it read.
+    pub fn on_menu_select(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_menu_select = Some(Rc::new(move |_, window, cx| handler(window, cx)));
+        self
+    }
+
     /// The row's context menu, built as it opens. Opening it on a row that
-    /// is not selected first clicks the row, so the menu acts on it.
+    /// is not selected first runs [`Self::on_menu_select`].
     pub fn menu(mut self, build: impl Fn(&mut Window, &mut App) -> GroupedMenu + 'static) -> Self {
         self.menu = Some(Rc::new(build));
         self
@@ -274,7 +284,7 @@ impl RenderOnce for NotificationRow {
                 row.on_click(move |event, window, cx| on_click(event, window, cx))
             });
         // The selected row is already the one its menu acts on.
-        let select = self.on_click.filter(|_| !self.selected);
+        let select = self.on_menu_select.filter(|_| !self.selected);
         with_menu(row, self.menu, select)
     }
 }

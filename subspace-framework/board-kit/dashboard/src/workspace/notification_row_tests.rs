@@ -1,6 +1,7 @@
 //! Notification rows: list items that say which is selected, a click that
-//! reaches the board, a check box that chooses without the row's click, and
-//! a group heading that folds.
+//! reaches the board, a check box that chooses without the row's click, a
+//! menu that selects without the click, and a group heading that folds by
+//! pointer or keyboard.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -42,6 +43,7 @@ impl Inbox {
     fn row(&self, key: &'static str, title: &'static str, selected: bool) -> NotificationRow {
         let clicks = self.events.clone();
         let checks = self.events.clone();
+        let menu_selects = self.events.clone();
         NotificationRow::new(key, title)
             .sender(if selected {
                 Sender::Person("Grace Fixture".into())
@@ -56,6 +58,8 @@ impl Inbox {
             .selected(selected)
             .on_click(move |_, _, _| clicks.borrow_mut().push(key))
             .on_check(move |_, _, _| checks.borrow_mut().push("check"))
+            .on_menu_select(move |_, _| menu_selects.borrow_mut().push("menu select"))
+            .menu(|_, _| crate::row_menu::GroupedMenu::new())
     }
 }
 
@@ -95,13 +99,36 @@ fn a_click_reaches_the_board_and_the_check_box_chooses_without_it(cx: &mut TestA
 }
 
 #[gpui_kit::test]
-fn the_heading_says_whether_it_is_folded_and_folds_on_a_click(cx: &mut TestAppContext) {
+fn a_menu_on_a_row_outside_the_selection_selects_it_without_its_click(cx: &mut TestAppContext) {
+    let (events, cx) = mount(cx, false);
+    cx.update(|window, cx| window.right_click("row-b", cx));
+    cx.update(|window, cx| window.right_click("row-a", cx));
+    assert_eq!(
+        *events.borrow(),
+        vec!["menu select"],
+        "row-a is selected already"
+    );
+}
+
+#[gpui_kit::test]
+fn the_heading_is_a_disclosure_that_folds_on_a_click_enter_or_space(cx: &mut TestAppContext) {
     let (events, cx) = mount(cx, true);
     cx.update(|window, cx| {
         let heading = window.find("group-today");
-        assert_eq!(heading.role(), Some(Role::Heading));
+        assert_eq!(heading.role(), Some(Role::Button));
         assert_eq!(heading.label(), Some("Today, 2, folded"));
+        assert_eq!(heading.expanded(), Some(false));
+        // The click also gives it focus, for the keys.
         window.click("group-today", cx);
-        assert_eq!(*events.borrow(), vec!["fold"]);
     });
+    cx.update(|window, cx| {
+        for key in ["enter", "space", "shift-enter"] {
+            window.press(key, cx);
+        }
+    });
+    assert_eq!(
+        *events.borrow(),
+        vec!["fold", "fold", "fold"],
+        "not Shift+Enter"
+    );
 }

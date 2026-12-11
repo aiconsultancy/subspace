@@ -1,20 +1,21 @@
 //! The heading of a group of notifications, such as *Today*: a chevron that
-//! says whether it is folded, its name and how many it holds. A click folds
-//! or unfolds it.
+//! says whether it is folded, its name and how many it holds. It is a
+//! disclosure: a click, or Enter or Space while it has focus, folds or
+//! unfolds it.
 
 use std::rc::Rc;
 
 use gpui_kit::component::{Icon, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, ClickEvent, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
-    RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, Window, div,
+    AnyElement, App, ClickEvent, ElementId, FocusHandle, InteractiveElement as _, IntoElement,
+    ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, TestSupportExt as _, Window, div, px, transparent_black,
 };
 use subspace_lucide::IconName;
 
 use super::row_parts::ClickHandler;
-use super::text_edge;
+use crate::Activate;
 use crate::tokens::Tokens;
 use crate::typography;
 
@@ -63,9 +64,12 @@ impl NotificationGroup {
     }
 }
 
-impl RenderOnce for NotificationGroup {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let tokens = Tokens::current(cx);
+/// The heading's border, clear until the keyboard focuses it.
+const RING_PX: f32 = 1.;
+
+impl NotificationGroup {
+    /// The chevron, the name and the count.
+    fn parts(&self, cx: &App, tokens: &Tokens) -> [AnyElement; 3] {
         let chevron = if self.folded {
             IconName::ChevronRight
         } else {
@@ -74,31 +78,74 @@ impl RenderOnce for NotificationGroup {
         let mono = gpui_kit::component::ActiveTheme::theme(cx)
             .mono_font_family
             .clone();
-        h_flex()
-            .id(ElementId::Name(self.key.clone()))
+        [
+            Icon::from(chevron)
+                .xsmall()
+                .text_color(tokens.muted)
+                .into_any_element(),
+            typography::group_heading(div().child(self.name.clone()), cx)
+                .text_color(tokens.fg_strong)
+                .into_any_element(),
+            div()
+                .font_family(mono)
+                .text_size(tokens.caption_size())
+                .text_color(tokens.muted)
+                .child(self.count.to_string())
+                .into_any_element(),
+        ]
+    }
+}
+
+/// The heading's own focus, kept across frames, in the tab order.
+fn heading_focus(id: &ElementId, window: &mut Window, cx: &mut App) -> FocusHandle {
+    window
+        .use_keyed_state((id.clone(), "focus"), cx, |_, cx| {
+            cx.focus_handle().tab_stop(true)
+        })
+        .read(cx)
+        .clone()
+}
+
+impl RenderOnce for NotificationGroup {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let tokens = Tokens::current(cx);
+        let id = ElementId::Name(self.key.clone());
+        let focus = heading_focus(&id, window, cx);
+        // The keyboard's ring sits where a row's fill does, inset from the
+        // pane's edges; with the inset and the ring, the text starts on the
+        // text edge.
+        let heading = h_flex()
+            .id(id)
             .test_support()
-            .role(Role::Heading)
+            .track_focus(&focus)
+            .role(Role::Button)
             .aria_label(self.label())
+            .aria_expanded(!self.folded)
             .w_full()
-            .flex_shrink_0()
             .h(tokens.row_height)
             .gap_2()
-            .px(text_edge(&tokens))
+            .px(tokens.pad_x - px(RING_PX))
+            .rounded(tokens.control_radius)
+            .border(px(RING_PX))
+            .border_color(transparent_black())
+            .focus_visible(|heading| heading.border_color(tokens.accent))
             .cursor_pointer()
-            .child(Icon::from(chevron).xsmall().text_color(tokens.muted))
-            .child(
-                typography::group_heading(div().child(self.name.clone()), cx)
-                    .text_color(tokens.fg_strong),
-            )
-            .child(
-                div()
-                    .font_family(mono)
-                    .text_size(tokens.caption_size())
-                    .text_color(tokens.muted)
-                    .child(self.count.to_string()),
-            )
+            .children(self.parts(cx, &tokens))
             .when_some(self.on_toggle, |heading, on_toggle| {
-                heading.on_click(move |event, window, cx| on_toggle(event, window, cx))
-            })
+                let activate = on_toggle.clone();
+                // A focused element's click also runs on Enter or Space.
+                // Where the board binds Enter to the list's Activate, the
+                // action takes the key first, so the heading answers it.
+                heading
+                    .on_click(move |event, window, cx| on_toggle(event, window, cx))
+                    .on_action(move |_: &Activate, window, cx| {
+                        activate(&ClickEvent::default(), window, cx);
+                    })
+            });
+        div()
+            .w_full()
+            .flex_shrink_0()
+            .px(tokens.row_inset)
+            .child(heading)
     }
 }

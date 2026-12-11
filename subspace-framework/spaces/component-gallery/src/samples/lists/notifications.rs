@@ -96,6 +96,7 @@ fn row(values: &Entity<Values>, index: usize, cx: &App) -> NotificationRow {
     };
     let click = values.clone();
     let check = values.clone();
+    let pick = values.clone();
     let menu = values.clone();
     NotificationRow::new(format!("gallery-sample:notification:{index}"), title)
         .sender(sender)
@@ -108,6 +109,7 @@ fn row(values: &Entity<Values>, index: usize, cx: &App) -> NotificationRow {
         .checking(checking)
         .on_click(move |event, _, cx| choose(&click, index, event, cx))
         .on_check(move |_, _, cx| toggle_check(&check, index, cx))
+        .on_menu_select(move |_, cx| select(&pick, index, cx))
         .menu(move |_, _| {
             let values = menu.clone();
             GroupedMenu::new().with(MenuCommand::new(
@@ -128,10 +130,15 @@ fn choose(values: &Entity<Values>, index: usize, event: &ClickEvent, cx: &mut Ap
     if event.modifiers().secondary(cx) {
         return toggle_check(values, index, cx);
     }
+    select(values, index, cx);
     let read = samples::number(values, READ, 0, cx);
+    samples::store_number(values, READ, read | 1 << index, cx);
+}
+
+/// The row alone is selected, as a right-click on it does before its menu.
+fn select(values: &Entity<Values>, index: usize, cx: &mut App) {
     samples::store_number(values, CHECKED, 0, cx);
     samples::store_number(values, SELECTED, index, cx);
-    samples::store_number(values, READ, read | 1 << index, cx);
 }
 
 fn toggle_check(values: &Entity<Values>, index: usize, cx: &mut App) {
