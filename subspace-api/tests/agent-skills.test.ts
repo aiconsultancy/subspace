@@ -147,6 +147,8 @@ test("agents comment only when a person needs to read or act", () => {
   expect(mcpTools.subspace_create_decision_comment.description).toContain(
     "a person needs to read or act",
   );
+  for (const [name, tool] of Object.entries(mcpTools))
+    expect([name, tool.description.includes("one-line comment")]).toEqual([name, false]);
 });
 
 test("the prescribed search for existing work finds open, closed and archived issues", () => {

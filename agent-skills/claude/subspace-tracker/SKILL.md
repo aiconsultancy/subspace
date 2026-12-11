@@ -117,12 +117,13 @@ rules in brief.
   such as a merged pull request or a completed review outcome. Do not comment
   to say you received a request, started, are still waiting or found nothing
   changed: answer in the IRC thread the request came from, or not at all. Keep
-  progress in one status comment per working session and edit it with
-  `subspace_edit_comment` rather than adding another. Say a blocker once and
-  do not repeat it while nothing changes. Put long records (plans, status
-  tables, reassignments) in the description, an issue document or to-dos, and
-  link them from a short comment. Do not restate IDs, times or unchanged state
-  from earlier comments.
+  an issue's progress in one status comment per working session and edit it
+  with `subspace_edit_comment` rather than adding another. Say a blocker once
+  and do not repeat it while nothing changes. Put long records (plans, status
+  tables, reassignments) in an issue document or to-dos (or the description
+  when you wrote it); link them from a comment only when a person needs to
+  read them. Do not restate IDs, times or unchanged state from earlier
+  comments.
 - **Keep review requests in IRC.** Never ask for a review or re-review in an
   issue comment.
 - **Let an issue span PRs when review or merge order calls for it.** Use

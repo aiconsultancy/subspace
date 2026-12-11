@@ -180,7 +180,7 @@ export const mcpInstructions = `This is the Subspace tracker. The subspace-track
 4. Give every issue and tracker a one-line summary (required on create, at most 300 characters) that says what it is for; a tracker's summary says what it groups. Keep it current with subspace_update_issue when the scope changes.
 5. Group related issues under a tracker (type "tracker", children by parentId). Reuse a suitable tracker. ${generalUpdatesGuidance} Keep trees shallow: state follows direct children.
 6. With kind "human", record a choice about how the system should work as a proposed decision (subspace_log_decision with choices and assigneeId), show it with subspace_show, and wait for the answer. Ask small questions as usual.
-7. Comment only when a person needs to read or act (a question, blocker, decision request or result), never to acknowledge, report waiting or restate unchanged state; keep progress in one status comment you edit (subspace_edit_comment).`;
+7. Comment only when a person needs to read or act (a question, blocker, decision request or result), never to acknowledge, report waiting or restate unchanged state; keep issue progress in one edited status comment (subspace_edit_comment).`;
 
 const document = { document: Ref };
 const comment = { ...issue, commentId: Uuid };
@@ -727,7 +727,7 @@ export const mcpTools = {
       }),
   ),
   subspace_update_issue: tool(
-    `Patch an issue using its current version. Extend an existing issue (description, to-dos, comments) rather than filing a new one for a small follow-up. Keep the one-line summary current when the scope changes, especially after folding or regrouping issues; a tracker's summary says what it groups. Use parentId to group an issue under its dedicated tracker or the project's General updates tracker for one-off work. On a tracker, assigneeId only changes the tracker unless assignUnassignedChildren is true. Ask for confirmation before setting that flag. A tracker state change needs moveOpenChildren: true and a Backlog or Todo stateId; ask for confirmation before moving the open direct issue children. ${asPerson} any description you write with ${onBehalfMarker}, and add a one-line comment with that marker for a change with no text of its own; a fleet agent (kind "agent") uses no marker. ${fullRules} A fleet agent that sets a non-null assigneeId or sends readyForAgents receives 403 when the issue's project belongs to another fleet.`,
+    `Patch an issue using its current version. Extend an existing issue (description, to-dos, comments) rather than filing a new one for a small follow-up. Keep the one-line summary current when the scope changes, especially after folding or regrouping issues; a tracker's summary says what it groups. Use parentId to group an issue under its dedicated tracker or the project's General updates tracker for one-off work. On a tracker, assigneeId only changes the tracker unless assignUnassignedChildren is true. Ask for confirmation before setting that flag. A tracker state change needs moveOpenChildren: true and a Backlog or Todo stateId; ask for confirmation before moving the open direct issue children. ${asPerson} any description you write with ${onBehalfMarker}; a change with no text of its own needs no comment, as the activity records it; a fleet agent (kind "agent") uses no marker. ${fullRules} A fleet agent that sets a non-null assigneeId or sends readyForAgents receives 403 when the issue's project belongs to another fleet.`,
     false,
     Schema.Struct({ ...issue, changes: EditIssue }),
     (member, args) => editIssue(member, args.issue, args.changes),
@@ -793,7 +793,7 @@ export const mcpTools = {
     (member, { issue, rootId, ...query }) => issueComments(member, issue, query, rootId),
   ),
   subspace_create_comment: tool(
-    `Add a root comment or reply when a person needs to read or act on it: a question, a blocker, a decision request or a finished result. Not for acknowledging a request, saying you started or are still waiting, or restating unchanged state; keep progress in one status comment you edit with subspace_edit_comment. Record a small finding, review note or follow-up here, on the issue it belongs to, rather than filing a new issue. ${asPerson} it with ${onBehalfMarker}.`,
+    `Add a root comment or reply when a person needs to read or act on it: a question, a blocker, a decision request or a finished result. Not for acknowledging a request, saying you started or are still waiting, or restating unchanged state; keep an issue's progress in one status comment you edit with subspace_edit_comment. Record a small finding, review note or follow-up as a to-do (subspace_add_todos), or here when a person should read it, on the issue it belongs to rather than in a new issue. Put long records (plans, status tables) in an issue document or to-dos and link them. ${asPerson} it with ${onBehalfMarker}.`,
     false,
     Schema.Struct({ ...issue, ...CommentInput.fields }),
     (member, { issue, ...input }) => createComment(member, issue, input),
