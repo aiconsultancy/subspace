@@ -2726,9 +2726,7 @@ dependencies = [
 name = "subspace-issues-core"
 version = "0.15.0"
 dependencies = [
- "markdown",
  "subspace-api-client",
- "url",
 ]
 
 [[package]]

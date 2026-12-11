@@ -107,7 +107,7 @@ impl<'a> Reader<'a> {
             return "*Attachment unavailable*".into();
         };
         if let Some(alt) = alt
-            && subspace_api_client::media::supported_image(&media.content_type)
+            && crate::media::supported_image(&media.content_type)
         {
             let label = if alt.trim().is_empty() {
                 "Image"

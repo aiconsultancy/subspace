@@ -16,7 +16,9 @@
 pub mod filters;
 mod list_parts;
 pub mod listing;
-pub mod markdown;
+/// Subspace API Markdown preparation, which the API client owns so the
+/// Decisions Space shares it.
+pub use subspace_api_client::markdown;
 pub mod model;
 pub mod properties;
 pub mod scope;
