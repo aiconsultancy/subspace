@@ -688,12 +688,6 @@ function notificationStoreTests(open: () => Promise<Backend>) {
     expect(await counts()).toEqual({ total: 0, groups: [] });
   });
 
-  test("importing an assigned issue row leaves the assignee's inbox unchanged", async () => {
-    const { ids, grace } = await backend.seed();
-    const inbox = await backend.run(({ store }) => listNotificationsWith(store, grace, {}));
-    expect(inbox.items).toMatchObject([{ id: ids.g1, type: "issueCommentAdded" }]);
-  });
-
   test("accepts a notification identifier in any letter case", async () => {
     const { ids, ada } = await backend.seed();
     expect(

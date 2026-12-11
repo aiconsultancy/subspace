@@ -17,7 +17,6 @@ import {
   activityData,
   auditAction,
   eventAction,
-  hasField,
   type IssueActivity,
 } from "./activity";
 import { touchIssueStatement } from "./query";
@@ -214,16 +213,14 @@ function appendSqliteIssueActivity(
     });
 
     if (inboxKinds.has(activity.kind)) {
-      const assignsIssue =
-        activity.kind === "issue.created" ||
-        (activity.kind === "issue.changed" && hasField(data.fields, "assigneeId"));
+      const assigneeId = Object.hasOwn(data, "previousAssigneeId") ? issue.assigneeId : null;
       const subscribers = new Set<string>();
       if (
         (activity.kind === "issue.created" || activity.kind === "comment.created") &&
         activity.actorId
       )
         subscribers.add(activity.actorId);
-      if (issue.assigneeId && assignsIssue) subscribers.add(issue.assigneeId);
+      if (assigneeId) subscribers.add(assigneeId);
       const active = subscribers.size
         ? yield* tx
             .select({ id: users.id })
@@ -251,12 +248,11 @@ function appendSqliteIssueActivity(
       const candidates = new Map<string, keyof typeof noticeMessages>();
       for (const userId of mentionedIdsOf(data)) candidates.set(userId, "mentioned");
       if (
-        issue.assigneeId &&
+        assigneeId &&
         activity.actorId &&
-        (activity.source === "rest" || activity.source === "mcp") &&
-        Object.hasOwn(data, "previousAssigneeId")
+        (activity.source === "rest" || activity.source === "mcp")
       )
-        candidates.set(issue.assigneeId, "issueAssigned");
+        candidates.set(assigneeId, "issueAssigned");
       if (noticeType) {
         const subscriptions = yield* tx
           .select({ userId: issueSubscriptions.userId })

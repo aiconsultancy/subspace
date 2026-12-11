@@ -106,10 +106,3 @@ const eventActions: Readonly<Record<string, string>> = {
 /** The live issue event's action, which differs from the audit action for state changes. */
 export const eventAction = (kind: string): string =>
   ownAction(eventActions, kind) ?? "issueUpdated";
-
-/** JSONB's `?`: an object key, an array element or a string equal to the key. */
-export const hasField = (value: unknown, key: string): boolean => {
-  if (Array.isArray(value)) return value.includes(key);
-  if (typeof value === "object" && value !== null) return Object.hasOwn(value, key);
-  return value === key;
-};
