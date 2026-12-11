@@ -74,8 +74,8 @@ client's token stays on `/mcp` even when its issuer is also `WORKOS_ISSUER`
 and it happens to carry `sid` and no `client_id`. The separate check above
 applies only to `/mcp`, and only while both OAuth settings are set. Once you
 turn hosted access off, `/mcp` refuses hosted tokens, but one already issued
-that would also pass as a session token, as above, works on REST until it
-expires. Set `WORKOS_AUDIENCE` if AuthKit gives your session tokens an
+that would also pass as a session token, as above, works on REST and
+`/mcp`, as a session token, until it expires. Set `WORKOS_AUDIENCE` if AuthKit gives your session tokens an
 audience: the session verifier then refuses any other audience, whatever the
 MCP settings.
 
