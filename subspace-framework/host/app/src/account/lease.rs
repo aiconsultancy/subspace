@@ -70,7 +70,7 @@ impl AccountSession {
         self.generation
     }
 
-    // qual:api — downstream adapters detect an account change before applying work.
+    // qual:api — adapters in other crates detect an account change before applying work.
     pub fn is_current(&self) -> bool {
         self.gate.is_open() && self.manager.generation() == self.generation
     }

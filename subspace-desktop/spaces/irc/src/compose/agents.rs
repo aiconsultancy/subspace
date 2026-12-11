@@ -312,7 +312,7 @@ mod tests {
         let recorded = fleet_with(
             "aurora",
             vec![agent(
-                "admiral-vance",
+                "admiral-titan",
                 "rearAdmiral",
                 Some("aurora-admiral"),
                 None,

@@ -8,14 +8,14 @@ use super::{agent, fleet};
 fn a_starbase_whose_fleet_names_two_rear_admirals_asks_neither_even_when_one_clashes() {
     let one = fleet(
         "aurora",
-        vec![agent("vance", "rearAdmiral", Some("aurora-admiral"), None)],
+        vec![agent("titan", "rearAdmiral", Some("aurora-admiral"), None)],
     );
     let roster = Roster::new([&one]);
     assert_eq!(roster.asked_in("#aurora-starbase"), Some("aurora-admiral"));
     let two = fleet(
         "aurora",
         vec![
-            agent("vance", "rearAdmiral", Some("aurora-admiral"), None),
+            agent("titan", "rearAdmiral", Some("aurora-admiral"), None),
             agent("reed", "rearAdmiral", Some("shared-nick"), None),
         ],
     );

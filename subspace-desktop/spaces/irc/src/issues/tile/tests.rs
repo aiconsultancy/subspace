@@ -42,7 +42,7 @@ fn absent_optional_data_has_no_pills_footer_or_pr_facts() {
 fn labels_include_assignment_rank_owner_and_tracker_facts() {
     let issue = issue()
         .with_priority(Some(2))
-        .with_assignee(Some("protostar"))
+        .with_assignee(Some("andromeda"))
         .with_assignee_kind(Some("agent"))
         .with_assignee_rank(Some("captain"))
         .with_owner(Some(IssuePerson::new("owner", "Rosa Fixture", "human")))
@@ -55,7 +55,7 @@ fn labels_include_assignment_rank_owner_and_tracker_facts() {
         "Tracker",
         "Archived",
         "high priority",
-        "assigned to captain protostar",
+        "assigned to captain andromeda",
         "for Rosa Fixture",
         "3 of 7 done",
         "1 open pull requests, 4 merged",
@@ -66,7 +66,7 @@ fn labels_include_assignment_rank_owner_and_tracker_facts() {
     assert!(facts::is_agent(&issue));
     let admiral = issue.clone().with_assignee_rank(Some("rearAdmiral"));
     assert_eq!(facts::rank(&admiral).as_deref(), Some("rear admiral"));
-    assert!(super::label(&admiral, now()).contains("assigned to rear admiral protostar"));
+    assert!(super::label(&admiral, now()).contains("assigned to rear admiral andromeda"));
     let same = issue.with_assignee(Some("Rosa Fixture"));
     assert!(facts::owner(&same).is_none());
 }

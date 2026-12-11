@@ -10,7 +10,7 @@ import type { DocumentItem } from "@/components/content/types.ts";
 import type { RefResolver, ResolvedRef } from "@/integrations/refs/types.ts";
 
 const ada = { name: people.ada.displayName, agent: false };
-const orion = { name: people.orion.displayName, agent: true };
+const perseus = { name: people.perseus.displayName, agent: true };
 
 export const sampleRefs: readonly ResolvedRef[] = [
   {
@@ -24,7 +24,7 @@ export const sampleRefs: readonly ResolvedRef[] = [
       "The refresh path drops the session cookie and sends people back to sign in.",
     parent: { key: "PLAT-2", title: "Session reliability" },
     tracker: null,
-    assignee: orion,
+    assignee: perseus,
     owner: ada,
     activityAt: "2026-12-03T09:30:00Z",
   },
@@ -61,7 +61,7 @@ export const sampleRefs: readonly ResolvedRef[] = [
     key: "D-00001-PLAT",
     title: "Keep sessions in the API, not the browser",
     status: "accepted",
-    proposer: orion,
+    proposer: perseus,
     decidedOn: "2026-11-28",
   },
   {

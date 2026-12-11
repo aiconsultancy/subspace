@@ -5,8 +5,8 @@
 The Copilot SDK's build script downloads the Copilot CLI and its runtime, and
 the app embeds both. That is the largest single part of the app (see
 [Size](#size)), and most people chat through Pi or an ACP agent, or not at
-all. The owner wants the open-source build and downstream builds made from
-it to leave Copilot out by default, so the SDK is neither compiled,
+all. The owner wants the open-source build, and other builds made from it,
+to leave Copilot out by default, so the SDK is neither compiled,
 downloaded nor bundled, with Copilot still available to anyone who builds it
 in. Nothing else changes.
 
