@@ -26,7 +26,8 @@ The Issues comment editors gain the same @mention completion.
 - **Answer changes.** The page lists `answerChanges` newest first: from and
   to, the reason, any new notes, who changed it and when.
 - **Comments.** Root comments oldest first, 50 a page with **Load more
-  comments**; a thread's replies when it opens, under a hairline rule.
+  comments**; a thread's replies each time it opens, under a hairline
+  rule, with any read before showing until the new read lands.
   Post, reply, edit and delete each send the version shown and are attempted
   once. Delete asks first and leaves a tombstone. A conflict keeps the text,
   reads the comments again and saves over the version the person now sees;
@@ -39,7 +40,10 @@ The Issues comment editors gain the same @mention completion.
   their own draft, by comment, so opening another reply or edit keeps the
   first. Escape or **Leave editor** in the new comment moves focus out and
   keeps the text, as in Issues. Each decision keeps its drafts while the
-  person browses other decisions; signing out drops them.
+  person browses other decisions; signing out drops them. A comment sent
+  just before leaving the decision lands in its drafts: a written one
+  empties the new comment or closes its reply or edit, and a refused one
+  keeps its text and says why.
 - **Mentions.** The Framework's `composer::mention::MentionCompletion`
   wraps a `Composer` (see the Framework's change record, *Comment thread
   and mentions*). Typing `@` offers the active people and agents who can
@@ -66,11 +70,12 @@ stream (`GET /updates?project=<id>`) for the signed-in account through
 again; any other action on it, and a stream that resumes after a drop,
 read the page and its comments again. Either way the page keeps what it
 shows until the new read lands, and drafts stay. Hints for other decisions
-are ignored. The stream closes when the page closes or the account
-changes, and reconnects with the same back-off as the Issues hub. Comments
-are also read again with the page on Refresh or `r`, after the Space's own
-writes, on reopening the decision, and when the Space is shown again with
-comments read over a minute before.
+are ignored. Browsing to another decision in the same project keeps the
+stream; one in another project replaces it. The stream closes when the
+page closes or the account changes, and reconnects with the same back-off
+as the Issues hub. Comments are also read again with the page on Refresh
+or `r`, after the Space's own writes, on reopening the decision, and when
+the Space is shown again with comments read over a minute before.
 
 ## Tests
 
@@ -87,10 +92,12 @@ comments read over a minute before.
   Answer changes section; comment threads and tombstones, posting, an edit
   conflict that keeps the editor's text, delete confirmation, replies, a
   reload that keeps drafts, Escape keeping the new comment, a reply and an
-  edit open together, drafts kept while browsing, an archived project, live
-  refresh, an unsupported server, mention completion from the project's
-  people, the default view, and narrow-window layout tests for long values,
-  including an evidence address.
+  edit open together, drafts kept while browsing, a comment written or
+  refused after its decision was left, an archived project, live refresh,
+  one stream across a project's decisions until the page closes, a thread
+  reopened after a reply was added, an unsupported server, mention
+  completion from the project's people, the default view, and narrow-
+  window layout tests for long values, including an evidence address.
 - `subspace-issues-board`: mention completion in the comment editor against
   the offline fixture, reading the issue's project's people.
 - `scripts/test-subspace-api-test-server.py`: the fixture's answer change

@@ -139,20 +139,21 @@ unchanged one says the API refused the answer itself. The page lists
 `answerChanges` newest first.
 
 Comments read `GET /decisions/:id/comments` (50 roots a page, oldest first)
-once the page shows, and `GET /decisions/:id/comments/:root/replies` when a
-thread opens. Posts, edits (`PUT`) and deletes (`POST …/delete`) send the
-version shown and are attempted once. A 404 on the first read hides the
+once the page shows, and `GET /decisions/:id/comments/:root/replies` each
+time a thread opens. Posts, edits (`PUT`) and deletes (`POST …/delete`) send
+the version shown and are attempted once. A 404 on the first read hides the
 section, for servers without decision comments. Nothing can be written in an
 archived project. The new comment, each reply and each edit keep their own
-draft, and each decision keeps its drafts while the person browses others.
-While a page is open, the Space follows its project's update stream
-(`GET /updates?project=<id>`): a `decisionChanged` hint for the open
+draft, and each decision keeps its drafts, with a write sent from them,
+while the person browses others. While a page is open, the Space follows its
+project's update stream (`GET /updates?project=<id>`), across that project's
+decisions until the page closes: a `decisionChanged` hint for the open
 decision reads its comments again, or the page and comments for any other
 action, keeping what shows until the read lands. Comments are also read
 again with the page on Refresh, after the Space's own writes, and when the
 Space is shown again with comments read over a minute before. @mention
-completion reads `GET /users?project=<id>`, the active people who can see the
-project, through `Client::mention_candidates`; the Framework's
+completion reads `GET /users?project=<id>`, the active people who can see
+the project, through `Client::mention_candidates`; the Framework's
 `MentionCompletion` and `CommentRow` are the same ones the Issues comment
 editors and timeline use.
 
