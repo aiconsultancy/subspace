@@ -193,6 +193,13 @@ fn mentions_complete_from_the_project_s_people(cx: &mut TestAppContext) {
     render(cx);
     let shown: Vec<String> = cx.update(|_, cx| view.read(cx).shown().map(str::to_owned).collect());
     assert_eq!(shown, ["Sam"]);
+    // Escape closes the list only: the page and the text stay.
+    super::press(cx, "escape");
+    assert!(!cx.update(|_, cx| view.read(cx).is_open()));
+    assert!(board.read_with(cx, |board, _| board.page.is_some()));
+    assert_eq!(cx.update(|_, cx| composer.read(cx).text(cx)), "Ask @sa");
+    cx.simulate_input("m");
+    render(cx);
     super::press(cx, "enter");
     let text = cx.update(|_, cx| composer.read(cx).text(cx));
     assert_eq!(text, "Ask @[Sam](member:user-sam) ");

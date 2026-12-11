@@ -98,6 +98,7 @@ fn notes_line(id: &str, notes: &str, tokens: &Tokens) -> AnyElement {
         .test_support()
         .w_full()
         .min_w_0()
+        .items_start()
         .gap_1()
         .text_size(tokens.secondary_size())
         .text_color(tokens.muted)

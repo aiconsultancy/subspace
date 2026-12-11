@@ -52,7 +52,8 @@ fn wrapping_link(reference: &str, url: String, scope: &'static str, tokens: &Tok
         .min_w_0()
         .items_start()
         .gap_1()
-        .child(div().flex_1().min_w_0().child(links::external(
+        // Sized to the address, shrinking to wrap it, so the glyph follows it.
+        .child(div().min_w_0().child(links::external(
             SharedString::from(format!("decisions-{scope}-evidence-link")),
             reference.to_owned(),
             url,
