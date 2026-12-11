@@ -1,13 +1,7 @@
-import { useState } from "react";
-
 import { ToggleTabs } from "@/components/patterns/ToggleTabs.tsx";
 
 import { CommentThread } from "./CommentThread.tsx";
-import {
-  commentFilters,
-  defaultCommentFilter,
-  filterThreads,
-} from "./comment-filter.ts";
+import { commentFilters, filterThreads } from "./comment-filter.ts";
 
 import type { CommentFilter } from "./comment-filter.ts";
 import type { Conversation } from "./use-conversation.ts";
@@ -15,6 +9,9 @@ import type { Thread } from "@/integrations/issues/api.ts";
 
 export interface CommentThreadsProps {
   readonly threads: readonly Thread[];
+  /** Whose comments to show. */
+  readonly filter: CommentFilter;
+  readonly onFilterChange: (filter: CommentFilter) => void;
   readonly conversation: Conversation;
   readonly canDiscuss: boolean;
   readonly userId: string;
@@ -27,22 +24,18 @@ const emptyText: Readonly<Record<CommentFilter, string>> = {
 };
 
 /**
- * The issue's comment threads, oldest first, under "Comments", with a
- * choice of whose to show (people's at first); a note when there are none.
+ * The issue's comment threads, oldest first, under "Comments", with the
+ * choice of whose to show and how many threads each choice shows; a note
+ * when it shows none.
  */
 export function CommentThreads({
   threads,
+  filter,
+  onFilterChange,
   conversation,
   canDiscuss,
   userId,
 }: CommentThreadsProps) {
-  const [filter, setFilter] = useState(defaultCommentFilter);
-
-  if (threads.length === 0)
-    return (
-      <p className="text-[13px] text-muted-foreground">No comments yet.</p>
-    );
-
   const shown = filterThreads(threads, filter);
 
   return (
@@ -56,11 +49,13 @@ export function CommentThreads({
             count: filterThreads(threads, choice.id).length,
           }))}
           current={filter}
-          onSelect={setFilter}
+          onSelect={onFilterChange}
         />
       </div>
       {shown.length === 0 ? (
-        <p className="text-[13px] text-muted-foreground">{emptyText[filter]}</p>
+        <p className="text-[13px] text-muted-foreground">
+          {threads.length === 0 ? emptyText.all : emptyText[filter]}
+        </p>
       ) : (
         <ol className="flex flex-col">
           {shown.map((thread) => (

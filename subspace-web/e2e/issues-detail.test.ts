@@ -199,8 +199,8 @@ test.describe("comments on the issue page by keyboard", () => {
 
     await expect(activity.getByText("No comments yet.")).toBeVisible();
     await expect(
-      activity.getByRole("heading", { name: "Comments" }),
-    ).toHaveCount(0);
+      activity.getByRole("group", { name: "Whose comments" }),
+    ).toHaveText("All0People0Agents0");
   });
 });
 

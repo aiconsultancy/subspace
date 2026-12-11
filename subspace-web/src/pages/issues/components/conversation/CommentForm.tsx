@@ -1,5 +1,5 @@
 import { Textarea } from "@/components/ui/input.tsx";
-import { useId, useState } from "react";
+import { useId } from "react";
 
 import { Button } from "@/components/ui/button.tsx";
 
@@ -10,7 +10,9 @@ function focusOnOpen(element: HTMLTextAreaElement | null) {
 
 export interface CommentFormProps {
   readonly label: string;
-  readonly initial: string;
+  /** The draft, kept by the conversation so it outlasts the form. */
+  readonly value: string;
+  readonly onChange: (value: string) => void;
   readonly submitLabel: string;
   readonly busy: boolean;
   readonly onCancel: () => void;
@@ -20,21 +22,21 @@ export interface CommentFormProps {
 /** A reply or an edit: a labelled text box with Cancel and the action. */
 export function CommentForm({
   label,
-  initial,
+  value,
+  onChange,
   submitLabel,
   busy,
   onCancel,
   onSubmit,
 }: CommentFormProps) {
   const id = useId();
-  const [body, setBody] = useState(initial);
 
   return (
     <form
       className="flex flex-col gap-2"
       onSubmit={(event) => {
         event.preventDefault();
-        void onSubmit(body);
+        void onSubmit(value);
       }}
     >
       <label htmlFor={id} className="text-[13px] font-semibold">
@@ -43,9 +45,9 @@ export function CommentForm({
       <Textarea
         id={id}
         ref={focusOnOpen}
-        value={body}
+        value={value}
         onChange={(event) => {
-          setBody(event.target.value);
+          onChange(event.target.value);
         }}
         className="min-h-20"
       />
@@ -53,7 +55,7 @@ export function CommentForm({
         <Button type="button" variant="ghost" size="sm" onClick={onCancel}>
           Cancel
         </Button>
-        <Button type="submit" size="sm" disabled={busy || body.trim() === ""}>
+        <Button type="submit" size="sm" disabled={busy || value.trim() === ""}>
           {submitLabel}
         </Button>
       </div>

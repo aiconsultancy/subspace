@@ -53,12 +53,16 @@ function findComment(
 
 /**
  * The Activity panel's data and state: activity lines, comment threads,
- * which comment is being replied to or edited, and the notice after a
- * failed write. Conflicts and refusals of rights read everything again.
+ * which comment is being replied to or edited and its draft, and the
+ * notice after a failed write. The draft lives here so it outlasts its
+ * form, which the comment filter can hide. `onPosted` hears of each new
+ * top-level comment. Conflicts and refusals of rights read everything
+ * again.
  */
 export function useConversation(
   issue: IssueDetail,
   states: readonly WorkflowState[] | undefined,
+  onPosted: (comment: Comment) => void,
 ) {
   const key = issue.identifier;
   const { queryClient } = useServices();
@@ -69,6 +73,7 @@ export function useConversation(
   const writes = useCommentWrites(key);
   const [replyTo, setReplyTo] = useState<string | null>(null);
   const [editing, setEditing] = useState<Editing | null>(null);
+  const [draft, setDraft] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
 
   const fail = (error: unknown) => {
@@ -137,16 +142,21 @@ export function useConversation(
     },
     busy: writes.busy,
     notice,
+    /** The text of the reply or edit being written. */
+    draft,
+    handleDraftChange: setDraft,
     replyTo,
     editingId: editing?.id ?? null,
     /** The newer comment, after a conflict while editing. */
     newerText: editing?.newer ?? null,
     startReply: (id: string | null) => {
       setEditing(null);
+      setDraft("");
       setReplyTo(id);
     },
     startEdit: (comment: Comment | null) => {
       setReplyTo(null);
+      setDraft(comment?.body ?? "");
       setEditing(
         comment === null
           ? null
@@ -160,11 +170,16 @@ export function useConversation(
         return false;
       }
 
-      return attempt(async () => writes.post(body.trim(), null));
+      return attempt(async () => {
+        onPosted(await writes.post(body.trim(), null));
+      });
     },
+    // A reply joins a thread the comment filter shows, which stays shown.
     reply: async (root: Comment, body: string) => {
-      if (await attempt(async () => writes.post(body.trim(), root.id)))
+      if (await attempt(async () => writes.post(body.trim(), root.id))) {
         setReplyTo(null);
+        setDraft("");
+      }
     },
     edit: async (comment: Comment, body: string) => {
       const version =

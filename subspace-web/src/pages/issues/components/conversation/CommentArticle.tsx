@@ -72,7 +72,8 @@ export function CommentArticle({
       {!deleted && editing ? (
         <CommentForm
           label="Edit comment"
-          initial={comment.body}
+          value={conversation.draft}
+          onChange={conversation.handleDraftChange}
           submitLabel="Save"
           busy={conversation.busy}
           onCancel={() => {
