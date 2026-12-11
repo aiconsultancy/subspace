@@ -44,6 +44,7 @@ import { devTokenLifetime, jwtVerifiers, mintDevToken, type RemoteFetch } from "
 import { commentGroup, commentHandlers } from "./comment-mutations";
 import { type Config } from "./config";
 import { appHeaders, clientConfigRoute, webAppRoutes } from "./web";
+import { McpAllowedOrigins, mcpChallenge, mcpMetadataRoutes } from "./mcp-access";
 import { documentGroup, documentHandlers } from "./documents";
 import { projectDocumentGroup, projectDocumentHandlers } from "./project-documents";
 import { reviewGroup, reviewHandlers } from "./reviews";
@@ -157,11 +158,12 @@ import { Project } from "./projects";
 import { issueGroup, issuesHandlers, projectGroup, projectsHandlers } from "./issues-http";
 
 import { mcpGroup, mcpHandlersWithout } from "./mcp";
+import { loadViews, McpViews } from "./mcp-apps";
 import {
-  adminOnlyTools,
   agentAuth,
   agentDirectory,
   AgentDirectory,
+  adminOnlyTools,
   agentRequestGuard,
   withoutAdminEndpoints,
   type AgentListener,
@@ -970,7 +972,13 @@ function routes(
           Layer.provide(common),
           Layer.provide(services),
         )
-  ).pipe(HttpRouter.provideRequest(resources));
+  ).pipe(
+    HttpRouter.provideRequest(resources),
+    // Hosted MCP clients' origins, on this listener only: the agent listener admits none.
+    HttpRouter.provideRequest(Layer.succeed(McpAllowedOrigins, options.mcpAccess.allowedOrigins)),
+    // The MCP Apps views, read once at start, on this listener only.
+    HttpRouter.provideRequest(Layer.effect(McpViews, loadViews(options.mcpApps))),
+  );
   const jobs = Layer.mergeAll(
     cleanupJob(purgeUploads, "1 minute", "The upload cleanup could not complete."),
     cleanupJob(purgeAgentTokenIds, "1 minute", "The agent token cleanup could not complete."),
@@ -993,6 +1001,9 @@ function routes(
     ircHook,
     managementCheck(options.fleetManagement).pipe(HttpRouter.provideRequest(resources)),
     openCodeGatewayCheck(options.fleetManagement).pipe(HttpRouter.provideRequest(resources)),
+    // Hosted MCP clients' OAuth discovery, unauthenticated, on this listener only.
+    mcpMetadataRoutes(options.mcpAccess),
+    mcpChallenge(options.mcpAccess),
     // The web app, behind every route above, and its sign-in settings, on this listener only.
     clientConfigRoute(options),
     options.web.directory
@@ -1003,7 +1014,11 @@ function routes(
   );
 }
 
-/** The agent listener's handlers: every group's, without the administrator endpoints or tools. */
+/**
+ * The agent listener's handlers: every group's, without the administrator endpoints or tools.
+ * It provides no MCP Apps views, which fleet agents' harnesses do not render, so the MCP
+ * endpoint there offers neither the view's tools nor its resource.
+ */
 export const agentHandlerLayers = () =>
   withoutAdminEndpoints(handlerLayers(adminOnlyTools), agentApi.groups);
 

@@ -1,7 +1,7 @@
 import { and, desc, eq, isNull, or, sql } from "drizzle-orm";
 import type * as postgres from "../../schema";
 import type * as sqlite from "../../db/sqlite-schema";
-import { approveDesign, requestDesignChanges } from "../../decision-choices";
+import { approveDesign, requestDesignChanges } from "../../decision-constants";
 import type { ApprovalIssue } from "./contract";
 
 export function humanApprovalDesignOutcomeQuery(

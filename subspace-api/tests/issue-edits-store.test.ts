@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { and, eq } from "drizzle-orm";
 import { Effect } from "effect";
 import { Client, type Notification } from "pg";
-import { approveDesign, approveDocument, requestDesignChanges } from "../src/decision-choices";
+import { approveDesign, approveDocument, requestDesignChanges } from "../src/decision-constants";
 import { Database, databaseLayer } from "../src/db";
 import type { SelectedDatabase } from "../src/db/selected";
 import { sqliteComparisonKey } from "../src/db/sqlite-lowercase";

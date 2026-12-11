@@ -1,5 +1,4 @@
-import { changeDecision } from "../src/decisions";
-import type { DecisionChange } from "../src/stores/decision-writes/policy";
+import { changeDecision, type StatusChange } from "../src/decisions";
 import { editProjectWith } from "../src/stores/project-writes/policy";
 import { projectWritesPostgres } from "../src/stores/project-writes/postgres";
 import { editProjectSqlite } from "../src/stores/project-writes/sqlite";
@@ -7,7 +6,7 @@ import { agentNameValues } from "../src/db/sqlite-agent-name";
 import { describe, expect, test } from "bun:test";
 import { and, eq } from "drizzle-orm";
 import { Effect } from "effect";
-import { approveDesign, approveDocument, requestDesignChanges } from "../src/decision-choices";
+import { approveDesign, approveDocument, requestDesignChanges } from "../src/decision-constants";
 import { frontendDesignApprovalRequired } from "../src/frontend-design";
 import { Database, databaseLayer } from "../src/db";
 import { SelectedDatabase } from "../src/db/selected";
@@ -101,7 +100,7 @@ type Backend = {
   readonly answer: (
     id: string,
     voter: string,
-    answer: DecisionChange,
+    answer: typeof StatusChange.Type,
   ) => Effect.Effect<import("../src/stores/decision-reads/contract").DecisionDto, unknown>;
   readonly ready: (issueId: string, ready: boolean) => Effect.Effect<void, unknown>;
   readonly require: (issueId: string) => Effect.Effect<void, unknown>;
@@ -1000,7 +999,9 @@ function sqliteBackend(db: SqliteDatabase, published: string[] = []): Backend {
     answer: (id, voter, answer) =>
       Effect.gen(function* () {
         const [person] = yield* db.select().from(sqlite.users).where(eq(sqlite.users.id, voter));
-        return yield* changeDecision({ ...person!, source: "rest" }, id, answer).pipe(
+        return yield* changeDecision({ ...person!, source: "rest" }, id, answer, {
+          channel: "decisions",
+        }).pipe(
           Effect.provideService(SelectedDatabase, {
             backend: "sqlite",
             ...sqliteIssueActivity(db, () => Effect.void),
@@ -1301,9 +1302,9 @@ function postgresBackend(db: PgDb): Backend {
           .select()
           .from(postgres.users)
           .where(eq(postgres.users.id, voter));
-        return yield* changeDecision({ ...person!, source: "rest" }, id, answer).pipe(
-          Effect.provideService(SelectedDatabase, { backend: "postgres", db }),
-        );
+        return yield* changeDecision({ ...person!, source: "rest" }, id, answer, {
+          channel: "decisions",
+        }).pipe(Effect.provideService(SelectedDatabase, { backend: "postgres", db }));
       }),
     ready: (issueId, ready) =>
       db

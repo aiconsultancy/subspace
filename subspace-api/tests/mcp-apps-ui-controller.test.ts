@@ -1,0 +1,367 @@
+import { describe, expect, test } from "bun:test";
+import { answerTool, showTool } from "../src/mcp-apps/contract";
+import { FixtureServer, problemResult } from "../src/mcp-apps/dev/fixtures";
+import {
+  changedNotice,
+  Controller,
+  type Frame,
+  type Host,
+  type HostCapabilities,
+  recordedNotice,
+} from "../src/mcp-apps/ui/controller";
+import { notesRequiredMessage } from "../src/mcp-apps/ui/decision-model";
+import type { Decision, Issue, Page, ShowQuery, ToolResult } from "../src/mcp-apps/ui/types";
+
+const now = new Date("2026-12-10T14:00:00Z");
+
+type Call = { name: string; args: Record<string, unknown> };
+
+class FakeHost implements Host {
+  readonly server = new FixtureServer(now);
+  readonly calls: Call[] = [];
+  readonly links: string[] = [];
+  readonly messages: string[] = [];
+  readonly context: string[] = [];
+  caps: HostCapabilities = { tools: true, links: true, message: true, modelContext: true };
+  openLinks = true;
+  /** Replace the next tool call's result. */
+  next: ToolResult | Error | null = null;
+
+  capabilities() {
+    return this.caps;
+  }
+
+  async callTool(name: string, args: Record<string, unknown>) {
+    this.calls.push({ name, args });
+    const override = this.next;
+    this.next = null;
+    if (override instanceof Error) throw override;
+    return override ?? this.server.call(name, args);
+  }
+
+  async openLink(url: string) {
+    this.links.push(url);
+    return this.openLinks;
+  }
+
+  async sendMessage(text: string) {
+    this.messages.push(text);
+    return true;
+  }
+
+  async updateModelContext(text: string) {
+    this.context.push(text);
+  }
+}
+
+function setup(query: ShowQuery) {
+  const host = new FakeHost();
+  const controller = new Controller(host);
+  controller.receiveInput(query);
+  controller.receiveResult(host.server.show(query));
+  return { host, controller };
+}
+
+function frame(controller: Controller): Frame {
+  const current = controller.frame;
+  if (!current) throw new Error(`Expected a frame, got ${controller.state.screen.kind}`);
+  return current;
+}
+
+const decisionOf = (controller: Controller) => frame(controller).envelope.result as Decision;
+const issueOf = (controller: Controller) => frame(controller).envelope.result as Issue;
+const pageOf = (controller: Controller) =>
+  frame(controller).envelope.result as Page<{ identifier: string }>;
+
+describe("host results", () => {
+  test("starts loading, names the item from the tool input, then draws the result", () => {
+    const host = new FakeHost();
+    const controller = new Controller(host);
+    expect(controller.state.screen).toEqual({ kind: "loading", label: "Loading…" });
+    controller.receiveInput({ view: "issue", issue: "NAV-12" });
+    expect(controller.state.screen).toEqual({ kind: "loading", label: "Loading NAV-12…" });
+    controller.receiveResult(host.server.show({ view: "issue", issue: "NAV-12" }));
+    expect(issueOf(controller).identifier).toBe("NAV-12");
+  });
+
+  test("shows the empty state for a result without view data or a cancelled call", () => {
+    const host = new FakeHost();
+    const controller = new Controller(host);
+    controller.receiveCancelled();
+    expect(controller.state.screen.kind).toBe("empty");
+    controller.receiveResult({ content: [{ type: "text", text: "NAV-12 · In progress" }] });
+    expect(controller.state.screen.kind).toBe("empty");
+  });
+
+  test("a host-delivered problem can be retried with the tool input", async () => {
+    const { host, controller } = setup({ view: "issue", issue: "NAV-99" });
+    const screen = controller.state.screen;
+    expect(screen.kind === "problem" && screen.problem.status).toBe(403);
+    expect(screen.kind === "problem" && screen.retry).toEqual({ view: "issue", issue: "NAV-99" });
+    host.server.hidden.clear();
+    host.server.issues.push({
+      ...host.server.issues[0]!,
+      identifier: "NAV-99",
+      title: "Now visible",
+    });
+    await controller.refresh();
+    expect(issueOf(controller).title).toBe("Now visible");
+  });
+});
+
+describe("navigation", () => {
+  test("opens an issue from a list, then goes back to the list", async () => {
+    const { host, controller } = setup({ view: "queue" });
+    const first = pageOf(controller).items[0]!.identifier;
+    await controller.openIssue(first);
+    expect(host.calls.at(-1)).toEqual({ name: showTool, args: { view: "issue", issue: first } });
+    expect(issueOf(controller).identifier).toBe(first);
+    expect(frame(controller).focus).toBe("heading");
+    expect(controller.state.back).toHaveLength(1);
+    controller.back();
+    expect(frame(controller).envelope.view).toBe("queue");
+    expect(controller.state.back).toHaveLength(0);
+  });
+
+  test("a new host result clears Back", async () => {
+    const { host, controller } = setup({ view: "queue" });
+    await controller.openIssue("NAV-12");
+    controller.receiveResult(host.server.show({ view: "decision", decisionId: "D-00042-EXA" }));
+    expect(controller.state.back).toEqual([]);
+  });
+
+  test("appends the next page and keeps the first page's query for Refresh", async () => {
+    const { host, controller } = setup({ view: "decisions", filters: {} });
+    expect(pageOf(controller).items).toHaveLength(4);
+    await controller.nextPage();
+    expect(host.calls.at(-1)?.args).toEqual({ view: "decisions", filters: { cursor: "page-4" } });
+    expect(pageOf(controller).items).toHaveLength(8);
+    expect(pageOf(controller).nextCursor).toBeNull();
+    expect(frame(controller).focus).toBe("row:4");
+    expect(frame(controller).envelope.query).toEqual({ view: "decisions", filters: {} });
+    await controller.refresh();
+    expect(host.calls.at(-1)?.args).toEqual({ view: "decisions", filters: {} });
+    expect(pageOf(controller).items).toHaveLength(4);
+  });
+
+  test("keeps the content on screen when a refresh fails", async () => {
+    const { host, controller } = setup({ view: "issue", issue: "NAV-12" });
+    host.next = new Error("offline");
+    await controller.refresh();
+    expect(issueOf(controller).identifier).toBe("NAV-12");
+    expect(frame(controller).error).toBe("Couldn't reach Subspace. Try again.");
+    expect(controller.state.refreshing).toBe(false);
+  });
+
+  test("drops a result that arrives after a newer request", async () => {
+    const { host, controller } = setup({ view: "queue" });
+    let release: (result: ToolResult) => void = () => {};
+    const slow = new Promise<ToolResult>((resolve) => {
+      release = resolve;
+    });
+    const original = host.callTool.bind(host);
+    host.callTool = async (name, args) => (args.issue === "NAV-15" ? slow : original(name, args));
+    const pending = controller.openIssue("NAV-15");
+    await controller.openIssue("NAV-12");
+    release(host.server.show({ view: "issue", issue: "NAV-15" }));
+    await pending;
+    expect(issueOf(controller).identifier).toBe("NAV-12");
+  });
+});
+
+describe("a host without tool calls", () => {
+  test("opens rows in the web app and makes no tool calls", async () => {
+    const { host, controller } = setup({ view: "decisions", filters: {} });
+    host.caps = { ...host.caps, tools: false };
+    expect(controller.canCallTools()).toBe(false);
+    await controller.openDecision("D-00042-EXA");
+    await controller.openIssue("NAV-12");
+    await controller.nextPage();
+    await controller.refresh();
+    expect(host.calls).toEqual([]);
+    expect(host.links).toEqual([
+      "https://subspace.example.com/decisions/D-00042-EXA",
+      "https://subspace.example.com/issues/NAV-12",
+    ]);
+    expect(frame(controller).envelope.view).toBe("decisions");
+  });
+
+  test("sends no answers", async () => {
+    const { host, controller } = setup({ view: "decision", decisionId: "D-00042-EXA" });
+    host.caps = { ...host.caps, tools: false };
+    await controller.choose("option:postgres-listen");
+    expect(host.calls).toEqual([]);
+    expect(decisionOf(controller).status).toBe("proposed");
+  });
+});
+
+describe("links and chat", () => {
+  test("opens the issue in Subspace and offers the link when the host refuses", async () => {
+    const { host, controller } = setup({ view: "issue", issue: "NAV-12" });
+    await controller.openIssueInSubspace(issueOf(controller));
+    expect(host.links).toEqual(["https://subspace.example.com/issues/NAV-12"]);
+    expect(frame(controller).blockedLink).toBeNull();
+    host.openLinks = false;
+    await controller.openIssueInSubspace(issueOf(controller));
+    expect(frame(controller).blockedLink).toBe("https://subspace.example.com/issues/NAV-12");
+  });
+
+  test("asks about the issue only when the host takes messages", async () => {
+    const { host, controller } = setup({ view: "issue", issue: "NAV-12" });
+    host.caps = { ...host.caps, message: false };
+    await controller.askAbout(issueOf(controller));
+    expect(host.messages).toEqual([]);
+    host.caps = { ...host.caps, message: true };
+    await controller.askAbout(issueOf(controller));
+    expect(host.messages).toEqual([
+      "Tell me about NAV-12 (Retry IRC reconnects): where it stands and what should happen next.",
+    ]);
+  });
+
+  test("never sends a chat message on its own", async () => {
+    const { host, controller } = setup({ view: "decision", decisionId: "D-00042-EXA" });
+    await controller.choose("option:postgres-listen");
+    expect(host.messages).toEqual([]);
+  });
+});
+
+describe("answering decisions", () => {
+  test("approves the recommendation, redraws the outcome and tells the model", async () => {
+    const { host, controller } = setup({ view: "decision", decisionId: "D-00042-EXA" });
+    await controller.choose("option:postgres-listen");
+    expect(host.calls.at(-1)).toEqual({
+      name: answerTool,
+      args: {
+        decisionId: "decision-D-00042-EXA",
+        version: 1,
+        status: "accepted",
+        selectedOptionId: "postgres-listen",
+      },
+    });
+    expect(decisionOf(controller).status).toBe("accepted");
+    expect(frame(controller).decision.announcement).toBe(
+      "D-00042-EXA accepted: Postgres LISTEN/NOTIFY",
+    );
+    expect(frame(controller).focus).toBe("status");
+    expect(host.context).toEqual(["D-00042-EXA accepted: Postgres LISTEN/NOTIFY"]);
+  });
+
+  test("leaves the model's context alone when the host lacks it", async () => {
+    const { host, controller } = setup({ view: "decision", decisionId: "D-00044-EXA" });
+    host.caps = { ...host.caps, modelContext: false };
+    await controller.choose("reject");
+    expect(decisionOf(controller).status).toBe("rejected");
+    expect(host.context).toEqual([]);
+  });
+
+  test("opens the notes field for a required option and checks it before sending", async () => {
+    const { host, controller } = setup({ view: "decision", decisionId: "D-00042-EXA" });
+    await controller.choose("option:something-else");
+    expect(frame(controller).decision.draft).toEqual({
+      actionKey: "option:something-else",
+      notes: "",
+      error: null,
+    });
+    expect(frame(controller).focus).toBe("notes");
+    expect(host.calls.filter((call) => call.name === answerTool)).toHaveLength(0);
+
+    await controller.sendDraft();
+    expect(frame(controller).decision.draft?.error).toBe(notesRequiredMessage);
+    expect(host.calls.filter((call) => call.name === answerTool)).toHaveLength(0);
+
+    controller.setNotes("Use NATS JetStream.");
+    expect(frame(controller).decision.draft?.error).toBeNull();
+    await controller.sendDraft();
+    expect(host.calls.at(-1)?.args).toEqual({
+      decisionId: "decision-D-00042-EXA",
+      version: 1,
+      status: "accepted",
+      selectedOptionId: "something-else",
+      answerNotes: "Use NATS JetStream.",
+    });
+    expect(decisionOf(controller).status).toBe("accepted");
+    expect(frame(controller).decision.draft).toBeNull();
+    expect(host.context).toEqual([
+      "D-00042-EXA accepted: Something else. Notes: Use NATS JetStream.",
+    ]);
+  });
+
+  test("cancelling the notes returns focus to the button", async () => {
+    const { controller } = setup({ view: "decision", decisionId: "D-00042-EXA" });
+    await controller.choose("option:something-else");
+    controller.cancelDraft();
+    expect(frame(controller).decision.draft).toBeNull();
+    expect(frame(controller).focus).toBe("option:something-else");
+  });
+
+  test("requests design changes with notes", async () => {
+    const { host, controller } = setup({ view: "decision", decisionId: "D-00043-EXA" });
+    await controller.choose("option:request-changes");
+    controller.setNotes("Move the banner below the header.");
+    await controller.sendDraft();
+    expect(host.calls.at(-1)?.args).toEqual({
+      decisionId: "decision-D-00043-EXA",
+      version: 2,
+      status: "rejected",
+      selectedOptionId: "request-changes",
+      revisionNotes: "Move the banner below the header.",
+    });
+    expect(decisionOf(controller).status).toBe("rejected");
+    expect(host.context).toEqual([
+      "D-00043-EXA changes requested: Move the banner below the header.",
+    ]);
+  });
+
+  test("approves a design", async () => {
+    const { host, controller } = setup({ view: "decision", decisionId: "D-00043-EXA" });
+    await controller.choose("option:approve-design");
+    expect(decisionOf(controller).status).toBe("accepted");
+    expect(host.context).toEqual(["D-00043-EXA approved: NAV-15-D2 revision 3"]);
+  });
+
+  test("a stale answer re-reads the decision and says it changed", async () => {
+    const { host, controller } = setup({ view: "decision", decisionId: "D-00043-EXA" });
+    host.server.touch("D-00043-EXA");
+    await controller.choose("option:approve-design");
+    expect(host.calls.map((call) => call.name)).toEqual([answerTool, showTool]);
+    expect(decisionOf(controller).version).toBe(3);
+    expect(decisionOf(controller).status).toBe("proposed");
+    expect(frame(controller).decision.notice).toBe(changedNotice);
+    expect(frame(controller).focus).toBe("notice");
+    expect(host.context).toEqual([]);
+  });
+
+  test("keeps the card and explains a refused answer", async () => {
+    const { host, controller } = setup({ view: "decision", decisionId: "D-00042-EXA" });
+    host.next = problemResult(403, "You can't answer this decision.");
+    await controller.choose("option:postgres-listen");
+    expect(decisionOf(controller).status).toBe("proposed");
+    expect(frame(controller).decision.error).toBe("You can't answer this decision.");
+    expect(frame(controller).decision.sending).toBeNull();
+  });
+
+  test("says the answer is unconfirmed when the call fails", async () => {
+    const { host, controller } = setup({ view: "decision", decisionId: "D-00042-EXA" });
+    host.next = new Error("connection reset");
+    await controller.choose("reject");
+    expect(frame(controller).decision.error).toBe(
+      "Couldn't confirm your answer. Refresh to check whether it was saved.",
+    );
+    expect(frame(controller).focus).toBe("reject");
+  });
+
+  test("an answer that leaves the proposal open says so and keeps the model's context", async () => {
+    const { host, controller } = setup({ view: "decision", decisionId: "D-00042-EXA" });
+    host.next = host.server.show({ view: "decision", decisionId: "D-00042-EXA" });
+    await controller.choose("option:postgres-listen");
+    expect(frame(controller).decision.notice).toBe(recordedNotice);
+    expect(host.context).toEqual([]);
+  });
+
+  test("ignores answers for an action the card does not offer", async () => {
+    const { host, controller } = setup({ view: "decision", decisionId: "D-00045-EXA" });
+    await controller.choose("option:anything");
+    await controller.choose("reject");
+    expect(host.calls).toEqual([]);
+  });
+});

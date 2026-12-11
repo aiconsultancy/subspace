@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "e53578f0-9dce-4a31-8e0b-9257ba3f507c",
+  "prevIds": [
+    "b142a837-828e-48fb-b80a-9ca0bc12a2e5"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "project_decisions",
+        "answer_provenance"
+      ],
+      "writes": [
+        "s|col|public.project_decisions.answer_provenance",
+        "n|col|public.project_decisions.answer_provenance",
+        "e|col|public.project_decisions.answer_provenance"
+      ],
+      "reads": [
+        "n|tbl|public.project_decisions",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_decisions",
+        "name": "answer_provenance",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

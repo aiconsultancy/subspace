@@ -1,10 +1,10 @@
 import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import type { Effect } from "effect";
 import type { SqlError } from "effect/sql/SqlError";
+import type { StatusChange } from "../../decisions";
 import type { Member, RoleSource } from "../../identity";
 import type { problem } from "../../problems";
 import type { DecisionDto } from "../decision-reads/contract";
-import type { DecisionChange } from "../decision-writes/policy";
 
 type Query<A, E = never> = Effect.Effect<A, EffectDrizzleQueryError | SqlError | E>;
 export type SlackProblem = ReturnType<typeof problem>;
@@ -41,6 +41,6 @@ export type SlackDecisionStore = {
   readonly answer: (
     member: Member,
     decisionId: string,
-    change: DecisionChange,
+    change: typeof StatusChange.Type,
   ) => Query<DecisionDto, SlackProblem>;
 };

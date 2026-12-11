@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en-GB">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Subspace views harness</title>
+    <style>
+      :root {
+        color-scheme: light;
+        --page: #eef0f3;
+        --panel: #ffffff;
+        --text: #1c1c1e;
+        --muted: #5a5a61;
+        --line: #d4d6dc;
+        font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+        font-size: 14px;
+      }
+      :root[data-theme="dark"] {
+        color-scheme: dark;
+        --page: #121214;
+        --panel: #1d1d1f;
+        --text: #f2f2f4;
+        --muted: #a8a8b0;
+        --line: #3b3b40;
+      }
+      body {
+        margin: 0;
+        background: var(--page);
+        color: var(--text);
+      }
+      .layout {
+        display: grid;
+        grid-template-columns: 280px minmax(0, 1fr);
+        gap: 20px;
+        padding: 20px;
+        align-items: start;
+      }
+      @media (max-width: 820px) {
+        .layout {
+          grid-template-columns: 1fr;
+        }
+      }
+      .controls,
+      .chat,
+      .log-panel {
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        padding: 14px;
+      }
+      .controls {
+        display: grid;
+        gap: 12px;
+      }
+      h1 {
+        font-size: 16px;
+        margin: 0;
+      }
+      h2 {
+        font-size: 13px;
+        margin: 0 0 8px;
+        color: var(--muted);
+      }
+      label {
+        display: grid;
+        gap: 4px;
+      }
+      label.check {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      select,
+      button {
+        font: inherit;
+        padding: 5px 8px;
+      }
+      .buttons {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+      .stage {
+        display: grid;
+        gap: 16px;
+      }
+      .bubble {
+        max-width: 560px;
+        padding: 10px 12px;
+        border-radius: 10px;
+        border: 1px solid var(--line);
+        margin-bottom: 12px;
+        color: var(--muted);
+      }
+      #frame-host iframe {
+        display: block;
+        max-width: 100%;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        background: transparent;
+      }
+      #log {
+        margin: 0;
+        padding: 0;
+        list-style: none;
+        font-size: 12px;
+        max-height: 320px;
+        overflow: auto;
+      }
+      #log li {
+        padding: 4px 0;
+        border-bottom: 1px solid var(--line);
+        overflow-wrap: anywhere;
+      }
+      #log code {
+        color: var(--muted);
+      }
+      .note {
+        color: var(--muted);
+        font-size: 12px;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="layout">
+      <aside class="controls" aria-label="Harness controls">
+        <h1>Subspace views harness</h1>
+        <p class="note">
+          Plays an MCP Apps host with fictional data. Tool calls are answered locally.
+        </p>
+        <label
+          >Scenario
+          <select id="scenario"></select
+        ></label>
+        <label
+          >Theme
+          <select id="theme">
+            <option value="light">Light</option>
+            <option value="dark">Dark</option>
+          </select>
+        </label>
+        <label
+          >Width
+          <select id="width">
+            <option value="">Full</option>
+            <option value="720">720 px</option>
+            <option value="480">480 px</option>
+            <option value="320">320 px</option>
+          </select>
+        </label>
+        <label class="check"
+          ><input type="checkbox" id="palette" /> Send host style variables</label
+        >
+        <h2>Host capabilities</h2>
+        <label class="check"><input type="checkbox" id="cap-tools" checked /> Tool calls</label>
+        <label class="check"><input type="checkbox" id="cap-links" checked /> Open links</label>
+        <label class="check"><input type="checkbox" id="cap-message" checked /> ui/message</label>
+        <label class="check"
+          ><input type="checkbox" id="cap-context" checked /> ui/update-model-context</label
+        >
+        <label class="check"><input type="checkbox" id="delay" /> Slow tool calls</label>
+        <div class="buttons">
+          <button type="button" id="stale">Edit the decision elsewhere</button>
+          <button type="button" id="reload">Reload view</button>
+          <button type="button" id="reset">Reset data</button>
+        </div>
+        <p class="note">
+          “Edit the decision elsewhere” bumps its version, so the card’s next answer is stale.
+        </p>
+      </aside>
+      <main class="stage">
+        <section class="chat" aria-label="Chat">
+          <p class="bubble">Show me the Subspace item.</p>
+          <div id="frame-host"></div>
+        </section>
+        <section class="log-panel" aria-label="Host log">
+          <h2>Model context</h2>
+          <p id="model-context" class="note">(nothing yet)</p>
+          <h2 style="margin-top: 12px">Messages from the view</h2>
+          <ol id="log"></ol>
+        </section>
+      </main>
+    </div>
+    <script>
+      /* harness.ts */
+    </script>
+  </body>
+</html>

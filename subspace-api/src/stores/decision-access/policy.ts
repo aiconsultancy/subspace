@@ -208,10 +208,8 @@ export function requireDecisionAnswerWith(
           decision.version,
         ),
       );
-    if (decision.choices && member.source === "mcp")
-      return yield* Effect.fail(
-        problem(403, "Answer this proposal from the chat controls or Decisions."),
-      );
+    // A person's own login may answer through any channel, their local agent's MCP session
+    // included; the answer records its channel. Fleet agents stay under the rank rules below.
     if (decision.assigneeId && (member.agentRank || member.id !== decision.assigneeId))
       return yield* Effect.fail(problem(403, "The assigned person must answer this decision."));
     if (decision.humanResponseRequired && member.agentRank)

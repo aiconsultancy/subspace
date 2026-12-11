@@ -379,8 +379,10 @@ answer it now.
     their cloud account; if neither, keep the secrets on the VM.
 13. **Local agent skills.** Should their own coding agents (Claude Code,
     Codex, OpenCode) get Subspace skills in their user profile, so they can
-    use the tracker and talk to the fleet? Which agents, and what name should
-    those agents use for them? You install them at the end. See
+    use the tracker and talk to the fleet? Should Claude Desktop use the
+    tracker too (hosted API with device pairing or WorkOS only)? Which
+    agents, and what name should those agents use for them? You install them
+    at the end. See
     [Use your local agents with the fleet](#use-your-local-agents-with-the-fleet).
     A deployment repository (question 20) carries the skills for its own
     folder; these are for working from any folder. **Default: no.**
@@ -1433,7 +1435,9 @@ Your own coding agents can work with the fleet too: read and update issues,
 log decisions, write documents, and talk to the rear admiral and captains on
 IRC. The [Subspace skills](agent-skills/README.md) add this to Claude Code,
 Codex and OpenCode, each in its own form, and register the Subspace API's MCP
-server with them. For a hosted WorkOS API, first create
+server with them. With a hosted API, `--agents claude-desktop` also registers
+it in Claude Desktop, which shows issues and decisions as cards; quit and
+reopen Claude Desktop afterwards. For a hosted WorkOS API, first create
 `~/.subspace/agent.json` with the API URL and AuthKit client ID. See the
 [hosted API setup](agent-skills/README.md#hosted-api-with-workos) for the
 settings and WorkOS callback registration.

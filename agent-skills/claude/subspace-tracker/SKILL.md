@@ -205,6 +205,67 @@ token), `subspace_archive_issue`, `subspace_unarchive_issue`,
   that belong to no fleet; elsewhere it receives 403 and nothing changes.
   Commenting on another fleet's issues is allowed.
 
+## Show work to the person
+
+This applies to a person's local agent (`kind: "human"`). A fleet agent has
+no person to show work to and does not call `subspace_show`.
+
+Once you have found what the person asked about, call `subspace_show` with
+the matching `view`, so a host that renders MCP Apps shows it as a card:
+
+| The person asked about | `view` and its fields |
+| --- | --- |
+| One issue | `issue`, with `issue` as for `subspace_get_issue` |
+| Their queue | `queue`, with optional `limit` and `cursor` |
+| A set of issues | `issues`, with `filters` as for `subspace_list_issues` |
+| One decision | `decision`, with `decisionId` |
+| A set of decisions | `decisions`, with `filters` as for `subspace_list_decisions` |
+
+`subspace_show` only reads, with the person's own access, and takes a
+selector, never titles, text or outcomes. In a terminal, or any host that
+does not render views, its short text result is enough. Call it for what the
+person asked to see, not for your own background reads, searches or checks.
+
+## Ask the person to decide
+
+This applies to a person's local agent (`kind: "human"`). Sort a question for
+the person by what it decides:
+
+- **A decision for the log.** A choice about how the system should work: its
+  architecture, behaviour, data, interfaces, security, dependencies, scope or
+  delivery order, or anything a teammate could later ask "why does it work
+  this way?" about. Record it as a proposed decision and let the person answer
+  on its card, so the choice is shared and the record shows who made it.
+- **A plain question.** A small change, a missing fact, a clarification of
+  what the person asked for, or how to do something that does not change how
+  the system works. Ask it the host's usual way, such as its question prompt,
+  and record nothing.
+
+When unsure, treat a choice that someone would need to know about later as a
+decision. To ask for one:
+
+1. Search for an existing decision as in Decisions, and reuse a proposal that
+   covers the choice.
+2. Otherwise log it as in Decisions with `status: "proposed"`, a title that
+   states the question, the summary, recommendation and if-you-approve
+   paragraphs from Ask a human to decide at the top of `decision`,
+   `choices.options` (stable IDs, labels and short descriptions),
+   `choices.recommendedOptionId`, the work issue in `issueIds`, and
+   `assigneeId` set to the person's `id` from `subspace_whoami`. Start the
+   text with the on-behalf marker.
+3. Call `subspace_show` with `view: "decision"` and the returned
+   `identifier`, so a host that renders MCP Apps draws the card. Say in one
+   line what you need decided, then stop: do not start work that depends on
+   the answer.
+4. The person answers on the card, in Decisions or in Slack, or tells you.
+   When they tell you, record it as in Answer a decision for the person.
+5. Before you continue, read the decision with `subspace_get_decision`,
+   follow the recorded outcome, option and notes, and cite the decision's
+   identifier on the issue.
+
+Without a project to record it in, ask in chat and say that the decision is
+not recorded.
+
 ## Take over a captain-assigned issue locally
 
 Use this route when the human operator explicitly takes over the work and
@@ -326,15 +387,15 @@ the tracker when the choice applies to the whole work stream.
   comment. For approval in the current session, use `other` with a session
   and date reference and a short `evidenceExcerpt`. A local agent marks
   the decision text as on behalf of the person. If a local agent came up
-  with the choice, leave a marked proposal on the issue and ask the person
-  to confirm before recording it as theirs. Use the person's confirmation
-  as evidence.
+  with the choice, ask the person as in Ask the person to decide rather
+  than recording it as theirs.
 - **Edit or replace.** Use `subspace_update_decision` for a proposed
   decision with its current version in `changes`. Use
   `subspace_set_decision_status` with the version and authority needed to
   accept or reject it. For decisions reserved for people, follow the human
-  approval procedure below. To replace an accepted decision,
-  log a proposed decision in the same project with `supersedesId` set to the
+  approval procedure below; a person's local agent answering at the person's
+  request follows Answer a decision for the person. To replace an accepted
+  decision, log a proposed decision in the same project with `supersedesId` set to the
   predecessor's UUID. After authorised acceptance, read both records and
   verify the predecessor is superseded. Read the immutable history with
   `subspace_list_decision_revisions`.
@@ -416,6 +477,47 @@ originating IRC channel. If you cannot post there, use your ship channel.
 When you can only reply to the outcome DM, include the decision reference
 there. Also acknowledge receipt when the outcome needs no follow-up work.
 <!-- human-decisions:end -->
+
+## Answer a decision for the person
+
+A person can answer a proposed decision in Decisions, with the chat controls
+in Channels or Slack, in the decision card that `subspace_show` draws, or by
+asking their local agent. A person answering in the card needs nothing from
+you: the card records the answer as theirs. `subspace_answer_decision` is
+the card's own tool; never call it yourself.
+
+As a person's local agent (`kind: "human"`), answer a decision only when the
+person explicitly asks you to in this conversation, such as "accept option A
+for me" or "reject D-00042-EXA". Never answer on your own initiative, because
+of a recommendation, or from a general or earlier instruction, and never
+answer a decision assigned to someone else. A fleet agent never answers for
+a person, and its rules for decisions that need a person are unchanged.
+
+1. Read the decision with `subspace_get_decision`. Check that it is still
+   proposed, that it is assigned to the person or open to eligible people,
+   and which outcome and option the person chose. If the decision, the
+   outcome or the option is unclear, ask rather than guess.
+2. Call `subspace_set_decision_status` with the current `version`, `status`
+   (`accepted` or `rejected`), `selectedOptionId` for a proposal with options,
+   the person's notes in `answerNotes` (or `revisionNotes` for a document
+   change request), and `onBehalf`:
+
+   ```json
+   {
+     "agentModel": "<your exact model and version>",
+     "evidenceKind": "agentConversation",
+     "evidenceExcerpt": "<the person's words, quoted>"
+   }
+   ```
+
+   `agentModel` is required, and an answer from you without it receives 400.
+   The evidence fields are optional: add `evidenceReference`, such as the
+   session or thread, when you have one.
+   Notes you write start with the on-behalf marker, as all your text does.
+3. A 409 means the decision changed. Read it again and check with the person
+   before answering the new version.
+4. Tell the person what you recorded. The decision returns the channel, your
+   model and their words as its `answerProvenance`.
 
 ## Documents, reviews and media
 

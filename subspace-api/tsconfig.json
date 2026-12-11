@@ -10,5 +10,6 @@
     "skipLibCheck": true,
     "types": ["bun"]
   },
-  "include": ["src", "tests", "scripts", "drizzle.config.ts", "drizzle.sqlite.config.ts"]
+  "include": ["src", "tests", "scripts", "drizzle.config.ts", "drizzle.sqlite.config.ts"],
+  "exclude": ["src/mcp-apps/ui", "src/mcp-apps/dev"]
 }

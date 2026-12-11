@@ -39,7 +39,10 @@ with the remote fleet too. They use the issue tracker, decisions, documents,
 projects and initiatives through the Subspace API's MCP server, and talk to
 the rear admiral and captains on IRC. They sign in as you and always say they
 are an agent acting for you, for example
-`[on behalf of George (Claude Opus 5.5)]`. See
+`[on behalf of George (Claude Opus 5.5)]`. Claude Desktop can use the tracker
+too. Where the host renders MCP Apps, as Claude Desktop does, an issue or
+decision your agent finds appears as a card, and you can answer a decision
+there or ask your agent to answer it for you. See
 [agent-skills/](agent-skills/README.md) and `./install.sh skills`.
 
 <a href="docs/assets/screenshots/desktop-channels-twilight-two.png"><img src="docs/assets/screenshots/desktop-channels-twilight-two.png" width="800" alt="The Channels Space in a ship's channel: the Navigation console initiative shows the Aurora and Borealis fleets in collapsible sections, people, the rear admiral and a captain talk about issues with live tiles, reactions and the captain's progress on each request, and the inspector shows the ship's crew and the issues in play"></a>
@@ -598,7 +601,8 @@ Select an image to see it full size.
 </table>
 
 See the setup guides for connecting a rear admiral to [Slack](docs/slack.md)
-or [Microsoft Teams](docs/teams.md).
+or [Microsoft Teams](docs/teams.md). To let hosted clients such as claude.ai
+reach the tracker's MCP endpoint, see [Public MCP access](docs/mcp-public-access.md).
 
 ## Repository layout
 
@@ -609,7 +613,7 @@ or [Microsoft Teams](docs/teams.md).
 | [`subspace-api/`](subspace-api/README.md) | The TypeScript API for issues, initiatives, fleets and agents |
 | [`subspace-web/`](subspace-web/README.md) | The browser app for the tracker, served by the API |
 | [`subspace-irc/`](subspace-irc/README.md) | Ergo IRC packaged as a container |
-| [`agent-skills/`](agent-skills/README.md) | Skills that connect your local Claude Code, Codex and OpenCode to the tracker (MCP) and the fleet's IRC |
+| [`agent-skills/`](agent-skills/README.md) | Skills that connect your local Claude Code, Codex and OpenCode to the tracker (MCP) and the fleet's IRC, and the tracker's MCP registration for Claude Desktop |
 | [`subspace-installer/`](subspace-installer/README.md) | The fleet VM installer, and in `vm/` the setup the root `install.sh` and `install.ps1` run on a VM |
 | [`subspace-ios/`](subspace-ios/README.md) | Native SwiftUI app shell for iPhone and iPad |
 

@@ -1,5 +1,6 @@
 import type { ApprovalProgress, HumanApprovalRules } from "./human-approval-rules";
 import type { ChatAnswerSource, DecisionChoices } from "./decision-choices";
+import type { AnswerProvenance } from "./decision-provenance";
 import {
   bigint,
   boolean,
@@ -1148,6 +1149,11 @@ export const evidenceKinds = [
   "meeting",
   "other",
 ] as const;
+/**
+ * Evidence for an answer given through a person's agent: the decision evidence kinds and the
+ * agent conversation itself. Kept apart from `evidenceKinds`, which a decision's maker uses.
+ */
+export const answerEvidenceKinds = [...evidenceKinds, "agentConversation"] as const;
 
 export const decisions = pgTable(
   "project_decisions",
@@ -1179,6 +1185,7 @@ export const decisions = pgTable(
     withdrawnByUserId: uuid("withdrawn_by_user_id"),
     chatExpiresAt: timestamp("chat_expires_at", { withTimezone: true }),
     chatAnswerSource: jsonb("chat_answer_source").$type<typeof ChatAnswerSource.Type>(),
+    answerProvenance: jsonb("answer_provenance").$type<AnswerProvenance>(),
     tags: jsonb().$type<readonly string[]>().notNull().default([]),
     madeByType: text("made_by_type", { enum: ["human", "agent"] }).notNull(),
     madeByUserId: uuid("made_by_user_id"),

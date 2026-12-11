@@ -6,6 +6,7 @@ import {
   changeDecision,
   createDecision,
   queueDocumentApproval,
+  StatusChange,
   supersedePendingApprovals,
 } from "../src/decisions";
 import { Database, databaseLayer } from "../src/db";
@@ -21,7 +22,9 @@ import { getDecisionSqlite } from "../src/stores/decision-reads/sqlite";
 import { decisionWritesPostgres } from "../src/stores/decision-writes/postgres";
 import type { DecisionWriteStore } from "../src/stores/decision-writes/contract";
 import {
+  type CallerAnswerRoute,
   type DecisionChange,
+  type DecisionChangeArgs,
   changeDecisionWith,
   createDecisionWith,
   type NewDecisionInput,
@@ -60,10 +63,12 @@ type Counts = {
 type Backend = {
   readonly member: (userId: string, source?: "rest" | "mcp") => Effect.Effect<Member, unknown>;
   readonly create: (member: Member, input: NewDecisionInput) => Effect.Effect<DecisionDto, unknown>;
+  /** Answers through Decisions, as the REST API does, unless the route is given. */
   readonly change: (
     member: Member,
     reference: string,
     input: DecisionChange,
+    route?: CallerAnswerRoute,
   ) => Effect.Effect<DecisionDto, unknown>;
   readonly queue: (
     member: Member,
@@ -113,6 +118,12 @@ type Backend = {
   readonly setActive: (userId: string, active: boolean) => Effect.Effect<void, unknown>;
   readonly setRevision: (documentId: string, revision: number) => Effect.Effect<void, unknown>;
 };
+const throughDecisions = { channel: "decisions" } as const;
+/** A status change goes with its route; an edit goes alone. */
+const routed = (
+  input: DecisionChange,
+  route: CallerAnswerRoute = throughDecisions,
+): DecisionChangeArgs => ("status" in input ? [input, route] : [input]);
 type Harness = (
   use: (backend: Backend, published: string[]) => Effect.Effect<void, unknown>,
 ) => Promise<void>;
@@ -475,8 +486,8 @@ function sqliteBackend(db: SqliteDatabase, published: string[]): Backend {
     member: (userId, source = "rest") => load(userId, source),
     create: (member, input) =>
       createDecision(member, input).pipe(Effect.provideService(SelectedDatabase, selected)),
-    change: (member, reference, input) =>
-      changeDecision(member, reference, input).pipe(
+    change: (member, reference, input, route) =>
+      changeDecision(member, reference, ...routed(input, route)).pipe(
         Effect.provideService(SelectedDatabase, selected),
       ),
     queue: (member, projectId, document) =>
@@ -500,7 +511,7 @@ function sqliteBackend(db: SqliteDatabase, published: string[]): Backend {
             decisionWritesSqlite(tx, member, append),
             member,
             reference,
-            input,
+            ...routed(input),
           ).pipe(Effect.andThen(Effect.fail(forcedError()))),
         ),
       queue: (member, projectId, document) =>
@@ -645,8 +656,8 @@ function postgresBackend(db: PgDb): Backend {
     member: (userId, source = "rest") => load(userId, source),
     create: (member, input) =>
       createDecision(member, input).pipe(Effect.provideService(SelectedDatabase, selected)),
-    change: (member, reference, input) =>
-      changeDecision(member, reference, input).pipe(
+    change: (member, reference, input, route) =>
+      changeDecision(member, reference, ...routed(input, route)).pipe(
         Effect.provideService(SelectedDatabase, selected),
       ),
     queue: (member, projectId, document) =>
@@ -666,9 +677,12 @@ function postgresBackend(db: PgDb): Backend {
         ),
       change: (member, reference, input) =>
         db.transaction((tx) =>
-          changeDecisionWith(decisionWritesPostgres(tx, member), member, reference, input).pipe(
-            Effect.andThen(Effect.fail(forcedError())),
-          ),
+          changeDecisionWith(
+            decisionWritesPostgres(tx, member),
+            member,
+            reference,
+            ...routed(input),
+          ).pipe(Effect.andThen(Effect.fail(forcedError()))),
         ),
       queue: (member, projectId, document) =>
         db.transaction((tx) =>
@@ -1243,6 +1257,250 @@ function contract(harness: Harness) {
       }),
     ));
 
+  test("a person answers through their agent's MCP session under the same rules, a fleet agent does not", () =>
+    harness((b) =>
+      Effect.gen(function* () {
+        const owner = yield* b.member(ids.owner, "mcp");
+        const captain = yield* b.member(ids.captain);
+        const mcpCaptain = yield* b.member(ids.captain, "mcp");
+        const forPerson = {
+          channel: "mcpAgent",
+          onBehalf: { agentModel: "Claude Opus 5.5" },
+        } as const;
+        const asItself = { channel: "mcpAgent" } as const;
+        const choice = yield* b.create(captain, notesProposal);
+        expect(
+          yield* Effect.flip(
+            b.change(
+              mcpCaptain,
+              choice.id,
+              { status: "accepted", selectedOptionId: "pilot", version: 1 },
+              asItself,
+            ),
+          ),
+        ).toMatchObject({ status: 403, detail: "A person must resolve this decision." });
+        expect(
+          yield* Effect.flip(
+            b.change(
+              owner,
+              choice.id,
+              { status: "accepted", selectedOptionId: "all", version: 9 },
+              forPerson,
+            ),
+          ),
+        ).toMatchObject({
+          status: 409,
+          detail: "The decision version is stale.",
+          currentVersion: 1,
+        });
+        expect(
+          yield* Effect.flip(
+            b.change(
+              owner,
+              choice.id,
+              { status: "accepted", selectedOptionId: "all", version: 1 },
+              forPerson,
+            ),
+          ),
+        ).toMatchObject({ status: 400, detail: "Add notes for this option." });
+        expect(yield* b.decision(choice.id)).toMatchObject({ status: "proposed", version: 1 });
+        const accepted = yield* b.change(
+          owner,
+          choice.id,
+          {
+            status: "accepted",
+            selectedOptionId: "all",
+            answerNotes: "Run every route.",
+            version: 1,
+          },
+          forPerson,
+        );
+        expect(accepted).toMatchObject({
+          status: "accepted",
+          selectedOptionId: "all",
+          answerNotes: "Run every route.",
+          acceptedByUserId: ids.owner,
+          madeBy: { userId: ids.owner, kind: "human" },
+          version: 2,
+        });
+        expect(
+          yield* Effect.flip(
+            b.change(owner, choice.id, { status: "rejected", version: 1 }, forPerson),
+          ),
+        ).toMatchObject({
+          status: 409,
+          detail: "The decision version is stale.",
+          currentVersion: 2,
+        });
+        const plain = yield* b.create(captain, proposal({ title: "Keep the kiosk" }));
+        expect(
+          yield* Effect.flip(
+            b.change(mcpCaptain, plain.id, { status: "accepted", version: 1 }, asItself),
+          ),
+        ).toMatchObject({ status: 403 });
+        expect(
+          yield* b.change(owner, plain.id, { status: "rejected", version: 1 }, forPerson),
+        ).toMatchObject({ status: "rejected", rejectedByUserId: ids.owner });
+      }),
+    ));
+
+  test("records each answer's channel, agent model and evidence with the outcome, revision and audit", () =>
+    harness((b) =>
+      Effect.gen(function* () {
+        const owner = yield* b.member(ids.owner);
+        const ownerAgent = yield* b.member(ids.owner, "mcp");
+        const captain = yield* b.member(ids.captain);
+        const mcpCaptain = yield* b.member(ids.captain, "mcp");
+        const none = { agentModel: null, evidenceKind: null, evidenceReference: null };
+        const plain = (title: string) => b.create(captain, proposal({ title }));
+        const answered = (decision: DecisionDto) =>
+          b.decision(decision.id).pipe(Effect.map((current) => current.answerProvenance));
+
+        const direct = yield* plain("Answer in Decisions");
+        expect(direct.answerProvenance).toBeNull();
+        expect(
+          (yield* b.change(owner, direct.id, { status: "accepted", version: 1 })).answerProvenance,
+        ).toEqual({ channel: "decisions", ...none, evidenceExcerpt: null });
+        expect(yield* answered(direct)).toEqual({
+          channel: "decisions",
+          ...none,
+          evidenceExcerpt: null,
+        });
+
+        const chat = yield* b.create(captain, { ...choicesProposal, chatAnswerWindowMinutes: 15 });
+        yield* b.change(
+          owner,
+          chat.id,
+          {
+            status: "accepted",
+            selectedOptionId: "pilot",
+            chatAnswerSource: { kind: "ircMessage", reference: "msg-7" },
+            version: 1,
+          },
+          { channel: "irc" },
+        );
+        expect(yield* answered(chat)).toEqual({ channel: "irc", ...none, evidenceExcerpt: null });
+
+        const unstated = yield* plain("Answer through an agent without on-behalf details");
+        expect(
+          yield* Effect.flip(
+            b.change(
+              ownerAgent,
+              unstated.id,
+              { status: "rejected", version: 1 },
+              { channel: "mcpAgent" },
+            ),
+          ),
+        ).toMatchObject({
+          status: 400,
+          detail: "Answering for a person, put your model and version in onBehalf.agentModel.",
+        });
+        expect(yield* b.decision(unstated.id)).toMatchObject({
+          status: "proposed",
+          version: 1,
+          answerProvenance: null,
+        });
+
+        const choice = yield* b.create(captain, choicesProposal);
+        const throughAgent = {
+          channel: "mcpAgent",
+          onBehalf: {
+            agentModel: "Claude Opus 5.5",
+            evidenceKind: "agentConversation",
+            evidenceReference: "  Session 2026-12-10  ",
+            evidenceExcerpt: "  Go with all routes.  ",
+          },
+        } as const;
+        expect(
+          yield* Effect.flip(
+            b.change(ownerAgent, choice.id, { status: "accepted", version: 1 }, throughAgent),
+          ),
+        ).toMatchObject({ status: 400, detail: "Choose an option to accept this proposal." });
+        expect(yield* answered(choice)).toBeNull();
+        const agentAnswer = yield* b.change(
+          ownerAgent,
+          choice.id,
+          { status: "accepted", selectedOptionId: "all", version: 1 },
+          throughAgent,
+        );
+        const recorded = {
+          channel: "mcpAgent",
+          agentModel: "Claude Opus 5.5",
+          evidenceKind: "agentConversation",
+          evidenceReference: "Session 2026-12-10",
+          evidenceExcerpt: "Go with all routes.",
+        } as const;
+        expect(agentAnswer).toMatchObject({
+          status: "accepted",
+          selectedOptionId: "all",
+          acceptedByUserId: ids.owner,
+          madeBy: { userId: ids.owner, kind: "human" },
+          answerProvenance: recorded,
+        });
+        expect(yield* answered(choice)).toEqual(recorded);
+        const snapshots = (yield* b.snapshots(choice.id)) as { answerProvenance?: unknown }[];
+        expect(snapshots.map((snapshot) => snapshot.answerProvenance)).toEqual([null, recorded]);
+        expect(yield* b.statusAudits(choice.id)).toEqual([
+          expect.objectContaining({ answerProvenance: recorded }),
+        ]);
+        expect(yield* b.revisions(choice.id)).toEqual([
+          { number: 1, changedFields: ["created"] },
+          { number: 2, changedFields: ["status", "selectedOptionId", "madeBy"] },
+        ]);
+
+        const card = yield* plain("Answer from the card");
+        yield* b.change(
+          ownerAgent,
+          card.id,
+          { status: "accepted", version: 1 },
+          {
+            channel: "mcpApp",
+          },
+        );
+        expect(yield* answered(card)).toEqual({
+          channel: "mcpApp",
+          ...none,
+          evidenceExcerpt: null,
+        });
+
+        const own = yield* plain("Settle the captain's own legacy proposal");
+        yield* b.markLegacyProposal(own.id);
+        expect(
+          yield* Effect.flip(
+            b.change(mcpCaptain, own.id, { status: "accepted", version: 1 }, throughAgent),
+          ),
+        ).toMatchObject({
+          status: 400,
+          detail: "A fleet agent answers as itself. Leave out on-behalf provenance.",
+        });
+        expect(yield* answered(own)).toBeNull();
+        yield* b.change(
+          mcpCaptain,
+          own.id,
+          { status: "accepted", version: 1 },
+          {
+            channel: "mcpAgent",
+          },
+        );
+        expect(yield* answered(own)).toEqual({
+          channel: "mcpAgent",
+          ...none,
+          agentModel: "example-model",
+          evidenceExcerpt: null,
+        });
+
+        const edited = yield* plain("Edit before answering");
+        yield* b.change(owner, edited.id, { title: "Edited before answering", version: 1 });
+        expect(yield* answered(edited)).toBeNull();
+        yield* b.change(owner, edited.id, {
+          status: "withdrawn",
+          withdrawalReason: "No longer needed.",
+          version: 2,
+        });
+        expect(yield* answered(edited)).toBeNull();
+      }),
+    ));
+
   test("routes issue proposals to humans, records rejection comments and isolates withdrawal", () =>
     harness((b) =>
       Effect.gen(function* () {
@@ -1617,6 +1875,12 @@ function contract(harness: Harness) {
       }),
     ));
 }
+
+// A status change must come with the route its answer came by: without one it does not compile.
+const statusChangeNeedsRoute = (member: Member, change: typeof StatusChange.Type) =>
+  // @ts-expect-error A status change is not an edit, so it needs its route.
+  changeDecision(member, "D-00001-EXA", change);
+void statusChangeNeedsRoute;
 
 describe("SQLite decision writes", () => {
   contract(sqliteHarness);

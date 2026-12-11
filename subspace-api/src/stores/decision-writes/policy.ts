@@ -1,13 +1,8 @@
 import type { ApprovalProgress } from "../../human-approval-rules";
 import { Effect } from "effect";
-import {
-  approvalTarget,
-  approveDesign,
-  approveDocument,
-  requestDesignChanges,
-  resolveChoice,
-  validateChoices,
-} from "../../decision-choices";
+import { approvalTarget, resolveChoice, validateChoices } from "../../decision-choices";
+import { approveDesign, approveDocument, requestDesignChanges } from "../../decision-constants";
+import { type AnswerRoute, resolveAnswerProvenance } from "../../decision-provenance";
 import type { DecisionEdit, NewDecision, StatusChange } from "../../decisions";
 import { isAdministrator, type Member, memberKind } from "../../identity";
 import { problem } from "../../problems";
@@ -495,24 +490,72 @@ export function queueDocumentApprovalWith(
   });
 }
 
+/** The routes a caller of `changeDecisionWith` states. The Slack relay has its own entry point. */
+export type CallerAnswerRoute = Exclude<AnswerRoute, { readonly channel: "slack" }>;
+
+type Withdrawal = typeof StatusChange.Type & { readonly status: "withdrawn" };
+/** An edit carries no status, so a status change cannot pass as one and skip its route. */
+type Edit = typeof DecisionEdit.Type & { readonly status?: never };
+
+/**
+ * A decision change and how it arrived: an edit or a withdrawal alone, or a status change with the
+ * route its answer came by. The server code serving that route states it; never pass a value
+ * decoded from a request body.
+ */
+export type DecisionChangeArgs =
+  | readonly [input: Edit | Withdrawal]
+  | readonly [input: typeof StatusChange.Type, route: CallerAnswerRoute];
+
+type RoutedChange =
+  | { readonly input: Edit | Withdrawal; readonly route?: undefined }
+  | { readonly input: typeof StatusChange.Type; readonly route: AnswerRoute };
+
+/** Edits, answers or withdraws a decision. */
 export function changeDecisionWith(
   store: DecisionWriteStore,
   member: Member,
   reference: string,
-  input: DecisionChange,
-  trustedChat?: "slack",
+  ...change: DecisionChangeArgs
 ) {
+  return changeDecisionAs(
+    store,
+    member,
+    reference,
+    change.length === 2 ? { input: change[0], route: change[1] } : { input: change[0] },
+  );
+}
+
+/**
+ * Answers a decision through the Slack relay, for the person the relay links to a Slack user. Only
+ * the relay stores call this. It acts as that person's current record, accepts a Slack message as
+ * the chat answer source and records the `slack` channel.
+ */
+export function relaySlackAnswerWith(
+  store: DecisionWriteStore,
+  member: Member,
+  reference: string,
+  answer: typeof StatusChange.Type,
+) {
+  return changeDecisionAs(store, member, reference, { input: answer, route: { channel: "slack" } });
+}
+
+function changeDecisionAs(
+  store: DecisionWriteStore,
+  member: Member,
+  reference: string,
+  change: RoutedChange,
+) {
+  const { input } = change;
+  // Only relaySlackAnswerWith states the slack route: callers state a CallerAnswerRoute.
+  const slackRelay = change.route?.channel === "slack";
   return Effect.gen(function* () {
     yield* store.lockIssues();
     const joined = yield* store.decision(reference);
     if (!joined) return yield* decisionMissingWith(store.authorisation, member, decisionNotFound);
     const writer = yield* store.authorisation.requireProjectWrite(member, joined.project);
-    const actor =
-      trustedChat === "slack" ? yield* store.authorisation.currentActor(writer) : writer;
-    if (trustedChat === "slack") {
-      if (actor.agentRank)
-        return yield* Effect.fail(problem(403, "The linked member is unavailable."));
-    }
+    const actor = slackRelay ? yield* store.authorisation.currentActor(writer) : writer;
+    if (slackRelay && actor.agentRank)
+      return yield* Effect.fail(problem(403, "The linked member is unavailable."));
     const prior = joined.decision;
     const { id } = prior;
     if (member.agentRank && prior.recordedById !== member.id)
@@ -520,7 +563,7 @@ export function changeDecisionWith(
     if (
       "chatAnswerSource" in input &&
       input.chatAnswerSource?.kind === "slackMessage" &&
-      trustedChat !== "slack"
+      !slackRelay
     )
       return yield* Effect.fail(problem(403, "Submit Slack answers through the Slack relay."));
     let status = "status" in input ? input.status : undefined;
@@ -604,10 +647,15 @@ export function changeDecisionWith(
         },
       );
     }
+    // Only a status change comes with a route, so every answer has one. A withdrawal is no answer.
+    const provenance =
+      change.route && input.status !== undefined && input.status !== "withdrawn"
+        ? yield* resolveAnswerProvenance(actor, change.route)
+        : null;
     let resolution: Partial<
       Pick<DecisionRecord, "selectedOptionId" | "chatAnswerSource" | "answerNotes" | "choices">
     > =
-      "status" in input && input.status !== "withdrawn"
+      input.status !== undefined && input.status !== "withdrawn"
         ? yield* resolveChoice(
             prior,
             { ...input, status: input.status },
@@ -770,7 +818,9 @@ export function changeDecisionWith(
       primaryIssueId,
       assigneeId: defaultAssigneeId ?? fields.assigneeId?.toLowerCase() ?? fields.assigneeId,
       humanResponseRequired: primaryIssueId || fields.assigneeId !== undefined ? true : undefined,
-      ...(status ? { status, ...statusFields(status, member.id) } : {}),
+      ...(status
+        ? { status, ...statusFields(status, member.id), answerProvenance: provenance }
+        : {}),
       ...resolution,
       ...attribution,
       approvalProgress: "status" in input ? progress : undefined,
@@ -784,6 +834,7 @@ export function changeDecisionWith(
     yield* auditDecision(store, result, status ? "decisionStatusChanged" : "decisionUpdated", {
       fields: changedFields,
       ...(vote && progress ? { approvalVote: vote, ruleVersion: progress.ruleVersion } : {}),
+      ...(provenance ? { answerProvenance: provenance } : {}),
     });
     const links = issueIds ?? (yield* store.linkedIssueIds(id));
     yield* notifyDecision(

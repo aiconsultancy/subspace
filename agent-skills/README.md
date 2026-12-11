@@ -3,7 +3,8 @@
 These skills let the coding agents on your own computer (Claude Code, Codex
 and OpenCode) work with your Subspace fleet: the issue tracker, decisions,
 documents, projects and initiatives through the Subspace API's MCP server, and
-the fleet's IRC channels.
+the fleet's IRC channels. The installer can also connect Claude Desktop to the
+same MCP server, without the skills.
 
 | Path | What it is |
 | --- | --- |
@@ -11,7 +12,7 @@ the fleet's IRC channels.
 | [`claude/subspace-tracker/`](claude/subspace-tracker/SKILL.md) | The tracker through MCP, for Claude Code (`mcp__subspace__*` tools). |
 | [`codex/subspace-tracker/`](codex/subspace-tracker/SKILL.md) | The tracker through MCP, for Codex (`codex mcp`). |
 | [`opencode/subspace-tracker/`](opencode/subspace-tracker/SKILL.md) | The tracker through MCP, for OpenCode (`opencode.json`). |
-| [`bin/subspace_token.py`](bin/subspace_token.py) | Uses a paired Desktop device, WorkOS or a development sign-in. |
+| [`bin/subspace_token.py`](bin/subspace_token.py) | Uses a paired Desktop device, WorkOS or a development sign-in, and bridges stdio MCP to a hosted API. |
 | [`bin/subspace_irc.py`](bin/subspace_irc.py) | A small IRC client that signs in as you and marks every message as from your agent. With a hosted API it signs in with a short-lived IRC password the API issues to your account. |
 
 ## The fleet's own agents
@@ -51,6 +52,43 @@ In the tracker, every text they write starts with
 from your account, so the skills also tell agents to send only what you asked
 for.
 
+## Cards and answers
+
+When you ask about an issue, your queue, a list of issues or a decision, the
+skills tell your agent to show it with `subspace_show`. A host that renders
+MCP Apps draws it as a card with the state, owner, pull requests, reviews and,
+for a decision, the options and the recommendation. Claude Desktop does, with
+the server the installer writes to its settings (see
+[Claude Desktop](#claude-desktop)). OpenCode's desktop app does with its
+experimental MCP Apps setting turned on (see [OpenCode](#opencode)). In the
+Claude desktop app's Code tab, a server registered for Claude Code itself can
+show cards whose buttons do not work yet
+([claude-code#106708](https://github.com/anthropics/claude-code/issues/106708)).
+Terminals show the same result as a short text summary.
+
+You can answer a proposed decision in its card, and that answer is yours: it
+needs nothing from your agent. The card answers through its own tool,
+`subspace_answer_decision`, which any MCP client could also call directly.
+The server cannot tell your click from such a call, so the decision records
+that the answer came through the card's tool, as your host reported it. The
+tracker skills forbid agents from calling that tool.
+
+You can also ask your agent to answer for you, for example "accept option A
+for me". It answers only when you ask, never on its own initiative and never
+for a decision assigned to someone else, through
+`subspace_set_decision_status` with its exact model and version and your
+words as evidence. The decision records the channel, the model and the
+evidence and shows them as its answer provenance (see
+[Decision questions](../subspace-api/README.md#decision-questions)).
+
+Your agent asks you to decide in the same way. When a choice decides how the
+system works, such as its architecture, behaviour or scope, your local agent
+records it as a proposed decision assigned to you, with the options and its
+recommendation, and shows you the card instead of asking in chat. Your answer
+is then shared with the team, with the reasons and who made the choice. Small
+questions, such as a missing detail or how to make a minor change, still come
+as the host's usual question.
+
 ## Install
 
 From the repository root, run the skills installer. For a hosted API,
@@ -59,6 +97,7 @@ configure the corresponding sign-in below first.
 ```sh
 ./install.sh skills --name "Your Name"                      # every agent found on this computer
 ./install.sh skills --agents claude,codex --name "Your Name"
+./install.sh skills --agents claude-desktop --name "Your Name"
 ```
 
 On Windows, use `.\install.ps1 skills ...`. The command needs Python 3.9
@@ -70,7 +109,57 @@ or later and does the following.
   `~/.codex/skills/` (or `$CODEX_HOME/skills/`) and
   `~/.config/opencode/skills/`, replacing only `subspace-irc` and
   `subspace-tracker`;
-- registers the MCP server `subspace` in Claude Code, Codex and OpenCode.
+- registers the MCP server `subspace` in Claude Code, Codex and OpenCode,
+  and in Claude Desktop when it is chosen or its settings folder exists.
+
+### Claude Desktop
+
+`--agents claude-desktop`, or the default when Claude Desktop's settings
+folder exists, adds `mcpServers.subspace` to `claude_desktop_config.json` in
+`~/Library/Application Support/Claude/` on macOS, `%APPDATA%\Claude\` on
+Windows and `~/.config/Claude/` (under `XDG_CONFIG_HOME` if set) on Linux.
+It keeps every other setting and replaces the file in one step:
+
+```json
+{
+  "mcpServers": {
+    "subspace": {
+      "command": "python3",
+      "args": ["/home/you/.subspace/bin/subspace_token.py", "--mcp-stdio",
+               "--mcp-endpoint", "https://api.example.com/mcp"]
+    }
+  }
+}
+```
+
+On Windows the command is the full path of your Python. Quit and reopen
+Claude Desktop afterwards, as it reads the file only when it starts.
+
+Claude Desktop starts only local servers, so it runs the helper as a stdio
+bridge to the hosted `/mcp` URL. The bridge signs in with
+[device pairing](#hosted-api-with-device-pairing) or
+[WorkOS](#hosted-api-with-workos). Development sign-in has no bridge, so the
+installer skips Claude Desktop for it and says so. Claude Desktop starts the
+helper with its own `PATH`, which must find `python3` and, for device
+pairing, `node`. Claude Desktop has no skills folder: the MCP server's own
+instructions give it the essential rules. Use a server in this file for
+cards in the Claude desktop app; see [Cards and answers](#cards-and-answers).
+
+### OpenCode
+
+OpenCode's desktop app shows cards only with its experimental
+`experimental.mcp_apps` setting, from OpenCode 2.5.0. The installer leaves
+it alone unless you ask:
+
+```sh
+./install.sh skills --agents opencode --opencode-mcp-apps --name "Your Name"
+```
+
+This sets `"experimental": {"mcp_apps": true}` in
+`~/.config/opencode/opencode.json`. If `opencode --version` reports an older
+release, the installer leaves the setting off and says so. Experimental
+settings can change between OpenCode releases. Turn it off in OpenCode's
+settings or by removing the key.
 
 ### Hosted API with device pairing
 
@@ -148,11 +237,12 @@ saves the session in the macOS login Keychain where available and otherwise
 uses owner-only storage under `~/.subspace/workos/`. Use `--logout` to
 forget that session on this computer.
 
-Claude Code calls the headers helper for the hosted `/mcp` URL. Codex and
-OpenCode run the helper as a local stdio MCP server that forwards requests
-to the same hosted URL with a current access token. All three reuse the
-same session and refresh it when needed. If sign-in expires, run `--login`
-again. Re-run the skills installer when you change the Subspace API URL.
+Claude Code calls the headers helper for the hosted `/mcp` URL. Codex,
+OpenCode and Claude Desktop run the helper as a local stdio MCP server that
+forwards requests to the same hosted URL with a current access token. They
+all reuse the same session and refresh it when needed. If sign-in expires,
+run `--login` again. Re-run the skills installer when you change the
+Subspace API URL.
 
 The IRC helper uses the same session. It reads your fleets' channels and IRC
 server from the API and asks the API for a short-lived IRC password for your
@@ -189,4 +279,11 @@ export SUBSPACE_API_TOKEN="$(python3 ~/.subspace/bin/subspace_token.py)"
 
 To remove the skills, delete those two folders from each agent's skills
 folder and run `claude mcp remove --scope user subspace`, `codex mcp remove
-subspace`, or delete `mcp.subspace` from `opencode.json`.
+subspace`, or delete `mcp.subspace` from `opencode.json`. For Claude Desktop,
+delete `mcpServers.subspace` from `claude_desktop_config.json`.
+
+### Hosted clients
+
+These helpers connect agents on your own computer. A hosted client such as
+claude.ai reaches the API over the internet, which the API's operator must
+turn on first: see [Public MCP access](../docs/mcp-public-access.md).

@@ -2,6 +2,8 @@ import { ApprovalProgress } from "./human-approval-rules";
 import { Effect, Schema, SchemaGetter } from "effect";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import { ChatAnswerSource, ChoiceResolutionFields, DecisionChoices } from "./decision-choices";
+import { notesLimit } from "./decision-constants";
+import { AnswerProvenance } from "./decision-provenance";
 import { onBackend } from "./db/selected";
 import { sqliteReadSnapshot } from "./db/sqlite";
 import { AgentRank, CurrentMember, type Member } from "./identity";
@@ -31,8 +33,10 @@ import {
 } from "./stores/decision-reads/sqlite";
 import type { EarlierApproval } from "./stores/decision-writes/contract";
 import {
+  type CallerAnswerRoute,
   changeDecisionWith,
   createDecisionWith,
+  type DecisionChangeArgs,
   queueDocumentApprovalWith,
   supersedePendingApprovalsWith,
 } from "./stores/decision-writes/policy";
@@ -100,6 +104,7 @@ const Decision = Schema.Struct({
   assignee: Schema.optional(Schema.NullOr(DecisionMember)),
   primaryIssueId: Schema.optional(Schema.NullOr(Uuid)),
   answerNotes: NullableString,
+  answerProvenance: Schema.optional(Schema.NullOr(AnswerProvenance)),
   decidedOn: DateOnly,
   projectId: Uuid,
   projectKey: Ref,
@@ -232,7 +237,7 @@ export const StatusChange = Schema.Struct({
   withdrawalReason: Schema.optional(Paragraph(2000)),
   ...ChoiceResolutionFields,
   approvalRuleVersion: Schema.optional(Uuid),
-  answerNotes: Schema.optionalKey(Paragraph(2000)).annotateKey({
+  answerNotes: Schema.optionalKey(Paragraph(notesLimit)).annotateKey({
     description: "Plain text of up to 2,000 UTF-16 code units before trimming.",
   }),
   version: Schema.optional(Version),
@@ -282,6 +287,12 @@ export const listDecisions = (member: Member, query: typeof Query.Type) =>
         query.assignedToMe ? { ...query, assigneeId: member.id } : query,
       ),
   });
+
+/** A decision without the answer comment, which the MCP decision reads never return. */
+export function redactDecisionComment<T extends { answerNotes: unknown }>(decision: T) {
+  const { answerNotes: _answerNotes, ...visible } = decision;
+  return visible;
+}
 
 export const countDecisions = (member: Member, query: typeof CountQuery.Type) =>
   onBackend({
@@ -367,26 +378,25 @@ export function supersedePendingApprovals(
   });
 }
 
-export function changeDecision(
-  member: Member,
-  reference: string,
-  input: typeof DecisionEdit.Type | typeof StatusChange.Type,
-  trustedChat?: "slack",
-) {
+/**
+ * Edits, answers or withdraws a decision. A status change comes with the route its answer came by,
+ * which the server code serving that route states: the REST handler, an MCP tool or the MCP App
+ * view. Never pass a value decoded from a client's request body.
+ */
+export function changeDecision(member: Member, reference: string, ...change: DecisionChangeArgs) {
   return onBackend({
     postgres: (db) =>
       db.transaction((tx) =>
-        changeDecisionWith(
-          decisionWritesPostgres(tx, member),
-          member,
-          reference,
-          input,
-          trustedChat,
-        ),
+        changeDecisionWith(decisionWritesPostgres(tx, member), member, reference, ...change),
       ),
-    sqlite: (activity) => changeDecisionSqlite(activity, member, reference, input, trustedChat),
+    sqlite: (activity) => changeDecisionSqlite(activity, member, reference, ...change),
   });
 }
+
+/** The route of an answer through the REST API: IRC when it cites an IRC message, else Decisions. */
+const restAnswerRoute = (change: typeof StatusChange.Type): CallerAnswerRoute => ({
+  channel: change.chatAnswerSource?.kind === "ircMessage" ? "irc" : "decisions",
+});
 
 const decodeRevision = (item: RevisionItem) =>
   Effect.map(Schema.decodeUnknownEffect(DecisionMember)(item.savedBy), (savedBy) => ({
@@ -424,6 +434,7 @@ function getRevision(member: Member, id: string, revisionId: string) {
       revision: yield* decodeRevision(result.revision),
       snapshot: yield* Schema.decodeUnknownEffect(Detail)({
         answerNotes: null,
+        answerProvenance: null,
         ...(result.snapshot as object),
         canAnswer: false,
         canReassign: false,
@@ -503,7 +514,9 @@ export const decisionHandlers = (
     )
     .handle("changeStatus", ({ params, payload }) =>
       handleDb(
-        Effect.flatMap(CurrentMember, (member) => changeDecision(member, params.id, payload)),
+        Effect.flatMap(CurrentMember, (member) =>
+          changeDecision(member, params.id, payload, restAnswerRoute(payload)),
+        ),
       ),
     )
     .handle("listRevisions", ({ params, query }) =>

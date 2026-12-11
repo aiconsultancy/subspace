@@ -20,3 +20,8 @@ subspace-framework/.agents/skills/ come from longbridge/gpui-kit v0.9.1 under
 the Apache License 2.0. The upstream text is included at
 subspace-framework/host/app/themes/gpui-kit/LICENSE-APACHE and
 subspace-framework/vendor/gpui-base/LICENSE-APACHE.
+
+The thermo-nuclear-code-quality-review skill in
+.agents/skills/thermo-nuclear-code-quality-review/ comes from
+cursor/plugins (cursor-team-kit, commit 6e3d2ea56d7d) under the MIT License.
+The upstream licence is included beside it as LICENSE.

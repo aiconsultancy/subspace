@@ -3253,6 +3253,7 @@ export interface components {
             } | null;
             primaryIssueId?: string | null;
             answerNotes: string | null;
+            answerProvenance?: components["schemas"]["DecisionAnswerProvenance"] | null;
             decidedOn: string;
             /** Format: uuid */
             projectId: string;
@@ -3323,6 +3324,18 @@ export interface components {
             createdAt: string;
             updatedAt: string;
         };
+        /** @description How an answer reached the decision: its channel and, for a person's agent, the agent's model and evidence. An mcpApp answer is as the MCP host reported it, not proof that the person used the view. A decision returns null until it is answered. */
+        DecisionAnswerProvenance: {
+            /**
+             * @description decisions: the web app, desktop or REST. slack: the Slack relay. irc: an answer citing an IRC message. mcpApp: subspace_answer_decision, the MCP App view's answer tool, as the host reports it; any MCP client can call that tool, so it does not prove the person used the view. mcpAgent: subspace_set_decision_status.
+             * @enum {string}
+             */
+            channel: "decisions" | "slack" | "irc" | "mcpApp" | "mcpAgent";
+            agentModel: string | null;
+            evidenceKind: ("ircMessage" | "teamsMessage" | "subspaceComment" | "documentOrUrl" | "meeting" | "other" | "agentConversation") | null;
+            evidenceReference: string | null;
+            evidenceExcerpt: string | null;
+        };
         DecisionProvenance: {
             /** @enum {string} */
             madeByType: "human" | "agent";
@@ -3372,6 +3385,7 @@ export interface components {
             } | null;
             primaryIssueId?: string | null;
             answerNotes: string | null;
+            answerProvenance?: components["schemas"]["DecisionAnswerProvenance"] | null;
             decidedOn: string;
             /** Format: uuid */
             projectId: string;

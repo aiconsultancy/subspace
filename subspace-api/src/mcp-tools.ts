@@ -32,6 +32,7 @@ import { ChatUploadId, ChatUploadInput } from "./media-contract";
 import { Storage } from "./storage";
 import { TextPageInput, readTextPage } from "./text-page";
 import type { SelectedDatabase } from "./db/selected";
+import { OnBehalf } from "./decision-provenance";
 import {
   changeDecision,
   CountQuery as DecisionCountQuery,
@@ -44,6 +45,7 @@ import {
   listRevisions,
   NewDecision,
   Query as DecisionQuery,
+  redactDecisionComment,
   StatusChange,
 } from "./decisions";
 import {
@@ -97,6 +99,17 @@ import {
   setIssueArchived,
 } from "./issues";
 import { handleDb } from "./middleware";
+import {
+  AnswerInput,
+  answerDecision,
+  answerDescription,
+  show,
+  showDescription,
+  ShowInput,
+  ShowSchema,
+  type ViewVisibility,
+} from "./mcp-apps";
+import { answerTool, showTool } from "./mcp-apps/contract";
 import { listTypes as listProjectDocumentTypes, TypeQuery } from "./project-documents/types";
 import {
   chooseSubscription,
@@ -164,23 +177,26 @@ type ToolServices =
   | import("./stores/audit/contract").AuditReader
   | import("./stores/notifications/contract").Notifications;
 
-function redactDecisionComment<T extends { answerNotes: unknown }>(decision: T) {
-  const { answerNotes: _answerNotes, ...visible } = decision;
-  return visible;
-}
+type ToolOptions = {
+  /** The schema `tools/list` advertises instead of the one that decodes calls. */
+  readonly advertisedSchema?: Schema.Decoder<unknown>;
+  /** For a tool of the MCP Apps view: who may call it, the model, the view or both. */
+  readonly view?: ViewVisibility;
+};
 
 function tool<S extends Schema.Decoder<unknown>, A, E>(
   description: string,
   readOnly: boolean,
   schema: S,
   run: (member: Member, args: S["Type"]) => Effect.Effect<A, E, ToolServices>,
-  advertisedSchema: Schema.Decoder<unknown> = schema,
+  { advertisedSchema = schema, view }: ToolOptions = {},
 ) {
   const document = Schema.toJsonSchemaDocument(advertisedSchema, { onExcessProperty: "error" });
   return {
     description,
     inputSchema: { ...document.schema, type: "object", $defs: document.definitions },
     annotations: { readOnlyHint: readOnly, openWorldHint: false },
+    view,
     call: (member: Member, input: unknown): Effect.Effect<unknown, ToolProblem, ToolServices> =>
       Effect.flatMap(
         Schema.decodeUnknownEffect(schema, { onExcessProperty: "error" })(input).pipe(
@@ -215,11 +231,12 @@ const generalUpdatesGuidance =
  */
 export const mcpInstructions = `This is the Subspace tracker. The subspace-tracker skill holds its full rules; if you have it, read it before you write. Rules for filing work:
 
-1. Call subspace_whoami first. With kind "human" you are a person's local agent: start every text you write with ${onBehalfMarker}, using your exact model and version, and for a change with no text of its own add a one-line comment with that marker saying what you changed. With kind "agent" you are a fleet agent: write as yourself, with no marker.
-2. Search before you create: subspace_list_issues with filters.q and includeArchived true, adding type "tracker" for trackers. With no stateType filter the search covers every state, open and closed, and includeArchived adds archived issues; filters combine, so use stateType only to narrow a search on purpose. Extend an issue or tracker that covers the work rather than filing a duplicate.
+1. Call subspace_whoami first. With kind "human" you are a person's local agent: start every text with ${onBehalfMarker}, using your exact model and version, and for a change with no text of its own add a one-line comment with that marker saying what you changed. With kind "agent" you are a fleet agent: write as yourself, with no marker.
+2. Search before you create: subspace_list_issues with filters.q and includeArchived true, adding type "tracker" for trackers. Without stateType the search covers every state, open and closed, and includeArchived adds archived issues; filters combine, so use stateType only to narrow on purpose. Extend an issue or tracker that covers the work rather than filing a duplicate.
 3. Size an issue to one working session. Do not file one issue per small finding, review note or follow-up: add it as a comment (subspace_create_comment) or a to-do (subspace_add_todos) on the issue it belongs to, or batch small related items into one issue per area.
-4. Give every issue and tracker a one-line summary (required on create, at most 300 characters) that says in plain words what it is for, so a list of issues can be read without opening them; a tracker's summary says what it groups. Keep it current with subspace_update_issue when the scope changes, especially after folding or regrouping issues.
-5. Group related issues under a tracker (type "tracker", children by parentId). Reuse a suitable tracker. ${generalUpdatesGuidance} Keep trees shallow: state follows direct children.`;
+4. Give every issue and tracker a one-line summary (required on create, at most 300 characters) that says plainly what it is for, so a list of issues reads without opening them; a tracker's summary says what it groups. Keep it current with subspace_update_issue when the scope changes, especially after folding or regrouping.
+5. Group related issues under a tracker (type "tracker", children by parentId). Reuse a suitable tracker. ${generalUpdatesGuidance} Keep trees shallow: state follows direct children.
+6. With kind "human", record a choice about how the system should work as a proposed decision (subspace_log_decision with choices and assigneeId), show it with subspace_show, and wait for the answer. Ask small questions as usual.`;
 
 const { projectId: _projectId, ...decisionFields } = NewDecision.fields;
 const decision = { decisionId: DecisionRef };
@@ -565,15 +582,17 @@ export const mcpTools = {
       "document" in input
         ? documentReviewStatus(member, input.document, input.documentRevision)
         : issueReviewStatus(member, input.issue, input),
-    // Claude requires a plain object at the root of a tool schema. Keep the union for decoding calls.
-    Schema.Struct({
-      document: Schema.optional(Ref),
-      documentRevision: Schema.optional(Version),
-      issue: Schema.optional(Ref),
-      kind: Schema.optional(IssueReviewStatus.fields.kind),
-      subject: Schema.optional(IssueReviewStatus.fields.subject),
-      revision: Schema.optional(IssueReviewStatus.fields.revision),
-    }),
+    {
+      // Claude requires a plain object at the root of a tool schema. Keep the union for decoding.
+      advertisedSchema: Schema.Struct({
+        document: Schema.optional(Ref),
+        documentRevision: Schema.optional(Version),
+        issue: Schema.optional(Ref),
+        kind: Schema.optional(IssueReviewStatus.fields.kind),
+        subject: Schema.optional(IssueReviewStatus.fields.subject),
+        revision: Schema.optional(IssueReviewStatus.fields.revision),
+      }),
+    },
   ),
   subspace_list_fleets: tool("List fleets.", true, Pagination, listFleets),
   subspace_get_fleet: tool(
@@ -658,7 +677,7 @@ export const mcpTools = {
       }),
   ),
   subspace_log_decision: tool(
-    "Record a project decision. For agent proposals, link the work issue and supply primaryIssueId when linking several. Its human owner is assigned automatically. For a multiple-choice proposal, supply choices with stable option IDs and a recommendation. To ask in chat, set chatAnswerWindowMinutes and publish the returned decision reference.",
+    "Record a project decision. For agent proposals, link the work issue and supply primaryIssueId when linking several. Its human owner is assigned automatically. For a multiple-choice proposal, supply choices with stable option IDs and a recommendation. To ask in chat, set chatAnswerWindowMinutes and publish the returned decision reference. A person's local agent asking them to decide sets assigneeId to their user ID and shows the proposal with subspace_show.",
     false,
     Schema.Struct({ ...project, ...decisionFields }),
     (member, { project, ...input }) =>
@@ -677,18 +696,24 @@ export const mcpTools = {
       changeDecision(member, decisionId, changes).pipe(Effect.map(redactDecisionComment)),
   ),
   subspace_set_decision_status: tool(
-    "Accept or reject a proposed decision.",
+    'Accept or reject a proposed decision at its current version. As a person\'s local agent (kind "human"), answer only when the person asked you to. Send onBehalf with your model and version in agentModel, which is required, and quote their words in evidenceExcerpt when you can. The decision records that the answer came through an agent, with your model and any evidence. A fleet agent answers as itself, without onBehalf.',
     false,
-    StatusChange.mapFields(({ selectedOptionId, revisionNotes, chatAnswerSource, version }) => ({
-      ...decision,
-      status: Schema.Literals(["accepted", "rejected"]),
-      selectedOptionId,
-      revisionNotes,
-      chatAnswerSource,
-      version,
-    })),
-    (member, { decisionId, ...input }) =>
-      changeDecision(member, decisionId, input).pipe(Effect.map(redactDecisionComment)),
+    StatusChange.mapFields(
+      ({ selectedOptionId, revisionNotes, chatAnswerSource, answerNotes, version }) => ({
+        ...decision,
+        status: Schema.Literals(["accepted", "rejected"]),
+        selectedOptionId,
+        revisionNotes,
+        chatAnswerSource,
+        answerNotes,
+        version,
+        onBehalf: Schema.optional(OnBehalf),
+      }),
+    ),
+    (member, { decisionId, onBehalf, ...input }) =>
+      changeDecision(member, decisionId, input, { channel: "mcpAgent", onBehalf }).pipe(
+        Effect.map(redactDecisionComment),
+      ),
   ),
   subspace_withdraw_decision: tool(
     "Withdraw a pending proposal you recorded as an officer, or as an administrator. Supply its current version and a reason.",
@@ -958,6 +983,11 @@ export const mcpTools = {
     Schema.Struct({ ...issue, ...Reorder.fields }),
     (member, { issue, todoIds }) => reorder(member, issue, todoIds),
   ),
+  [showTool]: tool(showDescription, true, ShowInput, show, {
+    advertisedSchema: ShowSchema,
+    view: ["model", "app"],
+  }),
+  [answerTool]: tool(answerDescription, false, AnswerInput, answerDecision, { view: ["app"] }),
 } as const;
 
 export const ToolName = Line(100);

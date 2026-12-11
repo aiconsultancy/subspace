@@ -16,6 +16,7 @@ import { config } from "../src/config";
 import { Database } from "../src/db";
 import { type Member } from "../src/identity";
 import { fleetAgentOf } from "../src/stores/initiative-reads/reads";
+import { answerTool, showTool } from "../src/mcp-apps/contract";
 import { mcpInstructions, mcpTools } from "../src/mcp-tools";
 import { organisations } from "../src/schema";
 import { stubResources } from "./stub-resources";
@@ -446,14 +447,20 @@ describe("requests on the agent listener", () => {
     await refused(await send("/nowhere", "Ouzel", "GET", undefined, { Origin: "null" }), 403);
   });
 
-  test("lists and calls MCP tools as the agent, without administrator tools", async () => {
+  test("lists and calls MCP tools as the agent, without administrator or view tools", async () => {
     const list = await rpc("Ouzel", "tools/list");
     expect(list.status).toBe(200);
     const names = (
       (await list.json()) as { result: { tools: { name: string }[] } }
     ).result.tools.map(({ name }) => name);
     expect(names).toContain("subspace_create_issue");
-    for (const name of adminOnlyTools) {
+    // A fleet agent's harness cannot render an MCP Apps view, so the listener offers neither tool.
+    expect(
+      Object.entries(mcpTools)
+        .filter(([, tool]) => tool.view)
+        .map(([name]) => name),
+    ).toEqual([showTool, answerTool]);
+    for (const name of [...adminOnlyTools, showTool, answerTool]) {
       expect(Object.hasOwn(mcpTools, name)).toBe(true);
       expect(names).not.toContain(name);
       const call = await rpc("Ouzel", "tools/call", { name, arguments: {} });
@@ -474,6 +481,16 @@ describe("requests on the agent listener", () => {
     ).toEqual(
       expect.objectContaining({ protocolVersion: "2025-11-25", instructions: mcpInstructions }),
     );
+  });
+
+  test("serves no MCP Apps view", async () => {
+    const init = await rpc("Ouzel", "initialize", { protocolVersion: "2025-11-25" });
+    expect(
+      ((await init.json()) as { result: { capabilities: Record<string, unknown> } }).result
+        .capabilities,
+    ).toEqual({ tools: {}, resources: {} });
+    const resources = await rpc("Ouzel", "resources/list");
+    expect(((await resources.json()) as { result: unknown }).result).toEqual({ resources: [] });
   });
 
   test("let a captain relay crew work and refuse it from any other rank", async () => {

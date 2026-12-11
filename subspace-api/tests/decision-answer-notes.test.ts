@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
 import { DecisionChoices, resolveChoice } from "../src/decision-choices";
+import { resolveAnswerProvenance } from "../src/decision-provenance";
 import { type ApprovalReads, canAnswerDecisionWith } from "../src/stores/decision-access/policy";
 import { type DecisionJoin, decisionDto } from "../src/stores/decision-reads/contract";
 
@@ -135,8 +136,12 @@ describe("canAnswerDecisionWith without an initiative policy", () => {
     expect(await canAnswer(captain, proposed({ recordedById: "captain", choices }))).toBe(false);
   });
 
-  test("refuses MCP answers to a decision with options", async () => {
-    expect(await canAnswer({ ...person, source: "mcp" }, proposed({ choices }))).toBe(false);
+  test("lets a person answer through their agent's MCP session, but not a fleet agent", async () => {
+    expect(await canAnswer({ ...person, source: "mcp" }, proposed({ choices }))).toBe(true);
+    expect(await canAnswer({ ...person, source: "mcp" }, proposed())).toBe(true);
+    const mcpCaptain = { ...captain, source: "mcp" as const };
+    expect(await canAnswer(mcpCaptain, proposed({ recordedById: "captain", choices }))).toBe(false);
+    expect(await canAnswer(mcpCaptain, proposed({ choices }))).toBe(false);
   });
 
   test("refuses decisions that are not proposed or sit on an archived project", async () => {
@@ -218,6 +223,96 @@ describe("decision DTO answer notes", () => {
       choices: null,
       selectedOptionId: null,
       answerNotes: null,
+    });
+  });
+
+  test("returns the answer's provenance with the answer, and hides it with the approval", () => {
+    const answerProvenance = {
+      channel: "mcpAgent",
+      agentModel: "Claude Opus 5.5",
+      evidenceKind: "agentConversation",
+      evidenceReference: "Session 42",
+      evidenceExcerpt: "Keep the cache.",
+    } as const;
+    const row = {
+      ...answered,
+      decision: { ...answered.decision, answerProvenance },
+    } as unknown as DecisionJoin;
+    expect(decisionDto(row, [], new Map(), true).answerProvenance).toEqual(answerProvenance);
+    expect(decisionDto(row, [], new Map(), true, false).answerProvenance).toBeNull();
+  });
+});
+
+describe("decision answer provenance", () => {
+  const person = { agentRank: null, agentModel: null };
+  const captain = { agentRank: "captain", agentModel: "example-model" };
+  const empty = {
+    agentModel: null,
+    evidenceKind: null,
+    evidenceReference: null,
+    evidenceExcerpt: null,
+  };
+  const derive = (...args: Parameters<typeof resolveAnswerProvenance>) =>
+    Effect.runPromise(resolveAnswerProvenance(...args));
+
+  test("records the channel of the route the server states", async () => {
+    for (const channel of ["decisions", "irc", "slack", "mcpApp"] as const)
+      expect(await derive(person, { channel })).toEqual({ channel, ...empty });
+  });
+
+  test("refuses a person's agent that does not state its model", async () => {
+    expect(
+      await Effect.runPromise(
+        Effect.flip(resolveAnswerProvenance(person, { channel: "mcpAgent" })),
+      ),
+    ).toMatchObject({
+      status: 400,
+      detail: "Answering for a person, put your model and version in onBehalf.agentModel.",
+    });
+    expect(
+      await derive(person, { channel: "mcpAgent", onBehalf: { agentModel: "Claude Opus 5.5" } }),
+    ).toEqual({ ...empty, channel: "mcpAgent", agentModel: "Claude Opus 5.5" });
+  });
+
+  test("records what a person's agent states about itself", async () => {
+    expect(
+      await derive(person, {
+        channel: "mcpAgent",
+        onBehalf: {
+          agentModel: "Claude Opus 5.5",
+          evidenceKind: "agentConversation",
+          evidenceReference: "  Session 42  ",
+          evidenceExcerpt: "   ",
+        },
+      }),
+    ).toEqual({
+      channel: "mcpAgent",
+      agentModel: "Claude Opus 5.5",
+      evidenceKind: "agentConversation",
+      evidenceReference: "Session 42",
+      evidenceExcerpt: null,
+    });
+  });
+
+  test("records a fleet agent's registered model and refuses on-behalf details from it", async () => {
+    for (const channel of ["decisions", "mcpAgent"] as const)
+      expect(await derive(captain, { channel })).toEqual({
+        ...empty,
+        channel,
+        agentModel: "example-model",
+      });
+    expect(
+      await Effect.runPromise(
+        Effect.flip(
+          resolveAnswerProvenance(captain, {
+            channel: "mcpAgent",
+            onBehalf: { agentModel: "Other model" },
+          }),
+        ),
+      ),
+    ).toMatchObject({
+      status: 400,
+      detail: "A fleet agent answers as itself. Leave out on-behalf provenance.",
     });
   });
 });

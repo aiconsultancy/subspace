@@ -80,6 +80,19 @@ test("the MCP server's instructions and tool descriptions fit whole and name onl
   }
 });
 
+test("a person's local agent asks the person to decide through a logged decision", () => {
+  const skill = readFileSync(join(root, "claude/subspace-tracker/SKILL.md"), "utf8");
+  const shared = /<!-- shared:start -->[\s\S]*<!-- shared:end -->/u.exec(skill)![0];
+  expect(shared).toContain("## Ask the person to decide");
+  for (const text of [shared, mcpInstructions, mcpTools.subspace_log_decision.description]) {
+    expect(text).toContain("assigneeId");
+    expect(text).toContain("subspace_show");
+  }
+  // Both tell the agent not to carry on until the person has answered.
+  expect(mcpInstructions).toContain("wait for the answer");
+  expect(shared).toContain("then stop");
+});
+
 test("the MCP server states the tracker skill's rules for filing work at the point of use", () => {
   const skill = readFileSync(join(root, "claude/subspace-tracker/SKILL.md"), "utf8");
   const shared = /<!-- shared:start -->[\s\S]*<!-- shared:end -->/u.exec(skill)![0];

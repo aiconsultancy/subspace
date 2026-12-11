@@ -168,12 +168,27 @@ export function unverifiedIssuer(token: string) {
   }
 }
 
+/** One of an issuer's verifiers. An `mcpOnly` one applies only to a request for `/mcp`. */
+interface IssuerVerifier {
+  readonly verify: Verifier;
+  readonly mcpOnly: boolean;
+}
+
+/**
+ * Verifies identity providers' tokens, choosing the verifiers by the token's unverified issuer.
+ * With `{ mcp: true }`, which the bearer middleware passes for a request for `/mcp`, it also
+ * accepts hosted MCP clients' AuthKit access tokens while their OAuth is on (`config().mcpAccess`);
+ * otherwise, and by default, it refuses them.
+ */
 export function jwtVerifiers(
   options: Config,
   devKey: Uint8Array | null,
   fetchRemote: RemoteFetch = fetch,
 ) {
-  const verifiers = new Map<string, Verifier>();
+  // Each issuer's verifiers, tried in order: a WorkOS issuer may also be an AuthKit one.
+  const verifiers = new Map<string, IssuerVerifier[]>();
+  const add = (issuer: string, verify: Verifier, { mcpOnly } = { mcpOnly: false }) =>
+    verifiers.set(issuer, [...(verifiers.get(issuer) ?? []), { verify, mcpOnly }]);
 
   if (options.workos) {
     const { issuer, clientId, jwksUrl, audience } = options.workos;
@@ -181,7 +196,7 @@ export function jwtVerifiers(
       new URL(jwksUrl ?? `https://api.workos.com/sso/jwks/${encodeURIComponent(clientId)}`),
       { [customFetch]: fetchRemote },
     );
-    verifiers.set(issuer, async (token) => {
+    add(issuer, async (token) => {
       const { payload } = await jwtVerify(token, jwks, {
         issuer,
         algorithms: ["RS256"],
@@ -227,7 +242,7 @@ export function jwtVerifiers(
         discovery = undefined;
         throw error;
       }));
-    verifiers.set(issuer, async (token) => {
+    add(issuer, async (token) => {
       const { payload } = await jwtVerify(token, await keys(), {
         issuer,
         audience,
@@ -259,7 +274,7 @@ export function jwtVerifiers(
   }
 
   if (options.dev && devKey) {
-    verifiers.set(devIssuer, async (token) => {
+    add(devIssuer, async (token) => {
       const { payload } = await jwtVerify(token, devKey, {
         issuer: devIssuer,
         audience: devAudience,
@@ -275,17 +290,57 @@ export function jwtVerifiers(
     });
   }
 
-  return async (token: string) => {
-    if (!token || token.length > 16_384) return null;
-    try {
-      // The unverified issuer only selects a configured verifier. Signature,
-      // expiration and provider claims are checked before identity is returned.
-      // Agent and device tokens are never a provider's: their verifier needs the member's key.
-      const issuer = decodeJwt(token).iss;
-      const verify = issuer && !isKeyTokenIssuer(issuer) ? verifiers.get(issuer) : undefined;
-      return verify ? await verify(token) : null;
-    } catch {
-      return null;
+  if (options.mcpAccess.oauth) {
+    // An access token WorkOS AuthKit issued to a hosted MCP client is not a session token for the
+    // API's own WorkOS client: its issuer is the AuthKit domain, its keys are that domain's, its
+    // `client_id` names the MCP client and it may carry no `sid`, so the WorkOS verifier refuses
+    // it. This one accepts it only for exactly MCP_RESOURCE_URL (`aud`), from exactly one of
+    // MCP_AUTHORIZATION_SERVERS (`iss`), signed with RS256 by that issuer's keys, for a person in
+    // an organisation (`sub`, `org_id`), and never an AI agent's or an exchanged token.
+    const { resource, authorizationServers } = options.mcpAccess.oauth;
+    for (const issuer of authorizationServers) {
+      const keys = createRemoteJWKSet(new URL(`${issuer}/oauth2/jwks`), {
+        [customFetch]: fetchRemote,
+      });
+      const verify: Verifier = async (token) => {
+        const { payload } = await jwtVerify(token, keys, {
+          issuer,
+          audience: resource,
+          algorithms: ["RS256"],
+          clockTolerance: externalClockTolerance,
+          requiredClaims: ["exp", "sub", "org_id"],
+        });
+        // WorkOS signs AI agents' tokens with the same issuer, and an exchanged token (`act`)
+        // acts for another application: neither is a person's own sign-in through a client.
+        if (payload.sub_profile === "ai_agent" || payload.act !== undefined) {
+          throw new Error("Unexpected AuthKit token kind");
+        }
+        return {
+          provider: "workos",
+          expiresAt: payload.exp!,
+          ...(typeof payload.iat === "number" ? { issuedAt: payload.iat } : {}),
+          subject: claim(payload, "sub"),
+          externalOrganisation: claim(payload, "org_id"),
+        };
+      };
+      add(issuer, verify, { mcpOnly: true });
     }
+  }
+
+  return async (token: string, { mcp }: { readonly mcp: boolean } = { mcp: false }) => {
+    // The unverified issuer only selects configured verifiers. Signature,
+    // expiration and provider claims are checked before identity is returned.
+    // Agent and device tokens are never a provider's: their verifier needs the member's key.
+    const issuer = unverifiedIssuer(token);
+    if (issuer === undefined || isKeyTokenIssuer(issuer)) return null;
+    for (const { verify, mcpOnly } of verifiers.get(issuer) ?? []) {
+      if (mcpOnly && !mcp) continue;
+      try {
+        return await verify(token);
+      } catch {
+        // Refused: the issuer's next verifier, if any, may still accept it.
+      }
+    }
+    return null;
   };
 }

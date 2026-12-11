@@ -162,23 +162,37 @@ test.skipIf(!testDatabase)(
         chatAnswerSource: evidence,
       };
       expect((await api.call(choiceStatus, captain.token, "PUT", answer)).status).toBe(403);
-      const agentAnswer = await api.call(
-        "/mcp",
-        ownerToken,
-        "POST",
-        {
-          jsonrpc: "2.0",
-          id: 1,
-          method: "tools/call",
-          params: {
-            name: "subspace_set_decision_status",
-            arguments: { decisionId: choice.id, ...answer },
+      const noAgent = {
+        agentModel: null,
+        evidenceKind: null,
+        evidenceReference: null,
+        evidenceExcerpt: null,
+      };
+      expect(choice.answerProvenance).toBeNull();
+      const mcpAnswer = (token: string, args: Record<string, unknown>) =>
+        api!.call(
+          "/mcp",
+          token,
+          "POST",
+          {
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: { name: "subspace_set_decision_status", arguments: args },
           },
-        },
-        { Accept: "application/json, text/event-stream" },
-      );
-      expect(agentAnswer.status).toBe(200);
-      expect((await agentAnswer.json()).result).toMatchObject({ isError: true });
+          { Accept: "application/json, text/event-stream" },
+        );
+      for (const [token, version, status] of [
+        [captain.token, 1, 403],
+        [ownerToken, 42, 409],
+      ] as const) {
+        const refusal = await mcpAnswer(token, { decisionId: choice.id, ...answer, version });
+        expect(refusal.status).toBe(200);
+        expect((await refusal.json()).result).toMatchObject({
+          isError: true,
+          structuredContent: { status },
+        });
+      }
       expect(
         await (await api.call(`/api/v1/decisions/${choice.id}`, ownerToken)).json(),
       ).toMatchObject({ status: "proposed", version: 1 });
@@ -195,6 +209,7 @@ test.skipIf(!testDatabase)(
         status: "accepted",
         selectedOptionId: "all",
         chatAnswerSource: evidence,
+        answerProvenance: { channel: "irc", ...noAgent },
         version: 2,
         acceptedByUserId: owner,
         madeByType: "human",
@@ -234,7 +249,67 @@ test.skipIf(!testDatabase)(
         status: "accepted",
         selectedOptionId: "pilot",
         chatAnswerSource: null,
+        answerProvenance: { channel: "decisions", ...noAgent },
       });
+
+      const asked = await proposeChoice();
+      const onBehalf = {
+        agentModel: "Claude Opus 5.5",
+        evidenceKind: "agentConversation",
+        evidenceReference: "Local session, 10 December 2026",
+        evidenceExcerpt: "Use all sites.",
+      };
+      const askedAnswer = {
+        decisionId: asked.identifier,
+        status: "accepted",
+        version: 1,
+        selectedOptionId: "all",
+      };
+      for (const invalid of [
+        askedAnswer,
+        { ...askedAnswer, onBehalf: { ...onBehalf, channel: "decisions" } },
+        { ...askedAnswer, onBehalf: { evidenceExcerpt: "Use all sites." } },
+        { ...askedAnswer, answerProvenance: { channel: "decisions" } },
+      ]) {
+        const refusal = await mcpAnswer(ownerToken, invalid);
+        expect((await refusal.json()).result).toMatchObject({
+          isError: true,
+          structuredContent: { status: 400 },
+        });
+      }
+      const agentAnswer = await mcpAnswer(ownerToken, {
+        ...askedAnswer,
+        answerNotes: "Asked in my local session.",
+        onBehalf,
+      });
+      const recorded = { channel: "mcpAgent", ...onBehalf };
+      expect((await agentAnswer.json()).result).toMatchObject({
+        isError: false,
+        structuredContent: {
+          status: "accepted",
+          selectedOptionId: "all",
+          acceptedByUserId: owner,
+          answerProvenance: recorded,
+        },
+      });
+      expect(
+        await (await api.call(`/api/v1/decisions/${asked.id}`, ownerToken)).json(),
+      ).toMatchObject({
+        status: "accepted",
+        answerNotes: "Asked in my local session.",
+        madeByUserId: owner,
+        answerProvenance: recorded,
+      });
+      const revisions = await (
+        await api.call(`/api/v1/decisions/${asked.id}/revisions`, ownerToken)
+      ).json();
+      const latest = await (
+        await api.call(
+          `/api/v1/decisions/${asked.id}/revisions/${revisions.items[0].id}`,
+          ownerToken,
+        )
+      ).json();
+      expect(latest.snapshot).toMatchObject({ answerProvenance: recorded });
 
       const withNotes = await proposeChoice(true);
       const note = "Keep the pilot and check the fallback.";
@@ -344,6 +419,7 @@ test.skipIf(!testDatabase)(
           kind: "slackMessage",
           reference: "https://app.slack.com/archives/CTEST/p123456789",
         },
+        answerProvenance: { channel: "slack", ...noAgent },
       });
     } finally {
       await api?.close();

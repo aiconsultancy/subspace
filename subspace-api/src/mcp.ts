@@ -3,6 +3,15 @@ import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import { MediaImage } from "./media";
 import { CurrentMember } from "./identity";
+import { McpAllowedOrigins } from "./mcp-access";
+import {
+  McpViews,
+  readViewResource,
+  ToolText,
+  viewCapabilities,
+  viewResources,
+  viewToolMeta,
+} from "./mcp-apps";
 import { mcpInstructions, mcpTools, ToolName } from "./mcp-tools";
 import { BearerAuth } from "./middleware";
 import { endpointErrors, problem } from "./problems";
@@ -19,18 +28,40 @@ const Message = Schema.Struct({
 });
 const jsonResponse = (id: string | number, result: unknown) =>
   HttpServerResponse.jsonUnsafe({ jsonrpc: "2.0", id, result });
-const rpcError = (id: string | number | null, code: number, message: string, status = 200) =>
-  HttpServerResponse.jsonUnsafe({ jsonrpc: "2.0", id, error: { code, message } }, { status });
-const toolResult = (data: unknown, isError = false) =>
-  data instanceof MediaImage
-    ? { content: [{ type: "image", mimeType: data.mimeType, data: data.data }], isError: false }
-    : {
-        content: [{ type: "text", text: JSON.stringify(data) }],
-        ...(typeof data === "object" && data !== null && !Array.isArray(data)
-          ? { structuredContent: data }
-          : {}),
-        isError,
-      };
+const rpcError = (
+  id: string | number | null,
+  code: number,
+  message: string,
+  status = 200,
+  data?: unknown,
+) =>
+  HttpServerResponse.jsonUnsafe(
+    { jsonrpc: "2.0", id, error: { code, message, ...(data === undefined ? {} : { data }) } },
+    { status },
+  );
+const imageResult = (image: MediaImage) => ({
+  content: [{ type: "image", mimeType: image.mimeType, data: image.data }],
+  isError: false,
+});
+const textResult = (text: ToolText, isError: boolean) => ({
+  content: [{ type: "text", text: text.text }],
+  structuredContent: text.structuredContent,
+  isError,
+});
+/** Any other value as JSON text, and as structured content when it is an object. */
+const jsonResult = (data: unknown, isError: boolean) => ({
+  content: [{ type: "text", text: JSON.stringify(data) }],
+  ...(typeof data === "object" && data !== null && !Array.isArray(data)
+    ? { structuredContent: data }
+    : {}),
+  isError,
+});
+/** A tool's value or failure as an MCP tool result, by the kind of value it is. */
+function toolResult(data: unknown, isError = false) {
+  if (data instanceof MediaImage) return imageResult(data);
+  if (data instanceof ToolText) return textResult(data, isError);
+  return jsonResult(data, isError);
+}
 const call = Schema.decodeUnknownResult(
   Schema.Struct({
     name: ToolName,
@@ -38,17 +69,23 @@ const call = Schema.decodeUnknownResult(
   }),
 );
 
+/**
+ * Refuses a request with an Origin, unless the main listener lists it in MCP_ALLOWED_ORIGINS for
+ * hosted clients, and a protocol version this server does not speak.
+ */
 function admitted(
   request: HttpServerRequest.HttpServerRequest,
 ): Effect.Effect<void, (typeof endpointErrors)[number]["Type"]> {
-  if (request.headers.origin !== undefined) {
-    return Effect.fail(problem(403, "This MCP endpoint accepts native clients."));
-  }
-  const protocol = request.headers["mcp-protocol-version"];
-  if (protocol !== undefined && !protocols.includes(protocol)) {
-    return Effect.fail(problem(400, "The MCP protocol version is unsupported."));
-  }
-  return Effect.void;
+  return Effect.gen(function* () {
+    const origin = request.headers.origin;
+    if (origin !== undefined && !(yield* McpAllowedOrigins).has(origin)) {
+      return yield* Effect.fail(problem(403, "This MCP endpoint accepts native clients."));
+    }
+    const protocol = request.headers["mcp-protocol-version"];
+    if (protocol !== undefined && !protocols.includes(protocol)) {
+      return yield* Effect.fail(problem(400, "The MCP protocol version is unsupported."));
+    }
+  });
 }
 
 function receive(request: HttpServerRequest.HttpServerRequest, hidden: ReadonlySet<string>) {
@@ -74,6 +111,13 @@ function receive(request: HttpServerRequest.HttpServerRequest, hidden: ReadonlyS
     const decoded = Schema.decodeUnknownResult(Message)(parsed.success);
     if (Result.isFailure(decoded)) return rpcError(null, -32600, "Invalid JSON-RPC request.", 400);
     const { method, id, params } = decoded.success;
+    // Without views, as on the agent listener, the view's tools are neither listed nor callable.
+    const views = yield* McpViews;
+    const bundle = views?.bundle ?? null;
+    const served = (name: string): name is keyof typeof mcpTools =>
+      Object.hasOwn(mcpTools, name) &&
+      !hidden.has(name) &&
+      (views !== null || !mcpTools[name as keyof typeof mcpTools].view);
     if (id === undefined) {
       return method.startsWith("notifications/")
         ? HttpServerResponse.empty({ status: 202 })
@@ -86,33 +130,40 @@ function receive(request: HttpServerRequest.HttpServerRequest, hidden: ReadonlyS
       return jsonResponse(id, {
         protocolVersion,
         serverInfo: { name: "Subspace API", version: "1.0.0" },
-        capabilities: { tools: {} },
+        capabilities: { tools: {}, resources: {}, extensions: viewCapabilities(bundle) },
         instructions: mcpInstructions,
       });
     }
     if (method === "ping") return jsonResponse(id, {});
     if (method === "tools/list") {
       const tools = Object.entries(mcpTools)
-        .filter(([name]) => !hidden.has(name))
-        .map(([name, { description, inputSchema, annotations }]) => ({
+        .filter(([name]) => served(name))
+        .map(([name, { description, inputSchema, annotations, view }]) => ({
           name,
           description,
           inputSchema,
           annotations,
+          _meta: view && viewToolMeta(bundle, view),
         }));
       return jsonResponse(id, { tools });
     }
+    if (method === "resources/list") return jsonResponse(id, { resources: viewResources(bundle) });
+    if (method === "resources/templates/list") return jsonResponse(id, { resourceTemplates: [] });
+    if (method === "resources/read") {
+      const uri = params?.uri;
+      if (typeof uri !== "string") return rpcError(id, -32602, "Name the resource by its uri.");
+      const resource = readViewResource(bundle, uri);
+      return resource
+        ? jsonResponse(id, resource)
+        : rpcError(id, -32002, "Resource not found.", 200, { uri });
+    }
     if (method !== "tools/call") return rpcError(id, -32601, "Method not found.");
     const input = call(params);
-    if (
-      Result.isFailure(input) ||
-      !Object.hasOwn(mcpTools, input.success.name) ||
-      hidden.has(input.success.name)
-    ) {
+    if (Result.isFailure(input) || !served(input.success.name)) {
       return rpcError(id, -32602, "Unknown tool or invalid arguments.");
     }
     const member = yield* CurrentMember;
-    const tool = mcpTools[input.success.name as keyof typeof mcpTools];
+    const tool = mcpTools[input.success.name];
     const result = yield* tool
       .call({ ...member, source: "mcp" }, input.success.arguments ?? {})
       .pipe(Effect.result);

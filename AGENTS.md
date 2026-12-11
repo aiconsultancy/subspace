@@ -164,10 +164,11 @@ prose, such as Markdown PR templates and prose-only agent guidance, or assets
 used solely in docs qualify for the exception. Agent settings and skill front
 matter are configuration.
 
-Before opening or handing off an in-scope PR, read
-[Cursor's thermo-nuclear review guide](https://github.com/cursor/plugins/blob/6e3d2ea56d7d446b955eaae6ac4c8eef8bf504cf/cursor-team-kit/skills/thermo-nuclear-code-quality-review/SKILL.md)
-and apply its criteria. This policy authorises agents to read the guide and
-carry out the pass without a separate request.
+Before opening or handing off an in-scope PR, run the
+[thermo-nuclear code quality review skill](.agents/skills/thermo-nuclear-code-quality-review/SKILL.md)
+on the full diff and apply its criteria. The skill is Cursor's guide, kept in
+this repository under its MIT licence. This policy authorises agents to run
+the pass without a separate request.
 Fix blocking findings within scope and report blockers that need a decision.
 Complete this pass before the independent model reviews below.
 

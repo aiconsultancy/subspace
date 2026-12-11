@@ -9,6 +9,17 @@ WORKDIR /app
 COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile --production
 
+# The MCP Apps view: one self-contained HTML document, built with the SDK from the dev dependencies.
+FROM oven/bun:1.4.4-debian@sha256:93d5032fe06d163427822dc1598f420363759bb18155c9cc90eb1be05a64a19e AS mcp-apps
+WORKDIR /app
+COPY package.json bun.lock ./
+RUN bun install --frozen-lockfile
+COPY scripts/build-mcp-apps.ts ./scripts/
+COPY src/decision-constants.ts src/web-origin.ts ./src/
+COPY src/mcp-apps/contract.ts ./src/mcp-apps/
+COPY src/mcp-apps/ui ./src/mcp-apps/ui
+RUN bun run build:mcp-apps && test -f dist/mcp-apps/subspace-views.html
+
 # Node 26 ships without Corepack, so install a pinned Corepack, which then runs the pnpm version
 # named in the app's packageManager field.
 FROM node:26.5.0-trixie-slim@sha256:715e55e4b84e4bb0ff48e49b398a848f08e55daed8eb6a0ea1839ae53bc57583 AS web-app
@@ -34,6 +45,7 @@ COPY src ./src
 COPY scripts ./scripts
 COPY drizzle ./drizzle
 COPY drizzle-sqlite ./drizzle-sqlite
+COPY --from=mcp-apps /app/dist/mcp-apps ./dist/mcp-apps
 RUN install -d -o bun -g bun -m 0700 /app/.data
 USER bun
 ENV HOST=0.0.0.0 NODE_ENV=production

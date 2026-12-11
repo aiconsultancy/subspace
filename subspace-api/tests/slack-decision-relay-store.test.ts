@@ -467,6 +467,13 @@ function scenarios(backend: () => Backend) {
         kind: "slackMessage",
         reference: "https://app.slack.com/archives/CTEST/p123456789",
       },
+      answerProvenance: {
+        channel: "slack",
+        agentModel: null,
+        evidenceKind: null,
+        evidenceReference: null,
+        evidenceExcerpt: null,
+      },
     });
     expect(await backend().run((ops) => ops.audits())).toBe(before + 1);
   });

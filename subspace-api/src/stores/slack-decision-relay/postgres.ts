@@ -4,7 +4,7 @@ import { Effect } from "effect";
 import { users } from "../../schema";
 import { getDecisionPostgres } from "../decision-reads/postgres";
 import { decisionWritesPostgres } from "../decision-writes/postgres";
-import { changeDecisionWith } from "../decision-writes/policy";
+import { relaySlackAnswerWith } from "../decision-writes/policy";
 import type { SlackDecisionStore } from "./contract";
 
 export function slackDecisionStorePostgres(db: EffectPgDatabase): SlackDecisionStore {
@@ -29,7 +29,7 @@ export function slackDecisionStorePostgres(db: EffectPgDatabase): SlackDecisionS
       }),
     answer: (member, decisionId, change) =>
       db.transaction((tx) =>
-        changeDecisionWith(decisionWritesPostgres(tx, member), member, decisionId, change, "slack"),
+        relaySlackAnswerWith(decisionWritesPostgres(tx, member), member, decisionId, change),
       ),
   };
 }

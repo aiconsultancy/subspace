@@ -6,6 +6,7 @@ import type { Config } from "./config";
 import { SelectedDatabase } from "./db/selected";
 import { CurrentMember, otherSignInRoleSource, signedInAs, type Member } from "./identity";
 import { recordActiveMember, recordActiveMemberSqlite } from "./initiative-people";
+import { isMcpRequest } from "./mcp-access";
 import { BearerAuth, databaseFailure } from "./middleware";
 import { problem } from "./problems";
 import { signedInMember, type SignInPolicy } from "./registration";
@@ -57,7 +58,10 @@ export function bearerAuthLayer(config: Config, verify: ReturnType<typeof jwtVer
                 Effect.map(noStore),
               );
             }
-            const identity = yield* Effect.promise(() => verify(token));
+            // Hosted MCP clients' tokens are accepted on `/mcp` only (`jwtVerifiers`).
+            const identity = yield* Effect.promise(() =>
+              verify(token, { mcp: isMcpRequest(request) }),
+            );
             if (!identity)
               return yield* Effect.fail(
                 problem(401, "The bearer access token is invalid or expired."),

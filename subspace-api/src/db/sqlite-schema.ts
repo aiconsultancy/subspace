@@ -16,6 +16,7 @@ import {
   uniqueIndex,
 } from "drizzle-orm/sqlite-core";
 import type { ChatAnswerSource, DecisionChoices } from "../decision-choices";
+import type { AnswerProvenance } from "../decision-provenance";
 
 // SQLite declarations of the final PostgreSQL schema, for the baseline in drizzle-sqlite/. Names
 // match PostgreSQL so tests/sqlite-schema.test.ts can compare them. The
@@ -1363,6 +1364,7 @@ export const decisions = sqliteTable(
     withdrawnByUserId: uuid("withdrawn_by_user_id"),
     chatExpiresAt: timestamp("chat_expires_at"),
     chatAnswerSource: json<typeof ChatAnswerSource.Type>("chat_answer_source"),
+    answerProvenance: json<AnswerProvenance>("answer_provenance"),
     tags: json<readonly string[]>("tags").notNull().default([]),
     madeByType: text("made_by_type", { enum: decisionMakers }).notNull(),
     madeByUserId: uuid("made_by_user_id"),
@@ -1413,6 +1415,7 @@ export const decisions = sqliteTable(
     jsonCheck("project_decisions", t.choices, "object"),
     jsonCheck("project_decisions", t.approvalProgress, "object"),
     jsonCheck("project_decisions", t.chatAnswerSource, "object"),
+    jsonCheck("project_decisions", t.answerProvenance, "object"),
     jsonCheck("project_decisions", t.tags, "array"),
     foreignKey({
       columns: [t.organisationId, t.supersedesId],
