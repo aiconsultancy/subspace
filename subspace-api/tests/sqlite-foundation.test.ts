@@ -330,6 +330,7 @@ describe("SQLite file lifecycle", () => {
         migration.child.kill(9);
         await migration.result;
       }
+      expect(migration.child.signalCode).toBe("SIGKILL");
 
       expect(await status(path, folder)).toEqual({ pending: 2, unknown: 0 });
       await migrate(path, folder);
