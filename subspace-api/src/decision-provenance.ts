@@ -42,6 +42,17 @@ export const withoutQuotedEvidence = <T extends object>({
   ...kept
 }: T & { readonly evidenceReference?: unknown; readonly evidenceExcerpt?: unknown }) => kept;
 
+/**
+ * An audit event's changes without the quoting evidence, as every audit read returns them, for
+ * events recorded before as well as new ones.
+ */
+export const auditChangesWithoutQuotedEvidence = (changes: Record<string, unknown>) => {
+  const provenance = changes.answerProvenance;
+  return typeof provenance === "object" && provenance !== null
+    ? { ...changes, answerProvenance: withoutQuotedEvidence(provenance) }
+    : changes;
+};
+
 /** What a person's agent states about itself when it answers for them over MCP. */
 export const OnBehalf = Schema.Struct({
   agentModel: Line(100).annotate({
