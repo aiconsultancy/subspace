@@ -168,16 +168,22 @@ export function validateNotes(notes: string, rule: NotesRule): string | null {
   return null;
 }
 
-/** The `subspace_answer_decision` arguments for an answer, with its notes in their field. */
+/**
+ * The `subspace_answer_decision` arguments for an answer, with its notes in their field. An answer
+ * to an approval under a reviewer rule names the rule the card shows, so the server refuses it as
+ * stale if the rule has changed since.
+ */
 export function answerArguments(
   decision: Decision,
   action: AnswerAction,
   notes = "",
 ): AnswerArguments {
   const trimmed = notes.trim();
+  const rule = approvalOf(decision) ? decision.approvalProgress?.ruleVersion : undefined;
   return {
     decisionId: decision.id,
     version: decision.version,
+    ...(rule ? { approvalRuleVersion: rule } : {}),
     status: action.status,
     ...(action.optionId ? { selectedOptionId: action.optionId } : {}),
     ...(action.notes && trimmed ? { [action.notesField]: trimmed } : {}),

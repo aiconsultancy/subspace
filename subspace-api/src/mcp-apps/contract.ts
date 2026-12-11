@@ -53,6 +53,12 @@ export type Envelope<Results extends Record<ViewName, unknown> = Record<ViewName
 export type AnswerArguments = {
   readonly decisionId: string;
   readonly version: number;
+  /**
+   * For a design or document approval under a reviewer rule, the rule version the view shows
+   * (`approvalProgress.ruleVersion`), so a vote cast under a rule that has since changed is
+   * refused as stale.
+   */
+  readonly approvalRuleVersion?: string;
   readonly status: "accepted" | "rejected";
   readonly selectedOptionId?: string;
   /** The person's comment. */

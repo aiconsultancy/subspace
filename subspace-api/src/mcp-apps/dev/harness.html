@@ -162,11 +162,14 @@
         <label class="check"><input type="checkbox" id="delay" /> Slow tool calls</label>
         <div class="buttons">
           <button type="button" id="stale">Edit the decision elsewhere</button>
+          <button type="button" id="rule">Change the approval rule</button>
           <button type="button" id="reload">Reload view</button>
           <button type="button" id="reset">Reset data</button>
         </div>
         <p class="note">
           “Edit the decision elsewhere” bumps its version, so the card’s next answer is stale.
+          “Change the approval rule” gives a design approval a new reviewer rule, so the card’s next
+          vote is stale.
         </p>
       </aside>
       <main class="stage">

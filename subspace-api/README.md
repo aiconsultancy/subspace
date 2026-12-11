@@ -1162,8 +1162,11 @@ same results as text. See the [MCP Apps contract](docs/changes/mcp-apps/README.m
 - `subspace_answer_decision` is the decision view's own tool: a person
   answers from the card with `decisionId`, `version`, `status`, an optional
   `selectedOptionId`, and an optional comment as `answerNotes` or requested
-  design or document changes as `revisionNotes`. The server offers it only
-  to hosts that declared MCP Apps, and those hide it from the model. Such a
+  design or document changes as `revisionNotes`. An answer to a design or
+  document approval under a reviewer rule also sends the
+  `approvalRuleVersion` the card showed, so a vote under a changed rule
+  receives 409, as a stale `version` does. The server offers it only to
+  hosts that declared MCP Apps, and those hide it from the model. Such a
   host can still let its model call it, and the server cannot tell a card
   answer from a direct call, so the answer is recorded as coming through the
   card's tool, as the host reported it. Its description sends an agent
@@ -1174,8 +1177,8 @@ A host declares MCP Apps in `initialize`. When it does and the view is
 built, `initialize` advertises the extension and returns an `Mcp-Session-Id`
 header, which the host sends with its later requests, so the declaration
 lasts for that session. A request without one gets `subspace_show` as text,
-without the view or the answer tool. A session ID is signed for the member, holds no server state
-and expires after 24 hours. A request with one that the API did not issue to
+without the view or the answer tool. A session ID is signed for the member,
+holds no server state and expires after 24 hours. A request with one that the API did not issue to
 the caller, or that was altered or has expired, receives 404, so the client
 starts a new session. `GET` and `DELETE` on `/mcp` receive 405: sessions end
 only by expiring. Set `MCP_SESSION_SECRET` or `MCP_SESSION_SECRET_FILE`, at

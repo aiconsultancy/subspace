@@ -161,14 +161,20 @@ view. Its description tells an agent answering for a person to use
 skills forbid agents from calling it.
 
 Input: one flat object, a subset of the decision status change:
-`decisionId`, `version`, `status` (`accepted` or `rejected`),
-`selectedOptionId?`, `answerNotes?` and `revisionNotes?` (each at most 2,000
-characters). The view sends the changes requested of a design or document as
-`revisionNotes`, with `request-changes`, and any other comment as
-`answerNotes`. The server answers through the decision service in one write,
-records the answer channel `mcpApp` and returns the `decision` envelope of
-the decision it wrote, so the view can redraw. A stale version returns the
-existing 409 problem.
+`decisionId`, `version`, `approvalRuleVersion?`, `status` (`accepted` or
+`rejected`), `selectedOptionId?`, `answerNotes?` and `revisionNotes?` (each
+at most 2,000 characters). The view sends the changes requested of a design
+or document as `revisionNotes`, with `request-changes`, and any other comment
+as `answerNotes`. Every answer to a design or document approval under a
+reviewer rule also sends the rule version the card showed, from the
+decision's `approvalProgress.ruleVersion`. A project's rule can change, say
+from all reviewers to any one of them, without changing the decision's
+version, so the rule version keeps a vote meant as one of several from
+approving on its own. The server answers through the decision service in one
+write, records the answer channel `mcpApp` and returns the `decision`
+envelope of the decision it wrote, so the view can redraw. A stale version or
+approval rule version returns the existing 409 problem, and the view reads
+the decision again and says it changed.
 
 ### `subspace_set_decision_status`
 

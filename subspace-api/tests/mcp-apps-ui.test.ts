@@ -420,15 +420,32 @@ describe("decision card", () => {
       version: 1,
       status: "rejected",
     });
+    // An approval answer names the reviewer rule the card shows, whichever way it goes.
     const approval = fixtureDecision("D-00043-EXA");
-    const [, changes] = decisionActions(approval);
+    const rule = approval.approvalProgress!.ruleVersion!;
+    const [approve, changes] = decisionActions(approval);
+    expect(answerArguments(approval, approve!)).toEqual({
+      decisionId: "decision-D-00043-EXA",
+      version: 2,
+      approvalRuleVersion: rule,
+      status: "accepted",
+      selectedOptionId: "approve-design",
+    });
     expect(answerArguments(approval, changes!, "Move it lower")).toEqual({
       decisionId: "decision-D-00043-EXA",
       version: 2,
+      approvalRuleVersion: rule,
       status: "rejected",
       selectedOptionId: "request-changes",
       revisionNotes: "Move it lower",
     });
+    // An approval under no reviewer rule has none to name, and only approvals name one.
+    expect(answerArguments({ ...approval, approvalProgress: null }, approve!)).not.toHaveProperty(
+      "approvalRuleVersion",
+    );
+    expect(
+      answerArguments({ ...decision, approvalProgress: { ruleVersion: rule } }, recommend!),
+    ).not.toHaveProperty("approvalRuleVersion");
   });
 
   test("says what the reader can do, or what happened", () => {

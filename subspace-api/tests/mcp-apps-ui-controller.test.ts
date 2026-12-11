@@ -302,6 +302,7 @@ describe("answering decisions", () => {
     expect(host.calls.at(-1)?.args).toEqual({
       decisionId: "decision-D-00043-EXA",
       version: 2,
+      approvalRuleVersion: decisionOf(controller).approvalProgress?.ruleVersion,
       status: "rejected",
       selectedOptionId: "request-changes",
       revisionNotes: "Move the banner below the header.",
@@ -312,11 +313,31 @@ describe("answering decisions", () => {
     ]);
   });
 
-  test("approves a design", async () => {
+  test("approves a design under the reviewer rule the card shows", async () => {
     const { host, controller } = setup({ view: "decision", decisionId: "D-00043-EXA" });
+    const rule = decisionOf(controller).approvalProgress?.ruleVersion;
+    expect(rule).toEqual(expect.any(String));
     await controller.choose("option:approve-design");
+    expect(host.calls.at(-1)?.args).toMatchObject({ approvalRuleVersion: rule });
     expect(decisionOf(controller).status).toBe("accepted");
     expect(host.context).toEqual(["D-00043-EXA approved: NAV-15-D2 revision 3"]);
+  });
+
+  test("a vote under a reviewer rule that has since changed re-reads the decision", async () => {
+    const { host, controller } = setup({ view: "decision", decisionId: "D-00043-EXA" });
+    const shown = decisionOf(controller).approvalProgress?.ruleVersion;
+    // The rule changes without a new decision version, so only the rule makes the vote stale.
+    expect(host.server.changeRule("D-00043-EXA")).toBe(true);
+    await controller.choose("option:approve-design");
+    expect(host.calls.map((call) => call.name)).toEqual([answerTool, showTool]);
+    expect(host.calls[0]?.args).toMatchObject({ version: 2, approvalRuleVersion: shown });
+    expect(decisionOf(controller)).toMatchObject({ version: 2, status: "proposed" });
+    expect(decisionOf(controller).approvalProgress?.ruleVersion).not.toBe(shown);
+    expect(frame(controller).decision.notice).toBe(changedNotice);
+    expect(host.context).toEqual([]);
+
+    await controller.choose("option:approve-design");
+    expect(decisionOf(controller).status).toBe("accepted");
   });
 
   test("a stale answer re-reads the decision and says it changed", async () => {

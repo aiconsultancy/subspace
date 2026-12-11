@@ -128,6 +128,15 @@ export type DecisionMember = {
 
 export type DecisionSummary = { id?: string; identifier: string; title: string; status?: string };
 
+/** A reviewer rule's progress on a design or document approval, as the API returns it. */
+export type ApprovalProgress = {
+  mode?: "any" | "all";
+  approvers?: string[];
+  approvedBy?: string[];
+  /** The rule the votes count under. An answer names it, so a changed rule refuses the vote. */
+  ruleVersion?: string;
+};
+
 /** How an answer reached the decision, as the API's `DecisionAnswerProvenance` returns it. */
 export type AnswerProvenance = {
   /** An answer channel, or another that a later API adds: `isAnswerChannel` tells them apart. */
@@ -168,6 +177,7 @@ export type Decision = {
   context?: string;
   why?: string;
   choices?: DecisionChoices | null;
+  approvalProgress?: ApprovalProgress | null;
   selectedOptionId?: string | null;
   chatExpiresAt?: string | null;
   withdrawalReason?: string | null;

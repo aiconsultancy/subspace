@@ -198,13 +198,15 @@ test("the view tools advertise one flat selector and their view metadata", () =>
   expect(mcpTools.subspace_show.annotations.readOnlyHint).toBe(true);
   expect(mcpTools.subspace_answer_decision.annotations.readOnlyHint).toBe(false);
   expect(mcpTools.subspace_answer_decision.description).toContain("subspace_set_decision_status");
+  expect(mcpTools.subspace_answer_decision.description).toContain("approval rule version");
   // One flat object, as Claude refuses a top-level union, with each note in its own field.
   const answer = mcpTools.subspace_answer_decision.inputSchema;
   expect(answer).toMatchObject({
     type: "object",
-    required: expect.arrayContaining(["decisionId", "version", "status"]),
+    required: ["decisionId", "version", "status"],
     additionalProperties: false,
     properties: {
+      approvalRuleVersion: { type: "string", format: "uuid" },
       answerNotes: { maxLength: notesLimit },
       revisionNotes: { maxLength: notesLimit },
     },
@@ -665,6 +667,24 @@ describe("MCP Apps over the API", () => {
     ]);
     expect(listed.structuredContent.result.items?.[0]).not.toHaveProperty("answerNotes");
 
+    // The tool passes the approval rule version to the decision write, which checks it: this
+    // proposal is under no reviewer rule, so a vote naming one is stale.
+    const ruled = await tool<{ status: number; detail: string; currentVersion: number }>(
+      "subspace_answer_decision",
+      {
+        decisionId: identifier,
+        version,
+        status: "accepted",
+        approvalRuleVersion: crypto.randomUUID(),
+      },
+    );
+    expect(ruled.isError).toBe(true);
+    expect(ruled.structuredContent).toMatchObject({
+      status: 409,
+      detail: "The approval rule changed. Read the current decision before voting.",
+      currentVersion: version,
+    });
+
     const answered = await tool<Envelope>("subspace_answer_decision", {
       decisionId: identifier,
       version,
@@ -789,6 +809,7 @@ describe("MCP Apps over the API", () => {
       { decisionId: "D-00001-EXA", version: 1, status: "rejected", answerNotes: long },
       { decisionId: "D-00001-EXA", version: 1, status: "rejected", revisionNotes: long },
       { decisionId: "D-00001-EXA", version: 1, status: "rejected", notes: "Not now." },
+      { decisionId: "D-00001-EXA", version: 1, status: "accepted", approvalRuleVersion: "any" },
     ]) {
       const refused = await tool<{ status: number }>("subspace_answer_decision", args);
       expect([args, refused.structuredContent.status]).toEqual([args, 400]);

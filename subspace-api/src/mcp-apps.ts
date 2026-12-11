@@ -28,7 +28,7 @@ import {
   viewNames,
 } from "./mcp-apps/contract";
 import { problem } from "./problems";
-import { PageQuery, Paragraph, Ref } from "./validation";
+import { PageQuery, Paragraph, Ref, Uuid } from "./validation";
 
 /**
  * MCP Apps (the `io.modelcontextprotocol/ui` extension): the one view resource, and the tools that
@@ -276,6 +276,10 @@ const pageQuery = ({ limit, cursor }: { limit?: number; cursor?: string }) => ({
 export const AnswerInput = Schema.Struct({
   decisionId: DecisionRef,
   version: Version.annotate({ description: "The decision version the view shows." }),
+  approvalRuleVersion: Schema.optionalKey(Uuid).annotateKey({
+    description:
+      "For a design or document approval under a reviewer rule, the approvalProgress.ruleVersion the view shows.",
+  }),
   status: Schema.Literals(["accepted", "rejected"]),
   selectedOptionId: ChoiceResolutionFields.selectedOptionId,
   answerNotes: Schema.optionalKey(Paragraph(notesLimit)).annotateKey({
@@ -287,11 +291,12 @@ export const AnswerInput = Schema.Struct({
 });
 
 export const answerDescription =
-  "The Subspace decision view's own answer tool, for the person using the view. An agent answering for a person uses subspace_set_decision_status with onBehalf instead. The server cannot tell a call to this tool from the person's answer in the view, so it records the answer as reported by the host.";
+  "The Subspace decision view's own answer tool, for the person using the view. An agent answering for a person uses subspace_set_decision_status with onBehalf instead. An answer names the decision version the view showed and, for a design or document approval under a reviewer rule, the approval rule version it showed; if either has changed, the answer is refused as stale. The server cannot tell a call to this tool from the person's answer in the view, so it records the answer as reported by the host.";
 
 /**
- * `subspace_answer_decision`: answers at the version the view showed, so an answer from an old
- * view is refused as stale, records the `mcpApp` channel as the host reported it, and returns the decision envelope.
+ * `subspace_answer_decision`: answers at the decision version and approval rule version the view
+ * showed, so an answer from an old view is refused as stale, records the `mcpApp` channel as the
+ * host reported it, and returns the decision envelope.
  */
 export function answerDecision(member: Member, { decisionId, ...change }: AnswerArguments) {
   return Effect.gen(function* () {
