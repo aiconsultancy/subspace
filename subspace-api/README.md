@@ -888,7 +888,10 @@ available.
 In Decisions, a human can add `answerNotes` with either an accepted or
 rejected outcome. Use `notes: "required"` on an option that needs a comment
 when selected. The API trims the comment and saves at most 2,000 UTF-16 code
-units of plain text with the outcome and its revision. The Slack controls
+units of plain text with the outcome and its revision. A fleet agent that
+may not withdraw the decision reads the comment as `null`, and the answer
+evidence's `evidenceReference` and `evidenceExcerpt` as `null` too, since
+they can quote it. The Slack controls
 still require Decisions for options that require a comment. A document changes
 request carries its required feedback in `revisionNotes`.
 

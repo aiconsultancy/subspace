@@ -249,6 +249,7 @@ describe("MCP Apps over the API", () => {
   const organisationId = crypto.randomUUID();
   const ownerId = crypto.randomUUID();
   const captainId = crypto.randomUUID();
+  const lieutenantId = crypto.randomUUID();
   const elsewhereId = crypto.randomUUID();
   const outsiderId = crypto.randomUUID();
   const externalId = "mcp-apps";
@@ -260,6 +261,8 @@ describe("MCP Apps over the API", () => {
   let bound: number;
   let owner: string;
   let captain: string;
+  /** A fleet agent that records no decision here, so it may not read a person's comment. */
+  let lieutenant: string;
   let outsider: string;
   /** The owner's session from a host that declared MCP Apps, which requests carry by default. */
   let card: string;
@@ -289,6 +292,16 @@ describe("MCP Apps over the API", () => {
               organisationId,
               subject: "captain@example.com",
               ...agentNameValues({ name: "Kestrel" }),
+              agentRank: "captain",
+              agentFleet: "Example fleet",
+              agentModel: "Example model",
+              registeredById: ownerId,
+            },
+            {
+              id: lieutenantId,
+              organisationId,
+              subject: "lieutenant@example.com",
+              ...agentNameValues({ name: "Plover" }),
               agentRank: "captain",
               agentFleet: "Example fleet",
               agentModel: "Example model",
@@ -330,6 +343,7 @@ describe("MCP Apps over the API", () => {
     );
     owner = await mintDevToken(signingKey, "owner@example.com", externalId);
     captain = await mintDevToken(signingKey, "captain@example.com", externalId);
+    lieutenant = await mintDevToken(signingKey, "lieutenant@example.com", externalId);
     outsider = await mintDevToken(signingKey, "outsider@example.com", "mcp-apps-elsewhere");
     const project = await fetch(`http://127.0.0.1:${bound}/api/v1/projects`, {
       method: "POST",
@@ -893,6 +907,27 @@ describe("MCP Apps over the API", () => {
     });
     const full = { ...visible, evidenceReference: reference, evidenceExcerpt: words };
     expect(await detail.json()).toMatchObject({ answerNotes: words, answerProvenance: full });
+    // Over REST, a fleet agent that may not read the comment reads none of the evidence quoting
+    // it either, in the decision or in its revisions.
+    const rest = async <T>(path: string) => {
+      const response = await fetch(`http://127.0.0.1:${bound}/api/v1${path}`, {
+        headers: { Authorization: `Bearer ${lieutenant}` },
+      });
+      expect(response.status).toBe(200);
+      return (await response.json()) as T;
+    };
+    const hidden = { ...visible, evidenceReference: null, evidenceExcerpt: null };
+    const decisionPath = `/decisions/${identifier}`;
+    expect(await rest(decisionPath)).toMatchObject({ answerNotes: null, answerProvenance: hidden });
+    const revisions = await rest<{ items: { id: string; changedFields: string[] }[] }>(
+      `${decisionPath}/revisions`,
+    );
+    const answer = revisions.items.find(({ changedFields }) =>
+      changedFields.includes("answerNotes"),
+    );
+    expect(await rest(`${decisionPath}/revisions/${answer!.id}`)).toMatchObject({
+      snapshot: { answerNotes: null, answerProvenance: hidden },
+    });
     const response = await tool(
       "subspace_get_recorded_decision_response",
       { decisionId: identifier },

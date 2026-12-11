@@ -246,6 +246,20 @@ export function decisionDto(
 
 export type DecisionDto = ReturnType<typeof decisionDto>;
 
+/**
+ * A decision without the person's answer comment, for a fleet agent that may not read it. The
+ * answer evidence's reference and excerpt can repeat the comment's words, so they go with it.
+ */
+const withoutAnswerComment = (decision: DecisionDto): DecisionDto => ({
+  ...decision,
+  answerNotes: null,
+  answerProvenance: decision.answerProvenance && {
+    ...decision.answerProvenance,
+    evidenceReference: null,
+    evidenceExcerpt: null,
+  },
+});
+
 /** The decision as its caller may read it: approval details, the answer and the approver it names. */
 export function decisionViewWith(
   access: DecisionAccess,
@@ -298,10 +312,9 @@ export function decisionViewWith(
       mayManage && mayWithdrawDecision(access.member, row.decision),
     );
     return {
-      ...mapped,
       ...(access.member.agentRank && !mayWithdrawDecision(access.member, row.decision)
-        ? { answerNotes: null }
-        : {}),
+        ? withoutAnswerComment(mapped)
+        : mapped),
       approvalProgress: yield* approvalProgressWith(
         access.reads,
         row.decision,
@@ -494,7 +507,7 @@ export function revisionDetailWith<E>(
     const saved =
       access.member.agentRank &&
       !mayWithdrawDecision(access.member, { recordedById: current.recordedByUserId })
-        ? { ...legacy, answerNotes: null }
+        ? withoutAnswerComment(legacy)
         : legacy;
     const snapshot: unknown = access.policy
       ? redactRevision(

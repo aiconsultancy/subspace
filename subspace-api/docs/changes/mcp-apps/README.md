@@ -222,8 +222,10 @@ Its answers record the channel `mcpAgent`.
   withdraw a decision. So the card's provenance line
   names the channel and the agent's model, never the person's words. The
   fleet officer who recorded the decision reads the comment and the full
-  provenance with `subspace_get_recorded_decision_response`. The REST
-  decision reads are unchanged.
+  provenance with `subspace_get_recorded_decision_response`. Over REST, a
+  fleet agent that may not withdraw the decision already reads its comment
+  as `null`; it now reads `evidenceReference` and `evidenceExcerpt` as
+  `null` too, in the decision and its revisions.
 
 ## Hosted clients
 
