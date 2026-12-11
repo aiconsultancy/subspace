@@ -3,9 +3,9 @@ import { type Member } from "../../identity";
 import { person } from "../../projects";
 import { problem } from "../../problems";
 import { dateTime, dateTimeOrNull } from "../../validation";
-import { issueActivityInput } from "../issue-activity/activity";
-import { readIssueProjectForWriteWith, readIssueProjectWith } from "../project-access/policy";
-import type { TodoReadStore, TodoRow, TodoStore, TodoUser } from "./contract";
+import type { ScopedUser } from "../issue-scope/contract";
+import { readableIssue, recordIssueActivity, writableIssue } from "../issue-scope/policy";
+import type { TodoReadStore, TodoRow, TodoStore } from "./contract";
 
 export const todoMaximum = 200;
 
@@ -23,7 +23,7 @@ export type TodoEdit = {
 
 export const todoPage = <T>(items: readonly T[]) => ({ items, nextCursor: null });
 
-export function todoItemDtos(rows: readonly TodoRow[], profiles: readonly TodoUser[]) {
+export function todoItemDtos(rows: readonly TodoRow[], profiles: readonly ScopedUser[]) {
   const byId = new Map(profiles.map((row) => [row.id, row]));
   return rows.map((row) => ({
     id: row.id,
@@ -61,48 +61,14 @@ export function todoDtosWith(
   });
 }
 
-function readableIssue(store: TodoReadStore, member: Member, reference: string) {
-  return Effect.gen(function* () {
-    const issue = yield* store.issueByReference(member.organisationId, reference);
-    if (!issue) return yield* Effect.fail(problem(404, "Issue not found."));
-    yield* readIssueProjectWith(store, member, issue.projectId);
-    return issue;
-  });
-}
-
-/** Runs under the organisation's write lock, so the issue, its project and its todos hold still. */
-function writableIssue(store: TodoStore, member: Member, reference: string) {
-  return Effect.gen(function* () {
-    yield* store.lockIssues(member.organisationId);
-    const found = yield* readableIssue(store, member, reference);
-    const issue = yield* store.lockIssue(member.organisationId, found);
-    if (!issue) return yield* Effect.fail(problem(404, "Issue not found."));
-    const { project } = yield* readIssueProjectForWriteWith(store, member, issue);
-    if (issue.archivedAt || project.archivedAt)
-      return yield* Effect.fail(
-        problem(409, "Unarchive the issue and project before changing todos."),
-      );
-    return issue;
-  });
-}
-
-function recordTodoActivity(
-  store: Pick<TodoStore, "touchIssue" | "recordActivity">,
-  member: Member,
-  issueId: string,
-  kind: string,
-  data: Record<string, unknown>,
-) {
-  return Effect.gen(function* () {
-    yield* store.touchIssue(member.organisationId, issueId);
-    yield* store.recordActivity(issueActivityInput(member, issueId, kind, data));
-  });
-}
+/** The issue a todo change applies to, under the write lock. */
+const todoIssue = (store: TodoStore, member: Member, reference: string) =>
+  writableIssue(store, member, reference, "todos");
 
 export function listTodos(store: TodoReadStore, member: Member, reference: string) {
   return Effect.gen(function* () {
     const { organisationId } = member;
-    const issue = yield* readableIssue(store, member, reference);
+    const { issue } = yield* readableIssue(store, member, reference);
     const rows = yield* store.rows(organisationId, issue.id);
     return todoPage(yield* todoDtosWith(store, organisationId, rows));
   });
@@ -115,7 +81,7 @@ export function addTodos(store: TodoStore, member: Member, reference: string, in
       return yield* Effect.fail(problem(400, "Supply a single text or an items list."));
     }
     const entries = input.items ?? [{ text: input.text! }];
-    const issue = yield* writableIssue(store, member, reference);
+    const issue = yield* todoIssue(store, member, reference);
     const rows = yield* store.rows(organisationId, issue.id);
     if (rows.length + entries.length > todoMaximum)
       return yield* Effect.fail(problem(409, "An issue can have at most 200 todos."));
@@ -127,7 +93,7 @@ export function addTodos(store: TodoStore, member: Member, reference: string, in
       entries.map(({ text }, index) => ({ text, position: position + index })),
     );
     for (const row of saved)
-      yield* recordTodoActivity(store, member, issue.id, "item.created", { todoId: row.id });
+      yield* recordIssueActivity(store, member, issue.id, "item.created", { todoId: row.id });
     return todoPage(yield* todoDtosWith(store, organisationId, saved));
   });
 }
@@ -142,14 +108,14 @@ export function editTodo(
 ) {
   return Effect.gen(function* () {
     const { organisationId } = member;
-    const issue = yield* writableIssue(store, member, reference);
+    const issue = yield* todoIssue(store, member, reference);
     const row = yield* store.row(organisationId, issue.id, todoId);
     if (!row) return yield* Effect.fail(problem(404, "Todo not found."));
     if (input.version !== row.version)
       return yield* Effect.fail(problem(409, "The todo version is stale.", row.version));
     if (remove) {
       yield* store.remove(organisationId, issue.id, row.id);
-      yield* recordTodoActivity(store, member, issue.id, "item.removed", { todoId: row.id });
+      yield* recordIssueActivity(store, member, issue.id, "item.removed", { todoId: row.id });
       return (yield* todoDtosWith(store, organisationId, [row]))[0]!;
     }
     const { text, done } = input;
@@ -167,7 +133,7 @@ export function editTodo(
         : undefined,
     });
     if (!updated) return yield* Effect.fail(problem(404, "Todo not found."));
-    yield* recordTodoActivity(
+    yield* recordIssueActivity(
       store,
       member,
       issue.id,
@@ -186,7 +152,7 @@ export function reorderTodos(
 ) {
   return Effect.gen(function* () {
     const { organisationId } = member;
-    const issue = yield* writableIssue(store, member, reference);
+    const issue = yield* todoIssue(store, member, reference);
     const rows = yield* store.rows(organisationId, issue.id);
     const old = new Map(rows.map((row) => [row.id, row.position]));
     if (
@@ -209,7 +175,7 @@ export function reorderTodos(
         changedById: moved ? member.id : null,
       });
     }
-    yield* recordTodoActivity(store, member, issue.id, "item.moved", { todoIds: [...requested] });
+    yield* recordIssueActivity(store, member, issue.id, "item.moved", { todoIds: [...requested] });
     const ordered = yield* store.rows(organisationId, issue.id);
     return todoPage(yield* todoDtosWith(store, organisationId, ordered));
   });
