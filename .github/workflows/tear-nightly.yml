@@ -1,6 +1,6 @@
 # Deep, rotating-seed Tear exploration of the API's and the desktop's model
 # tests. It runs nightly and on demand, never on a pull request:
-# `scripts/check-push.py` keeps the fast seeded pass on the pre-push hook.
+# `scripts/check-push.py` keeps the fast fixed-seed pass on the pre-push hook.
 #
 # A counterexample (exit code 1) is replayed with `--record`, the trace, JSON
 # report and issue body are uploaded, and a separate report job updates (or
@@ -13,6 +13,10 @@ on:
     - cron: "0 3 * * *"
   workflow_dispatch:
     inputs:
+      seed:
+        description: Exploration seed (defaults to the workflow run ID)
+        type: string
+        default: ""
       duration:
         description: Time budget per model target (for example 3m)
         type: string
@@ -56,17 +60,22 @@ jobs:
         continue-on-error: true
         shell: bash
         env:
+          SEED: ${{ inputs.seed || github.run_id }}
           DURATION: ${{ inputs.duration || '3m' }}
           PLANT_BUG: ${{ inputs.plant_bug }}
         run: |
           set +e
+          if [[ ! "$SEED" =~ ^[0-9]+$ ]]; then
+            echo "Invalid seed '$SEED': expected a non-negative integer." >&2
+            exit 3
+          fi
           if [[ ! "$DURATION" =~ ^[0-9]+[smh]$ ]]; then
             echo "Invalid duration '$DURATION': expected a number followed by s, m or h." >&2
             exit 3
           fi
           extra=()
           if [ "$PLANT_BUG" = "true" ]; then extra+=(--plant-bug); fi
-          bun run test:tear:nightly -- --time "$DURATION" "${extra[@]}"
+          bun run test:tear:nightly -- --time "$DURATION" --seed "$SEED" --runs 500 "${extra[@]}"
           status=$?
           echo "status=$status" >> "$GITHUB_OUTPUT"
           exit "$status"
@@ -75,12 +84,14 @@ jobs:
         shell: bash
         env:
           STATUS: ${{ steps.models.outputs.status }}
+          SEED: ${{ inputs.seed || github.run_id }}
         run: |
           set -euo pipefail
           {
             echo "## Tear nightly: subspace-api"
             echo
             echo "- Exit code: \`$STATUS\`"
+            echo "- Seed: \`$SEED\`"
             echo "- Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           } > tear-report.md
 
@@ -117,7 +128,7 @@ jobs:
           {
             echo "- Assertion: \`${name:-unknown}\`"
             echo "- Detail: ${message:-see the run log}"
-            echo "- Seed: \`${seed:-unknown}\`"
+            echo "- Counterexample seed: \`${seed:-unknown}\`"
           } >> tear-report.md
 
           if [ -n "$token" ]; then
@@ -200,7 +211,7 @@ jobs:
   desktop:
     name: Desktop models
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: read
     env:
@@ -221,20 +232,24 @@ jobs:
       # in-process loopback fixture.
       - name: Build the pinned Tear CLI and both models
         run: "mise run tear-cli ::: tear-build"
-      - name: Explore the models with a nightly seed
+      - name: Explore the models with the nightly seed
         shell: bash
         env:
+          SEED: ${{ inputs.seed || github.run_id }}
           PLANT_BUG: ${{ inputs.plant_bug }}
         run: |
           set -uo pipefail
-          seed="$(date -u +%Y%m%d)"
+          if [[ ! "$SEED" =~ ^[0-9]+$ ]]; then
+            echo "Invalid seed '$SEED': expected a non-negative integer." >&2
+            exit 3
+          fi
           extra=()
           if [ "$PLANT_BUG" = "true" ]; then extra+=(--plant-bug); fi
           status=0
           for model in tear_hub_listing tear_server_login; do
             log="$RUNNER_TEMP/$model.log"
             if ! .local/tear-cli/bin/tear test --host ".local/tear-models/$model" \
-              --seed "$seed" --runs 300 --max-steps 30 --record "tear-rec-$model" \
+              --seed "$SEED" --runs 500 --max-steps 30 --record "tear-rec-$model" \
               "${extra[@]}" 2>&1 | tee "$log"; then
               status=1
               replay="$(sed -n 's/^ *replay: //p' "$log" | head -n 1)"
