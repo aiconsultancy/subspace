@@ -74,7 +74,12 @@ export type State = {
   screen: Screen;
   /** Earlier screens for Back, newest last. */
   back: Frame[];
+  /**
+   * A Refresh, or an answer, whose call has not returned. Each is refused while the other runs,
+   * so neither can drop the other's result, and each clears its flag when its own call returns.
+   */
   refreshing: boolean;
+  answering: boolean;
 };
 
 export const changedNotice = "This decision changed. Review it again.";
@@ -121,7 +126,12 @@ function problemMessage(problem: Problem, fallback: string) {
 const stale = Symbol("stale");
 
 export class Controller {
-  state: State = { screen: { kind: "loading", label: "Loading…" }, back: [], refreshing: false };
+  state: State = {
+    screen: { kind: "loading", label: "Loading…" },
+    back: [],
+    refreshing: false,
+    answering: false,
+  };
   private listeners = new Set<(state: State) => void>();
   /** Tool results that arrive after a newer request started are dropped. */
   private generation = 0;
@@ -171,11 +181,7 @@ export class Controller {
   /** `ui/notifications/tool-result`: what the model's call returned. */
   receiveResult(result: ToolResult | null | undefined) {
     this.generation += 1;
-    this.set({
-      ...this.screenFor(parseToolResult(result), this.input),
-      back: [],
-      refreshing: false,
-    });
+    this.set({ ...this.screenFor(parseToolResult(result), this.input), back: [] });
   }
 
   /** `ui/notifications/tool-cancelled`. */
@@ -267,16 +273,15 @@ export class Controller {
     const previous = back.pop();
     if (!previous) return;
     this.generation += 1;
-    this.set({
-      screen: { kind: "frame", frame: { ...previous, focus: "heading" } },
-      back,
-      refreshing: false,
-    });
+    this.set({ screen: { kind: "frame", frame: { ...previous, focus: "heading" } }, back });
   }
 
-  /** Read the current view again; keep it on screen until the new read arrives. */
+  /**
+   * Read the current view again; keep it on screen until the new read arrives. Refused while an
+   * answer is on its way, whose result is the newer read.
+   */
   async refresh() {
-    if (!this.canCallTools()) return;
+    if (!this.canCallTools() || this.state.answering) return;
     const screen = this.state.screen;
     if (screen.kind === "problem" && screen.retry) {
       const retry = screen.retry;
@@ -291,7 +296,10 @@ export class Controller {
     const query = firstPageQuery(frame.envelope.query);
     this.set({ refreshing: true });
     const parsed = await this.latest(showTool, query);
-    if (parsed === stale) return;
+    if (parsed === stale) {
+      this.set({ refreshing: false });
+      return;
+    }
     if (parsed?.kind === "view") {
       this.set({
         screen: { kind: "frame", frame: frameOf(parsed.envelope, "refresh") },
@@ -405,11 +413,15 @@ export class Controller {
     this.setDecisionUi(() => ({ draft: null, error: null }), key);
   }
 
-  /** A button press: open the notes field when the option needs notes, otherwise send. */
+  /**
+   * A button press: open the notes field when the option needs notes, otherwise send. Refused
+   * while another answer or a Refresh is on its way.
+   */
   async choose(actionKey: string) {
     const decision = this.currentDecision();
     const frame = this.frame;
-    if (!decision || !frame || frame.decision.sending || !this.canCallTools()) return;
+    const busy = this.state.answering || this.state.refreshing || frame?.decision.sending;
+    if (!decision || !frame || busy || !this.canCallTools()) return;
     const action = decisionActions(decision).find((candidate) => candidate.key === actionKey);
     if (!action) return;
     if (action.notes === "required") {
@@ -446,7 +458,10 @@ export class Controller {
       }
     }
     this.setDecisionUi(() => ({ sending: action.key, error: null, notice: null }));
+    this.set({ answering: true });
     const parsed = await this.latest(answerTool, answerArguments(decision, action, notes));
+    // Once the answer's call returns, a Refresh reads what the answer left.
+    this.set({ answering: false });
     if (parsed === stale) return;
     if (parsed?.kind === "view" && parsed.envelope.view === "decision") {
       const answered = parsed.envelope.result;

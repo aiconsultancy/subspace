@@ -26,6 +26,20 @@ class FakeHost implements Host {
   openLinks = true;
   /** Replace the next tool call's result. */
   next: ToolResult | Error | null = null;
+  /** Calls held until released, by tool name, to order overlapping calls. */
+  private held = new Map<string, Promise<void>>();
+
+  /** Hold the next call to a tool; the server answers it when the returned function is called. */
+  hold(name: string) {
+    let release = () => {};
+    this.held.set(
+      name,
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    return () => release();
+  }
 
   capabilities() {
     return this.caps;
@@ -35,6 +49,11 @@ class FakeHost implements Host {
     this.calls.push({ name, args });
     const override = this.next;
     this.next = null;
+    const gate = this.held.get(name);
+    if (gate) {
+      this.held.delete(name);
+      await gate;
+    }
     if (override instanceof Error) throw override;
     return override ?? this.server.call(name, args);
   }
@@ -166,6 +185,68 @@ describe("navigation", () => {
     release(host.server.show({ view: "issue", issue: "NAV-15" }));
     await pending;
     expect(issueOf(controller).identifier).toBe("NAV-12");
+  });
+});
+
+describe("Refresh and answering", () => {
+  const names = (host: FakeHost) => host.calls.map((call) => call.name);
+
+  test("an answer on its way refuses Refresh, and its result stays on screen", async () => {
+    const { host, controller } = setup({ view: "decision", decisionId: "D-00042-EXA" });
+    const release = host.hold(answerTool);
+    const answering = controller.choose("option:postgres-listen");
+    expect(controller.state.answering).toBe(true);
+    await controller.refresh();
+    expect(names(host)).toEqual([answerTool]);
+    expect(controller.state.refreshing).toBe(false);
+
+    release();
+    await answering;
+    expect(controller.state.answering).toBe(false);
+    expect(decisionOf(controller).status).toBe("accepted");
+    expect(frame(controller).decision.announcement).toBe(
+      "D-00042-EXA accepted: Postgres LISTEN/NOTIFY",
+    );
+    await controller.refresh();
+    expect(names(host)).toEqual([answerTool, showTool]);
+    expect(decisionOf(controller).status).toBe("accepted");
+  });
+
+  test("a Refresh on its way refuses answers, then both work again", async () => {
+    const { host, controller } = setup({ view: "decision", decisionId: "D-00042-EXA" });
+    const release = host.hold(showTool);
+    const refreshing = controller.refresh();
+    expect(controller.state.refreshing).toBe(true);
+    await controller.choose("option:postgres-listen");
+    await controller.choose("option:something-else");
+    expect(names(host)).toEqual([showTool]);
+    expect(frame(controller).decision).toMatchObject({ sending: null, draft: null });
+
+    release();
+    await refreshing;
+    expect(controller.state.refreshing).toBe(false);
+    expect(decisionOf(controller).status).toBe("proposed");
+    await controller.choose("option:postgres-listen");
+    expect(decisionOf(controller).status).toBe("accepted");
+    await controller.refresh();
+    expect(names(host)).toEqual([showTool, answerTool, showTool]);
+    expect(controller.state.refreshing).toBe(false);
+  });
+
+  test("a Refresh overtaken by opening an issue clears when its call returns", async () => {
+    const { host, controller } = setup({ view: "queue" });
+    const release = host.hold(showTool);
+    const refreshing = controller.refresh();
+    await controller.openIssue("NAV-12");
+    expect(issueOf(controller).identifier).toBe("NAV-12");
+    expect(controller.state.refreshing).toBe(true);
+
+    release();
+    await refreshing;
+    expect(controller.state.refreshing).toBe(false);
+    expect(issueOf(controller).identifier).toBe("NAV-12");
+    await controller.refresh();
+    expect(host.calls.at(-1)).toEqual({ name: showTool, args: { view: "issue", issue: "NAV-12" } });
   });
 });
 
