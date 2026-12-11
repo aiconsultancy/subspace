@@ -1,8 +1,7 @@
 //! The Inbox keeping up with the service: a badge before Issues shows and
 //! after a new sign-in, a refresh that keeps every loaded page, records read
-//! again after a failure, a right-click that does not read a row, day
-//! headings folded by keyboard, and Mark N read with an Undo that puts rows
-//! back only into the list they left.
+//! again after a failure, a right-click that does not read a row, and Mark
+//! N read with an Undo that puts rows back only into the list they left.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -261,21 +260,4 @@ fn a_decision_that_failed_to_read_is_read_again_and_opening_it_says_so(cx: &mut 
     settle_board(&board, cx, |board| {
         board.inbox.records.get(&decision).is_some()
     });
-}
-
-#[gpui_kit::test]
-fn a_focused_day_heading_folds_on_enter_and_space_without_opening_a_row(cx: &mut TestAppContext) {
-    let offline = fixture();
-    let (board, cx) = opened(&offline, cx);
-    let folded =
-        |cx: &mut VisualTestContext| cx.update(|_, cx| !board.read(cx).inbox.folded.is_empty());
-    // The click folds the day and gives its heading focus.
-    cx.update(|window, cx| window.click("issues-inbox-day:Today", cx));
-    render(cx);
-    assert!(folded(cx));
-    press(cx, "enter");
-    assert!(!folded(cx), "Enter unfolds it");
-    press(cx, "space");
-    assert!(folded(cx), "Space folds it");
-    assert_eq!(posted(&offline, "n-1/read"), 0, "no row opened or read");
 }

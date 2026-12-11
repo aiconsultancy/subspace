@@ -59,8 +59,9 @@ added here because the build needs it, with the reason. The Issues guide's
   counts it [D][A].
 - Foldable day groups: **Today**, **Yesterday**, **Earlier this week**,
   **Last week** and **Earlier** [D][S: older notifications need a home].
-  Each heading is a disclosure that takes focus and folds on a click, Enter
-  or Space [S: keyboard access].
+  Each heading is a disclosure that folds on a click, or on Enter or Space
+  once Tab reaches it; a click leaves the focus with the list, and the list
+  keys take it back from a heading [S: keyboard access].
 - 25 rows a page, then **Show 25 more** [D][A].
 - Selection, unread and focus use the row's own fill and an even ring, never
   a side stripe. Nothing scrolls sideways at any width [D].

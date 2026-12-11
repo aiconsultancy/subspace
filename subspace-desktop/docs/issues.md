@@ -159,8 +159,10 @@ rows, the inspector and the context menu. See the
   read state is the service's whenever a read lists it.
 - **Right-click.** The context menu selects a row outside the selection
   without marking it read (`NotificationRow::on_menu_select`).
-- **Day groups.** Each day heading is a disclosure that takes focus and
-  folds on a click, Enter or Space.
+- **Day groups.** Each day heading is a disclosure that folds on a click,
+  or on Enter or Space once Tab reaches it. A click leaves the focus with
+  the list, and `j`, `k` or the arrows from a heading give it back, so
+  Enter then opens the selected row.
 - **Opening.** Double-click, Enter or the inspector's Open opens an issue
   as a tab beside the Inbox, and a decision through the
   `decisions::OpenDecision` contract. Without a Space that answers it, a

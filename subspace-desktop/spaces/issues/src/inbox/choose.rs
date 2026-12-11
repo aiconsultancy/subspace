@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use gpui_kit::{ClickEvent, Context};
+use gpui_kit::{ClickEvent, Context, Window};
 use subspace_api_client::model::NotificationFrom;
 use subspace_framework::contracts::decisions::{OpenDecision, link};
 use subspace_framework::dashboard::contracts::{self, MessageKey};
@@ -53,7 +53,16 @@ impl Issues {
 
     /// `j` and `k`: the next row or the previous one; with Shift the run
     /// grows. A row that the keys select alone is read.
-    pub(crate) fn step_inbox(&mut self, forward: bool, extend: bool, cx: &mut Context<Self>) {
+    pub(crate) fn step_inbox(
+        &mut self,
+        forward: bool,
+        extend: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A day heading the keyboard reached gives the keys back to the
+        // list, so its rows show the ring and Enter opens the row.
+        self.focus.focus(window, cx);
         let order = self.inbox.order(now());
         if extend {
             self.inbox.selection.step_extend(forward, &order);

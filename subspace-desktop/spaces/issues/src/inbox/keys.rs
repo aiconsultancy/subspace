@@ -2,7 +2,9 @@
 //! shared list keys; Shift with a move grows the selection, `x` adds the
 //! focused row to it and `u` marks the selection read or unread.
 
-use gpui_kit::{App, Context, Div, InteractiveElement as _, KeyBinding, Stateful, actions};
+use gpui_kit::{
+    Action, App, Context, Div, InteractiveElement as _, KeyBinding, Stateful, Window, actions,
+};
 use subspace_framework::dashboard::{Activate, CloseDetail, SelectNext, SelectPrevious, view_keys};
 
 use crate::Issues;
@@ -29,10 +31,10 @@ pub(crate) fn bind(cx: &mut App) {
 }
 
 pub(crate) fn handlers(list: Stateful<Div>, cx: &mut Context<Issues>) -> Stateful<Div> {
-    list.on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step_inbox(true, false, cx)))
-        .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.step_inbox(false, false, cx)))
-        .on_action(cx.listener(|this, _: &ExtendNext, _, cx| this.step_inbox(true, true, cx)))
-        .on_action(cx.listener(|this, _: &ExtendPrevious, _, cx| this.step_inbox(false, true, cx)))
+    list.on_action(step::<SelectNext>(true, false, cx))
+        .on_action(step::<SelectPrevious>(false, false, cx))
+        .on_action(step::<ExtendNext>(true, true, cx))
+        .on_action(step::<ExtendPrevious>(false, true, cx))
         .on_action(cx.listener(|this, _: &Activate, _, cx| this.open_inbox_focus(cx)))
         .on_action(cx.listener(|this, _: &ToggleCheck, _, cx| this.check_inbox_focus(cx)))
         .on_action(cx.listener(|this, _: &ToggleRead, _, cx| this.toggle_inbox_read(cx)))
@@ -41,4 +43,14 @@ pub(crate) fn handlers(list: Stateful<Div>, cx: &mut Context<Issues>) -> Statefu
                 cx.propagate();
             }
         }))
+}
+
+/// A list key that moves the selection, `forward` or back, and with
+/// `extend` grows it.
+fn step<A: Action>(
+    forward: bool,
+    extend: bool,
+    cx: &mut Context<Issues>,
+) -> impl Fn(&A, &mut Window, &mut App) + 'static {
+    cx.listener(move |this, _: &A, window, cx| this.step_inbox(forward, extend, window, cx))
 }
