@@ -23,6 +23,7 @@ actions!(
         NextIssue,
         PreviousIssue,
         Activity,
+        Inbox,
         FocusTimeline,
         CopyIdentifier,
         NewIssue,
@@ -39,7 +40,7 @@ pub(crate) const SEARCH_CONTEXT: &str = "IssuesSearch";
 pub(crate) const HELP: &[KeyHelp] = &[
     KeyHelp::new("j / ↓", "Next row"),
     KeyHelp::new("k / ↑", "Previous row"),
-    KeyHelp::new("Enter", "Open issue or fold group"),
+    KeyHelp::new("Enter", "Open issue or notification, or fold group"),
     KeyHelp::new("Esc", "Close the attachment or decision, else go back"),
     KeyHelp::new(
         "↑ / ↓, Page Up / Down, Home / End",
@@ -48,6 +49,10 @@ pub(crate) const HELP: &[KeyHelp] = &[
     KeyHelp::new("j / k", "Next or previous issue in detail"),
     KeyHelp::new("1–4", "My issues / Active / Backlog / All issues"),
     KeyHelp::new("5", "Issue activity"),
+    KeyHelp::new("i", "Inbox"),
+    KeyHelp::new("Shift+j / Shift+k", "Add the next or previous notification"),
+    KeyHelp::new("x", "Add or remove the notification from the selection"),
+    KeyHelp::new("u", "Mark the selected notifications read or unread"),
     KeyHelp::new("m", "Focus comments and activity"),
     KeyHelp::new("y / Cmd/Ctrl+.", "Copy issue identifier"),
     KeyHelp::new("Shift+S", "Show or hide sub-issues"),
@@ -93,6 +98,7 @@ pub(crate) fn bind(cx: &mut App) {
         KeyBinding::new("3", Backlog, context),
         KeyBinding::new("4", AllIssues, context),
         KeyBinding::new("5", Activity, context),
+        KeyBinding::new("i", Inbox, context),
         KeyBinding::new("shift-s", ToggleSubIssues, context),
         KeyBinding::new("/", FocusSearch, context),
         KeyBinding::new("escape", LeaveSearch, Some(search.as_str())),
@@ -117,8 +123,17 @@ pub(crate) fn handlers(root: Div, cx: &mut Context<Issues>) -> Div {
                 this.open_activity(window, cx);
             }
         }))
+        .on_action(cx.listener(|this, _: &Inbox, window, cx| {
+            if this.issue_view.snapshot.is_none() && this.is_ready() {
+                this.open_inbox(window, cx);
+            }
+        }))
         .on_action(cx.listener(|this, _: &ToggleSubIssues, _, cx| {
-            if !this.activity.visible && this.issue_view.snapshot.is_none() && this.is_ready() {
+            if !this.activity.visible
+                && !this.inbox.visible
+                && this.issue_view.snapshot.is_none()
+                && this.is_ready()
+            {
                 this.toggle_sub_issues(cx);
             }
         }))

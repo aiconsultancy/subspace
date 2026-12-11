@@ -1,0 +1,212 @@
+//! What the person does in the Inbox: clicks and keys that select rows and
+//! open their records, and the filters that choose what it lists.
+
+use gpui_kit::{ClickEvent, Context};
+use subspace_api_client::model::NotificationFrom;
+use subspace_framework::contracts::decisions::{OpenDecision, link};
+use subspace_framework::dashboard::contracts::{self, MessageKey};
+use subspace_framework::dashboard::{BoardNavigation, DashboardEvent, Toast};
+use subspace_issues_core::inbox::{Chip, Day, InboxFilter, Shown};
+
+use super::{PageRead, Record, Target, now};
+use crate::Issues;
+
+// qual:allow(coupling, oi) reason: "The Inbox's choices change its selection and filters and open records through the board's issue page and the Decisions contract."
+impl Issues {
+    /// A click: alone it selects the row and reads it; Shift selects a run,
+    /// Command adds the row or takes it away, and a double click opens it.
+    pub(crate) fn click_inbox_row(&mut self, id: &str, event: &ClickEvent, cx: &mut Context<Self>) {
+        if event.click_count() > 1 {
+            self.open_inbox_item(id, cx);
+        } else if event.modifiers().shift {
+            let order = self.inbox.order(now());
+            self.inbox.selection.extend(id, &order);
+        } else if event.modifiers().secondary(cx) {
+            self.inbox.selection.toggle(id);
+        } else {
+            self.select_inbox_row(id, cx);
+        }
+        cx.notify();
+    }
+
+    /// The row's check box adds it to the selection or takes it away.
+    pub(crate) fn check_inbox_row(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.inbox.selection.toggle(id);
+        cx.notify();
+    }
+
+    /// Selects the row alone and reads it, as opening it in the inspector does.
+    pub(crate) fn select_inbox_row(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.inbox.selection.select(id);
+        self.mark_inbox(vec![id.to_owned()], true, cx);
+        cx.notify();
+    }
+
+    /// `j` and `k`: the next row or the previous one; with Shift the run
+    /// grows. A row that the keys select alone is read.
+    pub(crate) fn step_inbox(&mut self, forward: bool, extend: bool, cx: &mut Context<Self>) {
+        let order = self.inbox.order(now());
+        if extend {
+            self.inbox.selection.step_extend(forward, &order);
+        } else if let Some(next) = self.inbox.selection.step(forward, &order)
+            && !self.inbox.selection.checking()
+        {
+            self.mark_inbox(vec![next], true, cx);
+        }
+        self.reveal_inbox_focus(cx);
+    }
+
+    /// `x`: the focused row joins the selection, or leaves it.
+    pub(crate) fn check_inbox_focus(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.inbox.selection.focus().map(str::to_owned) {
+            self.check_inbox_row(&id, cx);
+        }
+    }
+
+    /// `u`: the selection is read, or unread when all of it is read already.
+    pub(crate) fn toggle_inbox_read(&mut self, cx: &mut Context<Self>) {
+        let ids = self.chosen_inbox_ids();
+        let unread = ids.iter().any(|id| {
+            self.inbox
+                .notification(id)
+                .is_some_and(|item| !item.is_read)
+        });
+        self.mark_inbox(ids, unread, cx);
+    }
+
+    /// The selected rows, in list order.
+    pub(crate) fn chosen_inbox_ids(&self) -> Vec<String> {
+        let ids = self.inbox.rows.ids();
+        let chosen = self.inbox.selection.chosen(&ids);
+        chosen.into_iter().map(str::to_owned).collect()
+    }
+
+    /// `Enter`: opens the focused row.
+    pub(crate) fn open_inbox_focus(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.inbox.selection.focus().map(str::to_owned) {
+            self.open_inbox_item(&id, cx);
+        }
+    }
+
+    /// Esc: the rows chosen one by one go, then the single selection.
+    /// False when nothing was selected, so Esc can do what it does elsewhere.
+    pub(crate) fn escape_inbox(&mut self, cx: &mut Context<Self>) -> bool {
+        let cleared = self.inbox.selection.escape();
+        cx.notify();
+        cleared
+    }
+
+    pub(crate) fn clear_inbox_selection(&mut self, cx: &mut Context<Self>) {
+        self.inbox.selection.clear();
+        cx.notify();
+    }
+
+    /// Opens what the notification is about, and reads it: an issue as a
+    /// tab beside Inbox, a decision in Decisions.
+    pub(crate) fn open_inbox_item(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(notification) = self.inbox.notification(id) else {
+            return;
+        };
+        let Some(target) = Target::of(notification) else {
+            return;
+        };
+        let identifier = self.inbox.records.get(&target).and_then(Record::identifier);
+        let opened = match (&target, identifier) {
+            (Target::Issue(issue), identifier) => {
+                let reference = identifier.unwrap_or(issue).to_owned();
+                self.open_detail(reference, cx);
+                true
+            }
+            (Target::Decision(_), Some(identifier)) => open_decision(identifier, cx),
+            (Target::Decision(_), None) => false,
+        };
+        if opened {
+            self.mark_inbox(vec![id.to_owned()], true, cx);
+        }
+    }
+
+    pub(crate) fn set_inbox_shown(&mut self, shown: Shown, cx: &mut Context<Self>) {
+        self.change_inbox_filter(|filter| filter.shown = shown, cx);
+    }
+
+    pub(crate) fn set_inbox_from(
+        &mut self,
+        from: Option<NotificationFrom>,
+        cx: &mut Context<Self>,
+    ) {
+        self.change_inbox_filter(|filter| filter.from = from, cx);
+    }
+
+    pub(crate) fn toggle_inbox_important(&mut self, cx: &mut Context<Self>) {
+        self.change_inbox_filter(|filter| filter.important = !filter.important, cx);
+    }
+
+    pub(crate) fn toggle_inbox_chip(&mut self, chip: Chip, cx: &mut Context<Self>) {
+        self.change_inbox_filter(|filter| filter.toggle(chip), cx);
+    }
+
+    /// Every type again, as the Types menu's All types chooses.
+    pub(crate) fn clear_inbox_chips(&mut self, cx: &mut Context<Self>) {
+        self.change_inbox_filter(|filter| filter.chips.clear(), cx);
+    }
+
+    /// The empty state's Clear filters: every type from everyone again.
+    pub(crate) fn clear_inbox_filters(&mut self, cx: &mut Context<Self>) {
+        self.change_inbox_filter(
+            |filter| {
+                *filter = InboxFilter {
+                    shown: filter.shown,
+                    ..InboxFilter::default()
+                }
+            },
+            cx,
+        );
+    }
+
+    /// New filters list from their first page; rows read under the old ones
+    /// leave Unread.
+    fn change_inbox_filter(
+        &mut self,
+        change: impl FnOnce(&mut InboxFilter),
+        cx: &mut Context<Self>,
+    ) {
+        let before = self.inbox.filter.clone();
+        change(&mut self.inbox.filter);
+        if self.inbox.filter != before {
+            self.inbox.scroll.scroll_to_item(0);
+            self.read_inbox_page(PageRead::Start, cx);
+        }
+    }
+
+    pub(crate) fn fold_inbox_day(&mut self, day: Day, cx: &mut Context<Self>) {
+        if !self.inbox.folded.remove(&day) {
+            self.inbox.folded.insert(day);
+        }
+        let order = self.inbox.order(now());
+        self.inbox.selection.retain(&order);
+        cx.notify();
+    }
+
+    pub(crate) fn show_more_inbox(&mut self, cx: &mut Context<Self>) {
+        self.read_inbox_page(PageRead::More, cx);
+    }
+}
+
+/// Asks Decisions to show the decision; says so when Decisions is not there.
+fn open_decision(identifier: &str, cx: &mut Context<Issues>) -> bool {
+    let responder = MessageKey::request::<OpenDecision>();
+    let url = link(identifier)
+        .filter(|_| contracts::navigation_target(crate::ID, responder, cx).is_some());
+    let Some(url) = url else {
+        cx.emit(DashboardEvent::Toast(Toast::info(
+            "Decisions is unavailable.",
+        )));
+        return false;
+    };
+    cx.emit(DashboardEvent::Navigate(BoardNavigation {
+        responder,
+        url: url.into(),
+        origin: None,
+    }));
+    true
+}

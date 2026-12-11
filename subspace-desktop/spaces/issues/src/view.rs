@@ -4,6 +4,7 @@
 //! a state in its place); the inspector peeks at the selected issue. The
 //! connection, account, count and read time are the status bar's.
 
+mod inbox;
 pub(crate) mod issue;
 mod peek;
 mod render;

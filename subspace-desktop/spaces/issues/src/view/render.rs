@@ -38,6 +38,7 @@ fn content(issues: &mut Issues, window: &mut Window, cx: &mut Context<Issues>) -
     let body = scope::body(&issues.access, &issues.listing);
     let list_inspector_visible = matches!(body, Body::List)
         && !issues.activity.visible
+        && !issues.inbox.visible
         && issues.issue_view.snapshot.is_none()
         && issues.shown_docks(&tokens, cx).inspector;
     issues.sync_peek(list_inspector_visible, cx);
@@ -83,6 +84,10 @@ fn list_workspace(
         let state = no_projects_state(issues, tokens, cx);
         return shell::list(issues, state, head, cx);
     }
+    if head == Head::Inbox {
+        let inbox = super::inbox::list(issues, window, cx);
+        return shell::list(issues, inbox, Head::Inbox, cx);
+    }
     if head == Head::Activity {
         let feed = div()
             .flex_1()
@@ -97,7 +102,9 @@ fn list_workspace(
 }
 
 fn list_head(issues: &Issues, body: &Body) -> Head {
-    if issues.activity.visible && issues.is_ready() {
+    if issues.inbox.visible && issues.is_ready() {
+        Head::Inbox
+    } else if issues.activity.visible && issues.is_ready() {
         Head::Activity
     } else if body.controls()
         || (crate::initiative::no_initiative_projects(issues) && issues.is_ready())

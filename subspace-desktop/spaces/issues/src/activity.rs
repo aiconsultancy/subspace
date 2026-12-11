@@ -150,6 +150,7 @@ impl Feed {
 impl Issues {
     pub(crate) fn open_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel_search_fallback();
+        self.close_inbox();
         self.activity.open();
         self.focus_list(window, cx);
         self.read_activity(false, cx);

@@ -87,6 +87,9 @@ impl Issues {
         if self.activity.visible && self.is_ready() {
             return self.activity.status(&context, now);
         }
+        if self.inbox.visible && self.is_ready() {
+            return self.inbox_status(&context, now);
+        }
         let line = subspace_issues_core::scope::status_line(
             self.profile_name(),
             &self.access,
@@ -186,6 +189,10 @@ impl Issues {
         }
         if self.activity.visible {
             self.step_activity(forward, cx);
+            return;
+        }
+        // The Inbox mixes issues and decisions; its keys step its own rows.
+        if self.inbox.visible {
             return;
         }
         let keys = self.list.visible_keys();

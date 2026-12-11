@@ -198,11 +198,13 @@ impl Issues {
     }
 
     /// Whether what shows has an inspector: the list's peek of the selected
-    /// issue, or the open issue's Properties once it has loaded. The
-    /// activity feed and the screens that stand in for the list have none.
+    /// issue, the selected notifications in the Inbox, or the open issue's
+    /// Properties once it has loaded. The activity feed and the screens
+    /// that stand in for the list have none.
     pub(crate) fn has_inspector(&self) -> bool {
         match &self.issue_view.snapshot {
             Some(open) => open.detail().is_some(),
+            None if self.inbox.visible => self.is_ready(),
             None => {
                 !self.activity.visible
                     && !(crate::initiative::no_initiative_projects(self) && self.is_ready())

@@ -36,6 +36,7 @@ impl Issues {
             }
         }
         self.pull_snapshot(cx);
+        self.follow_inbox_hints(cx);
     }
 
     fn attach(&mut self, link: Option<Link>, cx: &mut Context<Self>) {
@@ -54,6 +55,7 @@ impl Issues {
         self.hub = link.map(|link| link.hub);
         self.seen = None;
         self.listing.clear();
+        self.reset_inbox(cx);
         if self.hub.is_none() {
             self.forget(cx);
             return;

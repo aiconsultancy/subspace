@@ -11,6 +11,7 @@ mod editing;
 mod filter_menu;
 #[cfg(debug_assertions)]
 mod fixture;
+mod inbox;
 mod initiative;
 mod keys;
 mod lines;
@@ -75,6 +76,8 @@ pub struct Issues {
     focus: FocusHandle,
     list: ListState,
     activity: activity::Feed,
+    /// The signed-in person's notifications, where the service has them.
+    inbox: inbox::Inbox,
     issue_view: detail::IssueView,
     /// The fixed Subspace API scope id.
     profile: String,
@@ -278,6 +281,7 @@ impl Dashboard for Issues {
 
     fn bind_keys(cx: &mut App) {
         keys::bind(cx);
+        inbox::keys::bind(cx);
         editing::view::bind(cx);
         media::bind_keys(cx);
     }
@@ -305,6 +309,7 @@ impl Dashboard for Issues {
         self.restore_editor_issue(cx);
         self.restore_selection();
         self.read_if_stale(cx);
+        self.follow_inbox(cx);
         self.start_polling(cx);
     }
 
@@ -342,6 +347,13 @@ impl Dashboard for Issues {
         Some(self.status_line(std::time::Instant::now()).into())
     }
 
+    /// The title bar's badge: the Inbox's important unread notifications.
+    fn badge(&self, _cx: &App) -> Option<SharedString> {
+        let important = self.inbox.important();
+        (important > 0 && self.inbox.available())
+            .then(|| subspace_framework::dashboard::badge::count_label(important))
+    }
+
     fn docks(&self, cx: &App) -> SpaceDocks {
         self.space_docks(cx)
     }
@@ -356,6 +368,9 @@ impl Dashboard for Issues {
         }
         if self.issue_view.snapshot.is_none() && self.activity.visible {
             return self.activity.busy();
+        }
+        if self.issue_view.snapshot.is_none() && self.inbox.visible {
+            return self.inbox.loading;
         }
         self.issue_view.snapshot.as_ref().map_or(
             *self.listing.status() == subspace_issues_core::listing::Status::Loading,
@@ -409,6 +424,8 @@ impl Dashboard for Issues {
             self.reload_detail(cx);
         } else if self.activity.visible {
             self.read_activity(true, cx);
+        } else if self.inbox.visible {
+            self.refresh_inbox(cx);
         } else {
             self.reload_list(cx);
         }
