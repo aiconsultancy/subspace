@@ -360,7 +360,7 @@ private final class LoginProvider: IrcCredentialProvider, @unchecked Sendable {
     func loginRefused(networkId: String) {}
 }
 
-private final class FakeIrcServer: @unchecked Sendable {
+final class FakeIrcServer: @unchecked Sendable {
     private let listener: NWListener
     private let queue = DispatchQueue(label: "fake-irc-server")
     private let lock = NSLock()
