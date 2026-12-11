@@ -3,7 +3,7 @@ import type { SQL } from "drizzle-orm";
 import { Effect } from "effect";
 import type { DecisionCommentInput } from "../../decision-comments";
 import { isAdministrator, type Member } from "../../identity";
-import { markdownMentions, mentionStatuses, validatedMentionsWith } from "../../mentions";
+import { validatedMentionsWith } from "../../mentions";
 import {
   cursorAfter,
   cursorAnchor,
@@ -13,6 +13,7 @@ import {
 } from "../../paging";
 import { problem } from "../../problems";
 import { dateTime, dateTimeOrNull } from "../../validation";
+import { commentContentsWith, prepareCommentChangeWith } from "../comment-lifecycle";
 import { decisionMember } from "../decision-reads/contract";
 import type { DecisionWriteStore } from "../decision-writes/contract";
 import { decisionMissingWith } from "../decision-access/policy";
@@ -20,7 +21,9 @@ import { type CommentRow, commentSelection, insertComment, setCommentBody } from
 
 type Query<A> = Effect.Effect<A, EffectDrizzleQueryError>;
 export type CommentQuery = { limit?: number; cursor?: string };
-export type CommentChange = { version: number; body: string } | { version: number };
+export type CommentChange =
+  | { action: "edit"; version: number; body: string }
+  | { action: "remove"; version: number };
 
 export type CommentStore = Pick<DecisionWriteStore, "decision" | "authorisation" | "audit"> & {
   engine: "postgres" | "sqlite";
@@ -32,7 +35,10 @@ export type CommentStore = Pick<DecisionWriteStore, "decision" | "authorisation"
 
 const hidden = (row: CommentRow) => row.deletedAt !== null;
 
-function commentDto(row: CommentRow, people: ReadonlyMap<string, Member>) {
+function commentDto(
+  row: CommentRow,
+  content: { body: string; mentions: ReturnType<typeof import("../../mentions").mentionStatuses> },
+) {
   return {
     id: row.id,
     decisionId: row.decisionId,
@@ -44,27 +50,25 @@ function commentDto(row: CommentRow, people: ReadonlyMap<string, Member>) {
       active: Boolean(row.authorActive),
       agentRank: row.authorRank,
     }),
-    body: hidden(row) ? "" : row.body,
+    ...content,
     version: row.version,
     createdAt: dateTime(new Date(row.createdAt)),
     editedAt: dateTimeOrNull(row.editedAt === null ? null : new Date(row.editedAt)),
     deletedAt: dateTimeOrNull(row.deletedAt === null ? null : new Date(row.deletedAt)),
     replyCount: Number(row.replyCount),
-    mentions: hidden(row) ? [] : mentionStatuses(row.body, people),
   };
 }
 
 function commentViews(store: CommentStore, rows: readonly CommentRow[]) {
   return Effect.gen(function* () {
-    const ids = [
-      ...new Set(
-        rows.flatMap((row) =>
-          hidden(row) ? [] : markdownMentions(row.body).map(({ userId }) => userId),
-        ),
-      ),
-    ];
-    const people = new Map((yield* store.mentionPeople(ids)).map((person) => [person.id, person]));
-    return rows.map((row) => commentDto(row, people));
+    const { contents } = yield* commentContentsWith(
+      store.mentionPeople,
+      rows.map((row) => ({
+        body: row.body,
+        deletedAt: row.deletedAt === null ? null : new Date(row.deletedAt),
+      })),
+    );
+    return rows.map((row, index) => commentDto(row, contents[index]!));
   });
 }
 
@@ -192,26 +196,30 @@ export function changeDecisionCommentWith(
     const decision = yield* requireDecision(store, member, reference, true);
     const scope = { org: member.organisationId, decisionId: decision.id };
     const row = yield* requireComment(store, scope, id);
-    const deleting = !("body" in change);
-    if (row.authorUserId !== member.id && (!deleting || !isAdministrator(member)))
-      return yield* Effect.fail(problem(403, "You cannot change this comment."));
-    if (change.version !== row.version)
-      return yield* Effect.fail(problem(409, "The comment version is stale.", row.version));
-    if (!deleting && hidden(row))
-      return yield* Effect.fail(problem(409, "The comment has been deleted."));
-    const body = deleting ? null : change.body.trim();
-    if (hidden(row) || body === row.body) return (yield* commentViews(store, [row]))[0]!;
-    const mentionUserIds = deleting
-      ? []
-      : yield* validatedMentionsWith(store.mentionPeople, body, row.body);
-    yield* store.write(setCommentBody(scope, row.id, body, store.now));
+    const plan = yield* prepareCommentChangeWith(
+      store.mentionPeople,
+      {
+        authorId: row.authorUserId,
+        body: row.body,
+        version: row.version,
+        deletedAt: row.deletedAt === null ? null : new Date(row.deletedAt),
+      },
+      member.id,
+      change,
+      isAdministrator(member),
+    );
+    if (!plan) return (yield* commentViews(store, [row]))[0]!;
+    const deleting = plan.action === "remove";
+    yield* store.write(
+      setCommentBody(scope, row.id, plan.action === "edit" ? plan.body : null, store.now),
+    );
     yield* store.audit({
       action: deleting ? "decision.comment-deleted" : "decision.comment-edited",
       entityType: "Decision",
       entityId: decision.id,
       projectId: decision.projectId,
       summary: deleting ? "Deleted a decision comment." : "Edited a decision comment.",
-      changes: { commentId: row.id, mentionUserIds },
+      changes: { commentId: row.id, mentionUserIds: plan.mentionUserIds },
     });
     const saved = yield* requireComment(store, scope, row.id);
     return (yield* commentViews(store, [saved]))[0]!;

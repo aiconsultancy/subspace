@@ -115,14 +115,20 @@ export const decisionCommentHandlers = (
     .handle("editDecisionComment", ({ params, payload }) =>
       handleDb(
         Effect.flatMap(CurrentMember, (member) =>
-          changeDecisionComment(member, params.id, params.commentId, payload),
+          changeDecisionComment(member, params.id, params.commentId, {
+            action: "edit",
+            ...payload,
+          }),
         ),
       ),
     )
     .handle("deleteDecisionComment", ({ params, payload }) =>
       handleDb(
         Effect.flatMap(CurrentMember, (member) =>
-          changeDecisionComment(member, params.id, params.commentId, payload),
+          changeDecisionComment(member, params.id, params.commentId, {
+            action: "remove",
+            ...payload,
+          }),
         ),
       ),
     );

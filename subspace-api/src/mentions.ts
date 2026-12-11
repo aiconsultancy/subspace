@@ -43,7 +43,14 @@ export function newMentionIds(body: string | null | undefined, old?: string | nu
 type Db = (typeof Database)["Service"];
 const query = memberQueries(schema);
 export function mentionStatuses(body: string | null, people: ReadonlyMap<string, Member>) {
-  return markdownMentions(body).map(({ userId }) => {
+  return mentionStatusesFor(markdownMentions(body), people);
+}
+
+export function mentionStatusesFor(
+  mentions: ReturnType<typeof markdownMentions>,
+  people: ReadonlyMap<string, Member>,
+) {
+  return mentions.map(({ userId }) => {
     const person = people.get(userId);
     return {
       userId,
