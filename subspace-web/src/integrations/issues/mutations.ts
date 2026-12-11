@@ -11,13 +11,17 @@ import {
   editComment,
   editIssue,
   postComment,
+  removeAttachment,
   resolveThread,
+  restoreAttachment,
   setFollowing,
   setTodoDone,
+  uploadAttachment,
 } from "./api.ts";
 import { issueKeys } from "./keys.ts";
 
 import type { QueryClient } from "@tanstack/react-query";
+import type { UploadProgress } from "@/lib/api/form-upload.ts";
 import type {
   Comment,
   CreateIssueBody,
@@ -163,5 +167,47 @@ export function useResolveThread(key: string) {
     mutationFn: async ({ comment, resolved }: ThreadResolution) =>
       resolveThread(api, key, comment, resolved),
     onSuccess: async () => refreshConversation(queryClient, key),
+  });
+}
+
+export interface AttachmentUpload {
+  readonly file: File;
+  readonly onProgress: UploadProgress;
+}
+
+/**
+ * Attaches a file. Several may be in flight at once; each reads the
+ * issue's files again when it lands, before its promise settles.
+ */
+export function useUploadAttachment(key: string) {
+  const { api, queryClient } = useServices();
+
+  return useMutation({
+    mutationFn: async ({ file, onProgress }: AttachmentUpload) =>
+      uploadAttachment(api, key, file, onProgress),
+    onSuccess: async () =>
+      queryClient.invalidateQueries({ queryKey: issueKeys.attachments(key) }),
+  });
+}
+
+/** Removes a file (it can be restored); the files and removed files are read again. */
+export function useRemoveAttachment(key: string) {
+  const { api, queryClient } = useServices();
+
+  return useMutation({
+    mutationFn: async (id: string) => removeAttachment(api, id),
+    onSuccess: async () =>
+      queryClient.invalidateQueries({ queryKey: issueKeys.attachments(key) }),
+  });
+}
+
+/** Puts a removed file back; the files and removed files are read again. */
+export function useRestoreAttachment(key: string) {
+  const { api, queryClient } = useServices();
+
+  return useMutation({
+    mutationFn: async (id: string) => restoreAttachment(api, key, id),
+    onSuccess: async () =>
+      queryClient.invalidateQueries({ queryKey: issueKeys.attachments(key) }),
   });
 }

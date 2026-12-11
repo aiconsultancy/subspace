@@ -18,6 +18,8 @@ export const issueKeys = {
     ["issues", "detail", key, "relations", cursor] as const,
   attachments: (key: string) =>
     ["issues", "detail", key, "attachments"] as const,
+  removedAttachments: (key: string) =>
+    ["issues", "detail", key, "attachments", "removed"] as const,
   activity: (key: string) => ["issues", "detail", key, "activity"] as const,
   threads: (key: string) => ["issues", "detail", key, "threads"] as const,
   workflow: (projectKey: string) => ["issues", "workflow", projectKey] as const,

@@ -1,0 +1,62 @@
+import { cn } from "cn";
+import { useRef } from "react";
+
+import { Button } from "@/components/ui/button.tsx";
+import {
+  attachmentKinds,
+  maxAttachmentBytes,
+} from "@/lib/files/attachment-rules.ts";
+import { formatFileSize } from "@/lib/files/file-kind.ts";
+
+export interface AttachmentDropZoneProps {
+  /** A file is being dragged over the panel. */
+  readonly dragging: boolean;
+  readonly onFiles: (files: readonly File[]) => void;
+}
+
+/**
+ * Where files are added: "Add files" opens the file picker (several at
+ * once); the panel around it also takes dropped and pasted files.
+ */
+export function AttachmentDropZone({
+  dragging,
+  onFiles,
+}: AttachmentDropZoneProps) {
+  const picker = useRef<HTMLInputElement>(null);
+
+  return (
+    <div
+      className={cn(
+        "flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border border-dashed px-4 py-3",
+        dragging ? "border-primary bg-primary/8" : "border-line",
+      )}
+    >
+      <Button
+        variant="outline"
+        size="sm"
+        onClick={() => {
+          picker.current?.click();
+        }}
+      >
+        Add files
+      </Button>
+      <input
+        ref={picker}
+        type="file"
+        multiple
+        hidden
+        aria-label="Add files"
+        onChange={(event) => {
+          onFiles([...(event.target.files ?? [])]);
+          // Choosing the same file again later is a new choice.
+          event.target.value = "";
+        }}
+      />
+      <p className="min-w-0 flex-1 text-[13px] text-muted-foreground">
+        {dragging
+          ? "Drop to add the files."
+          : `Or drop files here, or paste a screenshot. Up to ${formatFileSize(maxAttachmentBytes)} each: ${attachmentKinds}.`}
+      </p>
+    </div>
+  );
+}

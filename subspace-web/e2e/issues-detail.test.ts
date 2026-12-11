@@ -247,6 +247,47 @@ test.describe("references and files on the issue page", () => {
   });
 });
 
+test.describe("adding and removing files on the issue page", () => {
+  test("adds picked files, says why one is refused, removes one and puts it back", async ({
+    page,
+  }) => {
+    await openIssue(page, "PLAT-4");
+
+    const panel = page.getByRole("region", { name: /^Attachments/u });
+
+    await panel.getByLabel("Add files").setInputFiles([
+      {
+        name: "notes.md",
+        mimeType: "text/markdown",
+        buffer: Buffer.from("# Release notes\n"),
+      },
+      {
+        name: "archive.zip",
+        mimeType: "application/zip",
+        buffer: Buffer.from("PK"),
+      },
+    ]);
+
+    const tile = panel.getByRole("button", { name: /^notes\.md/u });
+
+    await expect(tile).toBeVisible();
+    await expect(
+      panel.getByText(/^Issues take images, PDF, Word, Excel/u),
+    ).toBeVisible();
+    await expectNoViolations(page);
+
+    await panel.getByRole("button", { name: "Remove notes.md" }).click();
+    await expect(page.getByText("notes.md removed.")).toBeVisible();
+    await expect(tile).toHaveCount(0);
+
+    await page.getByRole("button", { name: "Undo" }).click();
+    await expect(tile).toBeVisible();
+
+    await tile.click();
+    await expect(page.getByRole("dialog")).toContainText("Release notes");
+  });
+});
+
 test.describe("references on the issue page by touch", () => {
   test.use({ hasTouch: true });
 
