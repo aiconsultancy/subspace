@@ -10,7 +10,7 @@ import {
   getDecision,
   listDecisions,
   Query as DecisionQuery,
-  redactDecisionComment,
+  withoutPrivateResponse,
 } from "./decisions";
 import { type Member, memberKind } from "./identity";
 import { Version } from "./initiative-contract";
@@ -245,13 +245,13 @@ export function show(member: Member, input: typeof ShowInput.Type) {
       case "decision": {
         if (!input.decisionId)
           return yield* Effect.fail(problem(400, "The decision view needs decisionId."));
-        const decision = redactDecisionComment(yield* getDecision(member, input.decisionId));
+        const decision = withoutPrivateResponse(yield* getDecision(member, input.decisionId));
         return yield* reply(member, input, decision, (web) => decisionText(decision, web));
       }
       case "decisions": {
         const filters = yield* filtersOf(DecisionQuery, view, input.filters);
         const page = yield* listDecisions(member, filters);
-        const visible = { ...page, items: page.items.map(redactDecisionComment) };
+        const visible = { ...page, items: page.items.map(withoutPrivateResponse) };
         return yield* reply(member, input, visible, (web) => decisionListText(visible, web));
       }
     }
@@ -290,7 +290,7 @@ export const answerDescription =
  */
 export function answerDecision(member: Member, { decisionId, ...change }: AnswerArguments) {
   return Effect.gen(function* () {
-    const decision = redactDecisionComment(
+    const decision = withoutPrivateResponse(
       yield* changeDecision(member, decisionId, change, { channel: "mcpApp" }),
     );
     return yield* reply(member, { view: "decision", decisionId }, decision, (web) =>

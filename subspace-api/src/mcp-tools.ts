@@ -45,7 +45,7 @@ import {
   listRevisions,
   NewDecision,
   Query as DecisionQuery,
-  redactDecisionComment,
+  withoutPrivateResponse,
   StatusChange,
 } from "./decisions";
 import {
@@ -639,7 +639,7 @@ export const mcpTools = {
       listDecisions(member, filters ?? {}).pipe(
         Effect.map((page) => ({
           ...page,
-          items: page.items.map(redactDecisionComment),
+          items: page.items.map(withoutPrivateResponse),
         })),
       ),
   ),
@@ -654,7 +654,7 @@ export const mcpTools = {
     true,
     Schema.Struct(decision),
     (member, { decisionId }) =>
-      getDecision(member, decisionId).pipe(Effect.map(redactDecisionComment)),
+      getDecision(member, decisionId).pipe(Effect.map(withoutPrivateResponse)),
   ),
   subspace_get_recorded_decision_response: tool(
     "Read the private response to a decision you recorded as a fleet officer: the person's comment, and the answer's full provenance, whose evidence can quote them. Other MCP decision reads leave out the comment and that evidence.",
@@ -685,7 +685,7 @@ export const mcpTools = {
       Effect.gen(function* () {
         const found = yield* readSelectedProject(member, project);
         return yield* createDecision(member, { ...input, projectId: found.project.id }).pipe(
-          Effect.map(redactDecisionComment),
+          Effect.map(withoutPrivateResponse),
         );
       }),
   ),
@@ -694,7 +694,7 @@ export const mcpTools = {
     false,
     Schema.Struct({ ...decision, changes: DecisionEdit }),
     (member, { decisionId, changes }) =>
-      changeDecision(member, decisionId, changes).pipe(Effect.map(redactDecisionComment)),
+      changeDecision(member, decisionId, changes).pipe(Effect.map(withoutPrivateResponse)),
   ),
   subspace_set_decision_status: tool(
     'Accept or reject a proposed decision at its current version. As a person\'s local agent (kind "human"), answer only when the person asked you to. Send onBehalf with your model and version in agentModel, which is required, and quote their words in evidenceExcerpt when you can. The decision records that the answer came through an agent, with your model and any evidence. A fleet agent answers as itself, without onBehalf.',
@@ -717,7 +717,7 @@ export const mcpTools = {
     ),
     (member, { decisionId, onBehalf, ...input }) =>
       changeDecision(member, decisionId, input, { channel: "mcpAgent", onBehalf }).pipe(
-        Effect.map(redactDecisionComment),
+        Effect.map(withoutPrivateResponse),
       ),
   ),
   subspace_withdraw_decision: tool(
@@ -729,7 +729,7 @@ export const mcpTools = {
         status: "withdrawn",
         version,
         withdrawalReason: reason,
-      }).pipe(Effect.map(redactDecisionComment)),
+      }).pipe(Effect.map(withoutPrivateResponse)),
   ),
   subspace_list_decision_revisions: tool(
     "List immutable decision revisions.",

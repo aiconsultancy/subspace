@@ -1,4 +1,5 @@
 import { Effect } from "effect";
+import { withQuotedEvidenceNull } from "../../decision-provenance";
 import { isAdministrator, type Member, memberKind } from "../../identity";
 import { page } from "../../paging";
 import { validationProblem } from "../../problems";
@@ -246,18 +247,11 @@ export function decisionDto(
 
 export type DecisionDto = ReturnType<typeof decisionDto>;
 
-/**
- * A decision without the person's answer comment, for a fleet agent that may not read it. The
- * answer evidence's reference and excerpt can repeat the comment's words, so they go with it.
- */
+/** A decision without the person's answer comment, or the evidence quoting it, for a fleet agent. */
 const withoutAnswerComment = (decision: DecisionDto): DecisionDto => ({
   ...decision,
   answerNotes: null,
-  answerProvenance: decision.answerProvenance && {
-    ...decision.answerProvenance,
-    evidenceReference: null,
-    evidenceExcerpt: null,
-  },
+  answerProvenance: decision.answerProvenance && withQuotedEvidenceNull(decision.answerProvenance),
 });
 
 /** The decision as its caller may read it: approval details, the answer and the approver it names. */

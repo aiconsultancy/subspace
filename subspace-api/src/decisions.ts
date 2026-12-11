@@ -3,7 +3,7 @@ import { Effect, Schema, SchemaGetter } from "effect";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import { ChatAnswerSource, ChoiceResolutionFields, DecisionChoices } from "./decision-choices";
 import { notesLimit } from "./decision-constants";
-import { AnswerProvenance } from "./decision-provenance";
+import { AnswerProvenance, withoutQuotedEvidence } from "./decision-provenance";
 import { onBackend } from "./db/selected";
 import { sqliteReadSnapshot } from "./db/sqlite";
 import { AgentRank, CurrentMember, type Member } from "./identity";
@@ -289,12 +289,11 @@ export const listDecisions = (member: Member, query: typeof Query.Type) =>
   });
 
 /**
- * A decision as the general MCP decision reads return it: without the person's answer comment,
- * and without the answer evidence's reference and excerpt, which can repeat the comment's words.
- * Its provenance keeps the channel, agent model and evidence kind. The recording officer reads the
- * rest with `subspace_get_recorded_decision_response`.
+ * A decision as the general MCP decision reads return it: without the person's private response,
+ * their answer comment and the answer evidence that can quote it. The recording officer reads both
+ * with `subspace_get_recorded_decision_response`.
  */
-export function redactDecisionComment<
+export function withoutPrivateResponse<
   T extends { answerNotes: unknown; answerProvenance?: AnswerProvenance | null },
 >({ answerNotes: _answerNotes, answerProvenance, ...visible }: T) {
   return {
@@ -302,12 +301,6 @@ export function redactDecisionComment<
     answerProvenance: answerProvenance && withoutQuotedEvidence(answerProvenance),
   };
 }
-
-const withoutQuotedEvidence = ({
-  evidenceReference: _reference,
-  evidenceExcerpt: _excerpt,
-  ...kept
-}: AnswerProvenance) => kept;
 
 export const countDecisions = (member: Member, query: typeof CountQuery.Type) =>
   onBackend({

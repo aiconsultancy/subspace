@@ -831,6 +831,7 @@ describe("MCP Apps over the API", () => {
       },
     });
     expect(answered.isError).toBe(false);
+    // What MCP's general reads return of how it was answered: not the evidence quoting the person.
     const visible = {
       channel: "mcpAgent",
       agentModel: "Claude Opus 5.5",
@@ -881,7 +882,10 @@ describe("MCP Apps over the API", () => {
     };
     const hidden = { ...visible, evidenceReference: null, evidenceExcerpt: null };
     const decisionPath = `/decisions/${identifier}`;
-    expect(await rest(decisionPath)).toMatchObject({ answerNotes: null, answerProvenance: hidden });
+    expect(await rest(decisionPath)).toMatchObject({
+      answerNotes: null,
+      answerProvenance: hidden,
+    });
     const revisions = await rest<{ items: { id: string; changedFields: string[] }[] }>(
       `${decisionPath}/revisions`,
     );
