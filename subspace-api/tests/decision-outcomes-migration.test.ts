@@ -21,10 +21,10 @@ const ids = {
   notice: crypto.randomUUID(),
 };
 
-async function beforeOutcomeVersions(folder: string, target: string) {
+async function beforeDecisionCollaboration(folder: string, target: string) {
   const entries = await readdir(folder);
-  const migration = entries.find((name) => name.endsWith("_version_decision_outcomes"));
-  if (!migration) throw new Error("Missing the outcome version migration.");
+  const migration = entries.find((name) => name.endsWith("_decision_collaboration"));
+  if (!migration) throw new Error("Missing the decision collaboration migration.");
   for (const name of entries.filter(
     (entry) => entry === "legacy" || (/^\d{14}_/u.test(entry) && entry < migration),
   ))
@@ -100,12 +100,11 @@ async function seed(run: Run, engine: "sqlite" | "postgres") {
     id: ids.notice,
     user_id: ids.user,
     issue_id: ids.issue,
-    comment_id: crypto.randomUUID(),
     actor_user_id: ids.user,
     change_id: crypto.randomUUID(),
-    type: "mentioned",
+    type: "issueAssigned",
     title: "Example issue",
-    body: "Alex mentioned you.",
+    body: "Alex assigned you an issue.",
     read_at: sqlite ? 1796112000000 : "2026-12-01T08:00:00Z",
   });
   for (const [id, identifier, status, version] of [
@@ -169,7 +168,7 @@ test("SQLite upgrades populated outcomes and retains existing inbox rows", async
   const directory = await mkdtemp(join(tmpdir(), "subspace-before-outcome-versions-"));
   const path = join(directory, "subspace.db");
   try {
-    await beforeOutcomeVersions(sqliteMigrationsFolder, directory);
+    await beforeDecisionCollaboration(sqliteMigrationsFolder, directory);
     await Effect.runPromise(migrateSqlite(path, directory));
     let before: Row | null;
     {
@@ -199,7 +198,7 @@ test.skipIf(!testDatabase)(
     const database = await isolatedDatabase("outcome_version_migration", false);
     const directory = await mkdtemp(join(tmpdir(), "subspace-before-outcome-versions-"));
     try {
-      await beforeOutcomeVersions(postgresMigrationsFolder, directory);
+      await beforeDecisionCollaboration(postgresMigrationsFolder, directory);
       await applyMigrations(database.url, directory);
       await seed((statement, params) => database.client.query(statement, params), "postgres");
       const before = (await database.client.query("SELECT * FROM issue_notifications")).rows;

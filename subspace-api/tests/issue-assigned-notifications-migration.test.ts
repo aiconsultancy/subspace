@@ -91,8 +91,9 @@ test("SQLite keeps existing inbox rows and their timestamps when adding assignme
       return { issue, original };
     })();
 
-    await Effect.runPromise(migrateSqlite(path, sqliteMigrationsFolder));
-    expect(await Effect.runPromise(sqliteMigrationStatus(path, sqliteMigrationsFolder))).toEqual({
+    await symlink(join(sqliteMigrationsFolder, assignment), join(earlier, assignment), "dir");
+    await Effect.runPromise(migrateSqlite(path, earlier));
+    expect(await Effect.runPromise(sqliteMigrationStatus(path, earlier))).toEqual({
       pending: 0,
       unknown: 0,
     });

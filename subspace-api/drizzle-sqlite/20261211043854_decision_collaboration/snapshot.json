@@ -1,9 +1,9 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "0990ba69-a8d0-4f4f-af0c-a59a88cd72de",
+  "id": "0fb4a914-e71a-433f-b024-1dbe0100625c",
   "prevIds": [
-    "c874d533-4fbd-45ca-bacb-724def09ab9a"
+    "939aba51-8637-4f67-bf19-6dd59e16c9a1"
   ],
   "ddl": [
     {
@@ -1233,6 +1233,16 @@
       "notNull": true,
       "autoincrement": false,
       "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "decision_outcomes",
+      "name": "version",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": "1",
       "generated": null,
       "entityType": "columns"
     },
@@ -3140,7 +3150,17 @@
       "table": "issue_notifications",
       "name": "issue_id",
       "type": "text",
-      "notNull": true,
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "issue_notifications",
+      "name": "decision_id",
+      "type": "text",
+      "notNull": false,
       "autoincrement": false,
       "default": null,
       "generated": null,
@@ -8597,6 +8617,23 @@
       "entityType": "fks"
     },
     {
+      "table": "issue_notifications",
+      "name": "fk_issue_notifications_organisation_id_decision_id_project_decisions_organisation_id_id_fk",
+      "columns": [
+        "organisation_id",
+        "decision_id"
+      ],
+      "tableTo": "project_decisions",
+      "columnsTo": [
+        "organisation_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
       "table": "issue_relations",
       "name": "fk_issue_relations_organisation_id_organisations_id_fk",
       "columns": [
@@ -11988,6 +12025,12 @@
     },
     {
       "table": "issue_notifications",
+      "name": "issue_notifications_decision_id_uuid",
+      "value": "\"decision_id\" glob '[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'",
+      "entityType": "checks"
+    },
+    {
+      "table": "issue_notifications",
       "name": "issue_notifications_project_id_uuid",
       "value": "\"project_id\" glob '[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'",
       "entityType": "checks"
@@ -12013,7 +12056,13 @@
     {
       "table": "issue_notifications",
       "name": "issue_notifications_type_enum",
-      "value": "\"type\" in ('mentioned', 'issueCommentAdded', 'issueStateChanged')",
+      "value": "\"type\" in ('mentioned', 'issueCommentAdded', 'issueStateChanged', 'issueAssigned', 'decisionAnswerChanged', 'decisionCommentAdded')",
+      "entityType": "checks"
+    },
+    {
+      "table": "issue_notifications",
+      "name": "issue_notifications_target",
+      "value": "\"issue_id\" is not null or \"decision_id\" is not null",
       "entityType": "checks"
     },
     {

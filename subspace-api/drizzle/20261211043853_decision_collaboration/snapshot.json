@@ -2,9 +2,9 @@
   "type": "diff",
   "version": "9",
   "dialect": "postgres",
-  "id": "6789e7e1-ad9d-4cde-acc4-6865a5ffa0da",
+  "id": "d0797f12-caf9-4906-90db-bcf31ef772cc",
   "prevIds": [
-    "e53578f0-9dce-4a31-8e0b-9257ba3f507c"
+    "59a22528-19ef-4198-83e7-3d6b3afd9210"
   ],
   "footprints": [
     {
@@ -46,6 +46,60 @@
       "reads": [
         "n|sch|public"
       ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "decision_outcomes",
+        "version"
+      ],
+      "writes": [
+        "s|col|public.decision_outcomes.version",
+        "n|col|public.decision_outcomes.version",
+        "e|col|public.decision_outcomes.version"
+      ],
+      "reads": [
+        "n|tbl|public.decision_outcomes",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "issue_notifications",
+        "decision_id"
+      ],
+      "writes": [
+        "s|col|public.issue_notifications.decision_id",
+        "n|col|public.issue_notifications.decision_id",
+        "e|col|public.issue_notifications.decision_id"
+      ],
+      "reads": [
+        "n|tbl|public.issue_notifications",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "issue_notifications",
+        "issue_id"
+      ],
+      "writes": [
+        "s|colprop|public.issue_notifications.issue_id.notNull"
+      ],
+      "reads": [
+        "n|tbl|public.issue_notifications",
+        "n|sch|public",
+        "n|col|public.issue_notifications.issue_id"
+      ],
+      "sqlHash": "3345adda311d16d0"
     },
     {
       "statementType": "create_index",
@@ -242,6 +296,51 @@
         "n|col|public.users.organisation_id",
         "n|col|public.users.id",
         "e|uniqueness|public.users.id.organisation_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "issue_notifications"
+      ],
+      "writes": [
+        "s|fk|public.issue_notifications.issue_notifications_ltcbCX6mUayJ_fkey",
+        "n|fk|public.issue_notifications.issue_notifications_ltcbCX6mUayJ_fkey",
+        "e|fk|public.issue_notifications.issue_notifications_ltcbCX6mUayJ_fkey",
+        "n|con|public.issue_notifications.issue_notifications_ltcbCX6mUayJ_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.issue_notifications",
+        "n|sch|public",
+        "n|tbl|public.project_decisions",
+        "n|sch|public",
+        "n|col|public.issue_notifications.organisation_id",
+        "n|col|public.issue_notifications.decision_id",
+        "n|col|public.project_decisions.organisation_id",
+        "n|col|public.project_decisions.id",
+        "e|uniqueness|public.project_decisions.id.organisation_id"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "issue_notifications"
+      ],
+      "writes": [
+        "s|ck|public.issue_notifications.issue_notifications_target",
+        "n|ck|public.issue_notifications.issue_notifications_target",
+        "e|ck|public.issue_notifications.issue_notifications_target",
+        "n|con|public.issue_notifications.issue_notifications_target"
+      ],
+      "reads": [
+        "n|tbl|public.issue_notifications",
+        "n|sch|public",
+        "n|col|public.issue_notifications.issue_id",
+        "n|col|public.issue_notifications.decision_id"
       ]
     }
   ],
@@ -668,6 +767,38 @@
       "op": "create",
       "row": {
         "schema": "public",
+        "table": "decision_outcomes",
+        "name": "version",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "1",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "issue_notifications",
+        "name": "decision_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
         "table": "decision_comments",
         "name": "decision_comments_page",
         "nameExplicit": true,
@@ -872,6 +1003,28 @@
       "op": "create",
       "row": {
         "schema": "public",
+        "table": "issue_notifications",
+        "name": "issue_notifications_ltcbCX6mUayJ_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id",
+          "decision_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "project_decisions",
+        "columnsTo": [
+          "organisation_id",
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
         "table": "decision_answer_changes",
         "name": "decision_answer_changes_pkey",
         "columns": [
@@ -944,6 +1097,23 @@
         "name": "decision_answer_changes_to_status",
         "value": "\"to_status\" IN ('proposed', 'accepted', 'rejected')",
         "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "issue_notifications",
+        "name": "issue_notifications_target",
+        "value": "\"issue_id\" is not null or \"decision_id\" is not null",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"issue_notifications\",\"issue_id\"]",
+      "set": {
+        "notNull": false
       }
     }
   ]
