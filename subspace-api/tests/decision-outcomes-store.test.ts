@@ -53,6 +53,7 @@ type Item = {
   readonly identifier: string;
   readonly recordedByUserId: string;
   readonly status: "accepted" | "rejected";
+  readonly version: number;
   readonly createdAt: string;
   readonly hasAnswerNotes: boolean;
   readonly designDocument?: string;
@@ -233,6 +234,7 @@ const pending: readonly [Item, Item, Item, Item] = [
     id: ids.newest,
     identifier: "D-00001-NAV",
     recordedByUserId: ids.captain,
+    version: 1,
     status: "accepted",
     createdAt: at(3).toISOString(),
     hasAnswerNotes: false,
@@ -244,6 +246,7 @@ const pending: readonly [Item, Item, Item, Item] = [
     id: ids.tieHigh,
     identifier: "D-00003-NAV",
     recordedByUserId: ids.captain,
+    version: 1,
     status: "rejected",
     createdAt: at(2).toISOString(),
     hasAnswerNotes: false,
@@ -252,6 +255,7 @@ const pending: readonly [Item, Item, Item, Item] = [
     id: ids.tieLow,
     identifier: "D-00002-NAV",
     recordedByUserId: ids.captain,
+    version: 1,
     status: "accepted",
     createdAt: at(2).toISOString(),
     hasAnswerNotes: false,
@@ -260,6 +264,7 @@ const pending: readonly [Item, Item, Item, Item] = [
     id: ids.oldest,
     identifier: "D-00004-NAV",
     recordedByUserId: ids.captain,
+    version: 1,
     status: "rejected",
     createdAt: at(1).toISOString(),
     hasAnswerNotes: false,
@@ -876,6 +881,7 @@ function scopeContract(harness: ScopeHarness) {
           id: scopeIds.redacted,
           identifier: "D-00050-NAV",
           recordedByUserId: ids.captain,
+          version: 1,
           status: "accepted",
           createdAt: at(50).toISOString(),
           hasAnswerNotes: false,
