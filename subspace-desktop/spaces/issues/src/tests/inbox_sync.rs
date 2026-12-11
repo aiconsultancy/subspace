@@ -1,12 +1,10 @@
 //! The Inbox keeping up with the service: a badge before Issues shows and
 //! after a new sign-in, a refresh or a NETT stream's end that keeps every
-//! loaded page, records read again after a failure, a right-click that does
-//! not read a row, and Mark N read with an Undo that puts rows back only
-//! into the list they left.
+//! loaded page, a right-click that does not read a row, and Mark N read
+//! with an Undo that puts rows back only into the list they left.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
@@ -14,12 +12,13 @@ use serde_json::{Value, json};
 use subspace_framework::dashboard::{Dashboard as _, Toast};
 
 use super::inbox::{DECISION_COMMENT, answer, fixture, notification, opened, posted, toasts};
-use super::offline::{Offline, board_with_hub, fixture_hub, offline_with, settle_board};
-use super::{press, render};
+use super::offline::{
+    Offline, board_with_hub, fixture_hub, offline_with, settle_board, settle_with,
+};
+use super::press;
 use crate::Issues;
-use crate::inbox::Target;
 
-fn requested(offline: &Offline, method: &str, route: &str) -> usize {
+pub(super) fn requested(offline: &Offline, method: &str, route: &str) -> usize {
     let requests = offline.mock.requests();
     let matching = requests.iter().filter(|request| {
         request.method == method && request.path.split('?').next() == Some(route)
@@ -36,21 +35,12 @@ fn reply(value: &Value) -> Option<(u16, String)> {
 }
 
 /// Runs the Inbox's own watch, as its timer does, while Issues has not shown.
-fn settle_watch(
+pub(super) fn settle_watch(
     board: &Entity<Issues>,
     cx: &mut VisualTestContext,
     done: impl Fn(&Issues) -> bool,
 ) {
-    let deadline = Instant::now() + std::time::Duration::from_secs(10);
-    loop {
-        cx.run_until_parked();
-        board.update(cx, |board, cx| board.watch_inbox(cx));
-        if cx.update(|_, cx| done(board.read(cx))) {
-            return;
-        }
-        assert!(Instant::now() < deadline, "the Inbox's watch didn't settle");
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    settle_with(board, cx, Issues::watch_inbox, done);
 }
 
 fn counted(offline: &Offline) -> usize {
@@ -269,32 +259,4 @@ fn mark_n_read_says_when_more_matched_than_it_found(cx: &mut TestAppContext) {
         text.as_deref(),
         Some("Marked 5 read. 2 arrived as it ran, and Undo leaves them read.")
     );
-}
-
-#[gpui_kit::test]
-fn a_decision_that_failed_to_read_is_read_again_and_opening_it_says_so(cx: &mut TestAppContext) {
-    let reads = Arc::new(AtomicUsize::new(0));
-    let offline = offline_with(move |request| {
-        let decision = request.path == "/api/v1/decisions/decision-1";
-        if decision && reads.fetch_add(1, Ordering::SeqCst) == 0 {
-            return Some((500, "{}".into()));
-        }
-        answer(&request.method, &request.path).map(|value| (200, value.to_string()))
-    });
-    let (board, cx) = board_with_hub(&offline, cx);
-    settle_board(&board, cx, |board| board.inbox.counts.is_some());
-    press(cx, "i");
-    let decision = Target::Decision("decision-1".into());
-    settle_board(&board, cx, |board| board.inbox.records.failed(&decision));
-    render(cx);
-    let (seen, _subscription) = toasts(&board, cx);
-    cx.update(|window, cx| window.double_click(DECISION_COMMENT, cx));
-    let text = seen.borrow().last().map(|toast| toast.text.to_string());
-    assert_eq!(
-        text.as_deref(),
-        Some("Reading the decision. Open it again in a moment.")
-    );
-    settle_board(&board, cx, |board| {
-        board.inbox.records.get(&decision).is_some()
-    });
 }

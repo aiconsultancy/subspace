@@ -103,13 +103,18 @@ impl Issues {
     }
 
     /// Access changed: what was read under the old scope goes. A scope
-    /// epoch that moved alone reads the rows again in place.
+    /// epoch that moved alone reads the rows and their records again in
+    /// place.
     fn follow_inbox_scope(&mut self, cx: &mut Context<Self>) {
         let scope = self.inbox.hub.as_ref().map(Scope::of);
         let before = std::mem::replace(&mut self.inbox.scope, scope);
         match scope_move(before, scope) {
             ScopeMove::Same => {}
-            ScopeMove::Reread => self.follow_inbox(cx),
+            ScopeMove::Reread => {
+                // Records may have changed while the stream was down too.
+                self.inbox.records.all_stale();
+                self.follow_inbox(cx);
+            }
             ScopeMove::Reset => self.reset_inbox(cx),
         }
     }

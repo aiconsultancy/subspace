@@ -130,16 +130,17 @@ added here because the build needs it, with the reason. The Issues guide's
   fresh start elsewhere and follows a new sign-in. A new hub, an access
   change or a change in whether the service has an inbox starts the Inbox
   from nothing, Undo included; a scope epoch that moves alone, as at each
-  end of NETT's update stream, reads the rows again in place [S: the badge
-  is the Space's; a network blip keeps the pages].
+  end of NETT's update stream, reads the rows and every record again in
+  place [S: the badge is the Space's; a network blip keeps the pages].
 - A read again covers every listed row, through the service's cursors past
   its 200-row pages, keeps the service's order (newest first, then id) and
   the selection, and keeps what shows until it lands [S: API-backed view
   rule].
 - Records are read for listed rows, the focused row's first; Refresh reads
   them all again, a hint those of new or changed rows, and a failed one is
-  read again with the next page; the old record shows meanwhile [S: stale
-  inspector].
+  read again with the next page. A record that may have changed is read
+  again with each read of the list until a read of it lands; the old record
+  shows meanwhile [S: stale inspector].
 - Notifications are not indexed for App-wide Search or kept in the search
   cache; the API's MCP tools serve them to agents, so the desktop adds none
   [S: recorded in the Issues guide and the Space audit].

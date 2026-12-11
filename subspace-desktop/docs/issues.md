@@ -123,7 +123,9 @@ rows, the inspector and the context menu. See the
   it. The focused row's record is read first. Refresh reads every listed
   record again, a hint reads those of new or changed rows, and a record
   that failed is read again with the next page or when its row is
-  selected; the old record shows until the new one lands.
+  selected. A record that may have changed stays due until a read of it
+  lands, so one that fails is tried again with the next read of the list;
+  the old record shows until the new one lands.
 - **Its own hub.** The Inbox keeps the Issues hub it reads with, and its
   own watch attaches it every five seconds whether Issues shows or not.
   So the title-bar badge counts from a fresh start on another Space, and a
@@ -132,8 +134,9 @@ rows, the inspector and the context menu. See the
   service starts or stops naming an inbox, the Inbox starts again from
   nothing: rows, badge, records and the Undo of a mark go, and replies
   still on their way are dropped. A scope epoch that moves alone, as NETT's
-  update stream moves it whenever it ends, only reads the rows again in
-  place.
+  update stream moves it whenever it ends, reads the rows and every record
+  again in place, since a record may have changed while the stream was
+  down.
 - **Following changes.** The API streams no notification event. The
   counts, and the listed rows while the Inbox shows, are read again when
   the Space activates, on Refresh, after the Inbox's own writes, when the

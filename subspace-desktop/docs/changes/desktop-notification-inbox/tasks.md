@@ -60,6 +60,8 @@ passed; [delivery](delivery.md) says how each was checked.
       has an inbox starts the Inbox again; a scope epoch that moves alone,
       as at each end of NETT's update stream, reads the rows again in place.
 - [x] A list read asked for before a mark landed keeps the mark.
+- [x] After a gap in the update stream every record is read again, and a
+      record that may have changed is tried again until a read of it lands.
 
 ## Fixtures, docs and evidence
 
