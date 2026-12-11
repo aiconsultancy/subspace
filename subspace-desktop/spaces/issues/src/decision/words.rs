@@ -81,18 +81,39 @@ pub(crate) fn maker(item: &DecisionListItem, universe: FleetUniverse) -> String 
         DecisionMakerType::Agent => (),
         _ => return "Maker not recorded".into(),
     }
-    let rank = match item.made_by_agent_rank {
-        Some(AgentRank::RearAdmiral) => Some(AvatarRank::RearAdmiral.title_in(universe)),
-        Some(AgentRank::Captain) => Some(AvatarRank::Captain.title_in(universe)),
-        Some(AgentRank::Crew) => Some(AvatarRank::Crew.title_in(universe)),
-        _ => None,
-    };
+    let rank = agent_rank(item).map(|rank| rank.title_in(universe));
     let name = item.made_by_agent_name.as_deref().unwrap_or("An agent");
     [Some(name), rank, item.made_by_agent_model.as_deref()]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()
         .join(" · ")
+}
+
+/// An agent maker's rank as its avatar knows it.
+fn agent_rank(item: &DecisionListItem) -> Option<AvatarRank> {
+    match item.made_by_agent_rank? {
+        AgentRank::RearAdmiral => Some(AvatarRank::RearAdmiral),
+        AgentRank::Captain => Some(AvatarRank::Captain),
+        AgentRank::Crew => Some(AvatarRank::Crew),
+        _ => None,
+    }
+}
+
+/// The role mark beside an agent maker's name in `universe`, with the name
+/// it speaks: none for a person, nor for crew in Space, where crew read as
+/// people.
+pub(crate) fn maker_mark(
+    item: &DecisionListItem,
+    universe: FleetUniverse,
+) -> Option<(AvatarRank, String)> {
+    if item.made_by_type != DecisionMakerType::Agent {
+        return None;
+    }
+    let rank = agent_rank(item)
+        .filter(|rank| *rank != AvatarRank::Crew || universe != FleetUniverse::Space)?;
+    let name = item.made_by_agent_name.as_deref().unwrap_or("An agent");
+    Some((rank, name.to_owned()))
 }
 
 pub(crate) fn evidence(kind: DecisionEvidenceKind) -> &'static str {
@@ -154,8 +175,40 @@ pub(crate) fn retry(
 
 #[cfg(test)]
 mod tests {
-    use super::{DecisionListItem, maker, maker_short};
+    use super::{DecisionListItem, maker, maker_mark, maker_short};
     use serde_json::json;
+    use subspace_framework::dashboard::avatar::{AgentRank as AvatarRank, FleetUniverse};
+
+    #[test]
+    fn an_agent_maker_has_its_role_mark_and_crew_have_one_outside_space() {
+        let agent = |rank: &str| -> DecisionListItem {
+            serde_json::from_value(json!({
+                "id":"fixture","title":"Review","status":"proposed","decidedOn":"2026-11-10",
+                "projectId":"project","projectKey":"SUB","issues":{"items":[],"count":0},
+                "tags":[],"madeByType":"agent","madeByAgentName":"aurora-lark",
+                "madeByAgentRank":rank,"recordedByUserId":"recorder","revisionNumber":1,
+                "createdAt":"2026-11-18T10:00:00Z","updatedAt":"2026-11-18T10:00:00Z"
+            }))
+            .unwrap()
+        };
+        assert_eq!(
+            maker_mark(&agent("captain"), FleetUniverse::Space),
+            Some((AvatarRank::Captain, "aurora-lark".to_owned()))
+        );
+        assert_eq!(
+            maker(&agent("captain"), FleetUniverse::Movies),
+            "aurora-lark · actor"
+        );
+        assert_eq!(maker_mark(&agent("crew"), FleetUniverse::Space), None);
+        assert_eq!(
+            maker_mark(&agent("crew"), FleetUniverse::Business).map(|(rank, _)| rank),
+            Some(AvatarRank::Crew)
+        );
+        assert_eq!(
+            maker_mark(&agent("crew"), FleetUniverse::Movies).map(|(rank, _)| rank),
+            Some(AvatarRank::Crew)
+        );
+    }
 
     #[test]
     fn human_maker_labels_use_only_an_available_name() {

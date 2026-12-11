@@ -170,7 +170,7 @@ impl EventEmitter<DashboardEvent> for AgentsView {}
 impl Dashboard for AgentsView {
     const ID: &'static str = "agentsview";
     const TITLE: &'static str = "AgentsView";
-    const DESCRIPTION: &'static str = "Browse your fleet’s agent sessions in AgentsView";
+    const DESCRIPTION: &'static str = "Browse agent sessions in AgentsView";
     const ICON: Option<&'static str> = Some("icons/bot.svg");
     const HELP_MARKDOWN: &'static str = include_str!("../agentsview-help.md");
 

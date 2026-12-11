@@ -26,8 +26,7 @@ function heading(list, ctx, title) {
   const w = Math.max(1, ctx.W - 2 * MARGIN);
   if (ctx.universe === "business") {
     list.rrect(MARGIN, y, w, 62, 4, { fill: ["pane", 1], stroke: ["line", 1] });
-    list.rrect(MARGIN, y, 4, 62, 2, { fill: ["accent", 1] });
-    list.text(title, MARGIN + 18, y + 34, { size: 19, weight: 650, color: ["strong", 1], base: "middle", max: w - 42 });
+    list.text(title, MARGIN + 14, y + 34, { size: 19, weight: 650, color: ["strong", 1], base: "middle", max: w - 42 });
     return;
   }
   list.rrect(MARGIN, y, w, 62, 4, { fill: ["pane", 1], stroke: ["line", 1] });

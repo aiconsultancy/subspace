@@ -250,13 +250,13 @@ impl Selection {
     }
 
     fn connection_note(&self, roster_shown: bool, cx: &gpui_kit::App) -> Option<AnyElement> {
-        let (label, mut reason) = super::reason::reason(self.client_state.as_ref()?)?;
-        if roster_shown {
-            reason.push_str(if self.state.has_fetched_detail() {
-                " Showing the last available detail and current roster tasks."
-            } else {
-                " Showing the ship's roster data."
-            });
+        let universe = FleetUniverse::current(cx);
+        let (label, mut reason) = super::reason::reason(self.client_state.as_ref()?, universe)?;
+        if roster_shown && self.state.has_fetched_detail() {
+            reason.push_str(" Showing the last available detail and current roster tasks.");
+        } else if roster_shown {
+            let ship = universe.ship().one_lower;
+            reason.push_str(&format!(" Showing the {ship}'s roster data."));
         }
         Some(super::reason::view(label, reason, cx))
     }
@@ -270,15 +270,14 @@ pub(super) fn body(
     cx: &mut Context<Irc>,
 ) -> Option<AnyElement> {
     let selection = selected_on_ship(board, fleet, captain)?;
-    let (member, note, previews) = selection
-        .state
-        .shown(ship.is_some_and(|ship| ship.unavailable.is_none()));
+    let available = ship.is_some_and(|ship| ship.unavailable.is_none());
+    let (member, note, previews) = selection.state.shown(available, FleetUniverse::current(cx));
     let tokens = Tokens::current(cx);
     let back = action_button(
         "irc-crew-back",
         Intent::Quiet,
         Some(IconName::ArrowLeft),
-        FleetUniverse::current(cx).word("Back to Ship", "Back to Set", "Back to Team"),
+        format!("Back to {}", FleetUniverse::current(cx).ship().one),
     )
     .track_focus(&selection.back)
     .on_click(cx.listener(|board, _, window, cx| close(board, window, cx)));

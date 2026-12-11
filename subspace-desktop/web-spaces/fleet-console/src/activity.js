@@ -219,7 +219,7 @@ export function applyChange(turns, event) {
 
 export const ACTIVITY_MESSAGES = Object.freeze({
   reconnected: "Some changes may be missing (the stream reconnected)",
-  notCollected: "This officer's backend isn't collected yet.",
+  notCollected: "This agent's backend isn't collected yet.",
   unavailable: "Activity isn't available on this gateway.",
   polling: "Live updates aren't available here, so turns refresh every few seconds.",
 });

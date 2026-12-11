@@ -134,7 +134,7 @@ fn shortened(text: &str, max: usize) -> String {
 }
 
 /// The glyph, its tone and its name for a fleet channel's `kind`.
-fn kind_glyph(kind: &ChannelKind, universe: FleetUniverse) -> (IconName, Tone, &'static str) {
+fn kind_glyph(kind: &ChannelKind, universe: FleetUniverse) -> (IconName, Tone, String) {
     let (tone, space, movies, business) = match kind {
         ChannelKind::Ship { .. } => (
             Tone::Blue,
@@ -154,19 +154,17 @@ fn kind_glyph(kind: &ChannelKind, universe: FleetUniverse) -> (IconName, Tone, &
             (IconName::Film, "production channel"),
             (IconName::ListChecks, "engineering channel"),
         ),
-        ChannelKind::Audit => (
-            Tone::Muted,
-            (IconName::Hash, "Fleet Audit"),
-            (IconName::Hash, "Production audit"),
-            (IconName::Hash, "Engineering audit"),
-        ),
+        ChannelKind::Audit => {
+            let label = format!("{} audit", universe.fleet().one);
+            return (IconName::Hash, Tone::Muted, label);
+        }
     };
     let (icon, label) = match universe {
         FleetUniverse::Space => space,
         FleetUniverse::Movies => movies,
         FleetUniverse::Business => business,
     };
-    (icon, tone, label)
+    (icon, tone, label.to_owned())
 }
 
 impl HeaderFacts {

@@ -3,6 +3,7 @@ use chrono::{DateTime, Duration, Utc};
 use subspace_framework::contracts::issues::{
     IssuePerson, IssueProgress, IssueState, IssueSummary, PullRequestSummary, StateType,
 };
+use subspace_framework::dashboard::avatar::FleetUniverse;
 fn issue() -> IssueSummary {
     IssueSummary::new(
         "SUB-28",
@@ -31,7 +32,7 @@ fn absent_optional_data_has_no_pills_footer_or_pr_facts() {
     assert!(facts::owner(&issue).is_none());
     assert!(facts::open_prs(&PullRequestSummary::new(0, 0, 0, 0)).is_none());
     assert_eq!(
-        super::label(&issue, now()),
+        super::label(&issue, now(), Default::default()),
         "Open SUB-28 in Issues: Live issue updates, In progress"
     );
     for priority in [0, 3, 4, 5] {
@@ -50,7 +51,7 @@ fn labels_include_assignment_rank_owner_and_tracker_facts() {
         .with_progress(Some(IssueProgress::new(3, 7)))
         .with_pull_requests(Some(PullRequestSummary::new(5, 1, 0, 4)))
         .with_due_date(Some("2026-11-20"));
-    let label = super::label(&issue, now());
+    let label = super::label(&issue, now(), Default::default());
     for fact in [
         "Tracker",
         "Archived",
@@ -65,8 +66,22 @@ fn labels_include_assignment_rank_owner_and_tracker_facts() {
     }
     assert!(facts::is_agent(&issue));
     let admiral = issue.clone().with_assignee_rank(Some("rearAdmiral"));
-    assert_eq!(facts::rank(&admiral).as_deref(), Some("rear admiral"));
-    assert!(super::label(&admiral, now()).contains("assigned to rear admiral andromeda"));
+    assert_eq!(
+        facts::rank(&admiral, Default::default()).as_deref(),
+        Some("rear admiral")
+    );
+    assert!(
+        super::label(&admiral, now(), Default::default())
+            .contains("assigned to rear admiral andromeda")
+    );
+    assert!(
+        super::label(&admiral, now(), FleetUniverse::Movies)
+            .contains("assigned to director andromeda")
+    );
+    assert_eq!(
+        facts::rank(&issue, FleetUniverse::Business).as_deref(),
+        Some("tech lead")
+    );
     let same = issue.with_assignee(Some("Rosa Fixture"));
     assert!(facts::owner(&same).is_none());
 }
@@ -147,7 +162,7 @@ fn the_label_reads_latest_activity_as_relative_time() {
     let issue = issue().with_latest_activity(Some(
         subspace_framework::contracts::issues::LatestActivity::new("issue.changed", &at),
     ));
-    let label = super::label(&issue, now());
+    let label = super::label(&issue, now(), Default::default());
     assert!(label.contains("latest activity 4m ago"), "{label}");
     assert!(!label.contains(&at), "no raw timestamp: {label}");
 }

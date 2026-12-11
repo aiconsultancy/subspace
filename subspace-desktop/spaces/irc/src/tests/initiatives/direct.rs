@@ -18,7 +18,7 @@ use crate::markup::Ref;
 use crate::{Irc, view};
 
 pub(super) const SHIP: &str = "#aurora-lark";
-pub(super) const NOTICE: &str = "aurora-lark is a fleet agent. Agents talk in channels, where everyone can see: ask in #aurora-lark.";
+pub(super) const NOTICE: &str = "aurora-lark is an agent. Agents talk in channels, where everyone can see: ask in #aurora-lark.";
 
 pub(super) fn front(
     board: &Entity<Irc>,
@@ -109,7 +109,7 @@ fn a_nick_reference_to_an_agent_opens_no_private_conversation(cx: &mut TestAppCo
     assert_eq!(
         notice(cx).as_deref(),
         Some(
-            "aurora-admiral is a fleet agent. Agents talk in channels, where everyone can see: ask in #aurora-starbase."
+            "aurora-admiral is an agent. Agents talk in channels, where everyone can see: ask in #aurora-starbase."
         )
     );
 }

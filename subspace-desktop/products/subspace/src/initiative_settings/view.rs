@@ -5,6 +5,7 @@ use gpui_kit::{
 use subspace_api_client::initiative_admin::Initiative;
 use subspace_framework::dashboard::Tokens;
 use subspace_framework::dashboard::action::{Intent, action_button};
+use subspace_framework::dashboard::avatar::FleetUniverse;
 use subspace_framework::dashboard::fields::{self, InputRole};
 use subspace_framework::lucide::IconName;
 
@@ -135,7 +136,10 @@ impl Page {
                     .min_w_0()
                     .gap_1()
                     .child(div().child(initiative.name.clone()))
-                    .child(fields::note(tokens, fleet_summary(initiative, catalogue))),
+                    .child(fields::note(
+                        tokens,
+                        fleet_summary(initiative, catalogue, FleetUniverse::current(cx)),
+                    )),
             )
             .child(
                 action_button(
@@ -231,10 +235,14 @@ impl Page {
     }
 }
 
-fn fleet_summary(initiative: &Initiative, catalogue: &Catalogue) -> String {
+fn fleet_summary(
+    initiative: &Initiative,
+    catalogue: &Catalogue,
+    universe: FleetUniverse,
+) -> String {
     let effective = initiative.effective_fleets();
     if effective.is_empty() {
-        "No fleets assigned".into()
+        super::words::none_assigned(universe)
     } else {
         let names = catalogue.fleet_names(effective);
         if initiative.assigned_fleets().is_empty() {

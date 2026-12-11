@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use subspace_client_irc::COMMANDS;
 use subspace_framework::contracts::issues::IssueScope;
+use subspace_framework::dashboard::avatar::FleetUniverse;
 
 use super::parse::{Name, Typed, typed};
 use super::plan::{AgentChoice, Answer, Facts, Known, Plan, Who, plan};
@@ -55,6 +56,7 @@ fn facts() -> Facts {
         ship: Some("Lark".into()),
         agents: vec![lark(), ouzel()],
         tracker: Some(("subspace-api".into(), "http://127.0.0.1:9".into())),
+        universe: FleetUniverse::Space,
     }
 }
 
@@ -120,6 +122,16 @@ fn checks_refuse_before_anything_is_written() {
     assert!(refused("/assign SUB-1").contains("isn't an issue in this tracker"));
     assert!(refused("/assign NAV-99").contains("isn't in the tracker"));
     assert!(refused("/assign NAV-2 to mira").contains("isn't one of this fleet's agents"));
+    let movies = Facts {
+        universe: FleetUniverse::Movies,
+        ..facts()
+    };
+    let stranger = typed("/assign NAV-2 to mira").unwrap();
+    assert!(
+        plan(&stranger, &movies)
+            .unwrap_err()
+            .contains("isn't one of this production's agents")
+    );
     assert!(refused("/assign NAV-2 for aurora-lark").starts_with("Use /assign"));
     assert!(refused("/ready NAV-7").contains("assigned to Wren"));
     assert!(refused("/ready NAV-2 maybe").starts_with("Use /ready"));
@@ -198,6 +210,28 @@ fn completion_offers_the_commands_then_issues_then_whom() {
     assert_eq!(labels(suggest("/assign m", 9, &completion())), ["MAP-"]);
     let whom = labels(suggest("/assign NAV-2 t", 15, &completion()));
     assert_eq!(whom, ["to aurora-lark", "to aurora-ouzel", "to me"]);
+    let notes = |facts: Facts| {
+        let completion = crate::compose::suggest::Facts::default().tracking(Some(facts));
+        suggest("/assign NAV-2 t", 15, &completion)
+            .unwrap()
+            .choices
+            .into_iter()
+            .map(|choice| choice.item.spoken_label().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        notes(facts()),
+        [
+            "to aurora-lark, This ship's captain",
+            "to aurora-ouzel, An agent",
+            "to me, You"
+        ]
+    );
+    let business = Facts {
+        universe: FleetUniverse::Business,
+        ..facts()
+    };
+    assert_eq!(notes(business)[0], "to aurora-lark, This team's tech lead");
     assert_eq!(
         labels(suggest("/ready NAV-2 ", 13, &completion()))[1],
         "off"

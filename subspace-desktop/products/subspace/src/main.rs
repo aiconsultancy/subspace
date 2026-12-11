@@ -53,9 +53,16 @@ const SETTINGS_EXTENSIONS: &[subspace_framework::shell::SettingsExtension] = &[
         subspace_framework::lucide::IconName::Ship,
         subspace_client_fleet::settings::create,
     )
+    .named_by(fleets_page_name)
     .in_product_group("Subspace", subspace_settings_connected),
     initiative_settings::registration(),
 ];
+
+/// The Fleets page's title and glyph in the fleet universe the person chose.
+fn fleets_page_name(cx: &gpui_kit::App) -> (&'static str, subspace_framework::lucide::IconName) {
+    let universe = subspace_framework::dashboard::avatar::FleetUniverse::current(cx);
+    (universe.fleet().many, universe.fleet_glyph())
+}
 
 fn main() -> ExitCode {
     if let Some(name) = option_env!("SUBSPACE_BUILD_DATA_NAME")

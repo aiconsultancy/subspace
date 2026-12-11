@@ -15,6 +15,7 @@ pub mod builtin;
 #[cfg(any(target_os = "macos", all(windows, feature = "agentsview")))]
 mod fleet_picker;
 pub mod fleet_sites;
+mod fleet_words;
 pub mod install;
 pub mod manager;
 mod manifest;
@@ -43,6 +44,7 @@ use gpui_kit::{
 #[cfg(target_os = "macos")]
 use subspace_api_client::initiatives::Catalog;
 use subspace_framework::core::config::web_boards::{WebBoard as WebBoardConfig, WebBoardSource};
+use subspace_framework::dashboard::avatar::FleetUniverse;
 use subspace_framework::dashboard::{
     Dashboard, DashboardEvent, DashboardHandle, KeyHelp, Tokens, contracts, feedback, workspace,
 };
@@ -461,13 +463,12 @@ impl WebBoard {
     fn body(&self, cx: &mut Context<Self>) -> AnyElement {
         let tokens = Tokens::current(cx);
         if let Some(service) = self.fleet_site.filter(|_| self.start.url.is_empty()) {
+            let universe = FleetUniverse::current(cx);
             let hint = match service {
-                fleet_sites::Service::OfficerCode => "No OpenCode ships are configured.",
+                fleet_sites::Service::OfficerCode => fleet_words::no_service(universe, true),
                 fleet_sites::Service::AgentsView
                 | fleet_sites::Service::CliProxyApi
-                | fleet_sites::Service::Previews => {
-                    "Select an initiative whose fleet offers this service."
-                }
+                | fleet_sites::Service::Previews => fleet_words::no_service(universe, false),
             };
             return feedback::empty(
                 &tokens,

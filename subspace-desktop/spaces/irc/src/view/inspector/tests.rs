@@ -8,11 +8,12 @@ use subspace_framework::contracts::github::PullRequestStatus;
 use subspace_framework::contracts::issues::{IssueState, StateType};
 
 use super::play::{Answer, Mark, PlayLine};
-use super::reason::{SETTINGS, WAITING, reason};
+use super::reason::{reason, settings, waiting};
 use super::ship::{age, figures, subtitle, work};
 use super::{InspectorTab, Subject, tabs};
 use crate::fleet::ChannelKind;
 use crate::live::tests::{NOW, lark};
+use subspace_framework::dashboard::avatar::FleetUniverse;
 
 #[test]
 fn all_fleet_channels_have_their_subject_thread_and_people() {
@@ -42,6 +43,16 @@ fn all_fleet_channels_have_their_subject_thread_and_people() {
             [label, "Thread", "People, 7"]
         );
     }
+    assert_eq!(labels(tabs(&ship, None, FleetUniverse::Movies))[0], "Set");
+    let audit = Subject::of(&ChannelKind::Audit);
+    assert_eq!(
+        labels(tabs(&audit, None, FleetUniverse::Business))[0],
+        "Engineering group audit"
+    );
+    assert_eq!(
+        labels(tabs(&starbase, None, FleetUniverse::Movies))[0],
+        "Studio"
+    );
     assert_eq!(
         tabs(&ship, None, Default::default()).len(),
         subspace_framework::dashboard::workspace::INSPECTOR_MAX_TABS,
@@ -70,7 +81,7 @@ fn every_state_that_is_not_live_has_its_reason_in_the_client_s_words() {
         FleetState::Followed(Link::Unreachable),
     ];
     for state in states {
-        let (title, sentence) = reason(&state).unwrap();
+        let (title, sentence) = reason(&state, FleetUniverse::Space).unwrap();
         assert_eq!(title, state.label(), "{state:?}");
         if let Some(help) = state.help() {
             assert!(sentence.starts_with(help), "{state:?}: {sentence}");
@@ -79,15 +90,29 @@ fn every_state_that_is_not_live_has_its_reason_in_the_client_s_words() {
             state,
             FleetState::NoToken | FleetState::AddressChanged { .. }
         );
-        assert_eq!(sentence.ends_with(SETTINGS), points, "{state:?}");
+        let settings = settings(FleetUniverse::Space);
+        assert_eq!(sentence.ends_with(&settings), points, "{state:?}");
     }
-    assert_eq!(reason(&FleetState::Ready).unwrap().1, WAITING);
+    let space = FleetUniverse::Space;
+    assert_eq!(reason(&FleetState::Ready, space).unwrap().1, waiting(space));
     assert_eq!(
-        reason(&FleetState::Checking).unwrap().1,
+        reason(&FleetState::Checking, space).unwrap().1,
         "Reading the fleet's saved token."
     );
-    assert_eq!(reason(&FleetState::Followed(Link::Live)), None);
-    assert_eq!(reason(&FleetState::Followed(Link::Polling)), None);
+    assert_eq!(reason(&FleetState::Followed(Link::Live), space), None);
+    assert_eq!(reason(&FleetState::Followed(Link::Polling), space), None);
+    assert_eq!(
+        reason(&FleetState::Checking, FleetUniverse::Movies)
+            .unwrap()
+            .1,
+        "Reading the production's saved token."
+    );
+    assert!(
+        reason(&FleetState::NoToken, FleetUniverse::Business)
+            .unwrap()
+            .1
+            .ends_with("Open Settings › Engineering groups to do it.")
+    );
 }
 
 #[test]
@@ -185,21 +210,34 @@ fn a_reference_in_play_says_its_state_once_answered() {
 fn a_live_fleet_with_no_current_overview_never_says_not_listed() {
     use super::reason::{FIRST, KEPT, NOT_LISTED, unshown};
     use crate::live::FleetLive;
+    let space = FleetUniverse::Space;
+    let title = |fleet: Option<&FleetLive>| unshown(fleet, space).0;
     let live = FleetState::Followed(Link::Live);
     let first = FleetLive::new(live.clone(), None);
-    assert_eq!(unshown(Some(&first)), FIRST, "before the first overview");
+    assert_eq!(title(Some(&first)), FIRST, "before the first overview");
     let mut kept = crate::live::tests::snapshot();
     kept.overview.as_mut().unwrap().overview_stale = true;
     let kept = FleetLive::new(live.clone(), Some(&kept));
-    assert_eq!(unshown(Some(&kept)), KEPT, "data kept, not current");
+    assert_eq!(title(Some(&kept)), KEPT, "data kept, not current");
     let current = FleetLive::new(live, Some(&crate::live::tests::snapshot()));
     assert!(current.ship("aurora-ghost").is_none());
     assert_eq!(
-        unshown(Some(&current)),
-        NOT_LISTED,
+        unshown(Some(&current), space),
+        (
+            NOT_LISTED,
+            "The fleet's Fleet API does not list this ship.".to_owned()
+        ),
         "a current overview without it"
     );
-    assert_eq!(unshown(None), FIRST);
+    assert_eq!(
+        unshown(Some(&current), FleetUniverse::Movies).1,
+        "The production's Fleet API does not list this set."
+    );
+    assert_eq!(
+        unshown(Some(&current), FleetUniverse::Business).1,
+        "The engineering group's Fleet API does not list this team."
+    );
+    assert_eq!(title(None), FIRST);
 }
 
 #[test]

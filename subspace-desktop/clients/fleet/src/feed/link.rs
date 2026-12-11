@@ -44,7 +44,7 @@ impl Link {
                 "Stargate refused this network. Reach it over your private network: Tailscale, a Cloudflare Tunnel, or an SSH tunnel.",
             ),
             Self::Unreachable => Some(
-                "Cannot reach this address. Check that the fleet VM is running and your private network is up.",
+                "Cannot reach this address. Check that the Stargate VM is running and your private network is up.",
             ),
             _ => None,
         }

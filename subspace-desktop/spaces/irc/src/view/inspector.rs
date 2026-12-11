@@ -88,12 +88,14 @@ impl Subject {
     }
 
     /// The subject tab's label.
-    pub(crate) fn label(&self, universe: FleetUniverse) -> &'static str {
+    pub(crate) fn label(&self, universe: FleetUniverse) -> String {
         match self {
-            Self::Ship { .. } => universe.word("Ship", "Set", "Team"),
-            Self::Starbase => universe.word("Starbase", "Studio", "Office"),
-            Self::Command => universe.word("Command", "Production", "Engineering"),
-            Self::Audit => universe.word("Fleet audit", "Production audit", "Engineering audit"),
+            Self::Ship { .. } => universe.ship().one.to_owned(),
+            Self::Starbase => universe.starbase().to_owned(),
+            Self::Command => universe
+                .word("Command", "Production", "Engineering")
+                .to_owned(),
+            Self::Audit => format!("{} audit", universe.fleet().one),
         }
     }
 }

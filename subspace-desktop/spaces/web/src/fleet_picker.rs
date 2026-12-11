@@ -8,13 +8,13 @@ use gpui_kit::{
     IntoElement as _, Subscription, WeakEntity, Window,
 };
 use subspace_api_client::{initiatives::Catalog, signed_in_generation};
+use subspace_framework::dashboard::avatar::FleetUniverse;
 use subspace_framework::dashboard::{
     PaletteCommand,
     action::menu_button,
     anchored,
     toolbar_label::{self, ToolbarLabel},
 };
-use subspace_framework::lucide::IconName;
 
 use crate::fleet_sites::{FleetSite, Service};
 
@@ -117,16 +117,17 @@ pub(crate) fn button<Board: 'static>(
         catalogue.selected()?.fleet_id.as_deref(),
     )?;
     let fleet = &choices[active];
-    let label = format!("Fleet: {}", fleet.name);
+    let universe = FleetUniverse::current(cx);
+    let label = crate::fleet_words::fleet_named(universe, &fleet.name);
     if choices.len() == 1 {
         let label = ToolbarLabel {
-            icon: Some(IconName::Ship.into()),
+            icon: Some(universe.fleet_glyph().into()),
             accessible: label.into(),
             text: fleet.name.clone().into(),
         };
         return Some(toolbar_label::label("operator-fleet", label, cx).into_any_element());
     }
-    let button = menu_button("operator-fleet", IconName::Ship, label, false);
+    let button = menu_button("operator-fleet", universe.fleet_glyph(), label, false);
     let owner = cx.weak_entity();
     Some(
         anchored::dropdown_menu(button, move |menu, window, cx| {
@@ -158,13 +159,15 @@ pub(crate) fn commands(service: Service, cx: &App) -> Vec<PaletteCommand> {
     let Some(selected) = Picks::selected(service, catalogue, cx) else {
         return Vec::new();
     };
+    let universe = FleetUniverse::current(cx);
     service
         .operator_choices(catalogue)
         .into_iter()
         .filter(|fleet| fleet.id != selected.id)
         .map(|fleet| {
             let context = context.clone();
-            PaletteCommand::callback(format!("Switch to fleet {}", fleet.name), move |_, cx| {
+            let label = crate::fleet_words::switch_to(universe, None, &fleet.name);
+            PaletteCommand::callback(label, move |_, cx| {
                 pick(service, &context, &fleet.id, cx);
             })
         })

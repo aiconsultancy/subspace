@@ -2,6 +2,7 @@
 //! records them.
 
 use subspace_client_irc::{ConnectionStatus, Event, Member};
+use subspace_framework::dashboard::avatar::FleetUniverse;
 
 use super::super::activity::spoken;
 use super::super::{Activity, Presence, row_key};
@@ -84,17 +85,17 @@ fn the_dot_names_its_captain_and_its_tooltip_says_what_is_at_work() {
         crew: None,
     };
     assert!(working.is_working());
-    assert_eq!(working.label(), "aurora-lark: working");
-    assert_eq!(working.tooltip(), "Reviewing NAV-7");
+    assert_eq!(working.label(Default::default()), "aurora-lark: working");
+    assert_eq!(working.tooltip(Default::default()), "Reviewing NAV-7");
     let idle = Activity {
         working: Vec::new(),
         ..working.clone()
     };
     assert!(!idle.is_working());
-    assert_eq!(idle.label(), "aurora-lark: idle");
-    assert_eq!(idle.tooltip(), "aurora-lark: idle");
+    assert_eq!(idle.label(Default::default()), "aurora-lark: idle");
+    assert_eq!(idle.tooltip(Default::default()), "aurora-lark: idle");
     assert_eq!(
-        spoken("lark, 1 unread", Some(&working.label())),
+        spoken("lark, 1 unread", Some(&working.label(Default::default()))),
         "lark, 1 unread, aurora-lark: working"
     );
     assert_eq!(spoken("lark", None), "lark");
@@ -154,9 +155,9 @@ fn with_live_data_a_ship_s_dot_follows_its_crew_and_names_who_works_on_what() {
     let live = lives(FleetState::Followed(Link::Live));
     let dot = lark_dot(&state, &live).unwrap();
     assert!(dot.is_working());
-    assert_eq!(dot.label(), "aurora-lark: 3 crew working");
+    assert_eq!(dot.label(Default::default()), "aurora-lark: 3 crew working");
     assert_eq!(
-        dot.tooltip(),
+        dot.tooltip(Default::default()),
         "3 crew working\n\
          Wren · Cancel tile decodes that leave the viewport (NAV-7)\n\
          Quill · Tab from a chart marker to the burn summary (NAV-11)\n\
@@ -169,17 +170,25 @@ fn with_live_data_a_ship_s_dot_follows_its_crew_and_names_who_works_on_what() {
         .get(&row_key(&channel("#aurora-ouzel")))
         .unwrap();
     assert_eq!(
-        (ouzel.is_working(), ouzel.tooltip().as_str()),
-        (true, "1 crew working")
+        (
+            ouzel.is_working(),
+            ouzel.tooltip(Default::default()).as_str()
+        ),
+        (true, "1 crew member working")
+    );
+    assert_eq!(ouzel.tooltip(FleetUniverse::Movies), "1 runner working");
+    assert_eq!(
+        dot.label(FleetUniverse::Business),
+        "aurora-lark: 3 engineers working"
     );
     // Not live: the captain's vouched status, as before.
     let down = lives(FleetState::Followed(Link::Unreachable));
     let dot = lark_dot(&state, &down).unwrap();
     assert_eq!(
-        (dot.is_working(), dot.tooltip().as_str()),
+        (dot.is_working(), dot.tooltip(Default::default()).as_str()),
         (true, "Reviewing NAV-7")
     );
-    assert_eq!(dot.label(), "aurora-lark: working");
+    assert_eq!(dot.label(Default::default()), "aurora-lark: working");
     let dot = lark_dot(&state, &Default::default()).unwrap();
     assert_eq!(dot.crew, None, "no fleet followed");
 }
@@ -199,8 +208,16 @@ fn with_live_data_and_no_crew_at_work_the_dot_is_a_ring_whatever_the_captain_say
     let members = [signed("aurora-lark")];
     let dot = super::super::activity::ship("aurora-lark", &statuses, &members, Some(&ship));
     assert!(!dot.is_working());
-    assert_eq!(dot.label(), "aurora-lark: no crew working");
-    assert_eq!(dot.tooltip(), "No crew working");
+    assert_eq!(
+        dot.label(Default::default()),
+        "aurora-lark: no crew working"
+    );
+    assert_eq!(dot.tooltip(Default::default()), "No crew working");
+    assert_eq!(
+        dot.label(FleetUniverse::Movies),
+        "aurora-lark: no runners working"
+    );
+    assert_eq!(dot.tooltip(FleetUniverse::Business), "No engineers working");
     // A ship whose crew the API does not count falls back to the captain.
     let uncounted = crate::live::ShipLive { crew: None, ..ship };
     let dot = super::super::activity::ship("aurora-lark", &statuses, &members, Some(&uncounted));

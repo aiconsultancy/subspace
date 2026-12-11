@@ -5,14 +5,21 @@
 
 import { describeTestError, describeTestSuccess, fleetForm, validateFleetForm } from "./fleet-panel.js";
 import { MAX_LOCAL_FLEETS, newFleetId, packToken, tokenKey } from "./fleet-store.js";
+import { lower, wordsFor } from "./universe.js";
 
 const TEST_TIMEOUT_MS = 10_000;
-const STORE_ERRORS = {
-  newer: "A newer Fleet Console saved this list; update it to change fleets here.",
-  full: `Fleet Console keeps up to ${MAX_LOCAL_FLEETS} fleets added here. Remove one to add another.`,
-  invalid: "Fleet Console could not keep this fleet in its list.",
-  unavailable: "This web view would not keep the fleet list. Check that site data is allowed.",
-};
+/** Why the fleet list was not saved, by store status, in `universe`'s words. */
+export function storeError(status, universe) {
+  const words = wordsFor(universe);
+  const [fleet, fleets] = [lower(words.fleet), lower(words.fleets)];
+  const errors = {
+    newer: `A newer Fleet Console saved this list; update it to change ${fleets} here.`,
+    full: `Fleet Console keeps up to ${MAX_LOCAL_FLEETS} ${fleets} added here. Remove one to add another.`,
+    invalid: `Fleet Console could not keep this ${fleet} in its list.`,
+    unavailable: `This web view would not keep the ${fleet} list. Check that site data is allowed.`,
+  };
+  return errors[status] ?? errors.unavailable;
+}
 const ADDRESS_CHANGED = "The address changed: paste the token for the new address. A saved token is only sent to the address it was saved for.";
 
 /**
@@ -26,11 +33,13 @@ const ADDRESS_CHANGED = "The address changed: paste the token for the new addres
  * @param {(endpoint, token, signal) => Promise<object>} deps.readFleet  GET /api/v1/fleet
  * @param {(change) => void} deps.onChanged             {added|edited|removed, id, name}
  * @param {() => void} deps.onClose
+ * @param {() => string} [deps.universe]               the fleet universe
  */
 export function createFleetForm(deps) {
   let open = null;
 
   const $ = (id) => deps.inspector.querySelector(`#${id}`);
+  const universe = () => deps.universe?.() ?? "space";
   const values = () => ({ name: $("fleet-name")?.value ?? "", endpoint: $("fleet-endpoint")?.value ?? "", token: $("fleet-token")?.value ?? "" });
   const entryOf = (id) => deps.entries().find((entry) => entry.id === id) ?? null;
   const others = (id) => deps.entries().filter((entry) => entry.id !== id).map((entry) => entry.endpoint);
@@ -61,7 +70,7 @@ export function createFleetForm(deps) {
   function check(forTest) {
     const editing = open.mode === "edit";
     const typed = values();
-    const result = validateFleetForm(forTest ? { ...typed, name: typed.name || "untitled" } : typed, { editing, existing: others(open.id) });
+    const result = validateFleetForm(forTest ? { ...typed, name: typed.name || "untitled" } : typed, { editing, existing: others(open.id), universe: universe() });
     showErrors(result.errors);
     return result.value;
   }
@@ -90,7 +99,7 @@ export function createFleetForm(deps) {
     try {
       const signal = typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(TEST_TIMEOUT_MS) : undefined;
       const fleet = await deps.readFleet(value.endpoint, token, signal);
-      status(describeTestSuccess(fleet), "ok");
+      status(describeTestSuccess(fleet, universe()), "ok");
     } catch (error) {
       status(describeTestError(error, value.endpoint), "error");
     }
@@ -104,7 +113,7 @@ export function createFleetForm(deps) {
     }
     const editing = open.mode === "edit";
     if (!editing && deps.store.load().length >= MAX_LOCAL_FLEETS) {
-      status(`Fleet Console keeps up to ${MAX_LOCAL_FLEETS} fleets added here. Remove one to add another.`, "error");
+      status(storeError("full", universe()), "error");
       return;
     }
     const value = check(false);
@@ -132,7 +141,7 @@ export function createFleetForm(deps) {
     if (!deps.store.save(list)) {
       // Put the secret back as it was: no token for a new fleet, the earlier one for an edit.
       if (value.token) await bridge.setSecret(tokenKey(id), previous?.token ? packToken(previous.endpoint, previous.token) : null).catch(() => {});
-      status(STORE_ERRORS[deps.store.status] ?? STORE_ERRORS.unavailable, "error");
+      status(storeError(deps.store.status, universe()), "error");
       return;
     }
     open = null;
@@ -147,7 +156,7 @@ export function createFleetForm(deps) {
     open(mode, id = null) {
       const entry = id ? entryOf(id) : null;
       open = { mode, id };
-      deps.write(fleetForm({ mode, entry, blocker: mode === "settings" ? null : deps.blocker(), universe: deps.universe?.() }));
+      deps.write(fleetForm({ mode, entry, blocker: mode === "settings" ? null : deps.blocker(), universe: universe() }));
       const form = $("fleet-form");
       form?.addEventListener("submit", (event) => {
         event.preventDefault();

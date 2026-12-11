@@ -8,7 +8,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div,
 };
 use subspace_framework::contracts::issues::{IssueSummary, ResolutionState};
-use subspace_framework::dashboard::avatar::AgentIcons;
+use subspace_framework::dashboard::avatar::{AgentIcons, FleetUniverse};
 use subspace_framework::dashboard::{Tokens, action::card_button, reference_card};
 
 /// The tile for issue `identifier` under `entry`, the message that keeps
@@ -98,7 +98,7 @@ fn chip(entry: &Entry, summary: &IssueSummary, context: &RowContext, cx: &App) -
     let icons = AgentIcons::current(cx);
     let button = card_button(
         SharedString::from(format!("{id}:open")),
-        tile::label(summary, now),
+        tile::label(summary, now, FleetUniverse::current(cx)),
         tile::tile(summary, (now, icons), &tokens, cx),
     )
     .min_w_0()

@@ -133,7 +133,7 @@ test("task hover cards preserve formatting and keep long tasks brief", async () 
     assert.match(html, /<ul><li><strong>Check<\/strong> the <code>relay-status<\/code> output\.<\/li><li>Keep the <em>pilot<\/em> online\.<\/li><\/ul>/);
     assert.match(html, /&lt;img/);
     assert.doesNotMatch(html, /<img|End of the task|task-disclosure/);
-    assert.match(html, /Full task in crew details/);
+    assert.match(html, /Full task in the agent's details/);
   }
   assert.match(tooltip(m, { kind: "ctx", ref: { project: "Relay" } }), /No task/);
 });

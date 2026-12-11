@@ -57,7 +57,7 @@ fn a_missing_crew_route_shows_neutral_capped_roster_notes(cx: &mut TestAppContex
     );
     assert!(
         copy_note("irc-crew-note", cx)
-            .starts_with("Crew detail is unavailable. Showing the ship's roster data.")
+            .starts_with("Crew member detail is unavailable. Showing the ship's roster data.")
     );
 }
 

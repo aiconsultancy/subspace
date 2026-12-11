@@ -2,6 +2,7 @@
 
 mod edits;
 mod view;
+mod words;
 
 use gpui_kit::component::input::InputState;
 use gpui_kit::{

@@ -12,26 +12,25 @@ use subspace_framework::dashboard::{
 use subspace_framework::lucide::IconName;
 
 use super::{AgentsView, State};
-use crate::{fleet_picker, fleet_sites::Service};
+use crate::{fleet_picker, fleet_sites::Service, fleet_words};
+use subspace_framework::dashboard::avatar::FleetUniverse;
 
 impl Render for AgentsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = Tokens::current(cx);
+        let (connect, key_note) = fleet_words::agentsview_setup(FleetUniverse::current(cx));
         let body = match &self.state {
             State::Setup => feedback::configuration(
                 &tokens,
                 Self::ID,
-                "Connect to your fleet",
+                connect,
                 "Select an initiative with AgentsView or enter its address in Settings.",
             )
             .into_any_element(),
-            State::KeyRequired => feedback::configuration(
-                &tokens,
-                Self::ID,
-                "Set an AgentsView API key",
-                "Your fleet requires a valid API key. Set it in Settings to open AgentsView.",
-            )
-            .into_any_element(),
+            State::KeyRequired => {
+                feedback::configuration(&tokens, Self::ID, "Set an AgentsView API key", key_note)
+                    .into_any_element()
+            }
             State::Opening { .. } => feedback::skeleton(&tokens).into_any_element(),
             State::Connected(page) => self
                 .mirror

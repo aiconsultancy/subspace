@@ -5,6 +5,7 @@
 //! whose first word is `<nick>:`, so the request's status line tracks it.
 
 use subspace_client_irc::{BufferKey, Command, Target};
+use subspace_framework::dashboard::avatar::FleetUniverse;
 
 use crate::fleet::Roster;
 
@@ -21,6 +22,20 @@ pub(crate) enum Asked {
     Send(Command),
     /// Why nothing was sent; the draft stays.
     Refused(&'static str),
+    /// Nothing was sent because the channel has no agent to ask; the draft
+    /// stays and [`nowhere`] says where `/ask` works.
+    Nowhere,
+}
+
+/// Where `/ask` works, in `universe`'s words: *a ship's channel or its
+/// fleet's Starbase*.
+pub(crate) fn nowhere(universe: FleetUniverse) -> String {
+    format!(
+        "/ask works in a {}'s channel or its {}'s {}.",
+        universe.ship().one_lower,
+        universe.fleet().one_lower,
+        universe.starbase()
+    )
 }
 
 /// The agent `/ask` addresses in `buffer`, when it is a ship's channel or
@@ -42,9 +57,7 @@ pub(crate) fn description(agent: &str) -> String {
 pub(crate) fn ask(text: &str, buffer: &BufferKey, roster: &Roster) -> Option<Asked> {
     let rest = argument(text)?;
     let Some(agent) = agent(roster, buffer) else {
-        return Some(Asked::Refused(
-            "/ask works in a ship's channel or its fleet's Starbase.",
-        ));
+        return Some(Asked::Nowhere);
     };
     if rest.is_empty() {
         return Some(Asked::Refused("Type what to ask after /ask."));
@@ -88,7 +101,7 @@ fn argument(text: &str) -> Option<&str> {
 mod tests {
     use subspace_client_irc::{COMMANDS, Command};
 
-    use super::{Asked, NAME, ask};
+    use super::{Asked, FleetUniverse, NAME, ask};
     use crate::fixtures::{channel, query};
     use crate::fleet::Roster;
     use crate::fleet::tests::{agent, fleet_with};
@@ -167,10 +180,10 @@ mod tests {
             serde_json::json!({"starbaseChannel": "#aurora-starbase"}),
         );
         let roster = Roster::new([&aurora]);
-        assert!(matches!(
+        assert_eq!(
             ask("/ask anything", &channel("#aurora-starbase"), &roster),
-            Some(Asked::Refused(_))
-        ));
+            Some(Asked::Nowhere)
+        );
     }
 
     #[test]
@@ -181,11 +194,20 @@ mod tests {
             channel("#lounge"),
             query("mira"),
         ] {
-            assert!(matches!(
-                ask("/ask anything", &buffer, &roster),
-                Some(Asked::Refused(_))
-            ));
+            assert_eq!(ask("/ask anything", &buffer, &roster), Some(Asked::Nowhere));
         }
+        assert_eq!(
+            super::nowhere(FleetUniverse::Space),
+            "/ask works in a ship's channel or its fleet's Starbase."
+        );
+        assert_eq!(
+            super::nowhere(FleetUniverse::Movies),
+            "/ask works in a set's channel or its production's Studio."
+        );
+        assert_eq!(
+            super::nowhere(FleetUniverse::Business),
+            "/ask works in a team's channel or its engineering group's Office."
+        );
         assert_eq!(
             ask("/ask ", &channel("#aurora-lark"), &roster),
             Some(Asked::Refused("Type what to ask after /ask."))

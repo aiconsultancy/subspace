@@ -3,7 +3,7 @@
 //! them without a window.
 
 use subspace_api_client::model::{DecisionDetail, DecisionListItem, DecisionStatus, Project};
-use subspace_framework::dashboard::avatar::FleetUniverse;
+use subspace_framework::dashboard::avatar::{AgentRank as AvatarRank, FleetUniverse};
 use subspace_framework::dashboard::dates;
 
 use crate::words::{self, People};
@@ -38,8 +38,13 @@ pub(crate) struct Peek {
     /// Decided on, made by, recorded by and project always; tags when there
     /// are any.
     pub(crate) facts: Vec<(&'static str, String)>,
+    /// The agent maker's role mark and name, for the `Made by` fact.
+    pub(crate) maker: Option<(AvatarRank, String)>,
     pub(crate) relations: Relations,
 }
+
+/// The fact that names who made the decision.
+pub(crate) const MADE_BY: &str = "Made by";
 
 /// What the decision supersedes, what supersedes it, its linked issues and
 /// its evidence: the parts the list read and the detail share.
@@ -62,7 +67,7 @@ pub(crate) fn peek(
 ) -> Peek {
     let mut facts = vec![
         ("Decided on", words::decided_long(item)),
-        ("Made by", words::maker_full(item, people, universe)),
+        (MADE_BY, words::maker_full(item, people, universe)),
         (
             "Recorded by",
             words::recorder_id(&item.recorded_by_user_id, people),
@@ -74,6 +79,7 @@ pub(crate) fn peek(
         status: item.status,
         title: item.title.clone(),
         facts,
+        maker: words::maker_mark(item, universe),
         relations: relations(item),
     }
 }
@@ -89,7 +95,7 @@ pub(crate) fn facts(
     let mut facts = vec![
         ("Status", words::status(detail.status).to_owned()),
         ("Decided on", words::decided_long(detail)),
-        ("Made by", words::maker_full(detail, people, universe)),
+        (MADE_BY, words::maker_full(detail, people, universe)),
         ("Recorded by", words::recorder(&detail.recorded_by)),
     ];
     facts.extend(stamp(

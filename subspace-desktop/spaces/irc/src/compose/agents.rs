@@ -75,11 +75,11 @@ impl AgentNotice {
     /// The notice's one plain sentence.
     pub(crate) fn words(&self) -> String {
         let place = self.channel.as_deref().map_or_else(
-            || "in its fleet's channels".to_owned(),
+            || "in its channels".to_owned(),
             |channel| format!("in {channel}"),
         );
         format!(
-            "{} is a fleet agent. Agents talk in channels, where everyone can see: ask {place}.",
+            "{} is an agent. Agents talk in channels, where everyone can see: ask {place}.",
             self.nick
         )
     }
@@ -262,7 +262,7 @@ mod tests {
         assert_eq!(
             lark.as_ref().map(AgentNotice::words).as_deref(),
             Some(
-                "Aurora-Lark is a fleet agent. Agents talk in channels, where everyone can see: ask in #aurora-lark."
+                "Aurora-Lark is an agent. Agents talk in channels, where everyone can see: ask in #aurora-lark."
             )
         );
         let admiral = AgentNotice::refusing(&roster, "aurora-admiral", unlisted);
@@ -290,7 +290,7 @@ mod tests {
         assert_eq!(
             odd.as_ref().map(AgentNotice::words).as_deref(),
             Some(
-                "odd-admiral is a fleet agent. Agents talk in channels, where everyone can see: ask in its fleet's channels."
+                "odd-admiral is an agent. Agents talk in channels, where everyone can see: ask in its channels."
             )
         );
         assert!(odd.is_some_and(|notice| !notice.go), "nowhere to go");
