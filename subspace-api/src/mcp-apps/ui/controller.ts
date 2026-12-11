@@ -307,7 +307,7 @@ export class Controller {
       return;
     }
     const frame = this.frame;
-    if (!frame || this.state.pending) return;
+    if (!frame || this.state.pending || frame.loadingMore) return;
     const query = firstPageQuery(frame.envelope.query);
     this.set({ pending: "refresh" });
     const parsed = await this.latest(showTool, query);
@@ -330,10 +330,10 @@ export class Controller {
     }
   }
 
-  /** Append the next page of a list. */
+  /** Append the next page of a list. A page load and a Refresh wait for each other. */
   async nextPage() {
     const frame = this.frame;
-    if (!frame || frame.loadingMore || !this.canCallTools()) return;
+    if (!frame || frame.loadingMore || this.state.pending || !this.canCallTools()) return;
     const page = listPage(frame.envelope);
     if (!page?.nextCursor) return;
     const query = nextPageQuery(frame.envelope.query, page.nextCursor);

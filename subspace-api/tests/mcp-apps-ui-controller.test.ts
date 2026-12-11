@@ -163,6 +163,26 @@ describe("navigation", () => {
     expect(pageOf(controller).items).toHaveLength(4);
   });
 
+  test("a page load and a Refresh wait for each other", async () => {
+    const { host, controller } = setup({ view: "decisions", filters: {} });
+    const releaseRefresh = host.hold(showTool);
+    const refreshing = controller.refresh();
+    await controller.nextPage();
+    expect(host.calls).toHaveLength(1);
+    releaseRefresh();
+    await refreshing;
+    expect(pageOf(controller).items).toHaveLength(4);
+
+    const releasePage = host.hold(showTool);
+    const paging = controller.nextPage();
+    await controller.refresh();
+    expect(host.calls).toHaveLength(2);
+    releasePage();
+    await paging;
+    expect(pageOf(controller).items).toHaveLength(8);
+    expect(frame(controller).loadingMore).toBe(false);
+  });
+
   test("keeps the content on screen when a refresh fails", async () => {
     const { host, controller } = setup({ view: "issue", issue: "NAV-12" });
     host.next = new Error("offline");

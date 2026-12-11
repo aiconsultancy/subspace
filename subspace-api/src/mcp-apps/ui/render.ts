@@ -106,14 +106,18 @@ function frameMessages(frame: Frame) {
   ];
 }
 
-/** Refresh is off while a Refresh or an answer is on its way, whose result is the newer read. */
+/**
+ * Refresh is off while a Refresh or an answer is on its way, whose result is the newer read, and
+ * while a page loads, which extends the list on screen.
+ */
 function refreshButton(state: State, ctx: RenderContext) {
   if (!ctx.controller.canCallTools()) return null;
   const refreshing = state.pending === "refresh";
+  const loadingMore = state.screen.kind === "frame" && state.screen.frame.loadingMore;
   return button(refreshing ? "Refreshing…" : "Refresh", () => void ctx.controller.refresh(), {
     key: "refresh",
     quiet: true,
-    disabled: state.pending !== null,
+    disabled: state.pending !== null || loadingMore,
     busy: refreshing,
   });
 }
@@ -237,6 +241,7 @@ function listHeader(
   );
 }
 
+/** Show more is off while a page loads, and while a Refresh or an answer is on its way. */
 function moreButton(frame: Frame, page: Page<unknown>, ctx: RenderContext) {
   if (!page.nextCursor || !ctx.controller.canCallTools()) return null;
   return h(
@@ -245,7 +250,7 @@ function moreButton(frame: Frame, page: Page<unknown>, ctx: RenderContext) {
     button(frame.loadingMore ? "Loading…" : "Show more", () => void ctx.controller.nextPage(), {
       key: "more",
       quiet: true,
-      disabled: frame.loadingMore,
+      disabled: frame.loadingMore || ctx.controller.state.pending !== null,
       busy: frame.loadingMore,
     }),
   );
