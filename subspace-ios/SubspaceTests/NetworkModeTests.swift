@@ -1053,6 +1053,36 @@ final class NetworkModeTests: XCTestCase {
     }
 
     @MainActor
+    func testNodeChangeDeferredByACancelledRefreshIsReconciled() async {
+        let api = RouteTarget.api(URL(string: "https://api.example.com")!)
+        let node = StreamingStartNode()
+        await node.holdStart()
+        let controller = NetworkController(
+            store: UserDefaultsNetworkModeStore(defaults: defaults, key: "mode"),
+            embeddedNode: node,
+            prober: CountingProber(outcome: .unreachable(.connect)),
+            pathMonitor: FakeNetworkPathMonitor(),
+            targetsProvider: { [api] }
+        )
+        // The launch refresh fails its probe and starts the node, which publishes .joining.
+        let launch = Task { await controller.start() }
+        await node.waitUntilStarting()
+
+        // Choosing Existing network cancels it; the replacement finishes while start() still runs.
+        await controller.selectMode(.existingNetwork)
+        XCTAssertEqual(controller.requestedMode, .existingNetwork)
+
+        // start() then publishes .joined, and the cancelled launch refresh is the last to finish.
+        await node.finishStart()
+        await launch.value
+        await settle()
+
+        XCTAssertEqual(controller.nodeState, .joined)
+        XCTAssertEqual(controller.routes[api], .existingNetwork)
+        controller.stopMonitoring()
+    }
+
+    @MainActor
     func testLateCancelledRefreshDoesNotDropItsReplacement() async throws {
         let api = RouteTarget.api(URL(string: "https://api.example.com")!)
         let node = FakeEmbeddedNode(initialJoined: true)
@@ -1140,6 +1170,9 @@ private actor StreamingStartNode: EmbeddedNode {
     private(set) var startCount = 0
     private var state = EmbeddedNodeState.notJoined
     private var observers: [AsyncStream<EmbeddedNodeSnapshot>.Continuation] = []
+    private var holdsStart = false
+    private var starting: CheckedContinuation<Void, Never>?
+    private var startWaiter: CheckedContinuation<Void, Never>?
 
     func snapshot() -> EmbeddedNodeSnapshot {
         EmbeddedNodeSnapshot(
@@ -1160,9 +1193,35 @@ private actor StreamingStartNode: EmbeddedNode {
         guard state != .joined else { return }
         state = .joining
         publish()
-        try? await Task.sleep(for: .milliseconds(100))
+        if holdsStart {
+            holdsStart = false
+            await withCheckedContinuation { cont in
+                starting = cont
+                let pending = startWaiter
+                startWaiter = nil
+                pending?.resume()
+            }
+        } else {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
         state = .joined
         publish()
+    }
+
+    /// Makes the next `start()` wait after publishing `.joining` until `finishStart()`.
+    func holdStart() {
+        holdsStart = true
+    }
+
+    func waitUntilStarting() async {
+        if starting != nil { return }
+        await withCheckedContinuation { startWaiter = $0 }
+    }
+
+    func finishStart() {
+        let pending = starting
+        starting = nil
+        pending?.resume()
     }
 
     /// The node stops without telling observers, as after the app was suspended.

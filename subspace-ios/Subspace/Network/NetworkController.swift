@@ -128,10 +128,14 @@ final class NetworkController: NetworkServiceProtocol {
         await replaceRefresh()
     }
 
-    private func reconcileNodeChanges() async {
-        guard nodeChangedDuringRefresh, refreshesRunning == 0, !Task.isCancelled else { return }
+    /// Runs when any refresh finishes, cancelled or not: the last one to finish may be a cancelled
+    /// refresh, and the change must not wait for an unrelated event.
+    private func reconcileNodeChanges() {
+        guard nodeChangedDuringRefresh, refreshesRunning == 0 else { return }
         nodeChangedDuringRefresh = false
-        await handleNodeChange()
+        Task { [weak self] in
+            await self?.handleNodeChange()
+        }
     }
 
     func refresh() async {
@@ -147,12 +151,13 @@ final class NetworkController: NetworkServiceProtocol {
         generation &+= 1
         let expectedGeneration = generation
         refreshTask?.cancel()
+        // Count the refresh before it is spawned, so a node change in between is deferred to it.
+        refreshesRunning += 1
         let task = Task { [weak self] in
             guard let self else { return }
-            self.refreshesRunning += 1
             await self.performRefresh(expectedGeneration: expectedGeneration)
             self.refreshesRunning -= 1
-            await self.reconcileNodeChanges()
+            self.reconcileNodeChanges()
         }
         refreshTask = task
         await task.value
