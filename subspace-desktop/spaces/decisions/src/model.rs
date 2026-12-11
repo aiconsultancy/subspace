@@ -15,7 +15,10 @@ const PROJECT_PREFIX: &str = "project:";
 /// The stored value of every project.
 const ALL_PROJECTS: &str = "all";
 
-/// A navigator view: every decision, or the decisions in one status.
+/// A navigator view: every decision, or the decisions in one status. The
+/// default is All, so a default [`Choice`] narrows nothing, as
+/// [`Choice::narrows`] measures; the list opens on Proposed and Me instead
+/// when nothing is saved (`board::saved_choice`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum View {
     #[default]

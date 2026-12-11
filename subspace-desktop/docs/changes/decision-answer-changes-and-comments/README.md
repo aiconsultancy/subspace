@@ -8,10 +8,21 @@ The Issues comment editors gain the same @mention completion.
   `canChangeAnswer`, the inspector offers **Change answer**. The dialog
   lists each other option, the other outcome and **Reopen as proposed**,
   leaving out the current answer. It asks for the option's notes and a
-  reason, and sends `PUT /decisions/:id/answer` with the version shown and,
-  when the decision has one, the approval rule's version. A 409 keeps the
-  choice and reason, shows the current record and offers **Use current
-  version** unless the answer itself changed elsewhere.
+  reason, and sends `PUT /decisions/:id/answer` with the version shown.
+  A document or design approval moves only between approved and changes
+  requested: **Request changes** from approved, with a required **What
+  needs to change** separate from the reason (`status: rejected`,
+  `selectedOptionId: request-changes`, `revisionNotes`); **Approve
+  document** or **Approve design** from changes requested; and **Reopen as
+  proposed**. No approval rule version is sent: an answered decision's
+  `approvalProgress.ruleVersion` is the rule it was first answered under,
+  and the API checks the current approval itself. A 409 keeps the choice
+  and reason and reads the decision again. When the decision changed, the
+  dialog shows the current record and offers **Use current version**
+  unless the answer itself changed elsewhere; when it did not, the refusal
+  was about the answer (an approval's document is no longer current, or a
+  design has no ready screenshot), and the dialog says so and keeps the
+  answer for another try.
 - **Answer changes.** The page lists `answerChanges` newest first: from and
   to, the reason, any new notes, who changed it and when.
 - **Comments.** Root comments oldest first, 50 a page with **Load more
@@ -20,50 +31,77 @@ The Issues comment editors gain the same @mention completion.
   once. Delete asks first and leaves a tombstone. A conflict keeps the text,
   reads the comments again and saves over the version the person now sees;
   any other refusal keeps the text and says why. Editing is for the author;
-  deleting for the author or an organisation administrator. A server
-  without decision comments (404 on the first read) shows no section.
-- **Mentions.** The shared `MentionCompletion` in
-  `subspace_api_client::mentions::completion` wraps a framework `Composer`.
-  Typing `@` offers the project's members (`GET /projects/:id/members`), or
-  the organisation's people and agents (`GET /users`) when the roster is
-  refused or empty, ranked by prefix, word prefix, then substring. Up, Down,
-  Enter, Tab and Escape drive the list; choosing inserts
-  `@[Name](member:<id>)`, which the issue Markdown preparation, now in the
-  API client crate so both Spaces share it, renders as the person's name.
+  deleting for the author or an organisation administrator. In an archived
+  project the comments show but nothing can be posted, replied to, edited
+  or deleted. A server without decision comments (404 on the first read)
+  shows no section.
+- **Drafts.** The new comment, each open reply and each open edit keep
+  their own draft, by comment, so opening another reply or edit keeps the
+  first. Escape or **Leave editor** in the new comment moves focus out and
+  keeps the text, as in Issues. Each decision keeps its drafts while the
+  person browses other decisions; signing out drops them.
+- **Mentions.** The Framework's `composer::mention::MentionCompletion`
+  wraps a `Composer` (see the Framework's change record, *Comment thread
+  and mentions*). Typing `@` offers the active people and agents who can
+  see the decision's or issue's project (`GET /users?project=<id>`, read
+  once per project), ranked by prefix, word prefix, then substring. Up,
+  Down, Enter, Tab and Escape drive the list; choosing inserts
+  `@[Name](member:<id>)`, the markup `subspace_api_client::mentions` hands
+  the Framework, which the issue Markdown preparation, now in the API
+  client crate so both Spaces share it, renders as the person's name.
+- **One comment row.** Both Spaces draw a comment, its byline and its
+  replies with the Framework's `comment_thread::CommentRow`, so a thread
+  looks the same in Issues and Decisions.
 - **Default view.** With no saved view the list opens on **Proposed**.
 - **Wrapping.** An evidence reference that is a web address wraps within
   its column instead of shortening to an ellipsis.
 
 ## Live updates
 
-The Decisions Space has no live stream (the Issues hub's stream covers
-Issues projects only), so it does not handle `decisionChanged`. Comments
-are read again with the page on Refresh or `r`, after the Space's own
+While a decision's page is open, the Space follows its project's update
+stream (`GET /updates?project=<id>`) for the signed-in account through
+`Client::follow_decisions`, which reads `decisionChanged` into a typed
+`DecisionChanged` (`decisionId`, `projectId`, `identifier`, `action`,
+`actorType`). A `comment.*` action on the open decision reads its comments
+again; any other action on it, and a stream that resumes after a drop,
+read the page and its comments again. Either way the page keeps what it
+shows until the new read lands, and drafts stay. Hints for other decisions
+are ignored. The stream closes when the page closes or the account
+changes, and reconnects with the same back-off as the Issues hub. Comments
+are also read again with the page on Refresh or `r`, after the Space's own
 writes, on reopening the decision, and when the Space is shown again with
 comments read over a minute before.
 
 ## Tests
 
 - `subspace-api-client`: answer-change decoding and request bodies, reason
-  and notes validation, a 409 with no replay, comment reads (with the
-  `actualAuthor` alias), writes and versions, refusal mapping, the roster
-  then people fallback, and the mention query and ranking.
-- `subspace-decisions-board`: the answer choices, the Change answer flow
-  through a conflict and Use current version, the button's absence without
-  `canChangeAnswer`, the Answer changes section, comment threads and
-  tombstones, posting, an edit conflict, delete confirmation, replies, a
-  reload that keeps drafts, an unsupported server, mention completion, the
-  default view, and narrow-window layout tests for long values.
+  and notes validation, an approval's changes request with no rule
+  version, a 409 with no replay, comment reads, writes and versions,
+  refusal mapping, mention candidates from `GET /users?project=`, the
+  typed `decisionChanged` record, and the follower forwarding hints,
+  resuming after a drop and stopping when refused.
+- `subspace-decisions-board`: the answer choices, including an approval's;
+  Request changes with what needs to change; a refused approval on an
+  unchanged decision; the Change answer flow through a conflict and Use
+  current version; the button's absence without `canChangeAnswer`; the
+  Answer changes section; comment threads and tombstones, posting, an edit
+  conflict that keeps the editor's text, delete confirmation, replies, a
+  reload that keeps drafts, Escape keeping the new comment, a reply and an
+  edit open together, drafts kept while browsing, an archived project, live
+  refresh, an unsupported server, mention completion from the project's
+  people, the default view, and narrow-window layout tests for long values,
+  including an evidence address.
 - `subspace-issues-board`: mention completion in the comment editor against
-  the offline fixture.
+  the offline fixture, reading the issue's project's people.
 - `scripts/test-subspace-api-test-server.py`: the fixture's answer change
   and comments.
 
 ## Evidence
 
 Captured from the loopback fixture in Twilight Two. The fixture gives the
-accepted decision **Use one review queue** an answer change,
-`canChangeAnswer` and three comments
+accepted decision **Use one review queue** an answer change from rejected,
+`canChangeAnswer` and three comments whose mentions carry the API's
+`canRead` and `notMember` statuses
 (`scripts/subspace_api_fixture_decision_comments.py`).
 
 - [Answer changes, comments and an open thread](evidence/answer-changes-and-comments.png)

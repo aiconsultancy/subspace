@@ -26,7 +26,7 @@ Issues crate.
 | `navigator`, `toolbar`, `menus`, `lanes`, `inspector`, `page/view`, `render` | The workspace: navigator, tab strip and toolbar, the row lanes, the inspector and the reading column. |
 | `open_issue` | The `issues@1/current-scope` request that opens a linked issue. |
 | `author` | The decision forms, review writes, Change answer and field suggestions. |
-| `comments` | The page's comments: reads and paging, versioned writes, the composers with @mention completion, and the section's rows. Tests replace its `Service` with fixture answers. |
+| `comments` | The page's comments: reads and paging, versioned writes, drafts kept per comment and per decision, the composers with @mention completion, live refresh from the project's update stream, and the section's rows on the Framework's `CommentRow`. Tests replace its `Service` with fixture answers. |
 
 ## Reads
 
@@ -128,21 +128,33 @@ Decisions.
 
 `GET /decisions/:id` carries `canChangeAnswer` and `answerChanges`. Change
 answer sends `PUT /decisions/:id/answer` with the decision's version, the
-new status, the option, any notes, the approval rule's version when there is
-one, and the reason; a 409 keeps the dialog's choice and reason. The page
-lists `answerChanges` newest first.
+new status, the option, any notes and the reason. A document or design
+approval moves between approved and changes requested: **Request changes**
+sends `selectedOptionId: request-changes` with the required `revisionNotes`,
+and **Approve document** or **Approve design** sends the approve option. No
+approval rule version is sent, since an answered decision shows the rule it
+was first answered under. A 409 keeps the dialog's choice and reason and
+reads the decision again: a changed decision offers Use current version, an
+unchanged one says the API refused the answer itself. The page lists
+`answerChanges` newest first.
 
 Comments read `GET /decisions/:id/comments` (50 roots a page, oldest first)
 once the page shows, and `GET /decisions/:id/comments/:root/replies` when a
 thread opens. Posts, edits (`PUT`) and deletes (`POST …/delete`) send the
 version shown and are attempted once. A 404 on the first read hides the
-section, for servers without decision comments. The Space has no live
-stream: comments are read again with the page on Refresh, after the Space's
-own writes, and when the Space is shown again with comments read over a
-minute before. @mention completion reads `GET /projects/:id/members`, and
-the organisation's people when the roster is refused or empty, through
-`Client::mention_candidates`; the shared `MentionCompletion` is the same one
-the Issues comment editors use.
+section, for servers without decision comments. Nothing can be written in an
+archived project. The new comment, each reply and each edit keep their own
+draft, and each decision keeps its drafts while the person browses others.
+While a page is open, the Space follows its project's update stream
+(`GET /updates?project=<id>`): a `decisionChanged` hint for the open
+decision reads its comments again, or the page and comments for any other
+action, keeping what shows until the read lands. Comments are also read
+again with the page on Refresh, after the Space's own writes, and when the
+Space is shown again with comments read over a minute before. @mention
+completion reads `GET /users?project=<id>`, the active people who can see the
+project, through `Client::mention_candidates`; the Framework's
+`MentionCompletion` and `CommentRow` are the same ones the Issues comment
+editors and timeline use.
 
 ## Stored choices and privacy
 
@@ -150,7 +162,8 @@ the Issues comment editors use.
 `decisions.navigator` and `decisions.inspector`. Without a saved view the
 list opens on Proposed. The tag and the search are not kept. Decision content stays in memory: the Space has no agent tools,
 chat context (`agent_context` is empty and row menus leave chat out),
-full-text index, notifications, background updates or cache.
+full-text index, notifications or cache. It follows the update stream only
+while a decision's page is open, and keeps nothing it hears.
 
 ## Fixtures and tests
 

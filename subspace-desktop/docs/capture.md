@@ -327,9 +327,10 @@ Use `CAPTURE_DECISION_SCENARIO=answer-notes` to select a required-notes option
 on the fictional search decision, check its note field and confirm the answer.
 The same fixture supplies two people for the project's human approver picker.
 In every scenario, **Use one review queue** (`D-00002-SUB`) offers **Change
-answer** and has one answer change and three comments, one with a reply and
-a mention. The fixture keeps its comments as they are: comment writes answer
-405.
+answer** and has one answer change, from rejected to accepted, and three
+comments: one with a reply that mentions a member (`canRead`), and one that
+mentions someone who has left (`notMember`). The fixture keeps its comments as
+they are: comment writes answer 405.
 
 
 ## Move fixture
