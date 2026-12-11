@@ -223,7 +223,7 @@ class ReviewPrSnapshot(unittest.TestCase):
             "notes/Code.PNG": b"fn main() {}\n",  # unchanged, so left out by its name alone
             "notes.txt": b"hello\n",
             "big.bin": b"\x00" * 10_000_001,
-        }, links={"link": "real.png"})
+        }, links={"link": "real.png", "manual.pdf": "docs/real.pdf"})
         self.commit({
             "added.png": self.PNG + b"added",
             "fonts/mono.TTF": b"\x00\x01\x00\x00changed",
@@ -242,6 +242,8 @@ class ReviewPrSnapshot(unittest.TestCase):
         self.assertEqual(read("notes.txt"), b"hello\n")
         self.assertEqual(read("link"), b"symbolic link to: real.png")
         self.assertFalse((tree / "link").is_symlink())
+        # An unchanged link with a media name still shows its target.
+        self.assertEqual(read("manual.pdf"), b"symbolic link to: docs/real.pdf")
 
     def test_left_out_media_does_not_count_towards_the_cap(self):
         head = self.commit({"a.txt": b"a" * 600, "image.png": b"\x00" * 50_000})

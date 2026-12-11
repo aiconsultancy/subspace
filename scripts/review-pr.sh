@@ -179,9 +179,9 @@ diff_bytes="$(wc -c < "$review/in/pr.diff" | tr -d ' ')"
 # 5. The snapshot, straight from committed blobs. Symbolic links become plain
 #    files naming their target; paths that collide on a case-insensitive
 #    filesystem stop the review. Files over 10 MB, and images, PDFs and fonts
-#    (the media step 2 names) that the pull request does not change, become
-#    one-line placeholders without being read. Every blob read is written,
-#    and what is written may total at most 300 MB.
+#    (the media step 2 names, but not symbolic links) that the pull request
+#    does not change, become one-line placeholders without being read. Every
+#    blob read is written, and what is written may total at most 300 MB.
 python3 -I - "$head" "$base" "$review/tree" "$review/repo.git" "$media" <<'EOF' || die "could not build the snapshot"
 import os, re, subprocess, sys, unicodedata
 head, base, root, gitdir, media = sys.argv[1:]
@@ -212,7 +212,7 @@ batch = subprocess.Popen(["git", "cat-file", "--batch"], stdin=subprocess.PIPE, 
 for mode, oid, size, rel, is_changed in blobs:
     if size > MAX_BLOB:
         data, mode = b"(file larger than 10 MB, not included in the snapshot)", b"100644"
-    elif not is_changed and media.search(rel):
+    elif mode != b"120000" and not is_changed and media.search(rel):
         data, mode = b"(unchanged image, PDF or font, not included in the snapshot)", b"100644"
     else:
         batch.stdin.write(oid + b"\n"); batch.stdin.flush()
