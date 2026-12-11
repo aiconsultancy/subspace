@@ -516,7 +516,19 @@ public final class IssueDetailViewModel {
                     reloaded = try await service.readIssue(id: issueId)
                 } catch let error as IssueServiceError {
                     if routeRevocation(error) { return }
-                    reloaded = nil
+                    guard generation == accessGeneration else { return }
+                    switch error {
+                    case .failure(.forbidden):
+                        invalidateAccess(failure: .forbidden)
+                        onAccessLost?(.forbidden)
+                        return
+                    case .failure(.notFound), .notFound:
+                        invalidateAccess(failure: .notFound)
+                        onAccessLost?(.notFound)
+                        return
+                    default:
+                        reloaded = nil
+                    }
                 } catch {
                     reloaded = nil
                 }

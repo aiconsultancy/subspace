@@ -1574,4 +1574,27 @@ final class IssuesTests: XCTestCase {
         XCTAssertNil(viewModel.selectedIssueID)
         XCTAssertEqual(detailVM.status, .failed(.forbidden))
     }
+
+    func testStaleVersionReloadForbiddenEvictsDetailAndNotifiesList() async {
+        let service = FakeIssuesService.sample()
+        let viewModel = IssuesListViewModel(service: service, tab: .active)
+        await viewModel.load()
+        viewModel.selectedIssueID = "issue-sub-101"
+
+        let detailVM = viewModel.detailViewModel(for: "issue-sub-101")
+        await detailVM.load()
+        detailVM.beginEditing()
+        detailVM.draftTitle = "Local edit"
+
+        service.setNextWriteError(.staleVersion(latest: nil))
+        service.setNextReadFailure(.forbidden)
+        let saved = await detailVM.saveEdits()
+
+        XCTAssertFalse(saved)
+        XCTAssertNil(detailVM.detail)
+        XCTAssertEqual(detailVM.status, .failed(.forbidden))
+        XCTAssertNil(viewModel.cachedDetail(for: "issue-sub-101"))
+        XCTAssertFalse(viewModel.allLoadedItems.contains { $0.id == "issue-sub-101" })
+        XCTAssertNil(viewModel.selectedIssueID)
+    }
 }
