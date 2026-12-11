@@ -7,9 +7,11 @@ pub(crate) mod view;
 use crate::Issues;
 use editor::{Editor, make_composer};
 use gpui_kit::component::input::InputEvent;
-use gpui_kit::{AnyWindowHandle, App, Context, FocusHandle, Window};
+use gpui_kit::{AnyWindowHandle, App, AppContext as _, Context, Entity, FocusHandle, Window};
 use std::collections::HashMap;
+use std::sync::Arc;
 use subspace_api_client::hub::{CommentState, HubSnapshot, ScopeGeneration};
+use subspace_api_client::mentions::completion::{MentionCompletion, MentionPeople};
 use subspace_framework::dashboard::composer::ComposerEvent;
 
 pub(crate) struct AuthoringView {
@@ -22,6 +24,8 @@ pub(crate) struct AuthoringView {
     discarding: Option<Option<String>>,
     intake_busy: bool,
     intake_error: Option<String>,
+    /// The issue's project people, for @mention completion in every editor.
+    people: Entity<MentionPeople>,
 }
 
 impl AuthoringView {
@@ -35,7 +39,7 @@ impl AuthoringView {
         self.intake_error = None;
         self.intake_busy = false;
     }
-    pub(crate) fn new(window: &Window) -> Self {
+    pub(crate) fn new(window: &Window, cx: &mut App) -> Self {
         Self {
             window: window.window_handle(),
             scope: None,
@@ -46,7 +50,17 @@ impl AuthoringView {
             discarding: None,
             intake_busy: false,
             intake_error: None,
+            people: cx.new(|_| MentionPeople::default()),
         }
+    }
+
+    /// The root editor's text and the names its mention list shows.
+    #[cfg(test)]
+    pub(crate) fn root_mentions(&self, cx: &App) -> Option<(String, Vec<String>)> {
+        let editor = self.root.as_ref()?;
+        let text = editor.entity.read(cx).text(cx);
+        let shown = editor.view.read(cx).shown().map(str::to_owned).collect();
+        Some((text, shown))
     }
 
     fn editor(&self, parent: Option<&str>) -> Option<&Editor> {
@@ -107,12 +121,16 @@ impl Issues {
             .as_ref()
             .and_then(|hub| hub.comment_draft(&issue, parent.as_deref()));
         let entity = make_composer(parent.is_some(), draft.as_ref(), window, cx);
+        self.follow_mention_people(cx);
+        let people = self.authoring.people.clone();
+        let view = cx.new(|cx| MentionCompletion::new(entity.clone(), people, window, cx));
         self.install_comment_attachments(&entity, parent.clone(), cx);
         let images = self.subscribe_comment_images(&entity, parent.clone(), cx);
         let typing = self.subscribe_comment_text(&entity, parent.clone(), cx);
         let sending = self.subscribe_comment_submit(&entity, parent.clone(), window, cx);
         Editor {
             entity,
+            view,
             parent,
             notice_focus: cx.focus_handle(),
             state: draft
@@ -121,6 +139,28 @@ impl Issues {
             confirmation: draft.as_ref().map_or(0, |d| d.confirmation()),
             _subscriptions: vec![typing, sending, images],
         }
+    }
+
+    /// Points mention completion at the open issue's project, read under
+    /// the hub's current account and organisation.
+    fn follow_mention_people(&self, cx: &mut Context<Self>) {
+        let Some(hub) = self.hub.clone() else {
+            return;
+        };
+        let Some(project) = hub
+            .snapshot()
+            .issue()
+            .and_then(|issue| issue.detail())
+            .map(|issue| issue.fields.project_id.clone())
+        else {
+            return;
+        };
+        let scope = hub.issue_write_scope();
+        let key = format!("{:?}:{project}", self.authoring.scope);
+        let read = Arc::new(move || hub.mention_candidates(scope.as_ref()?, &project).ok());
+        self.authoring
+            .people
+            .update(cx, |people, cx| people.set_source(&key, read, cx));
     }
 
     fn subscribe_comment_text(

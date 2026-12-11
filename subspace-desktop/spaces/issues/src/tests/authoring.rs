@@ -239,3 +239,47 @@ fn click_composer_action(
     render(cx);
     cx.update(|window, cx| window.click(id, cx));
 }
+
+/// The root editor's typed text and the names its mention list shows.
+fn mention_state(
+    board: &Entity<crate::Issues>,
+    cx: &mut VisualTestContext,
+) -> (String, Vec<String>) {
+    cx.update(|_, cx| board.read(cx).authoring.root_mentions(cx).unwrap())
+}
+
+#[gpui_kit::test]
+fn typing_at_offers_the_project_s_members_and_inserts_a_mention(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let fixture = super::offline::offline_with(|request| {
+        if request.path.contains("/members") {
+            let roster = serde_json::json!({"version": 1, "nextCursor": null, "items": [
+                {"userId": "user-sam", "displayName": "Sam", "role": "contributor"},
+                {"userId": "user-alex", "displayName": "Alex", "role": "viewer"},
+            ]});
+            return Some((200, roster.to_string()));
+        }
+        None
+    });
+    let (board, cx) = open_first(&fixture, cx);
+    open_composer(&board, cx);
+    cx.update(|window, cx| {
+        board.update(cx, |board, cx| board.focus_comment(None, window, cx));
+        window.input("Thanks @sa", cx);
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while mention_state(&board, cx).1.is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no people were offered"
+        );
+        render(cx);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(mention_state(&board, cx).1, ["Sam"]);
+    cx.update(|window, cx| window.press("enter", cx));
+    render(cx);
+    let (text, shown) = mention_state(&board, cx);
+    assert_eq!(text, "Thanks @[Sam](member:user-sam) ");
+    assert!(shown.is_empty(), "the list closes once a person is chosen");
+}
