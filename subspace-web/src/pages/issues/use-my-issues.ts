@@ -8,7 +8,11 @@ import {
 } from "@/integrations/issues/access.ts";
 import { useIssueCounts } from "@/integrations/issues/queries.ts";
 import { myIssuesTabs } from "./my-issues-tabs.ts";
-import { myIssuesFilterFields, myIssuesQuery } from "./query.ts";
+import {
+  applicableFilters,
+  myIssuesFilterFields,
+  myIssuesQuery,
+} from "./query.ts";
 import {
   liveProjectKeys,
   useProjectDirectory,
@@ -60,6 +64,7 @@ export function useMyIssues(
     setFirstTab(firstTabWithIssues(counts));
 
   const tab = urlTab ?? firstTab;
+  const fields = myIssuesFilterFields(tab);
 
   const list = useIssueListView(
     tab === null ? null : myIssuesQuery(tab, filters),
@@ -76,7 +81,9 @@ export function useMyIssues(
 
   return {
     tab,
-    fields: myIssuesFilterFields(tab),
+    fields,
+    applied: applicableFilters(filters, fields),
+    ownerProjects: projects.map((project) => project.key),
     counts: counts.map((count) =>
       count.isError ? null : (count.data ?? null),
     ),

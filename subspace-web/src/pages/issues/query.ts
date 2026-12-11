@@ -72,35 +72,41 @@ export function myIssuesFilterFields(tab: MyIssuesTab | null): FilterFields {
   return { assignee: false, owner: tab !== "owned" };
 }
 
+/**
+ * The filters as a list applies them: those it does not offer are blank.
+ * Pages decide this once, and everything after reads the result.
+ */
+export function applicableFilters(
+  filters: IssueFilters,
+  fields: FilterFields,
+): IssueFilters {
+  return {
+    ...filters,
+    assignee: fields.assignee ? filters.assignee : "",
+    owner: fields.owner ? filters.owner : "",
+  };
+}
+
 /** The API's search takes up to 200 characters. */
 export const maxSearchLength = 200;
 
-/**
- * How many filters (not the search) the list applies, for the Filters
- * button's badge. A filter the list does not offer is not counted.
- */
-export function activeFilterCount(
-  filters: IssueFilters,
-  fields: FilterFields = allFilterFields,
-) {
+/** How many filters (not the search) apply, for the Filters button's badge. */
+export function activeFilterCount(filters: IssueFilters) {
   return [
     filters.type,
     filters.priority,
-    fields.assignee ? filters.assignee : "",
-    fields.owner ? filters.owner : "",
+    filters.assignee,
+    filters.owner,
     filters.label,
   ].filter((value) => value !== "").length;
 }
 
-/** True when a search or any filter the list offers narrows it. */
-export function isFiltered(
-  filters: IssueFilters,
-  fields: FilterFields = allFilterFields,
-) {
-  return filters.q.trim() !== "" || activeFilterCount(filters, fields) > 0;
+/** True when a search or any filter narrows the list. */
+export function isFiltered(filters: IssueFilters) {
+  return filters.q.trim() !== "" || activeFilterCount(filters) > 0;
 }
 
-function filterQuery(filters: IssueFilters, fields: FilterFields) {
+function filterQuery(filters: IssueFilters) {
   const query: IssueQuery = {};
   const search = filters.q.trim().slice(0, maxSearchLength);
 
@@ -110,10 +116,9 @@ function filterQuery(filters: IssueFilters, fields: FilterFields) {
 
   if (filters.priority !== "") query.priority = [filters.priority];
 
-  if (fields.assignee && filters.assignee !== "")
-    query.assignee = [filters.assignee];
+  if (filters.assignee !== "") query.assignee = [filters.assignee];
 
-  if (fields.owner && filters.owner !== "") query.owner = [filters.owner];
+  if (filters.owner !== "") query.owner = [filters.owner];
 
   if (filters.label !== "") query.label = [filters.label];
 
@@ -129,7 +134,7 @@ export function myIssuesQuery(
   filters: IssueFilters,
 ): IssueQuery {
   const query: IssueQuery = {
-    ...filterQuery(filters, myIssuesFilterFields(tab)),
+    ...filterQuery(applicableFilters(filters, myIssuesFilterFields(tab))),
     order: "priority",
   };
 
@@ -147,7 +152,7 @@ export function projectIssuesQuery(
   filters: IssueFilters,
 ): IssueQuery {
   const query: IssueQuery = {
-    ...filterQuery(filters, allFilterFields),
+    ...filterQuery(filters),
     project: projectKey,
     order: view === "backlog" ? "manual" : "priority",
   };

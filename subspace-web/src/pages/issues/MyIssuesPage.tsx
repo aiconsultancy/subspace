@@ -58,6 +58,8 @@ export function MyIssuesPage() {
           }
           searchPlaceholder="Search issues"
           fields={page.fields}
+          applied={page.applied}
+          ownerProjects={page.ownerProjects}
           what="list"
           loadingLabel="Loading your issues"
           skeletonRows={6}

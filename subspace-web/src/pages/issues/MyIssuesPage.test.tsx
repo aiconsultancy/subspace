@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 
 import { server } from "@/test/msw-server.ts";
 import { loaded, rowKeys } from "@/test/issues.ts";
+import { directoryOfProjectOnlyMember } from "@/test/project-only-member.ts";
 import { renderApp } from "@/test/render.tsx";
 
 import type { Persona } from "@/mocks/state.ts";
@@ -149,6 +150,24 @@ describe("my issues", () => {
       ).not.toBeInTheDocument();
     });
     expect(toggle).toHaveTextContent(/^Filters$/u);
+  });
+
+  it("offers the people of every project the person reads as owners", async () => {
+    const user = userEvent.setup();
+
+    directoryOfProjectOnlyMember();
+    await myIssues("/issues/mine?tab=assigned");
+    await rowsShown();
+    await user.click(screen.getByRole("button", { name: /^Filters/u }));
+
+    const owner = screen.getByRole("combobox", { name: "Owner" });
+
+    await expect(
+      within(owner).findByRole("option", { name: "Rui Barros" }),
+    ).resolves.toBeInTheDocument();
+    expect(
+      within(owner).queryByRole("option", { name: "Ada Kim" }),
+    ).not.toBeInTheDocument();
   });
 
   it("hides sub-issues and remembers the choice", async () => {

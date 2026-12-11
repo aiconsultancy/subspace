@@ -1,5 +1,4 @@
 import { Button } from "@/components/ui/button.tsx";
-import { activeFilterCount } from "@/pages/issues/query.ts";
 
 import { FilterSelect } from "./FilterSelect.tsx";
 
@@ -51,6 +50,8 @@ export interface FiltersPanelProps {
   readonly owners: readonly Option[];
   /** The people filters this list offers. */
   readonly fields: FilterFields;
+  /** How many of the filters apply; Clear filters is off at none. */
+  readonly activeCount: number;
 }
 
 /** The toolbar's filters: type, priority, (assignee, owner,) label, and Clear filters. */
@@ -60,6 +61,7 @@ export function FiltersPanel({
   labels,
   owners,
   fields,
+  activeCount,
 }: FiltersPanelProps) {
   const labelOptions: Option[] = [
     { value: "", label: "Any label" },
@@ -119,7 +121,7 @@ export function FiltersPanel({
       <Button
         variant="ghost"
         size="sm"
-        disabled={activeFilterCount(filters, fields) === 0}
+        disabled={activeCount === 0}
         onClick={() => {
           onChange({
             ...filters,
