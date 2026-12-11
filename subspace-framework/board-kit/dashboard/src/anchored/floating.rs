@@ -19,7 +19,6 @@ pub fn floating(content: impl IntoElement) -> AnyElement {
 }
 
 /// Float suggestions under the starting edge of a focused input while the input retains focus.
-// qual:api
 pub fn floating_below(
     bounds: Bounds<Pixels>,
     gap: Pixels,

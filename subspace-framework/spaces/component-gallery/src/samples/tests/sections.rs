@@ -13,6 +13,7 @@ fn messaging_and_navigation_builders_caption_every_state(cx: &mut TestAppContext
             messaging::files::sample_targets(g, t, w, cx),
             messaging::completion_lists(g, t, w, cx),
             messaging::composers(g, t, w, cx),
+            messaging::mention_completions(g, t, w, cx),
             messaging::bubbles(g, t, w, cx),
             messaging::messages(g, t, w, cx),
             messaging::senders(g, t, w, cx),

@@ -1,6 +1,7 @@
-//! Messaging: the chat inputs, the completion list, the Markdown composer,
-//! chat bubbles and messages, the sender and member avatars, and the agent
-//! and external avatars and crew meter beside them.
+//! Messaging: the chat inputs, the completion list, the Markdown composer
+//! and its @mention completion, chat bubbles and messages, the sender and
+//! member avatars, and the agent and external avatars and crew meter beside
+//! them.
 
 use gpui_kit::component::message::{MessageAlignment, MessageContent, MessageHeader};
 use gpui_kit::component::v_flex;
@@ -11,14 +12,17 @@ use gpui_kit::{
 use subspace_dashboard::chat_input::DraftLimits;
 use subspace_dashboard::chat_input::completion::{CompletionItem, CompletionList};
 use subspace_dashboard::composer::Composer;
+use subspace_dashboard::composer::mention::MentionCompletion;
 use subspace_dashboard::{ChatInput, ChatInputEvent, Tokens, avatar, chat_bubble};
 
 use super::{Sample, bounded, sample, sized};
 
+mod discussion;
 pub(super) mod files;
 mod identity;
 use crate::ComponentGallery;
 use crate::catalog::Item;
+pub(crate) use discussion::mention_completions;
 pub(crate) use identity::{agents, crew_meters, externals};
 
 const CHAT_INPUT: &str = "board-kit/dashboard/src/chat_input.rs";
@@ -64,6 +68,13 @@ pub(crate) const ITEMS: &[Item] = &[
         source: "board-kit/dashboard/src/composer.rs",
         used_in: "Markdown comments and reviews in the PRs and Issues boards.",
         samples: composers,
+        kit: None,
+    },
+    Item {
+        name: "composer::mention::MentionCompletion",
+        source: "board-kit/dashboard/src/composer/mention.rs",
+        used_in: "@mentions in Issues and Decisions comments.",
+        samples: mention_completions,
         kit: None,
     },
     Item {
@@ -124,6 +135,7 @@ pub(crate) struct Messaging {
     pub(crate) growing: Entity<ChatInput>,
     pub(crate) completion: Entity<CompletionList>,
     pub(crate) composer: Entity<Composer>,
+    pub(crate) mention: Entity<MentionCompletion>,
     file_drop: files::Demo,
     _reply_submit: Subscription,
 }
@@ -149,6 +161,7 @@ impl Messaging {
             growing,
             completion,
             composer: cx.new(|cx| Composer::new("Comment", "Leave a fixture comment", window, cx)),
+            mention: discussion::mention_composer(window, cx),
             file_drop: files::Demo::new(window, cx),
             _reply_submit: reply_submit,
         }
