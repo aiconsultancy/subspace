@@ -122,30 +122,33 @@ impl Decisions {
         let Some(comments) = self.comments.as_mut() else {
             return;
         };
-        if comments.sending.is_some() {
+        let drafts = &mut comments.drafts;
+        if drafts.sending.is_some() {
             return;
         }
-        comments.sending = Some(origin.clone());
-        if let Some(composer) = comments.composer(&origin) {
+        drafts.sending = Some(origin.clone());
+        if let Some(composer) = drafts.composer_of(&origin) {
             composer.update(cx, |composer, cx| composer.set_busy(true, cx));
         }
         let service = self.comment_service.write.clone();
         let lease = self.lease.clone();
-        let sent = write.clone();
-        let task = cx.background_spawn(async move { service(&sent, lease.as_ref()) });
-        comments._write = Some(cx.spawn_in(window, async move |this, cx| {
+        let decision = comments.decision.clone();
+        let task = cx.background_spawn(async move { service(&write, lease.as_ref()) });
+        drafts._write = Some(cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             _ = this.update_in(cx, |this, window, cx| {
-                this.land_write(&origin, &write, result, window, cx);
+                this.land_write(&decision, &origin, result, window, cx);
             });
         }));
         cx.notify();
     }
 
+    /// A write's outcome lands in its decision's drafts, shown or put
+    /// aside, and on the page when the decision shows.
     fn land_write(
         &mut self,
+        decision: &str,
         origin: &Origin,
-        write: &Write,
         result: Result<Option<DecisionComment>, DecisionCommentError>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -153,96 +156,122 @@ impl Decisions {
         if self.follow_account(cx) {
             return;
         }
-        let decision = match write {
-            Write::Post { decision, .. }
-            | Write::Edit { decision, .. }
-            | Write::Delete { decision, .. } => decision,
-        };
-        let Some(comments) = self
-            .comments
-            .as_mut()
-            .filter(|comments| &comments.decision == decision)
-        else {
+        let Some(drafts) = self.drafts_of(decision) else {
             return;
         };
-        comments.sending = None;
-        if let Some(composer) = comments.composer(origin) {
-            composer.update(cx, |composer, cx| composer.set_busy(false, cx));
-        }
-        match result {
-            Ok(written) => self.written(origin, written, window, cx),
-            Err(error) => self.refused(origin, &error, cx),
+        drafts.landed(origin, &result, window, cx);
+        let shown = self
+            .comments
+            .as_ref()
+            .is_some_and(|comments| comments.decision == decision);
+        if shown {
+            self.show_write(origin, result, cx);
+        } else if self
+            .comment_drafts
+            .get(decision)
+            .is_some_and(|drafts| drafts.idle(cx))
+        {
+            self.comment_drafts.remove(decision);
         }
         cx.notify();
     }
 
-    fn written(
+    /// `decision`'s drafts: on the page, or put aside while it is not shown.
+    fn drafts_of(&mut self, decision: &str) -> Option<&mut super::Drafts> {
+        match self.comments.as_mut() {
+            Some(comments) if comments.decision == decision => Some(&mut comments.drafts),
+            _ => self.comment_drafts.get_mut(decision),
+        }
+    }
+
+    /// What a write's outcome changes on the page: the comment it wrote,
+    /// the comment it deleted, or a read of what changed.
+    fn show_write(
         &mut self,
         origin: &Origin,
-        written: Option<DecisionComment>,
-        window: &mut Window,
+        result: Result<Option<DecisionComment>, DecisionCommentError>,
         cx: &mut Context<Self>,
     ) {
         let Some(comments) = self.comments.as_mut() else {
             return;
         };
-        comments.notice = None;
-        let slot = match (origin, written) {
-            (Origin::Delete(id), _) => {
+        match (origin, result) {
+            (Origin::Delete(id), Ok(_)) => {
                 if let Some(known) = comments.find_mut(id) {
                     known.deleted_at = Some(chrono::Utc::now().to_rfc3339());
                     known.body.clear();
                 }
                 comments.deleting = None;
-                return;
             }
-            (Origin::Composer(slot), Some(comment)) => {
-                comments.land(slot, comment);
-                slot
+            (Origin::Composer(slot), Ok(Some(comment))) => comments.land(slot, comment),
+            // What changed, or what may have landed, shows before another try.
+            (_, Err(DecisionCommentError::Conflict | DecisionCommentError::Unconfirmed)) => {
+                self.read_comments(cx);
             }
-            (Origin::Composer(_), None) => return,
-        };
-        match slot {
-            Slot::Root => {
-                let composer = comments.drafts.root.composer.clone();
-                composer.update(cx, |composer, cx| composer.set_text("", window, cx));
-            }
-            Slot::Reply(root) => _ = comments.drafts.replies.remove(root),
-            Slot::Edit(id) => _ = comments.drafts.edits.remove(id),
+            _ => {}
+        }
+    }
+}
+
+impl super::Drafts {
+    /// The composer a write came from, while it is open.
+    fn composer_of(
+        &self,
+        origin: &Origin,
+    ) -> Option<gpui_kit::Entity<subspace_framework::dashboard::composer::Composer>> {
+        match origin {
+            Origin::Composer(slot) => self.composer(slot),
+            Origin::Delete(_) => None,
         }
     }
 
-    fn refused(&mut self, origin: &Origin, error: &DecisionCommentError, cx: &mut Context<Self>) {
-        let Some(comments) = self.comments.as_mut() else {
-            return;
+    /// The write from `origin` is done: its composer is free again, and
+    /// emptied or closed once the comment was written, or shows why not.
+    fn landed(
+        &mut self,
+        origin: &Origin,
+        result: &Result<Option<DecisionComment>, DecisionCommentError>,
+        window: &mut Window,
+        cx: &mut Context<Decisions>,
+    ) {
+        self.sending = None;
+        let composer = self.composer_of(origin);
+        if let Some(composer) = &composer {
+            composer.update(cx, |composer, cx| composer.set_busy(false, cx));
+        }
+        let error = match result {
+            Ok(written) => {
+                self.notice = None;
+                if written.is_some() {
+                    self.close(origin, window, cx);
+                }
+                return;
+            }
+            Err(error) => error,
         };
         let words = refusal_words(origin, error);
-        if let Some(composer) = comments.composer(origin) {
+        if let Some(composer) = composer {
             composer.update(cx, |composer, cx| composer.set_error(words.clone(), cx));
         }
-        comments.notice = Some((origin.clone(), words));
-        // What changed, or what may have landed, shows before another try.
-        if matches!(
-            error,
-            DecisionCommentError::Conflict | DecisionCommentError::Unconfirmed
-        ) {
-            self.read_comments(cx);
+        self.notice = Some((origin.clone(), words));
+    }
+
+    /// Empties the new comment, or closes the reply or edit, that `origin`
+    /// sent.
+    fn close(&mut self, origin: &Origin, window: &mut Window, cx: &mut Context<Decisions>) {
+        match origin {
+            Origin::Composer(Slot::Root) => {
+                let composer = self.root.composer.clone();
+                composer.update(cx, |composer, cx| composer.set_text("", window, cx));
+            }
+            Origin::Composer(Slot::Reply(root)) => _ = self.replies.remove(root),
+            Origin::Composer(Slot::Edit(id)) => _ = self.edits.remove(id),
+            Origin::Delete(_) => {}
         }
     }
 }
 
 impl super::Comments {
-    /// The composer a write came from, while it is open.
-    fn composer(
-        &self,
-        origin: &Origin,
-    ) -> Option<gpui_kit::Entity<subspace_framework::dashboard::composer::Composer>> {
-        match origin {
-            Origin::Composer(slot) => self.drafts.composer(slot),
-            Origin::Delete(_) => None,
-        }
-    }
-
     /// Puts `comment`, written from `slot`, where it shows.
     fn land(&mut self, slot: &Slot, comment: DecisionComment) {
         match slot {

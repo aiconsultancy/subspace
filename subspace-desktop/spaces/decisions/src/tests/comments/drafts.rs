@@ -1,17 +1,18 @@
 //! Drafts the person has not sent: a new comment left with Escape, a reply
-//! and an edit open at once, drafts kept while browsing other decisions,
-//! and no writing in an archived project.
+//! and an edit open at once, drafts kept while browsing other decisions, a
+//! comment sent just before leaving, and no writing in an archived project.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
-use subspace_api_client::model::DecisionDetail;
+use subspace_api_client::decision_comments::DecisionCommentError;
+use subspace_api_client::model::{DecisionComment, DecisionDetail};
 use subspace_framework::dashboard::composer::Composer;
 
 use super::writes::replying_to;
-use super::{ALEX, ME, open, page, quiet, root};
+use super::{ALEX, ME, open, page, quiet, root, writes};
 use crate::Decisions;
-use crate::comments::Service;
+use crate::comments::{Origin, Service, Slot, Write};
 use crate::load::{Lease, Leased, Reader};
 use crate::tests::{click, has, mount_with, press, render};
 
@@ -120,6 +121,78 @@ fn drafts_stay_with_their_decision_while_browsing(cx: &mut TestAppContext) {
         board.read_with(cx, |board, _| board.comment_drafts.is_empty()),
         "signing out drops every draft"
     );
+}
+
+type Answer = fn() -> Result<Option<DecisionComment>, DecisionCommentError>;
+
+/// Records each write in `sent` and answers it with `answer`.
+fn answering(sent: &Arc<Mutex<Vec<Write>>>, answer: Answer) -> Service {
+    let seen = sent.clone();
+    Service {
+        write: Arc::new(move |write, _| {
+            seen.lock().unwrap().push(write.clone());
+            answer()
+        }),
+        ..quiet()
+    }
+}
+
+/// Sends a new comment on d1 and opens d4 before the write comes back,
+/// then returns to d1.
+fn send_then_leave(board: &Entity<Decisions>, cx: &mut VisualTestContext) {
+    let composer = root_composer(board, cx);
+    cx.update(|window, cx| {
+        composer.update(cx, |composer, cx| {
+            composer.set_text("Sent on the way out", window, cx);
+        });
+        board.update(cx, |board, cx| {
+            board.submit_comment("d1", Slot::Root, "Sent on the way out", window, cx);
+            board.open_decision("d4", cx);
+        });
+    });
+    render(cx);
+    render(cx);
+    board.update(cx, |board, cx| board.open_decision("d1", cx));
+    render(cx);
+    render(cx);
+}
+
+#[gpui_kit::test]
+fn a_comment_sent_before_leaving_clears_its_draft(cx: &mut TestAppContext) {
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let (board, cx) = open(answering(&sent, || Ok(Some(root("c9", ME, 1, 0)))), cx);
+    send_then_leave(&board, cx);
+    let composer = root_composer(&board, cx);
+    assert_eq!(text(&composer, cx), "", "the posted draft is gone");
+    write(&composer, "One more", cx);
+    click(cx, "composer-submit");
+    assert_eq!(writes(&sent).len(), 2, "the composer sends again");
+}
+
+#[gpui_kit::test]
+fn a_comment_refused_after_leaving_keeps_its_text_and_says_why(cx: &mut TestAppContext) {
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let (board, cx) = open(
+        answering(&sent, || Err(DecisionCommentError::Unsupported)),
+        cx,
+    );
+    send_then_leave(&board, cx);
+    let composer = root_composer(&board, cx);
+    assert_eq!(text(&composer, cx), "Sent on the way out");
+    let refused = board.read_with(cx, |board, _| {
+        let origin = Origin::Composer(Slot::Root);
+        board
+            .comments
+            .as_ref()
+            .unwrap()
+            .notice_for(&origin)
+            .is_some()
+    });
+    assert!(refused, "the refusal shows");
+    // The refusal pushes Comment below the fold; its key sends as well.
+    write(&composer, " again", cx);
+    press(cx, "secondary-enter");
+    assert_eq!(writes(&sent).len(), 2, "the composer is free to try again");
 }
 
 #[gpui_kit::test]

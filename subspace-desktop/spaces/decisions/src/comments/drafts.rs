@@ -3,8 +3,6 @@
 //! drafts are put aside while the person browses another decision and come
 //! back with it; signing out drops them.
 
-use std::collections::HashMap;
-
 use gpui_kit::{AppContext as _, Context, Entity, Window};
 use subspace_api_client::mentions::completion::member_markup;
 use subspace_framework::dashboard::composer::mention::{MentionCompletion, MentionPeople};
@@ -65,12 +63,13 @@ impl Decisions {
     ) {
         self.leave_comments(cx);
         let drafts = self.comment_drafts.remove(&decision).unwrap_or_else(|| {
-            let root = draft(&decision, Slot::Root, &self.mention_people, window, cx);
-            Drafts {
-                root,
-                replies: HashMap::new(),
-                edits: HashMap::new(),
-            }
+            Drafts::new(draft(
+                &decision,
+                Slot::Root,
+                &self.mention_people,
+                window,
+                cx,
+            ))
         });
         self.comments = Some(Comments::new(decision, drafts));
     }
@@ -145,8 +144,8 @@ impl Decisions {
     /// Asks to confirm deleting comment `id`, or stops asking.
     pub(crate) fn ask_delete(&mut self, id: Option<&str>, cx: &mut Context<Self>) {
         if let Some(comments) = self.comments.as_mut() {
-            if matches!(comments.notice, Some((Origin::Delete(_), _))) {
-                comments.notice = None;
+            if matches!(comments.drafts.notice, Some((Origin::Delete(_), _))) {
+                comments.drafts.notice = None;
             }
             comments.deleting = id.map(str::to_owned);
             cx.notify();
@@ -171,15 +170,16 @@ impl Decisions {
             return;
         };
         let origin = Origin::Composer(slot.clone());
-        if comments.sending.as_ref() == Some(&origin) {
+        if comments.drafts.sending.as_ref() == Some(&origin) {
             return;
         }
         if comments
+            .drafts
             .notice
             .as_ref()
             .is_some_and(|(at, _)| at == &origin)
         {
-            comments.notice = None;
+            comments.drafts.notice = None;
         }
         match slot {
             Slot::Root => self.focus.focus(window, cx),

@@ -2,8 +2,9 @@
 //! its replies on demand, and composers for a new comment, replies and
 //! edits. Every write sends the version shown and is attempted once; a
 //! refused write keeps its text. @mentions complete from the project's
-//! people through the Framework's [`MentionCompletion`]. Drafts stay with
-//! their decision while the person browses others.
+//! people through the Framework's [`MentionCompletion`]. Drafts, and a
+//! write sent from them, stay with their decision while the person browses
+//! others.
 
 mod actions;
 mod delete;
@@ -79,17 +80,35 @@ pub(crate) struct Draft {
     _events: Subscription,
 }
 
-/// One decision's composers. The new comment's is always there; replies
-/// and edits are open by comment, so opening one keeps the others.
+/// One decision's composers and the write sent from them. The new
+/// comment's composer is always there; replies and edits are open by
+/// comment, so opening one keeps the others. They stay with the decision
+/// while another is shown, so a write in flight lands in them.
 pub(crate) struct Drafts {
     pub(crate) root: Draft,
     /// Reply composers by the root comment they answer.
     pub(crate) replies: HashMap<String, Draft>,
     /// Edit composers by comment, at the version each edit started from.
     pub(crate) edits: HashMap<String, (i64, Draft)>,
+    /// Where the write in flight came from.
+    pub(crate) sending: Option<Origin>,
+    /// Why the last write from an origin was refused.
+    pub(crate) notice: Option<(Origin, String)>,
+    _write: Option<Task<()>>,
 }
 
 impl Drafts {
+    fn new(root: Draft) -> Self {
+        Self {
+            root,
+            replies: HashMap::new(),
+            edits: HashMap::new(),
+            sending: None,
+            notice: None,
+            _write: None,
+        }
+    }
+
     /// The composer for `slot`, while it is open.
     pub(crate) fn composer(&self, slot: &Slot) -> Option<Entity<Composer>> {
         match slot {
@@ -100,9 +119,11 @@ impl Drafts {
         .map(|draft| draft.composer.clone())
     }
 
-    /// Whether nothing would be lost by dropping these drafts.
+    /// Whether nothing would be lost by dropping these drafts: no text and
+    /// no write waiting to land.
     fn idle(&self, cx: &App) -> bool {
-        self.replies.is_empty()
+        self.sending.is_none()
+            && self.replies.is_empty()
             && self.edits.is_empty()
             && self.root.composer.read(cx).text(cx).trim().is_empty()
     }
@@ -118,10 +139,6 @@ pub(crate) struct Comments {
     pub(crate) drafts: Drafts,
     /// A comment waiting for its delete to be confirmed.
     pub(crate) deleting: Option<String>,
-    /// Where the write in flight came from.
-    pub(crate) sending: Option<Origin>,
-    /// Why the last write from an origin was refused.
-    pub(crate) notice: Option<(Origin, String)>,
     pub(crate) reads: u64,
     /// When the first page of comments last landed.
     pub(crate) read_at: Option<Instant>,
@@ -129,7 +146,6 @@ pub(crate) struct Comments {
     /// Load more comments, apart from a refresh's first page.
     _page: Option<Task<()>>,
     _more: HashMap<String, Task<()>>,
-    _write: Option<Task<()>>,
 }
 
 impl Comments {
@@ -142,14 +158,11 @@ impl Comments {
             threads: HashMap::new(),
             drafts,
             deleting: None,
-            sending: None,
-            notice: None,
             reads: 0,
             read_at: None,
             _read: None,
             _page: None,
             _more: HashMap::new(),
-            _write: None,
         }
     }
 
@@ -174,7 +187,8 @@ impl Comments {
     }
 
     pub(crate) fn notice_for(&self, origin: &Origin) -> Option<&str> {
-        self.notice
+        self.drafts
+            .notice
             .as_ref()
             .filter(|(at, _)| at == origin)
             .map(|(_, words)| words.as_str())

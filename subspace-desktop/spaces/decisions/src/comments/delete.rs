@@ -39,7 +39,7 @@ pub(super) fn confirm(
             .text_color(tokens.red)
             .child(words.to_owned())
     });
-    let sending = row.comments.sending.as_ref() == Some(&origin);
+    let sending = row.comments.drafts.sending.as_ref() == Some(&origin);
     Some(
         v_flex()
             .id(SharedString::from(format!(
