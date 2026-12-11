@@ -10,6 +10,7 @@ mod editing;
 mod first_pages;
 mod http_details;
 mod inbox;
+mod inbox_sync;
 mod initiative;
 mod issue_panels;
 mod keyboard;

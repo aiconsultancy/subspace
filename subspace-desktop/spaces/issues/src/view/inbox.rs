@@ -96,7 +96,8 @@ fn row(
     let selection = &inbox.selection;
     let reference = inbox.records.reference(item).to_owned();
     let kind = item.kind();
-    let (click, check) = (item.id.clone(), item.id.clone());
+    let (click, check, pick) = (item.id.clone(), item.id.clone(), item.id.clone());
+    let board = cx.entity().downgrade();
     NotificationRow::new(row_key(&item.id), item.title.clone())
         .sender(inbox::sender(item, &inbox.actors))
         .time(time_label(item.created_at, now))
@@ -113,6 +114,9 @@ fn row(
         .checking(selection.checking())
         .on_click(cx.listener(move |this, event, _, cx| this.click_inbox_row(&click, event, cx)))
         .on_check(cx.listener(move |this, _, _, cx| this.check_inbox_row(&check, cx)))
+        .on_menu_select(move |_, cx| {
+            _ = board.update(cx, |this, cx| this.context_select_inbox_row(&pick, cx));
+        })
         .menu(menu::builder(item.id.clone(), cx))
 }
 

@@ -1,10 +1,9 @@
 //! The Inbox against a synthetic Subspace API: rows under days, the badge,
-//! selection, Mark N read with its Undo, keys, opening a decision, and a
-//! service without an inbox.
+//! selection, keys, opening a decision, and a service without an inbox.
+//! The fixture serves `inbox_sync` as well.
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::Instant;
 
 use chrono::{Duration, Utc};
 use gpui_kit::test::TestWindowExt as _;
@@ -15,17 +14,23 @@ use subspace_framework::dashboard::contracts::{self, BoardContracts, Declaration
 use subspace_framework::dashboard::{BoardNavigation, Dashboard as _, DashboardEvent, Toast};
 use subspace_issues_core::inbox::Chip;
 
-use super::offline::{Offline, board_with_hub, fixture_hub, offline_with, settle_board};
+use super::offline::{Offline, board_with_hub, offline_with, settle_board};
 use super::{has, press, render};
 use crate::Issues;
 
 const DECISIONS: BoardContracts = BoardContracts::new(&[Declaration::responds::<OpenDecision>()]);
-const DECISION: &str = "D-00001-SUB";
-const MENTION: &str = "issues-inbox-row:n-1";
-const AGENT_COMMENT: &str = "issues-inbox-row:n-2";
-const DECISION_COMMENT: &str = "issues-inbox-row:n-3";
+pub(super) const DECISION: &str = "D-00001-SUB";
+pub(super) const MENTION: &str = "issues-inbox-row:n-1";
+pub(super) const AGENT_COMMENT: &str = "issues-inbox-row:n-2";
+pub(super) const DECISION_COMMENT: &str = "issues-inbox-row:n-3";
 
-fn notification(id: &str, kind: &str, actor: (&str, &str), minutes: i64, target: Value) -> Value {
+pub(super) fn notification(
+    id: &str,
+    kind: &str,
+    actor: (&str, &str),
+    minutes: i64,
+    target: Value,
+) -> Value {
     let mut item = json!({
         "id": id, "type": kind, "title": "Draft the release checklist",
         "body": "Grace Fixture mentioned you.", "isRead": false,
@@ -69,7 +74,7 @@ fn decision() -> Value {
 }
 
 /// What the synthetic API answers for the Inbox's routes.
-fn answer(method: &str, path: &str) -> Option<Value> {
+pub(super) fn answer(method: &str, path: &str) -> Option<Value> {
     let route = path.split('?').next().unwrap_or(path);
     match (method, route) {
         ("GET", "/api/v1/notifications/unread-counts") => Some(counts()),
@@ -96,14 +101,14 @@ fn answer(method: &str, path: &str) -> Option<Value> {
     }
 }
 
-fn fixture() -> Offline {
+pub(super) fn fixture() -> Offline {
     offline_with(|request| {
         answer(&request.method, &request.path).map(|value| (200, value.to_string()))
     })
 }
 
 /// The board with the Inbox open and its rows' records read.
-fn opened<'a>(
+pub(super) fn opened<'a>(
     offline: &Offline,
     cx: &'a mut TestAppContext,
 ) -> (Entity<Issues>, &'a mut VisualTestContext) {
@@ -126,7 +131,7 @@ fn opened<'a>(
     (board, cx)
 }
 
-fn posted(offline: &Offline, path: &str) -> usize {
+pub(super) fn posted(offline: &Offline, path: &str) -> usize {
     let wanted = format!("/api/v1/notifications/{path}");
     offline
         .mock
@@ -136,7 +141,7 @@ fn posted(offline: &Offline, path: &str) -> usize {
         .count()
 }
 
-fn toasts(
+pub(super) fn toasts(
     board: &Entity<Issues>,
     cx: &mut VisualTestContext,
 ) -> (Rc<RefCell<Vec<Toast>>>, Subscription) {
@@ -174,54 +179,6 @@ fn the_inbox_lists_rows_under_days_and_its_badge_counts_important_unread(cx: &mu
     assert!(decision.is_some_and(|label| label.starts_with(DECISION)));
 }
 
-/// Runs the Inbox's own watch, as its timer does, while Issues has not shown.
-fn settle_watch(
-    board: &Entity<Issues>,
-    cx: &mut VisualTestContext,
-    done: impl Fn(&Issues) -> bool,
-) {
-    let deadline = Instant::now() + std::time::Duration::from_secs(10);
-    loop {
-        cx.run_until_parked();
-        board.update(cx, |board, cx| board.watch_inbox(cx));
-        if cx.update(|_, cx| done(board.read(cx))) {
-            return;
-        }
-        assert!(Instant::now() < deadline, "the Inbox's watch didn't settle");
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-}
-
-fn counted(offline: &Offline) -> usize {
-    let requests = offline.mock.requests();
-    let counts = requests.iter().filter(|request| {
-        request.method == "GET" && request.path == "/api/v1/notifications/unread-counts"
-    });
-    counts.count()
-}
-
-#[gpui_kit::test]
-fn the_badge_counts_before_issues_shows_and_starts_again_for_a_new_hub(cx: &mut TestAppContext) {
-    let offline = fixture();
-    let (board, cx) = super::mount(cx);
-    cx.executor().allow_parking();
-    let install = |cx: &mut VisualTestContext| {
-        let (hub, address) = fixture_hub(&offline);
-        cx.update(|_, cx| crate::link::install(cx, hub, Some(address)));
-    };
-    install(cx);
-    settle_watch(&board, cx, |board| board.inbox.counts.is_some());
-    let badge = cx.update(|_, cx| board.read(cx).badge(cx));
-    assert_eq!(badge.as_deref(), Some("2"), "Issues has not shown");
-    let before = counted(&offline);
-    // Another account's hub, as after a sign-in while Issues is hidden.
-    install(cx);
-    board.update(cx, |board, cx| board.watch_inbox(cx));
-    cx.update(|_, cx| assert!(board.read(cx).inbox.counts.is_none(), "the old count goes"));
-    settle_watch(&board, cx, |board| board.inbox.counts.is_some());
-    assert!(counted(&offline) > before, "the new hub's counts are read");
-}
-
 #[gpui_kit::test]
 fn a_click_selects_reads_and_keeps_the_row_until_the_filters_change(cx: &mut TestAppContext) {
     let offline = fixture();
@@ -254,23 +211,6 @@ fn a_click_selects_reads_and_keeps_the_row_until_the_filters_change(cx: &mut Tes
     settle_board(&board, cx, |board| {
         board.inbox.filter.chips.len() == 1 && !board.inbox.loading
     });
-}
-
-#[gpui_kit::test]
-fn mark_n_read_covers_what_the_filters_match_and_undo_restores_it(cx: &mut TestAppContext) {
-    let offline = fixture();
-    let (board, cx) = opened(&offline, cx);
-    let (seen, _subscription) = toasts(&board, cx);
-    cx.update(|window, cx| window.click("issues-inbox-mark", cx));
-    settle_board(&board, cx, |board| board.inbox.rows.is_empty());
-    assert_eq!(posted(&offline, "read-all"), 1);
-    let toast = seen.borrow().last().cloned().unwrap();
-    assert_eq!(toast.text.as_ref(), "Marked 3 read.");
-    let undo = toast.action.unwrap();
-    assert_eq!(undo.label.as_ref(), "Undo");
-    cx.update(|window, cx| (undo.run)(window, cx));
-    settle_board(&board, cx, |_| posted(&offline, "n-3/unread") == 1);
-    cx.update(|_, cx| assert_eq!(board.read(cx).inbox.rows.items().len(), 3));
 }
 
 #[gpui_kit::test]

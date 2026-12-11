@@ -1,6 +1,8 @@
 //! What the person does in the Inbox: clicks and keys that select rows and
 //! open their records, and the filters that choose what it lists.
 
+use std::collections::HashSet;
+
 use gpui_kit::{ClickEvent, Context};
 use subspace_api_client::model::NotificationFrom;
 use subspace_framework::contracts::decisions::{OpenDecision, link};
@@ -37,8 +39,15 @@ impl Issues {
 
     /// Selects the row alone and reads it, as opening it in the inspector does.
     pub(crate) fn select_inbox_row(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.inbox.selection.select(id);
+        self.context_select_inbox_row(id, cx);
         self.mark_inbox(vec![id.to_owned()], true, cx);
+    }
+
+    /// Selects the row alone without reading it, as opening its menu does.
+    /// Its record is read if it is missing.
+    pub(crate) fn context_select_inbox_row(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.inbox.selection.select(id);
+        self.read_inbox_records(&HashSet::new(), cx);
         cx.notify();
     }
 
@@ -110,7 +119,8 @@ impl Issues {
         let Some(target) = Target::of(notification) else {
             return;
         };
-        let identifier = self.inbox.records.get(&target).and_then(Record::identifier);
+        let record = self.inbox.records.get(&target);
+        let identifier = record.and_then(Record::identifier);
         let opened = match (&target, identifier) {
             (Target::Issue(issue), identifier) => {
                 let reference = identifier.unwrap_or(issue).to_owned();
@@ -118,7 +128,19 @@ impl Issues {
                 true
             }
             (Target::Decision(_), Some(identifier)) => open_decision(identifier, cx),
-            (Target::Decision(_), None) => false,
+            (Target::Decision(_), None) if record.is_some() => {
+                cx.emit(DashboardEvent::Toast(Toast::info(
+                    "This decision has no identifier to open it by.",
+                )));
+                false
+            }
+            (Target::Decision(_), None) => {
+                self.read_inbox_records(&HashSet::new(), cx);
+                cx.emit(DashboardEvent::Toast(Toast::info(
+                    "Reading the decision. Open it again in a moment.",
+                )));
+                false
+            }
         };
         if opened {
             self.mark_inbox(vec![id.to_owned()], true, cx);
