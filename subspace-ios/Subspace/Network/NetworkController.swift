@@ -107,6 +107,8 @@ final class NetworkController: NetworkServiceProtocol {
     }
 
     func refresh() async {
+        // A leave runs its own refresh once the node has left; a refresh before then could start it.
+        guard !isLeaving else { return }
         await replaceRefresh()
     }
 
@@ -190,6 +192,7 @@ final class NetworkController: NetworkServiceProtocol {
     }
 
     func leaveTailnet() async {
+        guard !isLeaving else { return }
         intentGeneration &+= 1
         generation &+= 1
         isLeaving = true
@@ -198,7 +201,7 @@ final class NetworkController: NetworkServiceProtocol {
         do {
             try await embeddedNode.leave()
         } catch {
-            await refresh()
+            await replaceRefresh()
             lastError = "Could not leave the tailnet."
             return
         }
@@ -212,7 +215,7 @@ final class NetworkController: NetworkServiceProtocol {
         }
         // With no embedded node, Automatic can only choose the existing network.
         publishDirectRoutes()
-        await refresh()
+        await replaceRefresh()
     }
 
     func handleForeground() async {

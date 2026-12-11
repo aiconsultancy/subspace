@@ -983,6 +983,41 @@ final class NetworkModeTests: XCTestCase {
         controller.stopMonitoring()
     }
 
+    @MainActor
+    func testRefreshesDuringALeaveNeverStartTheNode() async {
+        let api = RouteTarget.api(URL(string: "https://api.example.com")!)
+        let node = CountingEmbeddedNode()
+        await node.holdNextLeave()
+        let monitor = FakeNetworkPathMonitor()
+        let controller = NetworkController(
+            store: UserDefaultsNetworkModeStore(defaults: defaults, key: "mode"),
+            embeddedNode: node,
+            prober: StubProber(outcomes: [api: .unreachable(.connect)]),
+            pathMonitor: monitor,
+            targetsProvider: { [api] }
+        )
+        let leave = Task { await controller.leaveTailnet() }
+        await node.waitUntilLeaving()
+
+        monitor.trigger()
+        await controller.handleForeground()
+        await controller.refresh()
+        await controller.leaveTailnet()
+        for _ in 0..<20 { await Task.yield() }
+        let startsDuringLeave = await node.startCount
+        let leaves = await node.leaveCount
+        XCTAssertEqual(startsDuringLeave, 0)
+        XCTAssertEqual(leaves, 1)
+
+        await node.finishLeave()
+        await leave.value
+        let starts = await node.startCount
+        XCTAssertEqual(starts, 0)
+        XCTAssertFalse(controller.isTailnetMember)
+        XCTAssertEqual(controller.routes[api], .existingNetwork)
+        controller.stopMonitoring()
+    }
+
     func testUnavailableEmbeddedNodeIsAlwaysUnjoined() async {
         let node = UnavailableEmbeddedNode()
         let snapshot = node.snapshot()
