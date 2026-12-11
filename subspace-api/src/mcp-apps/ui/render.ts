@@ -106,14 +106,15 @@ function frameMessages(frame: Frame) {
   ];
 }
 
-/** Refresh is off while an answer is on its way: the answer's result is the newer read. */
+/** Refresh is off while a Refresh or an answer is on its way, whose result is the newer read. */
 function refreshButton(state: State, ctx: RenderContext) {
   if (!ctx.controller.canCallTools()) return null;
-  return button(state.refreshing ? "Refreshing…" : "Refresh", () => void ctx.controller.refresh(), {
+  const refreshing = state.pending === "refresh";
+  return button(refreshing ? "Refreshing…" : "Refresh", () => void ctx.controller.refresh(), {
     key: "refresh",
     quiet: true,
-    disabled: state.refreshing || state.answering,
-    busy: state.refreshing,
+    disabled: state.pending !== null,
+    busy: refreshing,
   });
 }
 
@@ -367,7 +368,7 @@ function decisionList(state: State, frame: Frame, page: Page<Decision>, ctx: Ren
   );
 }
 
-function notesForm(state: State, frame: Frame, decision: Decision, ctx: RenderContext) {
+function notesForm(frame: Frame, decision: Decision, ctx: RenderContext) {
   const draft = frame.decision.draft;
   if (!draft) return null;
   const action = decisionActions(decision).find((candidate) => candidate.key === draft.actionKey);
@@ -425,7 +426,7 @@ function notesForm(state: State, frame: Frame, decision: Decision, ctx: RenderCo
       button(sending ? "Sending…" : action.sendLabel, () => void ctx.controller.sendDraft(), {
         key: "send",
         primary: true,
-        disabled: !!frame.decision.sending || state.refreshing,
+        disabled: !ctx.controller.canAnswer(),
         busy: sending,
       }),
       button("Cancel", () => ctx.controller.cancelDraft(), {
@@ -565,15 +566,15 @@ function decisionCard(state: State, frame: Frame, decision: Decision, ctx: Rende
               {
                 key: action.key,
                 primary: action.primary,
-                // Off while a Refresh is on its way, which may show a newer decision.
-                disabled: !!ui.sending || state.refreshing,
+                // Off exactly when the controller would ignore the press.
+                disabled: !ctx.controller.canAnswer(),
                 busy: ui.sending === action.key,
               },
             ),
           ),
         )
       : null,
-    actions.length && draftKey ? notesForm(state, frame, decision, ctx) : null,
+    actions.length && draftKey ? notesForm(frame, decision, ctx) : null,
     answerable.length && !actions.length
       ? h("p", { class: "muted" }, url ? "Answer this in Decisions." : "Answer this in Subspace.")
       : null,

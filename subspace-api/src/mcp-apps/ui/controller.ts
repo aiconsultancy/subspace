@@ -75,11 +75,10 @@ export type State = {
   /** Earlier screens for Back, newest last. */
   back: Frame[];
   /**
-   * A Refresh, or an answer, whose call has not returned. Each is refused while the other runs,
-   * so neither can drop the other's result, and each clears its flag when its own call returns.
+   * The Refresh or answer whose call has not returned, which holds off both, so neither can drop
+   * the other's result. The call clears it when it returns, whichever screen is showing by then.
    */
-  refreshing: boolean;
-  answering: boolean;
+  pending: "refresh" | "answer" | null;
 };
 
 export const changedNotice = "This decision changed. Review it again.";
@@ -129,8 +128,7 @@ export class Controller {
   state: State = {
     screen: { kind: "loading", label: "Loading…" },
     back: [],
-    refreshing: false,
-    answering: false,
+    pending: null,
   };
   private listeners = new Set<(state: State) => void>();
   /** Tool results that arrive after a newer request started are dropped. */
@@ -167,6 +165,14 @@ export class Controller {
   /** Without tool calls the view shows only what the model's call returned, plus web links. */
   canCallTools() {
     return this.host.capabilities().tools;
+  }
+
+  /**
+   * Whether a press on an answer would be sent now: not while a Refresh or an answer, from this
+   * card or one left behind, is on its way. The card's answer buttons are off whenever it is false.
+   */
+  canAnswer() {
+    return this.state.pending === null && this.canCallTools();
   }
 
   // Host notifications.
@@ -224,12 +230,20 @@ export class Controller {
 
   // Reading.
 
-  /** Open an issue or decision from a list or a card, with Back to return. */
+  /**
+   * Open an issue or decision from a list or a card, with Back to return. Opening drops the result
+   * of an answer on its way, so Back shows the card as it was read, without "Sending…".
+   */
   async open(query: ShowQuery) {
     const current = this.frame;
+    const left = current && {
+      ...current,
+      decision: { ...current.decision, sending: null },
+      focus: null,
+    };
     this.set({
       screen: { kind: "loading", label: loadingLabel(query) },
-      back: current ? [...this.state.back, { ...current, focus: null }] : this.state.back,
+      back: left ? [...this.state.back, left] : this.state.back,
     });
     const parsed = await this.latest(showTool, query);
     if (parsed === stale) return;
@@ -277,11 +291,12 @@ export class Controller {
   }
 
   /**
-   * Read the current view again; keep it on screen until the new read arrives. Refused while an
-   * answer is on its way, whose result is the newer read.
+   * Read the current view again; keep it on screen until the new read arrives. Refused while
+   * another Refresh or an answer is on its way, whose result is the newer read. A view that failed
+   * to open can always be retried: whatever is still on its way was left behind, and is dropped.
    */
   async refresh() {
-    if (!this.canCallTools() || this.state.answering) return;
+    if (!this.canCallTools()) return;
     const screen = this.state.screen;
     if (screen.kind === "problem" && screen.retry) {
       const retry = screen.retry;
@@ -292,26 +307,21 @@ export class Controller {
       return;
     }
     const frame = this.frame;
-    if (!frame || this.state.refreshing) return;
+    if (!frame || this.state.pending) return;
     const query = firstPageQuery(frame.envelope.query);
-    this.set({ refreshing: true });
+    this.set({ pending: "refresh" });
     const parsed = await this.latest(showTool, query);
-    if (parsed === stale) {
-      this.set({ refreshing: false });
-      return;
-    }
+    // Clear it before drawing, so the focus can land on Refresh.
+    this.set({ pending: null });
+    if (parsed === stale) return;
     if (parsed?.kind === "view") {
-      this.set({
-        screen: { kind: "frame", frame: frameOf(parsed.envelope, "refresh") },
-        refreshing: false,
-      });
+      this.set({ screen: { kind: "frame", frame: frameOf(parsed.envelope, "refresh") } });
     } else if (
       parsed?.kind === "problem" &&
       (parsed.problem.status === 403 || parsed.problem.status === 404)
     ) {
-      this.set({ ...this.screenFor(parsed, query), refreshing: false });
+      this.set(this.screenFor(parsed, query));
     } else {
-      this.set({ refreshing: false });
       this.setFrame((current) => ({
         ...current,
         error:
@@ -415,13 +425,12 @@ export class Controller {
 
   /**
    * A button press: open the notes field when the option needs notes, otherwise send. Refused
-   * while another answer or a Refresh is on its way.
+   * unless `canAnswer`.
    */
   async choose(actionKey: string) {
     const decision = this.currentDecision();
     const frame = this.frame;
-    const busy = this.state.answering || this.state.refreshing || frame?.decision.sending;
-    if (!decision || !frame || busy || !this.canCallTools()) return;
+    if (!decision || !frame || !this.canAnswer()) return;
     const action = decisionActions(decision).find((candidate) => candidate.key === actionKey);
     if (!action) return;
     if (action.notes === "required") {
@@ -457,11 +466,17 @@ export class Controller {
         return;
       }
     }
+    this.set({ pending: "answer" });
     this.setDecisionUi(() => ({ sending: action.key, error: null, notice: null }));
-    this.set({ answering: true });
     const parsed = await this.latest(answerTool, answerArguments(decision, action, notes));
-    // Once the answer's call returns, a Refresh reads what the answer left.
-    this.set({ answering: false });
+    if (parsed !== stale && parsed?.kind === "problem" && parsed.problem.status === 409) {
+      // The answer is not settled until the decision has been read again.
+      await this.reread(decision);
+      return;
+    }
+    // Once the answer's call returns, a Refresh reads what the answer left. Clear it before
+    // drawing, so the focus can land on a control that is on.
+    this.set({ pending: null });
     if (parsed === stale) return;
     if (parsed?.kind === "view" && parsed.envelope.view === "decision") {
       const answered = parsed.envelope.result;
@@ -484,10 +499,6 @@ export class Controller {
         await this.host.updateModelContext(line).catch(() => undefined);
       return;
     }
-    if (parsed?.kind === "problem" && parsed.problem.status === 409) {
-      await this.reread(decision);
-      return;
-    }
     if (
       parsed?.kind === "problem" &&
       (parsed.problem.status === 403 || parsed.problem.status === 401)
@@ -508,7 +519,7 @@ export class Controller {
     );
   }
 
-  /** After a stale answer: read the decision again and say it changed. */
+  /** After a stale answer: read the decision again and say it changed. Ends the answer. */
   private async reread(decision: Decision) {
     const frame = this.frame;
     const query: ShowQuery =
@@ -516,6 +527,7 @@ export class Controller {
         ? frame.envelope.query
         : { view: "decision", decisionId: decision.id };
     const parsed = await this.latest(showTool, query);
+    this.set({ pending: null });
     if (parsed === stale) return;
     if (parsed?.kind === "view") {
       this.set({
