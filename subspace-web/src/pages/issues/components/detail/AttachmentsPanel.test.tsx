@@ -83,6 +83,24 @@ function acceptUploads(
   return { release };
 }
 
+/** Refuses the first upload to PLAT-4 with a 503 and takes the next as `added`. */
+function failFirstUpload(added: Attachment) {
+  let tries = 0;
+
+  server.use(
+    http.post("*/api/v1/issues/PLAT-4/attachments", () => {
+      tries += 1;
+
+      return tries === 1
+        ? HttpResponse.json({}, { status: 503 })
+        : HttpResponse.json(added, { status: 201 });
+    }),
+    http.get("*/api/v1/issues/PLAT-4/attachments", () =>
+      HttpResponse.json({ items: tries > 1 ? [added] : [], nextCursor: null }),
+    ),
+  );
+}
+
 /** The list item a tile and anything under it sit in. */
 function tileItem(tile: HTMLElement) {
   const item = tile.closest("li");
@@ -133,6 +151,24 @@ describe("adding files to an issue", () => {
       within(panel).findByRole("button", { name: /^budget\.xlsx/u }),
     ).resolves.toHaveAttribute("aria-haspopup", "dialog");
     expect(within(panel).queryByRole("progressbar")).not.toBeInTheDocument();
+  });
+
+  it("offers Retry when sending fails, and the file lands on a second try", async () => {
+    failFirstUpload(attachment("notes.md", "text/markdown"));
+
+    const { user, panel } = await attachmentsOf("PLAT-4");
+
+    await user.upload(
+      within(panel).getByLabelText("Add files"),
+      file("notes.md"),
+    );
+    await user.click(
+      await within(panel).findByRole("button", { name: "Retry notes.md" }),
+    );
+
+    await expect(
+      within(panel).findByRole("button", { name: /^notes\.md/u }),
+    ).resolves.toHaveAttribute("aria-haspopup", "dialog");
   });
 
   it("says why a file is refused, before or after sending, until dismissed", async () => {

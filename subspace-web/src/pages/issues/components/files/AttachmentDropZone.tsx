@@ -9,14 +9,14 @@ import {
 import { formatFileSize } from "@/lib/files/file-kind.ts";
 
 export interface AttachmentDropZoneProps {
-  /** A file is being dragged over the panel. */
+  /** A file is being dragged over the area that takes it. */
   readonly dragging: boolean;
   readonly onFiles: (files: readonly File[]) => void;
 }
 
 /**
  * Where files are added: "Add files" opens the file picker (several at
- * once); the panel around it also takes dropped and pasted files.
+ * once); the panel or form around it also takes dropped and pasted files.
  */
 export function AttachmentDropZone({
   dragging,

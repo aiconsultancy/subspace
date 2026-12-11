@@ -16,12 +16,10 @@ import {
   restoreAttachment,
   setFollowing,
   setTodoDone,
-  uploadAttachment,
 } from "./api.ts";
 import { issueKeys } from "./keys.ts";
 
 import type { QueryClient } from "@tanstack/react-query";
-import type { UploadProgress } from "@/lib/api/progress-fetch.ts";
 import type {
   Comment,
   CreateIssueBody,
@@ -167,28 +165,6 @@ export function useResolveThread(key: string) {
     mutationFn: async ({ comment, resolved }: ThreadResolution) =>
       resolveThread(api, key, comment, resolved),
     onSuccess: async () => refreshConversation(queryClient, key),
-  });
-}
-
-export interface AttachmentUpload {
-  readonly file: File;
-  /** The type the attachment rules found for the file's name. */
-  readonly type: string;
-  readonly onProgress: UploadProgress;
-}
-
-/**
- * Attaches a file. Several may be in flight at once; each reads the
- * issue's files again when it lands, before its promise settles.
- */
-export function useUploadAttachment(key: string) {
-  const { api, queryClient } = useServices();
-
-  return useMutation({
-    mutationFn: async ({ file, type, onProgress }: AttachmentUpload) =>
-      uploadAttachment(api, key, { file, type }, onProgress),
-    onSuccess: async () =>
-      queryClient.invalidateQueries({ queryKey: issueKeys.attachments(key) }),
   });
 }
 
