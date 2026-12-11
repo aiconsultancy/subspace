@@ -228,6 +228,12 @@ can answer a decision from its view, which records the answer channel
 `mcpApp`. The [MCP Apps contract](../subspace-api/docs/changes/mcp-apps/README.md)
 describes the views and tools.
 
+The API offers the views only to a client that declares MCP Apps support
+when it connects, and keeps that in an MCP session. The route must pass the
+`Mcp-Session-Id` request and response headers unchanged. If more than one API
+process serves `/mcp`, set `MCP_SESSION_SECRET_FILE` to the same secret on
+each, or a session started on one process is refused by the others.
+
 ## Turn it off
 
 1. Remove `MCP_RESOURCE_URL`, `MCP_AUTHORIZATION_SERVERS` and
