@@ -151,6 +151,15 @@ See the [Framework glossary](subspace-framework/docs/glossary.md) and
 - Build a new or changed Space to the
   [design guide](subspace-framework/docs/design-guide.md): the same
   workspace shell, zones and rules in every Space.
+- Give cards, tiles, panels, callouts, notices and popovers even borders:
+  the same width and colour on every side. Never mark one with a thicker or
+  coloured left edge (a side stripe or accent bar), whether it is a border, an
+  inset shadow, a pseudo-element or a child element. Show state, priority or
+  kind with the existing pill, icon or label instead. This applies to the web
+  app, the desktop app and every other client, and to UI ported from other
+  products. Three lines that are not card edges stay: a Markdown quote's
+  rule, the line joining a comment thread's replies, and the insertion marker
+  shown while dragging.
 - Merge a pull request only after both model reviews clear it. See
   [Pull request review clearance](#pull-request-review-clearance).
 
