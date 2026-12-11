@@ -45,7 +45,7 @@ const filterFields = {
   from: Schema.optionalKey(NotificationFrom),
   important: Schema.optionalKey(Schema.Boolean),
 };
-const types = Schema.NonEmptyArray(NotificationType);
+const types = Schema.Array(NotificationType).check(Schema.isMinLength(1));
 export const NotificationFilterBody = Schema.Struct({
   types: Schema.optionalKey(types),
   ...filterFields,

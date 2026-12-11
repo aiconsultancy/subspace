@@ -47479,18 +47479,6 @@
                 "properties": {
                   "types": {
                     "type": "array",
-                    "prefixItems": [
-                      {
-                        "type": "string",
-                        "enum": [
-                          "mentioned",
-                          "issueCommentAdded",
-                          "issueStateChanged",
-                          "issueAssigned"
-                        ]
-                      }
-                    ],
-                    "minItems": 1,
                     "items": {
                       "type": "string",
                       "enum": [
@@ -47499,7 +47487,8 @@
                         "issueStateChanged",
                         "issueAssigned"
                       ]
-                    }
+                    },
+                    "minItems": 1
                   },
                   "from": {
                     "type": "string",
