@@ -74,7 +74,8 @@ def all_terms():
 
 def compile_terms(text, prefix=""):
     terms = []
-    for line in text.splitlines():
+    # A byte order mark that an editor wrote first is not part of the first term.
+    for line in text.removeprefix("\ufeff").splitlines():
         line = line.strip()
         if not line or line.startswith("#"):
             continue

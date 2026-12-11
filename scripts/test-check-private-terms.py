@@ -248,6 +248,14 @@ class PrivateTerms(unittest.TestCase):
         default.write_text("zorblat\n")
         self.assertEqual(self.check("--staged")[0], 1)
 
+    def test_a_byte_order_mark_before_the_first_term_is_not_part_of_it(self):
+        self.write({"notes.txt": "zorblat\n"})
+        self.assertEqual(self.check("--staged", env={"SUBSPACE_PRIVATE_TERMS": "\ufeffzorblat\n"})[0], 1)
+        del self.env["SUBSPACE_PRIVATE_TERMS"]
+        named = self.repo / ".git/terms"
+        named.write_bytes("\ufeffzorblat\n".encode())
+        self.assertEqual(self.check("--staged", env={"SUBSPACE_PRIVATE_TERMS_FILE": str(named)})[0], 1)
+
     def test_the_extended_list_is_read_too_and_its_terms_are_numbered_apart(self):
         base = self.git("rev-parse", "HEAD")
         head = self.commit("add", {"notes.txt": "zorblat\nblorp\n"})
