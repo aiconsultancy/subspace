@@ -68,14 +68,18 @@ result as a short text summary. Which you get depends on the host:
 | OpenCode desktop app, with its experimental setting (see [OpenCode](#opencode)) | Cards; answering in them is not yet checked |
 | Claude Code, Codex and OpenCode in a terminal | Text |
 
-These were checked in December 2026 with Claude Code 2.1.332, Codex CLI
-0.170.0 and the Codex desktop app's 0.176 core.
+The table follows what each host declares when it connects, checked in
+December 2026 with Claude Code 2.1.332, Codex CLI 0.170.0, the Codex desktop
+app's 0.176 core and the Claude desktop app. It is not a test of every card
+in each host.
 
-It does not depend on where `subspace` is registered, so a repository needs
-nothing of its own for cards: the installer registers the server for your
-user, and it works in every folder. A repository can still register it for
-everyone who clones it, as [a deployment repository](#in-a-deployment-repository)
-does. Register the helper there, never a token.
+Cards depend on the host, not on whether `subspace` is registered for your
+user or for a repository, so a repository needs nothing of its own for them:
+the installer registers the server for your user, and it works in every
+folder unless a repository registers its own. A repository can still
+register it for everyone who clones it, as
+[a deployment repository](#in-a-deployment-repository) does. Register the
+helper there, never a token.
 
 You can answer a proposed decision in its card, and that answer is yours: it
 needs nothing from your agent. The card answers through its own tool,
