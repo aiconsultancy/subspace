@@ -6,6 +6,7 @@ pub mod backend;
 pub mod chat_uploads;
 mod connection_policy;
 pub mod decision_comments;
+pub mod decision_updates;
 pub mod decision_writes;
 mod dev_sign_in;
 mod device_client;

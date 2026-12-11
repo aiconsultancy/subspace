@@ -1,6 +1,7 @@
 //! The desktop issue feed against loopback HTTP: authentication, event
 //! framing, reconnection, project scope and the reads that hints trigger.
 mod catalogue;
+mod decisions;
 mod during_load;
 mod logging;
 mod refresh;

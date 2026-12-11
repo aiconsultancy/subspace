@@ -161,7 +161,7 @@ async fn await_ready(stream: &mut EventStream) -> Result<(), LiveError> {
     loop {
         match stream.next().await? {
             Record::Ready => return Ok(()),
-            Record::Changed(_) => return Err(LiveError::Protocol),
+            Record::Changed(_) | Record::DecisionChanged(_) => return Err(LiveError::Protocol),
             Record::AccessChanged | Record::Other => {}
         }
     }
