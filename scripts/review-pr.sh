@@ -178,12 +178,15 @@ diff_bytes="$(wc -c < "$review/in/pr.diff" | tr -d ' ')"
 
 # 5. The snapshot, straight from committed blobs. Symbolic links become plain
 #    files naming their target; paths that collide on a case-insensitive
-#    filesystem stop the review; large files are left out.
-python3 -I - "$head" "$review/tree" "$review/repo.git" <<'EOF' || die "could not build the snapshot"
-import os, subprocess, sys, unicodedata
-head, root, gitdir = sys.argv[1:]
+#    filesystem stop the review. Files over 10 MB, and binary images, PDFs and
+#    fonts (the media step 2 names), become one-line placeholders; what is
+#    written may total at most 300 MB.
+python3 -I - "$head" "$review/tree" "$review/repo.git" "$media" <<'EOF' || die "could not build the snapshot"
+import os, re, subprocess, sys, unicodedata
+head, root, gitdir, media = sys.argv[1:]
 env = dict(os.environ, GIT_DIR=gitdir, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1")
 MAX_BLOB, MAX_TOTAL = 10_000_000, 300_000_000
+media = re.compile(media, re.I)
 listing = subprocess.run(["git", "ls-tree", "-r", "-z", "--full-tree", head],
                          check=True, capture_output=True, env=env).stdout.split(b"\0")
 blobs, seen, total = [], {}, 0
@@ -206,16 +209,19 @@ batch = subprocess.Popen(["git", "cat-file", "--batch"], stdin=subprocess.PIPE, 
 for mode, oid, rel in blobs:
     batch.stdin.write(oid + b"\n"); batch.stdin.flush()
     size = int(batch.stdout.readline().split()[2])
-    total += min(size, MAX_BLOB)
-    if total > MAX_TOTAL:
-        sys.exit("the snapshot would exceed 300 MB")
     if size > MAX_BLOB:
         while size > 0:
             size -= len(batch.stdout.read(min(size, 1 << 20)))
         data, mode = b"(file larger than 10 MB, not included in the snapshot)", b"100644"
     else:
         data = batch.stdout.read(size)
+        # Git's own test for binary content: a NUL byte in the first 8000.
+        if media.search(rel) and b"\0" in data[:8000]:
+            data, mode = b"(binary image, PDF or font, not included in the snapshot)", b"100644"
     batch.stdout.read(1)
+    total += len(data)
+    if total > MAX_TOTAL:
+        sys.exit("the snapshot would exceed 300 MB, even with files over 10 MB and binary media left out")
     target = os.path.join(root, rel)
     os.makedirs(os.path.dirname(target), exist_ok=True)
     with open(target, "wb") as out:

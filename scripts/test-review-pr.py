@@ -1,4 +1,4 @@
-"""Verify scripts/review-pr.sh --brief guard and header quoting offline."""
+"""Verify scripts/review-pr.sh --brief guard, header quoting and snapshot offline."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -34,6 +35,15 @@ def extract_bash_function(script_text: str, name: str) -> str:
     if not match:
         raise AssertionError(f"function {name}() not found in {SCRIPT}")
     return match.group(0)
+
+
+def extract_snapshot_step(script_text: str) -> tuple[str, str]:
+    """Return step 2's media pattern and step 5's Python, as the script runs them."""
+    media = re.search(r"^media='([^']*)'$", script_text, re.M)
+    step = re.search(r"^python3 -I - \"\$head\" \"\$review/tree\" .*?<<'EOF'.*?\n(.*?)^EOF$", script_text, re.M | re.S)
+    if not media or not step:
+        raise AssertionError(f"the media pattern or the snapshot step was not found in {SCRIPT}")
+    return media.group(1), step.group(1)
 
 
 class ReviewPrBriefGuard(unittest.TestCase):
@@ -159,6 +169,79 @@ class ReviewPrBriefGuard(unittest.TestCase):
                 )
                 self.assertEqual(res.returncode, 0, f"untrusted_header failed for {filename}: {res.stderr}")
                 self.assertIn("> ## Summary\n>\n> Line two.\n", res.stdout.replace("> \n", ">\n"))
+
+
+class ReviewPrSnapshot(unittest.TestCase):
+    MEDIA_PLACEHOLDER = "(binary image, PDF or font, not included in the snapshot)"
+    LARGE_PLACEHOLDER = "(file larger than 10 MB, not included in the snapshot)"
+
+    def setUp(self):
+        self.media, self.step = extract_snapshot_step(SCRIPT.read_text(encoding="utf-8"))
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        # Nothing from the caller's Git environment (a hook's GIT_DIR, say) leaks in.
+        self.env = {"PATH": os.environ["PATH"], "HOME": str(self.tmp),
+                    "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
+
+    def commit(self, files: dict[str, bytes], links: dict[str, str] | None = None) -> Path:
+        repo = self.tmp / "repo"
+        repo.mkdir()
+        for rel, data in files.items():
+            (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+            (repo / rel).write_bytes(data)
+        for rel, target in (links or {}).items():
+            os.symlink(target, repo / rel)
+        git = ["git", "-C", str(repo), "-c", "user.name=Test", "-c", "user.email=test@example.com",
+               "-c", "core.symlinks=true", "-c", "commit.gpgsign=false"]
+        for args in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "fixture"]):
+            subprocess.run(git + args, check=True, capture_output=True, env=self.env)
+        return repo / ".git"
+
+    def snapshot(self, gitdir: Path, step: str | None = None) -> tuple[subprocess.CompletedProcess[str], Path]:
+        tree = self.tmp / "tree"
+        tree.mkdir()
+        res = subprocess.run([sys.executable, "-I", "-", "HEAD", str(tree), str(gitdir), self.media],
+                             input=step or self.step, capture_output=True, text=True, env=self.env)
+        return res, tree
+
+    def test_binary_media_and_large_files_become_placeholders(self):
+        gitdir = self.commit({
+            "real.png": b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR",
+            "fonts/mono.TTF": b"\x00\x01\x00\x00font",
+            "Code.PNG": b"fn main() {}\n",  # text under a media name stays readable
+            "text.pdf": b"%PDF-1.4\nno NUL bytes\n",
+            "late.png": b"A" * 8000 + b"\x00",  # Git's test reads only the first 8000 bytes
+            "notes.txt": b"hello\n",
+            "big.bin": b"\x00" * 10_000_001,
+        }, links={"link.png": "real.png"})
+        res, tree = self.snapshot(gitdir)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        read = lambda rel: (tree / rel).read_bytes().decode("utf-8", "replace")
+        self.assertEqual(read("real.png"), self.MEDIA_PLACEHOLDER)
+        self.assertEqual(read("fonts/mono.TTF"), self.MEDIA_PLACEHOLDER)
+        self.assertEqual(read("big.bin"), self.LARGE_PLACEHOLDER)
+        self.assertEqual(read("Code.PNG"), "fn main() {}\n")
+        self.assertEqual(read("text.pdf"), "%PDF-1.4\nno NUL bytes\n")
+        self.assertEqual(read("late.png"), "A" * 8000 + "\x00")
+        self.assertEqual(read("notes.txt"), "hello\n")
+        self.assertEqual(read("link.png"), "symbolic link to: real.png")
+        self.assertFalse((tree / "link.png").is_symlink())
+
+    def with_cap(self, cap: int) -> str:
+        original = "MAX_BLOB, MAX_TOTAL = 10_000_000, 300_000_000"
+        self.assertIn(original, self.step)
+        return self.step.replace(original, f"MAX_BLOB, MAX_TOTAL = 10_000_000, {cap}")
+
+    def test_left_out_media_does_not_count_towards_the_cap(self):
+        gitdir = self.commit({"a.txt": b"a" * 600, "image.png": b"\x00" * 50_000})
+        res, _ = self.snapshot(gitdir, self.with_cap(1_000))
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_written_text_over_the_cap_stops_the_snapshot(self):
+        gitdir = self.commit({"a.txt": b"a" * 600, "b.txt": b"b" * 600})
+        res, _ = self.snapshot(gitdir, self.with_cap(1_000))
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("the snapshot would exceed 300 MB", res.stderr)
 
 
 if __name__ == "__main__":
