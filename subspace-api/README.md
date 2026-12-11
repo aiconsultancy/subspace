@@ -919,10 +919,13 @@ approver rules are unchanged. There are two ways:
 The server derives the answer channel from the route: `decisions` (web app,
 desktop and REST), `slack` (the relay), `irc` (an answer with an IRC
 `chatAnswerSource`), `mcpApp` (the card's tool, as the host reported it)
-or `mcpAgent` (`subspace_set_decision_status`). A client cannot write the
-channel: it follows from the endpoint or tool called, and a host offered the
-card's tool can let its model call it. The channel, agent model and evidence are saved with the outcome,
-its revision and the audit event, and every decision returns them as
+or `mcpAgent` (`subspace_set_decision_status`). The channel follows from the
+endpoint or tool called, so a client cannot claim `slack`, `mcpApp` or
+`mcpAgent` through another route. Through REST it picks `irc` or `decisions`
+by citing an IRC message in `chatAnswerSource` or not, both under the
+person's own login. A host offered the card's tool can let its model call it.
+The channel, agent model and evidence are saved with the outcome, its
+revision and the audit event, and every decision returns them as
 `answerProvenance`, which is `null` until it is answered. So the record
 shows who answered, through which channel and on what evidence, and a model
 that answers outside its remit can be identified. Fleet agents keep their

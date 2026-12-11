@@ -194,8 +194,10 @@ Its answers record the channel `mcpAgent`.
   unchanged.
 - The server derives the answer channel: `decisions` (web app, desktop and
   REST), `slack` (relay), `irc` (an IRC chat answer source), `mcpApp` (the
-  card's tool, as the host reported it) and `mcpAgent`. A client cannot
-  write the channel: it follows from the endpoint or tool called. Only a
+  card's tool, as the host reported it) and `mcpAgent`. The channel follows
+  from the endpoint or tool called, so a client cannot claim `slack`,
+  `mcpApp` or `mcpAgent` through another route; through REST, citing an IRC
+  message in `chatAnswerSource` picks `irc` over `decisions`. Only a
   host that declared MCP Apps is offered the card's tool, and it can still
   let its model call it.
 - The channel, agent model and evidence are saved with the outcome, its
