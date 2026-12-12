@@ -1609,11 +1609,17 @@ IRC shows issue references through the `issues` contract
   the hub on each draw, so `Pending` (*Loading SUB-42…*) becomes the current
   summary after `changed`. Available summaries use the ordinary issue or tracker
   composition from `issues/tile/`, at `400 / REFERENCE_REM` rem. The shared
-  `reference_card::frame` supplies the outlined card surface,
-  padding and radius, with Kit's themed popover elevation. It is the tooltip
-  view itself, with no surrounding Kit tooltip frame and no interactive
-  children or focus. Pending, Unavailable, SignedOut and Failed keep plain
-  Kit tooltip notes. The keyboard card floats through `anchored::floating`.
+  `reference_card::frame` supplies the card's surface, 2 px edge, padding,
+  radius and shadow. The transcript is drawn on the popover colour, so the
+  frame does not use Kit's popover surface: its surface and edge come from
+  `Tokens::card_surface` and `Tokens::card_edge`, set apart from
+  both page colours in every theme, and never from the state's tone. The
+  frame is the tooltip view itself, with no surrounding Kit tooltip frame
+  and no interactive children or focus. Pending, Unavailable, SignedOut and
+  Failed keep plain Kit tooltip notes. Pull request, decision and document
+  hover cards share the frame, and the inline tiles
+  (`reference_card::surface`) take the same surface and edge. The keyboard
+  card floats through `anchored::floating`.
 - **Tiles once** (`tiles.rs`): within one conversation, the first message
   to name an issue keeps its tile under it. A pull request gets one tile in
   every message that names it. In play lists each reference once per
@@ -1653,8 +1659,12 @@ IRC shows issue references through the `issues` contract
   Code spans and blocks do not request tiles. The additive summary builders
   carry priority, owner, assignee kind/rank, progress, pull requests, due date
   and latest activity without coupling Channels to the API client.
-  `reference_card` supplies the outline surface and passive card treatments,
+  `reference_card` supplies the tile surface and passive card treatments,
   pills and avatars; Kit supplies icons and progress. Colours come from `Tokens`.
+  Inline tiles and hover cards take the same surface and 2 px edge,
+  `Tokens::card_surface` and `Tokens::card_edge`; only hover cards add a
+  shadow. A tile's button comes from `reference_card::tile_button`, without
+  Kit's outline, so the tile keeps its full edge while hovered or pressed.
   Pure UTC formatting uses `hub.now`: minutes, hours, days, then a British date
   after seven days; future activity says *just now* without a recent dot.
   Activity within an hour has a success dot. Missing or malformed optional

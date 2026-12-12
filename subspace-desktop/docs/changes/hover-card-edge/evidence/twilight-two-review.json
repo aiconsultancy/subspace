@@ -1,0 +1,13 @@
+{
+  "title": "Reference cards in Twilight Two",
+  "description": "Hover cards for an issue, a pull request, a Backlog issue, a decision and a document, then the resting tiles: a 2 px edge on a lifted surface.",
+  "background": "#212730",
+  "panels": [
+    {
+      "image": "twilight-two-before.png"
+    },
+    {
+      "image": "twilight-two-after.png"
+    }
+  ]
+}
