@@ -5037,6 +5037,9 @@ def share_database(path):
 def configure_view(destination, desired):
     import tomllib
 
+    def key(name):
+        return rf"""(?:{re.escape(name)}|"{re.escape(name)}"|'{re.escape(name)}')"""
+
     expected = tomllib.loads(desired)["agents"]
     previous_text = destination.read_text() if destination.is_file() and not destination.is_symlink() else ""
     if not previous_text:
@@ -5048,15 +5051,18 @@ def configure_view(destination, desired):
         dirs = values["dirs"]
         if current.get(provider, {}).get("dirs") == dirs:
             continue
-        header = re.search(rf"(?m)^\[agents\.{provider}\][ \t]*(?:#[^\n]*)?\n", updated)
+        # AgentsView writes the whole file back when it first starts, through a TOML encoder that indents nested
+        # tables ("  [agents.opencode]"), so a table header may be indented and spaced as TOML allows.
+        header = re.search(rf"(?m)^[ \t]*\[[ \t]*{key('agents')}[ \t]*\.[ \t]*{key(provider)}[ \t]*\]"
+                           r"[ \t]*(?:#[^\n]*)?\n", updated)
         if not header:
             require(provider not in current, f"Update the custom [agents.{provider}] dirs to match the fleet sources.")
             updated += "\n" + agentsview.source_config(provider, dirs)
             continue
         after_header = updated[header.end():]
-        next_table = re.search(r"(?m)^\[", after_header)
+        next_table = re.search(r"(?m)^[ \t]*\[", after_header)
         section = after_header[:next_table.start()] if next_table else after_header
-        assignment = re.search(r"""(?m)^[ \t]*(?:dirs|"dirs"|'dirs')[ \t]*=""", section)
+        assignment = re.search(rf"(?m)^[ \t]*{key('dirs')}[ \t]*=", section)
         line = f"dirs = {json.dumps(dirs)}\n"
         if not assignment:
             updated = updated[:header.end()] + line + after_header
