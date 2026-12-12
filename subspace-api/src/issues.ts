@@ -490,7 +490,7 @@ export function commentDto(
 export const issueComments = (
   member: Member,
   reference: string,
-  query: { limit?: number; cursor?: string },
+  query: { limit?: number; cursor?: string; archived?: boolean },
   root?: string,
 ) =>
   onBackend({

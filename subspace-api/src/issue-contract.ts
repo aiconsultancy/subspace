@@ -292,6 +292,7 @@ export const Comment = Schema.Struct({
   resolved: Schema.Boolean,
   resolvedBy: Schema.NullOr(Person),
   resolvedAt: Schema.NullOr(Timestamp),
+  archivedAt: Schema.optional(Schema.NullOr(Timestamp)),
   replyCount: Schema.Int,
   hasReplies: Schema.Boolean,
   provenance: Schema.Null,
@@ -316,6 +317,10 @@ export const RemoveComment = Schema.Struct({
 export const ResolveComment = Schema.Struct({
   relayedCrew: OptionalRelay,
   resolved: Schema.Boolean,
+  version: Schema.optional(Version),
+});
+export const ArchiveComment = Schema.Struct({
+  archived: Schema.Boolean,
   version: Schema.optional(Version),
 });
 export const CommentLocation = Schema.Struct({

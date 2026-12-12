@@ -53,6 +53,8 @@ export function sqliteIssueCommentReadStore(
         lookupReadableIssueSqlite(tx, member, policy, reference),
       ),
     commentRows: (issueId, commentId) => commentSelection().where(query.rows(issueId, commentId)),
+    discussionRows: (issueId, archived) =>
+      commentSelection().where(query.discussion(issueId, archived)),
     threadRows: (issueId, rootId) => commentSelection().where(query.thread(issueId, rootId)),
     rootComment: (issueId, commentId) =>
       tx

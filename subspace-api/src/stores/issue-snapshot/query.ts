@@ -1,6 +1,7 @@
 import { and, eq, inArray, isNull, sql, type AnyColumn, type SQL } from "drizzle-orm";
 import type * as postgres from "../../schema";
 import type * as sqlite from "../../db/sqlite-schema";
+import { commentRootIsArchived } from "../issue-comments/query";
 import { repositoryMapping } from "../github-read-settings/query";
 
 /** The native tables whose joins, scopes and visibility the snapshot readers share. */
@@ -72,7 +73,11 @@ export function snapshotQueries(schema: Tables, organisationId: string) {
       filter: (ids: readonly string[]) => issueScope(issueLabels, ids),
     },
     commentFilter: (ids: readonly string[]) =>
-      and(issueScope(comments, ids), isNull(comments.deletedAt)),
+      and(
+        issueScope(comments, ids),
+        isNull(comments.deletedAt),
+        sql`not ${commentRootIsArchived(comments)}`,
+      ),
     todoFilter: (ids: readonly string[]) => issueScope(todos, ids),
     headFilter: (ids: readonly string[]) => issueScope(issueActivity, ids),
     blocked: {

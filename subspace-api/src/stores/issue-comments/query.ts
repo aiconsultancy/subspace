@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, or } from "drizzle-orm";
+import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import type * as postgres from "../../schema";
 import type * as sqlite from "../../db/sqlite-schema";
 
@@ -6,6 +6,15 @@ type Tables = Pick<
   typeof postgres | typeof sqlite,
   "comments" | "users" | "issueActivity" | "decisions"
 >;
+
+/** Matches a root and every reply to that root, using the same scope as the foreign key. */
+export function commentRootIsArchived(comments: Tables["comments"]) {
+  return sql`exists (select 1 from ${comments} as root
+    where root.organisation_id = ${comments.organisationId}
+      and root.issue_id = ${comments.issueId}
+      and root.id = coalesce(${comments.parentCommentId}, ${comments.id})
+      and root.archived_at is not null)`;
+}
 
 export function commentQueries({ comments, users, issueActivity, decisions }: Tables, org: string) {
   const organisation = eq(comments.organisationId, org);
@@ -20,6 +29,11 @@ export function commentQueries({ comments, users, issueActivity, decisions }: Ta
         issueId ? issue(issueId) : organisation,
         commentId ? eq(comments.id, commentId) : undefined,
       ),
+    discussion: (issueId: string, archived: boolean) =>
+      and(
+        issue(issueId),
+        archived ? commentRootIsArchived(comments) : sql`not ${commentRootIsArchived(comments)}`,
+      ),
     row,
     root: (issueId: string, commentId: string) =>
       and(row(issueId, commentId), isNull(comments.parentCommentId), isNull(comments.deletedAt)),
@@ -28,7 +42,16 @@ export function commentQueries({ comments, users, issueActivity, decisions }: Ta
     authorJoin: and(eq(users.organisationId, org), eq(users.id, comments.authorId)),
     actorJoin: and(eq(users.organisationId, org), eq(users.id, issueActivity.actorId)),
     timeline: (issueId: string) =>
-      and(eq(issueActivity.organisationId, org), eq(issueActivity.issueId, issueId)),
+      and(
+        eq(issueActivity.organisationId, org),
+        eq(issueActivity.issueId, issueId),
+        sql`(${issueActivity.kind} not in ('comment.created', 'comment.edited', 'comment.deleted', 'comment.resolved')
+          or coalesce(${issueActivity.data}->>'commentId', '') not in (
+            select cast(${comments.id} as text) from ${comments}
+            where ${issue(issueId)} and ${commentRootIsArchived(comments)}
+          )
+        )`,
+      ),
     decisionRefs: (ids: readonly string[]) =>
       and(eq(decisions.organisationId, org), inArray(decisions.id, ids)),
   };

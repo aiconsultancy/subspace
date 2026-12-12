@@ -2,6 +2,7 @@ import { Effect } from "effect";
 import { withCrew } from "../../crew";
 import type { Member } from "../../identity";
 import type {
+  ArchiveComment,
   CommentInput,
   EditComment,
   RemoveComment,
@@ -28,9 +29,14 @@ import type {
 export type CommentChange =
   | ({ action: "edit" } & typeof EditComment.Type)
   | ({ action: "remove" } & typeof RemoveComment.Type)
-  | ({ action: "resolve" } & typeof ResolveComment.Type);
+  | ({ action: "resolve" } & typeof ResolveComment.Type)
+  | ({ action: "archive" } & typeof ArchiveComment.Type);
 
-export type CommentQuery = { readonly limit?: number; readonly cursor?: string };
+export type CommentQuery = {
+  readonly limit?: number;
+  readonly cursor?: string;
+  readonly archived?: boolean;
+};
 
 export const commentKey = ({ comment }: Pick<CommentRecord, "comment">) =>
   `${dateTime(comment.createdAt)}:${comment.id}`;
@@ -51,6 +57,7 @@ export function commentDtoWith(
   row: CommentRow,
   author: Member,
   replies: number,
+  archivedAt = row.archivedAt,
 ) {
   return Effect.gen(function* () {
     const { people, contents } = yield* commentContentsWith(
@@ -70,6 +77,7 @@ export function commentDtoWith(
       displayCreatedAt: dateTime(row.createdAt),
       editedAt: dateTimeOrNull(row.editedAt),
       deletedAt: dateTimeOrNull(row.deletedAt),
+      archivedAt: dateTimeOrNull(archivedAt),
       resolved: Boolean(row.resolvedAt),
       resolvedBy: row.resolvedById ? person(people.get(row.resolvedById)) : null,
       resolvedAt: dateTimeOrNull(row.resolvedAt),
@@ -104,12 +112,13 @@ export function listCommentsWith(
 ) {
   return Effect.gen(function* () {
     const issue = yield* requireIssue(store, reference);
-    const rows = yield* store.commentRows(issue.id);
-    if (
-      root &&
-      !rows.some(({ comment }) => comment.id === root && comment.parentCommentId === null)
-    )
-      return yield* Effect.fail(problem(404, "Comment thread not found."));
+    const rows = root
+      ? yield* store.threadRows(issue.id, root)
+      : yield* store.discussionRows(issue.id, query.archived === true);
+    const parent = root
+      ? rows.find(({ comment }) => comment.id === root && comment.parentCommentId === null)?.comment
+      : undefined;
+    if (root && !parent) return yield* Effect.fail(problem(404, "Comment thread not found."));
     const descendants = Map.groupBy(rows, ({ comment }) => comment.parentCommentId);
     const items = [...(descendants.get(root ?? null) ?? [])].sort(byKey(commentKey));
     const before = root && query.cursor?.startsWith("before:") ? query.cursor.slice(7) : null;
@@ -118,7 +127,12 @@ export function listCommentsWith(
       before === null
         ? yield* page(
             items,
-            { org: member.organisationId, issue: issue.id, root },
+            {
+              org: member.organisationId,
+              issue: issue.id,
+              root,
+              ...(query.archived ? { archived: true } : {}),
+            },
             commentKey,
             limit,
             query.cursor,
@@ -127,7 +141,13 @@ export function listCommentsWith(
     return {
       ...result,
       items: yield* Effect.forEach(result.items, ({ comment, author }) =>
-        commentDtoWith(store, comment, author, descendants.get(comment.id)?.length ?? 0),
+        commentDtoWith(
+          store,
+          comment,
+          author,
+          descendants.get(comment.id)?.length ?? 0,
+          parent?.archivedAt ?? comment.archivedAt,
+        ),
       ),
     };
   });
@@ -141,7 +161,16 @@ export function getCommentWith(store: IssueCommentReadStore, reference: string, 
     const count = row.comment.parentCommentId
       ? 0
       : yield* store.replyCount(issue.id, row.comment.id);
-    return yield* commentDtoWith(store, row.comment, row.author, count);
+    const [parent] = row.comment.parentCommentId
+      ? yield* store.commentRows(issue.id, row.comment.parentCommentId)
+      : [];
+    return yield* commentDtoWith(
+      store,
+      row.comment,
+      row.author,
+      count,
+      parent?.comment.archivedAt ?? row.comment.archivedAt,
+    );
   });
 }
 
@@ -167,7 +196,7 @@ export function locateCommentWith(store: IssueCommentReadStore, member: Member, 
       requestedCommentId: id,
       root: yield* commentDtoWith(store, root.comment, root.author, replies.length),
       replies: yield* Effect.forEach(window, ({ comment, author }) =>
-        commentDtoWith(store, comment, author, 0),
+        commentDtoWith(store, comment, author, 0, root.comment.archivedAt),
       ),
       beforeCursor: start ? `before:${window[0]!.comment.id}` : null,
       afterCursor:
@@ -210,7 +239,10 @@ export function issueTimelineWith(
       Effect.gen(function* () {
         const commentId = event.data.commentId;
         const [row] =
-          typeof commentId === "string" && isUuid(commentId)
+          event.kind !== "comment.archived" &&
+          event.kind !== "comment.restored" &&
+          typeof commentId === "string" &&
+          isUuid(commentId)
             ? yield* store.commentRows(issue.id, commentId)
             : [];
         const comment = row ? yield* commentDtoWith(store, row.comment, row.author, 0) : null;
@@ -241,6 +273,8 @@ export function createCommentWith(
     if (payload.parentCommentId) {
       const parent = yield* store.rootComment(issue.id, payload.parentCommentId);
       if (!parent) return yield* Effect.fail(problem(404, "Comment thread not found."));
+      if (parent.archivedAt)
+        return yield* Effect.fail(problem(409, "Restore this thread before replying."));
     }
     const row = yield* store.insertComment({
       ...payload,
@@ -280,7 +314,8 @@ export function changeCommentWith(
   change: CommentChange,
 ) {
   return Effect.gen(function* () {
-    const actor = yield* withCrew(member, change.relayedCrew);
+    const actor =
+      change.action === "archive" ? member : yield* withCrew(member, change.relayedCrew);
     yield* store.lockForWrite();
     const issue = yield* requireIssue(store, reference);
     const { project } = yield* readIssueProjectForWriteWith(store, member, issue);
@@ -291,6 +326,14 @@ export function changeCommentWith(
       return yield* Effect.fail(
         problem(409, "Unarchive the issue and project before changing comments."),
       );
+    if (change.action === "archive")
+      return yield* setArchiveWith(store, member, issue.id, row, change);
+
+    const [parent] = comment.parentCommentId
+      ? yield* store.commentRows(issue.id, comment.parentCommentId)
+      : [];
+    if (comment.archivedAt || parent?.comment.archivedAt)
+      return yield* Effect.fail(problem(409, "Restore this thread before changing it."));
     if (change.action === "resolve" && comment.parentCommentId)
       return yield* Effect.fail(problem(400, "Resolution applies to root threads."));
     const plan = yield* prepareCommentChangeWith(
@@ -332,6 +375,45 @@ export function changeCommentWith(
         commentId: id,
         mentionUserIds: plan.mentionUserIds,
       }),
+    );
+    return yield* commentDtoWith(store, saved, author, count);
+  });
+}
+
+function setArchiveWith(
+  store: IssueCommentStore,
+  member: Member,
+  issueId: string,
+  { comment, author }: CommentRecord,
+  change: typeof ArchiveComment.Type,
+) {
+  return Effect.gen(function* () {
+    if (member.agentRank)
+      return yield* Effect.fail(problem(403, "Only a person may archive or restore a thread."));
+    if (comment.parentCommentId)
+      return yield* Effect.fail(problem(400, "Archiving applies to root threads."));
+    if (change.version !== undefined && change.version !== comment.version)
+      return yield* Effect.fail(problem(409, "The comment version is stale.", comment.version));
+
+    const count = yield* store.replyCount(issueId, comment.id);
+    if (Boolean(comment.archivedAt) === change.archived)
+      return yield* commentDtoWith(store, comment, author, count);
+
+    const saved = yield* store.updateComment(issueId, comment.id, {
+      archivedAt: change.archived ? new Date() : null,
+      version: comment.version + 1,
+    });
+    if (!saved) return yield* Effect.fail(problem(500, "The thread could not be changed."));
+    yield* store.touchIssue(issueId);
+    yield* store.recordActivity(
+      issueActivityInput(
+        member,
+        issueId,
+        change.archived ? "comment.archived" : "comment.restored",
+        {
+          commentId: comment.id,
+        },
+      ),
     );
     return yield* commentDtoWith(store, saved, author, count);
   });
