@@ -3,18 +3,16 @@ import { Button } from "@/components/ui/button.tsx";
 import { IndentGlyph } from "@/pages/issues/components/IndentGlyph.tsx";
 import { maxSearchLength } from "@/pages/issues/filters.ts";
 
-import type { UrlSearchBoxHandle } from "@/components/patterns/UrlSearchBox.tsx";
-import type { ReactNode, Ref } from "react";
+import type { SearchDraft } from "@/components/patterns/use-search-draft.ts";
+import type { ReactNode } from "react";
 
 export interface IssueToolbarProps {
   /** The tabs on the left. */
   readonly tabs: ReactNode;
   /** A control before the search, such as the project select. */
   readonly before?: ReactNode;
-  readonly searchRef: Ref<UrlSearchBoxHandle>;
   readonly searchPlaceholder: string;
-  readonly search: string;
-  readonly onSearch: (text: string) => void;
+  readonly search: SearchDraft;
   readonly filtersOpen: boolean;
   readonly onToggleFilters: () => void;
   /** Filters set (not the search), for the badge. */
@@ -27,10 +25,8 @@ export interface IssueToolbarProps {
 export function IssueToolbar({
   tabs,
   before,
-  searchRef,
   searchPlaceholder,
   search,
-  onSearch,
   filtersOpen,
   onToggleFilters,
   filterCount,
@@ -43,11 +39,9 @@ export function IssueToolbar({
       <div className="ml-auto flex flex-wrap items-center gap-2">
         {before}
         <UrlSearchBox
-          ref={searchRef}
           label="Search issues"
           placeholder={searchPlaceholder}
-          value={search}
-          onSearch={onSearch}
+          search={search}
           maxLength={maxSearchLength}
           className="w-[280px] max-w-full"
         />

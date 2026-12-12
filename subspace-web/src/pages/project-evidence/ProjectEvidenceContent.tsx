@@ -2,7 +2,7 @@ import { ProblemState } from "@/components/patterns/ProblemState.tsx";
 import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 import { Button } from "@/components/ui/button.tsx";
-import { toApiError, unlessGone } from "@/lib/api/errors.ts";
+import { toApiError } from "@/lib/api/errors.ts";
 import { missingProjectError } from "@/integrations/projects/selection.ts";
 import { ProjectSelectionProblem } from "@/pages/projects/ProjectSelectionProblem.tsx";
 
@@ -17,7 +17,7 @@ const loadingEvidence = (
 );
 
 export function ProjectEvidenceContent({ page }: { readonly page: Page }) {
-  const { directory, list, filters, handleFiltersChange } = page;
+  const { directory, list, filters, handleClearFilters } = page;
   const { selection } = directory;
 
   if (selection.status !== "selected")
@@ -32,7 +32,7 @@ export function ProjectEvidenceContent({ page }: { readonly page: Page }) {
       />
     );
 
-  const results = unlessGone(list.data, list.error);
+  const results = list.data;
 
   if (results === undefined) {
     if (list.error === null || list.isFetching) return loadingEvidence;
@@ -74,9 +74,7 @@ export function ProjectEvidenceContent({ page }: { readonly page: Page }) {
         filters={filters}
         results={results}
         list={list}
-        onClear={() => {
-          handleFiltersChange({ state: "all", addedBy: "anyone", q: "" });
-        }}
+        onClear={handleClearFilters}
       />
     </>
   );

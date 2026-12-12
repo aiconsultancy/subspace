@@ -56,7 +56,7 @@ export function useIssueListView(
     [trackers.data],
   );
 
-  const { showSubIssues, groupBy, states, openCompleted } = options;
+  const { showSubIssues, groupBy, states, isInitiallyFolded } = options;
 
   const model = useMemo(
     () =>
@@ -66,10 +66,10 @@ export function useIssueListView(
             showSubIssues,
             groupBy,
             states,
-            openCompleted,
+            isInitiallyFolded,
             parents,
           }),
-    [items, showSubIssues, groupBy, states, openCompleted, parents],
+    [items, showSubIssues, groupBy, states, isInitiallyFolded, parents],
   );
 
   return {

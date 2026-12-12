@@ -3,6 +3,7 @@
  * toolbar's filters, and the queries of My issues' tabs.
  */
 import { maxSearchLength } from "./filters.ts";
+import { isClosedType } from "./workflow.ts";
 
 import type { IssueFilters } from "./filters.ts";
 import type { IssueQuery } from "@/integrations/issues/types.ts";
@@ -17,27 +18,45 @@ export interface ViewChoice {
   readonly label: string;
   /** The empty state's text when nothing is filtered. */
   readonly empty: string;
+  /** The state types this view asks for. An empty list means every state. */
+  readonly stateTypes: readonly StateType[];
+  /** Overrides the list's default fold policy for closed groups. */
+  readonly isInitiallyFolded?: (type: StateType) => boolean;
 }
 
-export const issueViews: readonly ViewChoice[] = [
-  { id: "active", label: "Active", empty: "No active issues." },
-  { id: "backlog", label: "Backlog", empty: "No issues in the backlog." },
-  { id: "done", label: "Done", empty: "No completed issues." },
-  { id: "all", label: "All", empty: "No issues in this project yet." },
-];
+export const issueViews: Readonly<Record<IssueView, ViewChoice>> = {
+  active: {
+    id: "active",
+    label: "Active",
+    empty: "No active issues.",
+    stateTypes: ["unstarted", "started"],
+  },
+  backlog: {
+    id: "backlog",
+    label: "Backlog",
+    empty: "No issues in the backlog.",
+    stateTypes: ["backlog"],
+  },
+  done: {
+    id: "done",
+    label: "Done",
+    empty: "No completed issues.",
+    stateTypes: ["completed"],
+    isInitiallyFolded: (type) => type !== "completed" && isClosedType(type),
+  },
+  all: {
+    id: "all",
+    label: "All",
+    empty: "No issues in this project yet.",
+    stateTypes: [],
+  },
+};
 
-/** The state types each view asks for; none means every state. */
-export const viewStateTypes: Readonly<Record<IssueView, readonly StateType[]>> =
-  {
-    active: ["unstarted", "started"],
-    backlog: ["backlog"],
-    done: ["completed"],
-    all: [],
-  };
+export const issueViewChoices = Object.values(issueViews);
 
 /** The view in a URL value; anything else is All. */
 export function readView(value: unknown): IssueView {
-  return issueViews.find((view) => view.id === value)?.id ?? "all";
+  return issueViewChoices.find((view) => view.id === value)?.id ?? "all";
 }
 
 /** An explicit patch to clear every filter in one update. */
@@ -161,7 +180,7 @@ export function projectIssuesQuery(
     order: view === "backlog" ? "manual" : "priority",
   };
 
-  const stateTypes = viewStateTypes[view];
+  const { stateTypes } = issueViews[view];
 
   if (stateTypes.length > 0) query.stateType = [...stateTypes];
 

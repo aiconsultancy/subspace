@@ -4,6 +4,7 @@ import { NativeSelect } from "@/components/ui/input.tsx";
 import { Button } from "@/components/ui/button.tsx";
 
 import type { DecisionFilters } from "@/integrations/decisions/types.ts";
+import type { SearchDraft } from "@/components/patterns/use-search-draft.ts";
 
 export interface ProjectChoice {
   readonly key: string;
@@ -12,6 +13,7 @@ export interface ProjectChoice {
 
 export interface FilterBarProps {
   readonly filters: DecisionFilters;
+  readonly search: SearchDraft;
   /** Projects to choose from; the select shows only with more than one. */
   readonly projects: readonly ProjectChoice[];
   /** A filter change; `replace` for search typing. */
@@ -25,7 +27,12 @@ export interface FilterBarProps {
  * The log's tools: project, maker, Assigned to me and the search box. The
  * search applies 300 ms after typing stops, or at once on Enter.
  */
-export function FilterBar({ filters, projects, onChange }: FilterBarProps) {
+export function FilterBar({
+  filters,
+  search,
+  projects,
+  onChange,
+}: FilterBarProps) {
   return (
     <div className="flex flex-wrap items-center gap-2">
       {projects.length > 1 ? (
@@ -91,10 +98,7 @@ export function FilterBar({ filters, projects, onChange }: FilterBarProps) {
       <UrlSearchBox
         label="Search decisions"
         className="w-70 max-w-full"
-        value={filters.q}
-        onSearch={(q) => {
-          onChange({ q }, { replace: true });
-        }}
+        search={search}
       />
     </div>
   );

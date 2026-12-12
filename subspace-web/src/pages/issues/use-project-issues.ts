@@ -28,6 +28,7 @@ export function useProjectIssues(
   const identity = useIdentity();
   const { selection, refetch } = useProjectSelection(search.project);
   const view = readView(search.view);
+  const { empty, isInitiallyFolded } = issueViews[view];
 
   const project =
     selection.status === "selected" ? selection.project : undefined;
@@ -39,7 +40,7 @@ export function useProjectIssues(
     {
       showSubIssues: controls.subIssues,
       groupBy: "state",
-      openCompleted: view === "done",
+      isInitiallyFolded,
       states: workflow.data,
       trackerProject: project?.key ?? null,
     },
@@ -63,7 +64,7 @@ export function useProjectIssues(
     applied,
     filtered: isFiltered(applied),
     ownerProjects: project ? [project.key] : [],
-    emptyText: issueViews.find((item) => item.id === view)?.empty ?? "",
+    emptyText: empty,
     project,
     selection,
     list,

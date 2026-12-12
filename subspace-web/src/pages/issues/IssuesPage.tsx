@@ -8,7 +8,7 @@ import { EvidenceFilterChip } from "./components/list/EvidenceFilterChip.tsx";
 import { ProjectSelect } from "@/pages/projects/ProjectSelect.tsx";
 import { ReadOnlyNote } from "./components/list/ReadOnlyNote.tsx";
 import { useIssueLayout } from "./use-issue-layout.ts";
-import { useListControls } from "./use-list-controls.ts";
+import { useIssueSearch, useListControls } from "./use-list-controls.ts";
 import { useProjectIssues } from "./use-project-issues.ts";
 
 const route = getRouteApi("/_shell/issues/");
@@ -35,6 +35,8 @@ export function IssuesPage() {
       replace: true,
     });
   }
+
+  const search = useIssueSearch(filters.q, changeFilters);
 
   const page = useProjectIssues(
     { project: projectKey, view },
@@ -73,6 +75,7 @@ export function IssuesPage() {
         <ProjectIssuesSection
           page={page}
           controls={controls}
+          search={search}
           onChange={changeFilters}
           before={
             "projects" in selection ? (

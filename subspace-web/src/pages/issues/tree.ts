@@ -75,8 +75,8 @@ export interface TreeOptions {
   readonly showSubIssues: boolean;
   /** "state" for one project's workflow states, "stateType" across projects. */
   readonly groupBy: "state" | "stateType";
-  /** Completed groups start open in the Done view. */
-  readonly openCompleted?: boolean | undefined;
+  /** Overrides the default of folding closed groups. */
+  readonly isInitiallyFolded?: ((type: StateType) => boolean) | undefined;
   /** The project's workflow, to order state groups by position. */
   readonly states?: readonly WorkflowState[] | undefined;
   /** Parents that may not be in the list (the trackers read for the list). */
@@ -335,11 +335,8 @@ export function buildIssueList(
   const { visible, hiddenCount } = visibleRows(items, options.showSubIssues);
   const groups = groupRows(visible, options);
 
-  const folded = groups.map(
-    ({ stateType }) =>
-      isClosedType(stateType) &&
-      !(options.openCompleted && stateType === "completed"),
-  );
+  const { isInitiallyFolded = isClosedType } = options;
+  const folded = groups.map(({ stateType }) => isInitiallyFolded(stateType));
 
   const entries: Entry[] = groups.flatMap((group, groupIndex) =>
     group.items.map((issue) => ({ index: 0, group: groupIndex, issue })),

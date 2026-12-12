@@ -1,5 +1,3 @@
-import { useRef } from "react";
-
 import { useLabels } from "@/integrations/issues/queries.ts";
 import { activeFilterCount, noFilters } from "@/pages/issues/query.ts";
 
@@ -9,7 +7,7 @@ import { IssueToolbar } from "./IssueToolbar.tsx";
 import { useOwnerFilterOptions } from "./use-owner-filter-options.ts";
 
 import type { ReactNode } from "react";
-import type { UrlSearchBoxHandle } from "@/components/patterns/UrlSearchBox.tsx";
+import type { SearchDraft } from "@/components/patterns/use-search-draft.ts";
 import type { FiltersPanelProps } from "./FiltersPanel.tsx";
 import type { ListControls } from "@/pages/issues/use-list-controls.ts";
 import type { useIssueListView } from "@/pages/issues/use-issue-list.ts";
@@ -23,6 +21,7 @@ export interface IssueListSectionProps extends Pick<
   readonly tabs: ReactNode;
   /** A control before the search (the project select). */
   readonly before?: ReactNode;
+  readonly search: SearchDraft;
   readonly searchPlaceholder: string;
   readonly filtered: boolean;
   /** The projects whose people the Owner filter offers. */
@@ -43,6 +42,7 @@ export function IssueListSection({
   list,
   tabs,
   before,
+  search,
   searchPlaceholder,
   fields,
   filters,
@@ -56,7 +56,6 @@ export function IssueListSection({
   emptyText,
   onRetry,
 }: IssueListSectionProps) {
-  const search = useRef<UrlSearchBoxHandle>(null);
   const labels = useLabels(controls.filtersOpen);
 
   const owners = useOwnerFilterOptions(
@@ -72,12 +71,8 @@ export function IssueListSection({
       <IssueToolbar
         tabs={tabs}
         before={before}
-        searchRef={search}
         searchPlaceholder={searchPlaceholder}
-        search={filters.q ?? ""}
-        onSearch={(q) => {
-          onChange({ q: q || undefined });
-        }}
+        search={search}
         filtersOpen={controls.filtersOpen}
         onToggleFilters={controls.handleToggleFilters}
         filterCount={activeCount}
@@ -91,7 +86,7 @@ export function IssueListSection({
           filters={filters}
           onChange={onChange}
           onClear={() => {
-            search.current?.reset();
+            search.clear();
             onChange(noFilters);
           }}
           labels={labels.data ?? []}

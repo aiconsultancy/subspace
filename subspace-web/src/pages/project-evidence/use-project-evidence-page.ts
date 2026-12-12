@@ -1,5 +1,6 @@
 import { getRouteApi } from "@tanstack/react-router";
 
+import { useSearchDraft } from "@/components/patterns/use-search-draft.ts";
 import { useProjectEvidence } from "@/integrations/project-evidence/queries.ts";
 import { useProjectSelection } from "@/integrations/projects/selection.ts";
 
@@ -11,16 +12,16 @@ const route = getRouteApi("/_shell/project-evidence/");
 
 /** Resolves the picker and URL filters, and keeps the selected project's read current. */
 export function useProjectEvidencePage() {
-  const search = route.useSearch();
+  const params = route.useSearch();
   const navigate = route.useNavigate();
-  const directory = useProjectSelection(search.project);
+  const directory = useProjectSelection(params.project);
   const { selection } = directory;
 
   const filters = {
-    state: search.state ?? defaultEvidenceFilters.state,
-    groupBy: search.groupBy ?? defaultEvidenceFilters.groupBy,
-    addedBy: search.addedBy ?? defaultEvidenceFilters.addedBy,
-    q: search.q ?? defaultEvidenceFilters.q,
+    state: params.state ?? defaultEvidenceFilters.state,
+    groupBy: params.groupBy ?? defaultEvidenceFilters.groupBy,
+    addedBy: params.addedBy ?? defaultEvidenceFilters.addedBy,
+    q: params.q ?? defaultEvidenceFilters.q,
   };
 
   const projectKey =
@@ -44,11 +45,20 @@ export function useProjectEvidencePage() {
     });
   }
 
+  const search = useSearchDraft(filters.q, (q) => {
+    handleFiltersChange({ q }, true);
+  });
+
   return {
     directory,
     filters,
+    search,
     list,
     handleFiltersChange,
+    handleClearFilters: () => {
+      search.clear();
+      handleFiltersChange({ state: "all", addedBy: "anyone", q: "" });
+    },
     handleProjectChange: (next: string) => {
       void navigate({ search: (previous) => ({ ...previous, project: next }) });
     },

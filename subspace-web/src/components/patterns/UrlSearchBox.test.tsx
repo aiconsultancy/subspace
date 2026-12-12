@@ -3,14 +3,25 @@ import { axe } from "jest-axe";
 import { describe, expect, it, vi } from "vitest";
 
 import { UrlSearchBox } from "./UrlSearchBox.tsx";
+import { useSearchDraft } from "./use-search-draft.ts";
+
+function SearchBox({
+  value,
+  onSearch,
+}: {
+  readonly value: string;
+  readonly onSearch: (text: string) => void;
+}) {
+  const search = useSearchDraft(value, onSearch);
+
+  return <UrlSearchBox label="Search evidence" search={search} />;
+}
 
 describe("URL search", () => {
   it("submits on Enter and cancels the queued search", async () => {
     const onSearch = vi.fn<(text: string) => void>();
 
-    const { container } = render(
-      <UrlSearchBox label="Search evidence" value="" onSearch={onSearch} />,
-    );
+    const { container } = render(<SearchBox value="" onSearch={onSearch} />);
 
     const field = screen.getByRole("searchbox", { name: "Search evidence" });
 
@@ -38,22 +49,14 @@ describe("URL search", () => {
     try {
       const onSearch = vi.fn<(text: string) => void>();
 
-      const { rerender } = render(
-        <UrlSearchBox label="Search evidence" value="" onSearch={onSearch} />,
-      );
+      const { rerender } = render(<SearchBox value="" onSearch={onSearch} />);
 
       const field = screen.getByRole("searchbox", { name: "Search evidence" });
 
       fireEvent.change(field, { target: { value: "deploy" } });
       fireEvent.keyDown(field, { key: "Enter" });
       fireEvent.change(field, { target: { value: "deployment" } });
-      rerender(
-        <UrlSearchBox
-          label="Search evidence"
-          value="deploy"
-          onSearch={onSearch}
-        />,
-      );
+      rerender(<SearchBox value="deploy" onSearch={onSearch} />);
 
       expect(field).toHaveValue("deployment");
       expect(onSearch).toHaveBeenCalledExactlyOnceWith("deploy");
@@ -70,16 +73,10 @@ describe("URL search", () => {
     const onSearch = vi.fn<(text: string) => void>();
 
     const { rerender } = render(
-      <UrlSearchBox
-        label="Search evidence"
-        value="deploy"
-        onSearch={onSearch}
-      />,
+      <SearchBox value="deploy" onSearch={onSearch} />,
     );
 
-    rerender(
-      <UrlSearchBox label="Search evidence" value="" onSearch={onSearch} />,
-    );
+    rerender(<SearchBox value="" onSearch={onSearch} />);
 
     expect(
       screen.getByRole("searchbox", { name: "Search evidence" }),
@@ -90,9 +87,7 @@ describe("URL search", () => {
   it("submits a cleared draft even when the address still shows the old empty value", () => {
     const onSearch = vi.fn<(text: string) => void>();
 
-    render(
-      <UrlSearchBox label="Search evidence" value="" onSearch={onSearch} />,
-    );
+    render(<SearchBox value="" onSearch={onSearch} />);
 
     const field = screen.getByRole("searchbox", { name: "Search evidence" });
 

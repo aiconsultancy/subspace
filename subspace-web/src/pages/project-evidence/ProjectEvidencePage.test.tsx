@@ -1,8 +1,14 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
 import { HttpResponse, http } from "msw";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { labels } from "@/mocks/fixtures/labels.ts";
 import { server } from "@/test/msw-server.ts";
@@ -130,6 +136,36 @@ describe("Project evidence", () => {
       addedBy: "anyone",
       groupBy: "none",
     });
+  });
+
+  it("cancels a queued search when clearing filters", async () => {
+    const { router } = await openPage(`${page}&groupBy=none&q=no-match`);
+
+    const clear = await content().findByRole("button", {
+      name: "Clear filters",
+    });
+
+    const search = content().getByRole("searchbox", {
+      name: "Search evidence",
+    });
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+    try {
+      fireEvent.change(search, { target: { value: "queued draft" } });
+      expect(search).toHaveValue("queued draft");
+      fireEvent.click(clear);
+      expect(search).toHaveValue("");
+      await act(async () => vi.advanceTimersByTimeAsync(300));
+    } finally {
+      vi.useRealTimers();
+    }
+
+    await content().findByRole("link", { name: streamIssue });
+    expect(search).toHaveValue("");
+    expect(new URLSearchParams(router.state.location.searchStr).has("q")).toBe(
+      false,
+    );
   });
 
   it("shares the remembered project with Issues and links back with the completed gap filter", async () => {

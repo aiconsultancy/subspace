@@ -5,7 +5,7 @@
  * the person shows them as columns. Which issues may move where follows the
  * API's rules.
  */
-import { viewStateTypes } from "./query.ts";
+import { issueViews } from "./query.ts";
 import { parentRefOf, visibleRows } from "./tree.ts";
 import { stateRank, workOrder } from "./workflow.ts";
 
@@ -71,9 +71,9 @@ export function isFoldedType(type: StateType) {
 }
 
 function shownInView(view: IssueView, type: StateType) {
-  const types = viewStateTypes[view];
+  const { stateTypes } = issueViews[view];
 
-  return types.length === 0 || types.includes(type);
+  return stateTypes.length === 0 || stateTypes.includes(type);
 }
 
 /**

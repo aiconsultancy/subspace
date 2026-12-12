@@ -21,6 +21,7 @@ export function ProjectEvidencePage() {
           <ProjectEvidenceFilters
             selection={selection}
             filters={page.filters}
+            search={page.search}
             onProject={page.handleProjectChange}
             onChange={page.handleFiltersChange}
           />

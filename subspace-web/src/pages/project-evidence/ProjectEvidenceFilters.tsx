@@ -11,10 +11,12 @@ import {
 
 import type { ProjectEvidenceFilters as Filters } from "@/integrations/project-evidence/types.ts";
 import type { LoadedProjectSelection } from "@/integrations/projects/selection.ts";
+import type { SearchDraft } from "@/components/patterns/use-search-draft.ts";
 
 interface ProjectEvidenceFiltersProps {
   readonly selection: LoadedProjectSelection;
   readonly filters: Filters;
+  readonly search: SearchDraft;
   readonly onProject: (key: string) => void;
   readonly onChange: (filters: Partial<Filters>, replace?: boolean) => void;
 }
@@ -23,6 +25,7 @@ interface ProjectEvidenceFiltersProps {
 export function ProjectEvidenceFilters({
   selection,
   filters,
+  search,
   onProject,
   onChange,
 }: ProjectEvidenceFiltersProps) {
@@ -79,11 +82,8 @@ export function ProjectEvidenceFilters({
         <UrlSearchBox
           label="Search evidence"
           className="w-52 max-w-full"
-          value={filters.q}
+          search={search}
           maxLength={200}
-          onSearch={(q) => {
-            onChange({ q }, true);
-          }}
         />
       </div>
     </div>

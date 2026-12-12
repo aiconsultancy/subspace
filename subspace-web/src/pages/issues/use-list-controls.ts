@@ -1,6 +1,20 @@
 import { useState } from "react";
 
+import { useSearchDraft } from "@/components/patterns/use-search-draft.ts";
+
 import { useSubIssues } from "./use-sub-issues.ts";
+
+import type { IssueFilters } from "./filters.ts";
+
+/** Search for either issue list, with blank text clearing its applied filter. */
+export function useIssueSearch(
+  q: string | undefined,
+  changeFilters: (patch: IssueFilters) => void,
+) {
+  return useSearchDraft(q ?? "", (text) => {
+    changeFilters({ q: text || undefined });
+  });
+}
 
 /** The New issue drawer is open, starting in this state if one is named. */
 export interface NewIssueStart {
