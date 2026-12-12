@@ -466,6 +466,9 @@ class InstalledFleet(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()) as printed:
             runtime.main(["preview-publisher"])
         self.assertTrue((self.systemd / printed.getvalue().strip()).is_file())
+        # share-previews reads the installed fleet.json to leave Cloudflare-hosted previews alone.
+        (self.etc / "fleet.json").write_text(json.dumps(config))
+        (self.etc / "fleet.json").chmod(0o600)
         with patch.object(runtime.web, "share_previews") as share:
             runtime.main(["share-previews"])
         stop, start = share.call_args.args[2:]
