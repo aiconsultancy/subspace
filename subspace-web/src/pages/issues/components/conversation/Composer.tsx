@@ -1,28 +1,24 @@
 import { Textarea } from "@/components/ui/input.tsx";
-import { useState } from "react";
 
 import { Button } from "@/components/ui/button.tsx";
 
 import type { Conversation } from "./use-conversation.ts";
 
-/** The new comment box under the threads. */
+/**
+ * The new comment box. Its text is kept by the conversation, so it
+ * survives the box moving when the comment order changes.
+ */
 export function Composer({
   conversation,
 }: {
   readonly conversation: Conversation;
 }) {
-  const [body, setBody] = useState("");
-
-  const post = async () => {
-    if (await conversation.comment(body)) setBody("");
-  };
-
   return (
     <form
       className="flex flex-col gap-2"
       onSubmit={(event) => {
         event.preventDefault();
-        void post();
+        void conversation.comment();
       }}
     >
       <label htmlFor="issue-comment" className="text-[13px] font-semibold">
@@ -31,9 +27,9 @@ export function Composer({
       <Textarea
         id="issue-comment"
         placeholder="Write a comment."
-        value={body}
+        value={conversation.newComment}
         onChange={(event) => {
-          setBody(event.target.value);
+          conversation.handleNewCommentChange(event.target.value);
         }}
         className="min-h-22"
       />

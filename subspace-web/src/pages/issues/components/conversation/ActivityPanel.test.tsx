@@ -6,42 +6,9 @@ import { issueKeys } from "@/integrations/issues/keys.ts";
 import { commentId } from "@/mocks/fixtures/issues-conversation.ts";
 import { failNext } from "@/mocks/state.ts";
 import { send } from "@/test/mock-requests.ts";
-import { loaded } from "@/test/issues.ts";
+import { activity, article, formOf } from "@/test/conversation.ts";
 import { holdNextPost } from "@/test/hold-request.ts";
 import { renderApp } from "@/test/render.tsx";
-
-import type { Persona } from "@/mocks/state.ts";
-
-async function activity(persona: Persona = "admin") {
-  const user = userEvent.setup();
-  const rendered = await renderApp("/issues/PLAT-31", { persona });
-
-  await loaded("Comments");
-
-  const panel = screen.getByRole("region", { name: "Activity" });
-
-  return { user, panel, ...rendered };
-}
-
-/** The comment article whose text includes `text`. */
-function article(panel: HTMLElement, text: string) {
-  const found = within(panel)
-    .getAllByRole("article")
-    .find((item) => item.textContent.includes(text));
-
-  if (!found) throw new Error(`No comment with “${text}”`);
-
-  return found;
-}
-
-/** The form a field belongs to. */
-function formOf(field: HTMLElement) {
-  const form = field.closest("form");
-
-  if (!form) throw new Error("The field is not in a form");
-
-  return form;
-}
 
 /** The comment a field belongs to. */
 function articleOf(field: HTMLElement) {
@@ -233,6 +200,33 @@ describe("the conversation", () => {
     expect(
       within(panel).getByRole("textbox", { name: "Add a comment" }),
     ).toHaveValue("");
+  });
+
+  it("keeps the new comment's text when the post is refused", async () => {
+    const { user, panel } = await activity();
+    const box = within(panel).getByRole("textbox", { name: "Add a comment" });
+
+    await user.type(box, "Looks good.");
+    failNext({ status: 403, path: "/comments", method: "POST" });
+    await user.click(within(panel).getByRole("button", { name: "Comment" }));
+
+    await expect(within(panel).findByRole("alert")).resolves.toBeVisible();
+    expect(box).toHaveValue("Looks good.");
+  });
+
+  it("keeps a follow-up written while the last comment was being posted", async () => {
+    const { user, panel } = await activity();
+    const box = within(panel).getByRole("textbox", { name: "Add a comment" });
+    const held = holdNextPost("*/api/v1/issues/PLAT-31/comments");
+
+    await user.type(box, "First.");
+    await user.click(within(panel).getByRole("button", { name: "Comment" }));
+    await user.clear(box);
+    await user.type(box, "Second.");
+    held.release();
+
+    await expect(within(panel).findByText("First.")).resolves.toBeVisible();
+    expect(box).toHaveValue("Second.");
   });
 
   it("replies to a thread and resolves it", async () => {

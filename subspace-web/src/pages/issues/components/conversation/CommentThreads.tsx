@@ -1,17 +1,23 @@
 import { ToggleTabs } from "@/components/patterns/ToggleTabs.tsx";
 
 import { CommentThread } from "./CommentThread.tsx";
+import { CommentWriter } from "./CommentWriter.tsx";
 import { commentFilters, filterThreads } from "./comment-filter.ts";
+import { commentOrders, orderThreads } from "./thread-order.ts";
 
 import type { CommentFilter } from "./comment-filter.ts";
 import type { Conversation } from "./use-conversation.ts";
 import type { Thread } from "@/integrations/issues/api.ts";
+import type { CommentOrder } from "@/lib/comment-order.ts";
 
 export interface CommentThreadsProps {
   readonly threads: readonly Thread[];
   /** Whose comments to show. */
   readonly filter: CommentFilter;
   readonly onFilterChange: (filter: CommentFilter) => void;
+  /** Which threads come first. */
+  readonly order: CommentOrder;
+  readonly onOrderChange: (order: CommentOrder) => void;
   readonly conversation: Conversation;
   readonly canDiscuss: boolean;
   readonly userId: string;
@@ -24,23 +30,32 @@ const emptyText: Readonly<Record<CommentFilter, string>> = {
 };
 
 /**
- * The issue's comment threads, oldest first, under "Comments", with the
- * choice of whose to show and how many threads each choice shows; a note
- * when it shows none.
+ * The issue's comment threads under "Comments", in the chosen order, with
+ * the choice of whose to show and how many threads each choice shows
+ * beside the heading, and the choice of order at the row's right edge; a
+ * note when it shows none. The comment box goes
+ * under the header, above the threads, when the newest come first, and
+ * under the threads when the oldest do.
  */
 export function CommentThreads({
   threads,
   filter,
   onFilterChange,
+  order,
+  onOrderChange,
   conversation,
   canDiscuss,
   userId,
 }: CommentThreadsProps) {
-  const shown = filterThreads(threads, filter);
+  const shown = orderThreads(filterThreads(threads, filter), order);
+
+  const writer = (
+    <CommentWriter conversation={conversation} canDiscuss={canDiscuss} />
+  );
 
   return (
     <div className="flex flex-col gap-2">
-      <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+      <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2">
         <h4 className="text-sm font-semibold text-strong">Comments</h4>
         <ToggleTabs
           label="Whose comments"
@@ -51,7 +66,17 @@ export function CommentThreads({
           current={filter}
           onSelect={onFilterChange}
         />
+        {/* At the right edge, and right-aligned on its own line when the row wraps. */}
+        <div className="ml-auto min-w-0">
+          <ToggleTabs
+            label="Comment order"
+            items={commentOrders}
+            current={order}
+            onSelect={onOrderChange}
+          />
+        </div>
       </div>
+      {order === "newest" ? writer : null}
       {shown.length === 0 ? (
         <p className="text-[13px] text-muted-foreground">
           {threads.length === 0 ? emptyText.all : emptyText[filter]}
@@ -69,6 +94,7 @@ export function CommentThreads({
           ))}
         </ol>
       )}
+      {order === "oldest" ? writer : null}
     </div>
   );
 }

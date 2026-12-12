@@ -110,7 +110,10 @@ Captures of the mock API, before and after:
   [after, Add files](issue-no-files-after.png).
 - [A file being added and a refused file](issue-files-adding-after.png).
 - Comments: [before](issue-comments-before.png),
-  [after, People first](issue-comments-after.png).
+  [after, People first](issue-comments-after.png). These show the
+  comments oldest first with the box at the bottom; they now open newest
+  first, with an order switch, as the
+  [comment order change](../comment-order/README.md) describes.
 - The New issue form: [before](new-issue-before.png),
   [after, with files chosen and a refused one](new-issue-after.png).
 

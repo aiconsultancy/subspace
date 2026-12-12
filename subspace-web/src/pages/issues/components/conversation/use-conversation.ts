@@ -62,10 +62,11 @@ function findComment(
 
 /**
  * The Activity panel's data and state: activity lines, comment threads,
- * which comment is being replied to or edited and its draft, and the
- * notice after a failed write. The draft lives here so it outlasts its
- * form, which the comment filter can hide; it belongs to one reply or
- * edit, so a write that completes clears only its own. `onPosted` hears of each new
+ * the new comment's text, which comment is being replied to or edited and
+ * its draft, and the notice after a failed write. The drafts live here so
+ * they outlast their forms, which the comment filter can hide and the
+ * comment order can move; a reply's or edit's draft belongs to that reply
+ * or edit, so a write that completes clears only its own. `onPosted` hears of each new
  * top-level comment. Conflicts and refusals of rights read everything
  * again.
  */
@@ -84,6 +85,7 @@ export function useConversation(
   const [replyTo, setReplyTo] = useState<string | null>(null);
   const [editing, setEditing] = useState<Editing | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [newComment, setNewComment] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
 
   const fail = (error: unknown) => {
@@ -160,6 +162,9 @@ export function useConversation(
     },
     busy: writes.busy,
     notice,
+    /** The text in the new comment box. */
+    newComment,
+    handleNewCommentChange: setNewComment,
     /** The text of the reply or edit being written. */
     draft: draft?.target === target ? draft.text : "",
     handleDraftChange: (text: string) => {
@@ -187,16 +192,26 @@ export function useConversation(
           : { id: comment.id, version: comment.version, newer: null },
       );
     },
-    comment: async (body: string) => {
-      if (body.trim() === "") {
+    /**
+     * Posts the new comment's text. Once posted it clears the box, unless
+     * the person has since written something else there; a refused post
+     * keeps the text.
+     */
+    comment: async () => {
+      const sent = newComment;
+      const body = sent.trim();
+
+      if (body === "") {
         setNotice("Write a comment first.");
 
-        return false;
+        return;
       }
 
-      return attempt(async () => {
-        onPosted(await writes.post(body.trim(), null));
+      const posted = await attempt(async () => {
+        onPosted(await writes.post(body, null));
       });
+
+      if (posted) setNewComment((current) => (current === sent ? "" : current));
     },
     // A reply joins a thread the comment filter shows, which stays shown.
     reply: async (root: Comment, body: string) => {
