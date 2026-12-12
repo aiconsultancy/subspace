@@ -508,8 +508,6 @@ class InstalledFleet(unittest.TestCase):
         self.assertEqual((self.etc / "web/keys/management-key").read_text(), "fixture-proxy-management-key")
         for secret in ("fixture-view-token-0001", "fixture-proxy-management-key"):
             self.assertNotIn(secret, caddyfile)
-        # The fleet services the web server connects to, for subspace-setup's lockdown.
-        self.assertEqual((self.etc / "web-services").read_text(), "agentsview\nproxy\n")
         self.assertIn("AmbientCapabilities=CAP_NET_BIND_SERVICE", unit)
 
         # A replaced token is the only one sent; a removed site is no longer served.
@@ -521,7 +519,6 @@ class InstalledFleet(unittest.TestCase):
         self.assertNotIn("cpa.fleet.example.com", caddyfile)
         self.assertFalse((self.etc / "web/keys/management-key").exists())
         self.assertEqual((self.etc / "web-listeners").read_text(), "10.20.0.6 443\n")
-        self.assertEqual((self.etc / "web-services").read_text(), "agentsview\n")
         self.assertNotIn("bootstrap.js", os.listdir(self.etc / "web/static"))
 
         config.pop("sites")
@@ -529,7 +526,6 @@ class InstalledFleet(unittest.TestCase):
         config["mockupPreviews"] = {"enabled": False}
         self.render(config, secrets)
         self.assertFalse((self.etc / "web/Caddyfile").exists())
-        self.assertFalse((self.etc / "web-services").exists())
         self.assertEqual(os.listdir(self.etc / "web/tls"), [])
         self.assertIn("subspace-fleet-web.service", (self.etc / "retired-units").read_text().splitlines())
 

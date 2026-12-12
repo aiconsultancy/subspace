@@ -421,7 +421,7 @@ class MigrationTests(unittest.TestCase):
 
 
 class ActivationTests(unittest.TestCase):
-    def activate(self, failing="", share=1, pending=False, with_isolation=False):
+    def activate(self, failing="", share=1, pending=False):
         """install.sh's own start_services with systemctl and python3 stubbed: systemctl fails for the verb failing,
         and share-previews exits with share."""
         script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
@@ -430,15 +430,10 @@ class ActivationTests(unittest.TestCase):
             root = Path(work)
             (root / "etc").mkdir()
             (root / "etc" / "units").write_text("subspace-fleet-web.service\n")
-            (root / "vm").mkdir()
-            lockdown = root / "vm" / "lockdown.sh"
-            lockdown.write_text('#!/bin/bash\necho "lockdown $*"\n' + f'[[ "{failing}" != isolation ]]\n')
-            lockdown.chmod(0o700)
             if pending:
                 (root / "pending").touch()
             program = f"""set -euo pipefail
-no_systemd=false etc={root}/etc state={root} app={root}/app here={root}
-isolation=({"--operator operator --protect-metadata" if with_isolation else ""})
+no_systemd=false etc={root}/etc state={root} app={root}/app
 systemctl() {{ echo "systemctl $*"; if [[ $1 == "{failing}" ]]; then return 1; fi; }}
 python3() {{
     if [[ $2 == preview-publisher ]]; then echo subspace-fleet-preview-publisher.service; return 0; fi
@@ -472,20 +467,6 @@ echo activated
         self.assertEqual(result.stdout.splitlines()[2:], [
             "python3 share-previews", "systemctl restart subspace-fleet-web.service",
             "systemctl start subspace-fleet-preview-publisher.service"])
-
-    def test_gateway_isolation_runs_after_preparation_and_before_service_activation(self):
-        enabled = ["systemctl daemon-reload", "systemctl enable subspace-fleet-web.service"]
-        handoff = "lockdown isolate --handoff subspace-fleet-gateway.service --operator operator --protect-metadata"
-        result = self.activate(failing="enable", share=0, pending=True, with_isolation=True)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(result.stdout.splitlines(), enabled)
-        result = self.activate(failing="isolation", share=0, pending=True, with_isolation=True)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(result.stdout.splitlines(), [*enabled, handoff])
-        result = self.activate(share=0, pending=True, with_isolation=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.splitlines(), [*enabled, handoff, "python3 share-previews",
-                                                      "systemctl restart subspace-fleet-web.service", "activated"])
 
 
 class PlanTests(unittest.TestCase):

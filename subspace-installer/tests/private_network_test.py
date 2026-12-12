@@ -195,6 +195,7 @@ class SetupTests(unittest.TestCase):
                         (fleet_setup.pwd, "getpwnam", {}), (fleet_setup.os, "geteuid", {"return_value": 0}),
                         (fleet_setup, "say", {"side_effect": said.append}), (fleet_setup, "print", {"create": True}),
                         (fleet_setup, "installer", {}),
+                        (fleet_setup.runtime, "provision_accounts", {}),
                         (fleet_setup, "run", {"side_effect": run}), (fleet_setup, "check_outbound", {}),
                         (fleet_setup, "irc_source", {"return_value": "a" * 40}),
                         (fleet_setup, "installed_stargate_source", {}),
@@ -219,7 +220,7 @@ class SetupTests(unittest.TestCase):
                 self.assertEqual(order[0], "remove")
                 self.assertIn("lockdown.sh isolate", order)
                 if warning is None:
-                    self.assertEqual(order[-1], "lockdown.sh applied-id")
+                    self.assertEqual(order[-2:], ["lockdown.sh applied-id", "systemctl stop"])
                     continue
                 self.assertEqual(order[order.index("lockdown.sh applied-id"):],
                                  ["lockdown.sh applied-id", *status, "summary", "audit.sh", "sync",
@@ -544,39 +545,50 @@ class AccountTests(unittest.TestCase):
 
 
 class RenderTests(unittest.TestCase):
-    def test_metadata_policy_follows_service_handoff(self):
+    def test_metadata_policy_retains_revocations_on_failure(self):
         source = (VM / "lockdown.sh").read_text().split("\ncase ${1:-} in")[0]
         functions = source[source.index("unique_list()"):]
         kernel = os.environ.get("SUBSPACE_KERNEL_TEST") == "1"
         program = r"""
 state=$1; isolation=$state/isolation.nft; live=$state/live.nft
-kernel=$2; gateway_unit=subspace-fleet-gateway.service
-failure=$3; running_uid=''
+kernel=$2; scenario=$3; gateway_unit=subspace-fleet-gateway.service
 die() { echo "$*" >&2; exit 1; }
 say() { :; }
 """ + functions + r"""
 lock_state() { :; }
-install_boot_unit() {
-    if [[ $failure == boot-unit && -f $state/original ]]; then
-        check_metadata "$live" 900 blocked || die 'New policy is not live before boot-unit installation.'
-        cmp -s "$isolation" "$state/original" || die 'Boot policy changed before boot-unit installation.'
-        return 1
-    fi
-}
+install_boot_unit() { [[ $scenario != boot-unit || ! -e $state/rerun ]]; }
 sync() { :; }
 id() {
     case $3 in operator) echo 1000 ;; ss-atlas) echo 900 ;; ss-fleet-gateway) echo 901 ;; reader) echo 902 ;; esac
 }
-running_service_uid() { printf '%s\n' "$running_uid"; }
+running_service_uid() {
+    if [[ -e $state/rerun && ! -e $state/stopped ]]; then echo "$old_uid"; fi
+}
+systemctl() {
+    [[ $* == "stop $gateway_unit" && ! -e $state/checked ]] || die 'Unexpected gateway operation.'
+    touch "$state/stopped"
+}
 nft() {
-    if [[ -f $state/original ]]; then
-        if [[ $1 == -c && $failure == validation ]]; then return 1; fi
-        if [[ $1 == -f && $failure == live-load && $2 != *.previous ]]; then return 1; fi
+    if [[ -e $state/rerun ]]; then
+        [[ -e $state/stopped ]] || die 'Gateway must be stopped before checking or loading the rules.'
+        if [[ $1 == -c ]]; then
+            cmp -s "$isolation" "$state/original" || die 'Boot policy changed before validation.'
+            touch "$state/checked"
+            if [[ $scenario == switch-validation ]]; then return 1; fi
+        else
+            [[ $2 == "$isolation" && -e $state/checked ]] || die 'Expected to load the checked, saved policy.'
+            if [[ $scenario == switch-load && ! -e $state/rejected ]]; then
+                check_metadata "$2" 900 blocked
+                check_metadata "$2" 901 exempt
+                touch "$state/rejected"
+                return 1
+            fi
+        fi
     fi
     if "$kernel"; then
-        command nft "$@"
+        command nft "$@" || return
         if [[ $1 == -f ]]; then
-            command nft -nn list chain inet subspace_isolation output > "$live"
+            command nft -nn list chain inet subspace_isolation output > "$live" || return
         fi
     elif [[ $1 == -f ]]; then
         cp "$2" "$live"
@@ -590,84 +602,35 @@ check_metadata() {
     if [[ $3 == exempt && $matches == 2 || $3 == blocked && $matches == 0 ]]; then return; fi
     die "Expected UID $2 to be $3 for IPv4 and IPv6 in $1."
 }
-check_policy() {
-    check_metadata "$isolation" "$@"
-    check_metadata "$live" "$@"
-}
-systemctl() {
-    [[ $2 == "$gateway_unit" && ( $1 == stop || $1 == start ) ]] || return 1
-    check_policy 900 exempt
-    cmp -s "$isolation" "$state/original" || die "Expected original boot policy during gateway $1."
-    echo "$1" >> "$state/events"
-    [[ $1 != stop || $failure != stop ]]
-}
-options=(--operator operator --protect-metadata)
-prepare=(--keep-metadata any "${options[@]}")
-handoff=(--handoff "$gateway_unit" "${options[@]}" --metadata-user ss-fleet-gateway)
-if [[ $failure == first-install ]]; then
-    isolate "${prepare[@]}" --metadata-user reader
-    check_policy 900 blocked
-    check_policy 902 exempt
-    exit 0
-fi
-isolate "${options[@]}" --metadata-user ss-atlas --metadata-user reader
-running_uid=900
-case $failure in
-    explicit-removal)
-        isolate "${prepare[@]}" --operator-only-port 3001
-        check_policy 900 exempt
-        check_policy 902 blocked
-        grep -q 'dport.*3001' "$isolation"
-        running_uid=''
-        isolate "${prepare[@]}"
-        check_policy 900 blocked
-        exit 0
-        ;;
-    key-vault-switch)
-        isolate --keep-metadata ss-fleet-gateway "${options[@]}"
-        check_policy 900 blocked
-        check_policy 901 blocked
-        check_policy 902 blocked
-        isolate "${handoff[@]}"
-        check_policy 900 blocked
-        running_uid=901
-        isolate --keep-metadata ss-fleet-gateway "${options[@]}"
-        check_policy 901 exempt
-        test ! -e "$state/events"
-        exit 0
-        ;;
-    reordered)
-        cp "$isolation" "$state/original"
-        isolate --handoff "$gateway_unit" "${options[@]}" --metadata-user reader --metadata-user ss-atlas
-        check_policy 900 exempt
-        check_policy 902 exempt
-        test ! -e "$state/events"
-        exit 0
-        ;;
-esac
-cp "$isolation" "$state/original"
-if [[ $failure == success ]]; then
-    isolate "${handoff[@]}"
-    check_policy 900 blocked
-    check_policy 901 exempt
-    running_uid=901
-    isolate "${handoff[@]}"
-    [[ $(cat "$state/events") == stop ]]
+options=(--operator operator --protect-metadata --metadata-user reader)
+if [[ $scenario == switch-* ]]; then
+    old_uid=900; old_user=ss-atlas; new=(--metadata-user ss-fleet-gateway)
 else
-    if isolate "${handoff[@]}"; then die "Expected $failure to fail."; fi
-    cmp -s "$isolation" "$state/original"
-    check_policy 900 exempt
-    check_policy 901 blocked
-    check_policy 902 exempt
-    case $failure in
-        validation) test ! -e "$state/events" ;;
-        stop) [[ $(cat "$state/events") == stop ]] ;;
-        *) [[ $(cat "$state/events") == $'stop\nstart' ]] ;;
-    esac
+    old_uid=901; old_user=ss-fleet-gateway; new=()
 fi
+isolate "${options[@]}" --metadata-user "$old_user" --operator-only-port 3001
+check_metadata "$live" "$old_uid" exempt
+cp "$isolation" "$state/original"
+touch "$state/rerun"
+
+# Run in a separate shell with errexit enabled, as the command runs on the VM.
+set +e
+(set -e; isolate "${options[@]}" ${new[@]+"${new[@]}"} --operator-only-port 3000)
+result=$?
+set -e
+[[ $result != 0 && -e $state/stopped ]] || die 'Expected a failed install with the gateway stopped.'
+for file in "$isolation" "$live"; do
+    check_metadata "$file" 900 blocked
+    check_metadata "$file" 901 blocked
+    check_metadata "$file" 902 exempt
+    if [[ $scenario == switch-* ]]; then
+        grep -q 'dport.*3001' "$file"
+    else
+        grep -q 'dport.*3000' "$file"
+    fi
+done
 """
-        for scenario in ("explicit-removal", "key-vault-switch", "first-install", "reordered",
-                         "validation", "stop", "live-load", "boot-unit", "success"):
+        for scenario in ("switch-load", "switch-validation", "boot-unit"):
             with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as root:
                 command = ["bash", "-eu", "-c", program, "bash", root, str(kernel).lower(), scenario]
                 if kernel:

@@ -2208,7 +2208,7 @@ def install_copy(folder):
     return folder / FLEET_CONFIG
 
 
-def installer(config_path, dry_run=False, secrets_dir=None, quiet=False, isolation=()):
+def installer(config_path, dry_run=False, secrets_dir=None, quiet=False):
     """Run the fleet installer. quiet keeps its plan to itself, as a check whose plan would mislead does; what it
     refuses still reaches the terminal."""
     args = [INSTALLER / "install.sh", "--config", config_path]
@@ -2216,8 +2216,6 @@ def installer(config_path, dry_run=False, secrets_dir=None, quiet=False, isolati
         args += ["--secrets-dir", secrets_dir]
     if dry_run:
         args.append("--dry-run")
-    if isolation:
-        args += ["--isolation", *isolation]
     say("running the fleet installer" + (" (dry run)" if dry_run else ""))
     run(*args, capture=quiet)
 
@@ -4125,9 +4123,17 @@ def staged_configure(args):
     live = INPUTS
     with setup_lock(), tempfile.TemporaryDirectory(prefix="subspace-setup-") as scratch:
         INPUTS = Path(scratch) / "inputs"
-        staging = setup_inputs.Staging(live, INPUTS, publishing=not args.dry_run)
         try:
+            staging = setup_inputs.Staging(live, INPUTS, publishing=not args.dry_run)
             return configure(args, None if args.dry_run else staging)
+        except BaseException:
+            if not args.dry_run:
+                # This also covers failures after the fleet installer has started the services.
+                try:
+                    run("systemctl", "stop", runtime.PREFIX + "gateway.service", check=False)
+                except OSError as error:
+                    say(f"could not stop the gateway after setup failed: {error}")
+            raise
         finally:
             INPUTS, GUARD = live, None
 
@@ -4304,7 +4310,11 @@ def configure(args, staging):
     planned_config, planned_private = planned_run_inputs(
         answers, members, secret_store, stargate_ref, stargate_api=stargate_api,
     )
-    teams_user = teams_metadata_user(answers, planned_config, planned_private)
+    try:
+        fleet = runtime.validate(planned_config, planned_private, check_files=False)
+    except runtime.Invalid as error:
+        raise SetupError(str(error)) from None
+    teams_user = teams_metadata_user(answers, fleet)
     if args.dry_run:
         if external_database(answers):
             database_checks(answers, args.migrate)
@@ -4344,25 +4354,16 @@ def configure(args, staging):
     else:
         # Never proxy the API while changing its sign-in settings, even if setup is interrupted.
         ingress.quiesce(write_private=write_private, run=run)
-    if answers["api"] and (local_signing or dispatch_uses_api(answers)):
-        # A gateway that uses the local API needs its port exception before services start.
-        try:
-            runtime.directory(runtime.STATE, 0o755)
-            runtime.account(*runtime.gateway_account())
-        except runtime.Invalid as error:
-            raise SetupError(str(error)) from None
+    try:
+        runtime.provision_accounts(fleet)
+    except runtime.Invalid as error:
+        raise SetupError(str(error)) from None
+    isolation = isolation_args(answers, fleet, api_access(answers, local_signing), ingress, teams_user=teams_user)
+    run(HERE / "lockdown.sh", "isolate", *isolation)
 
     irc_ref = irc_source() if local_irc else None
     # The API and PostgreSQL come first. On a single host, Ergo keeps its history in the
     # same PostgreSQL (a second database), so the fleet installer runs once with both.
-    # Keep the agents away from operator-only ports and cloud metadata before any service starts.
-    # Keep only the running gateway's exemption. With Key Vault, only the shared gateway may keep it.
-    # Defer the planned Teams account until the installer has provisioned it.
-    early_metadata = [user for user in answers["metadataUsers"] if user != teams_user]
-    isolation = isolation_args({**answers, "metadataUsers": early_metadata}, planned_config,
-                               api_access(answers, local_signing), ingress)
-    run(HERE / "lockdown.sh", "isolate", "--keep-metadata",
-        runtime.GATEWAY if answers.get("keyVault") else "any", *isolation)
     api_block, token, history = None, "", None
     if answers["api"]:
         run(HERE / "docker.sh")
@@ -4428,29 +4429,18 @@ def configure(args, staging):
         check_certificates(answers, members, certificates, operator, register=True)
 
     write_inputs(irc_ref, api_block, stargate_api, token, history)
-    # A previous isolation pass could not grant a newly created service account access to PostgreSQL.
-    restart_view = managed_agentsview(answers) and set(agentsview_service_users()) != {runtime.VIEW, runtime.VIEW_READER}
     # The installer installs exactly what the check accepted or setup wrote since: a copy of its inputs, verified
     # against the guard's record as it is made. (irc-tls/ and api-irc-auth/ stay the live paths fleet.json names,
     # which the installed fleet keeps using; setup made them, and the guard checks them again here.) From here the
     # run reads no live installer input, so the guard ends.
-    access = api_access(answers, local_signing)
     config_path = install_copy(staging.scratch.parent / "install")
     GUARD.verify_copy(config_path.parent, INSTALLER_INPUTS)
     GUARD = None
-    if teams_user:
-        isolation += ["--metadata-user", teams_user]
-    installer(config_path, isolation=isolation)
+    installer(config_path)
     # What was installed, which every later step goes by.
     installed = read_json(config_path, {}) or {}
     if not answers["api"]:
         api_down()
-    if dispatch_uses_api(answers) or answers["api"]:
-        # The installer has created the officers' users and Stargate's gateway user: let the gateway, and only it,
-        # reach the API's port, and the officers, and only they, reach the agent listener.
-        run(HERE / "lockdown.sh", "isolate", *isolation_args(answers, installed, access, ingress, teams_user=teams_user))
-    if restart_view:
-        run("systemctl", "restart", runtime.PREFIX + "view.service", runtime.PREFIX + "view-reader.service")
     if stargate_api:
         require_installed_fleet_api(installed_stargate_source())
     ownership_check(answers, members, installed, adopt=bool(args.initiative))
@@ -4465,7 +4455,7 @@ def configure(args, staging):
 
     lockdown_id = ""
     if answers["lockdown"]:
-        lockdown = [HERE / "lockdown.sh", "apply", *isolation_args(answers, installed, access, ingress, teams_user=teams_user)]
+        lockdown = [HERE / "lockdown.sh", "apply", "--inbound-only", "--operator", answers["operator"]]
         for address in answers["sshFrom"]:
             lockdown += ["--ssh-from", address]
         for value in answers["allowPorts"]:
@@ -4553,13 +4543,6 @@ def local_demo_network_user():
             "which the fleet installer's check needs; it stays if this run is refused, and the next run uses it")
 
 
-def web_services():
-    """The fleet services the installed web server connects to (lib/web.py services), as the installer recorded
-    them from its checked configuration. None before the first install that serves a site."""
-    path = runtime.ETC / runtime.web.SERVICES_FILE
-    return set(path.read_text().split()) if path.is_file() else set()
-
-
 def local_demo_api_tls(folder):
     """The certificate for the demo API's name, in folder (a secrets directory's sites/), which the fleet's web
     server presents through the overlay."""
@@ -4580,31 +4563,24 @@ def api_access(answers, signed):
 
 
 def isolation_args(answers, config, access, ingress=None, *, teams_user=None):
-    """lockdown.sh options that keep the agents away from operator-only ports and cloud metadata. access is
-    api_access(), which a run resolves before the install and keeps after it."""
+    """Build the isolation policy from the validated config and provisioned accounts."""
     signed, listener = access
     args = ["--operator", answers["operator"], "--protect-metadata"]
     if answers["api"] or (INPUTS / "api.env").is_file():
         # The API (development sign-in) and PostgreSQL, also through their container addresses,
         # and still after a switch to --no-api in case stopping them failed.
         args += ["--operator-only-port", str(API_PORT)]
-        if runtime.web.UPSTREAMS["api"] in web_services():
-            # An api site: the web server serves the API to the site's clients. Recorded only once the installer
-            # has created the account; setup isolates again after it runs.
+        if runtime.web.UPSTREAMS["api"] in runtime.web.services(config.get("sites", [])):
+            # An api site: the web server serves the API to the site's clients.
             args += ["--port-user", f"{API_PORT}:{runtime.web.USER}"]
         if ingress:
             args += ingress.isolation_args
         if not answers.get("databaseUrlFile"):
             args += ["--operator-only-port", str(runtime.SUBSPACE_DATABASE_PORT)]  # Bundled PostgreSQL.
             if managed_agentsview(answers):
-                for user in agentsview_service_users():
+                for user in (runtime.VIEW, runtime.VIEW_READER):
                     args += ["--port-user", f"{runtime.SUBSPACE_DATABASE_PORT}:{user}"]
-        try:
-            pwd.getpwnam(runtime.GATEWAY)
-            gateway = dispatch_uses_api(answers) or signed
-        except KeyError:
-            gateway = False  # Not yet created: setup isolates again once the installer has run.
-        if gateway:
+        if dispatch_uses_api(answers) or signed:
             # Agent dispatch: Stargate's gateway polls the API as the rear admiral. Agents never reach this port.
             args += ["--port-user", f"{API_PORT}:{runtime.GATEWAY}"]
         # Keep the legacy port restricted even when it is off. Admit officers only while setup enables it.
@@ -4617,42 +4593,24 @@ def isolation_args(answers, config, access, ingress=None, *, teams_user=None):
     return args
 
 
-def agentsview_service_users():
-    for user in (runtime.VIEW, runtime.VIEW_READER):
-        try:
-            pwd.getpwnam(user)
-        except KeyError:
-            continue
-        yield user
-
-
-
 def officer_users(config):
     """Configured officers whose Linux accounts belong to the fleet."""
-    people = [config.get("rearAdmiral") or {}, *(config.get("captains") or [])]
     users = []
-    for person in people:
-        agent_id = person.get("id") if isinstance(person, dict) else None
-        if not (isinstance(agent_id, str) and NAME_ID.fullmatch(agent_id)):
-            continue
+    for person in config.get("members", []):
         user, home = runtime.officer_account(person)
         try:
             current = pwd.getpwnam(user)
         except KeyError:
-            continue  # Not yet created: setup isolates again once the installer has run.
+            continue
         if runtime.account_matches(user, home, current):
             users.append(user)
     return users
 
 
-def teams_metadata_user(answers, config, private):
+def teams_metadata_user(answers, fleet):
     """The Linux user whose gateway needs cloud metadata for Teams."""
-    try:
-        if not runtime.integrations_config(config)["teams"]:
-            return None
-        fleet = runtime.validate(config, private, check_files=False)
-    except runtime.Invalid as error:
-        raise SetupError(str(error)) from None
+    if not fleet["integrations"]["teams"]:
+        return None
     user, _ = runtime.gateway_account(fleet["members"][0])
     require(not answers.get("keyVault") or user == runtime.GATEWAY,
             "Teams signs in through Stargate's gateway user, which here is the rear admiral's own user, so "

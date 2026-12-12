@@ -3177,10 +3177,17 @@ add the site.
 
 The lockdown's agent isolation, which `subspace-setup` manages, keeps the
 Subspace API's port from every account but root, the operators and named
-services. Only `subspace-setup` changes it: after adding or removing an `api`
-site, run `sudo subspace-setup`, not `install.sh` alone, so the lockdown
-admits the web server to the API's port, or stops admitting it. A VM without
-`subspace-setup`'s lockdown has no such exception to change.
+services. After adding or removing an `api` site, run `sudo subspace-setup`
+to update the web server's access to the API port.
+
+Guided setup provisions the officer and service accounts, then builds one
+isolation policy with all port grants and the Teams gateway's metadata grant
+when configured. It stops a running gateway if its metadata access changes,
+checks the policy with `nft -c`, saves it atomically and loads it before
+starting services. If loading fails, setup restores any previous saved
+policy with the revoked metadata grants removed. Later failures leave the
+revocations in force. Setup stops the gateway before returning an error.
+SSH confirmation applies to the inbound firewall only.
 
 ## Configuration reference
 
