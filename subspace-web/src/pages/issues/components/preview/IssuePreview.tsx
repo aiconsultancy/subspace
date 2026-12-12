@@ -12,7 +12,7 @@ import { isInViewport } from "@/components/content/ref-card-position.ts";
 
 import { PreviewExcerpt } from "./PreviewExcerpt.tsx";
 import { PreviewFacts } from "./PreviewFacts.tsx";
-import { placePreview } from "./preview-position.ts";
+import { placePreview, previewHeightCap } from "./preview-position.ts";
 import { PREVIEW_ID, issuePreviews } from "./preview-store.ts";
 
 import type { PreviewPlace } from "./preview-position.ts";
@@ -43,14 +43,27 @@ const size = {
 } as const;
 
 function samePlace(a: PreviewPlace | null, b: PreviewPlace) {
-  return a?.top === b.top && a.left === b.left && a.side === b.side;
+  return (
+    a?.top === b.top &&
+    a.left === b.left &&
+    a.side === b.side &&
+    a.maxHeight === b.maxHeight
+  );
+}
+
+/** The preview's own height, before any limit of ours: its content and borders, up to the cap. */
+function ownHeight(element: HTMLElement) {
+  const borders = element.offsetHeight - element.clientHeight;
+
+  return Math.min(element.scrollHeight + borders, previewHeightCap(viewport()));
 }
 
 /**
  * The issue preview, beside its card: key and state, title,
  * summary (or the description's opening), then the issue's facts. It is
- * placed again after each render and on scroll and resize, so it follows
- * its card, and closes once the card leaves the viewport.
+ * placed again after each render, on scroll and resize, and when its own
+ * size changes (as when the description arrives), so it follows its card,
+ * and closes once the card leaves the viewport.
  */
 export function IssuePreview({
   owner,
@@ -76,7 +89,7 @@ export function IssuePreview({
 
     const next = placePreview(
       box,
-      { width: element.offsetWidth, height: element.offsetHeight },
+      { width: element.offsetWidth, height: ownHeight(element) },
       viewport(),
     );
 
@@ -95,9 +108,15 @@ export function IssuePreview({
     globalThis.addEventListener("scroll", onMove, true);
     globalThis.addEventListener("resize", onMove);
 
+    const resized =
+      "ResizeObserver" in globalThis ? new ResizeObserver(onMove) : null;
+
+    if (card.current) resized?.observe(card.current);
+
     return () => {
       globalThis.removeEventListener("scroll", onMove, true);
       globalThis.removeEventListener("resize", onMove);
+      resized?.disconnect();
     };
   }, []);
 
@@ -118,7 +137,9 @@ export function IssuePreview({
         issuePreviews.leave(owner);
       }}
       style={{
-        ...size,
+        width: size.width,
+        // Where it fits whole nowhere, it scrolls inside the room it has.
+        maxHeight: place?.maxHeight ?? size.maxHeight,
         ...(place === null
           ? { top: 0, left: 0, visibility: "hidden" }
           : { top: place.top, left: place.left }),

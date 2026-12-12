@@ -14,7 +14,7 @@ describe("the preview's place", () => {
         card,
         viewport,
       ),
-    ).toStrictEqual({ top: 200, left: 308, side: "right" });
+    ).toStrictEqual({ top: 200, left: 308, side: "right", maxHeight: null });
   });
 
   it("flips to the card's left at the right edge", () => {
@@ -24,7 +24,7 @@ describe("the preview's place", () => {
         card,
         viewport,
       ),
-    ).toStrictEqual({ top: 200, left: 632, side: "left" });
+    ).toStrictEqual({ top: 200, left: 632, side: "left", maxHeight: null });
   });
 
   it("goes below a card with no room on either side", () => {
@@ -33,7 +33,7 @@ describe("the preview's place", () => {
         width: 700,
         height: 900,
       }),
-    ).toStrictEqual({ top: 208, left: 20, side: "below" });
+    ).toStrictEqual({ top: 208, left: 20, side: "below", maxHeight: null });
   });
 
   it("goes above when below does not fit, and stays inside the viewport", () => {
@@ -42,7 +42,7 @@ describe("the preview's place", () => {
         width: 700,
         height: 900,
       }),
-    ).toStrictEqual({ top: 392, left: 20, side: "above" });
+    ).toStrictEqual({ top: 392, left: 20, side: "above", maxHeight: null });
 
     expect(
       placePreview(
@@ -51,6 +51,30 @@ describe("the preview's place", () => {
         viewport,
       ).top,
     ).toBe(592);
+  });
+});
+
+describe("the preview's place in a short window", () => {
+  const short = { width: 700, height: 400 };
+
+  it("takes the larger room below, never covering its card", () => {
+    expect(
+      placePreview(
+        { top: 150, bottom: 190, left: 20, right: 680 },
+        card,
+        short,
+      ),
+    ).toStrictEqual({ top: 198, left: 20, side: "below", maxHeight: 194 });
+  });
+
+  it("takes the larger room above, ending 8px above its card", () => {
+    expect(
+      placePreview(
+        { top: 230, bottom: 270, left: 20, right: 680 },
+        card,
+        short,
+      ),
+    ).toStrictEqual({ top: 8, left: 20, side: "above", maxHeight: 214 });
   });
 });
 

@@ -1,8 +1,10 @@
 /**
  * Where an issue preview goes: 8px to the right of its card when it fits,
- * else to its left, else below it (or above when below does not fit),
- * always kept 16px from the sides and 8px from the top and bottom of the
- * viewport.
+ * else to its left, else below it (or above when only above fits), always
+ * kept 16px from the sides and 8px from the top and bottom of the
+ * viewport. When it fits whole neither beside nor above or below, it takes
+ * the larger of the rooms above and below with its height limited, so it
+ * never covers the card (and the card's link stays clickable).
  */
 import type {
   CardBox,
@@ -15,6 +17,8 @@ export interface PreviewPlace {
   readonly top: number;
   readonly left: number;
   readonly side: PreviewSide;
+  /** Its height limit in pixels, where it must scroll; null for its own height. */
+  readonly maxHeight: number | null;
 }
 
 type Anchor = Pick<DOMRect, "bottom" | "left" | "right" | "top">;
@@ -27,21 +31,32 @@ function clamp(value: number, low: number, high: number) {
   return Math.max(low, Math.min(value, high));
 }
 
+/** The tallest a preview grows: 80% of the window, and at most 36rem. */
+export function previewHeightCap(viewport: Viewport) {
+  return Math.min(viewport.height * 0.8, 576);
+}
+
+/** `card` is the preview's own size, before any height limit. */
 export function placePreview(
   anchor: Anchor,
   card: CardBox,
   viewport: Viewport,
 ): PreviewPlace {
-  const maxTop = viewport.height - END_MARGIN - card.height;
-  const sideTop = clamp(anchor.top, END_MARGIN, maxTop);
+  const sideTop = clamp(
+    anchor.top,
+    END_MARGIN,
+    viewport.height - END_MARGIN - card.height,
+  );
+
   const right = anchor.right + GAP;
 
   if (right + card.width <= viewport.width - SIDE_MARGIN)
-    return { top: sideTop, left: right, side: "right" };
+    return { top: sideTop, left: right, side: "right", maxHeight: null };
 
   const left = anchor.left - GAP - card.width;
 
-  if (left >= SIDE_MARGIN) return { top: sideTop, left, side: "left" };
+  if (left >= SIDE_MARGIN)
+    return { top: sideTop, left, side: "left", maxHeight: null };
 
   const across = clamp(
     anchor.left,
@@ -50,14 +65,32 @@ export function placePreview(
   );
 
   const below = anchor.bottom + GAP;
-  const above = anchor.top - GAP - card.height;
+  const roomBelow = viewport.height - END_MARGIN - below;
+  const roomAbove = anchor.top - GAP - END_MARGIN;
 
-  if (below + card.height <= viewport.height - END_MARGIN || above < END_MARGIN)
+  if (card.height <= roomBelow)
+    return { top: below, left: across, side: "below", maxHeight: null };
+
+  if (card.height <= roomAbove)
     return {
-      top: clamp(below, END_MARGIN, maxTop),
+      top: anchor.top - GAP - card.height,
       left: across,
-      side: "below",
+      side: "above",
+      maxHeight: null,
     };
 
-  return { top: above, left: across, side: "above" };
+  if (roomBelow >= roomAbove)
+    return {
+      top: below,
+      left: across,
+      side: "below",
+      maxHeight: Math.max(roomBelow, 0),
+    };
+
+  return {
+    top: END_MARGIN,
+    left: across,
+    side: "above",
+    maxHeight: Math.max(roomAbove, 0),
+  };
 }
