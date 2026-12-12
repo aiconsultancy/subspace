@@ -417,6 +417,63 @@ test.describe("comments on the issue page by keyboard", () => {
   });
 });
 
+test.describe("comment order on the issue page", () => {
+  test("opens newest first, switches to oldest and keeps it after a reload", async ({
+    page,
+  }) => {
+    await openIssue(page);
+
+    const activity = page.getByRole("region", { name: "Activity" });
+    const order = activity.getByRole("group", { name: "Comment order" });
+    const newest = order.getByRole("button", { name: "Newest first" });
+    const oldest = order.getByRole("button", { name: "Oldest first" });
+    const firstComment = activity.getByRole("article").first();
+
+    await expect(newest).toHaveAttribute("aria-pressed", "true");
+    await expect(firstComment).toContainText("Proxies buffer responses");
+
+    await oldest.focus();
+    await page.keyboard.press("Enter");
+    await expect(oldest).toHaveAttribute("aria-pressed", "true");
+    await expect(oldest).toBeFocused();
+    await expect(firstComment).toContainText("Should the stream share");
+
+    await page.reload();
+    await expect(oldest).toHaveAttribute("aria-pressed", "true");
+    await expect(firstComment).toContainText("Should the stream share");
+    expect(
+      await page.evaluate(() =>
+        globalThis.localStorage.getItem("subspace.comments.order"),
+      ),
+    ).toBe("oldest");
+  });
+
+  for (const [stored, label] of [
+    ["newest", "Newest first"],
+    ["oldest", "Oldest first"],
+  ] as const)
+    test(`never scrolls sideways on a phone, ${stored} first`, async ({
+      page,
+    }) => {
+      await page.addInitScript((value) => {
+        globalThis.localStorage.setItem("subspace.comments.order", value);
+      }, stored);
+      await page.setViewportSize({ width: 375, height: 812 });
+      await openIssue(page);
+      await expect(
+        page
+          .getByRole("group", { name: "Comment order" })
+          .getByRole("button", { pressed: true }),
+      ).toHaveText(label);
+
+      const overflow = await page
+        .locator("html")
+        .evaluate((root) => root.scrollWidth - root.clientWidth);
+
+      expect(overflow).toBe(0);
+    });
+});
+
 test.describe("references and files on the issue page", () => {
   test("keys in the description are tiles with a hover card", async ({
     page,
