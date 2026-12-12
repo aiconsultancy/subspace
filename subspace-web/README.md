@@ -158,9 +158,9 @@ shows a preview of the issue. My issues is always a list. Details:
 
 An issue's comments open newest first: the thread started most recently is
 at the top, and the comment box sits under the Comments header, so a new
-comment appears directly under it. **Newest first | Oldest first**, beside
-the whose-comments filter, switches; oldest first puts the box under the
-threads. Replies in a thread stay oldest first either way. The choice is
+comment appears directly under it. **Newest first | Oldest first**, at the
+right edge of the header (the whose-comments filter follows the heading),
+switches; oldest first puts the box under the threads. Replies in a thread stay oldest first either way. The choice is
 saved in this browser under `localStorage` `subspace.comments.order`
 (`newest` or `oldest`; newest until one is chosen). Details:
 [the change record](docs/changes/comment-order/README.md).

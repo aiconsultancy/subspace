@@ -38,8 +38,8 @@ old order a choice away.
   follow-up written while it was sending stays. A new comment the filter would hide still switches
   the filter to show it, in either order.
 - **Accessibility.** The buttons expose their pressed state, focus stays
-  on the chosen button, and the keyboard works as for the filter beside
-  it.
+  on the chosen button, and the keyboard works as for the
+  whose-comments filter.
 
 ## Delivery
 
