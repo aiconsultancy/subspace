@@ -53,6 +53,16 @@ async function restore(id: string) {
   return call(`/issues/PLAT-31/attachments/${id}/restore`, { method: "POST" });
 }
 
+/** A file as PLAT-31's attachments list it now. */
+async function listedOnPlat31(fileName: string) {
+  const { body } = await call<Page>("/issues/PLAT-31/attachments");
+  const file = body.items.find((item) => item.fileName === fileName);
+
+  if (file === undefined) throw new Error(`${fileName} is not listed.`);
+
+  return file;
+}
+
 async function names(path: string) {
   const { body } = await call<Page>(path);
 
@@ -118,6 +128,22 @@ describe("the issue files mock", () => {
     await expect(
       remove(sample("dashboard-mock-up.png").id),
     ).resolves.toMatchObject({ status: 409 });
+  });
+
+  it("refuses to remove a file a newly posted comment links to", async () => {
+    const flow = await listedOnPlat31("request-flow.svg");
+
+    await call("/issues/PLAT-31/comments", {
+      method: "POST",
+      body: { body: `The flow: [request-flow.svg](${flow.url})` },
+    });
+
+    await expect(listedOnPlat31("request-flow.svg")).resolves.toMatchObject({
+      removal: "linked",
+    });
+    await expect(remove(flow.mediaId)).resolves.toMatchObject({
+      status: 409,
+    });
   });
 
   it("refuses to remove for a viewer, and to restore an unknown file", async () => {
