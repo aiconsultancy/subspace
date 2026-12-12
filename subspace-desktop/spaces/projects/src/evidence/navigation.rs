@@ -18,11 +18,20 @@ impl Evidence {
     pub(crate) fn set_return(&mut self, place: Option<EvidenceReturn>) {
         self.anchor = place.and_then(|place| {
             self.set_filters(place.filters);
+            self.pending = None;
+            self.scroll.set_offset(Default::default());
             Some(RowAnchor {
                 issue: place.row?,
                 pending: Rc::new(Cell::new(true)),
             })
         });
+    }
+
+    pub(super) fn committed_row_anchor(&self) -> Option<&RowAnchor> {
+        if self.pending.is_some() || self.error.is_some() {
+            return None;
+        }
+        self.anchor.as_ref()
     }
 }
 
@@ -76,7 +85,7 @@ impl Projects {
 
     pub(super) fn continue_to_evidence_anchor(&mut self, cx: &mut Context<Self>) {
         let evidence = &mut self.evidence;
-        let Some(anchor) = &evidence.anchor else {
+        let Some(anchor) = evidence.committed_row_anchor() else {
             return;
         };
         let Some(report) = evidence.report() else {
@@ -84,7 +93,6 @@ impl Projects {
         };
         if self.tab != Tab::Evidence
             || !anchor.pending.get()
-            || evidence.error.is_some()
             || report.items.iter().any(|row| row.id == anchor.issue)
         {
             return;
@@ -93,6 +101,7 @@ impl Projects {
             self.read_evidence(read, cx);
         } else {
             evidence.anchor = None;
+            evidence.scroll.set_offset(Default::default());
         }
     }
 }

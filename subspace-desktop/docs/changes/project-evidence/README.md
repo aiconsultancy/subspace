@@ -25,7 +25,8 @@ The inspector's **Evidence** group shows issues with evidence, items and
 completed issues without evidence. The status bar shows the first count.
 Rows and screenshots open the issue through the existing Issues contract.
 Back restores the Projects page, grouping and state filter, then reveals
-the issue row once its page has loaded.
+the issue row once the refreshed results contain it. If the issue is gone
+after all results have loaded, the page stays at the top.
 The full-size evidence viewer lives in Issues.
 
 ## Delivery
@@ -33,16 +34,18 @@ The full-size evidence viewer lives in Issues.
 The selected project's initial response also determines toolbar availability.
 The page disappears when the endpoint is absent, signalled by an unmarked
 404, a 405 or a 501. A project-level 404 leaves the page available and shows
-the error. Load More and Refresh use the same accumulator for groups, rows,
-counts and the continuation cursor. Refresh applies a matching response in
-place. A temporary failure keeps the last valid data. The account, access
-revision and selection fence replies.
+the error. Load More and Refresh check each response against the first page's
+group directory and summary. If either changes, the page keeps the visible
+rows while it requests a fresh first page. When an issue crosses the cursor,
+the later copy replaces the earlier one. A temporary failure keeps the last
+valid data. The account, access revision and selection fence replies.
 Projects keeps previews in memory for the selected project. Screenshots load
 from their evidence entry's route and use the shared bounded thumbnail
-decoder. Up to three visible thumbnail requests can run together, and
-requests retire when their entries leave the results. The fixture derives
-both issue and project reads from the same evidence entries and orders
-timestamp ties by descending entry ID.
+decoder. Up to three visible thumbnail requests can run together. When an
+entry leaves the results, queued work is skipped and obsolete replies are
+discarded. A running worker holds its slot through fetch and decode. The
+fixture derives both issue and project reads from the same evidence entries
+and orders timestamp ties by descending entry ID.
 
 ## Verification
 
@@ -51,9 +54,10 @@ timestamp ties by descending entry ID.
 - Fixture tests exercise grouping, state and author filters, search, counts,
   paging and screenshot isolation in both directions.
 - Projects tests exercise loading, empty and error states, the absent
-  endpoint, new groups and failed continuations, updating retained results,
-  the inspector and status counts, narrow layout, bounded thumbnail loading,
-  and row restoration after navigating from an issue row or screenshot.
+  endpoint, snapshot changes, cursor overlap, failed continuations, retained
+  results, the inspector and status counts, and narrow layout. They also
+  cover the thumbnail limit across filter changes and Back when a row moves
+  or disappears.
 
 ## Board checklist for Projects
 

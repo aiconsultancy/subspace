@@ -59,7 +59,7 @@ fn read_error(board: &Projects, tokens: &Tokens, cx: &Context<Projects>) -> Opti
     let (read, error) = board.evidence.error.as_ref()?;
     let message = match read {
         Read::More(_) => "Couldn’t load more issues.",
-        Read::Refresh(_) => "Couldn’t load project evidence.",
+        Read::First | Read::Refresh(_) => "Couldn’t load project evidence.",
     };
     let read = read.clone();
     Some(
@@ -112,7 +112,7 @@ fn results(
         requests: thumbnails::visible_requests(board, cx),
     };
     let retry = read_error(board, tokens, cx);
-    let more_failed = matches!(board.evidence.error, Some((Read::More(_), _)));
+    let paging_failed = matches!(board.evidence.error, Some((Read::First | Read::More(_), _)));
     v_flex()
         .min_w_0()
         .gap_4()
@@ -134,7 +134,7 @@ fn results(
             )
         }))
         .children(retry)
-        .children((page.next_cursor.is_some() && !more_failed).then(|| load_more(board, cx)))
+        .children((page.next_cursor.is_some() && !paging_failed).then(|| load_more(board, cx)))
         .into_any_element()
 }
 
@@ -211,7 +211,7 @@ impl Rows<'_, '_> {
             .relative()
             .id(format!("project-evidence-row:{}", issue.identifier));
         let evidence = &self.board.evidence;
-        let row = match &evidence.anchor {
+        let row = match evidence.committed_row_anchor() {
             Some(anchor) => anchor.attach(&issue.id, row, &evidence.scroll),
             None => row,
         };

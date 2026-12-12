@@ -14,7 +14,7 @@ use subspace_framework::{
     },
 };
 
-use super::{Filters, Pages, Read, complete, group, hold_read, page, row};
+use super::{Filters, Read, complete, finish_pages, group, hold_read, page, row};
 use crate::{
     Projects, Tab,
     view::{
@@ -76,18 +76,58 @@ fn issue_row_and_screenshot_open_the_issue_and_return_to_the_same_filters(cx: &m
 }
 
 #[gpui_kit::test]
-fn back_reveals_the_row_opened_on_a_scrolled_second_page(cx: &mut TestAppContext) {
+fn back_waits_for_refresh_and_reveals_the_row_where_it_moved(cx: &mut TestAppContext) {
     let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
     let key = open_second_page_issue(&board, view);
     board.update(view, |board, cx| {
         board.tab = Tab::Overview;
         board.documents.reader = Some(document());
-        board.evidence.scroll.set_offset(point(px(0.), px(0.)));
         assert!(board.return_to_evidence(&key, cx));
         assert!(board.documents.reader.is_none());
         hold_read(board, Read::Refresh(2), cx);
     });
+    settle(view);
+    view.update(|window, cx| {
+        assert!(window.try_find("project-evidence-row:TST-12").is_some());
+        assert_eq!(board.read(cx).evidence.scroll.offset().y, px(0.));
+    });
+    board.update(view, |board, cx| {
+        let mut first = first_page();
+        let mut second = second_page();
+        std::mem::swap(&mut first.items[7], &mut second.items[0]);
+        finish_pages(board, [first, second], cx);
+    });
     assert_second_page_row_in_view(&board, view);
+}
+
+#[gpui_kit::test]
+fn back_drops_the_target_and_stays_at_the_top_when_the_issue_is_gone(cx: &mut TestAppContext) {
+    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
+    let key = open_second_page_issue(&board, view);
+    board.update(view, |board, cx| {
+        board.tab = Tab::Overview;
+        assert!(board.return_to_evidence(&key, cx));
+        hold_read(board, Read::Refresh(2), cx);
+    });
+    settle(view);
+    view.update(|window, cx| {
+        assert!(window.try_find("project-evidence-row:TST-12").is_some());
+        assert!(board.read(cx).evidence.anchor.is_some());
+        assert_eq!(board.read(cx).evidence.scroll.offset().y, px(0.));
+    });
+    board.update(view, |board, cx| {
+        let second = page(
+            group("all", Value::Null),
+            (13..23).map(|id| row(id, "all", 0)).collect(),
+        );
+        finish_pages(board, [first_page(), second], cx);
+    });
+    settle(view);
+    view.update(|window, cx| {
+        assert!(window.try_find("project-evidence-row:TST-12").is_none());
+        assert!(board.read(cx).evidence.anchor.is_none());
+        assert_eq!(board.read(cx).evidence.scroll.offset().y, px(0.));
+    });
 }
 
 #[gpui_kit::test]
@@ -102,7 +142,7 @@ fn back_reloads_the_original_filters_and_waits_for_the_second_page(cx: &mut Test
             board.evidence.pending.as_ref().map(|p| &p.read),
             Some(&Read::Refresh(1))
         );
-        board.finish_evidence(Ok(Some(Pages::first(first_page()))), cx);
+        finish_pages(board, [first_page()], cx);
         let continuation = Read::More("second".into());
         assert_eq!(
             board.evidence.pending.as_ref().map(|p| &p.read),
@@ -115,7 +155,7 @@ fn back_reloads_the_original_filters_and_waits_for_the_second_page(cx: &mut Test
         assert!(window.try_find("project-evidence-row:TST-12").is_none());
         assert_eq!(board.read(cx).evidence.scroll.offset().y, px(0.));
         board.update(cx, |board, cx| {
-            board.finish_evidence(Ok(Some(Pages::first(second_page()))), cx);
+            finish_pages(board, [second_page()], cx);
         });
     });
     assert_second_page_row_in_view(&board, view);

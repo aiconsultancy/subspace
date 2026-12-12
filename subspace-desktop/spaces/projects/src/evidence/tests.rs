@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use subspace_api_client::project_evidence::ProjectEvidence;
 use subspace_framework::dashboard::{Dashboard, icon_button::IconButtonSize};
 
-use super::{Availability, Filters, Pages, Pending, Read};
+use super::{Availability, Filters, Pending, Read};
 use crate::{
     Projects, Tab,
     view::tests::{Page, narrow, reachable, settle},
@@ -131,17 +131,19 @@ fn a_refresh_keeps_the_rows_and_scroll_through_pending_equal_and_failed_replies(
     let mut updated = report;
     updated.summary.issues_with_evidence = 30;
     board.update(view, |board, cx| {
-        complete(board, Read::Refresh(1), Ok(Some(updated)), cx)
+        complete(board, Read::Refresh(1), Ok(Some(updated.clone())), cx);
+        assert_eq!(
+            board.evidence.pending.as_ref().map(|p| &p.read),
+            Some(&Read::First)
+        );
+        hold_read(board, Read::First, cx);
     });
     assert_rows_and_scroll(view, &board);
+    board.update(view, |board, cx| finish_pages(board, [updated], cx));
+    assert_rows_and_scroll(view, &board);
     view.update(|_, cx| {
-        assert!(
-            board
-                .read(cx)
-                .status(cx)
-                .unwrap()
-                .ends_with("30 issues with evidence")
-        )
+        let summary = board.read(cx).evidence_summary().unwrap();
+        assert_eq!(summary.issues_with_evidence, 30);
     });
     board.update(view, |board, cx| {
         complete(
@@ -228,5 +230,29 @@ fn complete(
     cx: &mut gpui_kit::Context<Projects>,
 ) {
     hold_read(board, read, cx);
-    board.finish_evidence(result.map(|page| page.map(Pages::first)), cx);
+    let mut result = Some(result);
+    finish_read(board, |_| result.take().expect("expected one response"), cx);
+}
+
+fn finish_pages(
+    board: &mut Projects,
+    pages: impl IntoIterator<Item = ProjectEvidence>,
+    cx: &mut gpui_kit::Context<Projects>,
+) {
+    let mut pages = pages.into_iter();
+    finish_read(
+        board,
+        |_| Ok(Some(pages.next().expect("expected a page"))),
+        cx,
+    );
+}
+
+fn finish_read(
+    board: &mut Projects,
+    fetch: impl FnMut(Option<String>) -> Result<Option<ProjectEvidence>, subspace_api_client::Error>,
+    cx: &mut gpui_kit::Context<Projects>,
+) {
+    let read = board.evidence.pending.as_ref().unwrap().read.clone();
+    let snapshot = board.evidence.snapshot_for(&read);
+    board.finish_evidence(read.read_with(snapshot, fetch), cx);
 }

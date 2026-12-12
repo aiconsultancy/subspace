@@ -1,16 +1,39 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use subspace_api_client::{
     Client, Error,
-    project_evidence::{ProjectEvidence, ProjectEvidenceGroup, ProjectEvidenceQuery},
+    project_evidence::{
+        ProjectEvidence, ProjectEvidenceGroup, ProjectEvidenceQuery, ProjectEvidenceSummary,
+    },
 };
 
 use super::Filters;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Read {
+    First,
     Refresh(usize),
     More(String),
+}
+
+pub(super) enum ReadResult {
+    Loaded(Pages),
+    Restart,
+    Unsupported,
+}
+
+pub(super) struct Snapshot {
+    groups: Vec<ProjectEvidenceGroup>,
+    summary: ProjectEvidenceSummary,
+}
+
+impl From<&ProjectEvidence> for Snapshot {
+    fn from(report: &ProjectEvidence) -> Self {
+        Self {
+            groups: report.groups.clone(),
+            summary: report.summary.clone(),
+        }
+    }
 }
 
 pub(super) struct Pages {
@@ -26,7 +49,7 @@ impl Pages {
         }
     }
 
-    pub(super) fn len(&self) -> usize {
+    pub(super) fn page_count(&self) -> usize {
         1 + self.cursors.len()
     }
 
@@ -37,7 +60,21 @@ impl Pages {
     }
 
     pub(super) fn append(mut self, cursor: String, next: ProjectEvidence) -> Self {
-        self.report = merge_pages(self.report, next);
+        let rows = &mut self.report.items;
+        let mut positions: HashMap<_, _> = rows
+            .iter()
+            .enumerate()
+            .map(|(index, row)| (row.id.clone(), index))
+            .collect();
+        for row in next.items {
+            let index = *positions.entry(row.id.clone()).or_insert(rows.len());
+            if let Some(previous) = rows.get_mut(index) {
+                *previous = row;
+            } else {
+                rows.push(row);
+            }
+        }
+        self.report.next_cursor = next.next_cursor;
         self.cursors.insert(cursor);
         self
     }
@@ -49,73 +86,61 @@ impl Read {
         client: &Client,
         project: &str,
         filters: Filters,
-    ) -> Result<Option<Pages>, Error> {
+        snapshot: Option<Snapshot>,
+    ) -> Result<ReadResult, Error> {
         let mut query = ProjectEvidenceQuery::default();
         query.group_by = filters.group_by;
         query.state = filters.state;
-        let pages = match self {
-            Self::Refresh(pages) => pages,
-            Self::More(cursor) => {
-                query.page.cursor = Some(cursor);
-                1
-            }
-        };
-        read_pages(client, project, query, pages)
+        self.read_with(snapshot, |cursor| {
+            query.page.cursor = cursor;
+            client.project_evidence(project, &query)
+        })
+    }
+
+    pub(super) fn read_with(
+        self,
+        snapshot: Option<Snapshot>,
+        fetch: impl FnMut(Option<String>) -> Result<Option<ProjectEvidence>, Error>,
+    ) -> Result<ReadResult, Error> {
+        match self {
+            Self::First => read_pages(None, 1, None, fetch),
+            Self::Refresh(pages) => read_pages(None, pages, snapshot, fetch),
+            Self::More(cursor) => read_pages(Some(cursor), 1, snapshot, fetch),
+        }
     }
 }
 
 fn read_pages(
-    client: &Client,
-    project: &str,
-    mut query: ProjectEvidenceQuery,
+    cursor: Option<String>,
     pages: usize,
-) -> Result<Option<Pages>, Error> {
-    let Some(first) = client.project_evidence(project, &query)? else {
-        return Ok(None);
+    snapshot: Option<Snapshot>,
+    mut fetch: impl FnMut(Option<String>) -> Result<Option<ProjectEvidence>, Error>,
+) -> Result<ReadResult, Error> {
+    let Some(first) = fetch(cursor)? else {
+        return Ok(ReadResult::Unsupported);
     };
+    if snapshot.is_some_and(|snapshot| {
+        snapshot.groups != first.groups || snapshot.summary != first.summary
+    }) {
+        return Ok(ReadResult::Restart);
+    }
     let mut loaded = Pages::first(first);
     for _ in 1..pages {
         let Some(cursor) = loaded.report.next_cursor.clone() else {
             break;
         };
-        query.page.cursor = Some(cursor.clone());
-        let Some(next) = client.project_evidence(project, &query)? else {
-            return Ok(None);
+        let Some(next) = fetch(Some(cursor.clone()))? else {
+            return Ok(ReadResult::Unsupported);
         };
+        if loaded.report.groups != next.groups || loaded.report.summary != next.summary {
+            return Ok(ReadResult::Restart);
+        }
         if !loaded.accepts(&cursor, &next) {
             return Err(Error::InvalidResponse);
         }
         loaded = loaded.append(cursor, next);
     }
-    Ok(Some(loaded))
-}
-
-/// Totals and the cursor describe the newest page's snapshot of the query.
-fn merge_pages(mut previous: ProjectEvidence, next: ProjectEvidence) -> ProjectEvidence {
-    let mut known: HashSet<_> = previous.items.iter().map(|row| row.id.clone()).collect();
-    previous.items.extend(
-        next.items
-            .into_iter()
-            .filter(|row| known.insert(row.id.clone())),
-    );
-    merge_groups(&mut previous.groups, next.groups);
-    previous.summary = next.summary;
-    previous.next_cursor = next.next_cursor;
-    previous
-}
-
-fn merge_groups(groups: &mut Vec<ProjectEvidenceGroup>, incoming: Vec<ProjectEvidenceGroup>) {
-    // Place new groups before their next known neighbour in the API's order.
-    // Known groups keep their relative order, including across sparse pages.
-    let mut insert_at = groups.len();
-    for group in incoming.into_iter().rev() {
-        if let Some(index) = groups.iter().position(|known| known.key == group.key) {
-            groups[index] = group;
-            insert_at = index;
-        } else {
-            groups.insert(insert_at, group);
-        }
-    }
+    Ok(ReadResult::Loaded(loaded))
 }
 
 #[cfg(test)]

@@ -2,13 +2,14 @@
 use std::{
     cell::Cell,
     collections::{HashSet, VecDeque},
+    future::Future,
     rc::Rc,
     sync::Arc,
 };
 
 use gpui_kit::{
-    App, Context, IntoElement, ParentElement as _, RenderImage, Styled as _, Task, WeakEntity,
-    canvas, div, rems,
+    App, Context, IntoElement, ParentElement as _, RenderImage, Styled as _, WeakEntity, canvas,
+    div, rems,
 };
 use subspace_api_client::{
     Client, Error,
@@ -84,12 +85,6 @@ impl Thumbnails {
         self.requests.retain(|key| self.current.contains(key));
     }
 
-    fn start(&mut self, key: Key, spawn: impl FnOnce() -> Task<()>) {
-        if self.current.contains(&key) && self.get(&key).is_none() {
-            self.requests.start(key, false, spawn);
-        }
-    }
-
     pub(super) fn retry_failures(&mut self) {
         self.cache.retain(|(_, image)| image.is_some());
     }
@@ -149,7 +144,7 @@ impl VisibleRequests {
                     remaining.set(free - 1);
                     cx.defer(move |cx| {
                         _ = owner.update(cx, |board, cx| {
-                            board.load_evidence_thumbnail(scope, key, media, cx)
+                            load_evidence_thumbnail(board, scope, key, media, cx)
                         });
                     });
                 }
@@ -210,30 +205,51 @@ pub(super) fn render(
         }))
 }
 
-// qual:allow(coupling, oi) reason: "Projects fences visible preview work to the selected project and its current results."
-impl Projects {
-    fn load_evidence_thumbnail(
-        &mut self,
-        scope: ProjectScope,
-        key: Key,
-        media: IssueMedia,
-        cx: &mut Context<Self>,
-    ) {
-        if self.tab != Tab::Evidence || !scope.current(self) {
-            return;
-        }
-        self.evidence.thumbnails.start(key.clone(), || {
-            scope.spawn(
-                move |client, _| decode(&client, &media),
-                |board, result, cx| {
-                    let thumbnails = &mut board.evidence.thumbnails;
+fn load_evidence_thumbnail(
+    board: &mut Projects,
+    scope: ProjectScope,
+    key: Key,
+    media: IssueMedia,
+    cx: &mut Context<Projects>,
+) {
+    let worker_scope = scope.clone();
+    start_evidence_thumbnail(
+        board,
+        scope,
+        key,
+        async move { worker_scope.run_scoped(|client, _| decode(&client, &media)) },
+        cx,
+    );
+}
+
+fn start_evidence_thumbnail(
+    board: &mut Projects,
+    scope: ProjectScope,
+    key: Key,
+    work: impl Future<Output = Result<Arc<RenderImage>, Error>> + Send + 'static,
+    cx: &mut Context<Projects>,
+) {
+    if board.tab != Tab::Evidence || !scope.current(board) {
+        return;
+    }
+    let thumbnails = &mut board.evidence.thumbnails;
+    if thumbnails.current.contains(&key) && thumbnails.get(&key).is_none() {
+        thumbnails.requests.start_worker(
+            key.clone(),
+            work,
+            move |board, result, cx| {
+                let current = scope.current(board);
+                let thumbnails = &mut board.evidence.thumbnails;
+                if let Some(result) = result {
                     thumbnails.requests.remove(&key);
-                    thumbnails.insert(key, result.ok(), cx);
-                    cx.notify();
-                },
-                cx,
-            )
-        });
+                    if current {
+                        thumbnails.insert(key, result.ok(), cx);
+                    }
+                }
+                cx.notify();
+            },
+            cx,
+        );
     }
 }
 

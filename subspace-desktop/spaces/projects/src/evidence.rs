@@ -17,7 +17,7 @@ use subspace_api_client::{
 
 pub(crate) use navigation::EvidenceReturn;
 use navigation::RowAnchor;
-use pagination::{Pages, Read};
+use pagination::{Pages, Read, ReadResult, Snapshot};
 
 use crate::{Projects, Tab, requests::ProjectScope};
 
@@ -55,7 +55,10 @@ enum Availability {
 impl Evidence {
     pub(crate) fn reset(&mut self, cx: &mut App) {
         self.thumbnails.clear(cx);
-        *self = Self::default();
+        *self = Self {
+            thumbnails: std::mem::take(&mut self.thumbnails),
+            ..Self::default()
+        };
     }
 
     #[cfg(test)]
@@ -76,6 +79,13 @@ impl Evidence {
 
     fn read_more(&self) -> Option<Read> {
         Some(Read::More(self.report()?.next_cursor.clone()?))
+    }
+
+    fn snapshot_for(&self, read: &Read) -> Option<Snapshot> {
+        match read {
+            Read::First => None,
+            _ => self.report().map(Snapshot::from),
+        }
     }
 
     fn set_filters(&mut self, filters: Filters) -> bool {
@@ -125,8 +135,9 @@ impl Evidence {
         );
         let read = if lost_access {
             self.pages = None;
+            self.anchor = None;
             self.thumbnails.clear(cx);
-            Read::Refresh(1)
+            Read::First
         } else {
             read
         };
@@ -151,8 +162,13 @@ impl Projects {
     }
 
     pub(crate) fn refresh_evidence(&mut self, cx: &mut Context<Self>) {
-        let pages = self.evidence.pages.as_ref().map_or(1, Pages::len);
-        self.read_evidence(Read::Refresh(pages), cx);
+        let pages = self.evidence.pages.as_ref().map_or(1, Pages::page_count);
+        let read = if matches!(self.evidence.error, Some((Read::First, _))) {
+            Read::First
+        } else {
+            Read::Refresh(pages)
+        };
+        self.read_evidence(read, cx);
     }
 
     fn filter_evidence(&mut self, filters: Filters, cx: &mut Context<Self>) {
@@ -171,9 +187,10 @@ impl Projects {
             return;
         };
         let filters = self.evidence.filters;
+        let snapshot = self.evidence.snapshot_for(&read);
         let request = read.clone();
         let task = scope.spawn(
-            move |client, project| request.fetch(&client, &project, filters),
+            move |client, project| request.fetch(&client, &project, filters, snapshot),
             |this, result, cx| this.finish_evidence(result, cx),
             cx,
         );
@@ -181,13 +198,17 @@ impl Projects {
         cx.notify();
     }
 
-    fn finish_evidence(&mut self, result: Result<Option<Pages>, Error>, cx: &mut Context<Self>) {
+    fn finish_evidence(&mut self, result: Result<ReadResult, Error>, cx: &mut Context<Self>) {
         let Some(Pending { read, .. }) = self.evidence.pending.take() else {
             return;
         };
         match result {
-            Ok(Some(pages)) => self.evidence.apply_page(read, pages, cx),
-            Ok(None) => {
+            Ok(ReadResult::Loaded(pages)) => self.evidence.apply_page(read, pages, cx),
+            Ok(ReadResult::Restart) => {
+                self.read_evidence(Read::First, cx);
+                return;
+            }
+            Ok(ReadResult::Unsupported) => {
                 self.evidence.reset(cx);
                 self.evidence.availability = Availability::Unsupported;
                 if self.tab == Tab::Evidence {

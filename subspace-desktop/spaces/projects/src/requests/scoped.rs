@@ -27,6 +27,20 @@ impl ProjectScope {
         self.account_is_current() && board.selected.as_ref() == Some(&self.project)
     }
 
+    pub(crate) fn run_scoped<T, E>(
+        self,
+        work: impl FnOnce(Client, String) -> Result<T, E>,
+    ) -> Result<T, E>
+    where
+        E: From<Error>,
+    {
+        let client = Client::new()?;
+        if !self.account_is_current() {
+            return Err(Error::SignInNeeded.into());
+        }
+        work(client, self.project)
+    }
+
     pub(crate) fn spawn<T, E>(
         self,
         work: impl FnOnce(Client, String) -> Result<T, E> + Send + 'static,
@@ -38,13 +52,7 @@ impl ProjectScope {
         E: From<Error> + Send + 'static,
     {
         let target = self.clone();
-        let pending = cx.background_spawn(async move {
-            let client = Client::new()?;
-            if !target.account_is_current() {
-                return Err(Error::SignInNeeded.into());
-            }
-            work(client, target.project)
-        });
+        let pending = cx.background_spawn(async move { target.run_scoped(work) });
         cx.spawn(async move |board, cx| {
             let result = pending.await;
             _ = board.update(cx, |board, cx| {
