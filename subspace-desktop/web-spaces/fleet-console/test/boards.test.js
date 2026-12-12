@@ -167,7 +167,8 @@ test("hourly buckets outcomes for Delivery, oldest first, with failed and unconf
   const member = {
     contexts: [context("a", [task("a", "completed", NOW - 30 * 60e3), task("b", "completed", NOW - 90 * 60e3), task("c", "abandoned", NOW - 95 * 60e3), task("d", "uncertain", NOW - 11.5 * HOUR_MS), task("e", "completed", NOW - 13 * HOUR_MS)])],
   };
-  const buckets = hourly([member], NOW);
+  const { buckets, more } = hourly([member], NOW);
+  assert.equal(more, false);
   assert.equal(buckets.length, 12);
   assert.deepEqual(buckets[11], { done: 1, abandoned: 0, uncertain: 0 });
   assert.deepEqual(buckets[10], { done: 1, abandoned: 1, uncertain: 0 });

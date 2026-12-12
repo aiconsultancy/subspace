@@ -114,7 +114,8 @@ export const memberSpans = (members, from, now) => spans(members.flatMap((member
 /**
  * Outcomes per hour for the last `hours` hours, oldest first. Bucket i covers
  * [now - (hours - i) h, now - (hours - i - 1) h). Each bucket counts completed
- * tasks and flags abandoned and uncertain ones.
+ * tasks and flags abandoned and uncertain ones. `more` is true when retention
+ * may hide outcomes in the window (`moreSince`), so totals are lower bounds.
  */
 export function hourly(members, now, hours = 12) {
   const from = now - hours * HOUR_MS;
@@ -127,7 +128,7 @@ export function hourly(members, now, hours = 12) {
       else if (task.status === "uncertain") bucket.uncertain += 1;
     }
   }
-  return buckets;
+  return { buckets, more: moreSince(members, from) };
 }
 
 /**

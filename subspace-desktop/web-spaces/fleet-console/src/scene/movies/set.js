@@ -3,7 +3,7 @@
 
 import { formatDuration } from "../../format.js";
 import { crewView, officerLine, shipCounts, shipState, toneOf } from "../../model.js";
-import { HALF_DAY_MS, countSince, countText, memberSpans, outcomesBetween, startOfDay } from "../../outcomes.js";
+import { HALF_DAY_MS, countSince, countText, memberSpans, startOfDay } from "../../outcomes.js";
 import { statusWord, UNIVERSES } from "../../universe.js";
 import { END_PAD, GAP, card, columnsFor, contentBox, eyebrow, gitLine, glyph, gridLayout, monoWidth, sectionHead, unansweredBlock } from "../board.js";
 import { MONITOR_H, SIDE_W, dailies, lamp, monitor, slate } from "./parts.js";
@@ -69,12 +69,11 @@ function drawShot(list, ctx, [x, y, w, h], ship, member, index) {
   if (!squares.length) list.text("none yet", sx, ly, { size: 11, mono: true, color: ["muted", 1] });
 }
 
-/** Today's takes across `members`, and how many of them failed (were abandoned). */
+/** Today's takes across `members`, and how many of them failed (were abandoned); lower bounds when retention may hide some. */
 export function takesToday(members, now) {
   const from = startOfDay(now);
-  const total = countSince(members, from, now);
-  const failed = members.reduce((sum, member) => sum + outcomesBetween(member, from, now).filter(({ task }) => task.status === "abandoned").length, 0);
-  return `${countText(total)}${failed ? ` · ${failed} failed` : ""}`;
+  const failed = countSince(members, from, now, "abandoned");
+  return `${countText(countSince(members, from, now))}${failed.count ? ` · ${countText(failed)} failed` : ""}`;
 }
 
 /** The ship tier. */

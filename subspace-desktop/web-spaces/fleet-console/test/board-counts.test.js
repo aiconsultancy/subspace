@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { shipPanel } from "../src/inspector.js";
-import { HOUR_MS, countSince, doneSince, moreSince, standup } from "../src/outcomes.js";
+import { HOUR_MS, countSince, doneSince, hourly, moreSince, standup } from "../src/outcomes.js";
 import { delivery } from "../src/scene/business/parts.js";
 import { buildTier } from "../src/scene/index.js";
 import { createList } from "../src/scene/list.js";
@@ -106,4 +106,13 @@ test("an unavailable team's Delivery row and an unavailable set's Dailies lane c
     const lane = words.lastIndexOf("Resolute");
     assert.equal(words[lane + 1], "Unavailable", `${W}px: Resolute's lane says it is unavailable`);
   }
+});
+
+test("every partial total reads the same: Delivery, the standup and a set's takes today", async () => {
+  const recent = [...Array.from({ length: 7 }, (_, i) => task(`t${i}`, "completed", NOW - (i + 1) * 60e3)), task("f", "abandoned", NOW - 9 * 60e3)];
+  const cut = [context("a", recent, { recentCount: 12 })];
+  assert.deepEqual(hourly([{ contexts: cut }], NOW).more, true);
+  const { takesToday } = await import("../src/scene/movies/set.js");
+  assert.equal(takesToday([{ contexts: cut }], NOW), "8+ · 1+ failed", "a set's failed takes are a lower bound too");
+  assert.equal(takesToday([{ contexts: [context("a", recent)] }], NOW), "8 · 1 failed");
 });

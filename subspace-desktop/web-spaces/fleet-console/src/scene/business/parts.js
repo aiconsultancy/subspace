@@ -4,7 +4,7 @@
 
 import { formatDuration } from "../../format.js";
 import { toneOf } from "../../model.js";
-import { HOUR_MS, hourly, moreSince } from "../../outcomes.js";
+import { countText, hourly } from "../../outcomes.js";
 import { statusWord, UNIVERSES } from "../../universe.js";
 import { axis, card, glyph, memberWhat, monoWidth, sectionHead } from "../board.js";
 import { createList } from "../list.js";
@@ -181,7 +181,7 @@ export function delivery(list, ctx, x, y, w, rows) {
       list.text("—", x + w - 16, ry + 9, { size: 11, mono: true, color: ["muted", 1], align: "right", base: "middle", max: totalW });
       return;
     }
-    const buckets = hourly(row.members, ctx.now, 12);
+    const { buckets, more } = hourly(row.members, ctx.now, 12);
     buckets.forEach((bucket, i) => {
       const cx = gx + i * (cellW + gap);
       list.rrect(cx, ry, cellW, 18, 2, { fill: ["stage", 1], stroke: [i === 11 ? "accent" : "line", 1] });
@@ -191,8 +191,7 @@ export function delivery(list, ctx, x, y, w, rows) {
     const done = buckets.reduce((sum, bucket) => sum + bucket.done, 0);
     const failed = buckets.reduce((sum, bucket) => sum + bucket.abandoned, 0);
     // Totals are lower bounds when retention may hide older outcomes in the window.
-    const more = moreSince(row.members, ctx.now - 12 * HOUR_MS) ? "+" : "";
-    list.text(`${done}${more}${failed ? ` · ${failed}${more} failed` : ""}`, x + w - 16, ry + 9, { size: 11, mono: true, color: ["muted", 1], align: "right", base: "middle", max: totalW });
+    list.text(`${countText({ count: done, more })}${failed ? ` · ${countText({ count: failed, more })} failed` : ""}`, x + w - 16, ry + 9, { size: 11, mono: true, color: ["muted", 1], align: "right", base: "middle", max: totalW });
   });
   axis(list, gx, y + 40 + rows.length * DELIVERY_ROW + 12, gw, ["−12h", "−9h", "−6h", "−3h", "now"]);
   return y + deliveryHeight(rows.length);

@@ -4,7 +4,7 @@
 
 import { formatDuration } from "../../format.js";
 import { crewView, officerLine, shipCounts, shipState, toneOf } from "../../model.js";
-import { HALF_DAY_MS, standup, taskStart } from "../../outcomes.js";
+import { HALF_DAY_MS, countText, standup, taskStart } from "../../outcomes.js";
 import { UNIVERSES } from "../../universe.js";
 import { END_PAD, GAP, card, columnsFor, contentBox, eyebrow, gitLine, glyph, glyphBox, gridLayout, sectionHead, unansweredBlock } from "../board.js";
 import { TEAM_COLUMNS, doneToday, officerCard } from "./group.js";
@@ -49,10 +49,10 @@ function standupBoard(list, ctx, x, y, w, members) {
   const board = standup(members, ctx.now, HALF_DAY_MS);
   const columns = [
     // Done and look count outcomes, so retention may hide some: "4+".
-    { word: terms.done, tone: "green", items: board.done, count: `${board.done.length}${board.more ? "+" : ""}` },
+    { word: terms.done, tone: "green", items: board.done, count: countText({ count: board.done.length, more: board.more }) },
     { word: terms.doing, tone: "accent", items: board.doing },
     { word: terms.next, tone: "yellow", items: board.next, count: board.queued },
-    { word: terms.look, tone: "red", items: board.look, count: `${board.look.length}${board.more ? "+" : ""}`, note: "Failed and unconfirmed tasks from the last 12 hours." },
+    { word: terms.look, tone: "red", items: board.look, count: countText({ count: board.look.length, more: board.more }), note: "Failed and unconfirmed tasks from the last 12 hours." },
   ];
   const cols = columnsFor(w - 32, STANDUP_COLUMNS);
   const heightOf = (i) => 30 + Math.max(1, Math.min(SHOWN, columns[i].items.length)) * (ITEM_H + 8) + (columns[i].items.length > SHOWN ? 18 : 0) + (columns[i].note ? 34 : 0);
