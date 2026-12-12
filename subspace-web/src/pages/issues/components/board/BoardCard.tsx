@@ -43,29 +43,14 @@ export function BoardCard({
   const { issue } = card;
   const owner = `card-${issue.id}`;
 
-  const {
-    mode,
-    anchor,
-    setAnchor,
-    describedBy,
-    handlePointerEnter,
-    handlePointerLeave,
-    handlePointerDown,
-    handleFocus,
-    handleBlur,
-  } = useIssuePreview(owner);
+  const { mode, anchor, triggerRef, describedBy } = useIssuePreview(owner);
 
   const movable = targets.length > 0;
 
   return (
     <li className="min-w-0">
       <div
-        ref={setAnchor}
-        onPointerEnter={handlePointerEnter}
-        onPointerLeave={handlePointerLeave}
-        onPointerDown={handlePointerDown}
-        onFocus={handleFocus}
-        onBlur={handleBlur}
+        ref={triggerRef}
         draggable={movable}
         onDragStart={(event: DragEvent) => {
           event.dataTransfer.effectAllowed = "move";

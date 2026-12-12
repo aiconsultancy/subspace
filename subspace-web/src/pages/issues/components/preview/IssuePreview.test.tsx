@@ -130,6 +130,20 @@ describe("the issue preview", () => {
     });
   });
 
+  it("closes when the pointer crosses another card and leaves it during the delay", async () => {
+    const { user } = await openBoard();
+
+    await user.hover(cardLink("PLAT-21"));
+
+    expect(previewOpenedAfterDelay("PLAT-21")).toBe(true);
+
+    await user.hover(cardLink("PLAT-22"));
+    await user.unhover(cardLink("PLAT-22"));
+
+    expect(previewOpenedAfterDelay("PLAT-22")).toBe(false);
+    expect(cardLink("PLAT-21")).not.toHaveAttribute("aria-describedby");
+  });
+
   it("opens at once on keyboard focus and closes on blur", async () => {
     const { user } = await openBoard();
 

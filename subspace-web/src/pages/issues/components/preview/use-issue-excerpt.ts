@@ -12,8 +12,6 @@ export interface Excerpt {
   /** The text, or null while the description loads or when it failed. */
   readonly text: string | null;
   readonly loading: boolean;
-  /** The words come from the description, as the issue has no summary. */
-  readonly fromDescription: boolean;
 }
 
 /**
@@ -40,7 +38,7 @@ export function useIssueExcerpt(issue: IssueSummary): Excerpt {
       });
   }, [needed, behind, queryClient, issue.identifier]);
 
-  if (!needed) return { text: summary, loading: false, fromDescription: false };
+  if (!needed) return { text: summary, loading: false };
 
   return {
     text:
@@ -48,6 +46,5 @@ export function useIssueExcerpt(issue: IssueSummary): Excerpt {
         ? null
         : plainExcerpt(detail.data.description ?? ""),
     loading: detail.data === undefined && detail.isPending,
-    fromDescription: true,
   };
 }

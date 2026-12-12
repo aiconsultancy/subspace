@@ -1,4 +1,4 @@
-import { Suspense, lazy } from "react";
+import { Suspense, createElement, lazy } from "react";
 
 import type { IssuePreviewProps } from "./IssuePreview.tsx";
 
@@ -10,22 +10,8 @@ const IssuePreview = lazy(async () => {
 });
 
 /** The issue preview, loaded on first use. */
-export function PreviewFloat({
-  owner,
-  mode,
-  issue,
-  parent,
-  anchor,
-}: IssuePreviewProps) {
+export function PreviewFloat(props: IssuePreviewProps) {
   return (
-    <Suspense fallback={null}>
-      <IssuePreview
-        owner={owner}
-        mode={mode}
-        issue={issue}
-        parent={parent}
-        anchor={anchor}
-      />
-    </Suspense>
+    <Suspense fallback={null}>{createElement(IssuePreview, props)}</Suspense>
   );
 }

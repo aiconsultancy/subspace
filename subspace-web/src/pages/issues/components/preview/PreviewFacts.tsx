@@ -3,10 +3,19 @@ import { LabelTag } from "@/components/patterns/LabelTag.tsx";
 import { Priority } from "@/components/patterns/Priority.tsx";
 import { ProgressBar } from "@/components/patterns/ProgressBar.tsx";
 
-import { Fact } from "./PreviewFact.tsx";
-
+import type { ReactNode } from "react";
 import type { IssueSummary, Person } from "@/integrations/issues/types.ts";
 import type { ParentRef } from "@/pages/issues/tree.ts";
+
+/** One term and its value. */
+function fact(term: string, value: ReactNode) {
+  return (
+    <>
+      <dt className="text-muted-foreground">{term}</dt>
+      <dd className="m-0 min-w-0 wrap-anywhere">{value}</dd>
+    </>
+  );
+}
 
 function personText(person: Person | null, nobody: string) {
   if (!person) return nobody;
@@ -43,53 +52,54 @@ export function PreviewFacts({ issue, parent }: PreviewFactsProps) {
 
   return (
     <dl className="m-0 grid grid-cols-[110px_minmax(0,1fr)] items-center gap-x-4 gap-y-1.5">
-      {parent ? (
-        <Fact term="Tracker">{`${parent.identifier} · ${parent.title}`}</Fact>
-      ) : null}
-      {issue.progress ? (
-        <Fact term="Progress">
-          <ProgressBar
-            done={issue.progress.done}
-            total={issue.progress.total}
-            caption="long"
-            size="md"
-            label="Sub-issues done"
-          />
-        </Fact>
-      ) : null}
-      <Fact term="Priority">
-        <Priority priority={issue.priority} showLabel />
-      </Fact>
-      {issue.labels.length > 0 ? (
-        <Fact term="Labels">
-          <span className="flex flex-wrap gap-1">
-            {issue.labels.map((label) => (
-              <LabelTag key={label.id} name={label.name} colour={label.color} />
-            ))}
-          </span>
-        </Fact>
-      ) : null}
-      {issue.estimate === null ? null : (
-        <Fact term="Estimate">{String(issue.estimate)}</Fact>
-      )}
-      {issue.dueDate === null ? null : (
-        <Fact term="Due">
-          <DateText value={issue.dueDate} />
-        </Fact>
-      )}
-      {issue.type === "tracker" ? null : (
-        <Fact term="Agents">
-          {issue.readyForAgents ? "Ready for agents" : "Not ready for agents"}
-        </Fact>
-      )}
-      {pulls && pulls.total > 0 ? (
-        <Fact term="Pull requests">{pullRequestText(pulls)}</Fact>
-      ) : null}
-      <Fact term="Assignee">{personText(issue.assignee, "Unassigned")}</Fact>
-      <Fact term="Owner">{personText(issue.owner, "No owner")}</Fact>
-      <Fact term="Changed">
-        <DateText value={issue.updatedAt} format="age" />
-      </Fact>
+      {parent
+        ? fact("Tracker", `${parent.identifier} · ${parent.title}`)
+        : null}
+      {issue.progress
+        ? fact(
+            "Progress",
+            <ProgressBar
+              done={issue.progress.done}
+              total={issue.progress.total}
+              caption="long"
+              size="md"
+              label="Sub-issues done"
+            />,
+          )
+        : null}
+      {fact("Priority", <Priority priority={issue.priority} showLabel />)}
+      {issue.labels.length > 0
+        ? fact(
+            "Labels",
+            <span className="flex flex-wrap gap-1">
+              {issue.labels.map((label) => (
+                <LabelTag
+                  key={label.id}
+                  name={label.name}
+                  colour={label.color}
+                />
+              ))}
+            </span>,
+          )
+        : null}
+      {issue.estimate === null
+        ? null
+        : fact("Estimate", String(issue.estimate))}
+      {issue.dueDate === null
+        ? null
+        : fact("Due", <DateText value={issue.dueDate} />)}
+      {issue.type === "tracker"
+        ? null
+        : fact(
+            "Agents",
+            issue.readyForAgents ? "Ready for agents" : "Not ready for agents",
+          )}
+      {pulls && pulls.total > 0
+        ? fact("Pull requests", pullRequestText(pulls))
+        : null}
+      {fact("Assignee", personText(issue.assignee, "Unassigned"))}
+      {fact("Owner", personText(issue.owner, "No owner"))}
+      {fact("Changed", <DateText value={issue.updatedAt} format="age" />)}
     </dl>
   );
 }

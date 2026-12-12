@@ -13,22 +13,16 @@ import { isInViewport } from "@/components/content/ref-card-position.ts";
 import { PreviewExcerpt } from "./PreviewExcerpt.tsx";
 import { PreviewFacts } from "./PreviewFacts.tsx";
 import { placePreview } from "./preview-position.ts";
-import {
-  PREVIEW_ID,
-  closePreview,
-  keepPreview,
-  leavePreview,
-} from "./preview-store.ts";
+import { PREVIEW_ID, issuePreviews } from "./preview-store.ts";
 
 import type { PreviewPlace } from "./preview-position.ts";
-import type { PreviewMode } from "./preview-store.ts";
 import type { IssueSummary } from "@/integrations/issues/types.ts";
 import type { ParentRef } from "@/pages/issues/tree.ts";
 
 export interface IssuePreviewProps {
   /** The card or row that owns the preview. */
   readonly owner: string;
-  readonly mode: PreviewMode;
+  readonly mode: "focus" | "hover";
   readonly issue: IssueSummary;
   readonly parent: ParentRef | null;
   /** The card or row it sits beside. */
@@ -75,7 +69,7 @@ export function IssuePreview({
     if (box === undefined || element === null) return;
 
     if (!isInViewport(box, viewport())) {
-      closePreview(owner);
+      issuePreviews.close(owner);
 
       return;
     }
@@ -117,9 +111,11 @@ export function IssuePreview({
       role="tooltip"
       data-mode={mode}
       data-side={place?.side}
-      onPointerEnter={keepPreview}
+      onPointerEnter={() => {
+        issuePreviews.keep(owner);
+      }}
       onPointerLeave={() => {
-        leavePreview(owner);
+        issuePreviews.leave(owner);
       }}
       style={{
         ...size,

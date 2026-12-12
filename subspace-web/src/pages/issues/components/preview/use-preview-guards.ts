@@ -3,22 +3,28 @@ import { useEffect } from "react";
 import { useOnNavigate } from "@/components/content/use-on-navigate.ts";
 import { useOnAccessChange } from "@/integrations/live/hooks.ts";
 
-import {
-  cancelPendingPreview,
-  closePreview,
-  previewActive,
-} from "./preview-store.ts";
+import { issuePreviews } from "./preview-store.ts";
+
+function cancelPendingPreview() {
+  issuePreviews.cancelPending();
+}
+
+function closePreview() {
+  issuePreviews.close();
+}
 
 /**
- * The page-wide rules of the issue preview, used once by the page that
- * shows previews: Escape closes it (or stops one still waiting), scrolling
- * and resizing stop a waiting one, and navigation, an access change or
- * leaving the page close it.
+ * Turns issue previews on for the page that mounts it, with their
+ * page-wide rules: Escape closes one (or stops one still waiting),
+ * scrolling and resizing stop a waiting one, and navigation, an access
+ * change or leaving the page close it.
  */
 export function usePreviewGuards() {
   useEffect(() => {
+    const disable = issuePreviews.enable();
+
     function onKeyDown(event: KeyboardEvent) {
-      if (event.key !== "Escape" || !previewActive()) return;
+      if (event.key !== "Escape" || !issuePreviews.active()) return;
 
       // Consumed, so a drawer underneath does not close on the same press.
       event.stopPropagation();
@@ -33,15 +39,10 @@ export function usePreviewGuards() {
       globalThis.removeEventListener("keydown", onKeyDown, true);
       globalThis.removeEventListener("scroll", cancelPendingPreview, true);
       globalThis.removeEventListener("resize", cancelPendingPreview);
-      closePreview();
+      disable();
     };
   }, []);
 
-  useOnNavigate(true, () => {
-    closePreview();
-  });
-
-  useOnAccessChange(() => {
-    closePreview();
-  });
+  useOnNavigate(true, closePreview);
+  useOnAccessChange(closePreview);
 }

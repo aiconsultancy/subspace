@@ -1,0 +1,96 @@
+import { useCallback, useEffect, useState } from "react";
+
+import { useHoverCardMode } from "./hover-card-store.ts";
+
+import type { HoverCardStore } from "./hover-card-store.ts";
+
+/** True when the focus came from the keyboard, not a click or tap. */
+function focusIsVisible(element: Element) {
+  try {
+    return element.matches(":focus-visible");
+  } catch {
+    return true;
+  }
+}
+
+/** The trigger's link took or lost focus (not another control inside it). */
+function fromLink(event: Event) {
+  return event.target instanceof HTMLAnchorElement;
+}
+
+/**
+ * Wires a trigger to its family's hover card: the pointer resting on it
+ * (not a touch) opens the card, keyboard focus on its link opens it at
+ * once, and leaving, a touch or blurring the link closes it. Put
+ * `triggerRef` on the trigger's element; `anchor` is that element once
+ * mounted. The listeners are the DOM's own, so a card portaled elsewhere
+ * does not count as the trigger.
+ */
+export function useHoverCardTrigger(cards: HoverCardStore, owner: string) {
+  const mode = useHoverCardMode(cards, owner);
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+
+  useEffect(
+    () => () => {
+      cards.close(owner);
+    },
+    [cards, owner],
+  );
+
+  const triggerRef = useCallback(
+    (element: HTMLElement | null) => {
+      setAnchor(element);
+
+      if (element === null) return;
+
+      function onEnter(event: PointerEvent) {
+        if (event.pointerType !== "touch") cards.hover(owner);
+      }
+
+      function onLeave(event: PointerEvent) {
+        if (event.pointerType !== "touch") cards.leave(owner);
+      }
+
+      function onDown(event: PointerEvent) {
+        if (event.pointerType === "touch") cards.close(owner);
+      }
+
+      function onFocusIn(event: FocusEvent) {
+        if (
+          fromLink(event) &&
+          event.target instanceof Element &&
+          focusIsVisible(event.target)
+        )
+          cards.focus(owner);
+      }
+
+      function onFocusOut(event: FocusEvent) {
+        const current = cards.get();
+
+        if (
+          fromLink(event) &&
+          current?.owner === owner &&
+          current.mode === "focus"
+        )
+          cards.close(owner);
+      }
+
+      element.addEventListener("pointerenter", onEnter);
+      element.addEventListener("pointerleave", onLeave);
+      element.addEventListener("pointerdown", onDown);
+      element.addEventListener("focusin", onFocusIn);
+      element.addEventListener("focusout", onFocusOut);
+
+      return () => {
+        element.removeEventListener("pointerenter", onEnter);
+        element.removeEventListener("pointerleave", onLeave);
+        element.removeEventListener("pointerdown", onDown);
+        element.removeEventListener("focusin", onFocusIn);
+        element.removeEventListener("focusout", onFocusOut);
+      };
+    },
+    [cards, owner],
+  );
+
+  return { mode, anchor, triggerRef };
+}
