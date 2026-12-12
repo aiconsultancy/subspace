@@ -37,6 +37,7 @@
 #                              backend (SUBSPACE_BUILD_CONFIG naming {"api_backend": "none"}),
 #                              which refuses to start with them
 #   CAPTURE_NO_UPDATES_STREAM=1   the Subspace API fixture has no live updates stream
+#   CAPTURE_NO_EVIDENCE=1      the Subspace API fixture has no issue evidence routes
 #   CAPTURE_RELATIONS_UNAVAILABLE=1  omit embedded relations and refuse the separate read
 #   CAPTURE_DECISION_SCENARIO=<normal|missing|forbidden|unavailable|conflict|paging|choices>  Decisions fixture
 #   CAPTURE_IRC_CREDENTIAL=1   the Subspace API fixture issues fictional IRC sign-ins, so Channels
@@ -182,6 +183,7 @@ python3 -u "$root/scripts/github_test_server.py" --port 0 --runs-delay "${CAPTUR
 servers+=("$!")
 api_args=(--port 0 --access-jwt fixture-access)
 if [ -n "${CAPTURE_NO_UPDATES_STREAM:-}" ]; then api_args+=(--no-updates-stream); fi
+if [ -n "${CAPTURE_NO_EVIDENCE:-}" ]; then api_args+=(--no-evidence); fi
 if [ -n "${CAPTURE_CHANGE_AFTER:-}" ]; then api_args+=(--change-after "$CAPTURE_CHANGE_AFTER"); fi
 if [ -n "${CAPTURE_DECISION_SCENARIO:-}" ]; then api_args+=(--decision-scenario "$CAPTURE_DECISION_SCENARIO"); fi
 if [ -n "${CAPTURE_IRC_CREDENTIAL:-}" ]; then api_args+=(--irc-credential); fi

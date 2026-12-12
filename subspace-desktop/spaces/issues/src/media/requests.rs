@@ -69,6 +69,15 @@ impl MediaView {
 // qual:allow(coupling, oi) reason: "Image tasks coordinate board state and the async hub admission boundary."
 impl Issues {
     pub(super) fn ensure_image(&mut self, media: IssueMedia, cx: &mut Context<Self>) {
+        if let Some(entry) = media.evidence_entry()
+            && !self.issue_evidence_images(entry).is_some_and(|images| {
+                images.iter().any(|image| {
+                    image.media.media_id == media.media_id && image.media.sha256 == media.sha256
+                })
+            })
+        {
+            return;
+        }
         let Some(request) = self.media.request(key(&media)) else {
             return;
         };

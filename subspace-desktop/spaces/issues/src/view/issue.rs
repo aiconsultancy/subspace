@@ -52,6 +52,7 @@ const SECTION_GAP_REM: f32 = 1.5;
 
 pub(crate) use panel::section_heading;
 use panel::section_title;
+pub(crate) use record::format_date;
 
 use crate::Issues;
 use crate::docks::Dock;
@@ -318,6 +319,7 @@ fn main_column(
         })
         .child(description::render(issues, detail, tokens, cx))
         .children(crate::documents::section(issues, tokens, cx))
+        .children(crate::issue_evidence::section(issues, tokens, cx))
         .children(crate::media::view::panel(issues, open, cx))
         .children(crate::media::files::panel(issues, open, cx))
         .children(subissues::render(issues, detail, open, tokens, cx))

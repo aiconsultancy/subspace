@@ -3,14 +3,14 @@ mod gallery;
 pub(super) use gallery::attachment_thumbnail;
 pub(crate) use gallery::panel;
 
-use super::{Preview, key};
+use super::{MediaView, Preview, key, viewer::ImageSet};
 use crate::Issues;
 use gpui_kit::component::{Sizable as _, button::ButtonVariants as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Context, Div, IntoElement as _, ObjectFit, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, TestSupportExt as _, canvas,
-    img, rems,
+    AnyElement, App, Context, Div, FocusHandle, IntoElement as _, ObjectFit, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, TestSupportExt as _, Window,
+    canvas, img, rems,
 };
 use subspace_api_client::model::IssueMedia;
 use subspace_framework::dashboard::{
@@ -60,21 +60,73 @@ pub(crate) fn file_chip(label: &str, cx: &App) -> Div {
     subspace_framework::dashboard::media::file_chip(label.to_owned(), &tokens)
 }
 
+pub(crate) enum TilePlacement<'a> {
+    Inline,
+    Images,
+    Evidence(&'a str),
+}
+
+impl TilePlacement<'_> {
+    fn focus(&self, media: &MediaView, id: &str) -> Option<FocusHandle> {
+        match self {
+            Self::Inline => media.focus.get(id),
+            Self::Images => media.focus.get(&format!("panel:{id}")),
+            Self::Evidence(_) => media.evidence_focus.get(id),
+        }
+        .cloned()
+    }
+
+    fn test_prefix(&self) -> (&'static str, &'static str) {
+        match self {
+            Self::Inline => ("image-inline", "image-inline-open"),
+            Self::Images => ("image-tile", "image-panel-open"),
+            Self::Evidence(_) => ("issue-evidence-image", "issue-evidence-image-open"),
+        }
+    }
+
+    fn source(&self, media: &IssueMedia) -> ImageSet {
+        match self {
+            Self::Evidence(entry) => ImageSet::EvidenceEntry((*entry).to_owned()),
+            _ => ImageSet::for_media(media),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct TileOpener {
+    media: IssueMedia,
+    alt: String,
+    source: ImageSet,
+    focus: Option<FocusHandle>,
+}
+
+impl TileOpener {
+    fn open(&self, issues: &mut Issues, window: &mut Window, cx: &mut Context<Issues>) {
+        if let Some(focus) = &self.focus {
+            focus.focus(window, cx);
+        }
+        issues.open_image_in(
+            (self.media.clone(), self.alt.clone()),
+            self.source.clone(),
+            window,
+            cx,
+        );
+    }
+}
+
 pub(crate) fn tile(
     issues: &Issues,
     media: IssueMedia,
     alt: &str,
-    inline: bool,
+    placement: TilePlacement<'_>,
     cx: &mut Context<Issues>,
 ) -> AnyElement {
     let tokens = Tokens::current(cx);
     let preview = issues.media.cache.get(&key(&media));
+    let inline = matches!(placement, TilePlacement::Inline);
+    let (tile_id, open_id) = placement.test_prefix();
     let mut tile = subspace_framework::dashboard::media::tile(
-        format!(
-            "image-{}:{}",
-            if inline { "inline" } else { "tile" },
-            media.media_id
-        ),
+        format!("{tile_id}:{}", media.media_id),
         alt.to_owned(),
         &tokens,
     )
@@ -87,28 +139,22 @@ pub(crate) fn tile(
         .when(ready && !inline, |tile| tile.min_h_0())
         .child(preview_body(preview, &media, &tokens))
         .when(ready && inline, |tile| tile.child(media.file_name.clone()));
-    let focus_key = if inline {
-        media.media_id.clone()
-    } else {
-        format!("panel:{}", media.media_id)
+    let opener = TileOpener {
+        source: placement.source(&media),
+        focus: placement.focus(&issues.media, &media.media_id),
+        alt: alt.to_owned(),
+        media: media.clone(),
     };
-    let focus = issues.media.focus.get(&focus_key).cloned();
-    let opener = focus.clone();
     tile = tile.child(tile_action(
-        media.clone(),
-        alt.to_owned(),
+        format!("{open_id}:{}", media.media_id),
+        opener.clone(),
         preview,
-        (inline, focus),
+        inline,
         cx,
     ));
-    let open_media = media.clone();
-    let alt = alt.to_owned();
     tile = tile.on_click(cx.listener(move |this, _, window, cx| {
         cx.stop_propagation();
-        if let Some(focus) = &opener {
-            focus.focus(window, cx);
-        }
-        this.open_image(open_media.clone(), alt.clone(), window, cx);
+        opener.open(this, window, cx);
     }));
     if preview.is_none() {
         tile = tile.child(visible_request(issues, media));
@@ -179,22 +225,16 @@ pub(super) fn preview_body(
 pub(crate) use super::viewer::render as viewer;
 
 fn tile_action(
-    media: IssueMedia,
-    alt: String,
+    id: String,
+    opener: TileOpener,
     preview: Option<&Preview>,
-    target: (bool, Option<gpui_kit::FocusHandle>),
+    inline: bool,
     cx: &mut Context<Issues>,
 ) -> IconButton {
-    let (inline, focus) = target;
     let failed = matches!(preview, Some(Preview::Failed));
-    let id = format!(
-        "image-{}-open:{}",
-        if inline { "inline" } else { "panel" },
-        media.media_id
-    );
     let button = match preview {
         Some(Preview::Ready(_)) if !inline => {
-            let name = format!("Open {}", media.file_name);
+            let name = format!("Open {}", opener.media.file_name);
             IconButton::new(id)
                 .secondary()
                 .icon(IconName::Expand)
@@ -209,22 +249,18 @@ fn tile_action(
         }
         _ => action_button(id, Intent::Neutral, Some(IconName::Expand), "Open image"),
     };
-    let opener = focus.clone();
     button
         .small()
-        .map(|button| match focus {
-            Some(focus) => button.track_focus(&focus),
+        .map(|button| match &opener.focus {
+            Some(focus) => button.track_focus(focus),
             None => button,
         })
         .on_click(cx.listener(move |this, _, window, cx| {
             cx.stop_propagation();
             if failed {
-                this.retry_image(media.clone(), cx);
+                this.retry_image(opener.media.clone(), cx);
             } else {
-                if let Some(focus) = &opener {
-                    focus.focus(window, cx);
-                }
-                this.open_image(media.clone(), alt.clone(), window, cx);
+                opener.open(this, window, cx);
             }
         }))
 }

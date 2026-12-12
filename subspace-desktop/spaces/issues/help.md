@@ -209,12 +209,14 @@ project's completed, cancelled and duplicate states; **Edit issue…** changes
 any state. A tracker's end slot follows its sub-issues and cannot be changed.
 Narrow windows show the current state and its position instead.
 
-Description, images, attachments, Sub-issues, Pull requests and Activity
-form the reading column. Properties, Relations and Record sit in the
+Summary (where available), Description, Documents, Evidence, Images, Attachments,
+Sub-issues, checklists, Pull requests and Activity form the reading column.
+Properties, Relations and Record sit in the
 inspector on the right; while the inspector is hidden, or the window is too
 narrow for it, they follow Activity at the end of the reading column.
 Properties show state, priority, owner, assignee, labels, due date, project,
-milestone, parent and type. Populated estimates and cycles also appear. The
+milestone, parent, type and the number of evidence entries when supported.
+Populated estimates and cycles also appear. The
 owner is the person accountable for the issue. The assignee is the person or
 agent doing the work. Click an editable property or its pencil to open the
 field. Choosing a value from a picker saves it and briefly shows a checkmark.
@@ -359,6 +361,15 @@ post automatically.
 may already be posted. Choose **Discard draft** to remove it or **Keep draft**
 to retain it. Quitting warns about unsent or unconfirmed drafts.
 
+### Documents and evidence
+
+Open **Documents** to read an issue's Markdown documents and see their revisions.
+**Evidence · N**, immediately below Documents, shows each entry's title, who
+added it and when, and any pull request, commit, Markdown note and screenshots.
+Open a screenshot and use Left and Right to page through that entry. Escape
+returns to the thumbnail. Evidence screenshots appear in Evidence alone.
+Choose **All** under Activity to see when evidence was added, edited or removed.
+
 ### Images and attachments
 
 Images appear in descriptions, comments and the Images section. Open an image
@@ -383,9 +394,7 @@ unclear; a failed check does not mean the upload failed. If an upload was
 refused, **Retry** sends it only when you choose that action. File chips show
 the name, type and size. Attachment drafts stay in memory.
 
-Open **Documents** on the issue details page to read a document and see its
-revision. These are Markdown records with revision history. **Attachments**
-holds files uploaded to the issue. Choose **Add attachment** to upload a file,
+**Attachments** holds files uploaded to the issue. Choose **Add attachment** to upload a file,
 select an image thumbnail to open it, or choose **Save** to download a copy.
 An image listed under Attachments appears there once, and any inline links to
 it still work.

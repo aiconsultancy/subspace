@@ -1,5 +1,5 @@
 use super::super::{Preview, key};
-use super::{Position, Viewer};
+use super::{Viewer, gallery::Position};
 use crate::Issues;
 use gpui_kit::component::{Disableable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -17,13 +17,18 @@ use subspace_framework::lucide::IconName;
 pub(crate) fn render(issues: &Issues, cx: &mut Context<Issues>) -> Option<AnyElement> {
     let viewer = issues.media.viewer.as_ref()?;
     let tokens = Tokens::current(cx);
-    let position = viewer.position(issues.issue_view.snapshot.as_ref()?);
+    let position = viewer.source.position(issues, &viewer.media.media_id);
     let counter = position.map(|position| {
         format!(
-            "{} of {}{} on this issue",
+            "{} of {}{} {}",
             position.index + 1,
             position.count,
-            if position.partial { "+" } else { "" }
+            if position.partial { "+" } else { "" },
+            if viewer.source.is_issue_backed() {
+                "on this issue"
+            } else {
+                "in this entry"
+            },
         )
     });
     Some(
@@ -139,7 +144,7 @@ fn stage(
                 "Previous",
             )
             .track_focus(&viewer.previous)
-            .disabled(viewer.alone || navigation.is_none_or(|position| position.index == 0))
+            .disabled(navigation.is_none_or(|position| position.index == 0))
             .on_click(cx.listener(|this, _, _, cx| this.step_image(false, cx))),
         )
         .child(
@@ -161,10 +166,8 @@ fn stage(
             )
             .track_focus(&viewer.next)
             .disabled(
-                viewer.alone
-                    || navigation.is_none_or(|position| {
-                        position.index + 1 >= position.count && !position.more
-                    }),
+                navigation
+                    .is_none_or(|position| position.index + 1 >= position.count && !position.more),
             )
             .on_click(cx.listener(|this, _, _, cx| this.step_image(true, cx))),
         )
@@ -215,6 +218,9 @@ fn viewer_image(issues: &Issues, tokens: &Tokens) -> AnyElement {
 }
 
 fn revealable(issues: &Issues, viewer: &Viewer) -> bool {
+    if !viewer.source.is_issue_backed() {
+        return false;
+    }
     let Some(issue) = issues.issue_view.snapshot.as_ref() else {
         return false;
     };
@@ -242,18 +248,12 @@ fn cycle_focus(issues: &Issues, reverse: bool, window: &mut Window, cx: &mut Con
     let Some(viewer) = issues.media.viewer.as_ref() else {
         return;
     };
-    let position = issues
-        .issue_view
-        .snapshot
-        .as_ref()
-        .and_then(|issue| viewer.position(issue));
+    let position = viewer.source.position(issues, &viewer.media.media_id);
     let mut handles = vec![&viewer.close];
-    if !viewer.alone && position.is_some_and(|position| position.index > 0) {
+    if position.is_some_and(|position| position.index > 0) {
         handles.push(&viewer.previous);
     }
-    if !viewer.alone
-        && position.is_some_and(|position| position.index + 1 < position.count || position.more)
-    {
+    if position.is_some_and(|position| position.index + 1 < position.count || position.more) {
         handles.push(&viewer.next);
     }
     if revealable(issues, viewer) {

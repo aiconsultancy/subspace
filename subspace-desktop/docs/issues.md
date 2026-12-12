@@ -513,8 +513,10 @@ toast; the list is the fallback.
 
 Ported from slice 5 of the upstream issue workspace. The issue page keeps the editor, image
 viewer and comment attachments. It reads in one column no wider than
-`workspace::READING_WIDTH_PX`, which orders Description, media, Sub-issues,
-Pull requests and Activity. Properties, Relations and Record are the
+`workspace::READING_WIDTH_PX`, which orders Summary (where available),
+Description, Documents, Evidence, Images, Attachments, Sub-issues, checklists,
+Pull requests and Activity.
+Properties, Relations and Record are the
 inspector's body (`view/issue.rs` `side_column`); while the inspector does
 not show they end the reading column. The timeline's tabs wrap under its
 title while the pane is narrower than the reading width. More offers Copy identifier
@@ -704,6 +706,26 @@ filters, groups and continuation, detail, relations, activity, root/reply
 posting, invalid requests and isolated in-memory state. They never call a
 live service. Desktop render tests and screenshot evidence are separate
 integration checks owned by the client, board and Framework parts.
+
+## Issue evidence
+
+The Issues Space reads all pages of `GET /v1/issues/{id}/evidence` in the
+background. **Evidence · N** appears between Documents and Images when the
+issue has entries. The entry title, author, date, pull request, commit and
+Markdown note sit above its screenshots. The inspector's **Evidence** property
+shows the entry count, including zero on a server that supports the feature.
+The **All** timeline names the three `evidence.*` changes.
+
+The latest successful result for a recent issue stays visible during refresh
+and transient failures. The Space clears the cache when the account or project
+access changes. The first read checks availability quietly. A 404, 405 or 501
+turns off the section and the property. The NETT backend also leaves them out.
+
+Screenshot bytes come from `GET /v1/issues/{id}/evidence/{entry}/images/{media}`.
+The shared preview cache and viewer apply the usual image limits. The viewer's
+position counts screenshots in one entry. Evidence screenshots are available
+only here and have no attachment actions or managed Markdown references.
+Evidence entries are issue details and are currently outside Global Search.
 
 ## Images and comment attachments
 

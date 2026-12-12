@@ -20,6 +20,7 @@ pub mod initiative_admin;
 #[cfg(feature = "gpui")]
 pub mod initiatives;
 mod irc_credential;
+pub mod issue_evidence;
 pub mod issue_moves;
 pub mod issue_writes;
 mod list;

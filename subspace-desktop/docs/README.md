@@ -182,6 +182,9 @@ shared quick-start fragments live in `subspace/includes/`.
 
 ## Change records
 
+- [Read issue evidence](changes/issue-evidence/README.md) records the issue
+  section, inspector count and entry-scoped screenshot viewer.
+
 - [Subspace and Initiatives settings](changes/subspace-initiative-settings/README.md)
   records the Settings groups and initiative management.
 

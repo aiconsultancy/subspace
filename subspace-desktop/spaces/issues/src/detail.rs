@@ -30,6 +30,7 @@ fn issue_link(url: &str, snapshot: &IrcSnapshot) -> Option<String> {
 pub(crate) struct IssueView {
     pub(crate) snapshot: Option<IssueSnapshot>,
     pub(crate) documents: crate::documents::IssueDocuments,
+    pub(crate) issue_evidence: crate::issue_evidence::Read,
     created_subissues: subissues::CreatedSubissues,
     pub(crate) description: Option<SharedString>,
     pub(crate) scroll: ScrollHandle,
@@ -207,6 +208,7 @@ impl Issues {
     }
 
     pub(crate) fn follow_issue(&mut self, snapshot: &HubSnapshot, cx: &mut Context<Self>) {
+        self.follow_issue_evidence(snapshot, cx);
         let Some(issue) = snapshot
             .issue()
             .filter(|issue| issue.profile_id() == self.profile)

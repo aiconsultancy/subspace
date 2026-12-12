@@ -102,6 +102,7 @@ pub(crate) fn api(path: &str, switches: &Switches) -> Value {
         "/images",
         "/attachments",
         "/documents",
+        "/evidence",
         "/pull-requests",
     ]
     .iter()

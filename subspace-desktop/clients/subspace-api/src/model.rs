@@ -284,7 +284,7 @@ pub struct TodoCounts {
     pub done: i32,
 }
 
-#[derive(Clone, Deserialize, serde::Serialize)]
+#[derive(Clone, Deserialize, serde::Serialize, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RelayedCrew {
     pub name: String,

@@ -33,7 +33,6 @@ pub(crate) const PROJECT_PREF: &str = "issues.project";
 pub(crate) fn new(window: &mut Window, cx: &mut Context<Issues>) -> Issues {
     let (search, typing) = search_input(window, cx);
     let (initiatives, initiative_id, initiative_changes) = crate::initiative::connect(window, cx);
-    let not_a_member = crate::initiative::excluded(initiatives.read(cx));
     Issues {
         editor: None,
         project_move: None,
@@ -46,15 +45,16 @@ pub(crate) fn new(window: &mut Window, cx: &mut Context<Issues>) -> Issues {
         activity: Default::default(),
         inbox: crate::inbox::Inbox::new(cx),
         issue_view: Default::default(),
+        issue_evidence: crate::issue_evidence::EvidenceState::new(cx),
         media: Default::default(),
         decision: None,
         project: initial_project(initiative_id.as_deref(), cx),
         profile: "subspace-api".to_owned(),
         access: Access::Starting,
         projects: Vec::new(),
+        not_a_member: crate::initiative::excluded(initiatives.read(cx)),
         initiatives,
         initiative_id,
-        not_a_member,
         tab: saved_tab(cx),
         sub_issues: saved_sub_issues(cx),
         filters: Default::default(),
