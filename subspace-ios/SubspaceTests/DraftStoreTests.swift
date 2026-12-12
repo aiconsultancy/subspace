@@ -7,10 +7,10 @@ final class DraftStoreTests: XCTestCase {
         let drafts = DraftStore()
         drafts["issue-1"] = .init(title: "Sent", description: "Typed after sending")
 
-        drafts.settle("issue-1", submitted: .init(title: "Sent", description: "Sent body"))
+        drafts.confirm("issue-1", submitted: .init(title: "Sent", description: "Sent body"))
 
         XCTAssertEqual(drafts["issue-1"], .init(title: nil, description: "Typed after sending"))
-        drafts.settle("issue-1", submitted: .init(description: "Typed after sending"))
+        drafts.confirm("issue-1", submitted: .init(description: "Typed after sending"))
         XCTAssertNil(drafts["issue-1"])
     }
 

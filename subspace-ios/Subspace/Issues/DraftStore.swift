@@ -19,7 +19,7 @@ final class DraftStore {
     }
 
     /// Clears the fields the server confirmed, keeping anything typed since they were sent.
-    func settle(_ id: String, submitted: IssueDraft) {
+    func confirm(_ id: String, submitted: IssueDraft) {
         guard var draft = issues[id] else { return }
         if draft.title == submitted.title { draft.title = nil }
         if draft.description == submitted.description { draft.description = nil }

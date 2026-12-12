@@ -57,10 +57,14 @@ tabs, search, paging, Quick Jump and the open issue.
 - Only a current `forbidden` on an account-level read (list, page or Quick
   Jump) refuses the account and clears what was read. A `forbidden` or
   `notFound` on an issue read drops that one issue.
-- An access change starts a new scope. The rows shown stay visible until the
-  new scope's list lands, which replaces them and drops the details of
-  projects that are no longer visible. If that reload fails, the rows stay and
-  the list shows the failure.
+- An access change starts a new scope and, before it suspends, that scope's
+  rereads of the list, the open issue and Quick Jump, so a later refusal,
+  close or access change cancels them like any other request. The rows shown
+  stay visible until the new list lands, which replaces them and drops the
+  details and Quick Jump matches of projects that are no longer visible. If
+  that reload fails, the rows stay, the list shows the failure, and a page it
+  superseded can be retried.
+- A row is never replaced by an older version of the issue.
 
 `DraftStore` keeps unsent issue text by issue. It outlives reloads and access
 changes, and goes when the server confirms the text, refuses the write or the

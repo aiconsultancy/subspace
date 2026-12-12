@@ -31,42 +31,110 @@ final class IssuesStoreTests: XCTestCase {
         XCTAssertEqual(store.snapshot.rows, shown, "the list does not go blank while it reloads")
         XCTAssertTrue(store.snapshot.listLoading)
         await serve(until: { !self.store.snapshot.listLoading })
-        await change.value
+        await finish(change)
         XCTAssertFalse(store.snapshot.rows.isEmpty)
         XCTAssertFalse(store.snapshot.rows.contains { $0.projectId == "project-sub" })
         XCTAssertEqual(store.snapshot.catalogue?.projects.map(\.id), ["project-flt"])
     }
 
-    func testAListFromBeforeAnAccessChangeNeverApplies() async throws {
-        let old = Task { await store.reload() }
-        try await waitFor("list")
+    func testTheAccessChangeReloadPrunesACachedDetailAndQuickJumpBeforeTheirRereads() async throws {
+        try await passThrough {
+            await store.open("issue-sub-101")
+            await store.quickJump("DEMO")
+        }
+        XCTAssertTrue(store.snapshot.quickJump?.matches?.contains { $0.projectId == "project-sub" } == true)
         service.changeAccess(hiding: ["project-sub"])
+
         let change = Task { await store.accessChanged() }
-        await eventually { self.service.pending.count == 2 }
-        let before = store.snapshot
+        try await waitFor("list")
+        service.release(kind: "list")
+        await eventually { !self.store.snapshot.listLoading }
 
-        service.release(service.pending[0].id)
-        await old.value
+        XCTAssertEqual(Set(service.pending.map(\.kind)), ["read", "search"], "the rereads are still in flight")
+        XCTAssertNil(store.snapshot.details["issue-sub-101"])
+        XCTAssertEqual(store.snapshot.openIssue?.status, .unavailable(.forbidden))
+        XCTAssertFalse(store.snapshot.quickJump?.matches?.contains { $0.projectId == "project-sub" } ?? true)
+        await serve(until: { true })
+        await finish(change)
+    }
 
-        XCTAssertEqual(store.snapshot, before, "the old scope's list lands nowhere")
-        await serve(until: { !self.store.snapshot.listLoading })
-        await change.value
-        XCTAssertFalse(store.snapshot.rows.contains { $0.projectId == "project-sub" })
+    func testAListFromBeforeAnAccessChangeNeverAppliesWhicheverLandsFirst() async throws {
+        for oldFirst in [true, false] {
+            try await setUp()
+            let old = Task { await store.reload() }
+            try await waitFor("list")
+            let oldCall = try XCTUnwrap(service.pending.first)
+            service.changeAccess(hiding: ["project-sub"])
+            let change = Task { await store.accessChanged() }
+            await eventually { self.service.pending.count == 2 }
+
+            if oldFirst {
+                let before = store.snapshot
+                service.release(oldCall.id)
+                await finish(old)
+                XCTAssertEqual(store.snapshot, before, "the old scope's list lands nowhere")
+                await serve(until: { !self.store.snapshot.listLoading })
+            } else {
+                await serve(until: { !self.store.snapshot.listLoading }, except: oldCall.id)
+                let after = store.snapshot
+                service.release(oldCall.id)
+                await finish(old)
+                XCTAssertEqual(store.snapshot, after, "a late old list does not replace the new one")
+            }
+            await finish(change)
+            XCTAssertFalse(store.snapshot.rows.contains { $0.projectId == "project-sub" })
+        }
     }
 
     func testAccessChangedDuringADetailReadDropsTheReadAndTheIssue() async throws {
         let open = Task { await store.open("issue-sub-101") }
         try await waitFor("read")
+        let oldRead = try XCTUnwrap(service.pending.first)
         service.changeAccess(hiding: ["project-sub"])
         let change = Task { await store.accessChanged() }
-        service.release(kind: "read")
-        await open.value
-        await serve(until: { !self.store.snapshot.listLoading && self.store.snapshot.openIssue?.status != .loading })
-        await change.value
+        await eventually { self.service.pending.filter { $0.kind == "read" }.count == 2 }
+        let before = store.snapshot
 
+        service.release(oldRead.id)
+        await finish(open)
+        XCTAssertEqual(store.snapshot, before, "the old scope's read lands nowhere")
+
+        await serve(until: { !self.store.snapshot.listLoading && self.store.snapshot.openIssue?.status != .loading })
+        await finish(change)
         XCTAssertNil(store.snapshot.details["issue-sub-101"])
         XCTAssertEqual(store.snapshot.openIssue?.status, .unavailable(.forbidden))
         XCTAssertEqual(store.snapshot.phase, .ready)
+    }
+
+    /// The rereads an access change starts belong to its scope from the moment it starts them.
+    func testWorkAnAccessChangeStartsCannotOutliveALaterClose() async throws {
+        try await passThrough { await store.quickJump("DEMO") }
+
+        // Main-actor jobs run in order: the close runs right after the access change first
+        // suspends, before anything it handed to other tasks.
+        let change = Task { await store.accessChanged() }
+        let close = Task { store.closeQuickJump() }
+        await finish(close)
+        await serve(until: { !self.store.snapshot.listLoading })
+        await finish(change)
+
+        XCTAssertNil(store.snapshot.quickJump)
+    }
+
+    func testARefusalDuringAnAccessChangeDropsItsRereads() async throws {
+        try await passThrough { await store.open("issue-sub-101") }
+        let change = Task { await store.accessChanged() }
+        try await waitFor("list")
+        XCTAssertTrue(service.pending.contains { $0.kind == "read" })
+
+        service.release(kind: "list", .fail(.failure(.forbidden)))
+        await eventually { self.store.snapshot.phase == .refused }
+        service.release(kind: "read")
+        await finish(change)
+
+        XCTAssertEqual(store.snapshot.phase, .refused)
+        XCTAssertTrue(store.snapshot.details.isEmpty)
+        XCTAssertNil(store.snapshot.openIssue)
     }
 
     // MARK: Staleness and refusal
@@ -82,13 +150,41 @@ final class IssuesStoreTests: XCTestCase {
         let calls = service.pending.filter { $0.kind == "list" }
 
         service.release(calls[1].id)
-        await active.value
+        await finish(active)
         service.release(calls[0].id)
-        await backlog.value
+        await finish(backlog)
 
         let expected = try await service.base.listIssues(tab: .active, filters: IssueFilters())
         XCTAssertEqual(store.snapshot.tab, .active)
         XCTAssertEqual(store.snapshot.groups, expected.groups)
+    }
+
+    func testAPageSupersededByAFailedReloadCanBeRetried() async throws {
+        let key = try XCTUnwrap(pagedGroup())
+        let paging = Task { await store.loadMore(group: key) }
+        try await waitFor("page")
+        let reload = Task { await store.reload() }
+        try await waitFor("list")
+        service.release(kind: "list", .fail(.failure(.network)))
+        service.release(kind: "page")
+        await finish(reload)
+        await finish(paging)
+
+        XCTAssertEqual(store.snapshot.phase, .failed(.network))
+        XCTAssertEqual(store.snapshot.groups.first { $0.key == key }?.more, .failed)
+    }
+
+    func testAnOlderReadNeverReplacesANewerRow() async throws {
+        let open = Task { await store.open("issue-sub-101") }
+        try await waitFor("read")
+        service.base.simulateServerEdit(issueId: "issue-sub-101", title: "Newer title")
+        try await passThrough { await store.reload() }
+        let newer = try XCTUnwrap(store.snapshot.rows.first { $0.id == "issue-sub-101" })
+
+        service.release(kind: "read")
+        await finish(open)
+
+        XCTAssertEqual(store.snapshot.rows.first { $0.id == "issue-sub-101" }, newer)
     }
 
     /// The open P1 on #248: a superseded request's `forbidden` tore down the newer session.
@@ -104,9 +200,9 @@ final class IssuesStoreTests: XCTestCase {
             try await waitFor(kind)
             let change = Task { await store.accessChanged() }
             service.release(kind: kind, .fail(.failure(.forbidden)))
-            await started.value
+            await finish(started)
             await serve(until: { !self.store.snapshot.listLoading })
-            await change.value
+            await finish(change)
 
             XCTAssertEqual(store.snapshot.phase, .ready, kind)
             XCTAssertNotNil(store.snapshot.catalogue, kind)
@@ -118,7 +214,7 @@ final class IssuesStoreTests: XCTestCase {
         let paging = Task { await store.loadMore(group: try! XCTUnwrap(pagedGroup())) }
         try await waitFor("page")
         service.release(kind: "page", .fail(.failure(.forbidden)))
-        await paging.value
+        await finish(paging)
 
         XCTAssertEqual(store.snapshot.phase, .refused)
         XCTAssertTrue(store.snapshot.rows.isEmpty)
@@ -129,7 +225,7 @@ final class IssuesStoreTests: XCTestCase {
         let open = Task { await store.open("issue-sub-101") }
         try await waitFor("read")
         service.release(kind: "read", .fail(.failure(.forbidden)))
-        await open.value
+        await finish(open)
 
         XCTAssertEqual(store.snapshot.openIssue?.status, .unavailable(.forbidden))
         XCTAssertFalse(store.snapshot.rows.contains { $0.id == "issue-sub-101" })
@@ -143,7 +239,7 @@ final class IssuesStoreTests: XCTestCase {
         let paging = Task { await store.loadMore(group: try! XCTUnwrap(pagedGroup())) }
         try await waitFor("page")
         service.release(kind: "page", .fail(.failure(.deviceRevoked)))
-        await paging.value
+        await finish(paging)
 
         XCTAssertEqual(revokedReports, 1)
         XCTAssertEqual(store.snapshot.phase, .ready, "only the session's identity check may end it")
@@ -158,7 +254,7 @@ final class IssuesStoreTests: XCTestCase {
             store.end()
             let ended = store.snapshot
             service.release(kind: "page", decision)
-            await paging.value
+            await finish(paging)
 
             XCTAssertEqual(store.snapshot, ended)
             XCTAssertEqual(ended.phase, .ended)
@@ -166,16 +262,19 @@ final class IssuesStoreTests: XCTestCase {
         }
     }
 
+    /// The service here does not refuse cancelled callers, so only the store's own guard keeps
+    /// the debounced calls from being sent.
     func testEndingDuringADebouncedSearchAndQuickJumpSendsNothing() async throws {
         store = IssuesStore(service: service, debounce: .milliseconds(100))
         try await select(.active)
+        service.setChecksCancellation(false)
         let before = service.requestCount
         let search = Task { await store.search("DEMO-12") }
         let jump = Task { await store.quickJump("DEMO") }
         await Task.yield()
         store.end()
-        await search.value
-        await jump.value
+        await finish(search)
+        await finish(jump)
         try await Task.sleep(for: .milliseconds(200))
 
         XCTAssertEqual(service.requestCount, before)
@@ -188,11 +287,17 @@ final class IssuesStoreTests: XCTestCase {
     // MARK: Helpers
 
     private func select(_ tab: IssueListTab) async throws {
-        service.setPassThrough(true)
-        await store.select(tab: tab)
-        if store.snapshot.phase != .ready { await store.reload() }
-        service.setPassThrough(false)
+        try await passThrough {
+            await store.select(tab: tab)
+            if store.snapshot.phase != .ready { await store.reload() }
+        }
         XCTAssertEqual(store.snapshot.phase, .ready)
+    }
+
+    private func passThrough(_ work: () async throws -> Void) async rethrows {
+        service.setPassThrough(true)
+        defer { service.setPassThrough(false) }
+        try await work()
     }
 
     private func pagedGroup() -> String? {
@@ -208,22 +313,65 @@ final class IssuesStoreTests: XCTestCase {
         XCTAssertTrue(arrived, "no \(kind) call arrived", file: file, line: line)
     }
 
-    private func serve(until done: @escaping @MainActor () -> Bool) async {
-        for _ in 0..<2000 {
-            for call in service.pending { service.release(call.id) }
-            if done(), service.pending.isEmpty { return }
+    /// Serves every call until `done` holds and no call has arrived for 20 ms.
+    private func serve(
+        until done: @escaping @MainActor () -> Bool,
+        except held: Int? = nil,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async {
+        var quiet = 0
+        for _ in 0..<3000 {
+            let calls = service.pending.filter { $0.id != held }
+            for call in calls { service.release(call.id) }
+            quiet = calls.isEmpty && done() ? quiet + 1 : 0
+            if quiet == 20 { return }
             try? await Task.sleep(for: .milliseconds(1))
         }
-        XCTFail("did not settle")
+        XCTFail("did not settle", file: file, line: line)
+    }
+}
+
+/// Waits, yielding the main actor, until `condition` holds.
+@MainActor
+@discardableResult
+func eventually(_ condition: @MainActor () -> Bool) async -> Bool {
+    for _ in 0..<2000 {
+        if condition() { return true }
+        try? await Task.sleep(for: .milliseconds(1))
+    }
+    return condition()
+}
+
+/// Awaits `task`, failing instead of hanging when it has not finished within `timeout`.
+@MainActor
+func finish(
+    _ task: Task<Void, Never>,
+    timeout: Duration = .seconds(5),
+    file: StaticString = #filePath,
+    line: UInt = #line
+) async {
+    let done = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+        let once = Once(continuation)
+        Task { await task.value; once.resume(true) }
+        Task { try? await Task.sleep(for: timeout); once.resume(false) }
+    }
+    if !done { XCTFail("task did not finish within \(timeout)", file: file, line: line) }
+}
+
+private final class Once: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Bool, Never>?
+
+    init(_ continuation: CheckedContinuation<Bool, Never>) {
+        self.continuation = continuation
     }
 
-    /// Waits, yielding the main actor, until `condition` holds.
-    @discardableResult
-    private func eventually(_ condition: @MainActor () -> Bool) async -> Bool {
-        for _ in 0..<2000 {
-            if condition() { return true }
-            try? await Task.sleep(for: .milliseconds(1))
+    func resume(_ value: Bool) {
+        let pending = lock.withLock { () -> CheckedContinuation<Bool, Never>? in
+            defer { continuation = nil }
+            return continuation
         }
-        return condition()
+        pending?.resume(returning: value)
     }
 }

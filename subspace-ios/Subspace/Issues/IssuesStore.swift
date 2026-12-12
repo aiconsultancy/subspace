@@ -76,11 +76,15 @@ final class IssuesStore {
     // MARK: Reads
 
     func reload(debounced: Bool = false) async {
-        guard scope != nil else { return }
+        await startReload(debounced: debounced)?.value
+    }
+
+    private func startReload(debounced: Bool = false) -> Task<Void, Never>? {
+        guard scope != nil else { return nil }
         mutate { $0.listLoading = true }
         let tab = snapshot.tab
         let filters = snapshot.filters
-        await perform(.list, .account, debounce: debounced ? debounce : nil) { service in
+        return start(.list, .account, debounce: debounced ? debounce : nil) { service in
             let catalogue = try await service.catalogue()
             var filters = filters
             if case .project(let key) = filters.projectScope, !catalogue.projects.contains(where: { $0.key == key }) {
@@ -94,15 +98,20 @@ final class IssuesStore {
             state.groups = read.list.groups
             state.listLoading = false
             state.phase = .ready
-            // Rows from before an access change stay until this list replaces them; details go
-            // with their project.
+            // Rows from before an access change stay until this list replaces them; details and
+            // Quick Jump matches go with their project.
             let allowed = Set(read.catalogue.projects.map(\.id))
             for detail in state.details.values where !allowed.contains(detail.fields.projectId) {
                 state.forget(detail.id, because: .forbidden)
             }
+            state.quickJump?.matches?.removeAll { !allowed.contains($0.projectId) }
         } otherwise: { state, failure in
             state.listLoading = false
             state.phase = .failed(failure)
+            // A page this reload superseded never landed.
+            for index in state.groups.indices where state.groups[index].more == .loading {
+                state.groups[index].more = .failed
+            }
         }
     }
 
@@ -150,15 +159,19 @@ final class IssuesStore {
     }
 
     func quickJump(_ query: String) async {
-        guard let scope else { return }
+        await startQuickJump(query)?.value
+    }
+
+    private func startQuickJump(_ query: String) -> Task<Void, Never>? {
+        guard let scope else { return nil }
         mutate { $0.quickJump = .init(query: query, matches: $0.quickJump?.matches) }
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             scope.cancel(.quickJump)
             mutate { $0.quickJump?.matches = nil }
-            return
+            return nil
         }
-        await perform(.quickJump, .account, debounce: debounce) { service in
+        return start(.quickJump, .account, debounce: debounce) { service in
             try await service.listIssues(tab: .all, filters: IssueFilters(searchQuery: trimmed))
         } apply: { state, response in
             state.quickJump?.matches = response.groups.flatMap(\.rows)
@@ -173,7 +186,7 @@ final class IssuesStore {
     func open(_ id: String) async {
         guard scope != nil else { return }
         mutate { $0.openIssue = .init(id: id, status: $0.details[id] == nil ? .loading : .loaded) }
-        await read(id)
+        await startRead(id)?.value
     }
 
     /// Starts a new access scope, so nothing the old one asked for can land. What it showed
@@ -182,13 +195,14 @@ final class IssuesStore {
         guard let old = scope else { return }
         old.cancelAll()
         scope = Scope()
-        let open = snapshot.openIssue?.id
-        let query = snapshot.quickJump?.query
-        await withDiscardingTaskGroup { group in
-            group.addTask { await self.reload() }
-            if let open { group.addTask { await self.read(open) } }
-            if let query { group.addTask { await self.quickJump(query) } }
-        }
+        // Started before any suspension, so each belongs to this scope: a later refusal, close or
+        // access change cancels it like any other request.
+        let work = [
+            startReload(),
+            snapshot.openIssue.flatMap { startRead($0.id) },
+            snapshot.quickJump.flatMap { startQuickJump($0.query) },
+        ]
+        for task in work { await task?.value }
     }
 
     /// Ends the store for good: in-flight work is cancelled and every later result is dropped.
@@ -219,7 +233,19 @@ final class IssuesStore {
         apply: @escaping @MainActor (inout IssuesSnapshot, Value) -> Void,
         otherwise: @escaping @MainActor (inout IssuesSnapshot, IssueFailure) -> Void = { _, _ in }
     ) async {
-        guard let scope else { return }
+        await start(key, level, debounce: debounce, call, apply: apply, otherwise: otherwise)?.value
+    }
+
+    /// Claims `key` in the current scope and starts the request, without suspending.
+    private func start<Value: Sendable>(
+        _ key: RequestKey,
+        _ level: Level,
+        debounce: Duration? = nil,
+        _ call: @escaping @Sendable (any IssuesService) async throws -> Value,
+        apply: @escaping @MainActor (inout IssuesSnapshot, Value) -> Void,
+        otherwise: @escaping @MainActor (inout IssuesSnapshot, IssueFailure) -> Void = { _, _ in }
+    ) -> Task<Void, Never>? {
+        guard let scope else { return nil }
         let token = scope.claim(key)
         let service = service
         let task = Task { [weak self] in
@@ -228,7 +254,7 @@ final class IssuesStore {
             await self?.settle(key, token, scope, level, { try await call(service) }, apply, otherwise)
         }
         scope.hold(key, task)
-        await task.value
+        return task
     }
 
     /// Runs one call and decides what its outcome means. The order matters: an ended store
@@ -268,8 +294,8 @@ final class IssuesStore {
 
     // MARK: Helpers
 
-    private func read(_ id: String) async {
-        await perform(.detail(id), .issue(id)) { service in
+    private func startRead(_ id: String) -> Task<Void, Never>? {
+        start(.detail(id), .issue(id)) { service in
             try await service.readIssue(id: id)
         } apply: { state, detail in
             if let cached = state.details[id], cached.fields.version > detail.fields.version { return }
@@ -364,9 +390,10 @@ private extension IssuesSnapshot {
         }
     }
 
+    /// Replaces a row with a version that is not older than it.
     mutating func replaceRow(_ item: IssueListItem) {
         for index in groups.indices {
-            if let row = groups[index].rows.firstIndex(where: { $0.id == item.id }) {
+            if let row = groups[index].rows.firstIndex(where: { $0.id == item.id && $0.version <= item.version }) {
                 groups[index].rows[row] = item
             }
         }
