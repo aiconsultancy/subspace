@@ -1,6 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 
+import { isDoneType } from "@/pages/issues/workflow.ts";
 import { TrackerChip } from "@/pages/issues/components/list/TrackerChip.tsx";
 import { PreviewFloat } from "@/pages/issues/components/preview/PreviewFloat.tsx";
 import { useIssuePreview } from "@/pages/issues/components/preview/use-issue-preview.ts";
@@ -8,7 +9,6 @@ import { useIssuePreview } from "@/pages/issues/components/preview/use-issue-pre
 import { CardDetails } from "./CardDetails.tsx";
 import { MoveMenu } from "./MoveMenu.tsx";
 
-import type { DragEvent } from "react";
 import type { StateSummary } from "@/integrations/issues/types.ts";
 import type { BoardCardModel } from "@/pages/issues/board.ts";
 
@@ -52,7 +52,7 @@ export function BoardCard({
       <div
         ref={triggerRef}
         draggable={movable}
-        onDragStart={(event: DragEvent) => {
+        onDragStart={(event) => {
           event.dataTransfer.effectAllowed = "move";
           // The key, so a drop outside the board reads as text.
           event.dataTransfer.setData("text/plain", issue.identifier);
@@ -87,7 +87,9 @@ export function BoardCard({
           aria-describedby={describedBy}
           className={cn(
             "text-[13px] leading-snug font-medium wrap-anywhere outline-none after:absolute after:inset-0",
-            card.done ? "text-muted-foreground" : "text-strong",
+            isDoneType(issue.state.type)
+              ? "text-muted-foreground"
+              : "text-strong",
           )}
         >
           <span className="sr-only">{`${issue.identifier}: `}</span>

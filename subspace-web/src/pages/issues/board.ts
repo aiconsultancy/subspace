@@ -6,7 +6,8 @@
  * API's rules.
  */
 import { viewStateTypes } from "./query.ts";
-import { isDoneType, workOrder } from "./workflow.ts";
+import { parentRefOf, visibleRows } from "./tree.ts";
+import { stateRank, workOrder } from "./workflow.ts";
 
 import type { IssueView } from "./query.ts";
 import type { ParentRef } from "./tree.ts";
@@ -21,8 +22,6 @@ export interface BoardCardModel {
   readonly issue: IssueSummary;
   /** A sub-issue's parent, while sub-issues are shown. */
   readonly parent: ParentRef | null;
-  /** Done or cancelled: the title is muted. */
-  readonly done: boolean;
 }
 
 export interface BoardColumnModel {
@@ -70,12 +69,6 @@ function shownInView(view: IssueView, type: StateType) {
   return types.length === 0 || types.includes(type);
 }
 
-function rank(type: StateType) {
-  const index = workOrder.indexOf(type);
-
-  return index === -1 ? workOrder.length : index;
-}
-
 /**
  * Every state a column could show: the workflow's, by position, then any
  * state an issue is in that the workflow does not list (a workflow read
@@ -97,27 +90,10 @@ function allStates(
 
   return [
     ...known,
-    ...[...extra.values()].toSorted((a, b) => rank(a.type) - rank(b.type)),
+    ...[...extra.values()].toSorted(
+      (a, b) => stateRank(workOrder, a.type) - stateRank(workOrder, b.type),
+    ),
   ];
-}
-
-function parentOf(
-  issue: IssueSummary,
-  byId: ReadonlyMap<string, IssueSummary>,
-  options: BoardOptions,
-): ParentRef | null {
-  if (!options.showSubIssues || issue.parentId === null) return null;
-
-  const listed = byId.get(issue.parentId);
-
-  if (listed)
-    return {
-      id: listed.id,
-      identifier: listed.identifier,
-      title: listed.title,
-    };
-
-  return options.parents?.get(issue.parentId) ?? null;
 }
 
 /** Groups `items` (already the list's order) into the board's columns. */
@@ -125,10 +101,7 @@ export function buildBoard(
   items: readonly IssueSummary[],
   options: BoardOptions,
 ): BoardModel {
-  const visible = options.showSubIssues
-    ? items
-    : items.filter((issue) => issue.parentId === null);
-
+  const { visible, hiddenCount } = visibleRows(items, options.showSubIssues);
   const byId = new Map(items.map((issue) => [issue.id, issue]));
   const cards = new Map<string, BoardCardModel[]>();
 
@@ -137,8 +110,9 @@ export function buildBoard(
 
     list.push({
       issue,
-      parent: parentOf(issue, byId, options),
-      done: isDoneType(issue.state.type),
+      parent: options.showSubIssues
+        ? parentRefOf(issue, byId, options.parents)
+        : null,
     });
     cards.set(issue.state.id, list);
   }
@@ -157,7 +131,7 @@ export function buildBoard(
       .filter((state) => isFoldedType(state.type))
       .map((state) => ({ state, count: cards.get(state.id)?.length ?? 0 })),
     shown: columns.reduce((sum, column) => sum + column.cards.length, 0),
-    hiddenCount: items.length - visible.length,
+    hiddenCount,
   };
 }
 
