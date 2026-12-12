@@ -206,10 +206,14 @@ def rules(ports, admins, model_clients, view_user, *, officers=(), dns=(), allow
 if __name__ == "__main__":
     if len(sys.argv) > 2 and sys.argv[1] == "metadata-rules":
         print("\n".join(metadata_rules(map(int, sys.argv[2:]))))
+    elif len(sys.argv) > 2 and sys.argv[1] == "check-metadata-rules":
+        if sys.stdin.read().splitlines() != metadata_rules(map(int, sys.argv[2:])):
+            sys.exit(1)
+        print("valid")
     elif sys.argv[1:] == ["metadata-uids"]:
         uids = metadata_uids(sys.stdin.read())
         if not uids:
             sys.exit(1)
         print(*uids)
     else:
-        sys.exit("Use metadata-rules UID... or metadata-uids.")
+        sys.exit("Use metadata-rules UID..., check-metadata-rules UID... or metadata-uids.")

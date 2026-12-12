@@ -59,7 +59,7 @@ def render_isolation(path, *, operators, metadata_users, protected, port_users=(
         ("port_uids", port_users),
     )]
     subprocess.run(["bash", "-euc", "\n".join([
-        *helpers, render, *arrays, 'self=$1 stable=/usr/local/sbin/subspace-lockdown protect_metadata=true',
+        *helpers, render, *arrays, 'self=$1 protect_metadata=true',
         'render_isolation "$2"',
     ]), "bash", str(script), str(path)], check=True)
     return path.read_text()

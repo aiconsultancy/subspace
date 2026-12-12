@@ -13,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import ip_address
 import os
 from pathlib import Path
+import pwd
 import shutil
 import socket
 import subprocess
@@ -150,6 +151,79 @@ class MetadataIsolationKernelTests(unittest.TestCase):
                     with self.subTest(protected=protected, uid=uid, address=address, port=port, code=code):
                         result = as_user(uid, code, address, port)
                         self.assertEqual(result.returncode == 0, permitted, result.stderr)
+
+
+@unittest.skipUnless(READY, "Needs SUBSPACE_KERNEL_TEST=1 on a disposable root host with nftables and iproute2.")
+class LockdownMetadataKernelTests(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        work = Path(scratch.name)
+        installer = Path(__file__).resolve().parents[1]
+        self.state = work / "state"
+        self.installed = work / "subspace-lockdown"
+        self.script = work / "installer/vm/lockdown.sh"
+        self.renderer = work / "installer/lib/network.py"
+        self.script.parent.mkdir(parents=True)
+        self.renderer.parent.mkdir()
+        shutil.copyfile(installer / "lib/network.py", self.renderer)
+
+        # Exercise the command with real nftables. Keep its files and service calls in the fixture.
+        systemctl = work / "systemctl"
+        systemctl.write_text("#!/bin/sh\nexit 0\n")
+        systemctl.chmod(0o755)
+        source = (installer / "vm/lockdown.sh").read_text()
+        for original, replacement in (
+            ("export PATH=", f"export PATH={work}:"),
+            ("/etc/subspace-lockdown", self.state),
+            ("/etc/systemd/system/subspace-lockdown.service", work / "subspace-lockdown.service"),
+            ("/usr/local/sbin/subspace-lockdown", self.installed),
+            ("/usr/local/sbin/subspace-setup", work / "subspace-setup"),
+        ):
+            source = source.replace(original, str(replacement))
+        self.script.write_text(source)
+        self.script.chmod(0o755)
+        self.addCleanup(subprocess.run, ["nft", "delete", "table", "inet", "subspace_isolation"], check=False)
+        result = self.isolate(self.script)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def isolate(self, command, *args):
+        return subprocess.run([command, "isolate", "--operator", "nobody", "--protect-metadata", *args],
+                              capture_output=True, text=True)
+
+    def live_rules(self):
+        return subprocess.check_output(["nft", "-n", "list", "table", "inet", "subspace_isolation"], text=True)
+
+    def test_bad_renderer_keeps_saved_and_live_rules(self):
+        saved = self.state / "isolation.nft"
+        previous = saved.read_text(), self.live_rules()
+        renderer = self.renderer.read_text()
+        for output in ("", "# Missing metadata rules\n"):
+            with self.subTest(output=output):
+                self.renderer.write_text(
+                    'import sys\nif sys.argv[1] == "metadata-rules":\n'
+                    f"    print({output!r}, end='')\n    sys.exit(0)\n" + renderer
+                )
+                result = self.isolate(self.script, "--metadata-user", "daemon")
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("cloud metadata rules", result.stderr)
+                self.assertEqual((saved.read_text(), self.live_rules()), previous)
+
+    def test_installed_command_uses_its_own_renderer(self):
+        work = self.installed.parent
+        older = work / "older-installer"
+        (older / "vm").mkdir(parents=True)
+        (older / "lib").mkdir()
+        (older / "lib/network.py").write_text("raise SystemExit(0)\n")
+        setup = older / "vm/setup.sh"
+        setup.touch()
+        (work / "subspace-setup").symlink_to(setup)
+        shutil.rmtree(self.script.parents[1])
+
+        result = self.isolate(self.installed, "--metadata-user", "daemon")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(network.metadata_uids(self.live_rules()),
+                         sorted({ROOT, pwd.getpwnam("nobody").pw_uid, pwd.getpwnam("daemon").pw_uid}))
 
 
 @unittest.skipUnless(READY and os.environ.get("CADDY"),

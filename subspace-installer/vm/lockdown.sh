@@ -147,7 +147,7 @@ parse() {
 isolation_wanted() { "$protect_metadata" || (( ${#protected[@]} )); }
 
 render_isolation() {
-    local entry installer_script=$self
+    local entry metadata checked renderer=${self%/*}/../lib/network.py
     {
         printf 'add table inet subspace_isolation\ndelete table inet subspace_isolation\n'
         isolation_wanted || return 0
@@ -171,14 +171,13 @@ render_isolation() {
         fi
         printf '    }\n'
         if "$protect_metadata"; then
-            # The copy used for boot normally just reloads the saved rules.
-            if [[ $self == "$stable" ]]; then
-                installer_script=$(realpath -e /usr/local/sbin/subspace-setup) || die 'Could not find the installer.'
-            fi
+            local -a allowed_uids=("${uids[@]}" ${metadata_uids[@]+"${metadata_uids[@]}"})
+            metadata=$(python3 -B "$renderer" metadata-rules "${allowed_uids[@]}") &&
+                [[ -n $metadata ]] || die 'Could not generate the cloud metadata rules.'
+            checked=$(python3 -B "$renderer" check-metadata-rules "${allowed_uids[@]}" <<< "$metadata") &&
+                [[ $checked == valid ]] || die 'The generated cloud metadata rules are invalid; nothing changed.'
             printf '    chain metadata_destinations {\n'
-            python3 -B "${installer_script%/*}/../lib/network.py" metadata-rules \
-                "${uids[@]}" ${metadata_uids[@]+"${metadata_uids[@]}"} | sed 's/^/        /' \
-                || die 'Could not generate the cloud metadata rules.'
+            printf '        %s\n' "${metadata//$'\n'/$'\n        '}"
             printf '    }\n'
         fi
         printf '}\n'
@@ -311,7 +310,7 @@ render_lockdown() {
 }
 
 change_id() {
-    # change_id RULES SSHD: a short ID for this exact inbound firewall and sshd change.
+    # A short ID for the contents of two staged files.
     cat -- "$1" "$2" | sha256sum | cut -c1-16
 }
 
@@ -362,9 +361,20 @@ start_private_ingress() {
     fi
 }
 
-install_boot_unit() {
-    install -o root -g root -m 0755 -- "$self" "$stable.new" &&
-        mv -f -- "$stable.new" "$stable" || return 1
+install_boot_unit() (
+    local bundle version installed
+    # Keep boot and rollback independent of the bootstrap payload. Publish the command and renderer together.
+    bundle=$(mktemp -d "$state/installer.XXXXXX") || return 1
+    trap 'rm -rf -- "$bundle"' EXIT
+    install -D -m 0755 -- "$self" "$bundle/vm/lockdown.sh" &&
+        install -D -m 0644 -- "${self%/*}/../lib/network.py" "$bundle/lib/network.py" || return 1
+    version=$(change_id "$bundle/vm/lockdown.sh" "$bundle/lib/network.py") || return 1
+    installed=$state/installer-$version
+    if [[ ! -d $installed ]]; then
+        mv -T -- "$bundle" "$installed" || return 1
+    fi
+    ln -sfnT -- "$installed/vm/lockdown.sh" "$stable.new" &&
+        mv -fT -- "$stable.new" "$stable" || return 1
     cat > "$boot_unit.new" <<UNIT || return 1
 [Unit]
 Description=Subspace fleet VM lockdown firewall
@@ -383,7 +393,7 @@ WantedBy=sysinit.target
 UNIT
     mv -f -- "$boot_unit.new" "$boot_unit" &&
         systemctl daemon-reload && systemctl enable --quiet subspace-lockdown.service
-}
+)
 
 load_isolation() {
     # load_isolation STAGED: check, keep and load agent isolation. It never blocks root or the operators.
