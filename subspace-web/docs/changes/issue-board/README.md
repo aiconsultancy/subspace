@@ -145,7 +145,7 @@ is about.
   page-wide closing rules; My issues does not), placement
   (`preview-position.ts`), and the preview itself, loaded the first time
   one opens.
-- **Size.** Entry bundle 118,080 of 119,000 Brotli bytes (117,874 before).
+- **Size.** Entry bundle 118,085 of 119,000 Brotli bytes (117,874 before).
 
 ## Verification
 
