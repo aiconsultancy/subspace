@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useState } from "react";
 
-import { canMoveTo, isFoldedType } from "@/pages/issues/board.ts";
+import { canMoveTo } from "@/pages/issues/board.ts";
 import { usePreviewHold } from "@/pages/issues/components/preview/use-preview-hold.ts";
 
 import { BoardCard } from "./BoardCard.tsx";
@@ -137,7 +137,7 @@ export function BoardColumns({
             over={accepts && over === state.id}
             onCreate={
               // New work does not start closed.
-              onCreate && !isFoldedType(state.type)
+              onCreate && column.creatable
                 ? () => {
                     onCreate(state);
                   }

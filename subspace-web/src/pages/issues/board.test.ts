@@ -168,11 +168,17 @@ describe("the issue board", () => {
     const board = buildBoard(items, {
       view: "all",
       showSubIssues: true,
-      showClosed: false,
+      showClosed: true,
       states: states.filter((item) => item.name !== "Todo"),
     });
 
     expect(columnNames(board)).toContain("Todo");
+    // New work starts only in the workflow's own open states.
+    expect(
+      board.columns
+        .filter((column) => column.creatable)
+        .map((column) => column.state.name),
+    ).toStrictEqual(["Triage", "Backlog", "In progress", "In review", "Done"]);
   });
 
   it("moves an issue to any other state but a duplicate one", () => {

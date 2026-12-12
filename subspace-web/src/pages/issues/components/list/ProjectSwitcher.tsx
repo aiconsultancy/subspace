@@ -24,7 +24,11 @@ export function ProjectSwitcher({ projects, current }: ProjectSwitcherProps) {
       onSelect={(next) => {
         rememberProject(next);
         void navigate({
-          search: (previous) => ({ project: next, view: previous.view }),
+          search: (previous) => ({
+            project: next,
+            view: previous.view,
+            layout: previous.layout,
+          }),
         });
       }}
     />

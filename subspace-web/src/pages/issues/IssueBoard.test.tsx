@@ -104,6 +104,14 @@ async function moveByMenu(key: string, target: string) {
   await user.click(await screen.findByRole("menuitem", { name: target }));
 }
 
+/** One project's list rows come slowly, then from the mock API. */
+function slowList(project: string) {
+  return http.get("*/api/v1/issues", async ({ request }) => {
+    if (new URL(request.url).searchParams.get("project") === project)
+      await delay(400);
+  });
+}
+
 function problem(status: number, detail: string) {
   return HttpResponse.json(
     { title: "Refused", status, detail },
@@ -156,6 +164,25 @@ describe("list or board", () => {
     await waitFor(() => {
       expect(router.state.location.search).not.toHaveProperty("layout");
     });
+  });
+
+  it("keeps the address's layout when switching project", async () => {
+    const { router } = await projectIssues("/issues?project=PLAT&layout=board");
+
+    await screen.findByRole("region", { name: "In progress" }, boardLoad);
+    await userEvent
+      .setup()
+      .selectOptions(screen.getByRole("combobox", { name: "Project" }), "MOB");
+
+    await waitFor(() => {
+      expect(router.state.location.search).toMatchObject({
+        project: "MOB",
+        layout: "board",
+      });
+    });
+    expect(
+      screen.queryByRole("button", { name: "List", pressed: true }),
+    ).toBeNull();
   });
 
   it("keeps My issues as a list", async () => {
@@ -217,6 +244,23 @@ describe("the issue board", () => {
     expect(
       within(drawer).getByRole("region", { name: "Files" }),
     ).toBeInTheDocument();
+  });
+
+  it("waits for the new project's rows after a project switch", async () => {
+    // Mobile's rows come slowly; the board keeps none of Platform's meanwhile.
+    server.use(slowList("MOB"));
+    await board();
+    await userEvent
+      .setup()
+      .selectOptions(screen.getByRole("combobox", { name: "Project" }), "MOB");
+
+    expect(screen.queryByRole("link", { name: /^PLAT-21:/u })).toBeNull();
+    expect(
+      screen.queryAllByRole("button", { name: /^New issue in / }),
+    ).toStrictEqual([]);
+    await expect(
+      screen.findByRole("link", { name: /^MOB-1:/u }, boardLoad),
+    ).resolves.toBeInTheDocument();
   });
 
   it("moves a card from its Move to… menu", async () => {

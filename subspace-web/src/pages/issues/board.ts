@@ -27,6 +27,11 @@ export interface BoardCardModel {
 export interface BoardColumnModel {
   readonly state: StateSummary;
   readonly cards: readonly BoardCardModel[];
+  /**
+   * New work may start here: a state of the project's workflow (not one
+   * only an issue names), and not cancelled or duplicate.
+   */
+  readonly creatable: boolean;
 }
 
 export interface ClosedCount {
@@ -121,9 +126,15 @@ export function buildBoard(
     shownInView(options.view, state.type),
   );
 
+  const workflowIds = new Set(options.states?.map((state) => state.id));
+
   const columns = inView
     .filter((state) => options.showClosed || !isFoldedType(state.type))
-    .map((state) => ({ state, cards: cards.get(state.id) ?? [] }));
+    .map((state) => ({
+      state,
+      cards: cards.get(state.id) ?? [],
+      creatable: workflowIds.has(state.id) && !isFoldedType(state.type),
+    }));
 
   return {
     columns,
