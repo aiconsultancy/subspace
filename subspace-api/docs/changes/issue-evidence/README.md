@@ -67,8 +67,8 @@ byte serving that issue images use, so no second storage path was needed.
 A removed screenshot, and every screenshot of a removed entry, takes the
 upload state `deleted`. Evidence has no restore, so the upload cleanup
 deletes the bytes and the row stays. A failed upload discards its pending
-row, and the cleanup deletes a stale one, so neither holds one of the 12
-places.
+row at once. A pending row left by a process that stopped mid-upload holds
+one of the 12 places until the cleanup deletes it, an hour or more later.
 
 ## Differences from the issue
 

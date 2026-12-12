@@ -1378,6 +1378,10 @@ describe.skipIf(!baseUrl)("desktop API over HTTP", () => {
     expect((await request(`/issues/media/${screenshot.id}`, {}, admin)).status).toBe(404);
     expect((await request(`/issues/attachments/${screenshot.id}`, {}, admin)).status).toBe(404);
 
+    await json(400, `${path}/${entry.id}`, ordinary, "PATCH", {
+      version: 1,
+      pullRequestUrl: "https:example.com/acme/shop/pull/12",
+    });
     const edited = await json<Evidence>(200, `${path}/${entry.id}`, ordinary, "PATCH", {
       version: 1,
       note: null,
