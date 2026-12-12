@@ -1,5 +1,4 @@
 import { getRouteApi } from "@tanstack/react-router";
-import { useState } from "react";
 
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 
@@ -18,8 +17,6 @@ export function IssuesPage() {
   const controls = useListControls();
   const page = useProjectIssues(search, controls);
   const { layout, choose } = useIssueLayout(search.layout);
-  // The state a column's + starts New issue in; the header's button uses the default.
-  const [startState, setStartState] = useState<string | undefined>();
   const { project } = page;
 
   return (
@@ -35,15 +32,11 @@ export function IssuesPage() {
         actions={
           <NewIssueAction
             canCreate={page.canCreate}
-            open={controls.creating}
-            onOpenChange={(open) => {
-              if (open) setStartState(undefined);
-
-              controls.handleCreatingChange(open);
-            }}
+            open={controls.creating !== null}
+            onOpenChange={controls.handleCreatingChange}
             projects={page.editable}
             projectKey={project?.key ?? null}
-            stateId={startState}
+            stateId={controls.creating?.stateId}
           />
         }
       />
@@ -56,10 +49,6 @@ export function IssuesPage() {
           controls={controls}
           layout={layout}
           onLayoutChange={choose}
-          onCreateIn={(state) => {
-            setStartState(state.id);
-            controls.handleCreatingChange(true);
-          }}
         />
       </div>
     </>

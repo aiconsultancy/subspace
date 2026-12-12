@@ -1,9 +1,13 @@
+import { ToggleTabs } from "@/components/patterns/ToggleTabs.tsx";
 import { ProjectViewTabs } from "@/pages/issues/components/list/ProjectViewTabs.tsx";
-
-import { LayoutSwitch } from "./LayoutSwitch.tsx";
 
 import type { IssueLayout } from "@/lib/issue-layout.ts";
 import type { IssueView } from "@/pages/issues/query.ts";
+
+const layouts = [
+  { id: "list", label: "List" },
+  { id: "board", label: "Board" },
+] as const;
 
 export interface ProjectTabsProps {
   readonly view: IssueView;
@@ -20,7 +24,12 @@ export function ProjectTabs({
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
       <ProjectViewTabs current={view} />
-      <LayoutSwitch current={layout} onSelect={onLayoutChange} />
+      <ToggleTabs
+        label="Layout"
+        items={layouts}
+        current={layout}
+        onSelect={onLayoutChange}
+      />
     </div>
   );
 }

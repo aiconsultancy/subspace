@@ -1,22 +1,29 @@
-import { ProjectBoard } from "./board/ProjectBoard.tsx";
+import { Suspense, lazy } from "react";
+
+import { Skeleton } from "@/components/patterns/Skeleton.tsx";
+
 import { ProjectTabs } from "./board/ProjectTabs.tsx";
 import { IssueListSection } from "./list/IssueListSection.tsx";
 import { ProjectProblem } from "./list/ProjectProblem.tsx";
 import { ProjectSwitcher } from "./list/ProjectSwitcher.tsx";
 import { usePreviewGuards } from "./preview/use-preview-guards.ts";
 
-import type { ProjectBoardProps } from "./board/ProjectBoard.tsx";
 import type { IssueLayout } from "@/lib/issue-layout.ts";
 import type { ListControls } from "@/pages/issues/use-list-controls.ts";
 import type { ProjectIssues } from "@/pages/issues/use-project-issues.ts";
+
+/* The board loads the first time someone opens it. */
+const IssueBoard = lazy(async () => {
+  const module = await import("./board/IssueBoard.tsx");
+
+  return { default: module.IssueBoard };
+});
 
 export interface ProjectIssuesSectionProps {
   readonly page: ProjectIssues;
   readonly controls: ListControls;
   readonly layout: IssueLayout;
   readonly onLayoutChange: (layout: IssueLayout) => void;
-  /** Opens New issue in a board column's state. */
-  readonly onCreateIn: ProjectBoardProps["onCreate"];
 }
 
 /**
@@ -29,7 +36,6 @@ export function ProjectIssuesSection({
   controls,
   layout,
   onLayoutChange,
-  onCreateIn,
 }: ProjectIssuesSectionProps) {
   const { project } = page;
 
@@ -47,7 +53,13 @@ export function ProjectIssuesSection({
 
   const board =
     layout === "board" ? (
-      <ProjectBoard page={page} controls={controls} onCreate={onCreateIn} />
+      <Suspense
+        fallback={
+          <Skeleton variant="cards" count={6} label="Loading the board" />
+        }
+      >
+        <IssueBoard page={page} controls={controls} />
+      </Suspense>
     ) : undefined;
 
   return (
