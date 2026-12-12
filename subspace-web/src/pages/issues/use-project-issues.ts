@@ -74,6 +74,9 @@ export function useProjectIssues(
         : null,
     loadingDirectory: directory.data === undefined,
     list,
+    /** The project's workflow states, for the board's columns. */
+    states: workflow.data,
+    statesLoading: project !== undefined && workflow.isPending,
     canCreate,
     readOnly: project !== undefined && !canCreate,
     editable,
@@ -83,3 +86,5 @@ export function useProjectIssues(
     },
   };
 }
+
+export type ProjectIssues = ReturnType<typeof useProjectIssues>;

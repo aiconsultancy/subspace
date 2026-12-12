@@ -15,6 +15,8 @@ export interface NewIssueDrawerProps {
   readonly projects: readonly Project[];
   /** The project to preselect, when the person can edit it. */
   readonly projectKey: string | null;
+  /** The state to start in, else the project's default. */
+  readonly stateId?: string | undefined;
 }
 
 /**
@@ -27,6 +29,7 @@ export function NewIssueDrawer({
   onOpenChange,
   projects,
   projectKey,
+  stateId,
 }: NewIssueDrawerProps) {
   const create = useCreateIssue();
   const uploads = useIssueUploads();
@@ -36,7 +39,7 @@ export function NewIssueDrawer({
     <IssueEditorDrawer
       open={open}
       onOpenChange={onOpenChange}
-      mode={{ kind: "create", projects, projectKey }}
+      mode={{ kind: "create", projects, projectKey, stateId }}
       onSubmit={async (values, effective, _start, files) => {
         const issue = await create.mutateAsync(
           createBody(values, effective.stateId, effective.assigneeId),

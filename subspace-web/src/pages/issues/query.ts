@@ -22,11 +22,13 @@ export const issueViews: readonly ViewChoice[] = [
   { id: "all", label: "All", empty: "No issues in this project yet." },
 ];
 
-const viewStateTypes: Readonly<Record<IssueView, readonly StateType[]>> = {
-  active: ["unstarted", "started"],
-  backlog: ["backlog"],
-  all: [],
-};
+/** The state types each view asks for; none means every state. */
+export const viewStateTypes: Readonly<Record<IssueView, readonly StateType[]>> =
+  {
+    active: ["unstarted", "started"],
+    backlog: ["backlog"],
+    all: [],
+  };
 
 /** The view in a URL value; anything else is All. */
 export function readView(value: unknown): IssueView {

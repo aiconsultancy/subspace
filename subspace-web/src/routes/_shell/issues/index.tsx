@@ -1,12 +1,17 @@
 import { createFileRoute } from "@tanstack/react-router";
 
+import { readIssueLayout } from "@/lib/issue-layout.ts";
 import { titleHead } from "@/lib/page-title.ts";
 import { readString } from "@/lib/search-params.ts";
 import { IssuesPage } from "@/pages/issues/IssuesPage.tsx";
 
+import type { IssueLayout } from "@/lib/issue-layout.ts";
+
 interface IssuesSearch {
   readonly project?: string | undefined;
   readonly view?: string | undefined;
+  /** List or board for this visit, without changing the saved choice. */
+  readonly layout?: IssueLayout | undefined;
 }
 
 export const Route = createFileRoute("/_shell/issues/")({
@@ -14,6 +19,7 @@ export const Route = createFileRoute("/_shell/issues/")({
   validateSearch: (search: Record<string, unknown>): IssuesSearch => ({
     project: readString(search["project"]),
     view: readString(search["view"]),
+    layout: readIssueLayout(search["layout"]),
   }),
   component: IssuesPage,
 });

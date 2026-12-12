@@ -75,6 +75,10 @@ export function useIssueListView(
 
   return {
     model,
+    /** The rows as read, in the list's order (the board groups them itself). */
+    items,
+    /** Parents named from the trackers, for sub-issues whose parent is not listed. */
+    parents,
     error: rows.error === null ? null : toApiError(rows.error),
     refreshFailed: rows.isRefetchError && !failed,
     refetch: rows.refetch,

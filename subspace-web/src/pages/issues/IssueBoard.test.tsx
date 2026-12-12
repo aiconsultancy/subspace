@@ -1,0 +1,334 @@
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { HttpResponse, delay, http } from "msw";
+import userEvent from "@testing-library/user-event";
+import { axe } from "jest-axe";
+import { describe, expect, it } from "vitest";
+
+import { personaPeople } from "@/mocks/fixtures/people.ts";
+import {
+  issueByKey,
+  recordActivity,
+  stateOf,
+} from "@/mocks/handlers/issues-store.ts";
+import { server } from "@/test/msw-server.ts";
+import { renderApp } from "@/test/render.tsx";
+
+import type { Persona } from "@/mocks/state.ts";
+
+const layoutKey = "subspace.issues.layout";
+
+/** The board's code loads the first time it opens, which can be slow while the whole suite runs. */
+const boardLoad = { timeout: 4000 };
+
+async function projectIssues(path: string, persona: Persona = "admin") {
+  const rendered = await renderApp(path, { persona });
+
+  await screen.findByRole("heading", { level: 1, name: "Issues" });
+  // The first load can be slow while the whole suite runs.
+  await screen.findByText(
+    "Live updates for the web app",
+    {},
+    { timeout: 4000 },
+  );
+
+  return rendered;
+}
+
+/** The board opened for Platform API. */
+async function board(query = "", persona: Persona = "admin") {
+  const rendered = await projectIssues(
+    `/issues?project=PLAT&layout=board${query}`,
+    persona,
+  );
+
+  await screen.findByRole("region", { name: "In progress" }, boardLoad);
+
+  return rendered;
+}
+
+function column(name: string) {
+  return screen.getByRole("region", { name });
+}
+
+/** The keys of the cards in a column, in order. */
+function cardsIn(name: string) {
+  return within(column(name))
+    .queryAllByRole("link")
+    .map((link) => link.getAttribute("href")?.replace("/issues/", ""));
+}
+
+function issueRecord(key: string) {
+  const issue = issueByKey(key);
+
+  if (!issue) throw new Error(`No issue ${key}`);
+
+  return issue;
+}
+
+function stateName(key: string) {
+  return stateOf(issueRecord(key)).name;
+}
+
+/** A column's drop target: the box around its section. */
+function dropTarget(name: string) {
+  const target = column(name).parentElement;
+
+  if (!target) throw new Error(`No drop target for ${name}`);
+
+  return target;
+}
+
+/** Someone else edits the issue after the board read it. */
+function editElsewhere(key: string) {
+  const issue = issueRecord(key);
+  const contributor = personaPeople.contributor;
+
+  issue.version += 1;
+  recordActivity(issue, "updated", contributor.id);
+}
+
+/** A card's draggable element. */
+function card(key: string) {
+  const link = screen.getByRole("link", { name: new RegExp(`^${key}:`, "u") });
+  const element = link.closest('[draggable="true"]');
+
+  if (!element) throw new Error(`${key} does not drag`);
+
+  return element;
+}
+
+async function moveByMenu(key: string, target: string) {
+  const user = userEvent.setup();
+
+  await user.click(screen.getByRole("button", { name: `Move ${key} to…` }));
+  await user.click(await screen.findByRole("menuitem", { name: target }));
+}
+
+function problem(status: number, detail: string) {
+  return HttpResponse.json(
+    { title: "Refused", status, detail },
+    { status, headers: { "content-type": "application/problem+json" } },
+  );
+}
+
+describe("list or board", () => {
+  it("opens the list until this browser chooses the board", async () => {
+    const user = userEvent.setup();
+    const { router } = await projectIssues("/issues?project=PLAT");
+
+    expect(
+      screen.getByRole("button", { name: "List", pressed: true }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Triage" })).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Board" }));
+
+    await expect(
+      screen.findByRole("region", { name: "Triage" }, boardLoad),
+    ).resolves.toBeInTheDocument();
+    expect(globalThis.localStorage.getItem(layoutKey)).toBe("board");
+    expect(router.state.location.search).not.toHaveProperty("layout");
+  });
+
+  it("opens the board this browser saved", async () => {
+    globalThis.localStorage.setItem(layoutKey, "board");
+
+    await projectIssues("/issues?project=PLAT");
+
+    await expect(
+      screen.findByRole("region", { name: "Backlog" }, boardLoad),
+    ).resolves.toBeInTheDocument();
+  });
+
+  it("lets the address choose for one visit without saving it", async () => {
+    const user = userEvent.setup();
+
+    globalThis.localStorage.setItem(layoutKey, "board");
+
+    const { router } = await projectIssues("/issues?project=PLAT&layout=list");
+
+    expect(screen.queryByRole("region", { name: "Triage" })).toBeNull();
+    expect(globalThis.localStorage.getItem(layoutKey)).toBe("board");
+
+    await user.click(screen.getByRole("button", { name: "List" }));
+
+    expect(globalThis.localStorage.getItem(layoutKey)).toBe("list");
+    await waitFor(() => {
+      expect(router.state.location.search).not.toHaveProperty("layout");
+    });
+  });
+
+  it("keeps My issues as a list", async () => {
+    globalThis.localStorage.setItem(layoutKey, "board");
+
+    await renderApp("/issues/mine");
+    await screen.findByRole("heading", { level: 1, name: "My issues" });
+
+    expect(screen.queryByRole("button", { name: "Board" })).toBeNull();
+  });
+});
+
+describe("the issue board", () => {
+  it("has a column per state the view shows, with counts", async () => {
+    await board("&view=active");
+
+    expect(
+      screen
+        .getAllByRole("heading", { level: 2 })
+        .map((heading) => heading.textContent),
+    ).toStrictEqual(["Todo", "In progress", "In review"]);
+    expect(within(column("Todo")).getByText("issues")).toBeInTheDocument();
+    expect(cardsIn("In review")).toStrictEqual(["PLAT-3"]);
+  });
+
+  it("folds cancelled and duplicate work into the Closed strip", async () => {
+    const user = userEvent.setup();
+
+    await board("&view=all");
+
+    const closed = screen.getByRole("region", { name: "Closed" });
+
+    // PLAT-41 is cancelled too, but archived, so the list leaves it out.
+    expect(closed).toHaveTextContent(/Cancelled1/u);
+    expect(closed).toHaveTextContent(/Duplicate1/u);
+    expect(screen.queryByRole("region", { name: "Cancelled" })).toBeNull();
+
+    await user.click(
+      within(closed).getByRole("button", { name: "Show closed columns" }),
+    );
+
+    expect(cardsIn("Cancelled")).toStrictEqual(["PLAT-15"]);
+    expect(
+      within(closed).getByRole("button", { name: "Hide closed columns" }),
+    ).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("opens New issue in a column's state", async () => {
+    const user = userEvent.setup();
+
+    await board();
+    await user.click(screen.getByRole("button", { name: "New issue in Todo" }));
+
+    const drawer = await screen.findByRole("dialog", { name: "New issue" });
+
+    expect(
+      within(drawer).getByRole("combobox", { name: "State" }),
+    ).toHaveDisplayValue("Todo");
+  });
+
+  it("moves a card from its Move to… menu", async () => {
+    await board();
+
+    expect(cardsIn("Backlog")).toContain("PLAT-21");
+
+    await moveByMenu("PLAT-21", "Todo");
+
+    await waitFor(() => {
+      expect(cardsIn("Todo")).toContain("PLAT-21");
+    });
+    expect(cardsIn("Backlog")).not.toContain("PLAT-21");
+    await waitFor(() => {
+      expect(stateName("PLAT-21")).toBe("Todo");
+    });
+    await expect(
+      screen.findByText("PLAT-21 moved to Todo."),
+    ).resolves.toBeInTheDocument();
+  });
+
+  it("moves a dragged card to the column it is dropped on", async () => {
+    await board();
+
+    const dataTransfer = { setData: () => undefined, effectAllowed: "" };
+    const target = dropTarget("In progress");
+
+    fireEvent.dragStart(card("PLAT-21"), { dataTransfer });
+    fireEvent.dragOver(target, { dataTransfer });
+    fireEvent.drop(target, { dataTransfer });
+
+    await waitFor(() => {
+      expect(cardsIn("In progress")).toContain("PLAT-21");
+    });
+    await waitFor(() => {
+      expect(stateName("PLAT-21")).toBe("In progress");
+    });
+  });
+
+  it("puts a card back when the move fails", async () => {
+    server.use(
+      http.patch("*/api/v1/issues/:reference", async () => {
+        await delay(50);
+
+        return problem(503, "The service is unavailable.");
+      }),
+    );
+    await board();
+    await moveByMenu("PLAT-21", "Todo");
+
+    await waitFor(() => {
+      expect(cardsIn("Todo")).toContain("PLAT-21");
+    });
+    await expect(screen.findByRole("alert")).resolves.toHaveTextContent(
+      "PLAT-21 was not moved.",
+    );
+    expect(cardsIn("Backlog")).toContain("PLAT-21");
+    expect(cardsIn("Todo")).not.toContain("PLAT-21");
+  });
+
+  it("says who changed an issue first when the move conflicts", async () => {
+    await board();
+
+    editElsewhere("PLAT-21");
+
+    await moveByMenu("PLAT-21", "Todo");
+
+    await expect(screen.findByRole("alert")).resolves.toHaveTextContent(
+      "Rui Barros changed PLAT-21 before your move, so it was not moved. It is in Backlog now.",
+    );
+    expect(cardsIn("Backlog")).toContain("PLAT-21");
+    expect(stateName("PLAT-21")).toBe("Backlog");
+  });
+
+  it("shows the API's words when it refuses a move", async () => {
+    server.use(
+      http.patch("*/api/v1/issues/:reference", () =>
+        problem(403, "You can view this project but not change its issues."),
+      ),
+    );
+    await board();
+    await moveByMenu("PLAT-21", "Done");
+
+    await expect(screen.findByRole("alert")).resolves.toHaveTextContent(
+      "PLAT-21 was not moved. You can view this project but not change its issues.",
+    );
+    expect(cardsIn("Backlog")).toContain("PLAT-21");
+  });
+
+  it("offers no move for a tracker", async () => {
+    await board();
+
+    expect(
+      screen.queryByRole("button", { name: "Move PLAT-20 to…" }),
+    ).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Move PLAT-21 to…" }),
+    ).toBeInTheDocument();
+  });
+
+  it("has no move or create controls without edit access", async () => {
+    const { container } = await board("", "viewer");
+
+    expect(screen.queryAllByRole("button", { name: /^Move / })).toStrictEqual(
+      [],
+    );
+    expect(
+      screen.queryAllByRole("button", { name: /^New issue in / }),
+    ).toStrictEqual([]);
+    expect(container.querySelector('[draggable="true"]')).toBeNull();
+  });
+
+  it("passes an accessibility check", async () => {
+    const { container } = await board("&view=all");
+
+    await expect(axe(container)).resolves.toHaveNoViolations();
+  });
+});
