@@ -32,7 +32,6 @@ impl Render for Projects {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow_account(cx);
         self.restore_milestone_scroll();
-        self.restore_evidence_scroll();
         let tokens = Tokens::current(cx);
         let actions = actions::render(self, cx);
         let pane = workspace::Pane::new("projects-pane")
@@ -113,21 +112,7 @@ fn content_body(this: &Projects, tokens: &Tokens, cx: &mut Context<Projects>) ->
 
 fn content(this: &Projects, tokens: &Tokens, cx: &mut Context<Projects>) -> AnyElement {
     let body = content_body(this, tokens, cx);
-    let (id, scroll) = if this.documents.reader.is_some() {
-        (
-            "project-document-reader-scroll",
-            &this.documents.reader_scroll,
-        )
-    } else {
-        let id = match (this.milestone_pages.detail.is_some(), this.tab) {
-            (true, _) => "project-milestone-detail-scroll",
-            (_, Tab::Overview) => "project-overview-scroll",
-            (_, Tab::Milestones) => "project-milestones-scroll",
-            (_, Tab::Documents) => "project-documents-scroll",
-            (_, Tab::Evidence) => "project-evidence-scroll",
-        };
-        (id, this.milestone_pages.scroll(this.tab))
-    };
+    let (id, scroll) = scroll_state(this);
     v_flex()
         .id(id)
         .size_full()
@@ -149,6 +134,25 @@ fn content(this: &Projects, tokens: &Tokens, cx: &mut Context<Projects>) -> AnyE
             ),
         )
         .into_any_element()
+}
+
+pub(crate) fn scroll_state(this: &Projects) -> (&'static str, &gpui_kit::ScrollHandle) {
+    let milestones = &this.milestone_pages;
+    if milestones.detail.is_some() {
+        return ("project-milestone-detail-scroll", &milestones.detail_scroll);
+    }
+    if this.documents.reader.is_some() && matches!(this.tab, Tab::Overview | Tab::Documents) {
+        return (
+            "project-document-reader-scroll",
+            &this.documents.reader_scroll,
+        );
+    }
+    match this.tab {
+        Tab::Overview => ("project-overview-scroll", &milestones.overview_scroll),
+        Tab::Milestones => ("project-milestones-scroll", &milestones.list_scroll),
+        Tab::Documents => ("project-documents-scroll", &milestones.documents_scroll),
+        Tab::Evidence => ("project-evidence-scroll", &this.evidence.scroll),
+    }
 }
 
 fn failure(message: &str, tokens: &Tokens, cx: &Context<Projects>) -> AnyElement {

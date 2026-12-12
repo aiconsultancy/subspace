@@ -6,6 +6,7 @@ mod evidence;
 mod initiative;
 mod members;
 mod milestone_page;
+mod navigation;
 mod project_editor;
 mod repository_defaults;
 mod requests;
@@ -241,7 +242,7 @@ impl Dashboard for Projects {
     }
 
     fn return_location(&self, _: &App) -> Option<ReturnLocation> {
-        self.milestone_place().or_else(|| self.evidence_place())
+        self.milestone_place().or_else(|| self.evidence_place(None))
     }
 
     fn return_to(&mut self, key: &str, _: &mut Window, cx: &mut Context<Self>) -> bool {

@@ -136,6 +136,19 @@ class EvidenceTests(SERVER.FixtureCase):
         self.server.fixture.issue_evidence.available = False
         self.assertEqual(self.media_request(path)[:2], (404, b""))
 
+    def test_project_preview_breaks_timestamp_ties_by_descending_entry_id(self):
+        with self.server.lock:
+            fixture = self.server.fixture
+            issue = fixture.find_issue('SUB-2')
+            entries = fixture.issue_evidence.entries[issue['id']]
+            for entry in entries:
+                entry['createdAt'] = '2026-11-28T12:00:00Z'
+            expected = sorted((entry['id'] for entry in entries), reverse=True)
+
+        report = self.get('/projects/SUB/evidence')
+        row = next(item for item in report['items'] if item['identifier'] == 'SUB-2')
+        self.assertEqual([entry['id'] for entry in row['evidence']], expected)
+
     def test_project_evidence_previews_never_mix_screenshots_and_attachments(self):
         issue = '/issues/SUB-2'
         path = '/projects/SUB/evidence'

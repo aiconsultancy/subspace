@@ -178,7 +178,7 @@ fn menu_labels(window: &mut gpui_kit::Window) -> Vec<String> {
 }
 
 /// Opens the leading side's overflow menu and chooses `entry` in it.
-fn choose(entry: &str, view: &mut VisualTestContext) {
+pub(crate) fn choose(entry: &str, view: &mut VisualTestContext) {
     view.update(|window, cx| {
         window
             .within(LEADING_SIDE)

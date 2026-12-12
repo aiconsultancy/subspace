@@ -1,26 +1,25 @@
 //! The selected project's evidence, with reads scoped to its account and filters.
 mod filters;
 mod navigation;
+mod pagination;
 #[cfg(test)]
 mod tests;
 mod thumbnails;
 pub(crate) mod view;
 
-use std::collections::HashSet;
-
 use gpui_kit::{App, Context, ScrollHandle, Task};
 use subspace_api_client::{
-    Client, Error,
+    Error,
     project_evidence::{
-        ProjectEvidence, ProjectEvidenceGroupBy, ProjectEvidenceQuery, ProjectEvidenceState,
-        ProjectEvidenceSummary,
+        ProjectEvidence, ProjectEvidenceGroupBy, ProjectEvidenceState, ProjectEvidenceSummary,
     },
 };
 
-use crate::{
-    Projects, Tab,
-    requests::{ProjectScope, transient_read},
-};
+pub(crate) use navigation::EvidenceReturn;
+use navigation::RowAnchor;
+use pagination::{Pages, Read};
+
+use crate::{Projects, Tab, requests::ProjectScope};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct Filters {
@@ -31,13 +30,18 @@ struct Filters {
 #[derive(Default)]
 pub(crate) struct Evidence {
     filters: Filters,
-    page: Option<ProjectEvidence>,
-    pages: usize,
-    error: Option<Error>,
+    pages: Option<Pages>,
+    error: Option<(Read, Error)>,
     availability: Availability,
-    task: Option<Task<()>>,
+    pending: Option<Pending>,
     thumbnails: thumbnails::Thumbnails,
-    restore_scroll: Option<f32>,
+    pub(crate) scroll: ScrollHandle,
+    anchor: Option<RowAnchor>,
+}
+
+struct Pending {
+    read: Read,
+    _task: Task<()>,
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -48,11 +52,6 @@ enum Availability {
     Unsupported,
 }
 
-enum Read {
-    Refresh(usize),
-    More(String),
-}
-
 impl Evidence {
     pub(crate) fn reset(&mut self, cx: &mut App) {
         self.thumbnails.clear(cx);
@@ -60,44 +59,78 @@ impl Evidence {
     }
 
     #[cfg(test)]
-    pub(crate) fn seed_for_test(&mut self, page: ProjectEvidence) {
-        self.apply_page(Read::Refresh(1), page);
+    pub(crate) fn seed_for_test(&mut self, report: ProjectEvidence) {
+        self.availability = Availability::Available;
+        self.error = None;
+        self.thumbnails.retain_requests(&report);
+        self.pages = Some(Pages::first(report));
     }
 
     pub(crate) fn visible(&self) -> bool {
         self.availability == Availability::Available
     }
 
-    fn read_more(&self) -> Option<Read> {
-        Some(Read::More(self.page.as_ref()?.next_cursor.clone()?))
+    fn report(&self) -> Option<&ProjectEvidence> {
+        self.pages.as_ref().map(|pages| &pages.report)
     }
 
-    fn apply_page(&mut self, read: Read, mut page: ProjectEvidence) {
-        self.availability = Availability::Available;
-        match read {
-            Read::Refresh(pages) => self.pages = pages,
-            Read::More(_) => {
-                if let Some(previous) = &mut self.page {
-                    append(&mut previous.items, std::mem::take(&mut page.items));
-                    std::mem::swap(&mut page.items, &mut previous.items);
-                }
-                self.pages += 1;
-            }
+    fn read_more(&self) -> Option<Read> {
+        Some(Read::More(self.report()?.next_cursor.clone()?))
+    }
+
+    fn set_filters(&mut self, filters: Filters) -> bool {
+        if self.filters == filters {
+            return false;
         }
-        if self.page.as_ref() != Some(&page) {
-            self.page = Some(page);
+        self.filters = filters;
+        self.pending = None;
+        self.pages = None;
+        self.error = None;
+        self.scroll = ScrollHandle::new();
+        self.anchor = None;
+        self.thumbnails.retire_requests();
+        true
+    }
+
+    fn apply_page(&mut self, read: Read, mut pages: Pages, cx: &mut App) {
+        if let Read::More(cursor) = read {
+            let Some(previous) = self.pages.take() else {
+                return;
+            };
+            if !previous.accepts(&cursor, &pages.report) {
+                self.pages = Some(previous);
+                self.fail(Read::More(cursor), Error::InvalidResponse, cx);
+                return;
+            }
+            pages = previous.append(cursor, pages.report);
+        }
+        self.availability = Availability::Available;
+        if let Some(current) = &mut self.pages
+            && current.report == pages.report
+        {
+            current.cursors = pages.cursors;
+        } else {
+            self.thumbnails.retain_requests(&pages.report);
+            self.pages = Some(pages);
         }
         self.error = None;
         self.thumbnails.retry_failures();
     }
 
-    fn fail(&mut self, error: Error, cx: &mut App) {
+    fn fail(&mut self, read: Read, error: Error, cx: &mut App) {
         self.availability = Availability::Available;
-        if !transient_read(error) {
-            self.page = None;
+        let lost_access = matches!(
+            error,
+            Error::Forbidden | Error::NotFound | Error::SignInNeeded | Error::DeviceRevoked
+        );
+        let read = if lost_access {
+            self.pages = None;
             self.thumbnails.clear(cx);
-        }
-        self.error = Some(error);
+            Read::Refresh(1)
+        } else {
+            read
+        };
+        self.error = Some((read, error));
     }
 }
 
@@ -108,7 +141,7 @@ impl Projects {
             return None;
         }
         self.visible_record()?;
-        self.evidence.page.as_ref().map(|page| &page.summary)
+        self.evidence.report().map(|page| &page.summary)
     }
 
     pub(crate) fn probe_evidence(&mut self, cx: &mut Context<Self>) {
@@ -118,115 +151,52 @@ impl Projects {
     }
 
     pub(crate) fn refresh_evidence(&mut self, cx: &mut Context<Self>) {
-        self.read_evidence(Read::Refresh(self.evidence.pages.max(1)), cx);
+        let pages = self.evidence.pages.as_ref().map_or(1, Pages::len);
+        self.read_evidence(Read::Refresh(pages), cx);
     }
 
     fn filter_evidence(&mut self, filters: Filters, cx: &mut Context<Self>) {
-        if self.evidence.filters != filters {
-            self.evidence.filters = filters;
-            self.evidence.task = None;
-            self.evidence.page = None;
-            self.evidence.pages = 0;
-            self.evidence.error = None;
-            self.milestone_pages.evidence_scroll = ScrollHandle::new();
+        if self.evidence.set_filters(filters) {
             self.refresh_evidence(cx);
         }
     }
 
     fn read_evidence(&mut self, read: Read, cx: &mut Context<Self>) {
-        if self.evidence.availability == Availability::Unsupported || self.evidence.task.is_some() {
+        if self.evidence.availability == Availability::Unsupported
+            || self.evidence.pending.is_some()
+        {
             return;
         }
         let Some(scope) = ProjectScope::selected(self) else {
             return;
         };
         let filters = self.evidence.filters;
-        self.evidence.task = Some(scope.spawn(
-            move |client, project| read.fetch(&client, &project, filters),
+        let request = read.clone();
+        let task = scope.spawn(
+            move |client, project| request.fetch(&client, &project, filters),
             |this, result, cx| this.finish_evidence(result, cx),
             cx,
-        ));
+        );
+        self.evidence.pending = Some(Pending { read, _task: task });
         cx.notify();
     }
 
-    fn finish_evidence(
-        &mut self,
-        result: Result<(Read, Option<ProjectEvidence>), Error>,
-        cx: &mut Context<Self>,
-    ) {
-        self.evidence.task = None;
+    fn finish_evidence(&mut self, result: Result<Option<Pages>, Error>, cx: &mut Context<Self>) {
+        let Some(Pending { read, .. }) = self.evidence.pending.take() else {
+            return;
+        };
         match result {
-            Ok((read, Some(page))) => self.evidence.apply_page(read, page),
-            Ok((_, None)) => {
+            Ok(Some(pages)) => self.evidence.apply_page(read, pages, cx),
+            Ok(None) => {
                 self.evidence.reset(cx);
                 self.evidence.availability = Availability::Unsupported;
                 if self.tab == Tab::Evidence {
                     self.tab = Tab::Overview;
                 }
             }
-            Err(error) => self.evidence.fail(error, cx),
+            Err(error) => self.evidence.fail(read, error, cx),
         }
+        self.continue_to_evidence_anchor(cx);
         cx.notify();
     }
-}
-
-impl Read {
-    fn fetch(
-        self,
-        client: &Client,
-        project: &str,
-        filters: Filters,
-    ) -> Result<(Self, Option<ProjectEvidence>), Error> {
-        let mut query = ProjectEvidenceQuery::default();
-        query.group_by = filters.group_by;
-        query.state = filters.state;
-        let pages = match &self {
-            Self::Refresh(pages) => *pages,
-            Self::More(cursor) => {
-                query.page.cursor = Some(cursor.clone());
-                1
-            }
-        };
-        let page = read_pages(client, project, query, pages)?;
-        Ok((self, page))
-    }
-}
-
-fn read_pages(
-    client: &Client,
-    project: &str,
-    mut query: ProjectEvidenceQuery,
-    pages: usize,
-) -> Result<Option<ProjectEvidence>, Error> {
-    let Some(mut page) = client.project_evidence(project, &query)? else {
-        return Ok(None);
-    };
-    let mut seen = HashSet::new();
-    for _ in 1..pages {
-        let Some(cursor) = page.next_cursor.take() else {
-            break;
-        };
-        if !seen.insert(cursor.clone()) {
-            return Err(Error::InvalidResponse);
-        }
-        query.page.cursor = Some(cursor);
-        let Some(next) = client.project_evidence(project, &query)? else {
-            return Ok(None);
-        };
-        append(&mut page.items, next.items);
-        page.next_cursor = next.next_cursor;
-    }
-    Ok(Some(page))
-}
-
-fn append(
-    items: &mut Vec<subspace_api_client::project_evidence::ProjectEvidenceIssue>,
-    next: Vec<subspace_api_client::project_evidence::ProjectEvidenceIssue>,
-) {
-    let known: HashSet<_> = items.iter().map(|row| row.id.as_str()).collect();
-    let added: Vec<_> = next
-        .into_iter()
-        .filter(|row| !known.contains(row.id.as_str()))
-        .collect();
-    items.extend(added);
 }

@@ -29,7 +29,6 @@ pub(crate) struct Pages {
     pub(crate) list_scroll: ScrollHandle,
     pub(crate) detail_scroll: ScrollHandle,
     pub(crate) documents_scroll: ScrollHandle,
-    pub(crate) evidence_scroll: ScrollHandle,
     pub(crate) issues: HashMap<String, Result<Vec<IssueListItem>, Error>>,
     pub(crate) preview_issues: HashMap<String, Result<IssuePreview, Error>>,
     pending: HashMap<(String, IssueRead), Task<()>>,
@@ -50,18 +49,6 @@ enum IssueRead {
 pub(crate) struct Detail {
     pub(crate) milestone: String,
     pub(crate) from: Tab,
-}
-
-impl Pages {
-    pub(crate) fn scroll(&self, tab: Tab) -> &ScrollHandle {
-        match (self.detail.is_some(), tab) {
-            (true, _) => &self.detail_scroll,
-            (_, Tab::Overview) => &self.overview_scroll,
-            (_, Tab::Milestones) => &self.list_scroll,
-            (_, Tab::Documents) => &self.documents_scroll,
-            (_, Tab::Evidence) => &self.evidence_scroll,
-        }
-    }
 }
 
 // qual:allow(coupling, oi) reason: "Milestone navigation and reads share the selected project, scroll positions and account lease."
@@ -115,7 +102,9 @@ impl Projects {
         if self.account != signed_in_generation() {
             return;
         }
-        let origin = self.return_location(cx);
+        let origin = self
+            .milestone_place()
+            .or_else(|| self.evidence_place(Some(issue)));
         let scope = contracts::request(Self::ID, &CurrentScope, cx)
             .ok()
             .flatten();

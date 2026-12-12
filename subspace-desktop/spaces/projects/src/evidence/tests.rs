@@ -1,24 +1,25 @@
 mod navigation;
+mod reads;
 
 use gpui_kit::{TestAppContext, VisualTestContext, point, px, test::TestWindowExt as _};
 use serde_json::{Value, json};
 use subspace_api_client::project_evidence::ProjectEvidence;
 use subspace_framework::dashboard::{Dashboard, icon_button::IconButtonSize};
 
-use super::{Availability, Filters, Read};
+use super::{Availability, Filters, Pages, Pending, Read};
 use crate::{
     Projects, Tab,
     view::tests::{Page, narrow, reachable, settle},
 };
 
-fn page(group: Value, rows: Vec<Value>) -> ProjectEvidence {
+pub(super) fn page(group: Value, rows: Vec<Value>) -> ProjectEvidence {
     serde_json::from_value(json!({
         "summary": {"issuesWithEvidence":rows.len(), "entries":rows.len(), "completedWithoutEvidence":3},
         "groups": [group], "items":rows, "nextCursor":null
     })).unwrap()
 }
 
-fn group(key: &str, bucket: Value) -> Value {
+pub(super) fn group(key: &str, bucket: Value) -> Value {
     let mut group = json!({"key":key, "tracker":null, "milestone":null, "issuesWithEvidence":1, "issuesTotal":4});
     if let Some(fields) = bucket.as_object() {
         group.as_object_mut().unwrap().extend(fields.clone());
@@ -26,7 +27,7 @@ fn group(key: &str, bucket: Value) -> Value {
     group
 }
 
-fn row(number: usize, group: &str, screenshots: usize) -> Value {
+pub(super) fn row(number: usize, group: &str, screenshots: usize) -> Value {
     let id = format!("issue-{number}");
     let evidence = json!({
         "id":format!("entry-{number}"), "issueId":id, "title":"Playback completes without a dropped frame",
@@ -88,39 +89,6 @@ fn grouping_renders_the_directory_and_summary_counts(cx: &mut TestAppContext) {
     }
 }
 
-#[gpui_kit::test]
-fn the_page_shows_loading_error_and_empty_then_hides_when_unsupported(cx: &mut TestAppContext) {
-    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
-    board.update(view, |board, cx| {
-        board.tab = Tab::Evidence;
-        board.evidence.page = None;
-        cx.notify();
-    });
-    assert_visible("project-evidence-loading", view);
-    board.update(view, |board, cx| {
-        board.finish_evidence(Err(subspace_api_client::Error::Network), cx)
-    });
-    assert_visible("project-evidence-error", view);
-    board.update(view, |board, cx| {
-        board
-            .evidence
-            .seed_for_test(page(group("all", Value::Null), Vec::new()));
-        cx.notify();
-    });
-    assert_visible("project-evidence-empty", view);
-    board.update(view, |board, cx| {
-        board.finish_evidence(Ok((Read::Refresh(1), None)), cx)
-    });
-    settle(view);
-    view.update(|window, cx| {
-        assert!(board.read(cx).tab == Tab::Overview);
-        assert!(board.read(cx).evidence.availability == Availability::Unsupported);
-        assert!(window.try_find("Project evidence").is_none());
-        assert!(window.try_find("inspector-fact:With evidence").is_none());
-        assert!(window.try_find("project-evidence-error").is_none());
-    });
-}
-
 fn assert_visible(id: &'static str, view: &mut VisualTestContext) {
     settle(view);
     view.update(|window, _| assert!(window.try_find(id).is_some(), "{id}"));
@@ -142,26 +110,28 @@ fn a_refresh_keeps_the_rows_and_scroll_through_pending_equal_and_failed_replies(
     });
     settle(view);
     board.update(view, |board, cx| {
-        board
-            .milestone_pages
-            .evidence_scroll
-            .set_offset(point(px(0.), px(-40.)));
-        board.evidence.task = Some(cx.spawn(async |_, _| std::future::pending::<()>().await));
+        board.evidence.scroll.set_offset(point(px(0.), px(-40.)));
+        hold_read(board, Read::Refresh(1), cx);
         cx.notify();
     });
     assert_rows_and_scroll(view, &board);
     board.update(view, |board, cx| {
-        board.finish_evidence(Ok((Read::Refresh(1), Some(report.clone()))), cx)
+        complete(board, Read::Refresh(1), Ok(Some(report.clone())), cx)
     });
     assert_rows_and_scroll(view, &board);
     board.update(view, |board, cx| {
-        board.finish_evidence(Err(subspace_api_client::Error::Network), cx)
+        complete(
+            board,
+            Read::Refresh(1),
+            Err(subspace_api_client::Error::Network),
+            cx,
+        )
     });
     assert_rows_and_scroll(view, &board);
     let mut updated = report;
     updated.summary.issues_with_evidence = 30;
     board.update(view, |board, cx| {
-        board.finish_evidence(Ok((Read::Refresh(1), Some(updated))), cx)
+        complete(board, Read::Refresh(1), Ok(Some(updated)), cx)
     });
     assert_rows_and_scroll(view, &board);
     view.update(|_, cx| {
@@ -174,9 +144,14 @@ fn a_refresh_keeps_the_rows_and_scroll_through_pending_equal_and_failed_replies(
         )
     });
     board.update(view, |board, cx| {
-        board.finish_evidence(Err(subspace_api_client::Error::Forbidden), cx)
+        complete(
+            board,
+            Read::Refresh(1),
+            Err(subspace_api_client::Error::Forbidden),
+            cx,
+        )
     });
-    view.update(|_, cx| assert!(board.read(cx).evidence.page.is_none()));
+    view.update(|_, cx| assert!(board.read(cx).evidence.pages.is_none()));
 }
 
 fn assert_rows_and_scroll(view: &mut VisualTestContext, board: &gpui_kit::Entity<Projects>) {
@@ -184,10 +159,7 @@ fn assert_rows_and_scroll(view: &mut VisualTestContext, board: &gpui_kit::Entity
     view.update(|window, cx| {
         assert!(window.try_find("project-evidence-loading").is_none());
         assert!(window.try_find("project-evidence-row:TST-3").is_some());
-        assert_eq!(
-            board.read(cx).milestone_pages.evidence_scroll.offset().y,
-            px(-40.)
-        );
+        assert_eq!(board.read(cx).evidence.scroll.offset().y, px(-40.));
     });
 }
 
@@ -227,9 +199,9 @@ fn changing_project_or_access_retires_the_evidence_scope(cx: &mut TestAppContext
     board.update(view, |board, cx| {
         let first = ProjectScope::selected(board).unwrap();
         assert!(first.current(board));
-        assert!(board.evidence.page.is_some());
+        assert!(board.evidence.pages.is_some());
         board.select("other-project", cx);
-        assert!(board.evidence.page.is_none());
+        assert!(board.evidence.pages.is_none());
         assert!(!first.current(board));
         board
             .evidence
@@ -237,7 +209,24 @@ fn changing_project_or_access_retires_the_evidence_scope(cx: &mut TestAppContext
         board.access_revision = board.access_revision.wrapping_add(1);
         assert!(!ProjectScope::selected(board).unwrap().current(board));
         board.follow_account(cx);
-        assert!(board.evidence.page.is_none());
+        assert!(board.evidence.pages.is_none());
         assert!(board.selected.is_none());
     });
+}
+
+fn hold_read(board: &mut Projects, read: Read, cx: &gpui_kit::Context<Projects>) {
+    board.evidence.pending = Some(Pending {
+        read,
+        _task: cx.spawn(async |_, _| std::future::pending::<()>().await),
+    });
+}
+
+fn complete(
+    board: &mut Projects,
+    read: Read,
+    result: Result<Option<ProjectEvidence>, subspace_api_client::Error>,
+    cx: &mut gpui_kit::Context<Projects>,
+) {
+    hold_read(board, read, cx);
+    board.finish_evidence(result.map(|page| page.map(Pages::first)), cx);
 }

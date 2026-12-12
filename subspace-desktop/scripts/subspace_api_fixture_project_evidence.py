@@ -58,7 +58,7 @@ def matches_entry(entry, author, text):
 
 def newest(entry):
     at = datetime.fromisoformat(entry['createdAt'].replace('Z', '+00:00'))
-    return -at.timestamp(), entry['id']
+    return at.timestamp(), entry['id']
 
 
 def project_evidence(fixture, project, query, milestones):
@@ -93,13 +93,13 @@ def project_evidence(fixture, project, query, milestones):
             continue
         counts[key] += 1
         groups[key] = (position, group_tracker, group_milestone)
-        previews = sorted(entries, key=newest)[:6]
+        previews = sorted(entries, key=newest, reverse=True)[:6]
         row = reference(issue, 'identifier', 'title', 'type', 'state')
         writable = not project.get('archivedAt') and project.get('access', {}).get('canEditWork', True)
         row.update(parent=parent, milestone=milestone, groupKey=key, evidenceCount=count,
                    latestEvidenceAt=previews[0]['createdAt'],
                    evidence=[dict(entry, canEdit=writable) for entry in previews])
-        rows.append((position, newest(previews[0])[0], issue['id'], row))
+        rows.append((position, -newest(previews[0])[0], issue['id'], row))
     if mode == 'none':
         groups['all'] = ((0, '', 'all'), None, None)
     items = [row for _, _, _, row in sorted(rows)]

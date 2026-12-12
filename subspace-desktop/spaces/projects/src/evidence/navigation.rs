@@ -1,12 +1,34 @@
-use gpui_kit::{Context, point, px};
+use std::{cell::Cell, rc::Rc};
+
+use gpui_kit::{
+    Context, ParentElement, ScrollAnchor, ScrollHandle, StatefulInteractiveElement,
+    base::ElementExt as _,
+};
 use subspace_framework::dashboard::ReturnLocation;
 
-use super::{Availability, Filters};
-use crate::{Projects, Tab};
+use super::{Availability, Evidence, Filters};
+use crate::{Projects, Tab, navigation::Destination};
 
-// qual:allow(coupling, oi) reason: "Return navigation restores the selected project, filters and scroll only for the originating account and access revision."
+pub(crate) struct EvidenceReturn {
+    filters: Filters,
+    row: Option<String>,
+}
+
+impl Evidence {
+    pub(crate) fn set_return(&mut self, place: Option<EvidenceReturn>) {
+        self.anchor = place.and_then(|place| {
+            self.set_filters(place.filters);
+            Some(RowAnchor {
+                issue: place.row?,
+                pending: Rc::new(Cell::new(true)),
+            })
+        });
+    }
+}
+
+// qual:allow(coupling, oi) reason: "Return navigation validates the original account, access and project before restoring the row."
 impl Projects {
-    pub(crate) fn evidence_place(&self) -> Option<ReturnLocation> {
+    pub(crate) fn evidence_place(&self, issue: Option<&str>) -> Option<ReturnLocation> {
         self.evidence_summary()?;
         let project = &self.visible_record()?.project;
         let account = self
@@ -14,11 +36,17 @@ impl Projects {
             .map_or_else(|| "-".into(), |value| value.to_string());
         let revision = self.access_revision;
         let filters = self.evidence.filters;
-        let offset = f32::from(self.milestone_pages.evidence_scroll.offset().y);
+        let row = self
+            .evidence
+            .report()?
+            .items
+            .iter()
+            .find(|row| Some(row.identifier.as_str()) == issue);
+        let anchor = row.map_or("", |row| row.id.as_str());
         Some(ReturnLocation {
             label: format!("Project evidence · {}", project.name).into(),
             key: format!(
-                "evidence:{account}:{revision}:{}:{}:{}:{offset}",
+                "evidence:{account}:{revision}:{}:{}:{}:{anchor}",
                 project.id,
                 filters.group_by.as_str(),
                 filters.state.as_str(),
@@ -34,35 +62,37 @@ impl Projects {
             return false;
         };
         self.select(place.project, cx);
-        self.show_evidence_place(place, cx);
+        self.show_page(Destination::EvidenceReturn(place.destination), cx);
         true
     }
 
     fn can_return_to_evidence(&self, place: &Place<'_>) -> bool {
-        place.matches(self.account, self.access_revision)
+        (place.account, place.revision) == (self.account, self.access_revision)
             && !self.editing_held()
             && self.visible_projects().any(|row| row.id == place.project)
             && (self.selected.as_deref() != Some(place.project)
                 || self.evidence.availability != Availability::Unsupported)
     }
 
-    fn show_evidence_place(&mut self, place: Place<'_>, cx: &mut Context<Self>) {
-        self.milestone_pages.detail = None;
-        self.milestone_pages.preview = None;
-        self.tab = Tab::Evidence;
-        self.filter_evidence(place.filters, cx);
-        self.evidence.restore_scroll = Some(place.offset);
-        self.refresh_evidence(cx);
-        cx.notify();
-    }
-
-    pub(crate) fn restore_evidence_scroll(&mut self) {
-        if self.evidence_summary().is_some()
-            && let Some(offset) = self.evidence.restore_scroll.take()
+    pub(super) fn continue_to_evidence_anchor(&mut self, cx: &mut Context<Self>) {
+        let evidence = &mut self.evidence;
+        let Some(anchor) = &evidence.anchor else {
+            return;
+        };
+        let Some(report) = evidence.report() else {
+            return;
+        };
+        if self.tab != Tab::Evidence
+            || !anchor.pending.get()
+            || evidence.error.is_some()
+            || report.items.iter().any(|row| row.id == anchor.issue)
         {
-            self.milestone_pages
-                .evidence_scroll
-                .set_offset(point(Default::default(), px(offset)));
+            return;
+        }
+        if let Some(read) = evidence.read_more() {
+            self.read_evidence(read, cx);
+        } else {
+            evidence.anchor = None;
         }
     }
 }
@@ -71,24 +101,18 @@ struct Place<'a> {
     account: Option<u64>,
     revision: u64,
     project: &'a str,
-    filters: Filters,
-    offset: f32,
+    destination: EvidenceReturn,
 }
 
 impl<'a> Place<'a> {
-    fn matches(&self, account: Option<u64>, revision: u64) -> bool {
-        (self.account, self.revision) == (account, revision)
-    }
-
     fn parse(key: &'a str) -> Option<Self> {
-        let [account, revision, project, group, state, offset] = key
+        let [account, revision, project, group, state, row] = key
             .strip_prefix("evidence:")?
             .split(':')
             .collect::<Vec<_>>()
             .try_into()
             .ok()?;
-        let offset: f32 = offset.parse().ok()?;
-        offset.is_finite().then_some(Self {
+        Some(Self {
             account: if account == "-" {
                 None
             } else {
@@ -96,8 +120,35 @@ impl<'a> Place<'a> {
             },
             revision: revision.parse().ok()?,
             project,
-            filters: Filters::parse(group, state)?,
-            offset,
+            destination: EvidenceReturn {
+                filters: Filters::parse(group, state)?,
+                row: (!row.is_empty()).then(|| row.to_owned()),
+            },
         })
+    }
+}
+
+/// The target survives paging and fires when its row has layout in the evidence viewport.
+pub(super) struct RowAnchor {
+    issue: String,
+    pending: Rc<Cell<bool>>,
+}
+
+impl RowAnchor {
+    pub(super) fn attach<E>(&self, id: &str, row: E, scroll: &ScrollHandle) -> E
+    where
+        E: ParentElement + StatefulInteractiveElement,
+    {
+        if id != self.issue || !self.pending.get() {
+            return row;
+        }
+        let anchor = ScrollAnchor::for_handle(scroll.clone());
+        let pending = self.pending.clone();
+        row.anchor_scroll(Some(anchor.clone()))
+            .on_prepaint(move |_, window, cx| {
+                if pending.replace(false) {
+                    anchor.scroll_to(window, cx);
+                }
+            })
     }
 }

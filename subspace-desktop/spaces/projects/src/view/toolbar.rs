@@ -11,7 +11,7 @@ use subspace_framework::dashboard::{
 };
 use subspace_framework::lucide::IconName;
 
-use crate::{Projects, Tab, initiative};
+use crate::{Projects, Tab, initiative, navigation::Destination};
 
 pub(super) fn render(this: &mut Projects, cx: &mut Context<Projects>) -> workspace::Toolbar {
     let units = leading_units(this, cx);
@@ -91,7 +91,7 @@ fn page_unit(this: &Projects, tab: Tab, owner: WeakEntity<Projects>) -> Option<O
     };
     let open = tab == this.tab;
     let show = move |owner: &WeakEntity<Projects>, cx: &mut App| {
-        _ = owner.update(cx, |this, cx| show_page(this, tab, cx));
+        _ = owner.update(cx, |this, cx| this.show_page(Destination::Page(tab), cx));
     };
     let menu_owner = owner.clone();
     let entry = PopupEntry::new(move || {
@@ -113,27 +113,4 @@ fn page_unit(this: &Projects, tab: Tab, owner: WeakEntity<Projects>) -> Option<O
         },
         vec![entry],
     ))
-}
-
-/// Shows the open project's overview or its milestones, leaving a
-/// milestone's page.
-pub(super) fn show_page(this: &mut Projects, tab: Tab, cx: &mut Context<Projects>) {
-    if this.editing_held()
-        || (this.tab == tab && this.milestone_pages.detail.is_none())
-        || (tab == Tab::Evidence && !this.evidence.visible())
-    {
-        return;
-    }
-    this.milestone_pages.detail = None;
-    this.milestone_pages.preview = None;
-    if this.tab != tab {
-        this.documents.close_page();
-    }
-    this.tab = tab;
-    match tab {
-        Tab::Documents => this.show_documents(cx),
-        Tab::Evidence => this.refresh_evidence(cx),
-        Tab::Overview | Tab::Milestones => this.read_recent_documents(cx),
-    }
-    cx.notify();
 }
