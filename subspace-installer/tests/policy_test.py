@@ -1127,8 +1127,7 @@ class FleetPolicyTests(unittest.TestCase):
             self.assertTrue(commands)
             self.assertFalse([line for line in trace[:moved] if line.startswith("+ python3")])
             # The relative --config still names the fleet's file after the move, so its agent listener is seen.
-            self.assertIn(commands[0].rsplit(" ", 1)[1],
-                          {f"{directory}/fleet.json", f"{os.path.realpath(directory)}/fleet.json"})
+            self.assertIn(f"{os.path.realpath(directory)}/fleet.json", commands[0])
             self.assertIn(f"subspace-fleet: {roles.API_SKILL_MISSING}", trace)
             self.assertNotEqual(result.returncode, 0)
 
