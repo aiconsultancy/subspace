@@ -43,7 +43,8 @@ export function useBoard(page: ProjectIssues, controls: ListControls) {
 
   let empty: string | null = null;
 
-  if (board?.shown === 0)
+  // Folded closed matches count: the Closed strip shows them.
+  if (board?.matches === 0)
     empty = isFiltered(page.applied)
       ? "No issues match. Try other words or clear the filters."
       : page.emptyText;

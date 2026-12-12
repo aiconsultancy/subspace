@@ -48,6 +48,8 @@ export interface BoardModel {
   readonly closed: readonly ClosedCount[];
   /** Cards on the board's columns. */
   readonly shown: number;
+  /** Cards in the view, the Closed strip's folded ones included. */
+  readonly matches: number;
   /** Rows left out because sub-issues are hidden. */
   readonly hiddenCount: number;
 }
@@ -142,6 +144,10 @@ export function buildBoard(
       .filter((state) => isFoldedType(state.type))
       .map((state) => ({ state, count: cards.get(state.id)?.length ?? 0 })),
     shown: columns.reduce((sum, column) => sum + column.cards.length, 0),
+    matches: inView.reduce(
+      (sum, state) => sum + (cards.get(state.id)?.length ?? 0),
+      0,
+    ),
     hiddenCount,
   };
 }

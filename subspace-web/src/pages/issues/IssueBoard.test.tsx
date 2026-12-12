@@ -230,6 +230,24 @@ describe("the issue board", () => {
     ).toHaveAttribute("aria-expanded", "true");
   });
 
+  it("does not say nothing matches while the Closed strip holds a match", async () => {
+    const user = userEvent.setup();
+
+    await board("&view=all");
+    await user.type(
+      screen.getByRole("searchbox", { name: "Search issues" }),
+      "second copy{Enter}",
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole("region", { name: "Closed" })).toHaveTextContent(
+        /Cancelled1/u,
+      );
+    });
+    expect(cardsIn("In progress")).toStrictEqual([]);
+    expect(screen.queryByText(/No issues match/u)).toBeNull();
+  });
+
   it("opens New issue in a column's state, with its files", async () => {
     const user = userEvent.setup();
 
