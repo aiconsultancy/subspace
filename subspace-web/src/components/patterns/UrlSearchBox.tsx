@@ -1,10 +1,23 @@
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useImperativeHandle,
+  useRef,
+  useState,
+} from "react";
 
 import { Input } from "@/components/ui/input.tsx";
 
+import type { Ref } from "react";
+
 const searchDelayMs = 300;
 
+export interface UrlSearchBoxHandle {
+  reset: () => void;
+}
+
 interface UrlSearchBoxProps {
+  readonly ref?: Ref<UrlSearchBoxHandle>;
   readonly label: string;
   readonly placeholder?: string;
   readonly value: string;
@@ -15,6 +28,7 @@ interface UrlSearchBoxProps {
 
 /** Controlled search, applied after typing or immediately on Enter. */
 export function UrlSearchBox({
+  ref,
   label,
   placeholder = label,
   value,
@@ -31,6 +45,17 @@ export function UrlSearchBox({
 
   const pendingSearch = useRef<ReturnType<typeof setTimeout>>(undefined);
   const { text, submitted, editing } = draft;
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      reset() {
+        clearTimeout(pendingSearch.current);
+        setDraft({ value, text: "", submitted: "", editing: false });
+      },
+    }),
+    [value],
+  );
 
   if (value !== draft.value) {
     // A draft that is waiting to be submitted wins over an older navigation.

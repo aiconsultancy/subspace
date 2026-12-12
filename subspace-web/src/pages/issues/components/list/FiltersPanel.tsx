@@ -4,7 +4,6 @@ import {
   readIssueAssignee,
   readIssuePriority,
 } from "@/pages/issues/filters.ts";
-import { noFilters } from "@/pages/issues/query.ts";
 
 import { FilterSelect } from "./FilterSelect.tsx";
 
@@ -43,6 +42,7 @@ const ownerOptions: readonly Option[] = [
 export interface FiltersPanelProps {
   readonly filters: IssueFilters;
   readonly onChange: (patch: IssueFilters) => void;
+  readonly onClear: () => void;
   /** The label catalogue, by name. */
   readonly labels: readonly Label[];
   /** The people other than the viewer who may own issues, by name. */
@@ -57,6 +57,7 @@ export interface FiltersPanelProps {
 export function FiltersPanel({
   filters,
   onChange,
+  onClear,
   labels,
   owners,
   fields,
@@ -66,6 +67,12 @@ export function FiltersPanel({
     { value: "", label: "Any label" },
     ...labels.map((label) => ({ value: label.id, label: label.name })),
   ];
+
+  if (
+    filters.label !== undefined &&
+    !labels.some((label) => label.id === filters.label)
+  )
+    labelOptions.push({ value: filters.label, label: "Selected label" });
 
   return (
     <div
@@ -121,9 +128,7 @@ export function FiltersPanel({
         variant="ghost"
         size="sm"
         disabled={activeCount === 0 && filters.q === undefined}
-        onClick={() => {
-          onChange(noFilters);
-        }}
+        onClick={onClear}
       >
         Clear filters
       </Button>

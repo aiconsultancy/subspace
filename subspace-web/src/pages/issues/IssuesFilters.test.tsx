@@ -6,9 +6,10 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { http } from "msw";
-import { describe, expect, it } from "vitest";
+import { HttpResponse, http } from "msw";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 
+import { issueKeys } from "@/integrations/issues/keys.ts";
 import { labels } from "@/mocks/fixtures/labels.ts";
 import { people } from "@/mocks/fixtures/people.ts";
 import { loaded } from "@/test/issues.ts";
@@ -99,6 +100,58 @@ describe("Issues address filters", () => {
     });
   });
 
+  it("shows a bookmarked label during catalogue loading and after deletion", async () => {
+    const user = userEvent.setup();
+    const { promise, resolve } = Promise.withResolvers<void>();
+    const reads: (string | null)[] = [];
+
+    onTestFinished(() => {
+      resolve();
+    });
+
+    server.use(
+      http.get("*/api/v1/labels", async () => {
+        await promise;
+      }),
+      http.get("*/api/v1/issues", ({ request }) => {
+        reads.push(new URL(request.url).searchParams.get("label"));
+      }),
+    );
+
+    const { router, services } = await renderApp(
+      `/issues?project=PLAT&label=${labels.bug.id}`,
+    );
+
+    await user.click(
+      await screen.findByRole("button", { name: /^Filters\s*1$/u }),
+    );
+    const label = screen.getByRole("combobox", { name: "Label" });
+
+    expect(label).toHaveValue(labels.bug.id);
+    expect(label).toHaveDisplayValue("Selected label");
+    resolve();
+    await within(label).findByRole("option", { name: "bug", selected: true });
+
+    server.use(
+      http.get("*/api/v1/labels", () =>
+        HttpResponse.json({ items: [], nextCursor: null }),
+      ),
+    );
+    await act(async () => {
+      await services.queryClient.invalidateQueries({
+        queryKey: issueKeys.labels,
+      });
+    });
+    await waitFor(() => {
+      expect(label).toHaveDisplayValue("Selected label");
+    });
+    expect(reads).toContain(labels.bug.id);
+    expect(router.state.location.search).toHaveProperty("label", labels.bug.id);
+    expect(
+      screen.getByRole("button", { name: /^Filters\s*1$/u }),
+    ).toBeVisible();
+  });
+
   it("drops unknown and invalid Issues filter search values", async () => {
     const user = userEvent.setup();
 
@@ -121,5 +174,68 @@ describe("Issues address filters", () => {
       project: "PLAT",
       priority: "2",
     });
+  });
+});
+
+describe("clearing issue filters", () => {
+  it.each([
+    [
+      "Issues",
+      "/issues?project=PLAT",
+      "?project=PLAT",
+      "Live updates for the web app",
+    ],
+    [
+      "My issues",
+      "/issues/mine?tab=assigned",
+      "?tab=assigned",
+      "Refresh open lists when a watched project changes",
+    ],
+  ])("cancels a queued search on %s", async (_page, path, address, row) => {
+    const user = userEvent.setup();
+    const reads: (string | null)[] = [];
+
+    server.use(
+      http.get("*/api/v1/issues", ({ request }) => {
+        reads.push(new URL(request.url).searchParams.get("q"));
+      }),
+    );
+
+    const { router } = await renderApp(path);
+    await loaded(row);
+
+    const search = await screen.findByRole("searchbox", {
+      name: "Search issues",
+    });
+
+    await user.click(screen.getByRole("button", { name: "Filters" }));
+    await user.type(search, "queue{Enter}");
+    await waitFor(() => {
+      expect(reads.at(-1)).toBe("queue");
+      expect(screen.queryByText(row, { exact: true })).not.toBeInTheDocument();
+    });
+
+    const beforeClear = reads.length;
+    const clear = screen.getByRole("button", { name: "Clear filters" });
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+    try {
+      fireEvent.change(search, { target: { value: "queued draft" } });
+      expect(search).toHaveValue("queued draft");
+      fireEvent.click(clear);
+      expect(search).toHaveValue("");
+      await act(async () => vi.advanceTimersByTimeAsync(300));
+    } finally {
+      vi.useRealTimers();
+    }
+
+    await waitFor(() => {
+      expect(router.state.location.searchStr).toBe(address);
+      expect(search).toHaveValue("");
+    });
+    await loaded(row);
+    // The unfiltered query may be served from the cache.
+    expect(reads.slice(beforeClear).every((q) => q === null)).toBe(true);
   });
 });

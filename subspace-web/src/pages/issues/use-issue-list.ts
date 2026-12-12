@@ -4,17 +4,10 @@ import { useIssueList, useTrackers } from "@/integrations/issues/queries.ts";
 import { buildIssueList } from "./tree.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 
-import type { ParentRef } from "./tree.ts";
-import type {
-  IssueQuery,
-  IssueSummary,
-  WorkflowState,
-} from "@/integrations/issues/types.ts";
+import type { ParentRef, TreeOptions } from "./tree.ts";
+import type { IssueQuery, IssueSummary } from "@/integrations/issues/types.ts";
 
-export interface IssueListOptions {
-  readonly showSubIssues: boolean;
-  readonly groupBy: "state" | "stateType";
-  readonly states?: readonly WorkflowState[] | undefined;
+export interface IssueListOptions extends Omit<TreeOptions, "parents"> {
   /** Where to look for parents missing from the list; null for every project. */
   readonly trackerProject: string | null;
 }
@@ -63,14 +56,20 @@ export function useIssueListView(
     [trackers.data],
   );
 
-  const { showSubIssues, groupBy, states } = options;
+  const { showSubIssues, groupBy, states, openCompleted } = options;
 
   const model = useMemo(
     () =>
       items === undefined
         ? undefined
-        : buildIssueList(items, { showSubIssues, groupBy, states, parents }),
-    [items, showSubIssues, groupBy, states, parents],
+        : buildIssueList(items, {
+            showSubIssues,
+            groupBy,
+            states,
+            openCompleted,
+            parents,
+          }),
+    [items, showSubIssues, groupBy, states, openCompleted, parents],
   );
 
   return {

@@ -39,6 +39,7 @@ export function useProjectIssues(
     {
       showSubIssues: controls.subIssues,
       groupBy: "state",
+      openCompleted: view === "done",
       states: workflow.data,
       trackerProject: project?.key ?? null,
     },
