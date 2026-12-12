@@ -21,7 +21,7 @@ fn divergent_summary_phase_and_progress_previews_each_queue_a_reread() {
         }
         let full = member("first", "Full chart progress", 1);
         assert!(state.update(Roster::Present(Box::new(live)), 0));
-        let shown = state.shown(true).0.unwrap();
+        let shown = state.shown(true, Default::default()).0.unwrap();
         assert_eq!(shown.current_task(), full.current_task(), "{change}");
         assert!(state.begin().is_some(), "{change} changed");
     }
@@ -76,7 +76,7 @@ fn a_feed_revision_behind_the_reply_never_replaces_its_fetched_text() {
     let fetched = revision(&full, 3);
     state.finish(read, Ok(fetched.clone()));
 
-    let (shown, _, previews) = state.shown(true);
+    let (shown, _, previews) = state.shown(true, Default::default());
     assert_eq!(shown.unwrap().current_task(), fetched.current_task());
     assert!(!previews.fields(Some("chart")).contains(Field::Progress));
 }
@@ -96,7 +96,11 @@ fn a_newer_feed_can_return_to_the_request_start_text_and_status() {
     task.status = TaskStatus::Uncertain;
     state.finish(first, Ok(fetched.clone()));
     assert_eq!(
-        state.shown(true).0.unwrap().current_task(),
+        state
+            .shown(true, Default::default())
+            .0
+            .unwrap()
+            .current_task(),
         fetched.current_task()
     );
 
@@ -108,7 +112,7 @@ fn a_newer_feed_can_return_to_the_request_start_text_and_status() {
     assert!(state.begin().is_none());
     assert!(state.can_retry());
 
-    let (shown, note, marks) = state.shown(true);
+    let (shown, note, marks) = state.shown(true, Default::default());
     assert!(note.unwrap().contains("last available"));
     assert_eq!(shown.unwrap().current_task(), start.current_task());
     assert!(marks.fields(Some("chart")).contains(Field::Progress));
@@ -124,7 +128,7 @@ fn a_feed_known_newer_at_admission_still_wins_over_an_older_reply() {
     let read = state.begin().unwrap();
     state.finish(read, Ok(revision(&"z".repeat(2000), 2)));
 
-    let (shown, _, previews) = state.shown(true);
+    let (shown, _, previews) = state.shown(true, Default::default());
     assert_eq!(shown.unwrap().current_task(), feed.current_task());
     assert!(previews.fields(Some("chart")).contains(Field::Progress));
     assert!(
@@ -141,7 +145,7 @@ fn a_newer_roster_assignment_at_admission_wins_over_an_older_reply() {
     let read = state.begin().unwrap();
     state.finish(read, Ok(revision("Full text for the old task", 2)));
 
-    let (shown, _, previews) = state.shown(true);
+    let (shown, _, previews) = state.shown(true, Default::default());
     assert_eq!(shown.unwrap().current_task(), feed.current_task());
     assert!(previews.fields(Some("chart")).contains(Field::Progress));
     assert_eq!(state.begin(), None, "the roster has not changed");
@@ -167,7 +171,7 @@ fn roster_catch_up_keeps_full_successor_text_even_after_a_failed_reread() {
     preview.progress = progress_tail(&progress).into();
     assert!(state.update(present(feed), 0));
     let assert_full = |state: &DetailState| {
-        let (shown, _, previews) = state.shown(true);
+        let (shown, _, previews) = state.shown(true, Default::default());
         assert_eq!(shown.unwrap().current_task(), full.current_task());
         let marks = previews.fields(Some("chart"));
         assert!(Field::ALL.into_iter().all(|field| !marks.contains(field)));
@@ -190,13 +194,17 @@ fn an_intermediate_feed_revision_cannot_replace_a_fetched_successor() {
     fetched.contexts[0].current.as_mut().unwrap().id = "successor".into();
     state.finish(first, Ok(fetched.clone()));
     assert_eq!(
-        state.shown(true).0.unwrap().current_task(),
+        state
+            .shown(true, Default::default())
+            .0
+            .unwrap()
+            .current_task(),
         fetched.current_task()
     );
 
     let follow_up = state.begin().expect("intermediate update queued a read");
     state.finish(follow_up, Err(Error::InvalidResponse));
-    let (shown, _, marks) = state.shown(true);
+    let (shown, _, marks) = state.shown(true, Default::default());
     assert_eq!(shown.unwrap().current_task(), fetched.current_task());
     assert!(!marks.fields(Some("chart")).contains(Field::Progress));
 }
@@ -215,7 +223,7 @@ fn missing_timestamps_do_not_make_either_assignment_newer() {
         task.updated_at = fetched_at;
         state.finish(first, Ok(fetched));
 
-        let shown = state.shown(true).0.unwrap();
+        let shown = state.shown(true, Default::default()).0.unwrap();
         assert_eq!(shown.current_task(), feed.current_task());
     }
 }
@@ -227,7 +235,7 @@ fn a_new_tail_is_partial_until_the_full_revision_arrives_even_after_a_failure() 
     let mut state = DetailState::new(present(revision(progress_tail(&full), 1)), 0);
     let marked = |state: &DetailState| {
         state
-            .shown(true)
+            .shown(true, Default::default())
             .2
             .fields(Some("chart"))
             .contains(Field::Progress)
@@ -245,7 +253,13 @@ fn a_new_tail_is_partial_until_the_full_revision_arrives_even_after_a_failure() 
     assert!(marked(&state), "no splicing or unmarked replacement");
     let read = state.begin().unwrap();
     state.finish(read, Err(Error::Unreachable));
-    assert!(state.shown(true).1.unwrap().contains("last available"));
+    assert!(
+        state
+            .shown(true, Default::default())
+            .1
+            .unwrap()
+            .contains("last available")
+    );
     assert!(marked(&state));
     assert_progress(&state, progress_tail(&next));
     state.probe();
@@ -253,7 +267,7 @@ fn a_new_tail_is_partial_until_the_full_revision_arrives_even_after_a_failure() 
     state.finish(read, Ok(revision(&next, 2)));
     assert_progress(&state, &next);
     assert!(!marked(&state));
-    assert!(state.shown(true).1.is_none());
+    assert!(state.shown(true, Default::default()).1.is_none());
 }
 
 #[test]
@@ -273,7 +287,11 @@ fn capped_heads_do_not_replace_or_rearm_fetched_summary_and_phase() {
     task.phase = phase;
     assert!(state.update(present(bounded), 0));
     assert_eq!(
-        state.shown(true).0.unwrap().current_task(),
+        state
+            .shown(true, Default::default())
+            .0
+            .unwrap()
+            .current_task(),
         detail.current_task()
     );
     assert_eq!(state.begin(), None);

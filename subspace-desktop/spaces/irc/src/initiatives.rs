@@ -121,7 +121,7 @@ impl InitiativeIrc {
             match fleet {
                 Some(fleet) if !fleet.name.is_empty() => {
                     format!(
-                        "Add a connection to {} for fleet {}",
+                        "Add a connection to {} for {}",
                         endpoint.label(),
                         fleet.name
                     )
@@ -464,11 +464,11 @@ impl InitiativeIrc {
 /// lookup is retried by the catalogue; a fleet without a server is not.
 fn unresolved_fleet(fleet: Option<&Fleet>) -> String {
     match fleet {
-        None => "Fleet server unavailable. Retrying…".into(),
+        None => "IRC server unavailable. Retrying…".into(),
         Some(fleet) if !fleet.name.is_empty() => {
-            format!("Fleet {} names no IRC server", fleet.name)
+            format!("{} names no IRC server", fleet.name)
         }
-        Some(_) => "The initiative's fleet names no IRC server".into(),
+        Some(_) => "The initiative names no IRC server".into(),
     }
 }
 

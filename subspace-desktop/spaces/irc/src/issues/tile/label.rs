@@ -1,9 +1,11 @@
 //! Accessible names reflect the supplied facts, including checks and activity.
 use super::facts::{open_prs, owner, priority, rank};
 use subspace_framework::contracts::issues::IssueSummary;
+use subspace_framework::dashboard::avatar::FleetUniverse;
 pub(in crate::issues) fn label(
     summary: &IssueSummary,
     now: chrono::DateTime<chrono::Utc>,
+    universe: FleetUniverse,
 ) -> String {
     let mut facts = vec![summary.state.name.clone()];
     if summary.ready_for_agents() == Some(true) {
@@ -19,7 +21,7 @@ pub(in crate::issues) fn label(
         facts.push(format!("{} priority", priority.to_lowercase()));
     }
     if let Some(name) = &summary.assignee {
-        let rank = rank(summary)
+        let rank = rank(summary, universe)
             .map(|rank| format!("{rank} "))
             .unwrap_or_default();
         facts.push(format!("assigned to {rank}{name}"));

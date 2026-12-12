@@ -4,6 +4,7 @@
 // one notification every five seconds; alerts that arrive faster are merged.
 
 import { allCrew } from "./model.js";
+import { lower, wordsFor } from "./universe.js";
 
 export const NOTIFY_SPACING_MS = 5200;
 /** Keys that left the fleet and are remembered, so a returning ship still alerts; the oldest go first. */
@@ -27,8 +28,9 @@ export function alertSnapshot(fleet, ships) {
   return snapshot;
 }
 
-/** Alerts for keys that turned bad between two snapshots. */
-export function diffAlerts(previous, next) {
+/** Alerts for keys that turned bad between two snapshots, in `universe`'s words. */
+export function diffAlerts(previous, next, universe = "space") {
+  const crew = lower(wordsFor(universe).crew);
   const alerts = [];
   for (const [key, now] of next) {
     const before = previous.get(key);
@@ -37,7 +39,7 @@ export function diffAlerts(previous, next) {
       alerts.push({
         key,
         title: `${now.name} is unavailable`,
-        body: now.error ? `Fleet Console cannot read its crew: ${now.error}` : "Fleet Console cannot read its crew.",
+        body: now.error ? `Fleet Console cannot read its ${crew}: ${now.error}` : `Fleet Console cannot read its ${crew}.`,
       });
     } else if (key.startsWith("crew:") && !before.uncertain && now.uncertain) {
       alerts.push({
@@ -52,11 +54,11 @@ export function diffAlerts(previous, next) {
 
 const clip = (text, max) => (text.length <= max ? text : `${text.slice(0, max - 1)}…`);
 
-/** Merge several alerts into one notification. */
-export function mergeAlerts(alerts) {
+/** Merge several alerts into one notification, in `universe`'s words. */
+export function mergeAlerts(alerts, universe = "space") {
   if (alerts.length === 1) return { title: clip(alerts[0].title, 100), body: clip(alerts[0].body, 500) };
   return {
-    title: clip(`${alerts.length} fleet alerts`, 100),
+    title: clip(`${alerts.length} ${lower(wordsFor(universe).fleet)} alerts`, 100),
     body: clip(alerts.map((alert) => alert.title).join(" · "), 500),
   };
 }
@@ -64,8 +66,9 @@ export function mergeAlerts(alerts) {
 /**
  * Sends merged alerts no faster than one per NOTIFY_SPACING_MS.
  * `send({title, body})` returns a promise; failures are dropped quietly.
+ * `universe()` names the fleet universe whose words a merged title uses.
  */
-export function createNotifier({ send, now = Date.now, setTimer = setTimeout }) {
+export function createNotifier({ send, now = Date.now, setTimer = setTimeout, universe = () => "space" }) {
   let pending = [];
   let lastSent = -Infinity;
   let timer = null;
@@ -73,7 +76,7 @@ export function createNotifier({ send, now = Date.now, setTimer = setTimeout }) 
   function flush() {
     timer = null;
     if (pending.length === 0) return;
-    const message = mergeAlerts(pending);
+    const message = mergeAlerts(pending, universe());
     pending = [];
     lastSent = now();
     Promise.resolve()
@@ -92,8 +95,8 @@ export function createNotifier({ send, now = Date.now, setTimer = setTimeout }) 
   };
 }
 
-/** Holds the baseline and turns state changes into notifier pushes. */
-export function createAlertWatcher(notifier) {
+/** Holds the baseline and turns state changes into notifier pushes, in the words of `universe()`. */
+export function createAlertWatcher(notifier, universe = () => "space") {
   let baseline = null;
   return {
     /** Call with each new state once the first full snapshot has arrived. */
@@ -103,7 +106,7 @@ export function createAlertWatcher(notifier) {
         baseline = snapshot;
         return [];
       }
-      const alerts = diffAlerts(baseline, snapshot);
+      const alerts = diffAlerts(baseline, snapshot, universe());
       // Keep keys that vanished, so a ship that disappears and returns broken still alerts,
       // but only the most recent MAX_VANISHED of them.
       const vanished = [...baseline].filter(([key]) => !snapshot.has(key)).slice(-MAX_VANISHED);

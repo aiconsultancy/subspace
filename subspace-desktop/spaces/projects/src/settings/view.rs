@@ -2,6 +2,7 @@ use gpui_kit::component::{Disableable as _, h_flex, v_flex};
 use gpui_kit::{Context, IntoElement, ParentElement as _, Render, Styled as _, Window, div};
 use subspace_api_client::signed_in_generation;
 use subspace_api_client::{Backend, backend};
+use subspace_framework::dashboard::avatar::FleetUniverse;
 use subspace_framework::dashboard::{
     Tokens,
     action::{Intent, action_button},
@@ -22,9 +23,9 @@ impl Render for ProjectsSettings {
         }
         let tokens = Tokens::current(cx);
         let owner = cx.entity().downgrade();
-        let mut labels = vec!["Projects", "Document types"];
+        let mut labels = vec!["Projects".to_owned(), "Document types".to_owned()];
         if self.checkouts_supported() || self.fleet_checkout.tab {
-            labels.push("Fleet checkout");
+            labels.push(super::fleet_checkout::CheckoutWords::new(FleetUniverse::current(cx)).tab);
         }
         let sections = segmented::control(
             "projects-settings-section",

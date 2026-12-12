@@ -65,3 +65,28 @@ test("Business uses engineering roles and a reusable panel transition", async ()
     assert.equal(frame.layers[0].transform.tx === 0, reduced);
   }
 });
+
+test("Business headings have even borders and no accent stripe", async () => {
+  const state = await loadedState();
+  const context = { ...state, universe: "business", W: 900, H: 600, now: NOW };
+  for (const selection of [production, set]) {
+    const items = buildTier(selection, context).items;
+    const stripes = items.filter((item) => item.k === "rrect" && item.w <= 6 && item.h >= 40);
+    assert.deepEqual(stripes, [], `no side stripe at level ${selection.level}`);
+  }
+});
+
+test("every universe has a lower-case noun and a counted crew", async () => {
+  const { counted, crewCount, lower, roleLabel, shipCount, wordsFor } = await import("../src/universe.js");
+  assert.equal(lower(wordsFor("space").fleet), "fleet");
+  assert.equal(lower(wordsFor("movies").fleets), "productions");
+  assert.equal(lower(wordsFor("business").fleet), "engineering group");
+  assert.equal(crewCount(1, "space"), "1 crew member");
+  assert.equal(crewCount(3, "space"), "3 crew");
+  assert.equal(crewCount(1, "movies"), "1 runner");
+  assert.equal(crewCount(2, "business"), "2 engineers");
+  assert.equal(shipCount(1, "business"), "1 team");
+  assert.equal(shipCount(5, "movies"), "5 sets");
+  assert.equal(counted(0, "Ship", "Ships"), "0 ships");
+  assert.equal(roleLabel("crew", "space"), "Agent", "an agent without a known role is an agent in every universe");
+});

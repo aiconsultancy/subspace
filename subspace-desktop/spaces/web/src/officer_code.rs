@@ -5,12 +5,12 @@ use std::collections::BTreeMap;
 use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::{AnyElement, Context, IntoElement as _, SharedString, Window};
 use subspace_framework::dashboard::action::{Intent, action_button, menu_button};
+use subspace_framework::dashboard::avatar::FleetUniverse;
 use subspace_framework::dashboard::workspace::Toolbar;
 use subspace_framework::dashboard::{PaletteCommand, anchored};
-use subspace_framework::lucide::IconName;
 use url::Url;
 
-use crate::{NativeSession, WebBoard, fleet_picker, fleet_sites};
+use crate::{NativeSession, WebBoard, fleet_picker, fleet_sites, fleet_words};
 
 #[derive(Default)]
 pub(crate) struct Officers {
@@ -117,10 +117,11 @@ fn fleet_menu(board: &WebBoard, cx: &mut Context<WebBoard>) -> Option<AnyElement
         .iter()
         .find(|choice| choice.id == selected)?;
     let active = choice.id;
+    let universe = FleetUniverse::current(cx);
     let button = menu_button(
         "officer-code-fleet",
-        IconName::Ship,
-        format!("Fleet: {}", choice.label),
+        universe.fleet_glyph(),
+        fleet_words::fleet_named(universe, &choice.label),
         false,
     );
     let owner = cx.weak_entity();
@@ -153,13 +154,15 @@ fn picker(board: &WebBoard, cx: &mut Context<WebBoard>) -> Option<AnyElement> {
     let (active, officer) = current(roster, board.officers.remembered.get(&fleet))?;
     let active = active.clone();
     let owner = cx.weak_entity();
+    let universe = FleetUniverse::current(cx);
+    let label = fleet_words::ship_named(universe, &officer.name);
     let button = action_button(
         "officer-code-officer",
         Intent::Neutral,
-        Some(IconName::Ship),
-        format!("Ship: {}", officer.name),
+        Some(universe.ship_glyph()),
+        label.clone(),
     )
-    .accessibility_label(format!("Ship: {}", officer.name))
+    .accessibility_label(label)
     .dropdown_caret(true);
     Some(
         anchored::dropdown_menu(button, move |menu, window, cx| {
@@ -189,6 +192,7 @@ pub(crate) fn commands(board: &WebBoard, cx: &Context<WebBoard>) -> Vec<PaletteC
         return Vec::new();
     };
     let owner = cx.weak_entity();
+    let universe = FleetUniverse::current(cx);
     let fleets = board
         .officers
         .fleets
@@ -197,7 +201,7 @@ pub(crate) fn commands(board: &WebBoard, cx: &Context<WebBoard>) -> Vec<PaletteC
         .map(|FleetChoice { id, label }| {
             let (owner, id) = (owner.clone(), *id);
             PaletteCommand::callback(
-                format!("Switch OpenCode to fleet {label}"),
+                fleet_words::switch_to(universe, Some("OpenCode"), label),
                 move |window, cx| {
                     let _ = owner.update(cx, |board, cx| {
                         board.select_officer_fleet(id, window, cx);

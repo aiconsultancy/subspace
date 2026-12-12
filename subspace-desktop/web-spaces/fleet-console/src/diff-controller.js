@@ -12,6 +12,7 @@
 
 import { createDiffWatcher } from "./diff.js";
 import { createDiffPanel } from "./diff-view.js";
+import { lower, wordsFor } from "./universe.js";
 
 /**
  * @param {object} options
@@ -30,6 +31,7 @@ import { createDiffPanel } from "./diff-view.js";
  * @param {(id: number) => void} [options.cancelFrame]
  * @param {typeof createDiffWatcher} [options.createWatcher]
  * @param {typeof createDiffPanel} [options.createPanel]
+ * @param {() => string} [options.universe]  the fleet universe, for the view's words
  * @param {ReturnType<import("./budget.js").createBudget>|null} [options.budget]  the console's budget, shared
  *   with the Activity view (SUB decision 75c3ed93 §3); each view has its own scope of it. A view of its own when null.
  */
@@ -47,6 +49,7 @@ export function createDiffController({
   createWatcher = createDiffWatcher,
   createPanel = createDiffPanel,
   budget = null,
+  universe = () => "space",
 }) {
   /** The open view: {ship, member, project, name, handle, watcher, panel}, or null. */
   let view = null;
@@ -68,7 +71,7 @@ export function createDiffController({
   function draw() {
     cancel();
     if (!view) return;
-    view.panel.update(view.watcher.view, { name: view.name });
+    view.panel.update(view.watcher.view, { name: view.name, universe: universe() });
   }
 
   /** Pass the checkout's live fingerprint, from the `ship` event, to the view. */
@@ -110,11 +113,11 @@ export function createDiffController({
         if (view !== owner) return;
         owner.handle = null;
         close(true);
-        toast("Diff closed: the fleet's address or token changed.");
+        toast(`Diff closed: the ${lower(wordsFor(universe()).fleet)}'s address or token changed.`);
       },
     });
     if (!owner.handle) {
-      toast("Diffs need the fleet's token.");
+      toast(`Diffs need the ${lower(wordsFor(universe()).fleet)}'s token.`);
       return false;
     }
     owner.watcher = createWatcher({

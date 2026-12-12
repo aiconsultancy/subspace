@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 use subspace_api_client::model::{DecisionDetail, DecisionSummary};
 use subspace_framework::core::text::safe_url;
-use subspace_framework::dashboard::avatar::FleetUniverse;
+use subspace_framework::dashboard::avatar::{AgentIcons, FleetUniverse};
 use subspace_framework::dashboard::{
     Tokens,
     action::{Intent, action_button},
@@ -78,7 +78,7 @@ pub(super) fn provenance(
     detail: &DecisionDetail,
     scroll: &ScrollHandle,
     tokens: &Tokens,
-    universe: FleetUniverse,
+    (universe, icons): (FleetUniverse, AgentIcons),
 ) -> Div {
     let recorder = &detail.recorded_by;
     let agent = if recorder.kind == "agent" {
@@ -92,11 +92,7 @@ pub(super) fn provenance(
         " (inactive)"
     };
     section(tokens)
-        .child(fact(
-            Fact::new("Made by", words::maker(detail, universe)),
-            "decision",
-            tokens,
-        ))
+        .child(super::maker::made_by(detail, (universe, icons), tokens))
         .child(evidence(detail, scroll, tokens))
         .child(fact(
             Fact::new(

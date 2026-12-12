@@ -89,7 +89,7 @@ impl Settings {
                 anchored::select(&self.agent_icons.choice)
                     .id("agent-icons")
                     .accessibility_label("Icons"),
-            ).child(note(tokens, "How fleet agents' and ships' icons show in Spaces: as drawn, small beside their names, or off. Save applies this choice without a restart.")))
+            ).child(note(tokens, "How agents' icons show in Spaces: as drawn, small beside their names, or off. Save applies this choice without a restart.")))
             .child(note(tokens, help::APPEARANCE))
             .child(note(tokens, theme_directory_note(cx)));
         page_frame(

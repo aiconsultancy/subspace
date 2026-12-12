@@ -17,7 +17,9 @@ use gpui_kit::{
 use subspace_api_client::decision_writes::DecisionReview;
 use subspace_api_client::model::DecisionDetail;
 use subspace_framework::dashboard::action::{Intent, action_button};
-use subspace_framework::dashboard::avatar::FleetUniverse;
+use subspace_framework::dashboard::avatar::{
+    self, AgentIcons, AgentRank as AvatarRank, FleetUniverse,
+};
 use subspace_framework::dashboard::row_menu::MenuChat;
 use subspace_framework::dashboard::{Tokens, feedback, rich, truncated, workspace};
 use subspace_framework::lucide::IconName;
@@ -79,7 +81,7 @@ fn note(tokens: &Tokens, id: &'static str, message: &'static str) -> AnyElement 
 fn peek_body(peek: &Peek, tokens: &Tokens, cx: &mut Context<Decisions>) -> Vec<AnyElement> {
     let mut parts = vec![
         head(peek, tokens),
-        fact_section("Properties", &peek.facts, "peek", cx),
+        fact_section(("Properties", &peek.facts, "peek"), peek.maker.clone(), cx),
     ];
     parts.extend(relation_parts(&peek.relations, Evidenced::Yes, tokens, cx));
     parts
@@ -107,7 +109,8 @@ fn page_body(
         FleetUniverse::current(cx),
     );
     let relations = peek::relations(detail);
-    let mut parts = vec![fact_section("Properties", &facts, "page", cx)];
+    let maker = words::maker_mark(detail, FleetUniverse::current(cx));
+    let mut parts = vec![fact_section(("Properties", &facts, "page"), maker, cx)];
     if this.history.snapshot().is_none()
         && let Some(version) = detail.version
     {
@@ -198,12 +201,20 @@ fn head(peek: &Peek, tokens: &Tokens) -> AnyElement {
 
 /// A titled section of labelled facts. Each fact is named "label: value"
 /// for assistive technology.
+/// The facts under `title`, each its label and value; the `Made by` value
+/// leads with the maker's role mark, when it has one, under the Icons
+/// setting.
 fn fact_section(
-    title: &'static str,
-    facts: &[(&'static str, String)],
-    scope: &'static str,
+    (title, facts, scope): (&'static str, &[(&'static str, String)], &'static str),
+    maker: Option<(AvatarRank, String)>,
     cx: &mut Context<Decisions>,
 ) -> AnyElement {
+    let icons = AgentIcons::current(cx);
+    let mark = maker.and_then(|(rank, name)| {
+        let face = avatar::agent(format!("decisions-{scope}-maker"), rank, name).small();
+        avatar::agent_icon(face, icons)
+    });
+    let mut mark = mark;
     workspace::section(title, cx)
         .children(facts.iter().map(|(label, value)| {
             let text = rich::plain_text_with(
@@ -211,7 +222,21 @@ fn fact_section(
                 value,
                 MenuChat::Off,
             );
-            fact_line(label, value, text, cx)
+            let mark = if *label == peek::MADE_BY {
+                mark.take()
+            } else {
+                None
+            };
+            let shown = match mark {
+                Some(mark) => h_flex()
+                    .min_w_0()
+                    .gap_1()
+                    .child(mark)
+                    .child(text)
+                    .into_any_element(),
+                None => text.into_any_element(),
+            };
+            fact_line(label, value, shown, cx)
         }))
         .into_any_element()
 }

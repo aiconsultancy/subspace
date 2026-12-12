@@ -60,6 +60,22 @@ pub(crate) fn rank(rank: Option<AgentRank>, universe: FleetUniverse) -> Option<&
     avatar_rank(rank).map(|rank| rank.title_in(universe))
 }
 
+/// The role mark beside an agent maker's name in `universe`, with the name
+/// it speaks: none for a person, nor for crew in Space, where crew read as
+/// people.
+pub(crate) fn maker_mark(
+    item: &DecisionListItem,
+    universe: FleetUniverse,
+) -> Option<(AvatarRank, String)> {
+    if item.made_by_type != DecisionMakerType::Agent {
+        return None;
+    }
+    let rank = avatar_rank(item.made_by_agent_rank)
+        .filter(|rank| *rank != AvatarRank::Crew || universe != FleetUniverse::Space)?;
+    let name = item.made_by_agent_name.as_deref().unwrap_or("An agent");
+    Some((rank, name.to_owned()))
+}
+
 fn avatar_rank(rank: Option<AgentRank>) -> Option<AvatarRank> {
     match rank? {
         AgentRank::RearAdmiral => Some(AvatarRank::RearAdmiral),

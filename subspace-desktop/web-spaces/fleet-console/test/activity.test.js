@@ -265,7 +265,7 @@ test("watcher: 404 reads as unavailable, collected false as not collected", asyn
   other.start();
   await settle();
   assert.equal(other.view.agent.collected, false);
-  assert.ok(mount(headerTree(other.view, { name: "Example", role: "captain", live: true }), fakeDoc).textContent.includes("This officer's backend isn't collected yet."));
+  assert.ok(mount(headerTree(other.view, { name: "Example", role: "captain", live: true }), fakeDoc).textContent.includes("This agent's backend isn't collected yet."));
 
   const failed = createActivityWatcher({ client: fakeActivityClient([new HttpError(500)]), agent: "example-captain", awaitStream: false });
   failed.start();

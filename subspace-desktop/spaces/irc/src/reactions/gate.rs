@@ -51,7 +51,7 @@ pub(crate) const SERVER: &str = "Reactions are sent in conversations, not to the
 
 /// Why nothing is sent in private while the initiatives are not known.
 pub(crate) const ROSTER_LOADING: &str =
-    "Reactions in private wait until Subspace knows who the fleet agents are.";
+    "Reactions in private wait until Subspace knows who the agents are.";
 
 /// Whether `reaction`, added (`add`) or taken back, may be sent in the
 /// conversation `target`, asked for `via`.
@@ -156,7 +156,7 @@ mod tests {
         ] {
             assert!(matches!(
                 gate((&agent, &roster), reaction, add, Via::Ordinary),
-                Gate::Refuse(words) if words.contains("fleet agent")
+                Gate::Refuse(words) if words.contains("is an agent")
             ));
         }
         let person = Target::Query("mira".into());

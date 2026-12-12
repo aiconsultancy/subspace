@@ -1,3 +1,7 @@
+// Each universe's nouns, capitalised as they start a label. One line per
+// universe, so renaming a word is a one-line change; the desktop keeps the
+// same words in the Framework's FleetUniverse (avatar/universe.rs). `runner`
+// is one crew member and `crew` the whole crew, or several of them.
 const SPACE = Object.freeze({
   fleet: "Fleet", fleets: "Fleets", ship: "Ship", ships: "Ships", crew: "Crew",
   busy: "Crew busy", runner: "Crew member", captain: "Captain", admiral: "Rear admiral",
@@ -19,13 +23,25 @@ export function wordsFor(universe) {
 }
 
 export const isSpace = (universe) => wordsFor(universe) === SPACE;
+
+/** A noun as it reads inside a sentence: "Engineering group" -> "engineering group". */
+export const lower = (word) => word.charAt(0).toLowerCase() + word.slice(1);
+
+/** A count and its noun inside a sentence: "1 set", "3 sets". */
+export const counted = (count, one, many) => `${count} ${lower(count === 1 ? one : many)}`;
+
+/** `count` crew members inside a sentence: "1 runner", "3 runners", "1 crew member", "3 crew". */
+export const crewCount = (count, universe) => counted(count, wordsFor(universe).runner, wordsFor(universe).crew);
+
+/** `count` ships inside a sentence: "1 ship", "3 teams". */
+export const shipCount = (count, universe) => counted(count, wordsFor(universe).ship, wordsFor(universe).ships);
 export const universeKey = (universe) => isSpace(universe) ? "space" : universe;
 
 export function roleLabel(role, universe) {
   const words = wordsFor(universe);
   if (role === "rear_admiral") return words.admiral;
   if (role === "captain") return words.captain;
-  return isSpace(universe) ? "Officer" : "Agent";
+  return "Agent";
 }
 
 // A common 24px line drawing for the inspector and the stage.

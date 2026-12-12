@@ -70,9 +70,12 @@ pub(super) fn load(
     window: &mut Window,
     cx: &mut Context<Settings>,
 ) -> Vec<Draft> {
-    boards
+    let fields: Vec<_> = boards
         .iter()
-        .filter_map(|board| Some((board.id, board.fields.as_ref()?()?)))
+        .filter_map(|board| Some((board.id, board.fields.as_ref()?(cx)?)))
+        .collect();
+    fields
+        .into_iter()
         .map(|(id, fields)| draft(id, &fields, file, window, cx))
         .collect()
 }

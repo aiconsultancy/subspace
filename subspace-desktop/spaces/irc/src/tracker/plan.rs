@@ -7,6 +7,8 @@
 use std::collections::HashMap;
 
 pub(crate) use super::check::check;
+use subspace_framework::dashboard::avatar::{AgentRank, FleetUniverse};
+
 use super::parse::{Name, Typed};
 use crate::markup::IssueKeys;
 
@@ -63,6 +65,15 @@ pub(crate) struct Facts {
     /// The tracker the Issues scope names (its profile and API origin),
     /// which a run row is bound to.
     pub tracker: Option<(String, String)>,
+    /// The words for the fleet, its ships and their roles.
+    pub universe: FleetUniverse,
+}
+
+/// The note beside the ship's captain among whom to assign: *This ship's
+/// captain*, *This set's actor*.
+pub(crate) fn captain_note(universe: FleetUniverse) -> String {
+    let ship = universe.ship().one_lower;
+    format!("This {ship}'s {}", AgentRank::Captain.title_in(universe))
 }
 
 impl Facts {
@@ -218,8 +229,9 @@ fn assignee(issue: &str, rest: &str, facts: &Facts) -> Result<Who, String> {
     }
     agent(&facts.agents, name).cloned().map(Who::Agent).ok_or_else(|| {
         format!(
-            "{} isn't one of this fleet's agents. Channels assigns to an agent or to you; assign anyone else in Issues.",
-            clip(name, TITLE_CHARS)
+            "{} isn't one of this {}'s agents. Channels assigns to an agent or to you; assign anyone else in Issues.",
+            clip(name, TITLE_CHARS),
+            facts.universe.fleet().one_lower
         )
     })
 }

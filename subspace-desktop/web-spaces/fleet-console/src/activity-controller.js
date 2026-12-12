@@ -13,6 +13,7 @@
 
 import { createActivityWatcher } from "./activity.js";
 import { createActivityPanel } from "./activity-view.js";
+import { lower, wordsFor } from "./universe.js";
 
 /**
  * @param {object} options
@@ -106,12 +107,12 @@ export function createActivityController({
         if (!mine()) return;
         owner.handle = null;
         close(true);
-        toast("Activity closed: the fleet's address or token changed.");
+        toast(`Activity closed: the ${lower(wordsFor(universe()).fleet)}'s address or token changed.`);
       },
     });
     if (!owner.handle) {
       owner.handle = null;
-      toast("Activity needs the fleet's token.");
+      toast(`Activity needs the ${lower(wordsFor(universe()).fleet)}'s token.`);
       return false;
     }
     owner.watcher = createWatcher({

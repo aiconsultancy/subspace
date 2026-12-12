@@ -22,7 +22,7 @@ pub use external::{ExternalAvatar, external};
 pub(crate) use icons::initialize as initialize_icons;
 pub use icons::{AgentIcons, DEFAULT_AGENT_ICONS, PREFERENCE_KEY as AGENT_ICONS_KEY};
 
-pub use universe::{FLEET_UNIVERSE_KEY, FleetUniverse};
+pub use universe::{FLEET_UNIVERSE_KEY, FleetUniverse, Noun};
 
 const AVATAR_SIZE_PX: f32 = 24.0;
 /// A message sender's avatar: Kit's avatar sizes are pixel tiers, and 24 px

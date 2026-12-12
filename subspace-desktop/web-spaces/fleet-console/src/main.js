@@ -29,7 +29,7 @@ import { createAlertWatcher, createNotifier, createWatcherSet } from "./alerts.j
 import { coalesce } from "./coalesce.js";
 import { crewContext, describeLandscape, describeTier } from "./effects.js";
 import { createChrome } from "./chrome.js";
-import { isSpace, universeKey } from "./universe.js";
+import { isSpace, lower, universeKey, wordsFor } from "./universe.js";
 import { bindStage } from "./stage-input.js";
 import { crewPanel, fleetPanel, shipPanel, tooltip } from "./inspector.js";
 import { createInspectorView, selectionSignature, waitingPanel } from "./panel.js";
@@ -64,7 +64,8 @@ const app = {
   mode: null,
   reason: null,
   sample: true,
-  blocker: null,
+  /** Why fleets cannot be added here, in a universe's words, or null when they can. */
+  blocker: () => null,
   motionSetting: "Full",
   universe: universeKey(params.get("universe")),
   // The active fleet's reducer state and connection: the fleet you are inside.
@@ -274,7 +275,7 @@ function landscapeTotals() {
 
 const connectionDisplay = () => fleetConnectionDisplay({
   sample: app.sample, reason: app.reason, fleets: nav.state.sel.level === -1 ? fleetsView() : null,
-  active: activeFleet(), connection: app.connection, now: Date.now(),
+  active: activeFleet(), connection: app.connection, now: Date.now(), universe: app.universe,
 });
 
 function updateConnection() {
@@ -287,7 +288,7 @@ const form = createFleetForm({
   bridge: () => app.bridge,
   store,
   entries: () => (app.manager?.sample ? [] : (app.manager?.list() ?? []).map((fleet) => fleet.entry)),
-  blocker: () => app.blocker,
+  blocker: () => app.blocker(app.universe),
   universe: () => app.universe,
   readFleet: (endpoint, token, signal) => createApiClient({ endpoint, token, fetch: globalThis.fetch.bind(globalThis) }).fleet(signal),
   onChanged: async (change) => {
@@ -352,12 +353,12 @@ function totalBadge() {
   return total > 0 ? String(Math.min(total, 9999)) : null;
 }
 
-const notifier = createNotifier({ send: (message) => app.bridge.notify(message) });
+const notifier = createNotifier({ send: (message) => app.bridge.notify(message), universe: () => app.universe });
 /** One alert watcher per fleet and address, naming the fleet when there are several. */
 const watchers = createWatcherSet((fleet) =>
   createAlertWatcher({
     push: (alerts) => notifier.push(landscape() ? alerts.map((alert) => ({ ...alert, title: `${fleetName(app.manager.get(fleet.id)?.entry, app.manager.get(fleet.id)?.state.fleet)}: ${alert.title}` })) : alerts),
-  }),
+  }, () => app.universe),
 );
 
 function fleetComplete(state) {
@@ -386,7 +387,7 @@ function stateFor(selection) {
   const fleet = app.manager?.get(selection.fleet ?? app.manager.active);
   if (!fleet) return null;
   const active = fleet.id === app.manager.active;
-  const description = describeConnection(fleet.connection, { endpoint: fleet.entry.endpoint, now: Date.now() });
+  const description = describeConnection(fleet.connection, { endpoint: fleet.entry.endpoint, now: Date.now(), universe: app.universe });
   return {
     fleet: fleet.state.fleet,
     ships: selection.level === 2
@@ -395,7 +396,7 @@ function stateFor(selection) {
     unavailableSince: fleet.state.unavailableSince,
     name: fleetName(fleet.entry, fleet.state.fleet),
     active,
-    emptyMessage: fleet.connection.reason === "no-token" ? tokenProblem(fleet.entry.problem, fleet.entry.origin).title : description.banner ? description.banner.title : "Connecting to Stargate…",
+    emptyMessage: fleet.connection.reason === "no-token" ? tokenProblem(fleet.entry.problem, fleet.entry.origin, app.universe).title : description.banner ? description.banner.title : "Connecting to Stargate…",
     emptyDetail: `Stargate API · ${fleet.entry.endpoint}`,
   };
 }
@@ -687,7 +688,7 @@ let inspectorTimer = 0;
 function panelHtml(sel) {
   if (!app.manager) return waitingPanel(connectionDisplay(), "", app.universe);
   const total = app.manager.list().length;
-  if (sel.level === -1) return landscapePanel({ fleets: fleetsView(), sample: app.sample, blocker: app.blocker, universe: app.universe });
+  if (sel.level === -1) return landscapePanel({ fleets: fleetsView(), sample: app.sample, blocker: app.blocker(app.universe), universe: app.universe });
   const fleet = activeFleet();
   if (!fleet) return waitingPanel(connectionDisplay(), "", app.universe);
   const section = { fleet, total, sample: app.sample, confirming: app.confirmRemove === fleet.id, now: Date.now(), universe: app.universe };
@@ -755,6 +756,7 @@ const diff = createDiffController({
   announce: (words) => chrome.announce(words),
   onOpening: () => activity.close(false),
   onClosed: (restore) => restore && renderInspector(true),
+  universe: () => app.universe,
 });
 
 function markInspector() {
@@ -807,7 +809,7 @@ function shareContext() {
 
 function openIssue(id) {
   if (app.sample) {
-    chrome.toast(`Sample data. With a live fleet this opens ${id} in Issues.`);
+    chrome.toast(`Sample data. With a live ${lower(wordsFor(app.universe).fleet)} this opens ${id} in Issues.`);
     return;
   }
   app.bridge.issues.open(id);
@@ -835,9 +837,10 @@ async function readConfig(retry = false) {
   const settings = allowed.settings ? ((await bridge.settings()) ?? {}) : {};
   const secrets = allowed.secrets ? ((await bridge.secrets()) ?? {}) : {};
   const api = allowed.secrets && capabilities.fleets ? ((await bridge.fleets(retry)) ?? []) : [];
-  app.blocker = api.some((fleet) => fleet.headscale)
-    ? "Fleet access is provided through Settings › Fleets."
-    : addBlocker({ present: bridge.present, capabilities, allowed });
+  const headscale = api.some((fleet) => fleet.headscale);
+  app.blocker = (universe) => headscale
+    ? `${wordsFor(universe).fleet} access is provided through Settings › ${wordsFor(universe).fleets}.`
+    : addBlocker({ present: bridge.present, capabilities, allowed, universe });
   return resolveFleets({ present: bridge.present, allowed, capabilities, settings, secrets, list: store.load(), api, normalizeEndpoint });
 }
 

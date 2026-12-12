@@ -190,7 +190,7 @@ fn an_unresolved_fleet_keeps_autojoin_off_until_its_lookup_succeeds(cx: &mut Tes
         assert!(!hub.initiatives.selected_for_runtime());
         assert_eq!(
             hub.missing_initiative_network().as_deref(),
-            Some("Fleet server unavailable. Retrying…")
+            Some("IRC server unavailable. Retrying…")
         );
     });
     catalog.read_with(cx, |catalog, _| {

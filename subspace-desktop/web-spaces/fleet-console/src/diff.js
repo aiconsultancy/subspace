@@ -52,7 +52,7 @@ export const PREVIEW_MAX_PAGES = 16;
 export const PREVIEW_MAX_PIXELS = 4096;
 
 export const DIFF_MESSAGES = {
-  unavailable: "Diff not available. The gateway may be older than crew diffs, or this crew member has no checkout for this project.",
+  unavailable: "Diff not available. The gateway may be too old to serve diffs, or this agent has no checkout for this project.",
   missing: "This file is no longer available. Refresh the diff.",
   stale: "The checkout changed while loading. Refresh to try again.",
   malformed: "Stargate refused the request as malformed (400).",

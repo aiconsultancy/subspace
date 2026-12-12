@@ -135,20 +135,20 @@ impl FleetState {
     pub fn help(&self) -> Option<&'static str> {
         match self {
             Self::NotConfigured => Some(
-                "The Subspace API records no Fleet API address for this fleet. Ask its administrator to add one.",
+                "The Subspace API records no Fleet API address here. Ask its administrator to add one.",
             ),
             Self::InvalidAddress => Some(
                 "The recorded address is not HTTPS, or HTTP on this computer, so no token is sent to it.",
             ),
-            Self::NoToken => Some("Paste the fleet's Fleet API token and save it."),
+            Self::NoToken => Some("Paste the Fleet API token and save it."),
             Self::AddressChanged { .. } => Some(
-                "The fleet's address changed since its token was saved. A saved token is only sent to the address it was saved for: check the new address, then paste the token again.",
+                "The Fleet API address changed since its token was saved. A saved token is only sent to the address it was saved for: check the new address, then paste the token again.",
             ),
             Self::StoreUnavailable => {
                 Some("Subspace could not read its secret store. Unlock your system keychain.")
             }
             Self::ClearFailed => Some(
-                "Subspace could not remove this fleet's token from your keychain, so it is not being used. Clear it again, or save a new token. Until then your keychain may still hold it the next time Subspace starts.",
+                "Subspace could not remove this token from your keychain, so it is not being used. Clear it again, or save a new token. Until then your keychain may still hold it the next time Subspace starts.",
             ),
             Self::Followed(link) => link.help(),
             Self::Checking | Self::Ready => None,

@@ -1,0 +1,19 @@
+{
+  "title": "Channels in the Movies universe",
+  "description": "Studio and sets in the navigator; the Set tab and its runners in the inspector.",
+  "background": "#212730",
+  "crop": [
+    0,
+    30,
+    1440,
+    400
+  ],
+  "panels": [
+    {
+      "image": "channels-movies-before.png"
+    },
+    {
+      "image": "channels-movies-after.png"
+    }
+  ]
+}

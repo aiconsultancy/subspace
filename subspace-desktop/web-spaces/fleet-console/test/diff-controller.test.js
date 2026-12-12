@@ -94,7 +94,7 @@ test("diff controller: opening shows the panel, reads the member's checkout and 
   assert.equal(watcher.started, 1);
   assert.deepEqual(watcher.observed, ["fp-1"]);
   assert.equal(watcher.startedAfter, 1, "the fingerprint already cached is observed before the first read starts");
-  assert.deepEqual(panel.updates.at(-1)[1], { name: "Starbuck" });
+  assert.deepEqual(panel.updates.at(-1)[1], { name: "Starbuck", universe: "space" });
   assert.equal(heading.focused, 1);
   assert.deepEqual(log.announced, ["Diff of subspace for Starbuck"]);
 });
@@ -188,7 +188,7 @@ test("diff controller: an unknown member opens under its ID with no fingerprint"
   const { controller, log } = controllerOver({ ships: {} });
   controller.open("galactica", "apollo", "subspace");
   assert.deepEqual(log.watchers[0].observed, [undefined]);
-  assert.deepEqual(log.panels[0].updates.at(-1)[1], { name: "apollo" });
+  assert.deepEqual(log.panels[0].updates.at(-1)[1], { name: "apollo", universe: "space" });
 });
 
 test("diff controller: main.js leaves the diff view's lifecycle to the controller", () => {

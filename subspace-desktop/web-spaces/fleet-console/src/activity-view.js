@@ -461,7 +461,7 @@ export function headerTree(view, officer) {
   if (view.status === "failed") messages.push(h("p", { class: "act-warn" }, "Could not read activity: ", txt(view.error)), tryAgain());
   if (view.status === "ready") {
     if (view.agent && !view.agent.collected) messages.push(h("p", { class: "act-warn" }, ACTIVITY_MESSAGES.notCollected));
-    else if (!view.turns.length) messages.push(h("p", { class: "act-note" }, "No turns yet. A turn appears when the officer's input is submitted."));
+    else if (!view.turns.length) messages.push(h("p", { class: "act-note" }, "No turns yet. A turn appears when the agent's input is submitted."));
     if (view.stale) messages.push(h("p", { class: "act-warn" }, "Could not refresh: ", txt(view.error), ". Showing the last activity read; newer changes appear once it is read again."), tryAgain());
     if (view.polling) messages.push(h("p", { class: "act-note" }, ACTIVITY_MESSAGES.polling));
     else if (!officer.live) messages.push(h("p", { class: "act-note" }, "Not live: the event stream is not connected, so this may be out of date."));

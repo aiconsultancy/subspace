@@ -8,6 +8,7 @@ use subspace_api_client::model::MemberInitiative;
 use subspace_client_irc::{
     BufferKey, ConnectionStatus, ListedChannel, NetworkConfig, NetworkId, Target,
 };
+use subspace_framework::dashboard::avatar::FleetUniverse;
 use subspace_framework::dashboard::{Glyph, Group, ItemSearch, Row, SearchDoc, Tone};
 
 use crate::fleet::{NO_ROSTER, Roster};
@@ -19,6 +20,7 @@ mod groups;
 mod sections;
 
 pub(crate) use activity::{Activity, Presence};
+pub(crate) use groups::SHIPS;
 
 /// Separates the parts of a row key; it cannot appear in a nick or channel.
 const SEPARATOR: char = '\u{1f}';
@@ -55,6 +57,8 @@ pub(crate) struct Layout {
     pub captions: HashMap<SharedString, Vec<(SharedString, &'static str)>>,
     /// Each network's name, for search.
     pub network_names: HashMap<NetworkId, SharedString>,
+    /// The words that name a fleet's own channels' rows.
+    universe: FleetUniverse,
 }
 
 impl Layout {
@@ -99,14 +103,31 @@ impl Layout {
     }
 }
 
-/// The fleet navigator and its destinations outside the fleet groups.
+/// The fleet navigator and its destinations outside the fleet groups, in
+/// the Space universe's words.
+#[cfg(test)]
 pub(crate) fn layout(
     state: &IrcState,
     rosters: &Rosters,
     lives: &Lives,
     configured: &[NetworkConfig],
 ) -> Layout {
-    let mut layout = Layout::default();
+    layout_in(state, rosters, lives, configured, FleetUniverse::Space)
+}
+
+/// The fleet navigator and its destinations outside the fleet groups, with
+/// a fleet's own channels named in `universe`'s words.
+pub(crate) fn layout_in(
+    state: &IrcState,
+    rosters: &Rosters,
+    lives: &Lives,
+    configured: &[NetworkConfig],
+    universe: FleetUniverse,
+) -> Layout {
+    let mut layout = Layout {
+        universe,
+        ..Layout::default()
+    };
     for network in state.networks() {
         let roster = roster_of(rosters, &network.id);
         let headquarters = configured.iter().any(|config| {
@@ -152,7 +173,7 @@ pub(crate) fn unjoined<'a>(state: &'a IrcState, network: &NetworkId) -> Vec<&'a 
 /// What `/` and the palette search: every buffer by its full name, under
 /// its group and its network, with its kind, so `#rust`, `libera carol` or
 /// `aurora lark` finds it, also once it moved into a fleet's group or
-/// `People`.
+/// `People`, and by the title the navigator shows it under.
 pub(crate) fn search(layout: &Layout) -> ItemSearch {
     let networks = &layout.network_names;
     ItemSearch::new(
@@ -174,13 +195,23 @@ pub(crate) fn search(layout: &Layout) -> ItemSearch {
                         .get(&row.key)
                         .or_else(|| layout.listed.get(&row.key))
                         .map_or_else(|| row.title.to_string(), |key| title(key).to_owned());
-                    let doc = SearchDoc::new(row.key.to_string(), name)
+                    let doc = SearchDoc::new(row.key.to_string(), searched(&row.title, name))
                         .parent(parent.clone())
                         .meta(kind_name(&row.key));
                     (doc, row.clone())
                 })
             }),
     )
+}
+
+/// A row's searched title: its IRC name, and the title the navigator shows
+/// when that is a different word, such as `studio` for `#aurora-starbase`.
+fn searched(shown: &str, name: String) -> String {
+    if name.to_lowercase().contains(&shown.to_lowercase()) {
+        name
+    } else {
+        format!("{name} {shown}")
+    }
 }
 
 /// A search document's parent: its group, and its network when the group

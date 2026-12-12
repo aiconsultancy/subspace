@@ -3,7 +3,7 @@ import { clamp, easeOut } from "../camera.js";
 import { crewView, labelOf, lookup, shipCounts, shipState, toneOf } from "../model.js";
 import { plural } from "../format.js";
 import { createList } from "./list.js";
-import { roleGlyph, wordsFor } from "../universe.js";
+import { crewCount, roleGlyph, wordsFor } from "../universe.js";
 
 const MARGIN = 28;
 const GAP = 10;
@@ -26,8 +26,7 @@ function heading(list, ctx, title) {
   const w = Math.max(1, ctx.W - 2 * MARGIN);
   if (ctx.universe === "business") {
     list.rrect(MARGIN, y, w, 62, 4, { fill: ["pane", 1], stroke: ["line", 1] });
-    list.rrect(MARGIN, y, 4, 62, 2, { fill: ["accent", 1] });
-    list.text(title, MARGIN + 18, y + 34, { size: 19, weight: 650, color: ["strong", 1], base: "middle", max: w - 42 });
+    list.text(title, MARGIN + 14, y + 34, { size: 19, weight: 650, color: ["strong", 1], base: "middle", max: w - 42 });
     return;
   }
   list.rrect(MARGIN, y, w, 62, 4, { fill: ["pane", 1], stroke: ["line", 1] });
@@ -94,7 +93,7 @@ function fleetRoster(list, ctx) {
   const cards = fleet.ships.map((ship) => {
     const detail = ctx.ships[ship.id];
     const counts = shipCounts(ship, detail);
-    const summary = ship.available ? `${counts.busy} of ${counts.people} ${words.crew.toLowerCase()} busy` : "Unavailable";
+    const summary = ship.available ? `${counts.busy} of ${crewCount(counts.people, ctx.universe)} busy` : "Unavailable";
     const lead = ship.captain.name === ship.name ? words.captain : ship.captain.name;
     return { title: ship.name, detail: `${lead} · ${summary}`, role: "captain", state: shipState(ship, detail), hit: { id: `ship:${ship.id}`, kind: "ship", ship: ship.id } };
   });

@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use gpui_kit::{Context, Window};
+use gpui_kit::{Context, SharedString, Window};
 
 use super::AgentsView;
 use crate::page::Page;
@@ -32,7 +32,7 @@ pub(super) enum State {
     },
     Connected(Page),
     KeyRequired,
-    Failed(&'static str),
+    Failed(SharedString),
 }
 
 #[derive(Clone, Copy)]
@@ -49,7 +49,7 @@ impl State {
                 started: Instant::now(),
                 attempt,
             },
-            Err(error) => Self::Failed(error),
+            Err(error) => Self::Failed(error.into()),
         }
     }
 
@@ -86,7 +86,7 @@ impl AgentsView {
                 State::open(Page::open_agentsview(connection, window, cx), attempt)
             }
             Ok(None) => State::Setup,
-            Err(error) => State::Failed(error),
+            Err(error) => State::Failed((*error).into()),
         };
         self.mirror = crate::mirror::Mirror::new();
         cx.notify();

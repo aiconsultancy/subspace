@@ -35,6 +35,21 @@ test("alerts fire when a crew task turns uncertain or a ship becomes unavailable
   assert.deepEqual(diffAlerts(before, before), []);
 });
 
+test("alerts name the crew and merge in the fleet universe's words", async () => {
+  const state = await loadedState();
+  const before = alertSnapshot(state.fleet, state.ships);
+  const fleet = structuredClone(state.fleet);
+  fleet.ships.find((ship) => ship.id === "defiant").available = false;
+  const after = alertSnapshot(fleet, state.ships);
+  assert.equal(diffAlerts(before, after)[0].body, "Fleet Console cannot read its crew.");
+  assert.equal(diffAlerts(before, after, "movies")[0].body, "Fleet Console cannot read its runners.");
+  assert.equal(diffAlerts(before, after, "business")[0].body, "Fleet Console cannot read its engineers.");
+  const two = [{ title: "A", body: "" }, { title: "B", body: "" }];
+  assert.equal(mergeAlerts(two).title, "2 fleet alerts");
+  assert.equal(mergeAlerts(two, "movies").title, "2 production alerts");
+  assert.equal(mergeAlerts(two, "business").title, "2 engineering group alerts");
+});
+
 test("the first snapshot is a silent baseline", async () => {
   const state = await loadedState();
   const pushed = [];

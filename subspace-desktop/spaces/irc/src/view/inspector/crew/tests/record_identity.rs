@@ -55,7 +55,7 @@ fn assert_formerly_omitted_project(checked_at: i64, has_pr: bool, branch: &str) 
         &held.contexts[1]
     };
     let assert_shown = |state: &DetailState| {
-        let (shown, _, previews) = state.shown(true);
+        let (shown, _, previews) = state.shown(true, Default::default());
         let shown = shown.unwrap();
         assert_eq!(shown.contexts[0].current, held.contexts[0].current);
         let shown_maps = &shown.contexts[1];
@@ -94,11 +94,17 @@ fn a_newer_checkout_can_return_to_the_branch_seen_at_admission() {
     git.branch = Some("soundings".into());
     git.checked_at = 2;
     assert!(state.update(Roster::Present(Box::new(intermediate)), 0));
-    assert_eq!(state.shown(true).0.unwrap().contexts, fetched.contexts);
+    assert_eq!(
+        state.shown(true, Default::default()).0.unwrap().contexts,
+        fetched.contexts
+    );
 
     admission.contexts[0].git.as_mut().unwrap().checked_at = 4;
     assert!(state.update(Roster::Present(Box::new(admission.clone())), 0));
-    assert_eq!(state.shown(true).0.unwrap().contexts, admission.contexts);
+    assert_eq!(
+        state.shown(true, Default::default()).0.unwrap().contexts,
+        admission.contexts
+    );
 }
 
 #[test]
@@ -124,7 +130,7 @@ fn pull_requests_with_the_same_number_in_different_repositories_do_not_mix() {
     roster.contexts[0].pull_request.as_mut().unwrap().checks = "running".into();
     let expected = roster.contexts[0].clone();
     assert!(state.update(Roster::Present(Box::new(roster)), 0));
-    let shown = state.shown(true).0.unwrap();
+    let shown = state.shown(true, Default::default()).0.unwrap();
     assert_eq!(shown.contexts[0].pull_request, expected.pull_request);
     assert!(shown.contexts[0].pull_request_known);
 }
@@ -152,7 +158,9 @@ fn a_new_base_keeps_the_counts_and_error_from_that_observation() {
     let expected = git.clone();
     assert!(state.update(Roster::Present(Box::new(roster)), 0));
     assert_eq!(
-        state.shown(true).0.unwrap().contexts[0].git.as_ref(),
+        state.shown(true, Default::default()).0.unwrap().contexts[0]
+            .git
+            .as_ref(),
         Some(&expected)
     );
 }
@@ -172,7 +180,7 @@ fn a_checkout_change_discards_the_full_detail_pull_request_and_lookup() {
     state.finish(read, Ok(full));
     roster.contexts[0].git.as_mut().unwrap().branch = Some("harbour".into());
     assert!(state.update(Roster::Present(Box::new(roster)), 0));
-    let shown = state.shown(true).0.unwrap();
+    let shown = state.shown(true, Default::default()).0.unwrap();
     assert!(shown.contexts[0].pull_request.is_none());
     assert!(!shown.contexts[0].pull_request_known);
 }
@@ -204,7 +212,7 @@ fn a_roster_update_keeps_pull_request_facts_together() {
     pr.checks = "none".into();
     state.finish(read, Ok(full));
     assert_eq!(
-        state.shown(true).0.unwrap().contexts[0]
+        state.shown(true, Default::default()).0.unwrap().contexts[0]
             .pull_request
             .as_ref()
             .unwrap()
@@ -219,7 +227,7 @@ fn a_roster_update_keeps_pull_request_facts_together() {
     let expected = pr.clone();
     assert!(state.update(Roster::Present(Box::new(roster)), 0));
     assert_eq!(
-        state.shown(true).0.unwrap().contexts[0]
+        state.shown(true, Default::default()).0.unwrap().contexts[0]
             .pull_request
             .as_ref(),
         Some(&expected)
@@ -250,7 +258,7 @@ fn a_roster_update_keeps_git_checkout_facts_together() {
         git.base = Some("origin/stable".into());
         state.finish(read, Ok(full));
         assert_eq!(
-            state.shown(true).0.unwrap().contexts[0]
+            state.shown(true, Default::default()).0.unwrap().contexts[0]
                 .git
                 .as_ref()
                 .unwrap()
@@ -266,7 +274,7 @@ fn a_roster_update_keeps_git_checkout_facts_together() {
         git.checked_at = 2;
         assert!(state.update(Roster::Present(Box::new(latest.clone())), 0));
         assert_eq!(
-            state.shown(true).0.unwrap().contexts[0].git,
+            state.shown(true, Default::default()).0.unwrap().contexts[0].git,
             latest.contexts[0].git,
             "{field}"
         );

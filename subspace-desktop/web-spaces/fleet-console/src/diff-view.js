@@ -11,6 +11,7 @@
 // and 1,000 lines (SUB decision 75c3ed93 §1); and the hex view 4 KiB at a
 // time. Each has First, Previous and Next, and Last where it is known.
 
+import { wordsFor } from "./universe.js";
 import { h, mount, txt } from "./activity-view.js";
 import { binarySides, DIFF_MESSAGES, DIFF_MODES, diffError, hexRows, HEX_WINDOW_BYTES, knownKind, knownStatus, PREVIEW_MAX_PIXELS, previewable } from "./diff.js";
 import { bytesOf, patchLines } from "./diff-parts.js";
@@ -62,7 +63,7 @@ export function headerTree(view, member) {
     "header",
     { class: "ihead act-ihead" },
     h("button", { class: "btn act-back", type: "button", "data-diff-close": "" }, "‹ Back"),
-    h("p", { class: "eyebrow" }, "Crew · Diff"),
+    h("p", { class: "eyebrow" }, `${wordsFor(member.universe).runner} · Diff`),
     h("h2", { tabindex: "-1" }, txt(member.name)),
     h("p", { class: "meta mono" }, txt(projectName(view.target)), view.diff?.branch ? [" · ", txt(view.diff.branch)] : null),
     h(
@@ -431,7 +432,7 @@ export function createDiffPanel({ doc, watcher, onClose, urls = globalThis.URL }
 
   function redraw() {
     const { view, member } = last;
-    const headerKey = JSON.stringify([view.status, view.mode, view.error?.message, view.banner, view.busy, view.diff?.fingerprint, view.diff?.computedAt, member.name]);
+    const headerKey = JSON.stringify([view.status, view.mode, view.error?.message, view.banner, view.busy, view.diff?.fingerprint, view.diff?.computedAt, member.name, member.universe]);
     if (headerKey !== keys.header) {
       replaceRegion(header, headerTree(view, member));
       keys.header = headerKey;

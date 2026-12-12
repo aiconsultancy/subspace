@@ -27,10 +27,10 @@ pub enum Error {
     /// 429 or 503, with the server's wait in whole seconds when it gave one.
     #[error("Stargate is busy. Subspace will try again.")]
     Busy(Option<u64>),
-    #[error("Stargate answered {0}. Check the fleet VM and Stargate's logs.")]
+    #[error("Stargate answered {0}. Check the Stargate VM and Stargate's logs.")]
     UnexpectedStatus(u16),
     #[error(
-        "Cannot reach this address. Check that the fleet VM is running and your private network is up."
+        "Cannot reach this address. Check that the Stargate VM is running and your private network is up."
     )]
     Unreachable,
     #[error("Stargate sent an invalid or oversized response.")]
