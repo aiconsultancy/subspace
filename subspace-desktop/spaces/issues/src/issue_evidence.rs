@@ -19,9 +19,7 @@ use std::{
     time::Instant,
 };
 
-use gpui_kit::{
-    AnyWindowHandle, AppContext as _, Context, FocusHandle, SharedString, Task, Window,
-};
+use gpui_kit::{AppContext as _, Context, FocusHandle, SharedString, Task};
 use subspace_api_client::{
     Backend, Error,
     hub::{HubSnapshot, HubStatus, IssueSnapshot, IssueStatus, ReadError, ScopeGeneration},
@@ -75,7 +73,6 @@ impl Drop for PendingRead {
 
 /// The scoped cache and outstanding work, retained across issue visits.
 pub(crate) struct EvidenceState {
-    window: AnyWindowHandle,
     cache: Cache,
     pending: Option<PendingRead>,
     writes: writes::IssueEvidenceWrites,
@@ -83,9 +80,8 @@ pub(crate) struct EvidenceState {
 }
 
 impl EvidenceState {
-    pub(crate) fn new<T>(window: &Window, cx: &mut Context<T>) -> Self {
+    pub(crate) fn new<T>(cx: &mut Context<T>) -> Self {
         Self {
-            window: window.window_handle(),
             cache: Cache::default(),
             pending: None,
             writes: writes::IssueEvidenceWrites::new(cx),
@@ -298,13 +294,10 @@ impl Issues {
         let pending = cx.background_spawn(async move {
             hub.call(|client| client.issue_evidence(&issue, || active.load(Ordering::Acquire)))
         });
-        let window = self.issue_evidence.window;
         let task = cx.spawn(async move |this, cx| {
             let result = pending.await;
-            _ = window.update(cx, |_, window, cx| {
-                _ = this.update(cx, |this, cx| {
-                    this.finish_issue_evidence(request, result, window, cx);
-                });
+            _ = this.update(cx, |this, cx| {
+                this.finish_issue_evidence(request, result, cx);
             });
         });
         self.issue_evidence.pending = Some(PendingRead {
@@ -327,7 +320,6 @@ impl Issues {
         &mut self,
         request: EvidenceRequest,
         result: Result<IssueEvidenceRead, Error>,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.issue_view.issue_evidence.key.as_ref() != Some(&request.key) {
@@ -341,7 +333,7 @@ impl Issues {
             && current.scope_epoch() == request.epoch
             && read_key(&current).as_ref() == Some(&request.key)
         {
-            self.apply_evidence_result(&request.key, result, window, cx);
+            self.apply_evidence_result(&request.key, result, cx);
         }
     }
 
@@ -362,7 +354,6 @@ impl Issues {
         &mut self,
         key: &ReadKey,
         result: Result<IssueEvidenceRead, Error>,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let supported = self.issue_evidence.cache.endpoint == Endpoint::Supported;
@@ -371,7 +362,7 @@ impl Issues {
                 let settled = self
                     .issue_evidence
                     .writes
-                    .follow_entries(&key.issue, &entries, window, cx);
+                    .follow_entries(&key.issue, &entries);
                 self.issue_evidence.cache.endpoint = Endpoint::Supported;
                 (
                     EvidenceNotice::None,
@@ -420,7 +411,11 @@ impl Issues {
         if changed {
             self.update_evidence_previews(cx);
         }
-        if changed || previous != notice || notice == EvidenceNotice::Failed {
+        if changed
+            || previous != notice
+            || notice == EvidenceNotice::Failed
+            || self.issue_evidence.writes.awaiting_conflict_refresh()
+        {
             cx.notify();
         }
     }

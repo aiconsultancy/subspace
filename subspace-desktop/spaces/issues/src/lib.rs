@@ -392,7 +392,7 @@ impl Dashboard for Issues {
     }
 
     fn modal(&self, cx: &App) -> Option<Modal> {
-        if self.blocking_modal().is_some() {
+        if self.issue_dialog().is_some() {
             return Some(Modal::Dialog);
         }
         (self.menu.is_some()
@@ -405,7 +405,7 @@ impl Dashboard for Issues {
     }
 
     fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dismiss_blocking_modal(window, cx) {
+        if self.dismiss_issue_dialog(window, cx) {
             return;
         }
         self.menu_anchors.dismiss(window, cx);

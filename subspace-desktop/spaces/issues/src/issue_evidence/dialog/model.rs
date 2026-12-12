@@ -1,5 +1,6 @@
 use gpui_kit::{
     App, AppContext as _, Context, Entity, FocusHandle, Window,
+    base::input::{InputBaseState, InputModeKind},
     component::input::{InputState, TextareaState},
 };
 use subspace_api_client::issue_evidence::{IssueEvidence, IssueEvidenceFields};
@@ -77,10 +78,7 @@ impl IssueEvidenceDialog {
         current: &IssueEvidence,
         window: &mut Window,
         cx: &mut Context<Issues>,
-    ) -> bool {
-        if self.phase != Submission::Conflict {
-            return false;
-        }
+    ) {
         match &mut self.form {
             IssueEvidenceForm::Edit {
                 draft,
@@ -97,11 +95,10 @@ impl IssueEvidenceDialog {
                 name.clone_from(&current.title);
                 *version = current.version;
             }
-            _ => return false,
+            _ => return,
         }
         self.phase = Submission::Ready;
         self.notice = Some("This evidence changed. Review your changes and try again.".into());
-        true
     }
 }
 
@@ -195,28 +192,28 @@ impl IssueEvidenceDraft {
         window: &mut Window,
         cx: &mut Context<Issues>,
     ) {
-        let mut refresh = |field: &Entity<InputState>, before: &str, after: &str| {
-            if before != after && field.read(cx).value().as_ref() == before {
-                field.update(cx, |input, cx| input.set_value(after, window, cx));
-            }
-        };
-        refresh(&self.title, basis.title(), latest.title());
-        refresh(
+        refresh_field(&self.title, basis.title(), latest.title(), window, cx);
+        refresh_field(
             &self.pull_request,
             basis.pull_request_url().unwrap_or_default(),
             latest.pull_request_url().unwrap_or_default(),
+            window,
+            cx,
         );
-        refresh(
+        refresh_field(
             &self.commit,
             basis.commit_sha().unwrap_or_default(),
             latest.commit_sha().unwrap_or_default(),
+            window,
+            cx,
         );
-        let before = basis.note().unwrap_or_default();
-        let after = latest.note().unwrap_or_default();
-        if before != after && self.note.read(cx).value().as_ref() == before {
-            self.note
-                .update(cx, |note, cx| note.set_value(after, window, cx));
-        }
+        refresh_field(
+            &self.note,
+            basis.note().unwrap_or_default(),
+            latest.note().unwrap_or_default(),
+            window,
+            cx,
+        );
     }
 
     pub(in crate::issue_evidence) fn fields(
@@ -229,5 +226,17 @@ impl IssueEvidenceDraft {
             &self.pull_request.read(cx).value(),
             &self.commit.read(cx).value(),
         )
+    }
+}
+
+fn refresh_field<M: InputModeKind>(
+    field: &Entity<InputBaseState<M>>,
+    before: &str,
+    after: &str,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if before != after && field.read(cx).value().as_ref() == before {
+        field.update(cx, |input, cx| input.set_value(after, window, cx));
     }
 }

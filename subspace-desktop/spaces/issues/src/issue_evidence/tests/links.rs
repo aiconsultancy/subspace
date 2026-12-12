@@ -93,6 +93,49 @@ fn linked_pr() -> Value {
 }
 
 #[gpui_kit::test]
+fn evidence_headers_put_the_byline_below_each_title_and_actions_on_its_right(
+    cx: &mut TestAppContext,
+) {
+    let fixture = offline_with(|request| {
+        if request.path.split('?').next() != Some(PATH) {
+            return None;
+        }
+        let title = "Full replay of a cold-cache chart export with each stage shown in order";
+        let long = entry("long", &title.repeat(4), &[], 0);
+        let mut read_only = entry("read-only", "Read only", &[], 0);
+        read_only["canEdit"] = json!(false);
+        let rows = page(vec![entry("short", "Short title", &[], 0), long, read_only]);
+        Some((200, rows.to_string()))
+    });
+    let (board, cx) = open(&fixture, cx);
+    wait_for_evidence(&board, cx);
+    cx.update(|window, _| {
+        for id in ["short", "long", "read-only"] {
+            let title = window.find(format!("issue-evidence-title:{id}")).bounds();
+            let byline = window.find(format!("issue-evidence-byline:{id}")).bounds();
+            assert!(title.bottom() <= byline.top(), "{id}");
+            if id == "read-only" {
+                assert!(window.try_find("issue-evidence-edit:read-only").is_none());
+                assert!(window.try_find("issue-evidence-remove:read-only").is_none());
+            } else {
+                let edit = window.find(format!("issue-evidence-edit:{id}")).bounds();
+                let remove = window.find(format!("issue-evidence-remove:{id}")).bounds();
+                assert!(byline.right() <= edit.left(), "{id}");
+                assert!(edit.right() <= remove.left(), "{id}");
+                assert!(
+                    title.bottom() <= edit.top() && edit.top() < byline.bottom(),
+                    "{id}"
+                );
+                assert_eq!(edit.top(), remove.top(), "{id}");
+            }
+        }
+        let short = window.find("issue-evidence-title:short").bounds();
+        let long = window.find("issue-evidence-title:long").bounds();
+        assert!(long.size.height > short.size.height);
+    });
+}
+
+#[gpui_kit::test]
 fn evidence_shortens_only_the_exact_linked_pull_request(cx: &mut TestAppContext) {
     let fixture = offline_with(move |request| {
         let body = match request.path.split('?').next()? {

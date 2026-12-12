@@ -54,13 +54,13 @@ impl IssueEvidenceWrites {
         self.available = true;
     }
 
-    pub(super) fn follow_entries(
-        &mut self,
-        issue: &str,
-        entries: &[IssueEvidence],
-        window: &mut Window,
-        cx: &mut Context<Issues>,
-    ) -> bool {
+    pub(super) fn awaiting_conflict_refresh(&self) -> bool {
+        self.dialog
+            .as_ref()
+            .is_some_and(|dialog| dialog.phase == Submission::Conflict)
+    }
+
+    pub(super) fn follow_entries(&mut self, issue: &str, entries: &[IssueEvidence]) -> bool {
         let uploads_changed = self.uploads.follow_entries(issue, entries);
         let Some(dialog) = self
             .dialog
@@ -82,7 +82,7 @@ impl IssueEvidenceWrites {
             dialog.notice = Some("You no longer have permission to change this evidence.".into());
             return true;
         }
-        dialog.refresh_conflict(current, window, cx) || uploads_changed
+        uploads_changed
     }
 }
 
@@ -142,7 +142,42 @@ impl Issues {
     }
 
     fn may_open_issue_evidence_dialog(&self) -> bool {
-        self.blocking_modal().is_none()
+        !self.blocking_modal()
+    }
+
+    // The read commits to the scoped cache without a window. Only the form
+    // needs a window, to update its inputs before presenting the new version.
+    pub(super) fn refresh_issue_evidence_conflict(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let state = &mut self.issue_evidence;
+        let read = &self.issue_view.issue_evidence;
+        if state.pending.is_some() || read.notice != EvidenceNotice::None {
+            return;
+        }
+        let Some(dialog) = state
+            .writes
+            .dialog
+            .as_mut()
+            .filter(|dialog| dialog.phase == Submission::Conflict)
+        else {
+            return;
+        };
+        let Some(rows) = read
+            .key
+            .as_ref()
+            .and_then(|key| state.cache.rows(&key.issue))
+        else {
+            return;
+        };
+        if let Some(current) = rows
+            .iter()
+            .find(|row| dialog.form.entry() == Some(&row.data.id))
+        {
+            dialog.refresh_conflict(&current.data, window, cx);
+        }
     }
 
     pub(super) fn open_issue_evidence_editor(

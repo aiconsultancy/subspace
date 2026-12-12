@@ -24,7 +24,7 @@ fn removing_three_pending_previews_frees_slots_and_refuses_late_completions(
         preview_png().len(),
     ))
     .unwrap();
-    cx.update(|window, cx| {
+    cx.update(|_, cx| {
         board.update(cx, |board, cx| {
             board.clear_evidence_previews();
             let old: Vec<_> = ["entry-a", "entry-b"]
@@ -47,7 +47,6 @@ fn removing_three_pending_previews_frees_slots_and_refuses_late_completions(
                         replacement,
                     ]),
                 ),
-                window,
                 cx,
             );
             for media in &old {

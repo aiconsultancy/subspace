@@ -1,6 +1,8 @@
 use gpui_kit::{TestAppContext, point, px, test::TestWindowExt as _};
 
-use super::{has, json, offline_with, opened, render, settle_board};
+use subspace_framework::dashboard::Dashboard as _;
+
+use super::{has, json, offline_with, opened, press, render, settle_board};
 
 /// One issue document whose latest revision is `latest`, with revision 5
 /// readable as `content`.
@@ -64,6 +66,26 @@ fn issue_documents_are_visible_and_a_pinned_link_reads_the_saved_revision(cx: &m
     render(cx);
     assert!(has(cx, "document-reader"));
     assert!(!read("/api/v1/documents/SUB-DOC-1"));
+    cx.update(|window, cx| window.click("document-back", cx));
+    render(cx);
+    assert!(has(cx, "issues-detail"));
+}
+
+#[gpui_kit::test]
+fn the_document_reader_keeps_its_page_on_escape_and_shell_dismissal(cx: &mut TestAppContext) {
+    let fixture = guide(5, "## Sample content");
+    let (board, cx) = opened(&fixture, cx);
+    board.update(cx, |board, cx| {
+        assert!(board.follow_document_url("subspace-document:SUB-DOC-1/5", cx));
+    });
+    render(cx);
+    assert!(has(cx, "document-reader"));
+    cx.update(|window, cx| {
+        assert_eq!(board.read(cx).modal(cx), None);
+        board.update(cx, |board, cx| board.dismiss(window, cx));
+    });
+    press(cx, "escape");
+    assert!(has(cx, "document-reader"));
     cx.update(|window, cx| window.click("document-back", cx));
     render(cx);
     assert!(has(cx, "issues-detail"));

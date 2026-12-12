@@ -134,6 +134,7 @@ fn a_removal_conflict_shows_the_current_title_and_retries_with_the_current_versi
             .issue_evidence_entry("entry-a")
             .is_some_and(|entry| entry.data.version == 2)
     });
+    render(cx);
     cx.update(|_, cx| {
         let dialog = board.read(cx).issue_evidence.writes.dialog.as_ref().unwrap();
         assert!(dialog.phase == Submission::Ready);

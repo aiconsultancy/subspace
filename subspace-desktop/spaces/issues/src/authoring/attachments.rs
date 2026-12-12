@@ -77,7 +77,7 @@ impl Issues {
                   event: &subspace_framework::dashboard::composer::ComposerImagePaste,
                   cx| {
                 if origin == (this.authoring.scope, this.authoring.issue.clone())
-                    && this.blocking_modal().is_none()
+                    && !this.blocking_modal()
                 {
                     this.ingest_comment_images(parent.clone(), event.0.clone(), cx);
                 }

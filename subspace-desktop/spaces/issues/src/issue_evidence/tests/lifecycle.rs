@@ -97,7 +97,7 @@ fn a_manual_refresh_retires_the_old_read_at_the_same_timestamp(cx: &mut TestAppC
     let (board, cx) = open(&fixture, cx);
     wait_for_evidence(&board, cx);
     fixture.switches.hold_issue.store(true, Ordering::Relaxed);
-    cx.update(|window, cx| {
+    cx.update(|_, cx| {
         board.update(cx, |board, cx| {
             board.read_issue_evidence(cx);
             let old = board
@@ -120,12 +120,7 @@ fn a_manual_refresh_retires_the_old_read_at_the_same_timestamp(cx: &mut TestAppC
             assert_eq!(refreshed.updated_at, key.updated_at);
             assert!(!old.load(Ordering::Acquire));
             assert!(board.evidence_pending());
-            board.finish_issue_evidence(
-                request,
-                Ok(IssueEvidenceRead::Entries(Vec::new())),
-                window,
-                cx,
-            );
+            board.finish_issue_evidence(request, Ok(IssueEvidenceRead::Entries(Vec::new())), cx);
             assert_eq!(board.issue_evidence_count(), Some(1));
             assert!(board.evidence_pending());
         })
@@ -134,6 +129,32 @@ fn a_manual_refresh_retires_the_old_read_at_the_same_timestamp(cx: &mut TestAppC
     fixture.switches.hold_issue.store(false, Ordering::Relaxed);
     wait_for_evidence(&board, cx);
     assert_eq!(label(cx, ENTRY).as_deref(), Some("Changed read"));
+}
+
+#[gpui_kit::test]
+fn evidence_refresh_finishes_after_the_original_window_closes(cx: &mut TestAppContext) {
+    let state = Arc::new(AtomicU16::new(1));
+    let fixture = controlled(&state);
+    let (board, visual) = open(&fixture, cx);
+    wait_for_evidence(&board, visual);
+
+    state.store(2, Ordering::Relaxed);
+    visual.update(|window, cx| {
+        board.update(cx, |board, cx| {
+            board.read_issue_evidence(cx);
+            assert!(board.evidence_pending());
+        });
+        window.remove_window();
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let board = board.read(cx);
+        assert!(!board.evidence_pending());
+        assert_eq!(
+            board.issue_evidence_entry("entry-a").unwrap().data.title,
+            "Changed read"
+        );
+    });
 }
 
 #[gpui_kit::test]

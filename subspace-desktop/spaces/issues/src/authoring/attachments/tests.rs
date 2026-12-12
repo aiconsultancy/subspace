@@ -1,6 +1,6 @@
 use gpui_kit::TestAppContext;
 use subspace_framework::dashboard::{
-    Dashboard as _, Modal, chat_input::attachments::path_batch, composer::ComposerImagePaste,
+    Dashboard as _, chat_input::attachments::path_batch, composer::ComposerImagePaste,
 };
 
 use crate::tests::offline::{board_with_hub, offline, settle_board};
@@ -27,7 +27,9 @@ fn a_pending_composer_paste_is_ignored_while_the_issue_editor_is_open(cx: &mut T
             .entity
             .clone();
         board.update(cx, |board, cx| board.open_issue_editor(true, window, cx));
-        assert_eq!(board.read(cx).modal(cx), Some(Modal::Dialog));
+        assert_eq!(board.read(cx).modal(cx), None);
+        board.update(cx, |board, cx| board.dismiss(window, cx));
+        assert!(board.read(cx).full_editor_active());
         assert!(board.read(cx).palette_commands().is_empty());
         composer.update(cx, |_, cx| cx.emit(ComposerImagePaste(batch.clone())));
         composer
@@ -43,7 +45,7 @@ fn a_pending_composer_paste_is_ignored_while_the_issue_editor_is_open(cx: &mut T
                 .comment_draft("1", None)
                 .is_none()
         );
-        board.update(cx, |board, cx| board.dismiss(window, cx));
+        board.update(cx, |board, cx| board.cancel_issue_editor(window, cx));
         composer.update(cx, |_, cx| cx.emit(ComposerImagePaste(batch)));
     });
     settle_board(&board, cx, |board| {

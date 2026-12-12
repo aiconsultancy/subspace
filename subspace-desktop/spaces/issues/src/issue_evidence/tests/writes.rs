@@ -130,6 +130,7 @@ fn a_stale_edit_rebases_untouched_fields_and_keeps_user_changes(cx: &mut TestApp
         b.issue_evidence_entry("entry-a")
             .is_some_and(|row| row.data.version == 2)
     });
+    render(cx);
     cx.update(|_, cx| {
         let dialog = board
             .read(cx)
