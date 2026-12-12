@@ -9,8 +9,11 @@ import { taskText, taskTooltip } from "./task-text.js";
 import { countSince, countText, startOfDay } from "./outcomes.js";
 import { isSpace, statusWord, universeOf } from "./universe.js";
 
-const section = (title, body, count) =>
-  body ? `<section class="sec"><h3>${esc(title)}${count !== undefined ? ` <span class="n">${esc(count)}</span>` : ""}</h3>${body}</section>` : "";
+/** A panel section: its heading (none when `title` is null) and count, with `cls` added to its class. Empty without a body. */
+const section = (title, body, count, cls = "") =>
+  body
+    ? `<section class="sec${cls ? ` ${cls}` : ""}">${title === null ? "" : `<h3>${esc(title)}${count !== undefined ? ` <span class="n">${esc(count)}</span>` : ""}</h3>`}${body}</section>`
+    : "";
 
 const meter = (fraction, tone = "accent") =>
   `<span class="meter t-${tone}" role="img" aria-label="${esc(formatPercent(fraction))}"><i style="--f:${Math.max(0, Math.min(1, Number(fraction) || 0)).toFixed(3)}"></i></span>`;
@@ -133,7 +136,7 @@ function lookSection(model) {
   const uncertain = allCrew(model.fleet, model.ships).filter((entry) => entry.view.state === "uncertain");
   if (!uncertain.length) return "";
   const rows = uncertain.map(({ ship, member }) => crewRow(model, ship, member, ` <span class="sub inline">· ${esc(ship.name)}</span>`)).join("");
-  return section(universeOf(model.universe).terms.look, `<ul class="rows">${rows}</ul>`, uncertain.length).replace('class="sec"', 'class="sec look"');
+  return section(universeOf(model.universe).terms.look, `<ul class="rows">${rows}</ul>`, uncertain.length, "look");
 }
 
 export function fleetPanel(model, { title = null, after = "" } = {}) {
@@ -181,7 +184,8 @@ export function shipPanel(model, shipId) {
      <p class="act-entry">${activityButton(ship.captain, "captain")}</p>`,
   );
   if (!ship.available) {
-    return `${html}<section class="sec warn"><p><b>${words.crew} status unavailable.</b> ${esc(ship.error ?? `Stargate could not read this ${words.ship.toLowerCase()}'s ${words.crew.toLowerCase()}.`)} The console shows nothing it cannot read.</p></section>${section(`${words.ship} features`, featureList(ship.features))}`;
+    const why = `<p><b>${words.crew} status unavailable.</b> ${esc(ship.error ?? `Stargate could not read this ${words.ship.toLowerCase()}'s ${words.crew.toLowerCase()}.`)} The console shows nothing it cannot read.</p>`;
+    return html + section(null, why, undefined, "warn") + section(`${words.ship} features`, featureList(ship.features));
   }
   const terms = universeOf(model.universe).terms;
   const members = detail?.crewMembers ?? [];
@@ -191,7 +195,7 @@ export function shipPanel(model, shipId) {
       "Queue",
       `<div class="cells"><div><b>${q.queued ?? 0}</b><span>Queued</span></div><div><b>${(q.running ?? 0) + (q.responding ?? 0)}</b><span>Running</span></div><div><b>${q.done ?? 0}</b><span>Done</span></div></div>${q.failed ? `<p class="prog">${plural(q.failed, "failed job")}.</p>` : ""}`,
     ),
-    tally: () => `<section class="sec"><div class="cells">${cell(counts.queued, terms.waiting)}${cell(counts.busy, statusWord(model.universe, "running"))}${cell(countText(countSince(members, startOfDay(model.now), model.now)), terms.today)}</div></section>`,
+    tally: () => section(null, `<div class="cells">${cell(counts.queued, terms.waiting)}${cell(counts.busy, statusWord(model.universe, "running"))}${cell(countText(countSince(members, startOfDay(model.now), model.now)), terms.today)}</div>`),
     crew: () => detail
       ? section(words.crew, `<ul class="rows">${members.map((member) => crewRow(model, ship, member)).join("")}</ul>`, members.length)
       : section(words.crew, `<p class="prog">Reading ${words.crew.toLowerCase()}…</p>`),
