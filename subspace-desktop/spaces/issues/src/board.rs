@@ -45,7 +45,7 @@ pub(crate) fn new(window: &mut Window, cx: &mut Context<Issues>) -> Issues {
         activity: Default::default(),
         inbox: crate::inbox::Inbox::new(cx),
         issue_view: Default::default(),
-        issue_evidence: crate::issue_evidence::EvidenceState::new(cx),
+        issue_evidence: crate::issue_evidence::EvidenceState::new(window, cx),
         media: Default::default(),
         decision: None,
         project: initial_project(initiative_id.as_deref(), cx),

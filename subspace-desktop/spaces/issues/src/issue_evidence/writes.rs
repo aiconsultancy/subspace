@@ -43,13 +43,24 @@ impl IssueEvidenceWrites {
         self.uploads.pause();
     }
 
+    #[cfg(test)]
+    pub(super) fn retire_visit_for_test(&self) {
+        self.visit.store(false, Ordering::Release);
+    }
+
     pub(super) fn reset(&mut self) {
         self.leave_issue();
         self.uploads = IssueEvidenceUploads::default();
         self.available = true;
     }
 
-    pub(super) fn follow_entries(&mut self, issue: &str, entries: &[IssueEvidence]) -> bool {
+    pub(super) fn follow_entries(
+        &mut self,
+        issue: &str,
+        entries: &[IssueEvidence],
+        window: &mut Window,
+        cx: &mut Context<Issues>,
+    ) -> bool {
         let uploads_changed = self.uploads.follow_entries(issue, entries);
         let Some(dialog) = self
             .dialog
@@ -71,17 +82,13 @@ impl IssueEvidenceWrites {
             dialog.notice = Some("You no longer have permission to change this evidence.".into());
             return true;
         }
-        if let Submission::Conflict(version) = dialog.phase
-            && current.version > version
-        {
-            dialog.version = Some(current.version);
-            dialog.phase = Submission::Ready;
-            dialog.notice =
-                Some("This evidence changed. Review your changes and try again.".into());
-            return true;
-        }
-        uploads_changed
+        dialog.refresh_conflict(current, window, cx) || uploads_changed
     }
+}
+
+pub(super) enum Outcome<T> {
+    Inactive,
+    Done(T),
 }
 
 pub(super) struct IssueEvidenceScope {
@@ -135,12 +142,7 @@ impl Issues {
     }
 
     fn may_open_issue_evidence_dialog(&self) -> bool {
-        !self.issue_evidence_dialog_open()
-            && !self.media.is_open()
-            && self.decision.is_none()
-            && self.document.is_none()
-            && self.editor.is_none()
-            && self.project_move.is_none()
+        self.blocking_modal().is_none()
     }
 
     pub(super) fn open_issue_evidence_editor(
@@ -165,12 +167,17 @@ impl Issues {
         );
         let draft = IssueEvidenceDraft::new(entry.map(|row| &row.data), window, cx);
         draft.title.update(cx, |input, cx| input.focus(window, cx));
-        self.issue_evidence.writes.dialog = Some(IssueEvidenceDialog::new(
-            IssueEvidenceForm::Edit(Box::new(draft)),
-            entry.map(|row| row.data.version),
-            opener,
-            cx,
-        ));
+        let draft = Box::new(draft);
+        let form = match entry {
+            Some(row) => IssueEvidenceForm::Edit {
+                draft,
+                entry: row.data.id.clone(),
+                basis: (&row.data).into(),
+                version: row.data.version,
+            },
+            None => IssueEvidenceForm::Add(draft),
+        };
+        self.issue_evidence.writes.dialog = Some(IssueEvidenceDialog::new(form, opener, cx));
         cx.notify();
     }
 
@@ -190,28 +197,33 @@ impl Issues {
         else {
             return;
         };
-        let (opener, name) = match image {
-            Some(id) => {
-                let Some(media) = entry.data.media.iter().find(|media| media.id == id) else {
+        let (opener, form) = match image {
+            Some(image) => {
+                let Some(media) = entry.data.media.iter().find(|media| media.id == image) else {
                     return;
                 };
-                let Some(focus) = entry.image_actions.get(id) else {
+                let Some(focus) = entry.image_actions.get(image) else {
                     return;
                 };
-                (focus.clone(), media.file_name.clone())
+                (
+                    focus.clone(),
+                    IssueEvidenceForm::RemoveImage {
+                        entry: id.into(),
+                        image: image.into(),
+                        name: media.file_name.clone(),
+                    },
+                )
             }
-            None => (entry.remove_focus.clone(), entry.data.title.clone()),
+            None => (
+                entry.remove_focus.clone(),
+                IssueEvidenceForm::RemoveEntry {
+                    entry: id.into(),
+                    version: entry.data.version,
+                    name: entry.data.title.clone(),
+                },
+            ),
         };
-        let dialog = IssueEvidenceDialog::new(
-            IssueEvidenceForm::Remove {
-                entry: id.into(),
-                image: image.map(str::to_owned),
-                name,
-            },
-            Some(entry.data.version),
-            opener,
-            cx,
-        );
+        let dialog = IssueEvidenceDialog::new(form, opener, cx);
         window.focus(&dialog.focus, cx);
         self.issue_evidence.writes.dialog = Some(dialog);
         cx.notify();
@@ -221,14 +233,16 @@ impl Issues {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(dialog) = &self.issue_evidence.writes.dialog else {
-            return false;
-        };
-        if dialog.phase != Submission::Saving {
+    ) {
+        if self
+            .issue_evidence
+            .writes
+            .dialog
+            .as_ref()
+            .is_some_and(|dialog| dialog.phase != Submission::Saving)
+        {
             self.close_issue_evidence_dialog(None, window, cx);
         }
-        true
     }
 
     fn close_issue_evidence_dialog(

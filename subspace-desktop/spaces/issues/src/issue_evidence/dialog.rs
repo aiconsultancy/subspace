@@ -68,7 +68,7 @@ pub(crate) fn render(
                     fields::field_error(tokens, "issue-evidence-save-notice", notice)
                 }))
                 .when(
-                    matches!(pending.phase, Submission::Conflict(_)) && !board.evidence_pending(),
+                    pending.phase == Submission::Conflict && !board.evidence_pending(),
                     |body| {
                         body.child(
                             action_button(
@@ -93,14 +93,17 @@ fn body(
     cx: &mut Context<Issues>,
 ) -> AnyElement {
     match &pending.form {
-        IssueEvidenceForm::Edit(draft) => editor(board, draft, pending, tokens, cx),
-        IssueEvidenceForm::Remove { image, .. } => fields::note(
+        IssueEvidenceForm::Add(draft) | IssueEvidenceForm::Edit { draft, .. } => {
+            editor(board, draft, pending, tokens, cx)
+        }
+        IssueEvidenceForm::RemoveImage { .. } => fields::note(
             tokens,
-            if image.is_some() {
-                "The screenshot will be removed from this evidence entry."
-            } else {
-                "The evidence entry and its screenshots will be removed from this issue."
-            },
+            "The screenshot will be removed from this evidence entry.",
+        )
+        .into_any_element(),
+        IssueEvidenceForm::RemoveEntry { .. } => fields::note(
+            tokens,
+            "The evidence entry and its screenshots will be removed from this issue.",
         )
         .into_any_element(),
     }
@@ -143,7 +146,7 @@ fn editor(
 }
 
 fn footer(pending: &IssueEvidenceDialog, cx: &mut Context<Issues>) -> impl IntoElement {
-    let removal = matches!(pending.form, IssueEvidenceForm::Remove { .. });
+    let removal = pending.form.draft().is_none();
     let (label, progress, icon, intent) = if removal {
         ("Remove", "Removing…", IconName::Trash, Intent::Reject)
     } else {

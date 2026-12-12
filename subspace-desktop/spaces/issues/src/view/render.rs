@@ -1,6 +1,7 @@
 use super::shell::{self, Head};
 use super::{Issues, Tokens, body_element, issue};
 use crate::keys;
+use crate::modal::IssueModal;
 use crate::navigator::Pane;
 use gpui_kit::component::v_flex;
 use gpui_kit::{
@@ -12,11 +13,10 @@ use subspace_framework::dashboard::{DASHBOARD_CONTEXT, list};
 use subspace_issues_core::scope::{self, Body};
 pub(crate) fn shows_list_search(issues: &Issues) -> bool {
     issues.issue_view.snapshot.is_none()
-        && !issues.full_editor_active()
-        && !issues
-            .project_move
-            .as_ref()
-            .is_some_and(|state| state.confirming)
+        && !matches!(
+            issues.blocking_modal(),
+            Some(IssueModal::Editor | IssueModal::ProjectMove)
+        )
         && list_head(issues, &scope::body(&issues.access, &issues.listing)) == Head::List
 }
 
@@ -63,16 +63,14 @@ fn content(issues: &mut Issues, window: &mut Window, cx: &mut Context<Issues>) -
             .id("issue-page")
             .size_full()
             .child(issue::render(issues, open, &tokens, window, cx));
+        let overlay = match issues.blocking_modal() {
+            Some(IssueModal::Media) => crate::media::view::viewer(issues, cx),
+            Some(IssueModal::Evidence) => crate::issue_evidence::dialog(issues, &tokens, cx),
+            _ => None,
+        };
         return root
-            .child(
-                issue::panel::behind_modal(
-                    page,
-                    issues.media.is_open() || issues.issue_evidence_dialog_open(),
-                )
-                .test_support(),
-            )
-            .children(crate::media::view::viewer(issues, cx))
-            .children(crate::issue_evidence::dialog(issues, &tokens, cx))
+            .child(issue::panel::behind_modal(page, overlay.is_some()).test_support())
+            .children(overlay)
             .children(issues.menu_anchors.view())
             .into_any_element();
     }
@@ -127,24 +125,22 @@ fn list_head(issues: &Issues, body: &Body) -> Head {
 }
 
 fn special_page(board: &Issues, tokens: &Tokens, cx: &mut Context<Issues>) -> Option<AnyElement> {
-    if let Some(document) = &board.document {
-        return Some(crate::documents::reader(document, tokens, cx));
+    match board.blocking_modal() {
+        Some(IssueModal::Document) => board
+            .document
+            .as_ref()
+            .map(|document| crate::documents::reader(document, tokens, cx)),
+        Some(IssueModal::ProjectMove) => Some(crate::project_move::view::render(board, tokens, cx)),
+        Some(IssueModal::Editor) => Some(
+            div()
+                .id("issue-editor-root")
+                .size_full()
+                .test_support()
+                .child(crate::editing::view::render(board, tokens, cx))
+                .into_any_element(),
+        ),
+        _ => None,
     }
-    if board
-        .project_move
-        .as_ref()
-        .is_some_and(|state| state.confirming)
-    {
-        return Some(crate::project_move::view::render(board, tokens, cx));
-    }
-    board.full_editor_active().then(|| {
-        div()
-            .id("issue-editor-root")
-            .size_full()
-            .test_support()
-            .child(crate::editing::view::render(board, tokens, cx))
-            .into_any_element()
-    })
 }
 
 fn no_projects_state(issues: &Issues, tokens: &Tokens, cx: &mut Context<Issues>) -> AnyElement {

@@ -81,7 +81,6 @@ pub(crate) fn help(inbox: bool) -> &'static [KeyHelp] {
 }
 
 pub(crate) fn bind(cx: &mut App) {
-    crate::issue_evidence::bind_keys(cx);
     let context = view_keys(crate::ID);
     let context = Some(context.as_str());
     let search = format!("{SEARCH_CONTEXT} > Input");
@@ -185,9 +184,8 @@ fn navigation_handlers(root: Div, cx: &mut Context<Issues>) -> Div {
     // Escape closes the topmost viewer before navigating the issue page.
     .on_action(cx.listener(|this, _: &DismissDetail, window, cx| {
         if this.menu.is_none()
-            && !this.dismiss_issue_evidence_dialog(window, cx)
+            && !this.dismiss_blocking_modal(window, cx)
             && !this.close_text(window, cx)
-            && !crate::decision::close(this, window, cx)
         {
             this.go_back(window, cx);
         }

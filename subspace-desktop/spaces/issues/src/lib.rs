@@ -65,6 +65,7 @@ use subspace_issues_core::scope::Access;
 pub(crate) const ID: &str = "issues";
 
 mod decision;
+mod modal;
 
 pub struct Issues {
     authoring: authoring::AuthoringView,
@@ -289,6 +290,7 @@ impl Dashboard for Issues {
         inbox::keys::bind(cx);
         editing::view::bind(cx);
         media::bind_keys(cx);
+        issue_evidence::bind_keys(cx);
     }
 
     fn open_link(&mut self, url: &str, cx: &mut Context<Self>) -> bool {
@@ -390,7 +392,7 @@ impl Dashboard for Issues {
     }
 
     fn modal(&self, cx: &App) -> Option<Modal> {
-        if self.media.is_open() || self.decision.is_some() || self.issue_evidence_dialog_open() {
+        if self.blocking_modal().is_some() {
             return Some(Modal::Dialog);
         }
         (self.menu.is_some()
@@ -403,16 +405,7 @@ impl Dashboard for Issues {
     }
 
     fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dismiss_issue_evidence_dialog(window, cx) {
-            return;
-        }
-        if self.media.is_open() {
-            self.close_image(window, cx);
-            return;
-        }
-        if self.decision.is_some()
-            && (self.close_text(window, cx) || decision::close(self, window, cx))
-        {
+        if self.dismiss_blocking_modal(window, cx) {
             return;
         }
         self.menu_anchors.dismiss(window, cx);

@@ -184,7 +184,7 @@ impl Issues {
         });
         cx.notify();
     }
-    fn close_project_move(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn close_project_move(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self
             .project_move
             .as_ref()

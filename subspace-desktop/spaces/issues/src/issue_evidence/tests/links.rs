@@ -6,7 +6,7 @@ use subspace_framework::dashboard::{SearchNavigation, full_text};
 
 use crate::tests::{
     has,
-    offline::{offline_with, settle_board},
+    offline::{Offline, offline_with, settle_board},
     render,
 };
 
@@ -14,34 +14,7 @@ use super::{PATH, entry, open, page, wait_for_evidence};
 
 #[gpui_kit::test]
 fn evidence_notes_open_tracker_links_and_refuse_search_links(cx: &mut TestAppContext) {
-    let search = full_text::link(&full_text::Target {
-        id: "fixture-result".into(),
-        scope: full_text::Scope {
-            app: "fixture".into(),
-            board: "issues".into(),
-            account: "fixture-account".into(),
-            tenant: String::new(),
-            endpoint: "https://example.com".into(),
-        },
-    });
-    let fixture = offline_with(move |request| {
-        if request.path.split('?').next() != Some(PATH) {
-            return None;
-        }
-        let host = request
-            .headers
-            .iter()
-            .find(|(name, _)| name == "host")?
-            .1
-            .as_str();
-        let mut tracker = entry("tracker", "Tracker", &[], 0);
-        tracker["note"] = json!(format!(
-            "[Open issue](http://{host}/api/v1/issues/SUB-2?profile=subspace-api)"
-        ));
-        let mut citation = entry("search", "Search citation", &[], 0);
-        citation["note"] = json!(format!("[Open search]({search})"));
-        Some((200, page(vec![citation, tracker]).to_string()))
-    });
+    let fixture = evidence_links();
     let (board, cx) = open(&fixture, cx);
     wait_for_evidence(&board, cx);
     let calls = Rc::new(Cell::new(0));
@@ -73,6 +46,37 @@ fn evidence_notes_open_tracker_links_and_refuse_search_links(cx: &mut TestAppCon
     wait_for_evidence(&board, cx);
     assert!(!has(cx, "issue-evidence-entry:tracker"));
     assert!(has(cx, "issue-evidence-add"));
+}
+
+fn evidence_links() -> Offline {
+    let search = full_text::link(&full_text::Target {
+        id: "fixture-result".into(),
+        scope: full_text::Scope {
+            app: "fixture".into(),
+            board: "issues".into(),
+            account: "fixture-account".into(),
+            tenant: String::new(),
+            endpoint: "https://example.com".into(),
+        },
+    });
+    offline_with(move |request| {
+        if request.path.split('?').next() != Some(PATH) {
+            return None;
+        }
+        let host = request
+            .headers
+            .iter()
+            .find(|(name, _)| name == "host")?
+            .1
+            .as_str();
+        let mut tracker = entry("tracker", "Tracker", &[], 0);
+        tracker["note"] = json!(format!(
+            "[Open issue](http://{host}/api/v1/issues/SUB-2?profile=subspace-api)"
+        ));
+        let mut citation = entry("search", "Search citation", &[], 0);
+        citation["note"] = json!(format!("[Open search]({search})"));
+        Some((200, page(vec![citation, tracker]).to_string()))
+    })
 }
 
 const MATCHED_PR: &str = "https://example.com/fixture/charts/pull/42";

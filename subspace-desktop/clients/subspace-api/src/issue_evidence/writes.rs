@@ -27,7 +27,7 @@ impl Client {
         issue: &str,
         fields: &IssueEvidenceFields,
     ) -> Result<IssueEvidence, Error> {
-        self.write_issue_evidence(issue, &[], false, Some(fields))
+        self.write_issue_evidence(issue, &[], |agent, url| agent.post(url), Some(fields))
     }
 
     pub fn edit_issue_evidence(
@@ -40,7 +40,7 @@ impl Client {
         self.write_issue_evidence(
             issue,
             &[entry],
-            true,
+            |agent, url| agent.patch(url),
             Some(&IssueEvidenceEdit { version, fields }),
         )
     }
@@ -54,7 +54,7 @@ impl Client {
         self.write_issue_evidence(
             issue,
             &[entry, "remove"],
-            false,
+            |agent, url| agent.post(url),
             Some(&IssueEvidenceVersion { version }),
         )
     }
@@ -68,7 +68,7 @@ impl Client {
         self.write_issue_evidence(
             issue,
             &[entry, "images", image, "remove"],
-            false,
+            |agent, url| agent.post(url),
             None::<&()>,
         )
     }
@@ -77,7 +77,7 @@ impl Client {
         &self,
         issue: &str,
         tail: &[&str],
-        edit: bool,
+        request: impl FnOnce(&ureq::Agent, &str) -> ureq::RequestBuilder<ureq::typestate::WithBody>,
         body: Option<&impl Serialize>,
     ) -> Result<IssueEvidence, Error> {
         let url = self.issue_evidence_url(issue, tail)?;
@@ -85,15 +85,10 @@ impl Client {
             .map(serde_json::to_vec)
             .transpose()
             .map_err(|_| Error::InvalidRequest)?;
-        let request = if edit {
-            self.agent.patch(url.as_str())
-        } else {
-            self.agent.post(url.as_str())
-        };
         let response = transport::send_json(
             self,
             &url,
-            request,
+            request(&self.agent, url.as_str()),
             body.as_deref().unwrap_or_default(),
             transport::READ_TIMEOUT,
         )
@@ -137,9 +132,7 @@ impl Client {
     fn issue_evidence_url(&self, issue: &str, tail: &[&str]) -> Result<url::Url, Error> {
         self.current()?;
         if self.backend != Backend::Subspace {
-            return Err(Error::UnexpectedStatus(
-                ureq::http::StatusCode::NOT_IMPLEMENTED.as_u16(),
-            ));
+            return Err(Error::Unsupported);
         }
         let mut path = vec!["issues", issue, "evidence"];
         path.extend_from_slice(tail);

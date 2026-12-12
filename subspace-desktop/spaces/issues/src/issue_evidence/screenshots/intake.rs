@@ -10,7 +10,7 @@ use subspace_framework::dashboard::chat_input::attachments::{
 };
 
 use super::{
-    super::dialog::{IssueEvidenceDraft, IssueEvidenceForm, Submission},
+    super::dialog::{IssueEvidenceDraft, Submission},
     IssueEvidenceScreenshot, PreparedScreenshot,
 };
 use crate::{Issues, media::intake::ingest};
@@ -90,7 +90,7 @@ impl Issues {
         let Some(dialog) = &self.issue_evidence.writes.dialog else {
             return;
         };
-        let IssueEvidenceForm::Edit(draft) = &dialog.form else {
+        let Some(draft) = dialog.form.draft() else {
             return;
         };
         if dialog.phase == Submission::Saving || draft.preparing {
@@ -141,10 +141,7 @@ impl Issues {
         &mut self,
     ) -> Option<(FocusHandle, &mut IssueEvidenceDraft)> {
         let dialog = self.issue_evidence.writes.dialog.as_mut()?;
-        match &mut dialog.form {
-            IssueEvidenceForm::Edit(draft) => Some((dialog.focus.clone(), draft)),
-            _ => None,
-        }
+        Some((dialog.focus.clone(), dialog.form.draft_mut()?))
     }
 }
 

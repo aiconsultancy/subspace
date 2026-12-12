@@ -1,16 +1,11 @@
 mod operation;
 
 use gpui_kit::{AppContext as _, Context, FocusHandle, Window};
-use operation::IssueEvidenceWrite;
+use operation::{IssueEvidenceWrite, Save};
 use subspace_api_client::{Error, issue_evidence::IssueEvidence};
 
-use super::{
-    super::dialog::{IssueEvidenceForm, Submission},
-    IssueEvidenceScope,
-};
+use super::{super::dialog::Submission, IssueEvidenceScope, Outcome};
 use crate::Issues;
-
-const CONFLICT: Error = Error::UnexpectedStatus(409);
 
 // qual:allow(coupling, oi) reason: "Evidence submission applies scoped API replies to the retained issue and dialog."
 impl Issues {
@@ -33,17 +28,17 @@ impl Issues {
             return;
         };
         let write = match write {
-            Ok(write) => write,
+            Ok(Save::Send(write)) => write,
+            Ok(Save::Unchanged(id)) => {
+                self.finish_issue_evidence_save(&scope, &id, window, cx);
+                return;
+            }
             Err(error) => {
                 dialog.notice = Some(error.into());
                 cx.notify();
                 return;
             }
         };
-        if let IssueEvidenceWrite::Keep(id) = write {
-            self.finish_issue_evidence_save(&scope, &id, window, cx);
-            return;
-        }
         let dialog_focus = dialog.focus.clone();
         dialog.phase = Submission::Saving;
         dialog.notice = None;
@@ -75,29 +70,33 @@ impl Issues {
         &mut self,
         scope: &IssueEvidenceScope,
         write: &IssueEvidenceWrite,
-        result: Result<IssueEvidence, Error>,
+        outcome: Outcome<Result<IssueEvidence, Error>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match result {
-            Ok(saved) => {
-                if let Some((id, image)) = write.removal() {
-                    self.finish_issue_evidence_removal(id, image, Some(saved), window, cx);
-                } else {
-                    let id = saved.id.clone();
-                    self.apply_issue_evidence_entry(saved, cx);
-                    self.finish_issue_evidence_save(scope, &id, window, cx);
-                }
+        let Outcome::Done(result) = outcome else {
+            if let Some(dialog) = &mut self.issue_evidence.writes.dialog {
+                dialog.phase = Submission::Ready;
+                cx.notify();
             }
-            Err(Error::NotFound) if write.removal().is_some() => {
-                if let Some((id, image)) = write.removal() {
-                    self.finish_issue_evidence_removal(id, image, None, window, cx);
-                }
+            return;
+        };
+        match (write.removal(), result) {
+            (Some((id, image)), Ok(saved)) => {
+                self.finish_issue_evidence_removal(id, image, Some(saved), window, cx);
             }
-            Err(Error::UnexpectedStatus(405 | 501)) => {
+            (Some((id, image)), Err(Error::NotFound)) => {
+                self.finish_issue_evidence_removal(id, image, None, window, cx);
+            }
+            (None, Ok(saved)) => {
+                let id = saved.id.clone();
+                self.apply_issue_evidence_entry(saved, cx);
+                self.finish_issue_evidence_save(scope, &id, window, cx);
+            }
+            (_, Err(Error::Unsupported | Error::UnexpectedStatus(405 | 501))) => {
                 self.disable_issue_evidence_writes(window, cx)
             }
-            Err(error) => self.issue_evidence_write_failed(error, cx),
+            (_, Err(error)) => self.issue_evidence_write_failed(error, cx),
         }
         self.send_next_issue_evidence_screenshot(cx);
     }
@@ -114,14 +113,15 @@ impl Issues {
             .writes
             .dialog
             .as_mut()
-            .and_then(|dialog| match &mut dialog.form {
-                IssueEvidenceForm::Edit(draft) => Some(std::mem::take(&mut draft.screenshots)),
-                _ => None,
-            })
+            .and_then(|dialog| dialog.form.draft_mut())
+            .map(|draft| std::mem::take(&mut draft.screenshots))
             .unwrap_or_default();
         self.close_issue_evidence_dialog(None, window, cx);
-        self.queue_issue_evidence_screenshots(&scope.issue, id, screenshots, cx);
-        self.refresh_issue_evidence(cx);
+        if screenshots.is_empty() {
+            self.refresh_issue_evidence(cx);
+        } else {
+            self.queue_issue_evidence_screenshots(&scope.issue, id, screenshots, cx);
+        }
     }
 
     fn finish_issue_evidence_removal(
@@ -146,10 +146,8 @@ impl Issues {
         let Some(dialog) = &mut self.issue_evidence.writes.dialog else {
             return;
         };
-        if error == CONFLICT
-            && let Some(version) = dialog.version
-        {
-            dialog.phase = Submission::Conflict(version);
+        if matches!(error, Error::UnexpectedStatus(409)) && dialog.form.versioned() {
+            dialog.phase = Submission::Conflict;
             dialog.notice = Some("This evidence changed. Loading the latest version…".into());
             self.refresh_issue_evidence(cx);
         } else {

@@ -1,22 +1,18 @@
 mod intake;
+mod request;
+use request::{UploadFailure, UploadRequest};
 mod view;
 pub(super) use view::{draft_rows, upload_rows};
 
 use std::sync::Arc;
 
-use super::{dialog::Submission, writes::IssueEvidenceScope};
+use super::{dialog::Submission, writes::Outcome};
 use crate::Issues;
 use gpui_kit::{AppContext as _, Context};
 use subspace_api_client::{
-    Error,
-    issue_evidence::{
-        IssueEvidence, IssueEvidenceImage, IssueEvidenceRead, MAX_ISSUE_EVIDENCE_IMAGES,
-    },
+    issue_evidence::{IssueEvidence, IssueEvidenceImage},
     uploads::ImageDeclaration,
 };
-
-const UNSUPPORTED: Error = Error::UnexpectedStatus(501);
-const AT_CAPACITY: Error = Error::UnexpectedStatus(409);
 
 pub(super) struct IssueEvidenceScreenshot {
     id: u64,
@@ -46,7 +42,7 @@ struct Upload {
 enum UploadState {
     Queued,
     Sending,
-    Failed(Error),
+    Failed(UploadFailure),
     Paused,
 }
 
@@ -88,78 +84,29 @@ impl IssueEvidenceUploads {
         self.rows.len() != before
     }
 
-    fn remove(&mut self, id: u64) {
+    pub(super) fn remove(&mut self, id: u64) {
         self.rows.retain(|row| row.screenshot.id != id);
     }
-}
 
-struct UploadRequest {
-    file: Arc<PreparedScreenshot>,
-    previous_attempt: Option<Vec<String>>,
-}
-
-impl UploadRequest {
-    fn send(
-        &self,
-        scope: &IssueEvidenceScope,
-        entry_id: &str,
-    ) -> Result<IssueEvidenceImage, Error> {
-        scope.hub.call(|client| {
-            if let Some(seen) = &self.previous_attempt {
-                let read = client.issue_evidence(&scope.issue, || scope.active())?;
-                if let Some(image) = self.find_previous(read, entry_id, seen)? {
-                    return Ok(image);
-                }
-            }
-            if !scope.active() {
-                return Err(Error::NotFound);
-            }
-            client.upload_issue_evidence_image(
-                &scope.issue,
-                entry_id,
-                &self.file.declaration,
-                &self.file.bytes,
-            )
+    fn pending(&self, issue: &str, entry: &str) -> bool {
+        self.rows.iter().any(|row| {
+            row.issue == issue
+                && row.entry == entry
+                && matches!(row.state, UploadState::Queued | UploadState::Sending)
         })
     }
 
-    fn begin(row: &mut Upload, images: Vec<String>) -> Self {
-        let request = Self {
-            file: row.screenshot.file.clone(),
-            previous_attempt: row.seen.clone(),
-        };
-        row.seen.get_or_insert(images);
-        row.state = UploadState::Sending;
-        request
-    }
-
-    fn find_previous(
-        &self,
-        read: IssueEvidenceRead,
-        entry_id: &str,
-        seen: &[String],
-    ) -> Result<Option<IssueEvidenceImage>, Error> {
-        let entries = match read {
-            IssueEvidenceRead::Entries(entries) => entries,
-            IssueEvidenceRead::Unsupported => return Err(UNSUPPORTED),
-            _ => return Err(Error::NotFound),
-        };
-        let entry = entries
-            .into_iter()
-            .find(|row| row.id == entry_id)
-            .ok_or(Error::NotFound)?;
-        if !entry.can_edit {
-            return Err(Error::Forbidden);
-        }
-        let count = entry.media.len();
-        let image = entry
-            .media
-            .into_iter()
-            .find(|image| !seen.contains(&image.id) && image.matches(&self.file.declaration));
-        if image.is_none() && count >= MAX_ISSUE_EVIDENCE_IMAGES {
-            return Err(AT_CAPACITY);
-        }
-        Ok(image)
+    pub(super) fn retryable(&self, issue: &str) -> impl Iterator<Item = (&str, u64, &str)> {
+        self.rows
+            .iter()
+            .filter(move |row| row.issue == issue && row.state.retryable())
+            .map(|row| {
+                (
+                    row.entry.as_str(),
+                    row.screenshot.id,
+                    row.screenshot.file.declaration.file_name(),
+                )
+            })
     }
 }
 
@@ -249,11 +196,17 @@ impl Issues {
         &mut self,
         id: u64,
         entry: &str,
-        result: Result<IssueEvidenceImage, Error>,
+        outcome: Outcome<Result<IssueEvidenceImage, UploadFailure>>,
         cx: &mut Context<Self>,
     ) {
         let uploads = &mut self.issue_evidence.writes.uploads;
         let Some(row) = uploads.rows.iter_mut().find(|row| row.screenshot.id == id) else {
+            return;
+        };
+        let issue = row.issue.clone();
+        let Outcome::Done(result) = outcome else {
+            row.state = UploadState::Paused;
+            cx.notify();
             return;
         };
         match result {
@@ -261,13 +214,13 @@ impl Issues {
                 uploads.remove(id);
                 self.apply_issue_evidence_image(entry, image, cx);
             }
-            Err(Error::UnexpectedStatus(405 | 501)) => {
-                self.mark_issue_evidence_writes_unavailable()
-            }
+            Err(UploadFailure::Unsupported) => self.mark_issue_evidence_writes_unavailable(),
             Err(error) => row.state = UploadState::Failed(error),
         }
         self.send_next_issue_evidence_screenshot(cx);
-        self.refresh_issue_evidence(cx);
+        if !self.issue_evidence.writes.uploads.pending(&issue, entry) {
+            self.refresh_issue_evidence(cx);
+        }
         cx.notify();
     }
 
@@ -277,7 +230,7 @@ impl Issues {
         };
         let uploads = &self.issue_evidence.writes.uploads;
         let Some(index) = uploads.rows.iter().position(|row| {
-            row.screenshot.id == id && row.issue == scope.issue && row.state.failed()
+            row.screenshot.id == id && row.issue == scope.issue && row.state.retryable()
         }) else {
             return;
         };
@@ -295,7 +248,7 @@ impl Issues {
 }
 
 impl UploadState {
-    fn failed(self) -> bool {
+    fn retryable(self) -> bool {
         matches!(self, Self::Failed(_) | Self::Paused)
     }
 }

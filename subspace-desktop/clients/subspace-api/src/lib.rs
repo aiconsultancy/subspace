@@ -307,11 +307,11 @@ impl Client {
         self.get_pages_using(extra, |query| self.get(path, query))
     }
 
-    fn get_pages_using<T>(
+    fn get_pages_using<T, E: From<Error>>(
         &self,
         extra: &[(String, String)],
-        read: impl Fn(&[(String, String)]) -> Result<model::Page<T>, Error>,
-    ) -> Result<Vec<T>, Error> {
+        read: impl Fn(&[(String, String)]) -> Result<model::Page<T>, E>,
+    ) -> Result<Vec<T>, E> {
         transport::collect_pages(|request| {
             self.current()?;
             let mut query = request.parameters(transport::PAGE_SIZE)?;

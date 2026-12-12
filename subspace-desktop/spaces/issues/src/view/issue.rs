@@ -54,8 +54,8 @@ pub(crate) use panel::section_heading;
 use panel::section_title;
 pub(crate) use record::format_date;
 
-use crate::Issues;
 use crate::docks::Dock;
+use crate::{Issues, modal::IssueModal};
 
 pub(super) fn render(
     issues: &Issues,
@@ -64,7 +64,7 @@ pub(super) fn render(
     window: &mut Window,
     cx: &mut Context<Issues>,
 ) -> AnyElement {
-    let modal = issues.decision.is_some();
+    let modal = matches!(issues.blocking_modal(), Some(IssueModal::Decision));
     let shown = issues.shown_docks(tokens, cx);
     let strip = div().id("issue-tabs").child(open_tabs(issues, open, cx));
     let path =
@@ -156,7 +156,7 @@ fn page_content(
                             issues.issue_view.scroll.clone(),
                             body::render(issues, open, tokens, cx),
                         )),
-                    issues.decision.is_some(),
+                    matches!(issues.blocking_modal(), Some(IssueModal::Decision)),
                 ))
                 .children(
                     crate::media::text::panel(issues, tokens, window, cx)

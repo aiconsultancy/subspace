@@ -168,8 +168,24 @@ fn nett_refuses_evidence_png_bytes_without_a_request() {
     let nett = nett_client(&mock);
     let entry: IssueEvidence = serde_json::from_value(entry("entry", "1")).unwrap();
     let screenshot = entry.screenshots().next().unwrap();
-    assert_eq!(nett.fetch_image(&screenshot, 4), Err(Error::NotFound));
+    assert_eq!(nett.fetch_image(&screenshot, 4), Err(Error::Unsupported));
     assert_eq!(nett.fetch_file(&screenshot, 4), Err(Error::InvalidRequest));
+    assert!(mock.requests().is_empty());
+}
+
+#[test]
+fn nett_refuses_evidence_writes_without_an_http_status() {
+    let mock = Mock::new(|_| (200, "true".into()));
+    let nett = nett_client(&mock);
+    let fields = IssueEvidenceFields::new("Playback", "Passed.", "", "").unwrap();
+    assert!(matches!(
+        nett.add_issue_evidence("1", &fields),
+        Err(Error::Unsupported)
+    ));
+    assert!(matches!(
+        nett.remove_issue_evidence_image("1", "entry", "image"),
+        Err(Error::Unsupported)
+    ));
     assert!(mock.requests().is_empty());
 }
 
@@ -185,7 +201,10 @@ fn retiring_evidence_during_a_page_prevents_the_next_request() {
         current.store(false, Ordering::Release);
         (200, page(vec![entry("first", "1")], Some("second")))
     });
-    let _ = client(&mock).issue_evidence("1", || active.load(Ordering::Acquire));
+    assert!(matches!(
+        client(&mock).issue_evidence("1", || active.load(Ordering::Acquire)),
+        Ok(IssueEvidenceRead::Retired)
+    ));
     assert_eq!(mock.requests().len(), 1);
 }
 

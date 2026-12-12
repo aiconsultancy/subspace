@@ -36,6 +36,18 @@ impl IssueEvidenceChanges {
     }
 }
 
+impl From<&super::IssueEvidence> for IssueEvidenceFields {
+    // qual:allow(dry, boilerplate) reason: "The retained edit basis owns just the four editable fields while the read cache keeps the complete entry."
+    fn from(entry: &super::IssueEvidence) -> Self {
+        Self {
+            title: entry.title.clone(),
+            note: entry.note.clone(),
+            pull_request_url: entry.pull_request_url.clone(),
+            commit_sha: entry.commit_sha.clone(),
+        }
+    }
+}
+
 impl IssueEvidenceFields {
     pub fn new(
         title: &str,
@@ -66,7 +78,7 @@ impl IssueEvidenceFields {
         })
     }
 
-    pub fn changes_since(self, original: &super::IssueEvidence) -> IssueEvidenceChanges {
+    pub fn changes_since(self, original: &Self) -> IssueEvidenceChanges {
         IssueEvidenceChanges {
             title: changed(&original.title, self.title),
             note: changed(&original.note, self.note),
@@ -77,6 +89,18 @@ impl IssueEvidenceFields {
 
     pub fn note(&self) -> Option<&str> {
         self.note.as_deref()
+    }
+
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    pub fn pull_request_url(&self) -> Option<&str> {
+        self.pull_request_url.as_deref()
+    }
+
+    pub fn commit_sha(&self) -> Option<&str> {
+        self.commit_sha.as_deref()
     }
 }
 

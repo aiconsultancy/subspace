@@ -80,9 +80,18 @@ impl IssueEvidence {
 
 pub enum IssueEvidenceRead {
     Entries(Vec<IssueEvidence>),
+    Retired,
     Unsupported,
     Missing,
     UnmarkedNotFound,
+}
+
+#[derive(Debug, thiserror::Error)]
+enum ReadStopped {
+    #[error("The evidence read was retired.")]
+    Retired,
+    #[error(transparent)]
+    Failed(#[from] Error),
 }
 
 // qual:allow(coupling, oi) reason: "Evidence reads compose the scoped client transport, checked pagination and shared media byte limits."
@@ -98,14 +107,21 @@ impl Client {
         }
         let entries = match self.get_pages_using(&[], |query| {
             if !current() {
-                return Err(Error::InvalidRequest);
+                return Err(ReadStopped::Retired);
             }
             self.evidence_page(reference, query)
+                .map_err(ReadStopped::Failed)
         }) {
-            Err(Error::UnexpectedStatus(405 | 501)) => return Ok(IssueEvidenceRead::Unsupported),
-            Err(Error::UnexpectedStatus(404)) => return Ok(IssueEvidenceRead::UnmarkedNotFound),
-            Err(Error::NotFound) => return Ok(IssueEvidenceRead::Missing),
-            result => result?,
+            Err(ReadStopped::Retired) => return Ok(IssueEvidenceRead::Retired),
+            Err(ReadStopped::Failed(Error::UnexpectedStatus(405 | 501))) => {
+                return Ok(IssueEvidenceRead::Unsupported);
+            }
+            Err(ReadStopped::Failed(Error::UnexpectedStatus(404))) => {
+                return Ok(IssueEvidenceRead::UnmarkedNotFound);
+            }
+            Err(ReadStopped::Failed(Error::NotFound)) => return Ok(IssueEvidenceRead::Missing),
+            Err(ReadStopped::Failed(error)) => return Err(error),
+            Ok(entries) => entries,
         };
         if let Ok(issue_id) = uuid::Uuid::parse_str(reference)
             && entries
@@ -140,7 +156,7 @@ impl Client {
         limit: usize,
     ) -> Result<Vec<u8>, Error> {
         if self.backend != Backend::Subspace {
-            return Err(Error::NotFound);
+            return Err(Error::Unsupported);
         }
         self.fetch_media(
             &[

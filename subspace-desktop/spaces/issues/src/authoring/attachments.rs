@@ -1,4 +1,6 @@
 pub(super) mod rows;
+#[cfg(test)]
+mod tests;
 use crate::Issues;
 use crate::media::intake::ingest;
 use gpui_kit::{AppContext as _, Context, IntoElement as _, PathPromptOptions};
@@ -75,7 +77,7 @@ impl Issues {
                   event: &subspace_framework::dashboard::composer::ComposerImagePaste,
                   cx| {
                 if origin == (this.authoring.scope, this.authoring.issue.clone())
-                    && !this.issue_evidence_dialog_open()
+                    && this.blocking_modal().is_none()
                 {
                     this.ingest_comment_images(parent.clone(), event.0.clone(), cx);
                 }

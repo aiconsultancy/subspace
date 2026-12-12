@@ -13,7 +13,7 @@ use subspace_issues_core::scope::{self, Body, ScreenAction};
 impl Issues {
     pub(crate) fn palette_commands(&self) -> Vec<PaletteCommand> {
         let mut commands = Vec::new();
-        if self.editor.is_some() {
+        if self.blocking_modal().is_some() {
             return commands;
         }
         if self.can_create_issue() {

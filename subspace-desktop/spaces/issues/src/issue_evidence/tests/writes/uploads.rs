@@ -26,44 +26,59 @@ fn paste(cx: &mut VisualTestContext) {
 
 #[gpui_kit::test]
 fn picker_refuses_a_document_and_uploads_two_screenshots_to_the_entry(cx: &mut TestAppContext) {
+    assert_eq!(pick_screenshot_batch(cx, 2, true), 1);
+}
+
+#[gpui_kit::test]
+fn twelve_screenshots_refresh_evidence_once_after_upload(cx: &mut TestAppContext) {
+    use subspace_api_client::issue_evidence::MAX_ISSUE_EVIDENCE_IMAGES as CAPACITY;
+
+    assert_eq!(pick_screenshot_batch(cx, CAPACITY, false), 1);
+}
+
+// qual:test_helper
+fn pick_screenshot_batch(cx: &mut TestAppContext, count: usize, include_document: bool) -> usize {
     let (api, state) = fixture(EvidenceFixture::default());
     let (board, cx) = open(&api, cx);
     wait_for_evidence(&board, cx);
     crate::tests::click_detail_control(&board, cx, ADD);
     fields(&board, cx, "Playback captures", "");
     let dir = tempfile::tempdir().unwrap();
-    let paths = ["first.png", "fixture.txt", "second.png"].map(|name| dir.path().join(name));
-    for path in &paths {
-        std::fs::write(
-            path,
-            if path.extension().unwrap() == "png" {
-                PNG
-            } else {
-                b"fixture"
-            },
-        )
-        .unwrap();
-    }
+    let paths = picker_paths(dir.path(), count, include_document);
+    let count_reads = || {
+        api.mock
+            .requests()
+            .iter()
+            .filter(|request| {
+                request.method == "GET" && request.path.split('?').next() == Some(super::PATH)
+            })
+            .count()
+    };
+    let initial_reads = count_reads();
     click(cx, "issue-evidence-pick-screenshots");
     cx.simulate_path_prompt_response(|options| {
         assert!(options.multiple);
-        Some(paths.to_vec())
+        Some(paths)
     });
     cx.run_until_parked();
     render(cx);
-    assert!(has(cx, "plain-menu-Name(\"issue-evidence-image-refusal\")"));
+    assert_eq!(
+        has(cx, "plain-menu-Name(\"issue-evidence-image-refusal\")"),
+        include_document
+    );
     click(cx, SUBMIT);
     settle_board(&board, cx, |board| {
         board
             .issue_evidence_images("entry-a")
-            .is_some_and(|images| images.len() == 2)
+            .is_some_and(|images| images.len() == count)
     });
+    wait_for_evidence(&board, cx);
     assert_eq!(
         state.lock().unwrap().row.as_ref().unwrap()["media"]
             .as_array()
             .unwrap()
             .len(),
-        2
+        count
     );
     for request in api
         .mock
@@ -74,6 +89,26 @@ fn picker_refuses_a_document_and_uploads_two_screenshots_to_the_entry(cx: &mut T
     {
         assert_eq!(request.path, format!("{ENTRY_PATH}/images"));
     }
+    count_reads() - initial_reads
+}
+
+fn picker_paths(
+    dir: &std::path::Path,
+    count: usize,
+    include_document: bool,
+) -> Vec<std::path::PathBuf> {
+    let mut paths = Vec::new();
+    if include_document {
+        let document = dir.join("fixture.txt");
+        std::fs::write(&document, b"fixture").unwrap();
+        paths.push(document);
+    }
+    for index in 0..count {
+        let path = dir.join(format!("screenshot-{index}.png"));
+        std::fs::write(&path, PNG).unwrap();
+        paths.push(path);
+    }
+    paths
 }
 
 #[gpui_kit::test]
@@ -164,8 +199,6 @@ fn assert_media_separation(board: &Entity<Issues>, cx: &mut VisualTestContext) {
 
 #[gpui_kit::test]
 fn editing_waits_for_a_screenshot_already_uploading_to_the_entry(cx: &mut TestAppContext) {
-    use crate::issue_evidence::dialog::IssueEvidenceForm;
-
     let row = super::entry("entry-a", "Saved title", &[], 0);
     let (api, _) = fixture(EvidenceFixture {
         row: Some(row),
@@ -180,9 +213,7 @@ fn editing_waits_for_a_screenshot_already_uploading_to_the_entry(cx: &mut TestAp
     cx.update(|window, cx| {
         board.update(cx, |board, cx| {
             let dialog = board.issue_evidence.writes.dialog.as_mut().unwrap();
-            let IssueEvidenceForm::Edit(draft) = &mut dialog.form else {
-                panic!("expected editor")
-            };
+            let draft = dialog.form.draft_mut().unwrap();
             let screenshots = std::mem::take(&mut draft.screenshots);
             assert_eq!(screenshots.len(), 1);
             board.queue_issue_evidence_screenshots("1", "entry-a", screenshots, cx);

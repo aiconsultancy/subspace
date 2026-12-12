@@ -6,9 +6,6 @@ use crate::Issues;
 // qual:allow(coupling, oi) reason: "Palette commands use the same permission checks and handlers as the Evidence section."
 impl Issues {
     pub(crate) fn issue_evidence_commands(&self) -> Vec<PaletteCommand> {
-        if self.issue_evidence_dialog_open() || self.media.is_open() {
-            return Vec::new();
-        }
         let mut commands = Vec::new();
         if self.can_add_issue_evidence() {
             let weak = self.weak.clone();
@@ -42,7 +39,7 @@ impl Issues {
         if !rows.is_empty() {
             commands.extend(self.entry_commands(&rows));
             commands.extend(self.screenshot_remove_command(&rows));
-            commands.extend(self.issue_evidence_upload_commands());
+            self.issue_evidence_upload_commands(&mut commands);
         }
         commands
     }
@@ -87,24 +84,63 @@ impl Issues {
         if images.is_empty() {
             return None;
         }
-        {
-            let weak = self.weak.clone();
-            Some(PaletteCommand::sub(
-                "Remove evidence screenshot…",
-                SubList::new("Evidence screenshot", images, move |id, window, cx| {
-                    _ = weak.update(cx, |this, cx| {
-                        let entry = this
-                            .issue_evidence_rows()
-                            .unwrap_or_default()
-                            .iter()
-                            .find(|row| row.data.media.iter().any(|image| image.id == id.as_ref()))
-                            .map(|row| row.data.id.clone());
-                        if let Some(entry) = entry {
-                            this.open_issue_evidence_removal(&entry, Some(id), window, cx);
-                        }
-                    });
-                }),
-            ))
+        let weak = self.weak.clone();
+        Some(PaletteCommand::sub(
+            "Remove evidence screenshot…",
+            SubList::new("Evidence screenshot", images, move |id, window, cx| {
+                _ = weak.update(cx, |this, cx| {
+                    let entry = this
+                        .issue_evidence_rows()
+                        .unwrap_or_default()
+                        .iter()
+                        .find(|row| row.data.media.iter().any(|image| image.id == id.as_ref()))
+                        .map(|row| row.data.id.clone());
+                    if let Some(entry) = entry {
+                        this.open_issue_evidence_removal(&entry, Some(id), window, cx);
+                    }
+                });
+            }),
+        ))
+    }
+
+    fn issue_evidence_upload_commands(&self, commands: &mut Vec<PaletteCommand>) {
+        let Some(key) = &self.issue_view.issue_evidence.key else {
+            return;
+        };
+        let options: Vec<_> = self
+            .issue_evidence
+            .writes
+            .uploads
+            .retryable(&key.issue)
+            .filter(|(entry, _, _)| {
+                self.issue_evidence_entry(entry)
+                    .is_some_and(|entry| self.can_edit_issue_evidence(entry))
+            })
+            .map(|(_, id, file)| PaletteOption::new(id.to_string(), file.to_owned()))
+            .collect();
+        if options.is_empty() {
+            return;
         }
+        let weak = self.weak.clone();
+        commands.push(PaletteCommand::sub(
+            "Retry evidence screenshot upload…",
+            SubList::new("Screenshot upload", options.clone(), move |id, _, cx| {
+                if let Ok(id) = id.parse() {
+                    _ = weak.update(cx, |this, cx| this.retry_issue_evidence_screenshot(id, cx));
+                }
+            }),
+        ));
+        let weak = self.weak.clone();
+        commands.push(PaletteCommand::sub(
+            "Dismiss evidence screenshot upload…",
+            SubList::new("Screenshot upload", options, move |id, _, cx| {
+                if let Ok(id) = id.parse() {
+                    _ = weak.update(cx, |this, cx| {
+                        this.issue_evidence.writes.uploads.remove(id);
+                        cx.notify();
+                    });
+                }
+            }),
+        ));
     }
 }

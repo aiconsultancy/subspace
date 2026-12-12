@@ -168,12 +168,19 @@ fn an_unsupported_endpoint_is_retried_only_after_the_scope_changes(cx: &mut Test
     assert_eq!(reads(), 1);
     state.store(1, Ordering::Release);
     reload(&board, cx);
+    settle_board(&board, cx, |board| {
+        board
+            .issue_view
+            .snapshot
+            .as_ref()
+            .is_some_and(|issue| *issue.status() == subspace_api_client::hub::IssueStatus::Loaded)
+    });
     assert_eq!(reads(), 1);
     assert!(!has(cx, COUNT));
 
     change_scope(&board, cx);
     wait_for_evidence(&board, cx);
-    assert!(reads() > 1);
+    assert_eq!(reads(), 2);
     assert_eq!(label(cx, ENTRY).as_deref(), Some("First read"));
 }
 

@@ -97,31 +97,38 @@ fn a_manual_refresh_retires_the_old_read_at_the_same_timestamp(cx: &mut TestAppC
     let (board, cx) = open(&fixture, cx);
     wait_for_evidence(&board, cx);
     fixture.switches.hold_issue.store(true, Ordering::Relaxed);
-    board.update(cx, |board, cx| {
-        board.read_issue_evidence(cx);
-        let old = board
-            .issue_evidence
-            .pending
-            .as_ref()
-            .unwrap()
-            .current
-            .clone();
-        let snapshot = board.hub.as_ref().unwrap().snapshot();
-        let key = board.issue_view.issue_evidence.key.clone().unwrap();
-        let request = EvidenceRequest {
-            key: key.clone(),
-            generation: snapshot.generation(),
-            epoch: snapshot.scope_epoch(),
-        };
-        board.reload_detail(cx);
-        let refreshed = board.issue_view.issue_evidence.key.as_ref().unwrap();
-        assert_ne!(refreshed.revision, key.revision);
-        assert_eq!(refreshed.updated_at, key.updated_at);
-        assert!(!old.load(Ordering::Acquire));
-        assert!(board.evidence_pending());
-        board.finish_issue_evidence(request, Ok(IssueEvidenceRead::Entries(Vec::new())), cx);
-        assert_eq!(board.issue_evidence_count(), Some(1));
-        assert!(board.evidence_pending());
+    cx.update(|window, cx| {
+        board.update(cx, |board, cx| {
+            board.read_issue_evidence(cx);
+            let old = board
+                .issue_evidence
+                .pending
+                .as_ref()
+                .unwrap()
+                .current
+                .clone();
+            let snapshot = board.hub.as_ref().unwrap().snapshot();
+            let key = board.issue_view.issue_evidence.key.clone().unwrap();
+            let request = EvidenceRequest {
+                key: key.clone(),
+                generation: snapshot.generation(),
+                epoch: snapshot.scope_epoch(),
+            };
+            board.reload_detail(cx);
+            let refreshed = board.issue_view.issue_evidence.key.as_ref().unwrap();
+            assert_ne!(refreshed.revision, key.revision);
+            assert_eq!(refreshed.updated_at, key.updated_at);
+            assert!(!old.load(Ordering::Acquire));
+            assert!(board.evidence_pending());
+            board.finish_issue_evidence(
+                request,
+                Ok(IssueEvidenceRead::Entries(Vec::new())),
+                window,
+                cx,
+            );
+            assert_eq!(board.issue_evidence_count(), Some(1));
+            assert!(board.evidence_pending());
+        })
     });
     state.store(2, Ordering::Relaxed);
     fixture.switches.hold_issue.store(false, Ordering::Relaxed);

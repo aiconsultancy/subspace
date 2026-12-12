@@ -85,13 +85,10 @@ impl Issues {
     }
 
     pub(crate) fn can_edit_issue(&self) -> bool {
-        self.is_ready()
-            && self
-                .hub
-                .as_ref()
-                .and_then(|hub| hub.issue_write_scope())
-                .is_some()
-            && editable_detail(self).is_some()
+        self.can_edit_retained_issue()
+            && self.issue_view.snapshot.as_ref().is_some_and(|issue| {
+                *issue.status() == subspace_api_client::hub::IssueStatus::Loaded
+            })
     }
 
     pub(crate) fn can_edit_retained_issue(&self) -> bool {
@@ -268,7 +265,7 @@ impl Issues {
         self.save_with_children(changes, window, cx);
     }
 
-    fn cancel_issue_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn cancel_issue_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.editor.as_mut() else {
             return;
         };

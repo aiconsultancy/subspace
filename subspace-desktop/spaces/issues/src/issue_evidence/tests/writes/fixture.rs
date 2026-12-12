@@ -22,6 +22,7 @@ pub(super) struct EvidenceFixture {
     pub(super) read_failed: bool,
     pub(super) viewer: bool,
     pub(super) conflict: bool,
+    pub(super) missing_removal: bool,
 }
 
 impl EvidenceFixture {
@@ -41,14 +42,7 @@ impl EvidenceFixture {
                 self.row = Some(row.clone());
                 (201, row)
             }
-            ("PATCH", ENTRY_PATH) if self.conflict => {
-                let row = self.row.as_mut().unwrap();
-                row["version"] = json!(2);
-                row["title"] = json!("Another person's change");
-                row["commitSha"] = json!("9a8b7c6");
-                self.conflict = false;
-                (409, json!({}))
-            }
+            ("PATCH", ENTRY_PATH) if self.conflict => self.change_entry_elsewhere(),
             ("PATCH", ENTRY_PATH) => {
                 let body = body();
                 let row = self.row.as_mut().unwrap();
@@ -71,15 +65,35 @@ impl EvidenceFixture {
                 row["media"].as_array_mut().unwrap().remove(0);
                 (200, row.clone())
             }
-            ("POST", "/api/v1/issues/1/evidence/entry-a/remove") => {
-                let row = self.row.take().unwrap();
-                assert_eq!(body()["version"], row["version"]);
-                (200, row)
-            }
+            ("POST", "/api/v1/issues/1/evidence/entry-a/remove") => self.remove_entry(body()),
             ("GET", _) => self.read_other(path)?,
             _ => return None,
         };
         Some((reply.0, reply.1.to_string()))
+    }
+
+    fn change_entry_elsewhere(&mut self) -> (u16, Value) {
+        let row = self.row.as_mut().unwrap();
+        row["version"] = json!(2);
+        row["title"] = json!("Another person's change");
+        row["commitSha"] = json!("9a8b7c6");
+        row["pullRequestUrl"] = Value::Null;
+        self.conflict = false;
+        (409, json!({}))
+    }
+
+    fn remove_entry(&mut self, body: Value) -> (u16, Value) {
+        if self.conflict {
+            return self.change_entry_elsewhere();
+        }
+        let row = self.row.take().unwrap();
+        assert_eq!(body["version"], row["version"]);
+        if self.missing_removal {
+            self.read_failed = true;
+            (404, json!({}))
+        } else {
+            (200, row)
+        }
     }
 
     fn read_other(&self, path: &str) -> Option<(u16, Value)> {

@@ -25,6 +25,8 @@ pub enum Error {
     Forbidden,
     #[error("This record is unavailable.")]
     NotFound,
+    #[error("This action is unavailable on this service.")]
+    Unsupported,
     #[error("The service could not be reached. Try again.")]
     Network,
     /// The private network's proxy refused this route, so nothing more is
@@ -61,9 +63,9 @@ pub(crate) fn hidden_endpoint(error: Error) -> bool {
     matches!(error, Error::NotFound | Error::UnexpectedStatus(405 | 501))
 }
 
-pub(super) fn collect_pages<T>(
-    mut read: impl FnMut(&crate::PageRequest) -> Result<crate::model::Page<T>, Error>,
-) -> Result<Vec<T>, Error> {
+pub(super) fn collect_pages<T, E: From<Error>>(
+    mut read: impl FnMut(&crate::PageRequest) -> Result<crate::model::Page<T>, E>,
+) -> Result<Vec<T>, E> {
     let mut request = crate::PageRequest {
         limit: PAGE_SIZE,
         cursor: None,
@@ -77,7 +79,7 @@ pub(super) fn collect_pages<T>(
             return Ok(items);
         };
         if !cursors.insert(cursor.clone()) {
-            return Err(Error::InvalidResponse);
+            return Err(Error::InvalidResponse.into());
         }
         request.cursor = Some(cursor);
     }
