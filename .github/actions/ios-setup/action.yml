@@ -86,8 +86,10 @@ runs:
       working-directory: subspace-ios
       env:
         SIMULATOR_FAMILY: ${{ inputs.simulator-family }}
-      run: |
+      # The value written is a simulator UDID read from simctl, checked below.
+      run: | # zizmor: ignore[github-env]
         dest=$(python3 scripts/simulator-destination.py)
         id=${dest##*,id=}
+        [[ "$id" =~ ^[0-9A-F-]{36}$ ]] || { echo "Unexpected simulator ID: $id" >&2; exit 1; }
         echo "SIMULATOR_ID=$id" >> "$GITHUB_ENV"
         xcrun simctl boot "$id"
