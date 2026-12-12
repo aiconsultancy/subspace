@@ -51,10 +51,6 @@ mock API tests cover access, paging, upload limits and isolated file
 routes. The browser journey runs in both themes and uses the keyboard to
 open the editor, save, page through screenshots, edit and remove.
 
-The browser suite also reproduced a touch sheet being replaced by a hover
-card. The shared reference card keeps the touch sheet open through pointer
-hover.
-
 ## Captures
 
 Captures of PLAT-31 from the mock API at 1,440 px wide, before (`main`)
