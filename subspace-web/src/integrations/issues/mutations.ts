@@ -20,6 +20,7 @@ import {
   resolveThread,
   restoreAttachment,
   setFollowing,
+  setThreadArchive,
   setTodoDone,
 } from "./api.ts";
 import {
@@ -281,6 +282,26 @@ export function useResolveThread(key: string) {
     mutationFn: async ({ comment, resolved }: ThreadResolution) =>
       resolveThread(api, key, comment, resolved),
     onSuccess: async () => refreshConversation(queryClient, key),
+  });
+}
+
+interface ThreadArchive {
+  readonly comment: Pick<Comment, "id" | "version">;
+  readonly archived: boolean;
+}
+
+export function useSetThreadArchive(key: string) {
+  const { api, queryClient } = useServices();
+
+  return useMutation({
+    mutationFn: async ({ comment, archived }: ThreadArchive) =>
+      setThreadArchive(api, key, comment, archived),
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: issueKeys.detail(key) }),
+        queryClient.invalidateQueries({ queryKey: issueKeys.lists }),
+      ]);
+    },
   });
 }
 

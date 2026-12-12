@@ -13,6 +13,8 @@ import { decisionQuery } from "@/integrations/decisions/queries.ts";
 import {
   countIssues,
   fetchActivity,
+  fetchArchivedReplies,
+  fetchArchivedThreads,
   fetchAttachments,
   fetchChildren,
   fetchIssue,
@@ -170,6 +172,35 @@ export function useThreads(key: string, enabled: boolean) {
     queryKey: issueKeys.threads(key),
     queryFn: async () => fetchThreads(api, key),
     enabled,
+  });
+}
+
+export function useArchivedThreads(
+  key: string,
+  cursor: string | undefined,
+  enabled: boolean,
+) {
+  const { api } = useServices();
+
+  return useQuery({
+    queryKey: issueKeys.archivedThreads(key, cursor),
+    queryFn: async () => fetchArchivedThreads(api, key, cursor),
+    placeholderData: keepPreviousData,
+    enabled,
+  });
+}
+
+export function useArchivedReplies(
+  key: string,
+  root: string,
+  cursor: string | undefined,
+) {
+  const { api } = useServices();
+
+  return useQuery({
+    queryKey: issueKeys.archivedReplies(key, root, cursor),
+    queryFn: async () => fetchArchivedReplies(api, key, root, cursor),
+    placeholderData: keepPreviousData,
   });
 }
 

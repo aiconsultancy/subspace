@@ -9,7 +9,12 @@ import { mockRoute, pageResponse, problem } from "@/mocks/http.ts";
 import { signedInPerson } from "@/mocks/scope.ts";
 
 import { liveChange } from "./issues-rules.ts";
-import { activityOf, commentOf, todoOf } from "./issues-shapes.ts";
+import {
+  activityOf,
+  commentArchivedAt,
+  commentOf,
+  todoOf,
+} from "./issues-shapes.ts";
 import {
   canEdit,
   findIssue,
@@ -27,6 +32,9 @@ const notFound = () =>
   );
 
 const forbidden = () => problem(403, "You do not have permission to do that.");
+
+const archivedThread = () =>
+  problem(409, "Restore this thread before changing its comments.");
 
 const maxCommentLength = 20_000;
 
@@ -102,6 +110,8 @@ function addComment(
       errors: { parentCommentId: ["Reply to a comment on this issue."] },
     });
 
+  if (parent && commentArchivedAt(parent)) return archivedThread();
+
   const comment: CommentRecord = {
     id: nextId(),
     issueId: issue.id,
@@ -132,6 +142,8 @@ function editComment(
   comment: CommentRecord,
   body: Readonly<Record<string, unknown>>,
 ) {
+  if (commentArchivedAt(comment)) return archivedThread();
+
   if (comment.authorId !== signedInPerson().id || comment.deletedAt !== null)
     return forbidden();
 
@@ -162,6 +174,8 @@ function resolveComment(
 ) {
   if (!canEdit(issue.projectKey)) return forbidden();
 
+  if (commentArchivedAt(comment)) return archivedThread();
+
   if (comment.parentCommentId !== null)
     return problem(409, "Resolve the thread from its first comment.");
 
@@ -186,6 +200,38 @@ function resolveComment(
   liveChange(issue, "issueCommentResolved");
 
   return null;
+}
+
+function archiveComment(
+  issue: IssueRecord,
+  comment: CommentRecord,
+  archived: boolean,
+  version: unknown,
+) {
+  const me = signedInPerson();
+
+  if (me.kind !== "human" || !canEdit(issue.projectKey)) return forbidden();
+
+  if (comment.parentCommentId !== null)
+    return problem(
+      409,
+      "Archive or restore the thread from its first comment.",
+    );
+
+  if (typeof version === "number" && version !== comment.version)
+    return problem(409, "Someone else changed this thread.", {
+      currentVersion: comment.version,
+    });
+
+  if (archived !== Boolean(comment.archivedAt)) {
+    comment.archivedAt = archived ? new Date().toISOString() : null;
+    comment.version += 1;
+    const action = archived ? "comment.archived" : "comment.restored";
+    recordActivity(issue, action, me.id, { commentId: comment.id });
+    liveChange(issue, action);
+  }
+
+  return HttpResponse.json(commentOf(comment));
 }
 
 function setTodo(
@@ -234,14 +280,18 @@ export const handlers = [
 
       if (!issue) return notFound();
 
+      const url = new URL(request.url);
+      const archived = url.searchParams.get("archived") === "true";
+
       const roots = issueStore().comments.filter(
         (comment) =>
           comment.issueId === issue.id &&
           comment.parentCommentId === null &&
+          Boolean(comment.archivedAt) === archived &&
           (comment.deletedAt === null || hasReplies(comment)),
       );
 
-      return commentsJson(roots, new URL(request.url));
+      return commentsJson(roots, url);
     }),
   ),
 
@@ -315,6 +365,24 @@ export const handlers = [
         resolveComment(issue, comment, body) ??
         HttpResponse.json(commentOf(comment))
       );
+    }),
+  ),
+
+  http.patch(
+    "*/api/v1/issues/:reference/comments/:commentId",
+    mockRoute(async ({ params, request }) => {
+      const issue = issueFor(params["reference"]);
+      const comment = issue && commentById(issue, params["commentId"]);
+
+      if (!issue || !comment) return notFound();
+
+      const body = await readObject(request);
+      const archived = body?.["archived"];
+
+      if (typeof archived !== "boolean")
+        return problem(422, "Say whether to archive the thread.");
+
+      return archiveComment(issue, comment, archived, body?.["version"]);
     }),
   ),
 

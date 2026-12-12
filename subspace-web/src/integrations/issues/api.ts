@@ -1,5 +1,6 @@
 /** Calls to the issue endpoints and the lists issue pages choose from. */
 import { collectPages } from "@/lib/api/pages.ts";
+import type { PageQuery } from "@/lib/api/pages.ts";
 import { sortByName } from "@/integrations/identity/identity.ts";
 import { progressFetch } from "@/lib/api/progress-fetch.ts";
 
@@ -303,19 +304,64 @@ export interface Thread {
   readonly replies: readonly Comment[];
 }
 
-async function fetchReplies(api: ApiClient, reference: string, root: string) {
-  const { items } = await collectPages(async (page) =>
-    api.unwrap(
-      api.client.GET("/api/v1/issues/{reference}/comments/{root}/replies", {
-        params: {
-          path: { reference, root },
-          query: page,
-        },
-      }),
-    ),
+async function commentsPage(
+  api: ApiClient,
+  reference: string,
+  page: PageQuery,
+  archived?: "true",
+) {
+  return api.unwrap(
+    api.client.GET("/api/v1/issues/{reference}/comments", {
+      params: {
+        path: { reference },
+        query: archived ? { ...page, archived } : page,
+      },
+    }),
+  );
+}
+
+async function repliesPage(
+  api: ApiClient,
+  reference: string,
+  root: string,
+  page: PageQuery,
+) {
+  return api.unwrap(
+    api.client.GET("/api/v1/issues/{reference}/comments/{root}/replies", {
+      params: { path: { reference, root }, query: page },
+    }),
+  );
+}
+
+export async function fetchArchivedThreads(
+  api: ApiClient,
+  reference: string,
+  cursor?: string,
+) {
+  const { last } = await collectPages(
+    async (page) => commentsPage(api, reference, page, "true"),
+    cursor === undefined
+      ? { limit: 25, maxPages: 1 }
+      : { cursor, limit: 25, maxPages: 1 },
   );
 
-  return items;
+  return last;
+}
+
+export async function fetchArchivedReplies(
+  api: ApiClient,
+  reference: string,
+  root: string,
+  cursor?: string,
+) {
+  const { last } = await collectPages(
+    async (page) => repliesPage(api, reference, root, page),
+    cursor === undefined
+      ? { limit: 50, maxPages: 1 }
+      : { cursor, limit: 50, maxPages: 1 },
+  );
+
+  return last;
 }
 
 /** Every comment thread: root comments with their replies, oldest first. */
@@ -324,25 +370,21 @@ export async function fetchThreads(
   reference: string,
 ): Promise<readonly Thread[]> {
   const { items: roots } = await collectPages(async (page) =>
-    api.unwrap(
-      api.client.GET("/api/v1/issues/{reference}/comments", {
-        params: {
-          path: { reference },
-          query: page,
-        },
-      }),
-    ),
+    commentsPage(api, reference, page),
   );
 
   const threads = await Promise.all(
     roots
       .filter((comment) => comment.parentCommentId === null)
-      .map(async (root) => ({
-        root,
-        replies: root.hasReplies
-          ? await fetchReplies(api, reference, root.id)
-          : [],
-      })),
+      .map(async (root) => {
+        if (!root.hasReplies) return { root, replies: [] };
+
+        const { items: replies } = await collectPages(async (page) =>
+          repliesPage(api, reference, root.id, page),
+        );
+
+        return { root, replies };
+      }),
   );
 
   return threads.toSorted((a, b) =>
@@ -470,5 +512,19 @@ export async function resolveThread(
         body: { resolved, version: comment.version },
       },
     ),
+  );
+}
+
+export async function setThreadArchive(
+  api: ApiClient,
+  reference: string,
+  comment: Pick<Comment, "id" | "version">,
+  archived: boolean,
+) {
+  return api.unwrap(
+    api.client.PATCH("/api/v1/issues/{reference}/comments/{commentId}", {
+      params: { path: { reference, commentId: comment.id } },
+      body: { archived, version: comment.version },
+    }),
   );
 }

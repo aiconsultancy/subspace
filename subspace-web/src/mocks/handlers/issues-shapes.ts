@@ -51,7 +51,10 @@ function todosOf(issue: IssueRecord) {
 
 function commentsOf(issue: IssueRecord) {
   return issueStore().comments.filter(
-    (comment) => comment.issueId === issue.id && comment.deletedAt === null,
+    (comment) =>
+      comment.issueId === issue.id &&
+      comment.deletedAt === null &&
+      commentArchivedAt(comment) === null,
   );
 }
 
@@ -310,6 +313,17 @@ export function attachmentOf(id: string) {
   return file === undefined ? [] : [sampleAttachment(file)];
 }
 
+export function commentArchivedAt(comment: CommentRecord) {
+  const root =
+    comment.parentCommentId === null
+      ? comment
+      : issueStore().comments.find(
+          (candidate) => candidate.id === comment.parentCommentId,
+        );
+
+  return root?.archivedAt ?? null;
+}
+
 export function commentOf(comment: CommentRecord) {
   const replies = issueStore().comments.filter(
     (item) => item.parentCommentId === comment.id,
@@ -328,6 +342,7 @@ export function commentOf(comment: CommentRecord) {
     displayCreatedAt: comment.createdAt,
     editedAt: comment.editedAt,
     deletedAt: comment.deletedAt,
+    archivedAt: commentArchivedAt(comment),
     resolved: comment.resolvedById !== null,
     resolvedBy: personById(comment.resolvedById),
     resolvedAt: comment.resolvedAt,
@@ -395,15 +410,26 @@ export function activityOf(issue: IssueRecord) {
 
   const entries = [created, ...seeded, ...written]
     .toSorted((a, b) => b.at.localeCompare(a.at))
-    .map((entry) => ({
-      id: entry.id,
-      kind: entry.kind,
-      occurredAt: entry.at,
-      actor: actorOf(entry.actorId),
-      data: entry.data,
-      displayAt: entry.at,
-      comment: commentOfEntry(entry.data),
-    }));
+    .flatMap((entry) => {
+      const archiveChange =
+        entry.kind === "comment.archived" || entry.kind === "comment.restored";
+
+      const comment = archiveChange ? null : commentOfEntry(entry.data);
+
+      if (comment?.archivedAt) return [];
+
+      return [
+        {
+          id: entry.id,
+          kind: entry.kind,
+          occurredAt: entry.at,
+          actor: actorOf(entry.actorId),
+          data: entry.data,
+          displayAt: entry.at,
+          comment,
+        },
+      ];
+    });
 
   const decisions = entries.flatMap((entry) => {
     const data: Readonly<Record<string, unknown>> = entry.data;
