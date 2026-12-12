@@ -79,7 +79,7 @@ function inView(items, scroll, H) {
 }
 
 /** Whether anything that moves by itself on a board tier is in its view. */
-const movesInView = (list, scroll, view) => list.animated && (list.moving ?? [[-Infinity, Infinity]]).some(([y0, y1]) => y1 >= scroll && y0 <= scroll + view);
+const movesInView = (list, scroll, view) => list.moving.some(([y0, y1]) => y1 >= scroll && y0 <= scroll + view);
 
 /** A thin thumb at the stage's right edge while a tier is taller than the board's view. */
 function scrollThumb(ctx, extent, scroll) {

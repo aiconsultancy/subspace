@@ -21,15 +21,15 @@ export function createList() {
     hits,
     /** How tall the drawn content is, for a tier that can be taller than the stage. */
     extent: 0,
-    /** Set when something on the tier moves by itself (a pulse or a fade), so frames keep coming. */
-    animated: false,
-    /**
-     * Something between y0 and y1 moves by itself. `moving` (made on first
-     * use) keeps those bands, so a scrolled board knows whether any is in view.
-     */
+    /** Whether something on the tier moves by itself (a pulse or a fade), so frames keep coming. */
+    get animated() {
+      return this.moving.length > 0;
+    },
+    /** The vertical bands [y0, y1] where something moves by itself, so a scrolled board knows whether any is in view. */
+    moving: [],
+    /** Something between y0 and y1 moves by itself. */
     animate(y0 = -Infinity, y1 = Infinity) {
-      this.animated = true;
-      (this.moving ??= []).push([y0, y1]);
+      this.moving.push([y0, y1]);
     },
     hit(region) {
       hits.push(region);
