@@ -3610,7 +3610,8 @@ def render_firewall(cfg, engines):
     service_ids = {int(path.read_text()) for path in (STATE / "identity").iterdir()}
     require(not admins & service_ids, "Fleet service UIDs cannot be operators.")
     officers = {person["id"]: pwd.getpwnam(f"ss-{person['id']}").pw_uid for person in cfg["members"]}
-    clients = {*officers.values(), pwd.getpwnam(GATEWAY).pw_uid}
+    gateway_uid = pwd.getpwnam(GATEWAY).pw_uid
+    clients = {*officers.values(), gateway_uid}
     native = [person for person in cfg["members"] if person["harness"]["type"] == "claude-sdk"]
     irc = cfg["irc"]
     try:
@@ -3624,13 +3625,17 @@ def render_firewall(cfg, engines):
         dns = network.resolvers()
     except OSError as error:
         raise Invalid(f"Could not resolve the officer network policy: {error}") from None
+    engine_clients = {number: {officers[officer], gateway_uid} for officer, number in engines.items()}
     # The web server's own connections: its loopback targets, and its API origins on HTTPS as they resolve now.
     # Only an origin on this host needs the rule (others leave by another interface), so one that does not resolve
     # is reported and left out, not fatal.
     web_allowed = set()
-    if served := web.enabled(cfg):
-        loopback, origins = web.egress(cfg, engines)
-        web_allowed = {row for number in loopback for row in network.destinations(LOOPBACK, number)}
+    web_uid = pwd.getpwnam(web.USER).pw_uid if web.enabled(cfg) else None
+    if web_uid is not None:
+        web_ports, origins = web.egress(cfg, engines)
+        for number in web_ports & engine_clients.keys():
+            engine_clients[number].add(web_uid)
+        web_allowed = {row for number in web_ports for row in network.destinations(LOOPBACK, number)}
         for host in sorted(origins):
             try:
                 web_allowed.update(network.destinations(host, 443))
@@ -3659,7 +3664,7 @@ def render_firewall(cfg, engines):
     # The web server reaches only the fleet services its sites name that this firewall guards.
     for service in web.services(cfg["sites"]):
         if service in ports:
-            service_clients.setdefault(service, set()).add(pwd.getpwnam(web.USER).pw_uid)
+            service_clients.setdefault(service, set()).add(web_uid)
     # A loopback site's listener is for its overlay node's forwarding alone (web.check_host found the account).
     loopback_sites = {(site["address"], site["port"]): {pwd.getpwnam(site["overlayUser"]).pw_uid}
                       for site in cfg["sites"] if "overlayUser" in site}
@@ -3667,13 +3672,13 @@ def render_firewall(cfg, engines):
     write(config, network.rules(ports, admins, clients, pwd.getpwnam(VIEW).pw_uid,
                                 officers=officers.values(), dns=dns, allowed=allowed, clients=service_clients,
                                 loopback_sites=loopback_sites, history_reader=history_reader,
-                                web_uid=pwd.getpwnam(web.USER).pw_uid if served else None,
-                                web_allowed=web_allowed), 0o600)
+                                web_uid=web_uid, web_allowed=web_allowed, engine_clients=engine_clients), 0o600)
     write(SYSTEMD / FIREWALL, "\n".join([
         "[Unit]", "Description=Subspace fleet local service firewall",
         "After=nftables.service",
         "", "[Service]", "Type=oneshot", "RemainAfterExit=yes",
         f"ExecStart=/usr/sbin/nft -f {config}",
+        f"ExecReload=/usr/sbin/nft -f {config}",
         "", "[Install]", "WantedBy=multi-user.target", "",
     ]), 0o644)
     return FIREWALL
@@ -4434,11 +4439,13 @@ def slack_participant_ports(agents):
 
 
 def allocate_ports(cfg):
+    """Keep saved reservations and return the ports of the engines this run will start."""
     path = STATE / ENGINE_PORTS
     ports = read_json(path) if path.exists() else {}
     participant_ports = slack_participant_ports(cfg["members"])
     require(not participant_ports & set(cfg["listeners"]), "A listener conflicts with a Slack participant engine port.")
     unavailable = set(ports.values()) | set(cfg["listeners"]) | participant_ports
+    active = {}
     for person in cfg["members"]:
         if person["harness"]["type"] != "opencode":
             continue
@@ -4451,8 +4458,10 @@ def allocate_ports(cfg):
         require(number not in cfg["listeners"], f"Fleet listener {number} is {engine_owner(person['id'])} port.")
         require(number not in participant_ports,
                 f"Slack participant engine port {number} is {engine_owner(person['id'])} port.")
+        active[person["id"]] = number
+    require(len(set(active.values())) == len(active), "OpenCode engines need distinct ports.")
     write(path, json_text(ports))
-    return ports
+    return active
 
 
 def stakeholder_settings(cfg, tokens, backend, user, data, environment):
