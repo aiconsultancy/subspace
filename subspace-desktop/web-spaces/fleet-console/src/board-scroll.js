@@ -56,13 +56,16 @@ export function createBoardScroll() {
     /** Whether the tier on show is taller than the board's view. */
     overflows: () => room > 0,
     /**
-     * After a board frame for `selection`: note its tier's room (`frame.room`)
-     * and bring the node `revealId` into its view (`frame.view` tall). True
-     * when the offset moved, so the stage needs another frame.
+     * After a board frame for `selection`: once it is interactive, note its
+     * tier's room (`frame.room`) and bring the node `revealId` into its view
+     * (`frame.view` tall). A transition frame changes nothing, so the tier
+     * being left keeps its room until the next one lands. True when the
+     * offset moved, so the stage needs another frame.
      */
     afterFrame(frame, selection, revealId) {
+      if (!frame.interactive) return false;
       room = frame.room;
-      const hit = revealId && frame.interactive ? frame.hits.find((entry) => entry.id === revealId && entry.rect) : null;
+      const hit = revealId ? frame.hits.find((entry) => entry.id === revealId && entry.rect) : null;
       return hit ? reveal(selection, hit.rect, frame.view) : false;
     },
     /** Forget every offset, as when the universe changes. */

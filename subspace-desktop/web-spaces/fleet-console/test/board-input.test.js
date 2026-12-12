@@ -49,14 +49,23 @@ test("the board's wheel goes to the page at a tier's top and foot, and a reveal 
   assert.equal(host.scrollBy(Infinity), true);
   assert.equal(host.scrollBy(40), false, "at the foot, scrolling down is the page's");
   assert.equal(host.scrollBy(-40), true, "back up is the board's");
+  // A transition starts: the loop feeds its frames (no room, not interactive) before the next wheel.
   busy = true;
-  assert.equal(host.scrollBy(40), true, "during a transition over a tall tier the board holds the gesture");
+  const moving = { space: false, extent: 0, view: 500, room: 0, interactive: false, hits: [] };
+  host.afterFrame(moving, null);
+  host.afterFrame(moving, null);
+  assert.equal(host.scrollBy(40), true, "mid-transition over a tall tier the board holds the gesture");
   busy = false;
+  host.afterFrame({ space: false, extent: 400, view: 500, room: 0, interactive: true, hits: [] }, null);
+  busy = true;
+  host.afterFrame(moving, null);
+  assert.equal(host.scrollBy(40), false, "mid-transition from a tier that fits, the page keeps it");
+  busy = false;
+  host.afterFrame(rest(), null);
   host.scrollBy(-Infinity);
 
   // A reveal asked for during a transition is kept until the board lands.
   renders = 0;
-  const moving = { space: false, extent: 0, view: 500, room: 0, interactive: false, hits: [] };
   assert.equal(host.afterFrame(moving, "crew:galactica:starbuck"), false, "not settled while the boards move");
   assert.equal(host.context().scroll(set, 400), 0);
   assert.equal(host.afterFrame(rest([{ id: "crew:galactica:starbuck", rect: [0, 800, 100, 60] }]), "crew:galactica:starbuck"), true);
