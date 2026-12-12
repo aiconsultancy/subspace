@@ -23,12 +23,13 @@ function fromLink(event: Event) {
  * (not a touch) opens the card, keyboard focus on its link opens it at
  * once, and leaving, a touch or blurring the link closes it. Put
  * `triggerRef` on the trigger's element; `anchor` is that element once
- * mounted. The listeners are the DOM's own, so a card portaled elsewhere
- * does not count as the trigger.
+ * mounted. `cardId` is the family's card element: the pointer moving
+ * straight from the trigger onto its card does not count as leaving.
  */
 export function useHoverCardTrigger<Sheet extends "sheet">(
   cards: HoverCardStore<Sheet>,
   owner: string,
+  cardId: string,
 ) {
   const mode = useHoverCardMode(cards, owner);
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
@@ -51,7 +52,20 @@ export function useHoverCardTrigger<Sheet extends "sheet">(
       }
 
       function onLeave(event: PointerEvent) {
-        if (event.pointerType !== "touch") cards.leave(owner);
+        if (event.pointerType === "touch") return;
+
+        // The card is portaled elsewhere: the trigger's own leave fires as
+        // the pointer lands on it, after the card's enter has kept it.
+        const card = document.querySelector(`#${cardId}`);
+
+        if (
+          cards.get()?.owner === owner &&
+          event.relatedTarget instanceof Node &&
+          card?.contains(event.relatedTarget) === true
+        )
+          return;
+
+        cards.leave(owner);
       }
 
       function onDown(event: PointerEvent) {
@@ -92,7 +106,7 @@ export function useHoverCardTrigger<Sheet extends "sheet">(
         element.removeEventListener("focusout", onFocusOut);
       };
     },
-    [cards, owner],
+    [cards, owner, cardId],
   );
 
   return { mode, anchor, triggerRef };

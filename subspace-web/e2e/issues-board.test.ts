@@ -107,6 +107,34 @@ test.describe("the issue board", () => {
     await expect(preview).toContainText("Ready for agents");
   });
 
+  test("keeps a card's preview when the pointer moves onto it", async ({
+    page,
+  }) => {
+    await openProject(page, "&layout=board");
+    await page.getByRole("link", { name: /^PLAT-21:/u }).hover();
+
+    const preview = page.getByRole("tooltip");
+
+    await expect(preview).toContainText("Index issue titles and summaries");
+
+    // One step, straight across the gap between the card and the preview.
+    const box = await preview.boundingBox();
+
+    expect(box).not.toBeNull();
+    await page.mouse.move(
+      (box?.x ?? 0) + (box?.width ?? 0) / 2,
+      (box?.y ?? 0) + (box?.height ?? 0) / 2,
+    );
+    await page.waitForTimeout(500);
+
+    // Checked once, not retried: a card that closed and opened again for
+    // whatever is under the pointer would pass a waiting check.
+    expect(await preview.isVisible()).toBe(true);
+    expect(await preview.textContent()).toContain(
+      "Index issue titles and summaries",
+    );
+  });
+
   test("never scrolls sideways on a phone", async ({ page }) => {
     await page.setViewportSize({ width: 375, height: 812 });
     await openProject(page, "&layout=board&view=all");

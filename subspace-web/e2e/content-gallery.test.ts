@@ -177,6 +177,34 @@ test.describe("reference tiles", () => {
     await expect(card).toHaveCount(0);
   });
 
+  test("the hover card stays when the pointer moves onto it", async ({
+    page,
+  }) => {
+    await openGallery(page);
+    await page.getByRole("link", { name: "PLAT-2" }).first().hover();
+
+    const card = page.getByRole("tooltip");
+
+    await expect(card).toContainText("Tracker: 3 of 5 sub-issues done");
+
+    // One step, straight across the gap between the tile and the card.
+    const box = await card.boundingBox();
+
+    expect(box).not.toBeNull();
+    await page.mouse.move(
+      (box?.x ?? 0) + (box?.width ?? 0) / 2,
+      (box?.y ?? 0) + (box?.height ?? 0) / 2,
+    );
+    await page.waitForTimeout(500);
+
+    // Checked once, not retried: a card that closed and opened again for
+    // whatever is under the pointer would pass a waiting check.
+    expect(await card.isVisible()).toBe(true);
+    expect(await card.textContent()).toContain(
+      "Tracker: 3 of 5 sub-issues done",
+    );
+  });
+
   test("following a tile navigates and closes the card", async ({ page }) => {
     await openGallery(page);
 

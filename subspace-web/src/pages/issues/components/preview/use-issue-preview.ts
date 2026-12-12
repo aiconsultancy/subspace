@@ -11,6 +11,7 @@ export function useIssuePreview(owner: string) {
   const { mode, anchor, triggerRef } = useHoverCardTrigger(
     issuePreviews,
     owner,
+    PREVIEW_ID,
   );
 
   return {

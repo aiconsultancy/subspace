@@ -29,7 +29,9 @@ const TILE_CLASSES =
  */
 export function RefTile({ target, label, revision }: RefTileProps) {
   const tile = useId();
-  const { mode, triggerRef } = useHoverCardTrigger(refCards, tile);
+
+  const { mode, triggerRef } = useHoverCardTrigger(refCards, tile, REF_CARD_ID);
+
   const link = useRef<HTMLAnchorElement>(null);
   const pointer = useRef<string>("mouse");
 
