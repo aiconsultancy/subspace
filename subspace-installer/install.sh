@@ -67,6 +67,12 @@ else
     [[ -z $app_secrets || -d $app_secrets ]] || die 'The secrets directory does not exist.'
     [[ $prune_secrets == false || -n $app_secrets ]] || die '--prune-secrets requires a secrets directory.'
 fi
+# Officers' commands, such as git, run as their own users from this directory, and fail where they cannot reach it:
+# below a private home or /root, or in a cloud agent's work folder. Run from the root directory, with absolute paths.
+[[ -z $config || $config == /* ]] || config=$PWD/$config
+[[ -z $secrets || $secrets == /* ]] || secrets=$PWD/$secrets
+[[ -z $app_secrets || $app_secrets == /* ]] || app_secrets=$PWD/$app_secrets
+cd /
 # Officers with the API's agent listener get the generic Subspace API skill (lib/roles.py), which the
 # payload carries beside the installer. Say which file is missing rather than failing the render later.
 api_skill=$here/../agent-skills/opencode/subspace-tracker/SKILL.md
