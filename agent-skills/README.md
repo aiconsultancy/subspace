@@ -421,6 +421,35 @@ These helpers connect agents on your own computer. A hosted client such as
 claude.ai reaches the API over the internet, which the API's operator must
 turn on first: see [Public MCP access](../docs/mcp-public-access.md).
 
+## Adding a skill
+
+Every skill that people's local agents need to work with Subspace goes in
+this plugin, as `skills/<name>/SKILL.md` beside the tracker, IRC and setup
+skills. Claude Code and Codex load every skill in `skills/`, so a new one
+reaches everyone with the plugin at the next commit on `main`. Do not start
+a separate plugin or marketplace for it.
+
+- Name it `subspace-<what it does>`, and say in its `description` when an
+  agent should use it.
+- Add `agents/openai.yaml` beside it, as the other skills have, for its name
+  and default prompt in Codex.
+- Write it for any client. Name the `subspace` server's tools without a
+  prefix, such as `subspace_whoami`: each client adds its own.
+- Keep to the public repository's rules: placeholders such as
+  `subspace.example.com`, and no real hosts, people, fleets or deployment
+  settings.
+- Agents without the plugin get skills by name. Unless the skill only makes
+  sense with the plugin, as `subspace-setup` does, add it to the skills
+  installer (`do_skills` in [`install.sh`](../install.sh) and
+  `Invoke-Skills` in [`install.ps1`](../install.ps1)) and to `FILES` in the
+  deployment-repository template's
+  [`scripts/agent-kit.py`](../deployment-repo/template/scripts/agent-kit.py).
+- List it in the table at the top of this page.
+
+A skill for one deployment, such as a team's own triage rules or hosts,
+belongs in that deployment's repository or marketplace, not here. Skills for
+working on Subspace's own code stay in each project's `.agents/skills/`.
+
 ## Troubleshooting
 
 On Linux and Windows, current Node releases use the system's trusted
