@@ -52,10 +52,9 @@ final class LiveChannelsTests: XCTestCase {
         let account = Account()
         account.servers = [Self.server("one"), Self.server("two")]
         account.gatedEndpoint = Self.server("two").endpoint
-        let live = LiveChannels(dependencies: .init(
+        let live = LiveChannels(identity: pairingTestConfirmed(), active: true, dependencies: .init(
             makeAccount: { _ in account }, makeClient: { core }, connectionID: { "0123456789abcdef" }
-        ))
-        live.update(identity: pairingTestConfirmed())
+        ), reportRevoked: {})
         for _ in 0..<100 where !account.waiting { try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertTrue(account.waiting, "setup waits on the second server's login")
         live.scenePhaseChanged(.background)
@@ -64,25 +63,28 @@ final class LiveChannelsTests: XCTestCase {
         XCTAssertEqual(core.configured.map(\.id), ["@account.a.one", "@account.a.two"])
         XCTAssertFalse(core.configured.contains { $0.autoConnect }, "no sign-in dials in the background")
         XCTAssertFalse(core.calls.contains { $0.hasPrefix("connect") })
-        live.update(identity: nil)
+        live.shutdown()
     }
 
     func testAPairingCompletedWhileBackgroundedStillDialsOnReturn() async throws {
         let core = FakeChannelsCore()
         let account = Account()
         account.servers = [Self.server("one")]
-        let live = LiveChannels(dependencies: .init(
+        let store = InMemoryPairingIdentityStore()
+        let model = pairingTestModel(service: FakePairingService(), store: store)
+        let session = AppSession(pairingModel: model, channels: .init(
             makeAccount: { _ in account }, makeClient: { core }, connectionID: { "0123456789abcdef" }
         ))
         // The member leaves for Desktop while unpaired, then comes back paired.
-        live.scenePhaseChanged(.background)
-        live.scenePhaseChanged(.active)
-        live.update(identity: pairingTestConfirmed())
+        session.scenePhaseChanged(.background, returnedToForeground: false)
+        session.scenePhaseChanged(.active, returnedToForeground: true)
+        try store.saveConfirmedIdentity(pairingTestConfirmed())
+        model.state = .paired(pairingTestConfirmed())
         for _ in 0..<100 where core.configured.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
 
         let config = try XCTUnwrap(core.configured.first)
         XCTAssertTrue(config.autoConnect, "the foreground return is recorded even while unpaired")
-        live.update(identity: nil)
+        session.paired?.shutdown()
     }
 
     func testAConfirmedIdentityConfiguresEachTLSServerAndFollowsTheApp() async throws {
@@ -92,10 +94,9 @@ final class LiveChannelsTests: XCTestCase {
             CoreIrcServer(networkId: "@account.a.b", name: "Aurora", endpoint: "ircs://irc.example.com:6697", host: "irc.example.com", port: 6697, tls: true),
             CoreIrcServer(networkId: "@account.a.c", name: "Local", endpoint: "irc://127.0.0.1:6667", host: "127.0.0.1", port: 6667, tls: false),
         ]
-        let live = LiveChannels(dependencies: .init(
+        let live = LiveChannels(identity: pairingTestConfirmed(), active: true, dependencies: .init(
             makeAccount: { _ in account }, makeClient: { core }, connectionID: { "0123456789abcdef" }
-        ))
-        live.update(identity: pairingTestConfirmed())
+        ), reportRevoked: {})
         XCTAssertNotNil(live.service)
         XCTAssertNotNil(core.provider)
         for _ in 0..<100 where core.configured.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
@@ -116,7 +117,7 @@ final class LiveChannelsTests: XCTestCase {
         live.scenePhaseChanged(.active)
         XCTAssertTrue(core.calls.contains("connect @account.a.b"))
 
-        live.update(identity: nil)
+        live.shutdown()
         XCTAssertNil(live.service)
         XCTAssertTrue(core.calls.contains("shutdown"))
         XCTAssertNil(core.provider)

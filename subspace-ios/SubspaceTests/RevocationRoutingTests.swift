@@ -20,18 +20,19 @@ final class RevocationRoutingTests: XCTestCase {
         let core = FakeChannelsCore()
         var reports = 0
         let live = LiveChannels(
+            identity: pairingTestConfirmed(),
+            active: true,
             dependencies: .init(
                 makeAccount: { _ in RevokedAccount() },
                 makeClient: { core },
                 connectionID: { "0123456789abcdef" },
                 retryDelay: .seconds(60)
             ),
-            onDeviceRevokedSignal: { reports += 1 }
+            reportRevoked: { reports += 1 }
         )
 
-        live.update(identity: pairingTestConfirmed())
         for _ in 0..<100 where reports == 0 { try await Task.sleep(for: .milliseconds(20)) }
-        live.update(identity: nil)
+        live.shutdown()
 
         XCTAssertEqual(reports, 1)
     }
@@ -75,8 +76,9 @@ final class RevocationRoutingTests: XCTestCase {
         let service = FakePairingService()
         service.defaultCheckOutcome = .deviceRevoked(apiDate: nil)
         let model = pairingTestModel(service: service, store: store)
+        let session = AppSession(pairingModel: model, channels: nil)
 
-        await model.restoreOnLaunch()
+        await session.launch()
         guard case .storageError = model.state else {
             return XCTFail("Expected storage error, got \(model.state)")
         }
@@ -87,6 +89,7 @@ final class RevocationRoutingTests: XCTestCase {
 
         XCTAssertEqual(service.checkedKeyReferences, ["confirmed-key"])
         XCTAssertEqual(model.state, .unpaired(notice: PairingModel.revokedNotice))
+        XCTAssertNil(session.paired)
     }
 
     func testLaunchStartsChannelsWhileTheIdentityCheckStalls() async throws {
@@ -98,7 +101,7 @@ final class RevocationRoutingTests: XCTestCase {
             store: InMemoryPairingIdentityStore(confirmedIdentity: pairingTestConfirmed())
         )
         var accountsMade = 0
-        let live = LiveChannels(dependencies: .init(
+        let session = AppSession(pairingModel: model, channels: .init(
             makeAccount: { _ in
                 accountsMade += 1
                 return LiveChannelsTests.Account()
@@ -106,16 +109,16 @@ final class RevocationRoutingTests: XCTestCase {
             makeClient: { FakeChannelsCore() },
             connectionID: { "0123456789abcdef" }
         ))
-        let lifecycle = IdentityLifecycle(pairingModel: model, liveChannels: live)
+        let live = try XCTUnwrap(session.paired?.channels)
 
-        let launching = Task { await lifecycle.launch() }
+        let launching = Task { await session.launch() }
         await gate.waitForArrival()
 
         XCTAssertEqual(accountsMade, 1, "Channels starts without waiting for the launch check")
         XCTAssertNotNil(live.service)
         await gate.open()
         await launching.value
-        live.update(identity: nil)
+        live.shutdown()
     }
 
     func testARevocationFoundByTheCheckStopsChannels() async throws {
@@ -128,14 +131,14 @@ final class RevocationRoutingTests: XCTestCase {
             store: InMemoryPairingIdentityStore(confirmedIdentity: pairingTestConfirmed())
         )
         let core = FakeChannelsCore()
-        let live = LiveChannels(dependencies: .init(
+        let session = AppSession(pairingModel: model, channels: .init(
             makeAccount: { _ in LiveChannelsTests.Account() },
             makeClient: { core },
             connectionID: { "0123456789abcdef" }
         ))
-        let lifecycle = IdentityLifecycle(pairingModel: model, liveChannels: live)
+        let live = try XCTUnwrap(session.paired?.channels)
 
-        let launching = Task { await lifecycle.launch() }
+        let launching = Task { await session.launch() }
         await gate.waitForArrival()
         XCTAssertNotNil(live.service, "Channels runs while the check waits")
 
@@ -164,22 +167,22 @@ final class RevocationRoutingTests: XCTestCase {
                 host: "one.example.com", port: 6697, tls: true
             ),
         ]
-        let live = LiveChannels(dependencies: .init(
+        let session = AppSession(pairingModel: model, channels: .init(
             makeAccount: { _ in account }, makeClient: { core }, connectionID: { "0123456789abcdef" }
         ))
-        let lifecycle = IdentityLifecycle(pairingModel: model, liveChannels: live)
+        let live = try XCTUnwrap(session.paired?.channels)
 
-        let launching = Task { await lifecycle.launch() }
+        let launching = Task { await session.launch() }
         await gate.waitForArrival()
         for _ in 0..<100 where core.configured.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
-        lifecycle.scenePhaseChanged(.background, returnedToForeground: false)
+        session.scenePhaseChanged(.background, returnedToForeground: false)
         await gate.open()
         await launching.value
         XCTAssertNil(live.service, "the wipe must stop Channels")
         XCTAssertTrue(core.calls.contains("shutdown"), "the wipe must shut the client down")
 
         let callsBeforeReturn = core.calls.count
-        await lifecycle.scenePhaseChanged(.active, returnedToForeground: true)?.value
+        await session.scenePhaseChanged(.active, returnedToForeground: true)?.value
 
         XCTAssertFalse(core.calls.dropFirst(callsBeforeReturn).contains { $0.hasPrefix("connect") })
     }
@@ -188,7 +191,7 @@ final class RevocationRoutingTests: XCTestCase {
         let store = InMemoryPairingIdentityStore()
         let model = pairingTestModel(service: FakePairingService(), store: store)
         var accountsMade = 0
-        let live = LiveChannels(dependencies: .init(
+        let session = AppSession(pairingModel: model, channels: .init(
             makeAccount: { _ in
                 accountsMade += 1
                 return LiveChannelsTests.Account()
@@ -196,12 +199,11 @@ final class RevocationRoutingTests: XCTestCase {
             makeClient: { FakeChannelsCore() },
             connectionID: { "0123456789abcdef" }
         ))
-        let lifecycle = IdentityLifecycle(pairingModel: model, liveChannels: live)
 
-        await lifecycle.scenePhaseChanged(.active, returnedToForeground: true)?.value
+        await session.scenePhaseChanged(.active, returnedToForeground: true)?.value
 
         XCTAssertEqual(accountsMade, 0)
-        XCTAssertNil(live.service)
+        XCTAssertNil(session.paired)
     }
 
     func testLoginReportsARevocation() async throws {
@@ -221,18 +223,19 @@ final class RevocationRoutingTests: XCTestCase {
         }
         var reports = 0
         let live = LiveChannels(
+            identity: pairingTestConfirmed(),
+            active: true,
             dependencies: .init(
                 makeAccount: { _ in LoginRevokedAccount() },
                 makeClient: { FakeChannelsCore() },
                 connectionID: { "0123456789abcdef" },
                 retryDelay: .seconds(60)
             ),
-            onDeviceRevokedSignal: { reports += 1 }
+            reportRevoked: { reports += 1 }
         )
 
-        live.update(identity: pairingTestConfirmed())
         for _ in 0..<100 where reports == 0 { try await Task.sleep(for: .milliseconds(20)) }
-        live.update(identity: nil)
+        live.shutdown()
 
         XCTAssertEqual(reports, 1)
     }
@@ -251,18 +254,19 @@ final class RevocationRoutingTests: XCTestCase {
         }
         var reports = 0
         let live = LiveChannels(
+            identity: pairingTestConfirmed(),
+            active: true,
             dependencies: .init(
                 makeAccount: { _ in OfflineAccount() },
                 makeClient: { FakeChannelsCore() },
                 connectionID: { "0123456789abcdef" },
                 retryDelay: .seconds(60)
             ),
-            onDeviceRevokedSignal: { reports += 1 }
+            reportRevoked: { reports += 1 }
         )
 
-        live.update(identity: pairingTestConfirmed())
         try await Task.sleep(for: .milliseconds(200))
-        live.update(identity: nil)
+        live.shutdown()
 
         XCTAssertEqual(reports, 0)
     }
@@ -273,9 +277,9 @@ final class RevocationRoutingTests: XCTestCase {
             service: service,
             store: InMemoryPairingIdentityStore(confirmedIdentity: pairingTestConfirmed())
         )
-        let lifecycle = IdentityLifecycle(pairingModel: model, liveChannels: nil)
+        let session = AppSession(pairingModel: model, channels: nil)
 
-        await lifecycle.scenePhaseChanged(.active, returnedToForeground: true)?.value
+        await session.scenePhaseChanged(.active, returnedToForeground: true)?.value
 
         XCTAssertEqual(service.checkedKeyReferences, ["confirmed-key"])
     }
