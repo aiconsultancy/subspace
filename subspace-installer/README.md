@@ -2222,7 +2222,17 @@ individual values:
 
 The guard uses the fleet's loopback CLIProxyAPI management route. The
 installer generates a separate private management key if it has none.
-The crew plugin reads the verified policy without access to that key.
+When the installed Stargate supports `usage collect`, the
+`subspace-fleet-usage-collect.timer` unit runs a collector once a minute
+as the proxy user. This user owns the collector configuration and its key,
+both with mode `0600`. The collector publishes a quota snapshot under
+`/run/subspace-fleet-usage/`. The gateway reads snapshots owned by the proxy
+user and accepts readings up to two minutes old. It keeps the crew policy
+in its existing, separate state file. An upgrade to this mode removes the
+gateway's old copy of the key.
+
+A Stargate revision without `usage collect` keeps direct quota polling
+from the gateway. The crew plugin reads the verified policy in either mode.
 A provider with no valid reading is reported in the gateway journal.
 The installer keeps the guard off for a Claude Agent SDK rear admiral
 because its tools run as the gateway user. An OpenCode rear admiral uses
@@ -2866,7 +2876,10 @@ the selection to watch both. On upgrade, remove any previous
 
 Stargate writes the current state to `quota.json` in the primary gateway's
 data directory and posts to Slack as the rear admiral's bot. Slack intake
-ignores bot messages. With the [usage guard](#usage-guard) on, these Slack
+ignores bot messages. The Slack watcher requires a gateway management key, so
+the installer leaves `usage.reportChannel` inactive while the
+[usage guard](#usage-guard) uses snapshots. The guard continues to post in
+IRC. With the guard polling the proxy directly, these Slack
 messages report the observed quota and captains follow the IRC notices
 for crew staffing. With the guard off, an admiral relays the notice to the
 rear admiral in Slack or Starbase, and the rear admiral directs captains

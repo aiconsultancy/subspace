@@ -175,6 +175,10 @@ USAGE_GUARD_MODELS = {
     "codex": ["codex/", "codex-proxy/", "openai-proxy/", "openai/gpt-", "openai/codex"],
 }
 USAGE_GUARD_SOURCE = "src/backends/quota/usage-guard.ts"
+USAGE_COLLECTOR = "usage-collect"
+USAGE_SNAPSHOT_DIR = f"{PREFIX}usage"
+USAGE_SNAPSHOT = Path("/run") / USAGE_SNAPSHOT_DIR / "balances.json"
+QUOTA_MANAGEMENT_KEY = "quota-management-key"
 
 MODEL = r"[a-zA-Z0-9][a-zA-Z0-9._/:#-]{0,127}"
 SESSIONS = ETC / "sessions"
@@ -1535,17 +1539,19 @@ def usage_guard_file():
 
 def quota_proxy(cfg, home):
     return {"baseURL": f"http://{LOOPBACK}:{cfg['proxy']['port']}",
-            "managementKeyFile": str(home / "quota-management-key")}
+            "managementKeyFile": str(home / QUOTA_MANAGEMENT_KEY)}
 
 
-def usage_guard_settings(cfg, home):
+def usage_guard_settings(cfg, home, collector_uid=None):
     rear, *captains = cfg["members"]
+    source = ({"proxy": quota_proxy(cfg, home)} if collector_uid is None else
+              {"snapshotFile": str(USAGE_SNAPSHOT), "snapshotOwnerUid": collector_uid, "snapshotMaxAgeMs": 120_000})
     return {
         "enabled": True,
         "sender": rear["id"],
         "captains": [{"account": person["account"], "channel": person["channel"]} for person in captains],
         "stateFile": str(usage_guard_file()),
-        "proxy": quota_proxy(cfg, home),
+        **source,
         "providers": {
             provider: {
                 "modelPrefixes": model_prefixes,
@@ -2463,6 +2469,11 @@ def stargate_has_subspace_agents(cfg):
     return (stargate_checkout(cfg["stargate"]["ref"]) / SUBSPACE_AGENTS_FILE).is_file()
 
 
+def stargate_has_usage_collector(cfg):
+    cli = stargate_checkout(cfg["stargate"]["ref"]) / "src/app/cli.ts"
+    return cli.is_file() and "return runUsageCollector(" in cli.read_text()
+
+
 def stargate_has_officer_model(cfg):
     """Whether the installed gateway accepts display-only officer model metadata."""
     schema = stargate_checkout(cfg["stargate"]["ref"]) / "src/transports/irc/config.ts"
@@ -3228,15 +3239,19 @@ def new_irc_bundle(account):
 
 
 def own_file(path, content, user):
-    """Write a file owned by user with mode 0600: Stargate takes a client PEM only from its own, owner-only file."""
+    """Atomically install a regular, user-owned file with mode 0600."""
     account = pwd.getpwnam(user)
     try:
         info = path.lstat()
     except FileNotFoundError:
         info = None
     if (info and stat.S_ISREG(info.st_mode) and (info.st_uid, info.st_gid) == (account.pw_uid, account.pw_gid)
-            and stat.S_IMODE(info.st_mode) == 0o600 and read_irc_bundle(path) == content):
-        return
+            and stat.S_IMODE(info.st_mode) == 0o600):
+        try:
+            if private_file(path) == content.encode("ascii"):
+                return
+        except ValueError:
+            pass  # Replace an invalid file with the installer-managed contents.
     (STATE / "pending").touch()
     with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False, encoding="ascii") as stream:
         temp = Path(stream.name)
@@ -3381,6 +3396,37 @@ def render_proxy(cfg, tokens):
     env = {"MANAGEMENT_STATIC_PATH": str(home / "static")} if panel else None
     return serve_unit("proxy", "CLIProxyAPI model proxy", f"{APP}/bin/cli-proxy-api --local-model --config {config_path}", PROXY, user_paths=[home],
                       env=env, service_options=memory.SHARED_OPTIONS)
+
+
+def usage_collector_units(cfg, management_key):
+    config = ETC / "usage-collector.json"
+    proxy = quota_proxy(cfg, ETC)
+    key = Path(proxy["managementKeyFile"])
+    if management_key is None:
+        for path in (config, key):
+            path.unlink(missing_ok=True)
+        return []
+
+    own_file(key, management_key, PROXY)
+    own_file(config, json_text({"usageCollector": {
+        "enabled": True, "providers": list(USAGE_GUARD_MODELS),
+        "proxy": proxy, "snapshotFile": str(USAGE_SNAPSHOT),
+    }}), PROXY)
+    entrypoint = stargate_checkout(cfg["stargate"]["ref"]) / STARGATE_MAIN
+    description = "Collect Stargate provider quota"
+    service = serve_unit(
+        USAGE_COLLECTOR, description, f"{APP}/bin/bun {entrypoint} usage collect --config {config}",
+        PROXY, [f"{PREFIX}proxy.service"], oneshot=True, toolchain=False,
+        service_options=[f"RuntimeDirectory={USAGE_SNAPSHOT_DIR}", "RuntimeDirectoryMode=0755",
+                         "RuntimeDirectoryPreserve=yes", "TimeoutStartSec=15s"],
+    )
+    timer = f"{PREFIX}{USAGE_COLLECTOR}.timer"
+    write(SYSTEMD / timer, "\n".join([
+        "[Unit]", f"Description={description}", "",
+        "[Timer]", "OnActiveSec=1s", "OnUnitActiveSec=1min", "AccuracySec=1s",
+        "", "[Install]", "WantedBy=timers.target", "",
+    ]), 0o644)
+    return [service, timer]
 
 
 def loopback_api(api):
@@ -3602,7 +3648,7 @@ def slack_model_proxy_uids(agents, operators):
     return uids
 
 
-def render_firewall(cfg, engines):
+def render_firewall(cfg, engines, collector_uid=None):
     try:
         admins = {pwd.getpwnam(user).pw_uid for user in cfg["operators"]}
     except KeyError:
@@ -3656,6 +3702,8 @@ def render_firewall(cfg, engines):
     service_clients = {"previews": preview_clients} if preview_clients else {}
     if participant_uids := slack_model_proxy_uids(cfg["members"], cfg["operators"]):
         service_clients["proxy"] = participant_uids
+    if collector_uid is not None:
+        service_clients.setdefault("proxy", set()).add(collector_uid)
     # The web server reaches only the fleet services its sites name that this firewall guards.
     for service in web.services(cfg["sites"]):
         if service in ports:
@@ -4455,7 +4503,7 @@ def allocate_ports(cfg):
     return ports
 
 
-def stakeholder_settings(cfg, tokens, backend, user, data, environment):
+def stakeholder_settings(cfg, tokens, backend, user, data, environment, *, quota_reports=True):
     integrations = cfg["integrations"]
     settings, writable = {}, []
     if slack := integrations["slack"]:
@@ -4477,7 +4525,7 @@ def stakeholder_settings(cfg, tokens, backend, user, data, environment):
         if hosts := teams.get("attachmentFileHosts"):
             settings["teams"][0]["attachmentFileHosts"] = hosts
     usage = integrations["usage"]
-    if "reportChannel" in usage:
+    if quota_reports and "reportChannel" in usage:
         settings["quotaWatch"] = {
             "proxy": quota_proxy(cfg, data.parent),
             "stateFile": str(data / "quota.json"), "providers": usage["providers"],
@@ -4682,9 +4730,13 @@ def render(cfg, extra, prune=False):
           json_text({**recorded_roots(), **{agent_id: root["mode"] for agent_id, root in roots.items()}}))
     tokens = {**extra["tokens"], **extra.get("slack", {}).get(cfg["members"][0]["id"], {})}
     guard_enabled = cfg["usageGuard"]["enabled"]
+    collect_usage = guard_enabled and stargate_has_usage_collector(cfg)
     if not management_key_wanted(cfg):
         tokens.pop("proxy-management-key", None)
-    units = [render_proxy(cfg, tokens), *repository_refresh_units(cfg)]
+    units = [render_proxy(cfg, tokens)]
+    collector_uid = pwd.getpwnam(PROXY).pw_uid if collect_usage else None
+    units.extend(usage_collector_units(cfg, tokens["proxy-management-key"] if collect_usage else None))
+    units.extend(repository_refresh_units(cfg))
     # Every officer's memory and task limits, sized from this VM's memory and the fleet (lib/memory.py).
     limits = memory_plan(cfg)["limits"]
     # Keep the session directory's group stable when the optional viewer is switched off and on.
@@ -4854,18 +4906,24 @@ def render(cfg, extra, prune=False):
             # Slack and Teams keep their own sessions; a pinned root has one chat owner, the rear admiral's IRC.
             stakeholder_backend = {key: value for key, value in registrations[rear["id"]]["backend"].items()
                                    if key != "sessionID"}
-            integrations, paths = stakeholder_settings(cfg, tokens, stakeholder_backend, user, data, environment)
+            integrations, paths = stakeholder_settings(cfg, tokens, stakeholder_backend, user, data, environment,
+                                                       quota_reports=not collect_usage)
             settings.update(integrations)
             writable.extend(paths)
-            if guard_enabled or "quotaWatch" in settings:
+            if collect_usage and "reportChannel" in cfg["integrations"]["usage"]:
+                print("subspace-fleet: usage.reportChannel is inactive in snapshot mode. "
+                      "The usage guard still posts IRC notices.", file=sys.stderr)
+            if not collect_usage and (guard_enabled or "quotaWatch" in settings):
                 subprocess.run(
                     ["runuser", "-u", user, "--", str(APP / "lib/runtime.py"), "gateway-key"],
                     input=tokens["proxy-management-key"], text=True, check=True,
                 )
+            else:
+                (home / QUOTA_MANAGEMENT_KEY).unlink(missing_ok=True)
             if guard_enabled:
                 directory(usage_guard_file().parent, 0o755, user)
                 writable.append(usage_guard_file().parent)
-                settings["usageGuard"] = usage_guard_settings(cfg, gateway_home)
+                settings["usageGuard"] = usage_guard_settings(cfg, home, collector_uid)
             dispatch, dispatch_env = agent_dispatch_settings(cfg)
             if dispatch:
                 settings["agentDispatch"] = dispatch
@@ -4926,7 +4984,7 @@ def render(cfg, extra, prune=False):
     replaced = web.migrate(ETC, SYSTEMD)
     units.extend(previews)
     units.extend(render_web(cfg, ports, seed, tokens, [*previews, *engines]))
-    units.insert(0, render_firewall(cfg, ports))
+    units.insert(0, render_firewall(cfg, ports, collector_uid))
     write(ETC / "toolchains.toml", toolchains.mise_config(cfg["toolchains"]), 0o644)
     install_toolchains(cfg, homes)
     units.extend(maintenance_units(cfg))
@@ -5142,7 +5200,7 @@ def gateway(path, verb):
 
 def gateway_key():
     key = sys.stdin.buffer.read(257)
-    write_private(Path.home() / "quota-management-key", key)
+    write_private(Path.home() / QUOTA_MANAGEMENT_KEY, key)
 
 
 def compose(args):

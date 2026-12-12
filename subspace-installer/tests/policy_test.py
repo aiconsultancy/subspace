@@ -266,6 +266,7 @@ class SiteTests(unittest.TestCase):
                 with patch.object(runtime.network, "destinations", side_effect=resolve), \
                         contextlib.redirect_stderr(io.StringIO()) as said:
                     runtime.render_firewall({**cfg, "sites": managed}, {"example": 4096})
+                runtime.render_firewall(cfg, {"example": 4096}, collector_uid=708)
         self.assertIn("ip daddr 10.20.0.9 tcp dport 443 return", write.call_args_list[4].args[1])
         self.assertIn("missing.example.com did not resolve", said.getvalue())
         rules = write.call_args_list[0].args[1]
@@ -288,6 +289,10 @@ class SiteTests(unittest.TestCase):
         self.assertNotIn("web_destinations", write.call_args_list[2].args[1])
         self.assertIn("dport 8080 meta skuid != { 0, 701, 705 }", rules)
         self.assertIn("dport 8317 meta skuid != { 0, 703, 704, 705 }", rules)
+        self.assertEqual(write.call_args_list[6].args[1], rules.replace(
+            "dport 8317 meta skuid != { 0, 703, 704, 705 }",
+            "dport 8317 meta skuid != { 0, 703, 704, 705, 708 }",
+        ))
         self.assertIn("dport 8070 meta skuid != { 0 }", rules)
         self.assertIn("dport 8484 meta skuid != { 0 }", rules)
         # Each loopback listener is for its own overlay node alone, by address and port: two sites on one listener
