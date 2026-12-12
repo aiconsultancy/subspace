@@ -98,14 +98,14 @@ export function teamTier(list, ctx, ship) {
   glyphBox(list, "business", "captain", box.x + 16, box.y + 16, 40, "blue", 8);
   eyebrow(list, `${words.ship} · ${ctx.title ?? ctx.fleet.name}`, box.x + 68, box.y + 30, { max: teamW - 84 });
   list.text(ship.name, box.x + 68, box.y + 54, { size: 22, weight: 700, color: ["strong", 1], max: teamW - 84 });
-  const facts = [["Transport", captain.transport ?? "—"], ["Backend", captain.backend ?? "—"], [BUSINESS.terms.today, doneToday(members, ctx.now)]];
+  const facts = [["Transport", captain.transport ?? "—"], ["Backend", captain.backend ?? "—"], [BUSINESS.terms.today, ship.available ? doneToday(members, ctx.now) : "—"]];
   facts.forEach(([label, value], i) => {
     const fx = box.x + 16 + i * ((teamW - 32) / 3);
     eyebrow(list, label, fx, box.y + 82, { max: (teamW - 32) / 3 - 6 });
     list.text(value, fx, box.y + 100, { size: 12, mono: true, color: ["strong", 1], max: (teamW - 32) / 3 - 6 });
   });
   const leadRect = wide ? [box.x + teamW + 16, box.y, box.w - teamW - 16, headH] : [box.x, box.y + headH + GAP, box.w, headH];
-  officerCard(list, ctx, leadRect, { id: `captain:${ship.id}`, role: "captain", label: words.captain, person: captain, line: officerLine(captain, counts.busy), hit: { kind: "captain", ship: ship.id } });
+  officerCard(list, ctx, leadRect, { id: `captain:${ship.id}`, role: "captain", label: words.captain, person: captain, line: officerLine(captain, counts.busy, { available: ship.available }), hit: { kind: "captain", ship: ship.id }, available: ship.available });
   let y = leadRect[1] + headH + 16;
   if (!ship.available) {
     return unansweredBlock(list, ctx, [box.x, y, box.w], ship, { r: 8, inset: 16, mark: (right, my) => statusPill(list, ctx, right, my, `ship:${ship.id}`, shipState(ship, detail)) });

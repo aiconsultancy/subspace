@@ -39,19 +39,25 @@ export function queueTally(list, person, x, y, max) {
   ], x, y, { max });
 }
 
-/** A card for an officer: their glyph, role, name and line, status and queue. */
-export function officerCard(list, ctx, rect, { id, role, label, person, line, hit }) {
+/**
+ * A card for an officer: their glyph, role, name and line, status and
+ * queue. When their ship is not `available` nothing they last said is
+ * shown as live: the status is Unavailable and the queue unknown.
+ */
+export function officerCard(list, ctx, rect, { id, role, label, person, line, hit, available = true }) {
   const [x, y, w, h] = rect;
-  const running = person.activity === "running";
+  const state = available ? person.activity : "unreachable";
+  const running = state === "running";
   card(list, rect, { r: 8, stroke: [ctx.hover === id ? "accent" : running ? "accent" : "line", 1] });
   list.hit({ id, ...hit, rect });
   glyphBox(list, "business", role, x + 16, y + 16, 40, role === "captain" ? "blue" : running ? "accent" : "muted", 8);
-  statusPill(list, ctx, x + w - 16, y + 30, id, person.activity, { since: person.since });
+  statusPill(list, ctx, x + w - 16, y + 30, id, state, { since: available ? person.since : null });
   eyebrow(list, label, x + 68, y + 26, { max: w - 200 });
   list.text(person.name, x + 68, y + 45, { size: 16, weight: 650, color: ["strong", 1], max: w - 84 });
   list.text(line, x + 68, y + 61, { size: 11, mono: true, color: ["muted", 1], max: w - 84 });
   list.segment(x + 16, y + h - 34, x + w - 16, y + h - 34, ["line", 1]);
-  queueTally(list, person, x + 16, y + h - 14, w - 32);
+  if (available) queueTally(list, person, x + 16, y + h - 14, w - 32);
+  else list.text("Queue unknown", x + 16, y + h - 14, { size: 11.5, mono: true, color: ["muted", 1], max: w - 32 });
 }
 
 function hostCard(list, rect, host) {

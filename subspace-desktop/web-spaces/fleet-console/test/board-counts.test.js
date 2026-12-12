@@ -1,5 +1,6 @@
-// What the Movies and Business boards count: done work in each board's
-// words, and totals that retention may cut short.
+// What the Movies and Business boards count and claim: done work in each
+// board's words, totals that retention may cut short, and nothing live from
+// a team or set that stopped answering.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -10,7 +11,7 @@ import { delivery } from "../src/scene/business/parts.js";
 import { buildTier } from "../src/scene/index.js";
 import { createList } from "../src/scene/list.js";
 import { context, production, runner, set, task, texts, withContexts } from "./board-helpers.js";
-import { NOW } from "./fixtures.js";
+import { loadedState, NOW } from "./fixtures.js";
 
 test("Business done counters count completed work only; Movies takes count every outcome", async () => {
   const failed = [context("a", [task("x", "abandoned", NOW - 60e3), task("y", "uncertain", NOW - 120e3)])];
@@ -63,4 +64,22 @@ test("Delivery totals and standup counts are lower bounds when retention may hid
   assert.ok(team.includes("Done 8+"), "the standup's Done column");
   assert.ok(team.includes("Needs a look 0+"), "and its Needs a look column");
   assert.ok(team.includes("In progress 0"), "work in flight is never cut short");
+});
+
+test("an unavailable team or set shows nothing it last heard as live", async () => {
+  const state = await loadedState();
+  const resolute = { ...set, ship: "resolute" };
+  const team = buildTier(resolute, { ...state, universe: "business", W: 1200, H: 700, now: NOW });
+  const pills = team.items.filter((item) => item.k === "pill").map((item) => item.s);
+  assert.ok(pills.some((s) => s.startsWith("Unavailable")), "the lead's status");
+  assert.ok(!pills.some((s) => s.startsWith("Idle")), pills.join(", "));
+  const words = texts(team);
+  assert.ok(!words.some((s) => s.includes("Waiting for work")), "no live line for the lead");
+  assert.ok(words.some((s) => s.includes("Not answering")));
+  assert.ok(words.includes("Queue unknown"));
+  assert.ok(!words.some((s) => /^Queue \d/.test(s)), "no queue numbers");
+  const slate = texts(buildTier(resolute, { ...state, universe: "movies", W: 1200, H: 700, now: NOW }));
+  assert.ok(!slate.some((s) => /busy$|waiting$/.test(s)), "the set's crew and queue are unknown, not zero");
+  const live = texts(buildTier(set, { ...state, universe: "business", W: 1200, H: 700, now: NOW }));
+  assert.ok(!live.includes("Queue unknown"), "an available team shows its lead's queue");
 });

@@ -92,9 +92,10 @@ export function setTier(list, ctx, ship) {
     [words.fleet, ctx.title ?? ctx.fleet.name, { mono: false }],
     ["Transport", captain.transport ?? "—"],
     ["Backend", captain.backend ?? "—"],
-    [words.crew, `${counts.busy} of ${counts.people} busy`],
-    ["Queue", `${counts.queued} waiting`],
-    [MOVIES.terms.today, takesToday(members, ctx.now)],
+    // An unavailable set's crew, queue and takes are unknown, not zero.
+    [words.crew, ship.available ? `${counts.busy} of ${counts.people} busy` : "—"],
+    ["Queue", ship.available ? `${counts.queued} waiting` : "—"],
+    [MOVIES.terms.today, ship.available ? takesToday(members, ctx.now) : "—"],
   ];
   let y = slate(list, box.x, box.y, slateW, { label: `${words.ship} · Stage ${index + 1}`, title: ship.name, entries, clap: ctx.clap, minH: side ? MONITOR_H : 0 });
   if (!ship.available) {

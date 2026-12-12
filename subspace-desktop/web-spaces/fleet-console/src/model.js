@@ -154,10 +154,11 @@ export function captainLine(captain, busy = 0) {
 
 /**
  * An officer's subtitle on a board: their model (else backend), transport
- * unless left out, and what they are doing for `busy` crew.
+ * unless left out, and what they are doing for `busy` crew; or that they are
+ * not answering when their ship is not `available`.
  */
-export function officerLine(officer, busy, { transport = true } = {}) {
-  return [officer.model ?? officer.backend, transport ? officer.transport : null, captainLine(officer, busy)].filter(Boolean).join(" · ");
+export function officerLine(officer, busy, { transport = true, available = true } = {}) {
+  return [officer.model ?? officer.backend, transport ? officer.transport : null, available ? captainLine(officer, busy) : "Not answering"].filter(Boolean).join(" · ");
 }
 
 /** How many crew are busy across a fleet's ships. */
