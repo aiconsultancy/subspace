@@ -160,7 +160,13 @@ class OfficerCodeGatewayTests(unittest.TestCase):
                         except IncompleteRead:
                             pass
                         except ssl.SSLError as error:
-                            self.assertIn(error.reason, {"RECORD_LAYER_FAILURE", "UNEXPECTED_EOF_WHILE_READING"})
+                            # The write timeout cuts the stream once Go's TLS has sealed the next event under
+                            # the next record number. That event is never sent, so the close_notify that follows
+                            # fails to authenticate: OpenSSL 3.0 names it "decryption failed or bad record mac",
+                            # 3.2 and later "record layer failure". Match OpenSSL's text, as Python's table may
+                            # lack the newer name. A clean close, or one without close_notify (the socket
+                            # suppresses ragged EOFs), ends the body early: IncompleteRead above.
+                            self.assertRegex(str(error), "decryption failed or bad record mac|record layer failure")
                         self.assertLess(time.monotonic() - start, 2)
                     finally:
                         stream.close()

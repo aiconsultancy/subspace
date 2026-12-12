@@ -3,6 +3,7 @@
 from pathlib import Path
 import sys
 import tempfile
+import tomllib
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -75,6 +76,66 @@ class AgentsViewTests(unittest.TestCase):
             self.assertIn('[agents.claude]\ndirs = ["other"]', text)
             self.assertEqual(runtime.reader_config(config).rstrip() + "\n", '[vector]\nenabled = true\n'
                              '[vector.embeddings]\nmodel = "fixture"\n')
+
+    def test_source_update_reads_the_config_as_agentsview_rewrites_it(self):
+        # On its first start AgentsView adds its secrets and writes the whole file back through its TOML encoder,
+        # which indents nested tables. Adding a captain must still update the sources it lists.
+        rewritten = ('auth_token = "fixture"\ncursor_secret = "fixture"\n\n[agents]\n'
+                     '  [agents.claude]\n    dirs = ["/srv/claude"]\n'
+                     '  [agents.opencode]\n    dirs = ["/srv/atlas", "/srv/ouzel"]\n\n'
+                     '[vector]\n  enabled = true\n  [vector.embeddings]\n    model = "fixture"\n')
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / "config.toml"
+            config.write_text(rewritten)
+            runtime.configure_view(config, agentsview.source_config("opencode", ["/srv/atlas", "/srv/lark"])
+                                   + agentsview.source_config("claude", ["/srv/claude", "/srv/lark-claude"]))
+            settings = tomllib.loads(config.read_text())
+            self.assertEqual(settings["agents"], {"claude": {"dirs": ["/srv/claude", "/srv/lark-claude"]},
+                                                  "opencode": {"dirs": ["/srv/atlas", "/srv/lark"]}})
+            self.assertEqual((settings["auth_token"], settings["cursor_secret"]), ("fixture", "fixture"))
+            self.assertEqual(settings["vector"], {"enabled": True, "embeddings": {"model": "fixture"}})
+            self.assertEqual(tomllib.loads(runtime.reader_config(config)), {"vector": settings["vector"]})
+            self.assertIn('  [agents.opencode]\n    dirs = ["/srv/atlas", "/srv/lark"]\n', config.read_text())
+
+    def test_source_update_stops_at_an_indented_table(self):
+        # A source table with no dirs of its own gets them, and the indented table after it keeps its own.
+        for header in ("  [agents.claude]", '[ agents . "claude" ]', '[agents."cl\\u0061ude"]'):
+            with self.subTest(header=header), tempfile.TemporaryDirectory() as tmp:
+                config = Path(tmp) / "config.toml"
+                config.write_text(f'[agents]\n{header}\n    enabled = true\n  [agents.opencode]\n    dirs = ["old"]\n')
+                runtime.configure_view(config, agentsview.source_config("opencode", ["old"])
+                                       + agentsview.source_config("claude", ["new"]))
+                self.assertEqual(tomllib.loads(config.read_text())["agents"],
+                                 {"claude": {"enabled": True, "dirs": ["new"]}, "opencode": {"dirs": ["old"]}})
+
+    def test_source_update_reads_past_tables_and_dirs_inside_values(self):
+        # A "[" line or "dirs =" inside a multiline string or array is part of a value, not a table or the sources.
+        values = ('notes = """\n  [notes]\ndirs = ["not this"]\n"""\n'
+                  "grid = [\n  [1],\n  [2]\n]\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / "config.toml"
+            config.write_text(f'[agents.opencode]\n{values}dirs = ["old"]\n[vector]\nenabled = true\n')
+            runtime.configure_view(config, agentsview.source_config("opencode", ["new"]))
+            self.assertEqual(config.read_text(),
+                             f'[agents.opencode]\n{values}dirs = ["new"]\n[vector]\nenabled = true\n')
+
+    def test_reader_copies_only_the_vector_tables_however_they_are_laid_out(self):
+        vector = '[vector]\nenabled = true\n  [vector.embeddings]\n  model = "fixture"\n'
+        for layout in (vector + '  [agents.opencode]\n  dirs = ["/srv/atlas"]\n',
+                       '[agents.opencode]\ndirs = ["/srv/atlas"]\n' + vector.replace("[vector]", "  [vector]")):
+            with self.subTest(layout=layout), tempfile.TemporaryDirectory() as tmp:
+                config = Path(tmp) / "config.toml"
+                config.write_text(layout)
+                self.assertEqual(tomllib.loads(runtime.reader_config(config)),
+                                 {"vector": {"enabled": True, "embeddings": {"model": "fixture"}}})
+
+    def test_source_update_refuses_sources_it_cannot_find_a_table_for(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / "config.toml"
+            config.write_text('[agents]\nopencode = { dirs = ["old"] }\n')
+            with self.assertRaisesRegex(runtime.Invalid, r"Update the custom \[agents.opencode\] dirs"):
+                runtime.configure_view(config, agentsview.source_config("opencode", ["new"]))
+            self.assertEqual(config.read_text(), '[agents]\nopencode = { dirs = ["old"] }\n')
 
     def test_transcript_mirror_keeps_the_session_layout_and_refreshes_new_turns(self):
         with tempfile.TemporaryDirectory() as tmp:

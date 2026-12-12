@@ -5047,6 +5047,24 @@ def share_database(path):
             os.fchmod(stream.fileno(), 0o640)
 
 
+def toml_statements(text):
+    """Each table header or key/value pair in valid TOML text, as its parsed form, start, end and whether it is a
+    header. A statement ends at the first line end where it parses on its own, so a "[" or "dirs =" inside a string
+    or an array is never taken for one, however the file is indented or its keys quoted. Blank and comment lines
+    parse to nothing and are skipped."""
+    import tomllib
+
+    start = 0
+    for line_end in re.finditer(r"\n|\Z", text):
+        try:
+            parsed = tomllib.loads(text[start:line_end.end()])
+        except tomllib.TOMLDecodeError:
+            continue
+        if parsed:
+            yield parsed, start, line_end.end(), text[start:line_end.end()].lstrip().startswith("[")
+        start = line_end.end()
+
+
 def configure_view(destination, desired):
     import tomllib
 
@@ -5061,31 +5079,23 @@ def configure_view(destination, desired):
         dirs = values["dirs"]
         if current.get(provider, {}).get("dirs") == dirs:
             continue
-        header = re.search(rf"(?m)^\[agents\.{provider}\][ \t]*(?:#[^\n]*)?\n", updated)
-        if not header:
+        # The table is found by what its header parses to, not how it is written: AgentsView writes the whole file
+        # back when it first starts, through a TOML encoder that indents nested tables ("  [agents.opencode]").
+        found = list(toml_statements(updated))
+        headers = [index for index, (*_, header) in enumerate(found) if header]
+        table = next((index for index in headers if found[index][0] == {"agents": {provider: {}}}), None)
+        if table is None:
             require(provider not in current, f"Update the custom [agents.{provider}] dirs to match the fleet sources.")
             updated += "\n" + agentsview.source_config(provider, dirs)
             continue
-        after_header = updated[header.end():]
-        next_table = re.search(r"(?m)^\[", after_header)
-        section = after_header[:next_table.start()] if next_table else after_header
-        assignment = re.search(r"""(?m)^[ \t]*(?:dirs|"dirs"|'dirs')[ \t]*=""", section)
-        line = f"dirs = {json.dumps(dirs)}\n"
-        if not assignment:
-            updated = updated[:header.end()] + line + after_header
-            continue
-        # Find the complete TOML value, including any continuation lines.
-        start = assignment.start()
-        for newline in re.finditer(r"\n", section[assignment.end():]):
-            end = assignment.end() + newline.end()
-            try:
-                tomllib.loads(section[start:end])
-            except tomllib.TOMLDecodeError:
-                continue
-            updated = updated[:header.end() + start] + line + after_header[end:]
-            break
+        following = next((index for index in headers if index > table), len(found))
+        pair = next((statement for statement in found[table + 1:following] if statement[0].keys() == {"dirs"}), None)
+        if pair is None:
+            start = end = found[table][2]
         else:
-            raise Invalid(f"Could not update [agents.{provider}] dirs.")
+            _, start, end, _ = pair
+        indent = re.match(r"[ \t]*", updated[start:end])[0]
+        updated = updated[:start] + f"{indent}dirs = {json.dumps(dirs)}\n" + updated[end:]
     if updated != previous_text:
         managed = tomllib.loads(updated)["agents"]
         require(all(managed[name]["dirs"] == values["dirs"] for name, values in expected.items()),
@@ -5096,13 +5106,9 @@ def configure_view(destination, desired):
 def reader_config(source):
     # The reader copies the vector tables only. It has its own runtime, auth and PostgreSQL settings.
     content = source.read_text() if not source.is_symlink() else ""
-    headings = list(re.finditer(r"(?m)^\[([^\[\]\n]+)\][^\n]*$", content))
-    sections = []
-    for index, header in enumerate(headings):
-        if header[1] == "vector" or header[1].startswith("vector."):
-            end = headings[index + 1].start() if index + 1 < len(headings) else len(content)
-            sections.append(content[header.start():end])
-    return "".join(sections)
+    headers = [(parsed, start) for parsed, start, _, header in toml_statements(content) if header]
+    ends = [start for _, start in headers[1:]] + [len(content)]
+    return "".join(content[start:end] for (parsed, start), end in zip(headers, ends) if "vector" in parsed)
 
 
 def history_read(port):

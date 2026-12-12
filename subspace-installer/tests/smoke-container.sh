@@ -76,6 +76,7 @@ for probe in ("stargate_has_subspace_agents", "stargate_has_officer_model", "sta
         sys.exit(f"{probe} finds nothing in the pinned Stargate {sys.argv[2]}: update its marker.")
 PY
 python3 -B /installer/tests/policy_test.py
+python3 -B /installer/tests/agentsview_test.py
 python3 -B /installer/tests/crew_mapping_test.py
 python3 -B /installer/tests/fleet_checkout_test.py
 python3 -B /installer/tests/private_network_test.py
