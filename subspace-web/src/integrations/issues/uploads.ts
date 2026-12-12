@@ -78,14 +78,13 @@ const retryable: ReadonlySet<ApiErrorKind> = new Set([
   "unknown",
 ]);
 
+/** One upload list per target: its kind, its issue or project, and its evidence entry if any. */
 function targetKey(target: IssueUploadTarget) {
-  if (target.kind === "evidence")
-    return JSON.stringify([target.key, target.evidenceId]);
-
-  // A project key never collides with an issue key, but the kind keeps them apart regardless.
-  return JSON.stringify(
-    target.kind === "project" ? ["project", target.key] : [target.key],
-  );
+  return JSON.stringify([
+    target.kind,
+    target.key,
+    target.kind === "evidence" ? target.evidenceId : null,
+  ]);
 }
 
 function sending(file: CheckedFile, id: number, percent = 0): IssueUpload {

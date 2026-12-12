@@ -3,9 +3,7 @@ import { ConfirmDialog } from "@/components/patterns/ConfirmDialog.tsx";
 import { Panel } from "@/components/patterns/Panel.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { useProjectAttachments } from "@/integrations/projects/queries.ts";
-import { AttachmentDropZone } from "@/pages/issues/components/files/AttachmentDropZone.tsx";
-import { UploadList } from "@/pages/issues/components/files/UploadList.tsx";
-import { useAttachmentUploads } from "@/pages/issues/components/files/use-target-uploads.ts";
+import { FileDropArea } from "@/pages/issues/components/files/FileDropArea.tsx";
 
 import { ProjectAttachmentActions } from "./ProjectAttachmentActions.tsx";
 import { useProjectAttachmentDeletion } from "./use-project-attachment-deletion.ts";
@@ -31,12 +29,6 @@ export function ProjectAttachmentsPanel({
   const attachments = useProjectAttachments(projectKey);
   const deletion = useProjectAttachmentDeletion(projectKey);
 
-  const { drop, ...uploads } = useAttachmentUploads(
-    { key: projectKey, kind: "project" },
-    canEdit,
-    true,
-  );
-
   const items = attachments.data ?? [];
   const failed = attachments.data === undefined && attachments.isError;
 
@@ -48,13 +40,10 @@ export function ProjectAttachmentsPanel({
       count={items.length > 0 ? String(items.length) : undefined}
       className="mb-4"
     >
-      {/* Dropping files is a shortcut for "Add files", which the keyboard reaches. */}
-      <div
-        className="flex flex-col gap-3"
-        onDragEnter={drop.handleDragEnter}
-        onDragOver={drop.handleDragOver}
-        onDragLeave={drop.handleDragLeave}
-        onDrop={drop.handleDrop}
+      <FileDropArea
+        target={{ key: projectKey, kind: "project" }}
+        canEdit={canEdit}
+        pasteEnabled
       >
         {failed ? (
           <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -93,21 +82,7 @@ export function ProjectAttachmentsPanel({
             }))}
           />
         ) : null}
-        {canEdit ? (
-          <>
-            <UploadList
-              label="Files being added"
-              entries={uploads.entries}
-              onDismiss={uploads.handleDismiss}
-              onRetry={uploads.handleRetry}
-            />
-            <AttachmentDropZone
-              dragging={drop.dragging}
-              onFiles={uploads.handleFiles}
-            />
-          </>
-        ) : null}
-      </div>
+      </FileDropArea>
       <ConfirmDialog
         open={deletion.asking !== null}
         question={`Delete ${deletion.asking?.fileName ?? "this file"}?`}
