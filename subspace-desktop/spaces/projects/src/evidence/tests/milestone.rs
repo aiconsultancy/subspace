@@ -1,6 +1,6 @@
 use gpui_kit::{Context, TestAppContext, point, px, test::TestWindowExt as _};
 use serde_json::json;
-use subspace_api_client::documents::DocumentContent;
+use subspace_api_client::{documents::DocumentContent, project_evidence::ProjectEvidenceRead};
 use subspace_framework::dashboard::{full_text::Hit, icon_button::IconButtonSize};
 
 use super::{Read, finish_read, hold_read};
@@ -19,11 +19,12 @@ fn milestone_back_uses_overview_when_evidence_becomes_unsupported(cx: &mut TestA
         board.tab = Tab::Evidence;
         hold_read(board, Read::Refresh(1), cx);
         open_search_milestone(board, cx);
-        assert!(board.milestone_pages.detail.as_ref().unwrap().from == Tab::Evidence);
+        assert!(board.tab == Tab::Evidence);
+        assert!(board.milestone_pages.detail.is_some());
     });
     settle(view);
     board.update(view, |board, cx| {
-        finish_read(board, |_| Ok(None), cx);
+        finish_read(board, |_| Ok(ProjectEvidenceRead::Unsupported), cx);
         assert!(board.milestone_pages.detail.is_some());
     });
     settle(view);
@@ -34,6 +35,29 @@ fn milestone_back_uses_overview_when_evidence_becomes_unsupported(cx: &mut TestA
         assert!(board.tab == Tab::Overview);
         assert!(board.milestone_pages.detail.is_none());
         assert!(window.try_find("project-evidence-loading").is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn milestone_back_shows_documents_loaded_while_detail_was_open(cx: &mut TestAppContext) {
+    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
+    board.update(view, |board, cx| {
+        board.tab = Tab::Documents;
+        board.read_fixture_documents(cx);
+        assert!(board.documents.busy());
+        open_search_milestone(board, cx);
+    });
+    settle(view);
+    board.read_with(view, |board, _| {
+        assert!(board.milestone_pages.detail.is_some());
+        assert!(!board.documents.busy());
+    });
+    view.update(|window, cx| window.click("milestone-back", cx));
+    settle(view);
+    view.update(|window, cx| {
+        assert!(board.read(cx).tab == Tab::Documents);
+        assert!(window.try_find("project-document:fixture-notes").is_some());
+        assert!(window.try_find("project-documents-loading").is_none());
     });
 }
 

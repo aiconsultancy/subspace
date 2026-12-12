@@ -1,5 +1,11 @@
 //! Project-wide previews of issue evidence.
+use std::collections::HashSet;
+
 use serde::Deserialize;
+use ureq::{
+    Body,
+    http::{Response, StatusCode},
+};
 
 use crate::{
     Backend, Client, Error, PageRequest, issue_evidence::IssueEvidence, model::StateSummary,
@@ -146,39 +152,75 @@ pub struct ProjectEvidenceIssue {
     pub evidence: Vec<IssueEvidence>,
 }
 
+pub enum ProjectEvidenceRead {
+    Page(ProjectEvidence),
+    Unsupported,
+    /// The ordered result changed and the caller must restart from page one.
+    StaleCursor,
+}
+
 // qual:allow(coupling, oi) reason: "The public read fences the account and checks evidence ownership before returning previews."
 impl Client {
     /// A page of issue previews with counts and the group directory for the query.
-    /// Returns `None` if the server does not offer project evidence.
     pub fn project_evidence(
         &self,
         project: &str,
         query: &ProjectEvidenceQuery,
-    ) -> Result<Option<ProjectEvidence>, Error> {
+    ) -> Result<ProjectEvidenceRead, Error> {
         if self.backend != Backend::Subspace {
-            return Ok(None);
+            return Ok(ProjectEvidenceRead::Unsupported);
         }
         let parameters = query.parameters()?;
         let url = transport::endpoint(&self.base, &["projects", project, "evidence"], &parameters)?;
         self.current()?;
-        let result: Result<ProjectEvidence, Error> =
-            transport::get_evidence(&self.agent, &url, self.access_jwt.as_ref());
+        let result = transport::get_response(&self.agent, &url, self.access_jwt.as_ref())
+            .and_then(|response| read_page(response, query.page.cursor.is_some()));
         self.current()?;
         match result {
-            Ok(page) if page.entries_belong_to_issues() => Ok(Some(page)),
-            Ok(_) => Err(Error::InvalidResponse),
-            Err(Error::UnexpectedStatus(404 | 405 | 501)) => Ok(None),
-            Err(error) => Err(error),
+            Ok(ProjectEvidenceRead::Page(page)) if !page.valid_rows() => {
+                Err(Error::InvalidResponse)
+            }
+            Err(Error::UnexpectedStatus(404 | 405 | 501)) => Ok(ProjectEvidenceRead::Unsupported),
+            result => result,
         }
     }
 }
 
+fn read_page(response: Response<Body>, continuation: bool) -> Result<ProjectEvidenceRead, Error> {
+    if continuation
+        && response.status() == StatusCode::CONFLICT
+        && transport::is_problem_response(&response)
+    {
+        return cursor_conflict(response);
+    }
+    transport::read_json(transport::check_evidence_response(response)?)
+        .map(ProjectEvidenceRead::Page)
+}
+
+fn cursor_conflict(response: Response<Body>) -> Result<ProjectEvidenceRead, Error> {
+    #[derive(Deserialize)]
+    struct Problem {
+        #[serde(rename = "type")]
+        kind: String,
+    }
+    match transport::read_json::<Problem>(response)
+        .as_ref()
+        .map(|problem| problem.kind.as_str())
+    {
+        Ok("urn:subspace:problem:stale-cursor") => Ok(ProjectEvidenceRead::StaleCursor),
+        _ => Err(Error::UnexpectedStatus(StatusCode::CONFLICT.as_u16())),
+    }
+}
+
 impl ProjectEvidence {
-    fn entries_belong_to_issues(&self) -> bool {
+    fn valid_rows(&self) -> bool {
+        let groups: HashSet<_> = self.groups.iter().map(|group| group.key.as_str()).collect();
         self.items.iter().all(|row| {
-            row.evidence
-                .iter()
-                .all(|entry| entry.issue_id.eq_ignore_ascii_case(&row.id))
+            groups.contains(row.group_key.as_str())
+                && row
+                    .evidence
+                    .iter()
+                    .all(|entry| entry.issue_id.eq_ignore_ascii_case(&row.id))
         })
     }
 }

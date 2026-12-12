@@ -2,7 +2,7 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use gpui_kit::{Context, TestAppContext, test::TestWindowExt as _};
 use serde_json::Value;
-use subspace_api_client::project_evidence::ProjectEvidence;
+use subspace_api_client::project_evidence::{ProjectEvidence, ProjectEvidenceRead};
 use subspace_framework::dashboard::icon_button::IconButtonSize;
 
 use super::{Filters, Read, complete, group, page, row};
@@ -33,7 +33,7 @@ fn refresh_commits_two_pages_together_when_totals_change(cx: &mut TestAppContext
                 if let Some(delay) = delay {
                     delay.await;
                 }
-                Ok(Some(page))
+                Ok(ProjectEvidenceRead::Page(page))
             })
         });
     });
@@ -73,7 +73,7 @@ fn switching_filters_during_page_one_stops_the_old_refresh(cx: &mut TestAppConte
             let delay = executor.timer(DELAY);
             executor.spawn(async move {
                 delay.await;
-                Ok(Some(page))
+                Ok(ProjectEvidenceRead::Page(page))
             })
         });
     });
@@ -111,7 +111,12 @@ fn seed_two_pages(board: &mut Projects, cx: &mut Context<Projects>) {
     let (first, second) = two_pages(2, 2);
     board.tab = Tab::Evidence;
     board.evidence.seed_for_test(first);
-    complete(board, Read::More("second".into()), Ok(Some(second)), cx);
+    complete(
+        board,
+        Read::More("second".into()),
+        Ok(ProjectEvidenceRead::Page(second)),
+        cx,
+    );
 }
 
 fn two_pages(start: usize, total: u32) -> (ProjectEvidence, ProjectEvidence) {

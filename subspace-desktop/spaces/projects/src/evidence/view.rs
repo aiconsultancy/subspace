@@ -2,6 +2,7 @@ mod summary;
 
 use std::collections::HashMap;
 
+use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::{Disableable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -135,6 +136,11 @@ fn results(
         }))
         .children(retry)
         .children((page.next_cursor.is_some() && !paging_failed).then(|| load_more(board, cx)))
+        .on_prepaint(move |_, _, cx| {
+            if let Some(requests) = view.requests {
+                requests.finish(cx);
+            }
+        })
         .into_any_element()
 }
 

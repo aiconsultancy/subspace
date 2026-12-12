@@ -34,34 +34,39 @@ The full-size evidence viewer lives in Issues.
 The selected project's initial response also determines toolbar availability.
 The page disappears when the endpoint is absent, signalled by an unmarked
 404, a 405 or a 501. A project-level 404 leaves the page available and shows
-the error. Load More and Refresh check each response against the first page's
-group directory and summary. If either changes, the page keeps the visible
-rows while it requests a fresh first page. Back can restart once across
-refresh and continuation reads. A row outside its page's group directory
-produces an error with **Retry**. Each request asks for 20 issues to leave
+the error. When a continuation returns a stale-cursor problem, Projects
+keeps the visible report while it rebuilds from page one. The rows, group
+directory, totals and cursor update together. Back can restart once across
+refresh and continuation reads. The client rejects a row outside its page's
+group directory and Projects offers **Retry**. Each request asks for 10 issues to leave
 room for evidence notes within the client's JSON limit. When an issue
 crosses the cursor, the later copy replaces the earlier one. A temporary
 failure keeps the last valid data. The account, access revision and
-selection fence replies.
+selection fence replies. Milestone detail keeps the parent page selected so
+document reads can finish there while the milestone is open.
 Projects keeps previews in memory for the selected project. Screenshots load
 from their evidence entry's route and use the shared bounded thumbnail
-decoder. Up to three visible thumbnail requests can run together. When an
+decoder. Up to three visible thumbnail requests can run together. The
+viewport selects up to 96 distinct screenshots in display order, protects
+their previews in the cache and shows placeholders for excess tiles. When an
 entry leaves the results, queued work is skipped and obsolete replies are
 discarded. A running worker holds its slot through fetch and decode. The
 fixture derives both issue and project reads from the same evidence entries
-and orders timestamp ties by descending entry ID.
+and orders timestamp ties by descending entry ID. Its project evidence
+cursor carries a revision of the ordered result.
 
 ## Verification
 
-- Client tests exercise query values, cursor, absent and missing responses
-  and the screenshot's entry-bound fetch.
+- Client tests exercise query values, typed stale cursors, absent and missing
+  responses, group and entry ownership, and the screenshot's entry-bound fetch.
 - Fixture tests exercise grouping, state and author filters, search, counts,
-  paging and screenshot isolation in both directions.
+  paging, order changes with identical totals, and screenshot isolation in both directions.
 - Projects tests exercise loading, empty and error states, the absent
-  endpoint, snapshot changes, cursor overlap, failed continuations, retained
+  endpoint, stale-cursor rebuilds, cursor overlap, failed continuations, retained
   results, the inspector and status counts, and narrow layout. They also
-  cover the thumbnail limit across filter changes and Back when a row moves
-  or disappears.
+  cover the thumbnail limit across filter changes and in a stationary viewport
+  over capacity, Back when an evidence row moves or disappears, and Back after
+  a document read finishes under milestone detail.
 
 ## Board checklist for Projects
 

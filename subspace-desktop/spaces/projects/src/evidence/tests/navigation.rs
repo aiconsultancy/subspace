@@ -6,7 +6,7 @@ use gpui_kit::{
     AppContext as _, Entity, TestAppContext, VisualTestContext, point, px, test::TestWindowExt as _,
 };
 use serde_json::Value;
-use subspace_api_client::documents::DocumentContent;
+use subspace_api_client::{documents::DocumentContent, project_evidence::ProjectEvidenceRead};
 use subspace_framework::{
     contracts::issues::{CurrentScope, IssueScope},
     dashboard::{
@@ -232,7 +232,7 @@ fn open_second_page_issue(board: &Entity<Projects>, view: &mut VisualTestContext
         complete(
             board,
             Read::More("second".into()),
-            Ok(Some(second_page())),
+            Ok(ProjectEvidenceRead::Page(second_page())),
             cx,
         );
         let key = key.clone();

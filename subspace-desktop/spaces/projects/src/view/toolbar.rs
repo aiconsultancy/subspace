@@ -19,8 +19,8 @@ pub(super) fn render(this: &mut Projects, cx: &mut Context<Projects>) -> workspa
     // A hidden initiative picker opens from the overflow menu's chevron.
     this.menu_anchors.set_toolbar(&leading);
     let mut bar = workspace::Toolbar::new("projects-toolbar").strip();
-    if let Some(detail) = &this.milestone_pages.detail {
-        let label = match this.available_page(detail.from) {
+    if this.milestone_pages.detail.is_some() {
+        let label = match this.tab {
             Tab::Overview => "Back to overview",
             Tab::Milestones => "Back to milestones",
             Tab::Documents => "Back to documents",
@@ -28,7 +28,6 @@ pub(super) fn render(this: &mut Projects, cx: &mut Context<Projects>) -> workspa
         };
         bar = bar.leading(
             icon_button("milestone-back", Intent::Quiet, IconName::ArrowLeft, label)
-                .disabled(this.editing_held())
                 .on_click(cx.listener(|this, _, _, cx| this.close_milestone(cx))),
         );
     }
@@ -90,7 +89,12 @@ fn page_unit(this: &Projects, tab: Tab, owner: WeakEntity<Projects>) -> Option<O
         Tab::Documents => "Documents",
         Tab::Evidence => "Project evidence",
     };
-    let open = tab == this.tab;
+    let active = if this.milestone_pages.detail.is_some() {
+        Tab::Milestones
+    } else {
+        this.tab
+    };
+    let open = tab == active;
     let show = move |owner: &WeakEntity<Projects>, cx: &mut App| {
         _ = owner.update(cx, |this, cx| this.show_page(Destination::Page(tab), cx));
     };

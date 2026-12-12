@@ -1,6 +1,6 @@
 use gpui_kit::{TestAppContext, test::TestWindowExt as _};
 use serde_json::Value;
-use subspace_api_client::{Client, Error};
+use subspace_api_client::{Client, project_evidence::ProjectEvidenceRead};
 use subspace_framework::{client_test_support::Mock, dashboard::icon_button::IconButtonSize};
 
 use super::{
@@ -13,14 +13,17 @@ use crate::{
 };
 
 #[test]
-fn project_evidence_requests_twenty_issues_per_page() {
+fn project_evidence_requests_ten_issues_per_page() {
     let mock = Mock::new(|_| (501, String::new()));
     let client = Client::loopback(&mock.base_url(), None).unwrap();
     let query = Filters::default().query(None);
-    assert!(client.project_evidence("TST", &query).unwrap().is_none());
+    assert!(matches!(
+        client.project_evidence("TST", &query),
+        Ok(ProjectEvidenceRead::Unsupported)
+    ));
     assert_eq!(
         mock.requests()[0].path,
-        "/v1/projects/TST/evidence?limit=20&groupBy=tracker&state=all&addedBy=anyone"
+        "/v1/projects/TST/evidence?limit=10&groupBy=tracker&state=all&addedBy=anyone"
     );
 }
 
@@ -50,7 +53,12 @@ fn the_page_shows_loading_error_and_empty_then_hides_when_unsupported(cx: &mut T
     });
     assert_visible("project-evidence-empty", view);
     board.update(view, |board, cx| {
-        complete(board, Read::Refresh(1), Ok(None), cx)
+        complete(
+            board,
+            Read::Refresh(1),
+            Ok(ProjectEvidenceRead::Unsupported),
+            cx,
+        )
     });
     settle(view);
     view.update(|window, cx| {
@@ -101,50 +109,34 @@ fn a_failed_continuation_keeps_rows_and_retries_the_same_cursor(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
-fn a_first_page_with_an_unknown_group_shows_an_invalid_response(cx: &mut TestAppContext) {
-    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
-    board.update(view, |board, cx| {
-        board.tab = Tab::Evidence;
-        board.evidence.pages = None;
-        let invalid = page(
-            group("all", Value::Null),
-            vec![row(2, "all", 0), row(3, "missing", 0)],
-        );
-        complete(board, Read::Refresh(1), Ok(Some(invalid)), cx);
-    });
-    assert_visible("project-evidence-error", view);
-    view.update(|window, cx| {
-        let evidence = &board.read(cx).evidence;
-        assert!(matches!(evidence.error, Some((_, Error::InvalidResponse))));
-        assert!(evidence.report().is_none());
-        assert!(window.try_find("project-evidence-row:TST-2").is_none());
-    });
-}
-
-#[gpui_kit::test]
-fn a_changed_continuation_restarts_without_hiding_rows_and_drops_the_old_group(
+fn a_stale_continuation_restarts_without_hiding_rows_and_replaces_the_report(
     cx: &mut TestAppContext,
 ) {
     let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
     let mut first = page(group("old", Value::Null), vec![row(2, "old", 0)]);
     first.next_cursor = Some("second".into());
-    let mut changed = first.clone();
-    changed.summary.entries += 1;
-    changed.next_cursor = None;
     let mut reloaded = page(group("new", Value::Null), vec![row(3, "new", 0)]);
     reloaded.summary.entries += 2;
+    reloaded.next_cursor = Some("new-second".into());
     board.update(view, |board, cx| {
         board.tab = Tab::Evidence;
         board.evidence.seed_for_test(first);
-        complete(board, Read::More("second".into()), Ok(Some(changed)), cx);
-        assert_eq!(
-            board.evidence.pending.as_ref().map(|p| &p.read),
-            Some(&Read::First)
+        complete(
+            board,
+            Read::More("second".into()),
+            Ok(ProjectEvidenceRead::StaleCursor),
+            cx,
         );
+        assert_eq!(board.evidence.pending.as_ref().unwrap().read, Read::First);
         hold_read(board, Read::First, cx);
     });
     assert_visible("project-evidence-group:old", view);
-    view.update(|window, _| assert!(window.try_find("project-evidence-loading").is_none()));
+    view.update(|window, cx| {
+        assert!(window.try_find("project-evidence-loading").is_none());
+        let report = board.read(cx).evidence.report().unwrap();
+        assert_eq!(report.summary.entries, 1);
+        assert_eq!(report.next_cursor.as_deref(), Some("second"));
+    });
     board.update(view, |board, cx| {
         board.finish_evidence(Err(subspace_api_client::Error::Network), cx);
     });
@@ -152,20 +144,19 @@ fn a_changed_continuation_restarts_without_hiding_rows_and_drops_the_old_group(
     view.update(|window, cx| {
         assert!(window.try_find("project-evidence-more").is_none());
         window.click("project-evidence-retry", cx);
-        board.read_with(cx, |board, _| {
-            assert_eq!(
-                board.evidence.pending.as_ref().map(|p| &p.read),
-                Some(&Read::First)
-            );
-        });
+        let pending = board.read(cx).evidence.pending.as_ref().unwrap();
+        assert_eq!(pending.read, Read::First);
     });
     board.update(view, |board, cx| finish_pages(board, [reloaded], cx));
     assert_visible("project-evidence-group:new", view);
     view.update(|window, cx| {
         assert!(window.try_find("project-evidence-group:old").is_none());
         assert!(window.try_find("project-evidence-row:TST-2").is_none());
-        assert!(board.read(cx).evidence.pending.is_none());
-        assert_eq!(board.read(cx).evidence_summary().unwrap().entries, 3);
+        let evidence = &board.read(cx).evidence;
+        assert!(evidence.pending.is_none());
+        let report = evidence.report().unwrap();
+        assert_eq!(report.summary.entries, 3);
+        assert_eq!(report.next_cursor.as_deref(), Some("new-second"));
     });
 }
 
@@ -173,17 +164,17 @@ fn a_changed_continuation_restarts_without_hiding_rows_and_drops_the_old_group(
 fn an_issue_crossing_the_cursor_renders_once_in_its_latest_group(cx: &mut TestAppContext) {
     let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
     let mut first = page(group("old", Value::Null), vec![row(2, "old", 0)]);
-    first
-        .groups
-        .extend(page(group("new", Value::Null), Vec::new()).groups);
     first.next_cursor = Some("second".into());
-    let mut second = first.clone();
-    second.items = page(group("new", Value::Null), vec![row(2, "new", 0)]).items;
-    second.next_cursor = None;
+    let second = page(group("new", Value::Null), vec![row(2, "new", 0)]);
     board.update(view, |board, cx| {
         board.tab = Tab::Evidence;
         board.evidence.seed_for_test(first);
-        complete(board, Read::More("second".into()), Ok(Some(second)), cx);
+        complete(
+            board,
+            Read::More("second".into()),
+            Ok(ProjectEvidenceRead::Page(second)),
+            cx,
+        );
     });
     assert_visible("project-evidence-row:TST-2", view);
     assert_visible("project-evidence-group:new", view);

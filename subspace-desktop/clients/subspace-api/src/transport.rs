@@ -164,16 +164,11 @@ pub(crate) fn get<T: DeserializeOwned>(
 
 /// An unmarked 404 might be a missing route. Keep it distinct from a
 /// problem response for a missing or unreadable record.
-pub(super) fn get_evidence<T: DeserializeOwned>(
-    agent: &ureq::Agent,
-    url: &Url,
-    jwt: Option<&Secret>,
-) -> Result<T, Error> {
-    let response = get_response(agent, url, jwt)?;
+pub(super) fn check_evidence_response(response: Response<Body>) -> Result<Response<Body>, Error> {
     if unmarked_not_found(&response) {
         return Err(Error::UnexpectedStatus(response.status().as_u16()));
     }
-    read_json(check_response(response)?)
+    check_response(response)
 }
 
 pub(super) fn get_response(

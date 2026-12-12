@@ -149,6 +149,26 @@ class EvidenceTests(SERVER.FixtureCase):
         row = next(item for item in report['items'] if item['identifier'] == 'SUB-2')
         self.assertEqual([entry['id'] for entry in row['evidence']], expected)
 
+    def test_project_evidence_cursor_stales_when_order_changes_with_the_same_totals(self):
+        path = '/projects/SUB/evidence?groupBy=none'
+        first = self.get(path + '&limit=1')
+        cursor = urlencode({'cursor': first['nextCursor']})
+        second = self.get(path + '&' + cursor)
+        with self.server.lock:
+            fixture = self.server.fixture
+            for entry in fixture.issue_evidence.entries[second['items'][0]['id']]:
+                entry['createdAt'] = '2099-01-01T00:00:00Z'
+
+        status, problem, headers = self.request(path + '&' + cursor)
+        self.assertEqual((status, problem['type'], headers['Content-Type']),
+                         (409, 'urn:subspace:problem:stale-cursor', 'application/problem+json'))
+        rebuilt = self.get(path + '&limit=1')
+        self.assertEqual(rebuilt['summary'], first['summary'])
+        self.assertEqual(rebuilt['groups'], first['groups'])
+        self.assertEqual(rebuilt['items'][0]['id'], second['items'][0]['id'])
+        continuation = self.get(path + '&' + urlencode({'cursor': rebuilt['nextCursor']}))
+        self.assertEqual(continuation['items'][0]['id'], first['items'][0]['id'])
+
     def test_project_evidence_previews_never_mix_screenshots_and_attachments(self):
         issue = '/issues/SUB-2'
         path = '/projects/SUB/evidence'

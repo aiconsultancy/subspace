@@ -48,7 +48,6 @@ enum IssueRead {
 
 pub(crate) struct Detail {
     pub(crate) milestone: String,
-    pub(crate) from: Tab,
 }
 
 // qual:allow(coupling, oi) reason: "Milestone navigation and reads share the selected project, scroll positions and account lease."
@@ -73,20 +72,18 @@ impl Projects {
     }
 
     pub(crate) fn open_milestone(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.milestone(id).is_some() && self.editor.is_none() {
-            self.show_milestone(id, self.project_page(), cx);
+        if self.milestone(id).is_some() && !self.editing_held() {
+            self.show_milestone(id, cx);
         }
     }
 
-    fn show_milestone(&mut self, id: &str, from: Tab, cx: &mut Context<Self>) {
+    fn show_milestone(&mut self, id: &str, cx: &mut Context<Self>) {
         self.milestone_pages.preview = None;
         self.milestone_pages.detail = Some(Detail {
             milestone: id.into(),
-            from,
         });
         self.milestone_pages.detail_scroll = ScrollHandle::new();
         self.milestone_pages.restore_offset = None;
-        self.tab = Tab::Milestones;
         self.retry_milestone_issues(id, cx);
         cx.notify();
     }
@@ -122,7 +119,7 @@ impl Projects {
     pub(crate) fn milestone_place(&self) -> Option<ReturnLocation> {
         let detail = self.milestone_pages.detail.as_ref()?;
         let milestone = self.milestone(&detail.milestone)?;
-        let previous = match detail.from {
+        let previous = match self.tab {
             Tab::Overview => "overview",
             Tab::Milestones => "milestones",
             Tab::Documents => "documents",
@@ -149,23 +146,24 @@ impl Projects {
             return false;
         };
         if self.account != account
-            || self.editor.is_some()
-            || self.write_task.is_some()
+            || self.editing_held()
             || !self.visible_projects().any(|row| row.id == project)
         {
             return false;
         }
         let returning_to_open_detail = self.selected.as_deref() == Some(project)
+            && self.tab == from
             && self
                 .milestone_pages
                 .detail
                 .as_ref()
-                .is_some_and(|detail| detail.milestone == milestone && detail.from == from);
+                .is_some_and(|detail| detail.milestone == milestone);
         if returning_to_open_detail {
             self.retry_milestone_issues(milestone, cx);
         } else {
             self.select(project, cx);
-            self.show_milestone(milestone, from, cx);
+            self.show_page(crate::navigation::Destination::Page(from), cx);
+            self.show_milestone(milestone, cx);
         }
         self.milestone_pages.restore_offset = Some(offset);
         true

@@ -70,6 +70,32 @@ impl Documents {
 
 // qual:allow(coupling, oi) reason: "The project owns the scope and task lifetime for its documents panel."
 impl Projects {
+    #[cfg(test)]
+    pub(crate) fn read_fixture_documents(&mut self, cx: &mut Context<Self>) {
+        self.document_io(
+            |_, _| Err::<(), _>(Error::Network),
+            |this, _, _| {
+                // Supply the fixture at completion without signing in to any API.
+                this.documents.list = Some(ProjectDocuments {
+                    version: 1,
+                    can_change_references: false,
+                    can_create: None,
+                    items: vec![subspace_api_client::documents::ProjectDocument {
+                        id: "fixture-notes".into(),
+                        title: "Fixture notes".into(),
+                        revision_number: 1,
+                        archived_at: None,
+                        document_type: None,
+                        last_edited_at: None,
+                        already_referenced: false,
+                    }],
+                    next_cursor: None,
+                });
+            },
+            cx,
+        );
+    }
+
     pub(crate) fn show_documents(&mut self, cx: &mut Context<Self>) {
         if !self.documents.busy() {
             self.read_documents(false, false, cx);

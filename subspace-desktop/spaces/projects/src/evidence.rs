@@ -18,12 +18,13 @@ use subspace_api_client::{
 
 pub(crate) use navigation::EvidenceReturn;
 use navigation::RowAnchor;
-use pagination::{PageResponse, Pages, Read, ReadResult, Snapshot};
+use pagination::{PageResponse, Pages, Read, ReadResult};
 
 use crate::{Projects, Tab, requests::ProjectScope};
 
-// 20 issues × 6 entries × 10,000 three-byte characters is about 3.6 MB, under the 8 MiB JSON cap.
-const EVIDENCE_PAGE_SIZE: u32 = 20;
+// 10 issues × 6 entries × 60 KB of JSON-escaped notes, plus about 1.2 MB
+// of screenshot descriptors, is under 5 MB.
+const EVIDENCE_PAGE_SIZE: u32 = 10;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct Filters {
@@ -94,11 +95,6 @@ impl Evidence {
 
     fn read_more(&self) -> Option<Read> {
         Some(Read::More(self.report()?.next_cursor.clone()?))
-    }
-
-    fn snapshot_for(&self, read: &Read) -> Option<Snapshot> {
-        let Read::More(_) = read else { return None };
-        self.report().map(Snapshot::from)
     }
 
     fn set_filters(&mut self, filters: Filters) -> bool {
@@ -219,11 +215,10 @@ impl Projects {
         fetch: impl FnMut(Option<String>) -> F + 'static,
         cx: &mut Context<Self>,
     ) {
-        let snapshot = self.evidence.snapshot_for(&read);
         let restoring_row = self.evidence.restoring_row();
         let request = read.clone();
         let task = cx.spawn(async move |board, cx| {
-            let result = request.read_with(snapshot, restoring_row, fetch).await;
+            let result = request.read_with(restoring_row, fetch).await;
             _ = board.update(cx, |board, cx| {
                 if scope.current(board) {
                     board.finish_evidence(result, cx);

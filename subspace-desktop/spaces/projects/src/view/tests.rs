@@ -126,7 +126,6 @@ pub(crate) fn narrow(
                 board.tab = Tab::Milestones;
                 board.milestone_pages.detail = Some(Detail {
                     milestone: "milestone-first".into(),
-                    from: Tab::Milestones,
                 });
             }
             Page::Overview => {

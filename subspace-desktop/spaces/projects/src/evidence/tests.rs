@@ -11,10 +11,13 @@ use std::{
 
 use gpui_kit::{TestAppContext, VisualTestContext, point, px, test::TestWindowExt as _};
 use serde_json::{Value, json};
-use subspace_api_client::project_evidence::ProjectEvidence;
+use subspace_api_client::{
+    Error,
+    project_evidence::{ProjectEvidence, ProjectEvidenceRead::Page as EvidencePage},
+};
 use subspace_framework::dashboard::{Dashboard, icon_button::IconButtonSize};
 
-use super::{Availability, Filters, PageResponse, Pending, Read, ReadResult, Snapshot};
+use super::{Availability, Filters, PageResponse, Pending, Read, ReadResult};
 use crate::{
     Projects, Tab,
     view::tests::{Page, narrow, reachable, settle},
@@ -124,22 +127,22 @@ fn a_refresh_keeps_the_rows_and_scroll_through_pending_equal_and_failed_replies(
     });
     assert_rows_and_scroll(view, &board);
     board.update(view, |board, cx| {
-        complete(board, Read::Refresh(1), Ok(Some(report.clone())), cx)
-    });
-    assert_rows_and_scroll(view, &board);
-    board.update(view, |board, cx| {
         complete(
             board,
             Read::Refresh(1),
-            Err(subspace_api_client::Error::Network),
+            Ok(EvidencePage(report.clone())),
             cx,
         )
+    });
+    assert_rows_and_scroll(view, &board);
+    board.update(view, |board, cx| {
+        complete(board, Read::Refresh(1), Err(Error::Network), cx)
     });
     assert_rows_and_scroll(view, &board);
     let mut updated = report;
     updated.summary.issues_with_evidence = 30;
     board.update(view, |board, cx| {
-        complete(board, Read::Refresh(1), Ok(Some(updated)), cx);
+        complete(board, Read::Refresh(1), Ok(EvidencePage(updated)), cx);
     });
     assert_rows_and_scroll(view, &board);
     view.update(|_, cx| {
@@ -147,12 +150,7 @@ fn a_refresh_keeps_the_rows_and_scroll_through_pending_equal_and_failed_replies(
         assert_eq!(summary.issues_with_evidence, 30);
     });
     board.update(view, |board, cx| {
-        complete(
-            board,
-            Read::Refresh(1),
-            Err(subspace_api_client::Error::Forbidden),
-            cx,
-        )
+        complete(board, Read::Refresh(1), Err(Error::Forbidden), cx)
     });
     view.update(|_, cx| assert!(board.read(cx).evidence.pages.is_none()));
 }
@@ -227,7 +225,7 @@ fn hold_read(board: &mut Projects, read: Read, cx: &gpui_kit::Context<Projects>)
 fn complete(
     board: &mut Projects,
     read: Read,
-    result: Result<Option<ProjectEvidence>, subspace_api_client::Error>,
+    result: PageResponse,
     cx: &mut gpui_kit::Context<Projects>,
 ) {
     hold_read(board, read, cx);
@@ -243,7 +241,7 @@ fn finish_pages(
     let mut pages = pages.into_iter();
     finish_read(
         board,
-        |_| Ok(Some(pages.next().expect("expected a page"))),
+        |_| Ok(EvidencePage(pages.next().expect("expected a page"))),
         cx,
     );
 }
@@ -254,18 +252,16 @@ fn finish_read(
     cx: &mut gpui_kit::Context<Projects>,
 ) {
     let read = board.evidence.pending.as_ref().unwrap().read.clone();
-    let snapshot = board.evidence.snapshot_for(&read);
-    let result = read_ready(read, snapshot, board.evidence.restoring_row(), fetch);
+    let result = read_ready(read, board.evidence.restoring_row(), fetch);
     board.finish_evidence(result, cx);
 }
 
 pub(super) fn read_ready(
     read: Read,
-    snapshot: Option<Snapshot>,
     restoring_row: bool,
     mut fetch: impl FnMut(Option<String>) -> PageResponse,
 ) -> Result<ReadResult, subspace_api_client::Error> {
-    let mut read = pin!(read.read_with(snapshot, restoring_row, |cursor| ready(fetch(cursor))));
+    let mut read = pin!(read.read_with(restoring_row, |cursor| ready(fetch(cursor))));
     match read.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
         Poll::Ready(result) => result,
         Poll::Pending => panic!("the fixture pages are ready"),

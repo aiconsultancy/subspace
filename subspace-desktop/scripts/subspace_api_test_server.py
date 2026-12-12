@@ -1741,7 +1741,7 @@ class Handler(AttachmentHandler, BaseHTTPRequestHandler):
             self.respond(error.status, dict(type=f'https://httpstatuses.com/{error.status}',
                                            title=self.responses[error.status][0], status=error.status,
                                            detail=str(error), instance=urlsplit(self.path).path,
-                                           errors={}, correlationId='fixture', **error.extensions))
+                                           errors={}, correlationId='fixture') | error.extensions)
 
     def stream_updates(self):
         feed = self.server.updates

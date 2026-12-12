@@ -1,8 +1,8 @@
 use gpui_kit::{TestAppContext, test::TestWindowExt as _};
-use subspace_api_client::Error;
+use subspace_api_client::{Error, project_evidence::ProjectEvidenceRead};
 use subspace_framework::dashboard::icon_button::IconButtonSize;
 
-use super::{first_page, open_second_page_issue, second_page};
+use super::{first_page, open_second_page_issue};
 use crate::{
     evidence::tests::{Filters, Read, assert_visible, finish_read},
     view::tests::{Page, narrow},
@@ -18,14 +18,15 @@ fn back_stops_on_a_malformed_continuation_and_offers_retry(cx: &mut TestAppConte
         assert!(board.return_to_evidence(&key, cx));
         let mut first = first_page();
         first.items.truncate(1);
-        let mut malformed = second_page();
-        malformed.items[0].group_key = "missing".into();
-        malformed.summary.entries += 1;
-        let mut replies = [(None, first), (cursor.clone(), malformed)].into_iter();
+        let mut replies = [
+            (None, Ok(ProjectEvidenceRead::Page(first))),
+            (cursor.clone(), Err(Error::InvalidResponse)),
+        ]
+        .into_iter();
         let mut fetch = |requested| {
             let (expected, page) = replies.next().expect("Back needs only two requests");
             assert_eq!(requested, expected);
-            Ok(Some(page))
+            page
         };
         finish_read(board, &mut fetch, cx);
         finish_read(board, &mut fetch, cx);
@@ -48,19 +49,23 @@ fn back_stops_on_a_malformed_continuation_and_offers_retry(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
-fn back_shares_one_restart_between_refresh_and_continuation(cx: &mut TestAppContext) {
+fn back_shares_one_stale_cursor_restart_between_refresh_and_continuation(cx: &mut TestAppContext) {
     let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
     let key = open_second_page_issue(&board, view);
     board.update(view, |board, cx| {
         assert!(board.return_to_evidence(&key, cx));
         let first = first_page();
-        let mut stale = second_page();
-        stale.summary.entries += 1;
         let mut requests = Vec::new();
-        let mut replies = [first.clone(), stale.clone(), first, stale].into_iter();
+        let mut replies = [
+            ProjectEvidenceRead::Page(first.clone()),
+            ProjectEvidenceRead::StaleCursor,
+            ProjectEvidenceRead::Page(first),
+            ProjectEvidenceRead::StaleCursor,
+        ]
+        .into_iter();
         let mut fetch = |cursor| {
             requests.push(cursor);
-            Ok(Some(replies.next().expect("Back can restart only once")))
+            Ok(replies.next().expect("Back can restart only once"))
         };
         finish_read(board, &mut fetch, cx);
         assert_eq!(

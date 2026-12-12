@@ -139,7 +139,8 @@ impl Client {
         query: &[(String, String)],
     ) -> Result<Page<IssueEvidence>, Error> {
         let url = transport::endpoint(&self.base, &["issues", reference, "evidence"], query)?;
-        transport::get_evidence(&self.agent, &url, self.access_jwt.as_ref())
+        let response = transport::get_response(&self.agent, &url, self.access_jwt.as_ref())?;
+        transport::read_json(transport::check_evidence_response(response)?)
     }
 
     pub(crate) fn fetch_issue_evidence_image(

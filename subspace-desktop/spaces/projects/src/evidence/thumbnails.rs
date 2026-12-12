@@ -1,6 +1,6 @@
 //! Decoded previews are bounded and admitted only for thumbnails in view.
 use std::{
-    cell::Cell,
+    cell::RefCell,
     collections::{HashSet, VecDeque},
     future::Future,
     rc::Rc,
@@ -36,6 +36,7 @@ pub(super) struct Thumbnails {
     cache: VecDeque<(Key, Preview)>,
     requests: PreviewRequests<Key>,
     current: HashSet<Key>,
+    selected: HashSet<Key>,
 }
 
 impl Thumbnails {
@@ -47,10 +48,17 @@ impl Thumbnails {
     }
 
     fn insert(&mut self, id: Key, preview: Preview, cx: &mut App) {
-        if self.cache.len() == CACHE_ITEMS
-            && let Some((_, Some(image))) = self.cache.pop_front()
-        {
-            retire(image, cx);
+        if self.cache.len() == CACHE_ITEMS {
+            let Some(index) = self
+                .cache
+                .iter()
+                .position(|(key, _)| !self.selected.contains(key))
+            else {
+                return;
+            };
+            if let Some((_, Some(image))) = self.cache.remove(index) {
+                retire(image, cx);
+            }
         }
         self.cache.push_back((id, preview));
     }
@@ -67,6 +75,7 @@ impl Thumbnails {
     pub(super) fn retire_requests(&mut self) {
         self.requests.clear();
         self.current.clear();
+        self.selected.clear();
     }
 
     pub(super) fn retain_requests(&mut self, report: &ProjectEvidence) {
@@ -83,6 +92,7 @@ impl Thumbnails {
             })
             .collect();
         self.requests.retain(|key| self.current.contains(key));
+        self.selected.retain(|key| self.current.contains(key));
     }
 
     pub(super) fn retry_failures(&mut self) {
@@ -107,52 +117,77 @@ impl Key {
     }
 }
 
-/// A frame's free slots are shared by all tiles in viewport order.
-#[derive(Clone)]
+/// A frame selects distinct keys in viewport order, including cached and in-flight tiles.
 pub(super) struct VisibleRequests {
     scope: ProjectScope,
     owner: WeakEntity<Projects>,
-    remaining: Rc<Cell<usize>>,
+    tiles: Rc<RefCell<Vec<(Key, IssueMedia)>>>,
 }
 
 pub(super) fn visible_requests(
     board: &Projects,
     cx: &Context<Projects>,
 ) -> Option<VisibleRequests> {
-    let remaining = board.evidence.thumbnails.requests.remaining();
-    if remaining == 0 {
-        return None;
-    }
     Some(VisibleRequests {
         scope: ProjectScope::selected(board)?,
         owner: cx.weak_entity(),
-        remaining: Rc::new(Cell::new(remaining)),
+        tiles: Rc::default(),
     })
 }
 
 impl VisibleRequests {
     fn tile(&self, key: Key, media: IssueMedia) -> impl IntoElement {
-        let Self {
-            scope,
-            owner,
-            remaining,
-        } = self.clone();
+        let tiles = self.tiles.clone();
         canvas(
-            move |bounds, window, cx| {
-                let free = remaining.get();
-                if free > 0 && window.content_mask().bounds.intersects(&bounds) {
-                    remaining.set(free - 1);
-                    cx.defer(move |cx| {
-                        _ = owner.update(cx, |board, cx| {
-                            load_evidence_thumbnail(board, scope, key, media, cx)
-                        });
-                    });
+            move |bounds, window, _| {
+                if window.content_mask().bounds.intersects(&bounds) {
+                    select_tile(&mut tiles.borrow_mut(), key, media);
                 }
             },
             |_, (), _, _| {},
         )
         .absolute()
         .size_full()
+    }
+
+    pub(super) fn finish(self, cx: &mut App) {
+        let tiles = self.tiles.take();
+        cx.defer(move |cx| {
+            _ = self.owner.update(cx, |board, cx| {
+                update_visible(board, self.scope, tiles, cx);
+            });
+        });
+    }
+}
+
+fn select_tile(tiles: &mut Vec<(Key, IssueMedia)>, key: Key, media: IssueMedia) {
+    if tiles.len() < CACHE_ITEMS && !tiles.iter().any(|(selected, _)| *selected == key) {
+        tiles.push((key, media));
+    }
+}
+
+fn update_visible(
+    board: &mut Projects,
+    scope: ProjectScope,
+    mut tiles: Vec<(Key, IssueMedia)>,
+    cx: &mut Context<Projects>,
+) {
+    if board.tab != Tab::Evidence || board.milestone_pages.detail.is_some() || !scope.current(board)
+    {
+        return;
+    }
+    let thumbnails = &mut board.evidence.thumbnails;
+    tiles.retain(|(key, _)| thumbnails.current.contains(key));
+    let selected = tiles.iter().map(|(key, _)| key.clone()).collect();
+    if thumbnails.selected != selected {
+        thumbnails.selected = selected;
+        cx.notify();
+    }
+    for (key, media) in tiles {
+        if board.evidence.thumbnails.requests.remaining() == 0 {
+            break;
+        }
+        load_evidence_thumbnail(board, scope.clone(), key, media, cx);
     }
 }
 
@@ -174,11 +209,16 @@ pub(super) fn render(
     let description = format!("Open {issue} · {name}");
     let thumbnails = &board.evidence.thumbnails;
     let key = Key::from_media(&media);
-    let preview = key.as_ref().and_then(|key| thumbnails.get(key));
-    let thumb = match preview {
-        Some(Some(image)) => Thumb::Image(image.clone()),
-        Some(None) => Thumb::Retry,
-        None => Thumb::Loading,
+    let thumb = match key
+        .as_ref()
+        .filter(|key| thumbnails.selected.contains(*key))
+    {
+        Some(key) => match thumbnails.get(key) {
+            Some(Some(image)) => Thumb::Image(image.clone()),
+            Some(None) => Thumb::Retry,
+            None => Thumb::Loading,
+        },
+        None => Thumb::File,
     };
     div()
         .relative()
@@ -198,11 +238,11 @@ pub(super) fn render(
             }),
             tokens,
         ))
-        .children(requests.and_then(|requests| {
-            let key = key?;
-            (preview.is_none() && !thumbnails.requests.contains_key(&key))
-                .then(|| requests.tile(key, media))
-        }))
+        .children(
+            requests
+                .zip(key)
+                .map(|(requests, key)| requests.tile(key, media)),
+        )
 }
 
 fn load_evidence_thumbnail(
@@ -229,11 +269,8 @@ fn start_evidence_thumbnail(
     work: impl Future<Output = Result<Arc<RenderImage>, Error>> + Send + 'static,
     cx: &mut Context<Projects>,
 ) {
-    if board.tab != Tab::Evidence || !scope.current(board) {
-        return;
-    }
     let thumbnails = &mut board.evidence.thumbnails;
-    if thumbnails.current.contains(&key) && thumbnails.get(&key).is_none() {
+    if thumbnails.selected.contains(&key) && thumbnails.get(&key).is_none() {
         thumbnails.requests.start_worker(
             key.clone(),
             work,
@@ -242,7 +279,7 @@ fn start_evidence_thumbnail(
                 let thumbnails = &mut board.evidence.thumbnails;
                 if let Some(result) = result {
                     thumbnails.requests.remove(&key);
-                    if current {
+                    if current && thumbnails.selected.contains(&key) {
                         thumbnails.insert(key, result.ok(), cx);
                     }
                 }
