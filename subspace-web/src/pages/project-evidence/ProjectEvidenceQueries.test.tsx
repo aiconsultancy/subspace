@@ -1,8 +1,9 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it, onTestFinished } from "vitest";
 
+import { projectEvidenceKeys } from "@/integrations/project-evidence/keys.ts";
 import { problem } from "@/mocks/http.ts";
 import { call } from "@/test/mock-requests.ts";
 import { server } from "@/test/msw-server.ts";
@@ -117,6 +118,98 @@ function laterCopy(full: ProjectEvidence) {
 }
 
 describe("the project evidence queries", () => {
+  it.each([403, 404])(
+    "discards a fresh snapshot for another filter after a %i",
+    async (status) => {
+      const user = userEvent.setup();
+
+      const { body: full } = await call<ProjectEvidence>(
+        "/projects/PLAT/evidence",
+      );
+
+      const { promise: heldRead, resolve: releaseRead } =
+        Promise.withResolvers<Response>();
+
+      onTestFinished(() => {
+        releaseRead(HttpResponse.json(full));
+      });
+
+      const requests = changedPages(
+        { ...full, nextCursor: "old-cursor" },
+        Promise.resolve(problem(status, "Cannot read project evidence.")),
+        heldRead,
+      );
+
+      await renderApp(page);
+      await screen.findByRole("main");
+      await content().findByRole("link", { name: streamIssue });
+      await user.click(content().getByRole("button", { name: "Open" }));
+      await content().findByRole("heading", { name: "Project not found" });
+      await user.click(content().getByRole("button", { name: "All" }));
+
+      expect(content().queryByRole("link", { name: streamIssue })).toBeNull();
+      expect(content().queryByRole("button", { name: "Show more" })).toBeNull();
+      await waitFor(() => {
+        expect(requests).toStrictEqual([null, null, null]);
+      });
+
+      releaseRead(HttpResponse.json(full));
+      await expect(
+        content().findByRole("link", { name: streamIssue }),
+      ).resolves.toBeVisible();
+    },
+  );
+
+  it("keeps denied rows and their cursor discarded when a later refresh fails", async () => {
+    const user = userEvent.setup();
+
+    const { body: full } = await call<ProjectEvidence>(
+      "/projects/PLAT/evidence",
+    );
+
+    const unavailable = () =>
+      Promise.resolve(problem(503, "Please try again."));
+
+    const requests = changedPages(
+      { ...full, nextCursor: "denied-cursor" },
+      Promise.resolve(problem(403, "Cannot read project evidence.")),
+      unavailable(),
+      unavailable(),
+      unavailable(),
+      full,
+    );
+
+    const { services } = await renderApp(page);
+    await screen.findByRole("main");
+    const issue = await content().findByRole("link", { name: streamIssue });
+    await user.click(content().getByRole("button", { name: "Show more" }));
+    await content().findByRole("heading", { name: "Project not found" });
+    expect(issue).not.toBeInTheDocument();
+
+    await act(async () => {
+      await services.queryClient.refetchQueries({
+        queryKey: projectEvidenceKeys.project("PLAT"),
+      });
+    });
+
+    const retry = await content().findByRole("button", { name: "Try again" });
+
+    expect(content().queryByRole("link", { name: streamIssue })).toBeNull();
+    expect(content().queryByRole("button", { name: "Show more" })).toBeNull();
+    await user.click(retry);
+    await expect(
+      content().findByRole("link", { name: streamIssue }),
+    ).resolves.toBeVisible();
+    expect(requests).toStrictEqual([
+      null,
+      "denied-cursor",
+      null,
+      null,
+      null,
+      null,
+    ]);
+  });
+
   it("loads the next cursor once, fills the existing groups and preserves their disclosure state", async () => {
     const user = userEvent.setup();
     const { promise, resolve } = Promise.withResolvers<void>();

@@ -3,13 +3,14 @@ import { useCallback, useEffect, useMemo } from "react";
 
 import { useServices } from "@/app/services-context.ts";
 import { useLiveRefresh } from "@/integrations/live/hooks.ts";
-import { unlessGone } from "@/lib/api/errors.ts";
+import { isApiError } from "@/lib/api/errors.ts";
 import { shouldRetry } from "@/lib/query-client.ts";
 
 import { fetchProjectEvidence } from "./api.ts";
 import { projectEvidenceKeys } from "./keys.ts";
 import { projectEvidenceResults, sameEvidenceSnapshot } from "./results.ts";
 
+import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import type { ProjectEvidence, ProjectEvidenceFilters } from "./types.ts";
 
 interface Continuation {
@@ -18,6 +19,26 @@ interface Continuation {
 }
 
 const snapshotChanged = new Error("The project evidence snapshot changed.");
+
+function discardProjectEvidence(
+  client: QueryClient,
+  projectKey: ReturnType<typeof projectEvidenceKeys.project>,
+  deniedKey: QueryKey,
+) {
+  const cache = client.getQueryCache();
+  const denied = cache.find({ queryKey: deniedKey });
+
+  for (const query of cache.findAll({ queryKey: projectKey })) {
+    if (query === denied) {
+      // Keep the denying read running so it can publish its error.
+      query.setState({ data: undefined, dataUpdatedAt: 0 });
+    } else if (query.getObserversCount() > 0) {
+      query.reset();
+    } else {
+      cache.remove(query);
+    }
+  }
+}
 
 /** One project and filter set, with the rest of the pages pulled on demand. */
 export function useProjectEvidence(
@@ -28,40 +49,48 @@ export function useProjectEvidence(
   const key = project ?? "";
   const { state, groupBy, addedBy, q } = filters;
 
-  const options = useMemo(
-    () =>
-      infiniteQueryOptions({
-        queryKey: [
-          ...projectEvidenceKeys.project(key),
+  const options = useMemo(() => {
+    const projectKey = projectEvidenceKeys.project(key);
+
+    return infiniteQueryOptions({
+      queryKey: [...projectKey, { state, groupBy, addedBy, q }],
+      initialPageParam: undefined as Continuation | undefined,
+      getNextPageParam: (page: ProjectEvidence, [first]) =>
+        page.nextCursor === null || first === undefined
+          ? undefined
+          : {
+              cursor: page.nextCursor,
+              snapshot: { summary: first.summary, groups: first.groups },
+            },
+      retry: (count, error) =>
+        error !== snapshotChanged && shouldRetry(count, error),
+      queryFn: async ({ client, pageParam, queryKey, signal }) => {
+        const page = await fetchProjectEvidence(
+          api,
+          key,
           { state, groupBy, addedBy, q },
-        ],
-        initialPageParam: undefined as Continuation | undefined,
-        getNextPageParam: (page: ProjectEvidence, [first]) =>
-          page.nextCursor === null || first === undefined
-            ? undefined
-            : {
-                cursor: page.nextCursor,
-                snapshot: { summary: first.summary, groups: first.groups },
-              },
-        retry: (count, error) =>
-          error !== snapshotChanged && shouldRetry(count, error),
-        queryFn: async ({ pageParam, signal }) => {
-          const page = await fetchProjectEvidence(
-            api,
-            key,
-            { state, groupBy, addedBy, q },
-            pageParam?.cursor,
-            signal,
-          );
+          pageParam?.cursor,
+          signal,
+        ).catch((error: unknown) => {
+          if (
+            !signal.aborted &&
+            isApiError(error) &&
+            (error.kind === "forbidden" ||
+              error.kind === "accessRequired" ||
+              error.kind === "notFound")
+          )
+            discardProjectEvidence(client, projectKey, queryKey);
 
-          if (pageParam && !sameEvidenceSnapshot(pageParam.snapshot, page))
-            throw snapshotChanged;
+          throw error;
+        });
 
-          return page;
-        },
-      }),
-    [api, key, state, groupBy, addedBy, q],
-  );
+        if (pageParam && !sameEvidenceSnapshot(pageParam.snapshot, page))
+          throw snapshotChanged;
+
+        return page;
+      },
+    });
+  }, [api, key, state, groupBy, addedBy, q]);
 
   const list = useInfiniteQuery({
     ...options,
@@ -73,15 +102,6 @@ export function useProjectEvidence(
     const snapshot = { queryKey: options.queryKey, exact: true };
 
     void queryClient.cancelQueries(snapshot);
-
-    const cached = queryClient.getQueryState(options.queryKey);
-
-    if (cached?.data && unlessGone(cached.data, cached.error) === undefined) {
-      // Discard inaccessible rows before attempting to read them again.
-      await queryClient.resetQueries(snapshot);
-
-      return;
-    }
 
     // Keep every accepted row, but retire its cursor before the reload.
     queryClient.setQueryData(options.queryKey, (data) => {
