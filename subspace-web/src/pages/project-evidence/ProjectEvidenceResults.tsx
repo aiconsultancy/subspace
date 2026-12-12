@@ -145,9 +145,7 @@ export function ProjectEvidenceResults({
         hasMore={list.hasNextPage}
         loading={list.isFetching}
         problem={moreProblem()}
-        onMore={() => {
-          void list.fetchNextPage({ cancelRefetch: false });
-        }}
+        onMore={list.handleMore}
       />
     </>
   );

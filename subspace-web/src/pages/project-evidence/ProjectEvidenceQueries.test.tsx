@@ -1,8 +1,9 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 
+import { problem } from "@/mocks/http.ts";
 import { call } from "@/test/mock-requests.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
@@ -77,7 +78,9 @@ async function openPagedEvidence(releasePage = Promise.resolve()) {
   return { cursors, initiallyShown };
 }
 
-function changedPages(...pages: readonly ProjectEvidence[]) {
+function changedPages(
+  ...pages: readonly (ProjectEvidence | Promise<Response>)[]
+) {
   const requests: (string | null)[] = [];
 
   server.use(
@@ -89,7 +92,9 @@ function changedPages(...pages: readonly ProjectEvidence[]) {
       if (response === undefined)
         throw new Error("Unexpected evidence request.");
 
-      return HttpResponse.json(response);
+      return response instanceof Promise
+        ? response
+        : HttpResponse.json(response);
     }),
   );
 
@@ -184,6 +189,66 @@ describe("the project evidence queries", () => {
       expect(requests).toStrictEqual([null, "second-page", null]);
     },
   );
+
+  it("keeps two accepted pages through a failed reload and retries from page one", async () => {
+    const user = userEvent.setup();
+
+    const { body: full } = await call<ProjectEvidence>(
+      "/projects/PLAT/evidence?groupBy=milestone",
+    );
+
+    const { promise: heldReload, resolve: failReload } =
+      Promise.withResolvers<Response>();
+
+    onTestFinished(() => {
+      failReload(problem(400, "Could not reload evidence."));
+    });
+
+    const requests = changedPages(
+      { ...full, items: full.items.slice(0, 1), nextCursor: "second-page" },
+      { ...full, items: full.items.slice(1), nextCursor: "third-page" },
+      {
+        ...full,
+        summary: { ...full.summary, entries: 98 },
+        items: [laterCopy(full)],
+        nextCursor: null,
+      },
+      heldReload,
+      { ...full, items: full.items.slice(1), nextCursor: null },
+    );
+
+    await showMoreMilestoneEvidence();
+    const first = content().getByRole("link", { name: streamIssue });
+    const second = await content().findByRole("link", { name: /^PLAT-2 /u });
+
+    await user.click(content().getByRole("button", { name: "Show more" }));
+    await waitFor(() => {
+      expect(requests).toStrictEqual([null, "second-page", "third-page", null]);
+    });
+
+    const visibleIssues = () =>
+      content().getAllByRole("link", { name: /^PLAT-(31|2) /u });
+
+    expect(visibleIssues()).toStrictEqual([first, second]);
+
+    failReload(problem(400, "Could not reload evidence."));
+    await content().findByText(/Showing what was last read/u);
+    const retry = content().getByRole("button", { name: "Retry" });
+
+    expect(visibleIssues()).toStrictEqual([first, second]);
+    await user.click(retry);
+    await waitFor(() => {
+      expect(first).not.toBeInTheDocument();
+    });
+    expect(second).toBeVisible();
+    expect(requests).toStrictEqual([
+      null,
+      "second-page",
+      "third-page",
+      null,
+      null,
+    ]);
+  });
 
   it("shows a moved issue once, using the copy from after the cursor", async () => {
     const { body: full } = await call<ProjectEvidence>(

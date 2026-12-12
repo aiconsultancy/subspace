@@ -3,12 +3,21 @@ import { useCallback, useEffect, useMemo } from "react";
 
 import { useServices } from "@/app/services-context.ts";
 import { useLiveRefresh } from "@/integrations/live/hooks.ts";
+import { unlessGone } from "@/lib/api/errors.ts";
+import { shouldRetry } from "@/lib/query-client.ts";
 
 import { fetchProjectEvidence } from "./api.ts";
 import { projectEvidenceKeys } from "./keys.ts";
-import { projectEvidenceResults } from "./results.ts";
+import { projectEvidenceResults, sameEvidenceSnapshot } from "./results.ts";
 
 import type { ProjectEvidence, ProjectEvidenceFilters } from "./types.ts";
+
+interface Continuation {
+  readonly cursor: string;
+  readonly snapshot: Pick<ProjectEvidence, "summary" | "groups">;
+}
+
+const snapshotChanged = new Error("The project evidence snapshot changed.");
 
 /** One project and filter set, with the rest of the pages pulled on demand. */
 export function useProjectEvidence(
@@ -26,17 +35,30 @@ export function useProjectEvidence(
           ...projectEvidenceKeys.project(key),
           { state, groupBy, addedBy, q },
         ],
-        initialPageParam: undefined as string | undefined,
-        getNextPageParam: (page: ProjectEvidence) =>
-          page.nextCursor ?? undefined,
-        queryFn: async ({ pageParam, signal }) =>
-          fetchProjectEvidence(
+        initialPageParam: undefined as Continuation | undefined,
+        getNextPageParam: (page: ProjectEvidence, [first]) =>
+          page.nextCursor === null || first === undefined
+            ? undefined
+            : {
+                cursor: page.nextCursor,
+                snapshot: { summary: first.summary, groups: first.groups },
+              },
+        retry: (count, error) =>
+          error !== snapshotChanged && shouldRetry(count, error),
+        queryFn: async ({ pageParam, signal }) => {
+          const page = await fetchProjectEvidence(
             api,
             key,
             { state, groupBy, addedBy, q },
-            pageParam,
+            pageParam?.cursor,
             signal,
-          ),
+          );
+
+          if (pageParam && !sameEvidenceSnapshot(pageParam.snapshot, page))
+            throw snapshotChanged;
+
+          return page;
+        },
       }),
     [api, key, state, groupBy, addedBy, q],
   );
@@ -52,6 +74,27 @@ export function useProjectEvidence(
 
     void queryClient.cancelQueries(snapshot);
 
+    const cached = queryClient.getQueryState(options.queryKey);
+
+    if (cached?.data && unlessGone(cached.data, cached.error) === undefined) {
+      // Discard inaccessible rows before attempting to read them again.
+      await queryClient.resetQueries(snapshot);
+
+      return;
+    }
+
+    // Keep every accepted row, but retire its cursor before the reload.
+    queryClient.setQueryData(options.queryKey, (data) => {
+      const last = data?.pages.at(-1);
+
+      if (!data || !last?.nextCursor) return;
+
+      return {
+        ...data,
+        pages: [...data.pages.slice(0, -1), { ...last, nextCursor: null }],
+      };
+    });
+
     // Replace the snapshot only once the fresh first page arrives.
     try {
       await queryClient.infiniteQuery({ ...options, pages: 1, staleTime: 0 });
@@ -62,11 +105,11 @@ export function useProjectEvidence(
     }
   }, [options, queryClient]);
 
-  const snapshotChanged = list.data?.snapshotChanged;
+  const rejected = list.error === snapshotChanged;
 
   useEffect(() => {
-    if (snapshotChanged) void restart();
-  }, [snapshotChanged, restart]);
+    if (rejected) void restart();
+  }, [rejected, restart]);
 
   // Evidence writes arrive as ordinary issue changes. Reconnection may also
   // have missed a change, so restart the active snapshot and forget old filters.
@@ -80,5 +123,22 @@ export function useProjectEvidence(
     void restart();
   });
 
-  return list;
+  return {
+    data: list.data,
+    error: list.error,
+    hasNextPage: list.hasNextPage,
+    isFetching: list.isFetching || rejected,
+    isFetchNextPageError: list.isFetchNextPageError && !rejected,
+    isRefetchError: list.isRefetchError && !rejected,
+    restart,
+    handleMore: () => {
+      // The reload effect may be waiting for the rejected fetch to render.
+      if (
+        queryClient.getQueryState(options.queryKey)?.error === snapshotChanged
+      )
+        return;
+
+      void list.fetchNextPage({ cancelRefetch: false });
+    },
+  };
 }

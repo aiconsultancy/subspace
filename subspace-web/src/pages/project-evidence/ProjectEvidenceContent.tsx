@@ -1,6 +1,7 @@
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
 import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
+import { Button } from "@/components/ui/button.tsx";
 import { toApiError, unlessGone } from "@/lib/api/errors.ts";
 import { missingProjectError } from "@/integrations/projects/selection.ts";
 import { ProjectSelectionProblem } from "@/pages/projects/ProjectSelectionProblem.tsx";
@@ -46,7 +47,7 @@ export function ProjectEvidenceContent({ page }: { readonly page: Page }) {
         error={error}
         what="project evidence"
         onRetry={() => {
-          void list.refetch();
+          void list.restart();
         }}
       />
     );
@@ -55,6 +56,19 @@ export function ProjectEvidenceContent({ page }: { readonly page: Page }) {
   return (
     <>
       <RefreshNotice failed={list.isRefetchError || directory.refreshFailed} />
+      {list.isRefetchError ? (
+        <Button
+          variant="outline"
+          size="sm"
+          className="self-start"
+          disabled={list.isFetching}
+          onClick={() => {
+            void list.restart();
+          }}
+        >
+          Retry
+        </Button>
+      ) : null}
       <ProjectEvidenceResults
         project={selection.project.key}
         filters={filters}

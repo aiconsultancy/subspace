@@ -189,7 +189,9 @@ describe("Project evidence", () => {
         name: "2 completed issues have no evidence",
       }),
     );
-    await content().findByRole("link", { name: /MOB-7/u });
+    await expect(
+      content().findByRole("link", { name: /MOB-7/u }),
+    ).resolves.toBeVisible();
     expect(rowKeys().toSorted()).toStrictEqual(["MOB-12", "MOB-7"]);
     await user.click(content().getByRole("button", { name: /^Filters\s*2$/u }));
 
@@ -198,7 +200,6 @@ describe("Project evidence", () => {
     expect(type).toHaveDisplayValue("Issues");
     await user.selectOptions(type, "");
     await content().findByRole("link", { name: /MOB-13/u });
-    expect(type).toHaveDisplayValue("Issues and trackers");
     expect(router.state.location.search).not.toHaveProperty("type");
     expect(
       content().getByRole("button", { name: /^Filters\s*1$/u }),

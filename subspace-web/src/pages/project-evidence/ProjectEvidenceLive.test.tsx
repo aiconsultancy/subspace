@@ -124,6 +124,43 @@ describe("live project evidence", () => {
     expect(cursors).toStrictEqual([null, "new-second-page"]);
   });
 
+  it("retires the continuation when a live reload fails", async () => {
+    const user = userEvent.setup();
+    const { full, first, second } = await newestEvidence();
+
+    serveTwoPages(full, [first, second], "old-cursor");
+    const { live } = await renderLive(`${page}&groupBy=none`);
+
+    await screen.findByRole("main");
+    const issue = await content().findByRole("link", { name: streamIssue });
+    await content().findByRole("button", { name: "Show more" });
+    await waitFor(() => {
+      expect(live.watched()).toContain("PLAT");
+    });
+
+    server.use(http.get(pageEndpoint, () => problem(400, "Could not reload.")));
+    act(() => {
+      live.change("PLAT", first.id, first.identifier, "evidence.added");
+    });
+
+    const retry = await content().findByRole("button", { name: "Retry" });
+
+    expect(issue).toBeVisible();
+    expect(content().queryByRole("button", { name: "Show more" })).toBeNull();
+
+    const cursors = serveTwoPages(full, [second, first], "new-cursor");
+
+    await user.click(retry);
+    await waitFor(() => {
+      expect(issue).not.toBeInTheDocument();
+    });
+    const more = await content().findByRole("button", { name: "Show more" });
+
+    await user.click(more);
+    await content().findByRole("link", { name: streamIssue });
+    expect(cursors).toStrictEqual([null, "new-cursor"]);
+  });
+
   it("refreshes on an issue update, retains rows through a failure and clears revoked data", async () => {
     const { live, services } = await renderLive(page);
 

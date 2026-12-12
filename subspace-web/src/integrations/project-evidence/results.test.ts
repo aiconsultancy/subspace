@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { projectEvidenceResults } from "./results.ts";
+import { sameEvidenceSnapshot } from "./results.ts";
 
 import type { ProjectEvidence } from "./types.ts";
 
@@ -19,28 +19,14 @@ function page(...keys: string[]): ProjectEvidence {
   };
 }
 
-describe("the project evidence result directory", () => {
-  it("keeps the first page's directory and summary when a later directory differs", () => {
-    const first = page("b", "d", "f");
-
-    const result = projectEvidenceResults({
-      pages: [first, page("a", "b", "d")],
-    });
-
-    expect(result?.snapshotChanged).toBe(true);
-    expect(result?.summary).toBe(first.summary);
-    expect(result?.groups.map(({ group }) => group.key)).toStrictEqual([
-      "b",
-      "d",
-      "f",
-    ]);
+describe("the project evidence snapshot", () => {
+  it("rejects a different directory", () => {
+    expect(sameEvidenceSnapshot(page("b", "d", "f"), page("a", "b", "d"))).toBe(
+      false,
+    );
   });
 
   it("accepts separately decoded copies of the same snapshot", () => {
-    const result = projectEvidenceResults({
-      pages: [page("a", "b"), page("a", "b")],
-    });
-
-    expect(result?.snapshotChanged).toBe(false);
+    expect(sameEvidenceSnapshot(page("a", "b"), page("a", "b"))).toBe(true);
   });
 });
