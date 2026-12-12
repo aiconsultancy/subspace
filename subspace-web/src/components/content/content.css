@@ -108,6 +108,12 @@
     border-collapse: collapse;
   }
 
+  /* Tables and code blocks take focus so the arrow keys can scroll them. */
+  .markdown :is(table, pre):focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: -2px;
+  }
+
   /* Cells keep words whole when sizing their columns (`anywhere` above would not), so a wide
      table scrolls inside itself instead of squeezing its columns to a letter or two. */
   .markdown :is(th, td) {

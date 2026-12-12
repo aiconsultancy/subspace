@@ -1,10 +1,14 @@
 /** The sheet view, whose tabs and grid keep the arrow keys for themselves. */
 const SHEET_VIEW_SELECTOR = "[data-sheet-view]";
 
+/** Marks a Markdown table or code block, which the arrow keys scroll sideways. */
+export const SCROLLS_ATTRIBUTE = "data-scrolls";
+
 /**
  * Which keys the viewer acts on. Arrows move between items unless a
  * modifier is held, the focus is in a field, in the sheet view (its tabs
- * and grid use the arrows), or on a zoomed image (the arrows scroll it).
+ * and grid use the arrows), on a Markdown table or code block, or on a
+ * zoomed image (the arrows scroll them).
  */
 
 export type ViewerKeyAction =
@@ -38,6 +42,7 @@ export function viewerKeyAction(
     if (
       event.shiftKey ||
       (target?.closest(SHEET_VIEW_SELECTOR) ?? null) !== null ||
+      (target?.closest(`[${SCROLLS_ATTRIBUTE}]`) ?? null) !== null ||
       (target?.closest("[data-zoomed]") ?? null) !== null
     )
       return null;

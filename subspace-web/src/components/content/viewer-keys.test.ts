@@ -53,6 +53,19 @@ describe("viewerKeyAction", () => {
     ).toBeNull();
   });
 
+  it("leaves the arrows to a Markdown table or code block, which they scroll", () => {
+    expect(
+      viewerKeyAction(
+        key("ArrowLeft"),
+        element(
+          '<table data-scrolls tabindex="0"><tr><td>A</td></tr></table>',
+          "td",
+        ),
+        false,
+      ),
+    ).toBeNull();
+  });
+
   it("zooms with + = - and 0 on images only", () => {
     expect(viewerKeyAction(key("+"), null, true)).toBe("zoom-in");
     expect(viewerKeyAction(key("="), null, true)).toBe("zoom-in");

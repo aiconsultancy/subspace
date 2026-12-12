@@ -28,6 +28,14 @@ const source = [
   "",
   ...sampleImages(),
   "",
+  "| Service | Owner | Region | Tier | Status | Next step |",
+  "| --- | --- | --- | --- | --- | --- |",
+  "| Sessions | Platform | Europe | Critical | Migrating | Agree the session store before the release |",
+  "",
+  "```",
+  "curl --fail --silent https://api.example.test/v1/sessions?include=owner,region,tier&limit=200",
+  "```",
+  "",
   markdownFile === undefined
     ? ""
     : `See the [release plan](${sampleFileUrl(markdownFile)}).`,
