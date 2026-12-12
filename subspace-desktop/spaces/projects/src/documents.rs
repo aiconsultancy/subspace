@@ -15,7 +15,10 @@ use subspace_api_client::{
 };
 use subspace_framework::dashboard::{DashboardEvent, Toast};
 
-use crate::{Projects, Tab, requests::transient_read};
+use crate::{
+    Projects, Tab,
+    requests::{ProjectScope, transient_read},
+};
 
 #[derive(Default)]
 pub(crate) struct Documents {
@@ -267,34 +270,23 @@ impl Projects {
         T: Send + 'static,
         E: From<Error> + Send + 'static,
     {
-        let Some(project) = self.selected.clone() else {
+        let Some(scope) = ProjectScope::selected(self) else {
             return;
         };
-        let account = self.account;
-        let target = project.clone();
         let tab = self.tab;
         self.documents.error = None;
-        let pending = cx.background_spawn(async move {
-            let client = Client::new()?;
-            if signed_in_generation() != account {
-                return Err(Error::SignInNeeded.into());
-            }
-            work(client, target)
-        });
-        self.documents.task = Some(cx.spawn(async move |this, cx| {
-            let result = pending.await;
-            _ = this.update(cx, |this, cx| {
-                if this.selected.as_deref() == Some(&project)
-                    && signed_in_generation() == account
-                    && this.tab == tab
-                {
+        self.documents.task = Some(scope.spawn(
+            work,
+            move |this, result, cx| {
+                if this.tab == tab {
                     this.documents.task = None;
                     this.documents.writing = false;
                     done(this, result, cx);
                     cx.notify();
                 }
-            });
-        }));
+            },
+            cx,
+        ));
         cx.notify();
     }
 }

@@ -29,6 +29,7 @@ pub(crate) struct Pages {
     pub(crate) list_scroll: ScrollHandle,
     pub(crate) detail_scroll: ScrollHandle,
     pub(crate) documents_scroll: ScrollHandle,
+    pub(crate) evidence_scroll: ScrollHandle,
     pub(crate) issues: HashMap<String, Result<Vec<IssueListItem>, Error>>,
     pub(crate) preview_issues: HashMap<String, Result<IssuePreview, Error>>,
     pending: HashMap<(String, IssueRead), Task<()>>,
@@ -58,6 +59,7 @@ impl Pages {
             (_, Tab::Overview) => &self.overview_scroll,
             (_, Tab::Milestones) => &self.list_scroll,
             (_, Tab::Documents) => &self.documents_scroll,
+            (_, Tab::Evidence) => &self.evidence_scroll,
         }
     }
 }
@@ -113,7 +115,7 @@ impl Projects {
         if self.account != signed_in_generation() {
             return;
         }
-        let origin = self.milestone_place();
+        let origin = self.return_location(cx);
         let scope = contracts::request(Self::ID, &CurrentScope, cx)
             .ok()
             .flatten();
@@ -142,6 +144,7 @@ impl Projects {
             Tab::Overview => "overview",
             Tab::Milestones => "milestones",
             Tab::Documents => "documents",
+            Tab::Evidence => "evidence",
         };
         let offset = f32::from(self.milestone_pages.detail_scroll.offset().y);
         let account = self
@@ -307,6 +310,7 @@ fn return_parts(key: &str) -> Option<(Option<u64>, &str, &str, Tab, f32)> {
         "overview" => Tab::Overview,
         "milestones" => Tab::Milestones,
         "documents" => Tab::Documents,
+        "evidence" => Tab::Evidence,
         _ => return None,
     };
     let offset: f32 = offset.parse().ok()?;

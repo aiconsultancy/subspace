@@ -2,6 +2,7 @@
 
 mod documents;
 mod editor;
+mod evidence;
 mod initiative;
 mod members;
 mod milestone_page;
@@ -49,6 +50,7 @@ enum Tab {
     Overview,
     Milestones,
     Documents,
+    Evidence,
 }
 
 enum Write {
@@ -82,6 +84,7 @@ pub struct Projects {
     tab: Tab,
     milestone_pages: milestone_page::Pages,
     documents: documents::Documents,
+    evidence: evidence::Evidence,
     editor: Option<editor::Editor>,
     membership_admin: Option<subspace_api_client::model::Me>,
     member_editor: Option<members::Dialog>,
@@ -178,6 +181,7 @@ impl Dashboard for Projects {
             tab: Tab::Overview,
             milestone_pages: milestone_page::Pages::default(),
             documents: documents::Documents::default(),
+            evidence: evidence::Evidence::default(),
             editor: None,
             membership_admin: None,
             member_editor: None,
@@ -237,11 +241,14 @@ impl Dashboard for Projects {
     }
 
     fn return_location(&self, _: &App) -> Option<ReturnLocation> {
-        self.milestone_place()
+        self.milestone_place().or_else(|| self.evidence_place())
     }
 
     fn return_to(&mut self, key: &str, _: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.return_to_milestone(key, cx)
+        match key.split_once(':') {
+            Some(("evidence", _)) => self.return_to_evidence(key, cx),
+            _ => self.return_to_milestone(key, cx),
+        }
     }
 
     fn busy(&self, _: &App) -> bool {
@@ -253,6 +260,18 @@ impl Dashboard for Projects {
 
     fn status(&self, _: &App) -> Option<SharedString> {
         let service = subspace_api_client::service_name();
+        if let Some(summary) = self.evidence_summary()
+            && let Some(record) = self.visible_record()
+        {
+            let count = evidence::view::issue_count(summary.issues_with_evidence);
+            return Some(
+                format!(
+                    "{service} · {} · {count} with evidence",
+                    record.project.name
+                )
+                .into(),
+            );
+        }
         let status = match &self.projects {
             Some(Err(Error::SignInNeeded)) => format!("{service} · Sign in required"),
             Some(Err(_)) => format!("{service} · Projects unavailable"),

@@ -28,6 +28,7 @@ mod notifications;
 mod paging;
 mod pairing;
 mod privacy;
+mod project_evidence;
 mod projects;
 pub(crate) mod pull_requests;
 mod recovery;

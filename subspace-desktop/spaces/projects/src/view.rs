@@ -2,11 +2,11 @@
 
 mod actions;
 mod inspector;
-mod linked_issues;
+pub(crate) mod linked_issues;
 mod milestones;
 mod overview;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod timeline;
 mod toolbar;
 
@@ -32,6 +32,7 @@ impl Render for Projects {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow_account(cx);
         self.restore_milestone_scroll();
+        self.restore_evidence_scroll();
         let tokens = Tokens::current(cx);
         let actions = actions::render(self, cx);
         let pane = workspace::Pane::new("projects-pane")
@@ -123,6 +124,7 @@ fn content(this: &Projects, tokens: &Tokens, cx: &mut Context<Projects>) -> AnyE
             (_, Tab::Overview) => "project-overview-scroll",
             (_, Tab::Milestones) => "project-milestones-scroll",
             (_, Tab::Documents) => "project-documents-scroll",
+            (_, Tab::Evidence) => "project-evidence-scroll",
         };
         (id, this.milestone_pages.scroll(this.tab))
     };
@@ -201,14 +203,20 @@ fn record_body(
                         .text_color(tokens.fg_strong)
                         .child(project.name.clone()),
                 )
-                .children(initiative_name.map(|name| div().text_color(tokens.muted).child(name))),
+                .children(
+                    (this.tab != Tab::Evidence)
+                        .then_some(initiative_name)
+                        .flatten()
+                        .map(|name| div().text_color(tokens.muted).child(name)),
+                ),
         )
         .children((!this.inspector_open).then(|| overview::facts(project, tokens)))
-        .child(overview::stages(project, tokens))
+        .children((this.tab != Tab::Evidence).then(|| overview::stages(project, tokens)))
         .child(match this.tab {
             Tab::Overview => overview::render(this, record, tokens, cx),
             Tab::Milestones => milestones::render(this, record, tokens, cx),
             Tab::Documents => crate::documents::render(this, tokens, cx),
+            Tab::Evidence => crate::evidence::view::render(this, tokens, cx),
         })
         .into_any_element()
 }
@@ -221,7 +229,7 @@ fn prose(id: &str, value: &str) -> AnyElement {
         .into_any_element()
 }
 
-fn date_label(value: Option<&str>) -> String {
+pub(crate) fn date_label(value: Option<&str>) -> String {
     value.map_or_else(
         || "—".into(),
         |date| {

@@ -39,6 +39,7 @@ mod pacing;
 pub mod pairing;
 pub mod pairing_link;
 mod parent_search;
+pub mod project_evidence;
 pub mod projects;
 mod query;
 mod reads;

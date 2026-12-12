@@ -22,6 +22,7 @@ from subspace_api_fixture_attachments import (
 )
 from subspace_api_fixture_decision_comments import decision_comments, seed_conversation
 from subspace_api_fixture_evidence import IssueEvidenceStore
+from subspace_api_fixture_project_evidence import route as project_evidence_route
 from subspace_api_fixture_http import Problem, instant, number, page
 from subspace_api_fixture_notifications import NotificationStore, notification_route
 from subspace_api_fixture_parents import parent_candidates
@@ -1896,6 +1897,8 @@ class Handler(AttachmentHandler, BaseHTTPRequestHandler):
             return 200, self.server.initiative_repositories(catalogue[1])
         if method == 'GET' and path == '/api/v1/fleets/borealis' and self.server.secondary_fleet:
             return 200, self.server.secondary_fleet
+        if method == 'GET' and (evidence := project_evidence_route(fixture, path, query, planning_rows)):
+            return evidence
         if method == 'GET' and path == '/api/v1/projects':
             return 200, page(fixture.projects, query, 'projects')
         checkout = re.fullmatch(r'/api/v1/projects/([^/]+)/repositories(/fleet-checkout)?', path)

@@ -55,10 +55,12 @@ fn overview_and_milestones_center_the_issues_reading_width(cx: &mut TestAppConte
 }
 
 /// Each leading control's id and its entry in the overflow menu.
-const LEADING: [(&str, &str); 3] = [
+const LEADING: [(&str, &str); 5] = [
     ("projects-initiative-button", "Initiative: Design Studio…"),
     ("Overview", "Overview"),
     ("Milestones", "Milestones"),
+    ("Documents", "Documents"),
+    ("Project evidence", "Project evidence"),
 ];
 
 const LEADING_SIDE: &str = "workspace-toolbar-leading";
@@ -66,7 +68,7 @@ const TRAILING_SIDE: &str = "workspace-toolbar-trailing";
 
 /// What the pane shows in a narrow test.
 #[derive(Clone, Copy, PartialEq)]
-enum Page {
+pub(crate) enum Page {
     /// A milestone's page, so Back has a fixed place before the other controls.
     Milestone,
     /// A writable project's overview, so Edit project is there too.
@@ -78,7 +80,7 @@ enum Page {
 
 /// Projects in a pane at its least width showing `page`, at icon-button
 /// size `buttons`.
-fn narrow(
+pub(crate) fn narrow(
     buttons: IconButtonSize,
     page: Page,
     cx: &mut TestAppContext,
@@ -112,6 +114,13 @@ fn narrow(
     view.run_until_parked();
     board.update(view, |board, cx| {
         board.selected = Some("project-sub".into());
+        board.evidence.seed_for_test(
+            serde_json::from_value(serde_json::json!({
+                "summary": {"issuesWithEvidence":0, "entries":0, "completedWithoutEvidence":0},
+                "groups":[], "items":[], "nextCursor":null
+            }))
+            .unwrap(),
+        );
         match page {
             Page::Milestone => {
                 board.tab = Tab::Milestones;
@@ -152,7 +161,7 @@ fn writable_record() -> Record {
     }
 }
 
-fn settle(view: &mut VisualTestContext) {
+pub(crate) fn settle(view: &mut VisualTestContext) {
     for _ in 0..6 {
         view.update(|window, cx| window.render_frame(cx));
         view.run_until_parked();
@@ -189,7 +198,7 @@ fn choose(entry: &str, view: &mut VisualTestContext) {
 /// Checks that each of `controls`, an id and its overflow menu entry, is
 /// wholly inside the toolbar's `side` or listed in that side's overflow
 /// menu, and returns the entries of those in the menu.
-fn reachable(
+pub(crate) fn reachable(
     side: &'static str,
     controls: &[(&'static str, &'static str)],
     cx: &mut VisualTestContext,

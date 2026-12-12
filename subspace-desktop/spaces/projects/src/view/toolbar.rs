@@ -24,6 +24,7 @@ pub(super) fn render(this: &mut Projects, cx: &mut Context<Projects>) -> workspa
             Tab::Overview => "Back to overview",
             Tab::Milestones => "Back to milestones",
             Tab::Documents => "Back to documents",
+            Tab::Evidence => "Back to project evidence",
         };
         bar = bar.leading(
             icon_button("milestone-back", Intent::Quiet, IconName::ArrowLeft, label)
@@ -37,12 +38,18 @@ pub(super) fn render(this: &mut Projects, cx: &mut Context<Projects>) -> workspa
 fn leading_units(this: &Projects, cx: &mut Context<Projects>) -> Vec<OverflowUnit> {
     let owner = cx.entity().downgrade();
     let initiative = initiative_unit(this, owner.clone(), cx);
-    let overview = page_unit(this, Tab::Overview, owner.clone());
-    let milestones = page_unit(this, Tab::Milestones, owner.clone());
-    let documents = page_unit(this, Tab::Documents, owner);
-    [initiative, overview, milestones, documents]
+    initiative
         .into_iter()
-        .flatten()
+        .chain(
+            [
+                Tab::Overview,
+                Tab::Milestones,
+                Tab::Documents,
+                Tab::Evidence,
+            ]
+            .into_iter()
+            .filter_map(|tab| page_unit(this, tab, owner.clone())),
+        )
         .collect()
 }
 
@@ -69,14 +76,18 @@ fn initiative_unit(this: &Projects, owner: WeakEntity<Projects>, cx: &App) -> Op
     ))
 }
 
-/// Overview and Milestones, with the current view selected.
+/// Project pages, with the current view latched.
 fn page_unit(this: &Projects, tab: Tab, owner: WeakEntity<Projects>) -> Option<OverflowUnit> {
     this.selected.as_ref()?;
+    if tab == Tab::Evidence && !this.evidence.visible() {
+        return None;
+    }
     let blocked = this.editing_held();
     let label = match tab {
         Tab::Overview => "Overview",
         Tab::Milestones => "Milestones",
         Tab::Documents => "Documents",
+        Tab::Evidence => "Project evidence",
     };
     let open = tab == this.tab;
     let show = move |owner: &WeakEntity<Projects>, cx: &mut App| {
@@ -107,7 +118,10 @@ fn page_unit(this: &Projects, tab: Tab, owner: WeakEntity<Projects>) -> Option<O
 /// Shows the open project's overview or its milestones, leaving a
 /// milestone's page.
 pub(super) fn show_page(this: &mut Projects, tab: Tab, cx: &mut Context<Projects>) {
-    if this.editing_held() || (this.tab == tab && this.milestone_pages.detail.is_none()) {
+    if this.editing_held()
+        || (this.tab == tab && this.milestone_pages.detail.is_none())
+        || (tab == Tab::Evidence && !this.evidence.visible())
+    {
         return;
     }
     this.milestone_pages.detail = None;
@@ -116,10 +130,10 @@ pub(super) fn show_page(this: &mut Projects, tab: Tab, cx: &mut Context<Projects
         this.documents.close_page();
     }
     this.tab = tab;
-    if tab == Tab::Documents {
-        this.show_documents(cx);
-    } else {
-        this.read_recent_documents(cx);
+    match tab {
+        Tab::Documents => this.show_documents(cx),
+        Tab::Evidence => this.refresh_evidence(cx),
+        Tab::Overview | Tab::Milestones => this.read_recent_documents(cx),
     }
     cx.notify();
 }
