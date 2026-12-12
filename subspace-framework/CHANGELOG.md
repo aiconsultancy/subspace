@@ -4,6 +4,32 @@ Release Please adds an entry for each release of the Subspace Framework, from
 the conventional commits that touch `subspace-framework/`. See
 [Publishing the Framework](docs/publishing.md).
 
+## [0.20.0](https://github.com/aiconsultancy/subspace/compare/subspace-framework-v0.19.0...subspace-framework-v0.20.0) (2026-12-12)
+
+
+### ⚠ BREAKING CHANGES
+
+* **framework:** BoardRegistration::fields, a BoardFieldSource, now takes the app: call it as source(cx). with_field_source still takes a closure without arguments; with_app_field_source takes one that reads the app.
+* **framework:** Toast has a new public field, `action`, so code that builds a Toast as a struct literal no longer compiles. Build toasts with
+
+### Features
+
+* **framework:** keep toasts Send and Sync when they carry an action ([b0fd254](https://github.com/aiconsultancy/subspace/commit/b0fd25442ff67993f766e56212d1f744238a8a50))
+* **framework:** let a Settings field source read app state ([6b335c0](https://github.com/aiconsultancy/subspace/commit/6b335c071ba9a6f1fd28688668225a455530e899))
+* **framework:** name fleets, ships and crew in the fleet universe's words ([1278f47](https://github.com/aiconsultancy/subspace/commit/1278f4715549cdf001de4783025a6a9f1248299f))
+* **issues:** notification inbox in the Issues navigator ([6e8bcae](https://github.com/aiconsultancy/subspace/commit/6e8bcae3848508f1cab7a4cc740c4830451ee044))
+
+
+### Bug Fixes
+
+* **desktop:** carry the fleet universe wording across the app ([d317337](https://github.com/aiconsultancy/subspace/commit/d3173373b018b5dac9309b88ebf9c9e689f97ab8))
+* **framework:** name a crew of one in the singular ([63fe3d2](https://github.com/aiconsultancy/subspace/commit/63fe3d2972bd0973f6b2910fca1d9335a0cee984))
+
+
+### Documentation
+
+* **framework:** say what a board's field source receives ([d4b6309](https://github.com/aiconsultancy/subspace/commit/d4b6309846db2ea3472fe3cc3500d3bfc26025f6))
+
 ## [0.19.0](https://github.com/aiconsultancy/subspace/compare/subspace-framework-v0.18.0...subspace-framework-v0.19.0) (2026-12-11)
 
 
