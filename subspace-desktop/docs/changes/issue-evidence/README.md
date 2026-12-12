@@ -113,4 +113,21 @@ Testing and evidence
 
 ## Captures
 
-Captures are added by the reviewer before the pull request opens.
+Captured on macOS with `make capture` in Twilight Two at 1440 x 900 against
+the loopback fixture, SUB-2 opened full-size. Before is `main`; after is this
+change. The older-API capture sets `CAPTURE_NO_EVIDENCE=1`.
+
+- Issue page. [Before](evidence/issue-before.png) ·
+  [After](evidence/issue-after.png) · [Card](evidence/card-issue.png)
+- Against an API without evidence.
+  [After](evidence/issue-older-api-after.png) ·
+  [Card](evidence/card-older-api.png)
+- An entry's screenshots in the viewer. [After](evidence/viewer-after.png) ·
+  [Card](evidence/card-viewer.png)
+
+```sh
+CAPTURE_THEME="Twilight Two" \
+  CAPTURE_STATE='{"app.dashboard":"issues","app.window":"[40,40,1440,900]"}' \
+  make capture OUT=dist/capture \
+  STEPS='wait:6000;click:864,90;wait:1500;click:504,366;key:enter;wait:3500;shot:issue;click:505,623;wait:2500;shot:viewer'
+```
