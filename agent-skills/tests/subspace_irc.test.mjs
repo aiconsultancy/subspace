@@ -614,9 +614,7 @@ describe("Subspace IRC helper", { concurrency: 6 }, () => {
     const settings = join(kit, "agent.json");
     await mkdir(join(repository, ".git"), { recursive: true });
     await mkdir(kit);
-    await writeFile(join(workspace.home, "agent.json"), JSON.stringify({
-      api_url: "https://other.example.com", identity_provider: "workos", workos_client_id: "client_EXAMPLE",
-    }));
+    const other = await hosted(t, workspace, { signIn: "workos", signedIn: false });
     const server = await irc(t);
     const api = await hosted(t, workspace, { settings, irc: server.address });
     const output = said(await workspace.run(["--config", settings, "channels"]));
@@ -628,6 +626,7 @@ describe("Subspace IRC helper", { concurrency: 6 }, () => {
     refused(unbound, /deployment with its own sign-in settings/);
     assert.ok(unbound.stderr.includes(`--config ${settings}`));
     assert.equal(api.requests.filter(({ path }) => path !== "/config.json").length, requestCount);
+    assert.ok(other.requests.every(({ path, auth }) => path === "/config.json" && auth === undefined));
     assert.equal(server.connections, 0);
 
     await hosted(t, workspace, { settings, signIn: "workos", signedIn: false });
@@ -677,7 +676,7 @@ describe("Subspace IRC helper", { concurrency: 6 }, () => {
       /looks like it contains a key or token/);
     refused(await workspace.run(["say", OUZEL, "--for", "George", "hello"]), /requires --as/, 2);
     assert.equal(server.connections, 0);
-    assert.equal(api.requests.length, 0);
+    assert.ok(api.requests.every(({ path, auth }) => path === "/config.json" && auth === undefined));
   });
 
   test("requests no credential before checking the plaintext peer or the TLS certificate", async t => {
