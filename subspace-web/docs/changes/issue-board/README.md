@@ -110,13 +110,14 @@ is about.
   in `use-board-moves.ts`, and the parts in
   `src/pages/issues/components/board/`. The board is its own chunk, loaded
   the first time it opens. New issue takes a starting state
-  (`editor-mode.ts`, `editor-model.ts`).
+  (`editor-mode.ts`, `editor-model.ts`); a column's **+** opens the same
+  form, files included.
 - **Preview.** `src/pages/issues/components/preview/`: one preview at a
   time (`preview-store.ts`), placement (`preview-position.ts`), the
   page-wide closing rules (`use-preview-guards.ts`), and the preview
   itself, loaded the first time one opens. It builds on the reference
   card's store and viewport helpers.
-- **Size.** Entry bundle 118,369 of 119,000 Brotli bytes (118,218 before).
+- **Size.** Entry bundle 117,997 of 119,000 Brotli bytes (117,874 before).
 
 ## Verification
 
@@ -130,6 +131,8 @@ Captures of the mock API at 1440 wide unless named:
   [a phone, one column to a row](board-phone.png).
 - [Closed columns shown](board-closed-columns.png).
 - [The Move to… menu opened from the keyboard](board-move-menu.png).
+- [New issue from the Todo column's **+**](new-issue-from-column.png):
+  the state starts at Todo, and Files is there.
 - The preview: [dark](preview-dark.png), [light](preview-light.png).
 
 Unit and component tests cover the stored-layout reader, the `layout`
