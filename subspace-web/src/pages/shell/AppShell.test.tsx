@@ -39,6 +39,30 @@ describe("the shell", () => {
     ).toHaveTextContent("2 awaiting access");
   });
 
+  it("lists the Work links in order and marks only Project evidence current", async () => {
+    const { container } = await shellAt("/project-evidence?project=PLAT");
+    const work = within(screen.getByRole("list", { name: "Work" }));
+
+    const current = await work.findByRole("link", {
+      name: "Project evidence",
+      current: "page",
+    });
+
+    expect(
+      work.getAllByRole("link").map((link) => link.textContent),
+    ).toStrictEqual([
+      "My issues",
+      "Issues",
+      "Decisions",
+      "Projects",
+      "Project evidence",
+    ]);
+    expect(work.getAllByRole("link", { current: "page" })).toStrictEqual([
+      current,
+    ]);
+    await expect(axe(container)).resolves.toHaveNoViolations();
+  });
+
   it("leaves admin out for everyone else", async () => {
     await renderApp("/issues/mine", { persona: "contributor" });
 

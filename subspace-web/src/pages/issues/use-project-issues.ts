@@ -3,18 +3,17 @@ import { editableProjects } from "@/integrations/issues/access.ts";
 import { useWorkflow } from "@/integrations/issues/queries.ts";
 import {
   allFilterFields,
-  applicableFilters,
+  isFiltered,
   issueViews,
   projectIssuesQuery,
   readView,
 } from "./query.ts";
-import { useProjectDirectory } from "@/integrations/projects/directory.ts";
-import { toApiError } from "@/lib/api/errors.ts";
+import { useProjectSelection } from "@/integrations/projects/selection.ts";
 
-import { chooseProject } from "./project-choice.ts";
 import { useIssueListView } from "./use-issue-list.ts";
 import { useListLive } from "./use-list-live.ts";
 
+import type { IssueFilters } from "./filters.ts";
 import type { ListControls } from "./use-list-controls.ts";
 
 /** Everything the project issues page shows, for the URL's project and view. */
@@ -23,25 +22,25 @@ export function useProjectIssues(
     readonly project?: string | undefined;
     readonly view?: string | undefined;
   },
+  applied: IssueFilters,
   controls: ListControls,
 ) {
   const identity = useIdentity();
-  const directory = useProjectDirectory();
-  const projects = directory.data ?? [];
+  const { selection, refetch } = useProjectSelection(search.project);
   const view = readView(search.view);
+  const { empty, isInitiallyFolded } = issueViews[view];
 
-  const { key, project } = directory.data
-    ? chooseProject(search.project, projects)
-    : { key: null, project: undefined };
+  const project =
+    selection.status === "selected" ? selection.project : undefined;
 
   const workflow = useWorkflow(project?.key ?? null);
-  const applied = applicableFilters(controls.filters, allFilterFields);
 
   const list = useIssueListView(
     project ? projectIssuesQuery(project.key, view, applied) : null,
     {
       showSubIssues: controls.subIssues,
       groupBy: "state",
+      isInitiallyFolded,
       states: workflow.data,
       trackerProject: project?.key ?? null,
     },
@@ -51,7 +50,10 @@ export function useProjectIssues(
     controls.handleCreatingChange(false);
   });
 
-  const editable = editableProjects(identity, projects);
+  const editable = editableProjects(
+    identity,
+    "projects" in selection ? selection.projects : [],
+  );
 
   const canCreate =
     project !== undefined && editable.some((item) => item.key === project.key);
@@ -60,19 +62,11 @@ export function useProjectIssues(
     view,
     fields: allFilterFields,
     applied,
+    filtered: isFiltered(applied),
     ownerProjects: project ? [project.key] : [],
-    emptyText: issueViews.find((item) => item.id === view)?.empty ?? "",
+    emptyText: empty,
     project,
-    projects: projects.filter((item) => !item.archived),
-    /** The directory loaded and lists no project at all. */
-    noProjects: directory.data !== undefined && key === null,
-    /** The URL names a project the directory doesn't list (or lists as archived). */
-    missing: directory.data !== undefined && key !== null && !project,
-    directoryError:
-      directory.data === undefined && directory.error !== null
-        ? toApiError(directory.error)
-        : null,
-    loadingDirectory: directory.data === undefined,
+    selection,
     list,
     /** The project's workflow states, for the board's columns. */
     states: workflow.data,
@@ -81,7 +75,7 @@ export function useProjectIssues(
     readOnly: project !== undefined && !canCreate,
     editable,
     handleRetry: () => {
-      void directory.refetch();
+      void refetch();
       refresh();
     },
   };

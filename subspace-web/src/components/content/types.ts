@@ -33,6 +33,15 @@ export function attachmentFile(attachment: Attachment): FileItem {
   };
 }
 
+/** An evidence screenshot, fetched by the URL on its entry. */
+export function evidenceScreenshotFile(
+  image: components["schemas"]["IssueEvidenceImage"],
+): FileItem {
+  const { url, fileName, contentType, sizeBytes } = image;
+
+  return { url, name: fileName, contentType, sizeBytes };
+}
+
 /** A project document shown as a tile and opened in the viewer. */
 export interface DocumentItem {
   readonly projectKey: string;

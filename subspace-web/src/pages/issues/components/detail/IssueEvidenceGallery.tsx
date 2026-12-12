@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 
 import { FileTiles } from "@/components/content/index.ts";
+import { evidenceScreenshotFile } from "@/components/content/types.ts";
 import { ConfirmDialog } from "@/components/patterns/ConfirmDialog.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { useRemoveIssueEvidenceImage } from "@/integrations/issues/mutations.ts";
@@ -109,12 +110,7 @@ export function IssueEvidenceGallery({
         label="Screenshots"
         viewerFallback={heading}
         tiles={entry.media.map((image, index) => ({
-          file: {
-            name: image.fileName,
-            url: image.url,
-            contentType: image.contentType,
-            sizeBytes: image.sizeBytes,
-          },
+          file: evidenceScreenshotFile(image),
           action: canEdit ? (
             <Button
               ref={(button) => {

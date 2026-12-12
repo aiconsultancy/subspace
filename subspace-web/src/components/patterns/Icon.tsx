@@ -15,6 +15,12 @@ const glyphs = {
       <path d="M3 9h18" />
     </>
   ),
+  projectEvidence: (
+    <>
+      <rect x="3" y="5" width="18" height="14" rx="2" />
+      <path d="M8.5 12.5l2.5 2.5 4.5-5" />
+    </>
+  ),
   decisions: <path d="M12 3v18M5 8l7-5 7 5" />,
   initiative: (
     <>

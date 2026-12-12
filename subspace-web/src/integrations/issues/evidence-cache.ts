@@ -4,13 +4,14 @@ import { useCallback, useSyncExternalStore } from "react";
 import { useServices } from "@/app/services-context.ts";
 import { contentKeys } from "@/integrations/files/keys.ts";
 import { fileCacheFor } from "@/integrations/files/queries.ts";
+import { invalidateProjectEvidence } from "@/integrations/project-evidence/invalidation.ts";
 
 import { fetchIssueEvidence } from "./api.ts";
 import { issueKeys } from "./keys.ts";
 
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import type { Services } from "@/app/services.ts";
-import type { IssueEvidence } from "./types.ts";
+import type { IssueDetail, IssueEvidence } from "./types.ts";
 
 export function issueEvidenceQuery(services: Services, key: string) {
   return queryOptions({
@@ -34,6 +35,35 @@ export async function refreshIssueEvidence(
   await Promise.all([
     queryClient.invalidateQueries({ queryKey: issueKeys.issueEvidence(key) }),
     queryClient.invalidateQueries({ queryKey: issueKeys.activity(key) }),
+  ]);
+}
+
+/** Refreshes the issue and the views affected by a successful evidence write. */
+export async function refreshIssueEvidenceAfterWrite(
+  queryClient: QueryClient,
+  key: string,
+) {
+  const project =
+    queryClient.getQueryData<IssueDetail>(issueKeys.detail(key))?.projectKey ??
+    key.slice(0, key.lastIndexOf("-"));
+
+  const dependentLists = {
+    queryKey: issueKeys.all,
+    predicate: ({ queryKey: [, kind, filters] }: { queryKey: QueryKey }) =>
+      (kind === issueKeys.lists[1] || kind === issueKeys.counts[1]) &&
+      typeof filters === "object" &&
+      filters !== null &&
+      "hasEvidence" in filters &&
+      filters.hasEvidence !== undefined,
+  };
+
+  // An in-flight read could otherwise publish its result after invalidation.
+  void queryClient.cancelQueries(dependentLists);
+  invalidateProjectEvidence(queryClient, project);
+
+  await Promise.all([
+    refreshIssueEvidence(queryClient, key),
+    queryClient.invalidateQueries(dependentLists),
   ]);
 }
 

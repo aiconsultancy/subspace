@@ -16,6 +16,7 @@ import {
   labelProblem,
   liveChange,
 } from "./issues-rules.ts";
+import { entries } from "./issues-evidence-store.ts";
 import { detailOf, relationsOf, summaryOf } from "./issues-shapes.ts";
 import {
   canEdit,
@@ -67,6 +68,15 @@ function matching(url: URL): IssueRecord[] | Response {
   const assignees = params.getAll("assignee");
   const owners = params.getAll("owner");
   const type = params.get("type");
+  const hasEvidence = params.get("hasEvidence");
+
+  if (hasEvidence !== null && hasEvidence !== "true" && hasEvidence !== "false")
+    return problem(400, "Invalid evidence filter.");
+
+  const issuesWithEvidence = new Set(
+    [...entries.values()].map(({ issueId }) => issueId),
+  );
+
   const parent = params.get("parent")?.toUpperCase() ?? null;
   const parentIssue = parent === null ? undefined : findIssue(parent);
   const search = (params.get("q") ?? "").trim().toLocaleLowerCase("en-GB");
@@ -85,6 +95,8 @@ function matching(url: URL): IssueRecord[] | Response {
       namesPerson(owners, issue.ownerId, me) &&
       (params.get("subscribed") !== "true" || issue.followerIds.has(me)) &&
       (type === null || issue.type === type) &&
+      (hasEvidence === null ||
+        issuesWithEvidence.has(issue.id) === (hasEvidence === "true")) &&
       (parent === null || issue.parentId === (parentIssue?.id ?? "")) &&
       (search === "" ||
         `${keyOf(issue)} ${issue.title} ${issue.summary ?? ""}`
