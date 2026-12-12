@@ -3205,6 +3205,7 @@ admits the web server to the API's port, or stops admitting it. A VM without
 | `proxy` | Loopback only. `port` defaults to 8317 and `requestRetries` to 2. |
 | `agentsview` | Loopback only. `enabled` defaults to `true` and `port` to 8080. See [AgentsView session history](#agentsview-session-history) for PostgreSQL, officer access and the embedding option. With `enabled: false`, the installer skips the download and removes the services from an existing install. Existing session history is kept. Use `subspace-setup --agentsview` or `--no-agentsview` to set the same option in guided setup. |
 | `operatorUsers` | Existing Linux usernames that may access the local operator interfaces and model proxy. Root always has access. Defaults to an empty array. |
+| `agentEgress` | Extra TCP destinations for officers and their crew. Accepts `HOST:PORT`, `[IPv6]:PORT`, `CIDR:PORT` and `[IPv6-CIDR]:PORT`. Defaults to an empty array. See [Officer egress](#officer-egress). |
 | `officerCode` | Optional [private OpenCode Web routes](../docs/headscale.md#officercode) for paired fleet administrators. When configured, the fleet's web server serves one route per OpenCode officer on the given address and port 443. |
 | `sites` | Optional [operator sites](#operator-sites): private HTTPS names that the fleet's web server serves in front of fleet services. |
 | `toolchains` | mise tool specifications (`node`, `dotnet`, `cargo:cargo-nextest`, `github:example/tool`, ...), each with a version, a list of versions, `false`, or `{"version", "install", "options"}`. `install` is `shared` (root, into `/opt/subspace-fleet/toolchains`; the default) or `user` (each officer's own mise data directory; the default for `rust`, `dotnet` and `yarn` and for the `cargo:`, `npm:`, `gem:`, `pipx:`, `asdf:`, `vfox:` and `conda:` backends, which run third-party code while installing). Node 24 unless `node` is `false`. See [Toolchains](#toolchains). |
@@ -3334,18 +3335,6 @@ all three ports from other interfaces are rejected. Keep this table when
 reloading a site-managed firewall. Apply your site's SSH and deliberate IRC
 listener policy separately, including Docker-published ports.
 
-Guided setup also restricts private egress for each officer's Linux user,
-including its crew. The rules cover RFC 1918, carrier-grade NAT and IPv4
-link-local ranges, plus IPv6 unique-local and link-local ranges. The VM's
-configured DNS resolvers remain reachable. Set specific private TCP
-destinations with `subspace-setup --agent-egress HOST:PORT` or repeat the
-flag to replace the saved list. Use `[IPv6]:PORT` for a literal IPv6
-address and `--agent-egress ''` to clear the list. Re-run setup when a DNS
-name's destination addresses change. The shared Stargate gateway keeps its
-IRC and API routes. A native Claude gateway shares its officer's Linux user
-and retains access to its configured IRC endpoint. `./install.sh audit`
-checks that each officer is covered.
-
 The API integration looks up the fleet by slug and creates or patches its
 registration, with its ships and officers (see
 [Subspace API registration](#subspace-api-registration)). After startup it
@@ -3361,6 +3350,33 @@ sudo subspace-fleetctl assign 00000000-0000-0000-0000-000000000000 none
 
 Removing an initiative from the config leaves its current assignment in place.
 To change an assignment, also update any fleet configs that still claim it.
+
+### Officer egress
+
+Guided setup also restricts private egress for each officer's Linux user,
+including its crew. The rules cover RFC 1918, carrier-grade NAT and IPv4
+link-local ranges, plus IPv6 unique-local and link-local ranges. The VM's
+configured DNS resolvers remain reachable. Set extra TCP destinations in
+`agentEgress` or pass `subspace-setup --agent-egress DESTINATION`. Repeat the
+flag to replace the saved list with several entries. Use `--agent-egress ''`
+to clear the list.
+
+Use `HOST:PORT` for a hostname or IPv4 address and `[IPv6]:PORT` for a literal
+IPv6 address. Re-run setup when a hostname's destination addresses change.
+Use a CIDR such as `10.42.0.0/24:5432` or `[fd12:3456::/64]:443` to allow a
+whole network on one TCP port. Quote bracketed entries on the command line.
+CIDRs require a numeric prefix length and a network address with all host bits
+clear. Ports must be between 1 and 65535.
+
+To keep subnet allowances from exposing cloud instance credentials, a CIDR
+must exclude the IPv4 metadata range `169.254.0.0/16` and the IPv6 metadata
+address `fd00:ec2::254`. The single-address CIDR `169.254.169.254/32` is an
+explicit opt-in to the IPv4 metadata service on the chosen port. The VM's
+separate metadata protection still applies when enabled.
+
+The shared Stargate gateway keeps its IRC and API routes. A native Claude
+gateway shares its officer's Linux user and retains access to its configured
+IRC endpoint. `./install.sh audit` checks that each officer is covered.
 
 ### Maintenance
 

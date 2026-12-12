@@ -1,11 +1,15 @@
 """Render host-local service access and officer egress rules."""
 
-from ipaddress import ip_address
+from ipaddress import IPv4Network, IPv6Network, get_mixed_type_key, ip_address, ip_network
 from pathlib import Path
+import re
 import socket
 from urllib.parse import urlsplit
 
-PRIVATE_V4 = "10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16"
+LINK_LOCAL_V4 = IPv4Network("169.254.0.0/16")
+METADATA_V4 = IPv4Network("169.254.169.254/32")
+METADATA_V6 = ip_address("fd00:ec2::254")
+PRIVATE_V4 = f"10.0.0.0/8, 100.64.0.0/10, {LINK_LOCAL_V4}, 172.16.0.0/12, 192.168.0.0/16"
 PRIVATE_V6 = "fc00::/7, fe80::/10"
 
 
@@ -16,8 +20,33 @@ def endpoint(value):
     return parts.hostname, parts.port
 
 
-def destinations(host, port, uid=None):
-    entries = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+def cidr_endpoint(value):
+    match = re.fullmatch(r"(?:([0-9.]+/[0-9]+)|\[([a-fA-F0-9:.]+/[0-9]+)\]):([0-9]{1,5})", value)
+    if not match:
+        raise ValueError("Use CIDR:PORT for IPv4 or [IPv6-CIDR]:PORT for IPv6. The port must be between 1 and 65535.")
+    ipv4, ipv6, port_text = match.groups()
+    port = int(port_text)
+    if not 1 <= port <= 65535:
+        raise ValueError("The port must be between 1 and 65535.")
+    try:
+        network = ip_network(ipv4 or ipv6, strict=True)
+    except ValueError:
+        raise ValueError("Use a network address with a valid prefix length and no host bits set.") from None
+    if ipv6 is not None and network.version != 6:
+        raise ValueError("Use square brackets only for IPv6.")
+    # Keep a subnet allowance from exposing cloud instance credentials implicitly.
+    if isinstance(network, IPv4Network):
+        if network.overlaps(LINK_LOCAL_V4) and network != METADATA_V4:
+            raise ValueError(f"Only {METADATA_V4} may be allowed in the {LINK_LOCAL_V4} metadata range.")
+    elif METADATA_V6 in network:
+        raise ValueError("An IPv6 CIDR must exclude the cloud metadata address.")
+    return network, port
+
+
+def destinations(destination, port, uid=None):
+    if isinstance(destination, (IPv4Network, IPv6Network)):
+        return {(destination, port, uid)}
+    entries = socket.getaddrinfo(destination, port, type=socket.SOCK_STREAM)
     return {(ip_address(result[4][0].split("%", 1)[0]), port, uid) for result in entries}
 
 
@@ -49,7 +78,7 @@ def egress_rules(officers, dns, allowed):
         family = "ip" if address.version == 4 else "ip6"
         for protocol in ("tcp", "udp"):
             ruleset.append(f"        {family} daddr {address} {protocol} dport 53 return")
-    for address, port, uid in sorted(allowed, key=lambda row: (row[0].version, int(row[0]), row[1], row[2] or 0)):
+    for address, port, uid in sorted(allowed, key=lambda row: (get_mixed_type_key(row[0]), row[1], row[2] or 0)):
         family = "ip" if address.version == 4 else "ip6"
         owner = f"meta skuid {uid} " if uid is not None else ""
         ruleset.append(f"        {owner}{family} daddr {address} tcp dport {port} return")
