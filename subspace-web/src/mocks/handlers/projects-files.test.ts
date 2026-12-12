@@ -89,6 +89,15 @@ describe("the project files mock", () => {
         })
       ).status,
     ).toBe(403);
+    // As in the API, a file that is not there is missing before access is checked.
+    expect(
+      (
+        await request(
+          "/projects/PLAT/attachments/00000000-0000-4000-8000-0000000000ff",
+          { method: "DELETE" },
+        )
+      ).status,
+    ).toBe(404);
   });
 
   it("deletes a file once; a second delete says it was gone", async () => {

@@ -14,8 +14,7 @@ import { people, personOf } from "@/mocks/fixtures/people.ts";
 import { sampleMarkdown } from "@/mocks/fixtures/files-bytes.ts";
 import { mockRoute, pageResponse, problem } from "@/mocks/http.ts";
 import {
-  accessMode,
-  initiativeAccess,
+  canEditProject,
   readableProject,
   signedInPerson,
 } from "@/mocks/scope.ts";
@@ -113,7 +112,7 @@ function listed(project: Project, file: StoredFile): ProjectAttachment {
 function fileIn(
   project: Project,
   reference: string,
-  among: readonly StoredFile[] = files,
+  among: readonly StoredFile[],
 ) {
   const wanted = reference.toLowerCase();
 
@@ -123,15 +122,6 @@ function fileIn(
       (file.attachment.id === wanted ||
         file.attachment.reference === reference),
   );
-}
-
-/** Whether the persona may change the project's files, as the API decides it. */
-function canWrite(project: Project) {
-  // Outside any initiative, only an initiative scope limits who may write.
-  if (project.initiativeId === null)
-    return accessMode() === "organisation" || signedInPerson().isAdmin;
-
-  return initiativeAccess(project.initiativeId)?.canEditWork === true;
 }
 
 const forbidden = () =>
@@ -174,7 +164,7 @@ export const handlers = [
 
       if (!project) return problem(404, missingProject);
 
-      if (!canWrite(project)) return forbidden();
+      if (!canEditProject(project)) return forbidden();
 
       if (project.archived)
         return problem(
@@ -221,7 +211,7 @@ export const handlers = [
 
       if (!project) return problem(404, missingProject);
 
-      const file = fileIn(project, String(params["attachment"]));
+      const file = fileIn(project, String(params["attachment"]), files);
 
       return file
         ? HttpResponse.json(listed(project, file))
@@ -233,7 +223,8 @@ export const handlers = [
     mockRoute(({ params }) => {
       const project = readableProject(String(params["reference"]));
 
-      const file = project && fileIn(project, String(params["attachment"]));
+      const file =
+        project && fileIn(project, String(params["attachment"]), files);
 
       if (!file) return problem(404, project ? missingFile : missingProject);
 
@@ -256,16 +247,16 @@ export const handlers = [
 
       if (!project) return problem(404, missingProject);
 
-      if (!canWrite(project)) return forbidden();
-
       const reference = String(params["attachment"]);
-      const file = fileIn(project, reference);
+      const file = fileIn(project, reference, files);
+      const gone = fileIn(project, reference, deleted);
 
-      // As in the API, a file already deleted answers false even once the project is archived.
-      if (!file)
-        return fileIn(project, reference, deleted)
-          ? HttpResponse.json(false)
-          : problem(404, missingFile);
+      // As in the API: the file, write access, whether it is already gone, then the archive.
+      if (!file && !gone) return problem(404, missingFile);
+
+      if (!canEditProject(project)) return forbidden();
+
+      if (!file) return HttpResponse.json(false);
 
       if (project.archived)
         return problem(409, "Unarchive the project before deleting its files.");

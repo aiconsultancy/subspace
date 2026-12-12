@@ -55,7 +55,7 @@ export function useProjectOverview(projectKey: string) {
     readOnly:
       record !== undefined &&
       accessForProject(identity, record)?.canEditWork === false,
-    /** Only known edit rights on an active project allow changing its files. */
+    /** Whether the person is known to have edit rights on this project, and it is active. */
     canEditWork: canEditWorkIn(identity, record),
     handleRetry,
   };

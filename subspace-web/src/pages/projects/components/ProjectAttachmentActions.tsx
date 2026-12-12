@@ -9,7 +9,8 @@ export interface ProjectAttachmentActionsProps {
   /** Offers Delete, which `onDelete` confirms first. */
   readonly canDelete: boolean;
   readonly deleting: boolean;
-  readonly onDelete: (file: ProjectAttachment) => void;
+  /** Takes the Delete button too, so focus can return to it. */
+  readonly onDelete: (file: ProjectAttachment, opener: HTMLElement) => void;
 }
 
 async function copyReference(file: ProjectAttachment) {
@@ -49,8 +50,8 @@ export function ProjectAttachmentActions({
           size="xs"
           disabled={deleting}
           aria-label={`Delete ${file.fileName}`}
-          onClick={() => {
-            onDelete(file);
+          onClick={(event) => {
+            onDelete(file, event.currentTarget);
           }}
         >
           Delete

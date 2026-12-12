@@ -98,8 +98,10 @@ export function ProjectAttachmentsPanel({
         busy={deletion.pending}
         onCancel={deletion.handleCancel}
         onCloseAutoFocus={deletion.handleClosed}
-        onConfirm={() => {
-          if (deletion.asking !== null) void deletion.confirm(deletion.asking);
+        onConfirm={(event) => {
+          // The question stays open, busy, until the delete settles.
+          event.preventDefault();
+          deletion.handleConfirm();
         }}
       />
     </Panel>

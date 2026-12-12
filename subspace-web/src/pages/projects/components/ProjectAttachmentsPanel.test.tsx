@@ -152,6 +152,48 @@ describe("a project's files", () => {
     expect(panel.contains(document.activeElement)).toBe(true);
   });
 
+  it("keeps the question open until a failed delete settles, then returns focus", async () => {
+    const { promise: held, resolve: fail } = Promise.withResolvers<void>();
+
+    server.use(
+      http.delete(
+        "*/api/v1/projects/PLAT/attachments/:attachment",
+        async () => {
+          await held;
+
+          return HttpResponse.json({ detail: "Failed." }, { status: 500 });
+        },
+      ),
+    );
+
+    const { user, panel } = await filesOf("PLAT");
+
+    const remove = await within(panel).findByRole("button", {
+      name: "Delete platform-brief.md",
+    });
+
+    remove.focus();
+    await user.keyboard("{Enter}");
+    await user.click(
+      await screen.findByRole("button", { name: "Delete file" }),
+    );
+
+    // Still asking while the delete runs.
+    expect(screen.getByRole("alertdialog")).toBeVisible();
+
+    fail();
+
+    await waitFor(() => {
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+    });
+    await waitFor(() => {
+      expect(remove).toHaveFocus();
+    });
+    expect(
+      within(panel).getByRole("button", { name: /^platform-brief\.md/u }),
+    ).toBeVisible();
+  });
+
   it("says when the files did not load, with Try again", async () => {
     server.use(
       http.get("*/api/v1/projects/PLAT/attachments", () =>

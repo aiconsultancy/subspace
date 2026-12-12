@@ -141,3 +141,16 @@ export function readableProject(reference: string) {
     (project) => project.key === wanted || project.id.toUpperCase() === wanted,
   );
 }
+
+/**
+ * Can the persona change work in this project, as the API's project write
+ * check decides it? Organisation mode lets everyone write. With initiative
+ * access, a project outside any initiative takes changes from
+ * administrators only.
+ */
+export function canEditProject(project: Project) {
+  if (project.initiativeId === null)
+    return accessMode() === "organisation" || signedInPerson().isAdmin;
+
+  return initiativeAccess(project.initiativeId)?.canEditWork === true;
+}

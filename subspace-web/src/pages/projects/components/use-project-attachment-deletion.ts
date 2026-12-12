@@ -9,12 +9,19 @@ import { writeProblem } from "@/lib/api/messages.ts";
 import type { ProjectAttachment } from "@/integrations/projects/types.ts";
 import type { RefObject } from "react";
 
+interface Question {
+  readonly file: ProjectAttachment;
+  /** The Delete button that asked, where focus returns. */
+  readonly opener: HTMLElement;
+}
+
 /**
  * Deleting a project's file: `ask` names the file to confirm, `confirm`
- * deletes it for good and says how it went, `cancel` keeps it. A result
- * from an ended session says nothing. When the question closes, focus goes
- * back to the button that asked it, or to the files themselves once the
- * file, and so that button, is gone.
+ * deletes it for good, keeping the question open until the write settles,
+ * and says how it went; `cancel` keeps it. A result from an ended session
+ * says nothing. When the question closes, focus goes back to the button
+ * that asked it, or to the files themselves once that file is deleted or
+ * its button cannot take focus.
  */
 export function useProjectAttachmentDeletion(
   projectKey: string,
@@ -22,20 +29,27 @@ export function useProjectAttachmentDeletion(
 ) {
   const { sessionResets } = useServices();
   const remove = useDeleteProjectAttachment(projectKey);
-  const [asking, setAsking] = useState<ProjectAttachment | null>(null);
-  const opener = useRef<HTMLElement | null>(null);
-  const deleted = useRef(false);
+  const [asking, setAsking] = useState<Question | null>(null);
 
-  const confirm = async (file: ProjectAttachment) => {
+  const closing = useRef<{ opener: HTMLElement; deleted: boolean } | null>(
+    null,
+  );
+
+  const close = (question: Question, deleted: boolean) => {
+    closing.current = { opener: question.opener, deleted };
+    setAsking((current) => (current === question ? null : current));
+  };
+
+  const confirm = async (question: Question) => {
     const scope = sessionResets.scope();
+    const { file } = question;
 
     const failure = await remove
       .mutateAsync(file.id)
       .then(() => null)
       .catch((error: unknown) => toApiError(error));
 
-    deleted.current = failure === null;
-    setAsking(null);
+    close(question, failure === null);
 
     if (!scope.current) return;
 
@@ -47,27 +61,31 @@ export function useProjectAttachmentDeletion(
   };
 
   return {
-    asking,
+    asking: asking?.file ?? null,
     pending: remove.isPending,
-    handleAsk: (file: ProjectAttachment) => {
-      const { activeElement } = document;
-      opener.current =
-        activeElement instanceof HTMLElement ? activeElement : null;
-      deleted.current = false;
-      setAsking(file);
+    handleAsk: (file: ProjectAttachment, opener: HTMLElement) => {
+      setAsking({ file, opener });
     },
     handleCancel: () => {
-      setAsking(null);
+      if (asking !== null) close(asking, false);
+    },
+    handleConfirm: () => {
+      if (asking !== null) void confirm(asking);
     },
     handleClosed: (event: Event) => {
       event.preventDefault();
-      const back = opener.current;
-      (!deleted.current && back?.isConnected === true
-        ? back
-        : files.current
-      )?.focus();
-      opener.current = null;
+      const closed = closing.current;
+      closing.current = null;
+
+      const back =
+        closed !== null &&
+        !closed.deleted &&
+        closed.opener.isConnected &&
+        !closed.opener.hasAttribute("disabled")
+          ? closed.opener
+          : files.current;
+
+      back?.focus();
     },
-    confirm,
   };
 }
