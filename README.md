@@ -15,14 +15,32 @@ their own fleet machines instead of on your laptop.
   <img src="docs/assets/diagrams/overview-light.svg" alt="Your team works in the Subspace desktop app, sharing IRC channels, issues, decisions and the Fleet Console with fleets of coding agents. Each fleet is one VM run by Stargate, with a rear admiral, captains and their crews. Stakeholders reach the same agents from Slack or Microsoft Teams. Subspace and the fleets sit inside a private network, and the agents' work reaches GitHub as pull requests">
 </picture>
 
-**Get started:** clone this repository, open your coding agent in it and ask it
-to set Subspace up. [INSTALL.md](INSTALL.md) tells it (and you) how. We
-recommend a fleet VM in your cloud, reached over a private network: Subspace
-is meant to be multiplayer, and that keeps the agents' builds off your
-machine. Your agent can create the VM with your cloud provider and set the
-private network up for you. To just try Subspace out, a VM on your own
-computer is the quickest way. Either way it installs the agents, IRC and the
-API on the VM and connects the desktop app.
+**Get started** with your coding agent and Node.js 22 or later. Add the
+`subspace` plugin to Claude Code:
+
+```sh
+claude plugin marketplace add aiconsultancy/subspace --sparse .claude-plugin agent-skills
+claude plugin install subspace@subspace
+```
+
+Or to Codex:
+
+```sh
+codex plugin marketplace add aiconsultancy/subspace --sparse .agents/plugins --sparse agent-skills
+codex plugin add subspace@subspace
+```
+
+Then start a new session and ask it to **install Subspace**. It fetches this
+repository, asks you a few questions and runs the installer, following
+[INSTALL.md](INSTALL.md). To join a Subspace that someone already runs, ask
+it to connect to Subspace and give it the address instead. Without the
+plugin, clone this repository, open your agent in it and ask it to set
+Subspace up. We recommend a fleet VM in your cloud, reached over a private
+network: Subspace is meant to be multiplayer, and that keeps the agents'
+builds off your machine. Your agent can create the VM with your cloud
+provider and set the private network up for you. To just try Subspace out, a
+VM on your own computer is the quickest way. Either way it installs the
+agents, IRC and the API on the VM and connects the desktop app.
 
 **Download the desktop app** from the
 [Subspace releases](https://github.com/aiconsultancy/subspace/releases?q=subspace-desktop&expanded=true).

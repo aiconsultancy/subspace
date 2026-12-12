@@ -12,7 +12,7 @@ server, without the skills ([Install with the skills installer](#install-with-th
 | --- | --- |
 | [`skills/subspace-tracker/`](skills/subspace-tracker/SKILL.md) | The tracker through MCP, for the plugin in any client. |
 | [`skills/subspace-irc/`](skills/subspace-irc/SKILL.md) | Read and post in Starbase, fleet command and the ship channels, in threads, and wait for an officer's reply. The same skill works in every agent. |
-| [`skills/subspace-setup/`](skills/subspace-setup/SKILL.md) | Connects the plugin: checks Node.js, asks for your Subspace address, signs you in and connects the MCP server. |
+| [`skills/subspace-setup/`](skills/subspace-setup/SKILL.md) | Installs a new Subspace with you, or connects the plugin to one: checks Node.js, fetches the repository and follows [INSTALL.md](../INSTALL.md), or asks for your Subspace address, then signs you in and connects the MCP server. |
 | [`claude/subspace-tracker/`](claude/subspace-tracker/SKILL.md) | The tracker through MCP, for Claude Code with the skills installer (`mcp__subspace__*` tools). |
 | [`codex/subspace-tracker/`](codex/subspace-tracker/SKILL.md) | The tracker through MCP, for Codex with the skills installer (`codex mcp`). |
 | [`opencode/subspace-tracker/`](opencode/subspace-tracker/SKILL.md) | The tracker through MCP, for OpenCode (`opencode.json`). |
@@ -117,24 +117,15 @@ as the host's usual question.
 
 The repository is a plugin marketplace for Claude Code and Codex. The
 `subspace` plugin brings the tracker's MCP server, with its cards, and the
-`subspace-tracker`, `subspace-irc` and `subspace-setup` skills. It asks for
-one thing, your Subspace API address (your Subspace web app's address, such
-as `https://subspace.example.com`); the sign-in method comes from the API's
-`/config.json`. Install Node.js 22 or later first.
+`subspace-tracker`, `subspace-irc` and `subspace-setup` skills. Install
+Node.js 22 or later first.
 
 In Claude Code:
 
 ```sh
 claude plugin marketplace add aiconsultancy/subspace --sparse .claude-plugin agent-skills
-claude plugin install subspace@subspace --config api_url=https://subspace.example.com
+claude plugin install subspace@subspace
 ```
-
-Without `--config`, set the address with `/plugin configure
-subspace@subspace`; the plugin's server starts only once it is set. The
-optional `sign_in` setting (`auto`, `pairing`, `workos`, `entra` or `dev`)
-picks a method instead of the API's choice. Then ask Claude to set up
-Subspace: the `subspace-setup` skill signs you in and has you reconnect the
-server.
 
 In Codex:
 
@@ -143,18 +134,42 @@ codex plugin marketplace add aiconsultancy/subspace --sparse .agents/plugins --s
 codex plugin add subspace@subspace
 ```
 
-Codex has no plugin settings, so the plugin's server says that Subspace is
-not set up until you ask Codex to set up Subspace. The `subspace-setup`
-skill asks for your address, signs you in, writes `~/.subspace/agent.json`
-and registers the server with `codex mcp add`. That registration replaces
-the plugin's server, and it is needed: Codex 0.170 offers only some of a
-plugin server's tools (38 of the tracker's 114 when checked in December
-2026), while a server registered with `codex mcp` offers all of them.
+Then start a new session and ask your agent to install Subspace, or to
+connect to the Subspace you already use. The `subspace-setup` skill asks
+which, unless you said:
 
-In Claude Code, use the plugin or the skills installer, not both: Claude
-Code runs both servers, so every tool appears twice. Remove the installer's
-with `claude mcp remove --scope user subspace` and its skills from
-`~/.claude/skills/`.
+- **Install**: it clones this repository, follows
+  [INSTALL.md](../INSTALL.md) with you and connects the agent to the new
+  fleet at the end.
+- **Connect**: it asks for your Subspace address (your Subspace web app's
+  address, such as `https://subspace.example.com`), reads the sign-in method
+  from the API's `/config.json`, signs you in and saves the address in
+  `~/.subspace/agent.json`.
+
+Until then the plugin's server says that Subspace is not set up on this
+computer. Afterwards, reconnect it with `/mcp` in Claude Code, or start a
+new session.
+
+In Claude Code the plugin has two optional settings, which you can give at
+install (`--config api_url=https://subspace.example.com`) or later with
+`/plugin configure subspace@subspace`. With `api_url` blank, the plugin's
+server uses the address the setup saved; with it set, it uses that address.
+`sign_in` (`auto`, `pairing`, `workos`, `entra` or `dev`) picks a method
+instead of the API's choice.
+
+In Codex the setup also registers the server with `codex mcp add`. That
+registration replaces the plugin's server, and it is needed: Codex 0.170
+offers only some of a plugin server's tools (38 of the tracker's 114 when
+checked in December 2026), while a server registered with `codex mcp`
+offers all of them.
+
+The skills installer knows about the plugin. For Claude Code with the
+plugin, it leaves the skills and the MCP server to the plugin; for Codex
+with the plugin, it leaves the skills to the plugin and registers the
+server with `codex mcp`. Either way it removes the copies it made before,
+so no skill appears twice. A `subspace` server added to Claude Code some
+other way still runs beside the plugin's, so every tool appears twice:
+remove it with `claude mcp remove --scope user subspace`.
 
 The setup also copies the helpers to `~/.subspace/bin/`, where the IRC
 skill runs them. Codex refreshes the marketplace from GitHub when a session
