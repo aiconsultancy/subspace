@@ -760,7 +760,7 @@ case ${0##*/} in
     nft) case "$*" in
              *'chain inet subspace_lockdown prerouting') echo 'tcp dport 9443 ip saddr != { 10.0.0.0/8 } drop' ;;
              *'table inet subspace_lockdown') echo 'policy drop' ;;
-             *'chain inet subspace_fleet output') printf '%s\\n' "$AUDIT_FLEET_OUTPUT" ;;
+             *'table inet subspace_fleet') printf '%s\\n' "$AUDIT_FLEET_OUTPUT" ;;
              *'chain inet subspace_fleet private_egress')
                  printf '%s\\n' 'type filter hook output' 'meta skuid { 701, 702 } jump officer_destinations' ;;
              *'chain inet subspace_fleet officer_destinations')
@@ -841,6 +841,12 @@ esac
             complete = self.audit("", choice="", fleet_output=listing, fleet_policy=policy)
             self.assertEqual(complete.returncode, 0, complete.stdout + complete.stderr)
             self.assertIn("output chain matches the generated policy", complete.stdout)
+
+        dormant = policy.replace("\tchain output", "\tflags dormant\n\n\tchain output", 1)
+        result = self.audit("", choice="", fleet_output=dormant, fleet_policy=policy)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("firewall table is dormant", result.stdout)
+        self.assertNotIn("output chain matches the generated policy", result.stdout)
 
         for change, live_rules in (
             ("early accept", ['oifname "lo" tcp dport 4096 accept', *rules]),

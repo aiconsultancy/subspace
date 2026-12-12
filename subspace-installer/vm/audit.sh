@@ -237,7 +237,10 @@ else
     warn 'Agents can reach the cloud metadata service, so a cloud identity on this VM is available to them.'
 fi
 if [[ -f /etc/subspace-fleet/fleet.json ]]; then
-    if ! fleet_output=$(nft list chain inet subspace_fleet output 2>/dev/null | firewall_output_chain) ||
+    fleet_table=$(nft list table inet subspace_fleet 2>/dev/null) || fleet_table=
+    if grep -Eq '^[[:blank:]]*flags[[:blank:]]+([^,]+,[[:blank:]]*)*dormant([[:blank:]]*,|[[:blank:]]*$)' <<<"$fleet_table"; then
+        fail 'Fleet service firewall table is dormant. Re-run the installer.'
+    elif ! fleet_output=$(firewall_output_chain <<<"$fleet_table") ||
             [[ $fleet_output != 'type filter hook output '* ]]; then
         fail 'Fleet service firewall output chain is not loaded. Re-run the installer.'
     elif [[ ! -r /etc/subspace-fleet/units ]]; then
