@@ -1,14 +1,10 @@
-import { count, inArray, sql } from "drizzle-orm";
+import { and, count, eq, inArray, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { type Database } from "../../db";
 import { issueEvidence, uploads } from "../../schema";
 import { issueScopeReadsPostgres, issueScopeWritesPostgres } from "../issue-scope/postgres";
 import type { IssueEvidenceReadStore, IssueEvidenceStore } from "./contract";
-import {
-  projectEvidencePage,
-  projectEvidencePreviewIds,
-  type ProjectEvidenceRow,
-} from "./project-query";
+import { projectEvidencePage, type ProjectEvidenceRow } from "./project-query";
 import {
   entryImagesFilter,
   evidenceImagesFilter,
@@ -42,14 +38,14 @@ export function postgresIssueEvidenceReadStore(db: Db): IssueEvidenceReadStore {
         .orderBy(...uploadOrder(uploads)),
     projectPage: (...args) =>
       db.execute<ProjectEvidenceRow>(projectEvidencePage("postgres", ...args), "objects"),
-    latestEntries: (organisationId, issueIds, filters) =>
+    entriesByIds: (organisationId, entryIds) =>
       db
         .select()
         .from(issueEvidence)
         .where(
-          inArray(
-            issueEvidence.id,
-            projectEvidencePreviewIds("postgres", organisationId, issueIds, filters),
+          and(
+            eq(issueEvidence.organisationId, organisationId),
+            inArray(issueEvidence.id, entryIds),
           ),
         )
         .orderBy(...newestEvidenceFirst(issueEvidence)),

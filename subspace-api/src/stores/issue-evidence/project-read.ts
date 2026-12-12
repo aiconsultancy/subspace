@@ -35,6 +35,9 @@ const decodePosition = Schema.decodeUnknownOption(
     ]),
   ),
 );
+const decodePreviewIds = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Array(Schema.String)),
+);
 const invalidPosition = () => problem(400, "The cursor position is invalid.");
 
 function validGroupPosition(
@@ -112,6 +115,8 @@ export function readProjectEvidence(
       actor: member.id,
       projectEvidence: project.id,
       ...filters,
+      // Earlier filtered cursors could use timestamps from entries outside the filter.
+      ...(addedBy !== "anyone" || filters.q ? { matchingEntryOrder: 2 } : {}),
     };
     const after = yield* readPosition(scope, cursor);
     const rows = yield* store.projectPage(
@@ -119,27 +124,23 @@ export function readProjectEvidence(
       project.id,
       policy,
       filters,
-      limit + 1,
+      limit,
       after,
     );
     // The summary rows always yield one row, even for a project without issues.
     const { issuesWithEvidence, entries, completedWithoutEvidence } = rows[0]!;
     const groups = new Map<string, Group>();
-    const selected: ItemRow[] = [];
+    const pageRows: ItemRow[] = [];
     for (const row of rows) {
       if (row.groupKey === null) continue;
       if (!groups.has(row.groupKey)) groups.set(row.groupKey, groupDto(row, row.groupKey, groupBy));
-      if (row.id !== null) selected.push({ ...row, id: row.id, groupKey: row.groupKey });
+      if (row.id !== null) pageRows.push({ ...row, id: row.id, groupKey: row.groupKey });
     }
 
-    const pageRows = selected.slice(0, limit);
     const last = pageRows.at(-1);
-    const evidenceRows = pageRows.length
-      ? yield* store.latestEntries(
-          organisationId,
-          pageRows.map(({ id }) => id),
-          filters,
-        )
+    const previewIds = pageRows.flatMap((row) => decodePreviewIds(row.previewIds));
+    const evidenceRows = previewIds.length
+      ? yield* store.entriesByIds(organisationId, previewIds)
       : [];
     const writable =
       evidenceRows.length > 0 && (yield* mayWriteEvidenceInProject(store, member, project));
@@ -149,18 +150,17 @@ export function readProjectEvidence(
       summary: { issuesWithEvidence, entries, completedWithoutEvidence },
       groups: [...groups.values()],
       items: pageRows.map((row) => itemDto(row, byIssue.get(row.id) ?? [])),
-      nextCursor:
-        selected.length > limit && last
-          ? cursorAfter(
-              scope,
-              JSON.stringify([
-                last.groupPosition,
-                last.groupLabel,
-                last.groupKey,
-                encodeCursor(last.latest, last.id),
-              ]),
-            )
-          : null,
+      nextCursor: last?.hasMore
+        ? cursorAfter(
+            scope,
+            JSON.stringify([
+              last.groupPosition,
+              last.groupLabel,
+              last.groupKey,
+              encodeCursor(last.latest, last.id),
+            ]),
+          )
+        : null,
     } satisfies Result;
   });
 }

@@ -1,10 +1,13 @@
-import { inArray, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import { sqliteComparisonGlob, sqliteComparisonKey } from "../../db/sqlite-lowercase";
+import { issueEvidence as sqliteEvidence } from "../../db/sqlite-schema";
 import { cursorTime, type CursorPosition } from "../../paging";
 import type { ProjectEvidence, ProjectEvidenceQuery } from "../../project-evidence-model";
+import { issueEvidence as postgresEvidence } from "../../schema";
 import type { InitiativePolicy } from "../initiative-access/policy";
 import { readableProjectIds } from "../initiative-access/postgres";
 import { readableProjectIdsSqlite } from "../initiative-access/sqlite";
+import { liveEvidenceForIssue } from "./query";
 
 export type ProjectEvidenceFilters = Required<
   Pick<typeof ProjectEvidenceQuery.Type, "groupBy" | "state" | "addedBy">
@@ -40,6 +43,8 @@ export type ProjectEvidenceRow = Result["summary"] & {
   evidenceCount: number;
   /** The newest matching live entry's time, as a cursor time. */
   latest: string;
+  previewIds: string;
+  hasMore: number | null;
 };
 
 /** SQLite returns the newest matching entry's time as epoch milliseconds. */
@@ -77,46 +82,6 @@ function entrySearch(backend: "postgres" | "sqlite", q: string) {
     or e.title glob ${pattern} or e.note glob ${pattern})`;
 }
 
-function entryMatch(
-  backend: "postgres" | "sqlite",
-  { addedBy, q }: Pick<ProjectEvidenceFilters, "addedBy" | "q">,
-) {
-  const authorJoin =
-    addedBy === "anyone"
-      ? sql``
-      : sql`join users u on u.organisation_id = e.organisation_id and u.id = e.created_by_id`;
-  const authorFilter =
-    addedBy === "anyone"
-      ? sql`true`
-      : addedBy === "agents"
-        ? sql`u.agent_rank is not null`
-        : sql`u.agent_rank is null`;
-  return { authorJoin, entryFilter: sql`${authorFilter} and ${entrySearch(backend, q)}` };
-}
-
-/** Rank matching entries for issues that already passed the state filter in this snapshot. */
-export function projectEvidencePreviewIds(
-  backend: "postgres" | "sqlite",
-  organisationId: string,
-  issueIds: readonly string[],
-  filters: Pick<ProjectEvidenceFilters, "addedBy" | "q">,
-) {
-  const { authorJoin, entryFilter } = entryMatch(backend, filters);
-  const issueJoin = filters.q
-    ? sql`join issues i on i.organisation_id = e.organisation_id and i.id = e.issue_id`
-    : sql``;
-  return sql`(select ranked.id from (
-    select e.id, row_number() over (
-      partition by e.issue_id order by e.created_at desc, e.id desc
-    ) as entry_rank
-    from issue_evidence e
-    ${issueJoin}
-    ${authorJoin}
-    where e.organisation_id = ${organisationId} and ${inArray(sql`e.issue_id`, issueIds)}
-      and e.removed_at is null and ${entryFilter}
-  ) ranked where ranked.entry_rank <= 6)`;
-}
-
 function pageAfter(backend: "postgres" | "sqlite", after?: ProjectEvidencePosition) {
   if (!after) return sql``;
   const [position, label, key] = after.group;
@@ -128,7 +93,7 @@ function pageAfter(backend: "postgres" | "sqlite", after?: ProjectEvidencePositi
     c.latest < ${time} or (c.latest = ${time} and i.id > ${after.entry.id}))))`;
 }
 
-/** One result carries the summary, every matching group and one limited, ordered page. */
+/** One result carries the summary, every matching group and the page with its preview IDs. */
 export function projectEvidencePage(
   backend: "postgres" | "sqlite",
   organisationId: string,
@@ -145,14 +110,24 @@ export function projectEvidencePage(
     : sql``;
   const collation = backend === "postgres" ? sql`"C"` : sql`binary`;
   const titleKey = backend === "sqlite" ? sql`, i.title_key` : sql``;
-  const { authorJoin, entryFilter } = entryMatch(backend, filters);
+  const authorJoin =
+    filters.addedBy === "anyone"
+      ? sql``
+      : sql`join users u on u.organisation_id = e.organisation_id and u.id = e.created_by_id
+          and ${filters.addedBy === "agents" ? sql`u.agent_rank is not null` : sql`u.agent_rank is null`}`;
   const stateFilter =
     filters.state === "all"
       ? sql`true`
       : filters.state === "completed"
         ? sql`i.state_type = 'completed'`
         : sql`i.state_type not in ('completed', 'canceled', 'duplicate')`;
-  const matchingEntries = sql`where ${stateFilter} and ${entryFilter}`;
+  const liveEvidence = liveEvidenceForIssue(
+    backend === "postgres" ? postgresEvidence : sqliteEvidence,
+    organisationId,
+    sql`i.id`,
+  );
+  const previewIds =
+    backend === "postgres" ? sql`cast(json_agg(id) as text)` : sql`json_group_array(id)`;
   const latest = backend === "postgres" ? cursorTime(sql`p.latest`) : sql`p.latest`;
   const ungrouped = filters.groupBy === "none";
   // SQLite keeps the project issues on the outer side of CROSS JOIN, so the entry lookup
@@ -177,36 +152,55 @@ export function projectEvidencePage(
         on m.organisation_id = i.organisation_id and m.project_id = i.project_id and m.id = i.milestone_id
       where i.organisation_id = ${organisationId} and i.project_id = ${projectId}
         and i.archived_at is null
-    ), entry_counts as (
-      select i.id, max(e.created_at) filter (${matchingEntries}) as latest,
-        count(*) filter (${matchingEntries}) as evidence_count
+    ), matching_entries as materialized (
+      select e.id, e.issue_id, e.created_at
       from project_issues i
       cross join issue_evidence e
       ${authorJoin}
       where e.organisation_id = ${organisationId} and e.issue_id = i.id and e.removed_at is null
-      group by i.id
+        and ${stateFilter} and ${entrySearch(backend, filters.q)}
+    ), entry_counts as (
+      select issue_id, max(created_at) as latest, count(*) as evidence_count
+      from matching_entries
+      group by issue_id
     ), totals as (
       select i.group_key, i.group_position, i.group_label, i.group_title,
         count(*) as issues_total,
-        count(*) filter (where c.evidence_count > 0) as issues_with_evidence,
+        count(c.issue_id) as issues_with_evidence,
         sum(c.evidence_count) as entries,
         count(*) filter (
-          where c.id is null and i.type <> 'tracker' and i.state_type = 'completed' and ${stateFilter}
+          where i.type <> 'tracker' and i.state_type = 'completed' and ${stateFilter}
+            and not exists ${liveEvidence}
         ) as completed_without_evidence
       from project_issues i
-      left join entry_counts c on c.id = i.id
+      left join entry_counts c on c.issue_id = i.id
       group by i.group_key, i.group_position, i.group_label, i.group_title
     ), summary as (
       select cast(coalesce(sum(issues_with_evidence), 0) as integer) as issues_with_evidence,
         cast(coalesce(sum(entries), 0) as integer) as entries,
         cast(coalesce(sum(completed_without_evidence), 0) as integer) as completed_without_evidence
       from totals
-    ), issue_page as (
+    ), page_candidates as (
       select i.*, c.latest, c.evidence_count
-      from project_issues i join entry_counts c on c.id = i.id
-      where c.evidence_count > 0 ${pageAfter(backend, after)}
+      from project_issues i join entry_counts c on c.issue_id = i.id
+      where true ${pageAfter(backend, after)}
       order by i.group_position, i.group_label, i.group_key, c.latest desc, i.id
+      limit ${limit + 1}
+    ), issue_page as (
+      select page_candidates.*, cast(count(*) over () > ${limit} as integer) as has_more
+      from page_candidates
+      order by group_position, group_label, group_key, latest desc, id
       limit ${limit}
+    ), previews as (
+      select issue_id, ${previewIds} as ids
+      from (
+        select e.id, e.issue_id, row_number() over (
+          partition by e.issue_id order by e.created_at desc, e.id desc
+        ) as entry_rank
+        from matching_entries e join issue_page p on p.id = e.issue_id
+      ) ranked
+      where entry_rank <= 6
+      group by issue_id
     )
     select s.issues_with_evidence as "issuesWithEvidence", s.entries,
       s.completed_without_evidence as "completedWithoutEvidence",
@@ -218,10 +212,11 @@ export function projectEvidencePage(
       p.state_type as "stateType", p.parent_id as "parentId", p.parent_identifier as "parentIdentifier",
       p.parent_title as "parentTitle", p.milestone_id as "milestoneId",
       p.milestone_name as "milestoneName", cast(p.evidence_count as integer) as "evidenceCount",
-      ${latest} as latest
+      ${latest} as latest, p.has_more as "hasMore", coalesce(v.ids, '[]') as "previewIds"
     from summary s
     left join totals g on ${ungrouped ? sql`true` : sql`g.issues_with_evidence > 0`}
     left join issue_page p on p.group_key = g.group_key
+    left join previews v on v.issue_id = p.id
     order by g.group_position, g.group_label, g.group_key, p.latest desc, p.id
   `;
 }

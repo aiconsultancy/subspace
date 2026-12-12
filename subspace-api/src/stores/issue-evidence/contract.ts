@@ -76,11 +76,10 @@ export type IssueEvidenceReadStore = IssueScopeReads & {
     limit: number,
     after?: ProjectEvidencePosition,
   ) => Query<readonly ProjectEvidenceRow[]>;
-  /** The newest matching live entries of every issue on that page, limited per issue in SQL. */
-  readonly latestEntries: (
+  /** The entries selected for the project page previews, newest first. */
+  readonly entriesByIds: (
     organisationId: string,
-    issueIds: readonly string[],
-    filters: Pick<ProjectEvidenceFilters, "addedBy" | "q">,
+    entryIds: readonly string[],
   ) => Query<readonly IssueEvidenceRow[]>;
   /** A ready screenshot of the entry on the issue. */
   readonly servedImage: (

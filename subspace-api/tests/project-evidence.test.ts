@@ -6,13 +6,17 @@ import { SQLiteDialect } from "drizzle-orm/sqlite-core";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { issueEvidence as sqliteEvidence, issues as sqliteIssues } from "../src/db/sqlite-schema";
 import type { IssueFields } from "../src/issue-contract";
 import type { IssueEvidence, IssueEvidenceImage } from "../src/issue-evidence-model";
 import type { Attachment, Image } from "../src/media-contract";
+import { cursorAfter, cursorTimeFromDate, encodeCursor } from "../src/paging";
 import type { ProjectEvidence } from "../src/project-evidence-model";
 import type { Milestone, ProjectState } from "../src/projects";
+import { issueEvidence as postgresEvidence, issues as postgresIssues } from "../src/schema";
 import { storage } from "../src/storage";
 import { projectEvidencePage } from "../src/stores/issue-evidence/project-query";
+import { liveEvidenceForIssue } from "../src/stores/issue-evidence/query";
 import { isolatedDatabase, startApi, testDatabase } from "./entra-stack";
 import { isolatedSqliteDatabase } from "./local-sqlite";
 
@@ -416,6 +420,34 @@ for (const engine of ["sqlite", "postgres"] as const) {
       }
     });
 
+    test("rejects earlier author and text cursors while accepting earlier unfiltered cursors", async () => {
+      const [user] = await api.query<{ organisation_id: string }>(sql`
+        select organisation_id from users where id = ${admin.userId}
+      `);
+      const oldScope = {
+        org: user!.organisation_id,
+        actor: admin.userId,
+        projectEvidence: projectId,
+        groupBy: "none",
+        state: "all",
+        addedBy: "anyone",
+        q: "",
+      };
+      const position = (issue: Issue, time: Date) =>
+        JSON.stringify([0, "", "all", encodeCursor(cursorTimeFromDate(time), issue.id)]);
+      const query = "groupBy=none&limit=1";
+      for (const [filters, parameters] of [
+        [{ addedBy: "agents" }, "addedBy=agents"],
+        [{ q: "release" }, "q=release"],
+      ] as const) {
+        const oldCursor = cursorAfter({ ...oldScope, ...filters }, position(first, at(10)));
+        await request(`${projectPath}?${query}&${parameters}&cursor=${oldCursor}`, 400);
+      }
+      const oldCursor = cursorAfter(oldScope, position(third, at(9)));
+      const next = await read(`${query}&cursor=${oldCursor}`);
+      expect(identifiers(next.items)).toEqual([loose.identifier]);
+    });
+
     test("searches live titles and notes and issue keys and titles with literal, case-insensitive matching", async () => {
       for (const [needle, count] of [
         ["  étalon [*?]  ", 1],
@@ -776,13 +808,13 @@ for (const engine of ["sqlite", "postgres"] as const) {
       `);
       await api.query(sql`analyze issue_evidence`);
 
+      const issues = engine === "postgres" ? postgresIssues : sqliteIssues;
+      const issueEvidence = engine === "postgres" ? postgresEvidence : sqliteEvidence;
+      const liveEvidence = liveEvidenceForIssue(issueEvidence, issues.organisationId, issues.id);
       const absence = sql`
-        select i.id from issues i
-        where i.organisation_id = ${org} and i.project_id = ${projectId}
-          and not exists (
-            select 1 from issue_evidence e
-            where e.organisation_id = i.organisation_id and e.issue_id = i.id and e.removed_at is null
-          )
+        select ${issues.id} from ${issues}
+        where ${issues.organisationId} = ${org} and ${issues.projectId} = ${projectId}
+          and not exists ${liveEvidence}
       `;
       const page = projectEvidencePage(
         engine,

@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, sql, type SQLWrapper } from "drizzle-orm";
 import type * as sqlite from "../../db/sqlite-schema";
 import type * as postgres from "../../schema";
 
@@ -20,6 +20,23 @@ export const evidenceRowScope = (
     eq(evidence.id, evidenceId.toLowerCase()),
   );
 
+const liveEvidenceScope = (
+  evidence: Evidence,
+  organisationId: string | SQLWrapper,
+  issueId: string | SQLWrapper,
+) =>
+  and(
+    eq(evidence.organisationId, organisationId),
+    eq(evidence.issueId, issueId),
+    isNull(evidence.removedAt),
+  );
+
+export const liveEvidenceForIssue = (
+  evidence: Evidence,
+  organisationId: string | SQLWrapper,
+  issueId: SQLWrapper,
+) => sql`(select 1 from ${evidence} where ${liveEvidenceScope(evidence, organisationId, issueId)})`;
+
 /**
  * An issue's live entries. A cursor names the last entry seen, and the next page compares with
  * that entry's own stored creation time, so neither engine's timestamp precision is lost.
@@ -31,9 +48,7 @@ export const liveEvidenceFilter = (
   after?: string,
 ) =>
   and(
-    eq(evidence.organisationId, organisationId),
-    eq(evidence.issueId, issueId),
-    isNull(evidence.removedAt),
+    liveEvidenceScope(evidence, organisationId, issueId),
     after === undefined
       ? undefined
       : sql`(${evidence.createdAt}, ${evidence.id}) < (
