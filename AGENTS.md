@@ -74,19 +74,27 @@ See the [Framework glossary](subspace-framework/docs/glossary.md) and
 ## Working rules
 
 - Keep changes small and merge them often. A pull request carries one
-  reviewable change. Aim for 600 changed lines or fewer, not counting tests,
-  generated files, lockfiles and images, and for 400 or fewer when the change
-  touches concurrency, access control, credentials or stored data. Give a
-  larger pull request a one-line reason in its summary, such as a mechanical
-  move. Split bigger work into pull requests that each leave `main` working,
-  and keep an unfinished feature out of reach behind a build option, a setting
-  that is off by default or a placeholder. Include tests for changed behaviour
-  and run the relevant project checks before reporting work as done.
+  reviewable change. Aim for 600 changed lines or fewer, counting additions
+  plus deletions and leaving out tests, generated files, lockfiles and images,
+  and for 400 or fewer when the change touches concurrency, access control,
+  credentials or stored data. Give a larger pull request a one-line reason in
+  its summary, such as a mechanical move. Split bigger work into pull requests
+  that each leave `main` working, and keep an unfinished feature unreachable,
+  as [Run and record the reviews](#run-and-record-the-reviews) defines it:
+  behind a build option or a placeholder, never behind a setting a user can
+  change. Include tests for changed behaviour and run the relevant project
+  checks before reporting work as done.
 - Use conventional commits (`type(scope)!: summary`), one logical change per
-  commit. Work on a branch. To bring a branch up to date, merge `main` into
-  it. Do not rebase a branch once its review has started. After resolving
-  conflicts, inspect `git diff <target-branch>..HEAD` on every conflicted file
-  to confirm none of the target branch's changes or tests were dropped.
+  commit. Work on a branch. Once a branch's review has started, bring it up to
+  date by merging `main` into it, and do not rebase, squash or amend it. One
+  rewrite overrides that: content this repository must not hold, named in the
+  two rules on secrets and private terms below, is removed from a branch's
+  history by rewriting the branch, never by a commit that deletes it, and the
+  rewritten branch is reviewed again from `git range-diff`, as
+  [Run and record the reviews](#run-and-record-the-reviews) sets out. After
+  resolving conflicts, inspect `git diff <target-branch>..HEAD` on every
+  conflicted file to confirm none of the target branch's changes or tests were
+  dropped.
 - Release Please owns release versions and changelogs. Never bump a version,
   edit a release changelog or tag a release by hand.
   [Release Please configuration](release-please-config.json)
@@ -175,8 +183,8 @@ See the [Framework glossary](subspace-framework/docs/glossary.md) and
   products. Three lines that are not card edges stay: a Markdown quote's
   rule, the line joining a comment thread's replies, and the insertion marker
   shown while dragging.
-- Merge a pull request only after both model reviews clear it and its
-  presubmit checks pass. See
+- Merge a pull request only after both model reviews clear it and the checks
+  for every project it touches pass. See
   [Pull request review clearance](#pull-request-review-clearance) and
   [Merging](#merging).
 
@@ -210,15 +218,20 @@ the normal thermo-nuclear review requirement applies.
 Tick the checkbox only after a person or agent has completed the review and
 resolved the blockers. Record the full reviewed head SHA, reviewer, model for
 an agent review, and the outcome or a link to the findings and their resolution.
-Clear the checkbox if the recorded evidence is inaccurate or the head or diff
-changes. Review the new head and update the evidence before ticking it again.
+The evidence stays valid while the only commits after the recorded head are
+merges of `main` that resolved no conflict. Such a merge moves the head and
+leaves the PR's own changes as they were reviewed. Clear the checkbox if the
+recorded evidence is inaccurate, the branch is rewritten, or it gains any
+other commit, a merge that resolved a conflict included. Review the new or
+changed commits and update the evidence before ticking it again.
 
 For documentation-only PRs, leave the review checkbox unticked and enter
 `N/A (documentation only)` in the outcome field. Remove that entry if the PR
 gains any change beyond documentation. Before merging or queuing a merge,
 check the current diff and confirm that the exception still applies or that
-the checked box has valid evidence for the current head. Agents must keep a
-PR with missing, pending, stale or invalid review evidence out of merge.
+the checked box has evidence that is valid for the current head, as the
+paragraph above defines it. Agents must keep a PR with missing, pending,
+stale or invalid review evidence out of merge.
 
 Complete the independent model review gate below as well, subject to its
 listed exceptions.
@@ -242,9 +255,10 @@ reviews can run in either order.
 
 "Unavailable" means no access, a usage limit or a failed launch. It does not
 mean "not preferred". When a review's model becomes unavailable partway through
-a PR, another allowed model takes over that review. It gets the delta diff and
-that review's earlier findings, and answers the delta questions below. Record
-the change of model under **Reviews**.
+a PR, another allowed model takes over that review. The takeover model must
+differ from the model of the other review. It runs that review's next delta
+review with the material any delta review gets, that review's earlier findings
+included. Record the change of model under **Reviews**.
 
 Either or both reviews may come from the agent that implemented the change.
 Each must run in a fresh, isolated reviewer session, a subagent or a restricted
@@ -273,6 +287,10 @@ Review material is limited as follows. Reviewers may get at most:
 - the pinned diff from the merge base to the PR head (and, for a delta or
   fix-round review, the pinned delta diff from the previously reviewed head to
   the new head);
+- for a review of a conflict resolution, the output of
+  `git show --remerge-diff` for the merge commit;
+- for a review after a rewrite, the `git range-diff` output and the diffs of
+  the commits it shows as changed or new;
 - files from a clean checkout or snapshot of the PR head;
 - the PR description verbatim, minus its **Reviews** and **Thermo-nuclear
   review** sections;
@@ -314,7 +332,8 @@ count, and any critical or high findings still need resolution.
   or settings from the change. Reviewers read and report findings only, with
   write tools and external actions disabled.
 - Reviews can run before or after opening the PR. Confirm that a local review
-  covers the PR's target branch, merge base and head.
+  covers the PR's target branch and every commit on the branch, apart from
+  merges of `main` that resolved no conflict.
 - Record every review that runs under **Reviews**, one row per review run,
   including any that is not clear. A P0 or P1 from any review must be fixed or refuted before merging,
   whichever model clears later.
@@ -326,58 +345,87 @@ count, and any critical or high findings still need resolution.
   text for secrets before posting it. Flag changes to agent instructions, hooks,
   workflows, task runners or the helper for a maintainer to read before merging.
 - Findings use P0 to P3, as the required **Fleet app review** check does. Rate
-  a finding by what it does on `main` once merged, in a build or configuration
-  that people can reach. Each finding names the path that reaches it.
-  - **P0, critical:** merging breaks `main` (a presubmit check fails, or the
+  a finding by what it does on `main` once merged. Each finding names the path
+  that reaches it.
+  - **P0, critical:** merging breaks `main` (a project check fails, or the
     product does not build or start), exposes a secret or destroys data.
-  - **P1, high:** a defect on a reachable path that loses user data, weakens
-    authentication, authorisation, revocation or transport security, or makes
-    a released feature unusable. Also a mistake that cannot be fixed forward
-    once merged: a secret or private term in history, an incompatible change
-    to a published crate, wire format or stored-data format without its `!`
-    marker, or a migration that cannot be undone.
-  - **P2, medium:** a real defect with limited effect or a workaround. A defect
-    in code that no released build or enabled configuration reaches is at most
-    P2: fixture-only code, code behind an option that is off, and code not yet
-    wired to a live service.
-  - **P3, low:** polish, naming, test gaps and suggestions.
+  - **P1, high:** a defect on a reachable path that loses user data; weakens
+    authentication, authorisation, revocation or transport security; makes a
+    released feature unusable; or is any other exploitable security defect,
+    such as injection, code execution or exposure of personal data. Also a
+    mistake that cannot be fixed forward once merged:
+    - content the working rules keep out of this public repository, anywhere
+      in the branch's history and whatever reaches it: a secret, a token, a
+      real tenant or client ID, an internal hostname, personal data,
+      organisation-specific branding or configuration, or a private term;
+    - an incompatible change to a published crate, wire format or stored-data
+      format without its `!` marker;
+    - a migration that cannot be undone.
+  - **P2, medium:** a real defect with limited effect or a workaround. A
+    defect on an unreachable path is at most P2, unless it is one of the
+    mistakes above that cannot be fixed forward.
+  - **P3, low:** polish, naming, suggestions and tests beyond the behaviour
+    the PR changes.
+- **Reachable** has one meaning in these rules. A path is unreachable only
+  when its code, or every way into it, is excluded at compile time from the
+  builds users receive, or when it sits behind a setting that no built or
+  released configuration exposes to users. A setting that a user or an
+  operator can change is reachable, whatever its default. A product with no
+  release yet is judged by the build `main` produces.
 - **Only P0 and P1 block a merge.** A review is clear when the reviewer
   inspected the change and found no remaining P0 or P1. Verify each finding,
   then fix or refute each P0 or P1 in the PR. P2 and P3 never block, whatever
-  their subject, security and data safety included. Record each under
-  **Reviews** with the tracker item that carries it, and leave it out of the PR
-  under review, because every added change needs another review. Before a
-  feature is switched on or wired to a live service, clear the findings
-  recorded against it that would be P0 or P1 once reachable.
-- **One full review and one delta review for each of the two reviews.** The
-  first run is the full review. When it finds a P0 or P1, fix only those, then
-  give the same reviewer session the delta diff and its own earlier findings.
-  The delta review answers two questions: is each earlier P0 or P1 resolved,
-  and does the delta itself introduce a P0 or P1? Remember that `-` lines in a
+  their subject: a security or data-safety defect that should block is P1 by
+  the definitions above. Record each P2 and P3 under **Reviews** with the
+  tracker item that carries it, and leave its fix out of the PR under review,
+  because every added change needs another review. Before a feature is made
+  reachable, clear the findings recorded against it that would be P0 or P1
+  once reachable.
+- **A full review first, then delta reviews.** Each of the two reviews starts
+  with one full review of the PR. A delta review covers the commits added
+  since that review's last run. It runs in a fresh, isolated session, as every
+  review does, and is given the delta diff, a clean checkout of the new head
+  and that review's own earlier findings. It answers two questions: is each
+  earlier P0 or P1 resolved, and do the new commits themselves introduce a P0
+  or P1? Open-ended review ends with the full review: in a delta review a new
+  finding must cite a line the delta changes. Remember that `-` lines in a
   delta diff come from the prior reviewed head, not the target branch; verify
   target-branch behaviour against the full pinned diff from the merge base
   before claiming a regression against the target branch.
-- If a P0 or P1 is still open after the delta review, stop. Do not start a
-  third round. Make the affected path unreachable and merge the rest, split
-  the PR, or hand the finding and both attempts to a maintainer to decide.
-  Record the choice under **Reviews**.
-- **Reviews follow the PR's own changes, not the position of `main`.** Once a
-  review has started, add commits; do not rebase, squash or amend the branch.
-  A change to `main`, to the merge base or to the target branch's head does
-  not call for another review. To resolve a conflict, merge `main` into the
-  branch. A merge that resolves no conflict needs no review. When it resolves
-  conflicts, one of the two reviewers checks the resolution alone, from
-  `git show --remerge-diff <merge commit>`, as a delta review. The earlier
-  verdicts stand.
-- If a branch is rewritten after review all the same, compare it with
+- **Fix rounds are not counted.** While a P0 or P1 remains, fix it and run
+  another delta review. No number of rounds lets a PR merge over an open P0
+  or P1. Fix only P0 and P1 findings, so that each delta stays small. Making
+  the path unreachable, as defined above, is a fix too, and its commits are
+  reviewed like any other delta.
+- **Both reviews cover every commit on the branch**, apart from merges of
+  `main` that resolved no conflict. A fix commit gets a delta review from each
+  of the two reviews, whichever of them raised the finding. Two kinds of delta
+  need only one of the two reviewers, a deliberate choice for speed: the
+  resolution of a merge conflict, and the changed or new commits after a
+  rewrite. The next two rules set them out.
+- **Reviews follow the PR's own changes, not the position of `main`.** A
+  change to `main`, to the merge base or to the target branch's head does not
+  call for another review. Once a review has started, add commits; do not
+  rebase, squash or amend the branch. To take in `main`, merge it into the
+  branch locally and push, so that the push hook checks the result. GitHub's
+  **Update branch** button skips the hooks. A merge that resolved no conflict
+  needs no review, and the verdicts and the thermo-nuclear evidence stand:
+  `git show --remerge-diff <merge commit>` prints no diff for such a merge.
+  When a merge resolved conflicts, one of the two reviewers checks the
+  resolution alone, from that command's output, as a delta review.
+- **A rewrite after review** is required in one case and is otherwise a
+  mistake. The case: content this repository must not hold, listed under P1
+  above, is removed from the branch's history by rewriting the branch. This
+  overrides the rule against rebasing, squashing and amending. After any
+  rewrite, compare the branch with
   `git range-diff <old-base>..<old-head> <new-base>..<new-head>`. Commits it
   pairs as equal (`=`) keep their verdicts. One of the two reviewers reviews
   the commits it shows as changed or new, as a delta review. Only a rewrite
   that `git range-diff` cannot pair needs full reviews again. Record the
-  comparison under **Reviews**.
+  comparison under **Reviews**, and never quote the removed content there or
+  in review material.
 - Before merging, confirm both clear verdicts cover every commit on the
-  branch, apart from merges of `main` that resolved no conflict, and follow
-  [Merging](#merging).
+  branch as these rules set out, and follow [Merging](#merging).
 
 ### Optional review helper
 
@@ -404,6 +452,14 @@ incremental runs. Its receipts apply to its own incremental mode. The helper's
 fixed Opus and Sol pairing does not count towards Neon's rotation share, so use
 other methods to keep the rotation even.
 
+The helper differs from the rules above in two ways. Its `--since` mode
+refuses a branch whose merge base has moved, which a merge of `main` causes,
+so run a delta review after such a merge by another read-only method. Its
+prompt asks for critical, high, medium and low findings, which are P0 to P3,
+and does not state the reachability rule. Verify each critical or high
+finding it reports against the definitions above, and refute under
+**Reviews** one that they rate lower.
+
 ### Exceptions
 
 - **Release Please.** Its pull requests and the release workflow's automated
@@ -424,45 +480,76 @@ that tests every merge against the latest `main` first. This repository
 deliberately does not follow it, and accepts a small chance that two merges
 race and turn `main` red as the price of speed.
 
-- **Presubmit.** The presubmit checks are the required checks listed in the
-  `main` ruleset. A pull request should be green on its own: it merges when
-  both reviews are clear and presubmit passes on its head. Do not update a
-  branch only to re-run presubmit against the latest `main`, and do not wait
-  for other pull requests. A check that failed, was cancelled, timed out or
-  did not run has not passed. Read each check's conclusion: `gh pr checks`
-  exits 0 when a check was cancelled.
-- **Presubmit stays fast.** Each presubmit check should finish within about
-  ten minutes and run only what the changed paths need. When one grows past
-  that, move its slowest step to postsubmit; do not raise its timeout. The
-  first presubmit check is `iOS gate` ([workflow](.github/workflows/ios.yml)):
-  the iOS layout and documentation checks, the mobile core's tests, the app
-  build and the Unit test plan. A project without a hosted presubmit check
-  relies on its push hook.
-- **Postsubmit.** The full suite runs on `main` after each merge and again
-  nightly, without holding up any merge. For the iOS app it adds the Smoke and
-  Acceptance UI test plans.
-- **Red `main`.** When a postsubmit run fails, its workflow opens or updates an
-  issue labelled `red-main` that names the failing run and the merges since
-  the last green run, and closes the issue when `main` is green again.
-  Whoever made the most recent of those merges is the build cop until someone
-  else takes the issue. The build cop's top priority is to fix forward with a
-  small follow-up pull request, or to revert the merge when a fix is not
-  quick: as a guide, not found within an hour. Other pull requests keep
-  merging meanwhile. One that touches the failing area should wait for the
-  fix.
-- **Before merging**, query `gh pr view` for `isDraft`, `mergeable` and
-  `mergeStateStatus`:
-  - `mergeable` must be `MERGEABLE`. If it is `UNKNOWN`, wait and re-query. A
+- **Green on its own.** A pull request merges when both reviews are clear and
+  its project checks have passed on its own head. Do not update a branch only
+  to re-run checks against the latest `main`, and do not wait for other pull
+  requests.
+- **Project checks.** The checks for every project a change touches must pass
+  before it merges. They come from three places.
+  - The pre-push hook runs the checks of each project it covers on the
+    author's machine ([`scripts/check-push.py`](scripts/check-push.py)), and
+    the author says in the pull request that they passed. For the desktop
+    app, the Framework and the API it is the only check of the code.
+  - A project the hook does not cover, such as the installer, is checked with
+    the commands under [Commands](#commands), which the author runs before
+    pushing.
+  - Presubmit is the hosted checks that run on the pull request. `iOS gate`,
+    `lockfiles` and `private terms` report on every pull request.
+    `Web app checks` reports when the web app or the API's OpenAPI document
+    changes.
+
+  A hosted check that failed, was cancelled or timed out, or that is still
+  pending, has not passed. Nor has one of the three that always report when it
+  is missing. Read each check's conclusion: `gh pr checks` exits 0 when a
+  check was cancelled.
+- **`iOS gate`** is the iOS app's presubmit check, in the
+  [`iOS app` workflow](.github/workflows/ios.yml). It reports on every pull
+  request and runs only what the changed paths need: the iOS layout and
+  documentation checks, the mobile core's tests and Tear models when the core
+  or the Rust it shares changes, and for a change to the app one build, the
+  Unit test plan, the launch smoke tests and a device build. It should finish
+  within about ten minutes. When it grows past that, move its slowest step to
+  postsubmit.
+- **Postsubmit exists for the iOS app only, for now.** The `iOS postsubmit`
+  workflow (`.github/workflows/ios-postsubmit.yml`) runs the full iOS suite
+  on `main` after each merge that touches the app or the Rust it shares, and
+  nightly, without holding up any merge. It repeats the gate's checks and
+  adds the Smoke and Acceptance UI test plans. Every other project keeps the
+  checks it has: its pre-push checks, the hosted checks above and the Tear
+  nightlies. None of them has a postsubmit run or a `red-main` issue yet.
+- **Red `main`.** When an `iOS postsubmit` run fails, it opens or updates one
+  issue labelled `red-main` that names the failed jobs and the merges since
+  the last green run, and the next green run closes the issue. The author of
+  the most recent of those merges is the build cop until someone else takes
+  the issue. The build cop's top priority is to fix forward with a small
+  follow-up pull request, or to revert the merge when a fix is not quick: as
+  a guide, not found within an hour. Other pull requests keep merging
+  meanwhile. One that touches the failing area should wait for the fix. A
+  break on `main` in a project without postsubmit is found by the next
+  pre-push check or by a person, and is fixed forward in the same way.
+- **Before merging:**
+  - Confirm that both clear verdicts, and the thermo-nuclear evidence where it
+    applies, cover every commit on the branch apart from merges of `main`
+    that resolved no conflict. A conflict resolution, and the changed or new
+    commits after a rewrite, need the verdict of one of the two reviewers.
+  - For a change to agent instructions, hooks, workflows, task runners or the
+    review helper, confirm that a maintainer's read is recorded in the pull
+    request.
+  - Query `gh pr view` for `isDraft`, `mergeable` and `mergeStateStatus`.
+    `mergeable` must be `MERGEABLE`. If it is `UNKNOWN`, wait and re-query. A
     `mergeStateStatus` of `DIRTY` runs no CI.
   - If `isDraft` is `true`, stop. Drafts wait for a maintainer read or
     unfinished work; run `gh pr ready` only when the reason for the draft is
     gone (any required maintainer read is recorded and the work is complete) or
     a person asks for it, and never swallow its errors.
   - Check `isDraft` again right before calling `gh pr merge` with
-    `--match-head-commit` set to the reviewed head.
-- Keep changes to agent instructions, hooks, workflows and task runners in
-  their own pull request. They wait for a maintainer to read them, and a
-  feature pull request should not wait with them.
+    `--match-head-commit` set to the pull request's current head. That head
+    is the last reviewed commit, or merges of `main` that resolved no
+    conflict on top of it. If any other commit follows the last reviewed
+    one, it is unreviewed: stop.
+- Keep changes to agent instructions, hooks, workflows, task runners and the
+  review helper in their own pull request. They wait for a maintainer to read
+  them, and a feature pull request should not wait with them.
 
 ## Commands
 
