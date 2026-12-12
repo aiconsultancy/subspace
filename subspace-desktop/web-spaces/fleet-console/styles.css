@@ -345,3 +345,17 @@ button.tile:hover { border-color: var(--accent); }
 [data-universe]:not([data-universe="space"]) .tier .pl { display: none; }
 [data-universe]:not([data-universe="space"]) .tier { min-height: 28px; }
 [data-universe]:not([data-universe="space"]) .ihead .eyebrow:empty { display: none; }
+/* Movies and Business boards scroll under the hints and the tier stack: the hints sit at the foot of the stage,
+   clear of the slates and headers, and the tier stack gets a backdrop of its own. */
+[data-universe]:not([data-universe="space"]) .hint { top: auto; bottom: 22px; }
+[data-universe]:not([data-universe="space"]) .depth { background: color-mix(in srgb, var(--pane) 90%, transparent); border: 1px solid var(--hair); border-radius: 8px; padding: 4px 10px; backdrop-filter: blur(6px); }
+/* A ship row's crew on a board, one mark per member: film frames in Movies, segments in Business. */
+.crewbar { display: inline-flex; gap: 2px; flex: none; }
+.crewbar i { width: 7px; height: 10px; border-radius: 1px; box-sizing: border-box; border: 1px solid var(--tone, var(--hair)); }
+.crewbar i.s-running { background: var(--tone); }
+.crewbar i.s-idle { background: var(--line); border-color: var(--line); }
+[data-universe="business"] .crewbar { gap: 3px; }
+[data-universe="business"] .crewbar i { width: 11px; height: 6px; border-radius: 2px; }
+/* Business: who needs a look, with an even orange border. */
+.sec.look { border: 1px solid var(--orange); border-radius: 8px; padding: 10px 12px; }
+.sec.look h3 { color: var(--orange); }
