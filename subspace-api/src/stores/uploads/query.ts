@@ -36,7 +36,8 @@ export const uploadPurgeEligible = (table: UploadTable, expiration: Date, pendin
 export const originalAttachment = (table: UploadTable, upload: NewUpload) => ({
   where: and(
     eq(table.organisationId, upload.organisationId),
-    eq(table.issueId, upload.issueId),
+    upload.issueId === null ? isNull(table.issueId) : eq(table.issueId, upload.issueId),
+    upload.projectId === null ? isNull(table.projectId) : eq(table.projectId, upload.projectId),
     eq(table.kind, upload.kind),
     eq(table.uploadedById, upload.uploadedById),
     eq(table.fileName, upload.fileName),

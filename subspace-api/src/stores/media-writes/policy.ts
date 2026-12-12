@@ -2,7 +2,7 @@ import { Effect } from "effect";
 import type { Member } from "../../identity";
 import { problem } from "../../problems";
 import type { UploadRow } from "../media-reads/contract";
-import type { MediaKind, MediaWriteOps, ReservedFile, UploadScope } from "./contract";
+import type { MediaKind, MediaWriteOps, NewUpload, ReservedFile, UploadScope } from "./contract";
 
 /** The issue the member may write, with its project. Call it inside the caller's write transaction. */
 function writableIssue(ops: MediaWriteOps, member: Member, reference: string) {
@@ -31,11 +31,26 @@ export function reserveIssueMedia(
       return yield* Effect.fail(
         problem(409, "Unarchive the issue and project before uploading files."),
       );
-    const upload = {
+    const owner = { issueId: issue.id, projectId: null };
+    return yield* insertReserved(ops, member, owner, kind, file, reuseOriginal);
+  });
+}
+
+/** Registers the pending row of a file its owner's checks have already allowed. */
+export function insertReserved(
+  ops: MediaWriteOps,
+  member: Member,
+  owner: Pick<NewUpload, "issueId" | "projectId">,
+  kind: NewUpload["kind"],
+  file: ReservedFile,
+  reuseOriginal: boolean,
+) {
+  return Effect.gen(function* () {
+    const upload: NewUpload = {
       organisationId: member.organisationId,
       kind,
       uploadedById: member.id,
-      issueId: issue.id,
+      ...owner,
       fileName: file.name,
       contentType: file.contentType,
       sizeBytes: file.sizeBytes,
@@ -53,7 +68,10 @@ export function reserveIssueMedia(
   });
 }
 
-/** Publishes a reserved issue file. The row's own issue is re-checked, so the upload cannot outlive an archive. */
+/**
+ * Publishes a reserved issue file. The row's own issue is re-checked, so the upload cannot outlive
+ * an archive or a loss of access.
+ */
 export function publishIssueMedia(ops: MediaWriteOps, member: Member, row: UploadRow) {
   return Effect.gen(function* () {
     yield* ops.lockIssues(member.organisationId);

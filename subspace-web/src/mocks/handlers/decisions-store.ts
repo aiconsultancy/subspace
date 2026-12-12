@@ -7,7 +7,7 @@ import { everyone } from "@/mocks/fixtures/people.ts";
 import { projects } from "@/mocks/fixtures/projects.ts";
 import { decisions as seed } from "@/mocks/fixtures/decisions.ts";
 import {
-  initiativeAccess,
+  canEditProject,
   readableProjects,
   signedInPerson,
 } from "@/mocks/scope.ts";
@@ -52,15 +52,6 @@ export function projectOf(key: string): Project | undefined {
 /** Can the persona read decisions in this project? Archived projects count. */
 export function canReadKey(key: string) {
   return readableProjects().some((project) => project.key === key);
-}
-
-/** Can the persona change work (answer, log) in this project? */
-export function canEditProject(project: Project) {
-  if (project.initiativeId === null) return signedInPerson().isAdmin;
-
-  const access = initiativeAccess(project.initiativeId);
-
-  return access?.canEditWork === true;
 }
 
 /** Finds a decision by its UUID or identifier, ignoring case, if the persona can read it. */

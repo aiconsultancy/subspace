@@ -1,9 +1,7 @@
 import { Panel } from "@/components/patterns/Panel.tsx";
 import { useAttachments } from "@/integrations/issues/queries.ts";
 
-import { AttachmentDropZone } from "@/pages/issues/components/files/AttachmentDropZone.tsx";
-import { UploadList } from "@/pages/issues/components/files/UploadList.tsx";
-import { useAttachmentUploads } from "@/pages/issues/components/files/use-target-uploads.ts";
+import { FileDropArea } from "@/pages/issues/components/files/FileDropArea.tsx";
 
 import { AttachmentTiles } from "./AttachmentTiles.tsx";
 import { RemovedAttachments } from "./RemovedAttachments.tsx";
@@ -33,13 +31,6 @@ export function AttachmentsPanel({
   note,
 }: AttachmentsPanelProps) {
   const attachments = useAttachments(issueKey, true);
-
-  const { drop, ...uploads } = useAttachmentUploads(
-    issueKey,
-    canEdit,
-    pasteEnabled,
-  );
-
   const removal = useAttachmentRemoval(issueKey);
   const items = attachments.data ?? [];
 
@@ -50,13 +41,17 @@ export function AttachmentsPanel({
       title="Attachments"
       count={items.length > 0 ? String(items.length) : undefined}
     >
-      {/* Dropping files is a shortcut for "Add files", which the keyboard reaches. */}
-      <div
-        className="flex flex-col gap-3"
-        onDragEnter={drop.handleDragEnter}
-        onDragOver={drop.handleDragOver}
-        onDragLeave={drop.handleDragLeave}
-        onDrop={drop.handleDrop}
+      <FileDropArea
+        target={{ key: issueKey, kind: "attachment" }}
+        canEdit={canEdit}
+        pasteEnabled={pasteEnabled}
+        footer={
+          <RemovedAttachments
+            issueKey={issueKey}
+            busy={removal.busy}
+            onRestore={removal.handleRestore}
+          />
+        }
       >
         {items.length > 0 || (note !== undefined && note !== null) ? (
           <div className="flex flex-wrap items-center gap-x-3.5 gap-y-2.5">
@@ -79,26 +74,7 @@ export function AttachmentsPanel({
             {note}
           </div>
         ) : null}
-        {canEdit ? (
-          <>
-            <UploadList
-              label="Files being added"
-              entries={uploads.entries}
-              onDismiss={uploads.handleDismiss}
-              onRetry={uploads.handleRetry}
-            />
-            <AttachmentDropZone
-              dragging={drop.dragging}
-              onFiles={uploads.handleFiles}
-            />
-            <RemovedAttachments
-              issueKey={issueKey}
-              busy={removal.busy}
-              onRestore={removal.handleRestore}
-            />
-          </>
-        ) : null}
-      </div>
+      </FileDropArea>
     </Panel>
   );
 }

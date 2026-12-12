@@ -1,5 +1,14 @@
+import { fileUploadOptions } from "@/integrations/issues/api.ts";
+import { collectPages } from "@/lib/api/pages.ts";
+
 import type { ApiClient } from "@/lib/api/client.ts";
-import type { IssueCounts, ProjectProgress } from "./types.ts";
+import type { UploadProgress } from "@/lib/api/progress-fetch.ts";
+import type { CheckedFile } from "@/lib/files/attachment-rules.ts";
+import type {
+  IssueCounts,
+  ProjectAttachment,
+  ProjectProgress,
+} from "./types.ts";
 
 /** One project by key; 404 when it does not exist or is not readable. */
 export async function fetchProject(api: ApiClient, projectKey: string) {
@@ -45,4 +54,48 @@ export async function fetchProgress(
   );
 
   return progressFrom(groups);
+}
+
+/** A project's own files, newest first. */
+export async function fetchProjectAttachments(
+  api: ApiClient,
+  projectKey: string,
+): Promise<readonly ProjectAttachment[]> {
+  const { items } = await collectPages(async (page) =>
+    api.unwrap(
+      api.client.GET("/api/v1/projects/{reference}/attachments", {
+        params: { path: { reference: projectKey }, query: page },
+      }),
+    ),
+  );
+
+  return items;
+}
+
+/** Sends one file to the project, reporting its progress. */
+export async function uploadProjectAttachment(
+  api: ApiClient,
+  projectKey: string,
+  upload: CheckedFile,
+  onProgress?: UploadProgress,
+) {
+  return api.unwrap(
+    api.client.POST("/api/v1/projects/{reference}/attachments", {
+      ...fileUploadOptions(upload, onProgress),
+      params: { path: { reference: projectKey } },
+    }),
+  );
+}
+
+/** Deletes a project's file for good; false when it was already gone. */
+export async function deleteProjectAttachment(
+  api: ApiClient,
+  projectKey: string,
+  id: string,
+) {
+  return api.unwrap(
+    api.client.DELETE("/api/v1/projects/{reference}/attachments/{attachment}", {
+      params: { path: { reference: projectKey, attachment: id } },
+    }),
+  );
 }

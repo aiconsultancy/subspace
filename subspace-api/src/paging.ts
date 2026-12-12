@@ -67,10 +67,16 @@ export const cursorAfter = (filter: object, key: string) =>
 
 export type InboxCursorAnchor = { createdAt: Date; id: string };
 
+/** A sort key that puts earlier times first, with the ID as the tie-breaker. */
+export const ascendingTimeKey = (createdAt: Date, id: string) => `${createdAt.toISOString()}:${id}`;
+
+/** A sort key that puts later times first: the milliseconds left to the latest safe integer, then the ID. */
+export const descendingTimeKey = (createdAt: Date, id: string) =>
+  `${String(Number.MAX_SAFE_INTEGER - createdAt.valueOf()).padStart(16, "0")}:${id}`;
+
 // Keep the millisecond sort key and UUID tie-breaker used by existing inbox cursors.
 export function encodeInboxCursor(filter: object, { createdAt, id }: InboxCursorAnchor) {
-  const time = String(Number.MAX_SAFE_INTEGER - createdAt.valueOf()).padStart(16, "0");
-  return cursorAfter(filter, `${time}:${id}`);
+  return cursorAfter(filter, descendingTimeKey(createdAt, id));
 }
 
 export function readInboxCursor(filter: object, cursor?: string) {

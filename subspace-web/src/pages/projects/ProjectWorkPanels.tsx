@@ -1,4 +1,5 @@
 import { DocumentsPanel } from "./components/DocumentsPanel.tsx";
+import { ProjectAttachmentsPanel } from "./components/ProjectAttachmentsPanel.tsx";
 import { ProjectRepositories } from "./components/ProjectRepositories.tsx";
 import { TrackersPanel } from "./components/TrackersPanel.tsx";
 
@@ -38,6 +39,10 @@ export function ProjectWorkPanels({
         onRetry={() => {
           void overview.documents.refetch();
         }}
+      />
+      <ProjectAttachmentsPanel
+        projectKey={project.key}
+        canEdit={overview.canEditWork}
       />
     </>
   );

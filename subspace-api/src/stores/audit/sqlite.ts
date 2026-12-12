@@ -10,10 +10,12 @@ import { sqliteWorkReferenceStore } from "../work-references/sqlite";
 import { auditInput, type AuditActor, type AuditFields, type AuditStore } from "./contract";
 import { auditSelection } from "./query";
 
-type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
-
 /** Records one explicitly audited action in the caller's SQLite transaction. */
-export function recordAuditSqlite(tx: SqliteTransaction, actor: AuditActor, fields: AuditFields) {
+export function recordAuditSqlite(
+  tx: Pick<SqliteDatabase, "insert">,
+  actor: AuditActor,
+  fields: AuditFields,
+) {
   return tx.insert(auditLogs).values(auditInput(actor, fields));
 }
 

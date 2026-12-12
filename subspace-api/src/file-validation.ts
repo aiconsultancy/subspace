@@ -7,6 +7,8 @@ export const pdf = "application/pdf";
 
 export const imageTypes = ["image/png", "image/jpeg", "image/gif", "image/webp"] as const;
 export const fileTypes = ["text/plain", "text/markdown", pdf, word, excel, slides] as const;
+/** The types an issue's or a project's files may have: documents and images. */
+export const issueFileTypes = [...fileTypes, ...imageTypes] as const;
 export const chatTypes = [
   ...imageTypes,
   "text/plain",

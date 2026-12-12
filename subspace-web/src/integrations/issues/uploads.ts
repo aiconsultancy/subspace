@@ -11,18 +11,12 @@ import { useSyncExternalStore } from "react";
 import { useServices } from "@/app/services-context.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 
-import { uploadAttachment, uploadIssueEvidenceImage } from "./api.ts";
-import {
-  evidenceImageWasRemoved,
-  refreshIssueEvidence,
-  updateIssueEvidence,
-} from "./evidence-cache.ts";
-import { issueKeys } from "./keys.ts";
+import { destinationFor } from "./upload-destinations.ts";
 
-import type { IssueEvidence, IssueUploadTarget } from "./types.ts";
+import type { IssueUploadTarget } from "./types.ts";
+import type { UploadDestination } from "./upload-destinations.ts";
 import type { Services } from "@/app/services.ts";
 import type { ApiError, ApiErrorKind } from "@/lib/api/errors.ts";
-import type { UploadProgress } from "@/lib/api/progress-fetch.ts";
 import type { CheckedFile } from "@/lib/files/attachment-rules.ts";
 
 export type IssueUpload = {
@@ -65,52 +59,6 @@ interface QueuedFile {
   readonly file: CheckedFile;
 }
 
-interface UploadDestination<Result> {
-  readonly upload: (
-    file: CheckedFile,
-    progress: UploadProgress,
-  ) => Promise<Result>;
-  readonly settle: (result: Result) => void | Promise<void>;
-}
-
-type EvidenceTarget = Extract<IssueUploadTarget, { kind: "evidence" }>;
-
-function evidenceDestination(
-  services: Services,
-  { key, evidenceId }: EvidenceTarget,
-): UploadDestination<IssueEvidence["media"][number]> {
-  const { api, queryClient } = services;
-
-  return {
-    upload: async (file, progress) =>
-      uploadIssueEvidenceImage(api, key, evidenceId, file, progress),
-    settle: (image) => {
-      // A newer list read may already have seen this image and its removal.
-      if (!evidenceImageWasRemoved(queryClient, key, image.id))
-        updateIssueEvidence(services, key, (entries) =>
-          entries.map((entry) =>
-            entry.id === evidenceId &&
-            !entry.media.some(({ id }) => id === image.id)
-              ? { ...entry, media: [...entry.media, image] }
-              : entry,
-          ),
-        );
-
-      // The queue can clear progress while the list refreshes.
-      void refreshIssueEvidence(queryClient, key);
-    },
-  };
-}
-
-function attachmentDestination({ api, queryClient }: Services, key: string) {
-  return {
-    upload: async (file: CheckedFile, progress: UploadProgress) =>
-      uploadAttachment(api, key, file, progress),
-    settle: async () =>
-      queryClient.invalidateQueries({ queryKey: issueKeys.attachments(key) }),
-  };
-}
-
 let lastId = 0;
 
 /** A new id for a file on its way to an issue, unique in the page. */
@@ -130,10 +78,13 @@ const retryable: ReadonlySet<ApiErrorKind> = new Set([
   "unknown",
 ]);
 
+/** One upload list per target: its kind, its issue or project, and its evidence entry if any. */
 function targetKey(target: IssueUploadTarget) {
-  return JSON.stringify(
-    target.kind === "evidence" ? [target.key, target.evidenceId] : [target.key],
-  );
+  return JSON.stringify([
+    target.kind,
+    target.key,
+    target.kind === "evidence" ? target.evidenceId : null,
+  ]);
 }
 
 function sending(file: CheckedFile, id: number, percent = 0): IssueUpload {
@@ -180,23 +131,23 @@ function createIssueUploads(services: Services) {
     update(key, (list) => list.filter((entry) => entry.id !== id));
   };
 
-  const transmit = async <Result>(
+  const transmit = async (
     id: number,
     { target, file }: QueuedFile,
-    destination: UploadDestination<Result>,
+    destination: UploadDestination,
   ) => {
     if (!files.has(id)) return;
 
     const key = targetKey(target);
 
     try {
-      const result = await destination.upload(file, (sent, total) => {
+      const settle = await destination(file, (sent, total) => {
         replace(key, id, sending(file, id, Math.round((sent / total) * 100)));
       });
 
       if (!files.has(id)) return;
 
-      await destination.settle(result);
+      await settle();
       dismiss(key, id);
     } catch (error_) {
       const error = toApiError(error_);
@@ -216,11 +167,7 @@ function createIssueUploads(services: Services) {
   };
 
   const start = (id: number, queued: QueuedFile) => {
-    const { target } = queued;
-
-    if (target.kind === "evidence")
-      void transmit(id, queued, evidenceDestination(services, target));
-    else void transmit(id, queued, attachmentDestination(services, target.key));
+    void transmit(id, queued, destinationFor(services, queued.target));
   };
 
   const uploads: IssueUploads = {

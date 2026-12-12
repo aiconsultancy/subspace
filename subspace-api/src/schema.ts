@@ -1103,13 +1103,15 @@ export const uploads = pgTable(
     id: id(),
     organisationId: organisationId(),
     issueId: uuid("issue_id"),
+    /** The project a `project` upload belongs to. Every other kind has none. */
+    projectId: uuid("project_id"),
     /** The evidence entry an `evidence` upload belongs to. Every other kind has none. */
     evidenceId: uuid("evidence_id"),
     sourceIssueId: uuid("source_issue_id"),
     chatSourceVerified: boolean("chat_source_verified").notNull().default(false),
     clientId: uuid("client_id"),
     uploadedById: uuid("uploaded_by_id").notNull(),
-    kind: text({ enum: ["chat", "image", "file", "evidence"] }).notNull(),
+    kind: text({ enum: ["chat", "image", "file", "evidence", "project"] }).notNull(),
     state: text({ enum: ["pending", "ready", "removed", "deleted"] })
       .notNull()
       .default("pending"),
@@ -1125,6 +1127,7 @@ export const uploads = pgTable(
     unique().on(table.organisationId, table.clientId),
     index().on(table.organisationId, table.issueId, table.kind),
     index().on(table.organisationId, table.evidenceId),
+    index().on(table.organisationId, table.projectId, table.state),
     foreignKey({
       columns: [table.organisationId, table.issueId],
       foreignColumns: [issues.organisationId, issues.id],
@@ -1138,17 +1141,23 @@ export const uploads = pgTable(
       foreignColumns: [issues.organisationId, issues.id],
     }),
     foreignKey({
+      columns: [table.organisationId, table.projectId],
+      foreignColumns: [projects.organisationId, projects.id],
+    }),
+    foreignKey({
       columns: [table.organisationId, table.uploadedById],
       foreignColumns: [users.organisationId, users.id],
     }),
     check(
       "upload_ownership",
       sql`(
-    (${table.kind} = 'chat' and ${table.issueId} is null and ${table.clientId} is not null and ${table.expiresAt} is not null and ${table.evidenceId} is null)
+    (${table.kind} = 'chat' and ${table.issueId} is null and ${table.projectId} is null and ${table.clientId} is not null and ${table.expiresAt} is not null and ${table.evidenceId} is null)
     or
-    (${table.kind} in ('image', 'file') and ${table.issueId} is not null and ${table.clientId} is null and ${table.expiresAt} is null and ${table.evidenceId} is null)
+    (${table.kind} in ('image', 'file') and ${table.issueId} is not null and ${table.projectId} is null and ${table.clientId} is null and ${table.expiresAt} is null and ${table.evidenceId} is null)
     or
-    (${table.kind} = 'evidence' and ${table.issueId} is not null and ${table.evidenceId} is not null and ${table.clientId} is null and ${table.expiresAt} is null)
+    (${table.kind} = 'project' and ${table.issueId} is null and ${table.projectId} is not null and ${table.clientId} is null and ${table.expiresAt} is null and ${table.evidenceId} is null)
+    or
+    (${table.kind} = 'evidence' and ${table.issueId} is not null and ${table.projectId} is null and ${table.evidenceId} is not null and ${table.clientId} is null and ${table.expiresAt} is null)
   )`,
     ),
     check("upload_size", sql`${table.sizeBytes} between 1 and 25000000`),

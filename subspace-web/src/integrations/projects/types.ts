@@ -18,3 +18,6 @@ export interface ProjectProgress {
   readonly done: number;
   readonly total: number;
 }
+
+/** A file attached to a project rather than one of its issues. */
+export type ProjectAttachment = components["schemas"]["ProjectAttachment"];

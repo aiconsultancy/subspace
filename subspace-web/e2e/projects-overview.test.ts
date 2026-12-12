@@ -86,3 +86,42 @@ test.describe("the document viewer by keyboard", () => {
     await expect(page).toHaveTitle("Platform API architecture · Subspace");
   });
 });
+
+test.describe("a project's files", () => {
+  test("adds a picked file, opens it, copies its reference and deletes it", async ({
+    page,
+    context,
+  }) => {
+    await context.grantPermissions(["clipboard-write"]);
+    await page.goto(overview);
+
+    const panel = page.getByRole("region", { name: /^Files/u });
+
+    await panel.getByLabel("Add files").setInputFiles([
+      {
+        name: "plan.md",
+        mimeType: "text/markdown",
+        buffer: Buffer.from("# Delivery plan\n"),
+      },
+    ]);
+
+    const tile = panel.getByRole("button", { name: /^plan\.md/u });
+
+    await expect(tile).toBeVisible();
+    await expectNoViolations(page);
+
+    await tile.click();
+    await expect(page.getByRole("dialog")).toContainText("Delivery plan");
+    await page.keyboard.press("Escape");
+
+    await panel
+      .getByRole("button", { name: "Copy reference for plan.md" })
+      .click();
+    await expect(page.getByText("Reference for plan.md copied.")).toBeVisible();
+
+    await panel.getByRole("button", { name: "Delete plan.md" }).click();
+    await page.getByRole("button", { name: "Delete file" }).click();
+    await expect(page.getByText("plan.md deleted.")).toBeVisible();
+    await expect(tile).toHaveCount(0);
+  });
+});
