@@ -63,8 +63,7 @@ fn evidence_writes_require_an_issue_uuid_before_sending() {
 #[test]
 fn evidence_upload_accepts_exactly_ten_mib_and_refuses_one_byte_more() {
     const LIMIT: usize = 10 * 1024 * 1024;
-    let mut bytes = png_bytes();
-    bytes.resize(LIMIT, 0);
+    let bytes = png_at_size(LIMIT);
     let declaration = ImageDeclaration::new("Fixture.png", "image/png", &bytes).unwrap();
     let sha256 = declaration.sha256.clone();
     let mock = Mock::new(move |_| {
@@ -82,7 +81,7 @@ fn evidence_upload_accepts_exactly_ten_mib_and_refuses_one_byte_more() {
         .upload_issue_evidence_image(ISSUE, "entry", &declaration, &bytes)
         .unwrap();
     assert_eq!(image.size_bytes, LIMIT as i64);
-    bytes.push(0);
+    let bytes = png_at_size(LIMIT + 1);
     assert!(ImageDeclaration::new("Fixture.png", "image/png", &bytes).is_err());
     assert_eq!(
         api.upload_issue_evidence_image(ISSUE, "entry", &declaration, &bytes)
@@ -90,6 +89,31 @@ fn evidence_upload_accepts_exactly_ten_mib_and_refuses_one_byte_more() {
         Some(Error::InvalidRequest)
     );
     assert_eq!(mock.requests().len(), 1);
+}
+
+fn png_at_size(size: usize) -> Vec<u8> {
+    let mut png = png_bytes();
+    let end = png.split_off(png.len() - 12);
+    let data_size = u32::try_from(size - png.len() - 12 - end.len()).unwrap();
+    png.extend(data_size.to_be_bytes());
+    let chunk = png.len();
+    png.extend(b"prVt");
+    png.resize(size - 4 - end.len(), 0);
+    png.extend(png_crc(&png[chunk..]).to_be_bytes());
+    png.extend(end);
+    png
+}
+
+fn png_crc(bytes: &[u8]) -> u32 {
+    const POLYNOMIAL: u32 = 0xedb8_8320;
+    let mut crc = u32::MAX;
+    for &byte in bytes {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (POLYNOMIAL * (crc & 1));
+        }
+    }
+    !crc
 }
 
 fn png_bytes() -> Vec<u8> {

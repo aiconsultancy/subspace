@@ -21,7 +21,7 @@ pub(super) struct IssueEvidenceWrites {
     pub(super) dialog: Option<IssueEvidenceDialog>,
     pub(super) add_focus: FocusHandle,
     pub(super) uploads: IssueEvidenceUploads,
-    available: bool,
+    pub(super) available: bool,
     visit: Arc<AtomicBool>,
 }
 
@@ -37,10 +37,19 @@ impl IssueEvidenceWrites {
     }
 
     pub(super) fn leave_issue(&mut self) {
+        self.retire_visit();
+        self.uploads.pause();
+    }
+
+    pub(super) fn issue_missing(&mut self, issue: &str) {
+        self.retire_visit();
+        self.uploads.drop_issue(issue);
+    }
+
+    fn retire_visit(&mut self) {
         self.dialog = None;
         self.visit.store(false, Ordering::Release);
         self.visit = Arc::new(AtomicBool::new(true));
-        self.uploads.pause();
     }
 
     #[cfg(test)]
@@ -147,6 +156,9 @@ impl Issues {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.can_edit_issue() {
+            return;
+        }
         let state = &mut self.issue_evidence;
         let read = &self.issue_view.issue_evidence;
         if state.pending.is_some() || read.notice != EvidenceNotice::None {
@@ -272,9 +284,7 @@ impl Issues {
             .as_ref()
             .is_some_and(|dialog| dialog.phase != Submission::Saving)
         {
-            let focus =
-                (!self.issue_evidence.writes.available).then(|| self.issue_evidence.focus.clone());
-            self.close_issue_evidence_dialog(focus, window, cx);
+            self.close_issue_evidence_dialog(None, window, cx);
         }
     }
 
@@ -285,7 +295,23 @@ impl Issues {
         cx: &mut Context<Self>,
     ) {
         if let Some(dialog) = self.issue_evidence.writes.dialog.take() {
-            window.focus(focus.as_ref().unwrap_or(&dialog.opener), cx);
+            let focus = focus.unwrap_or_else(|| match dialog.form.entry() {
+                Some(id)
+                    if dialog.phase == Submission::Unavailable
+                        || !self
+                            .issue_evidence_entry(id)
+                            .is_some_and(|entry| self.can_edit_issue_evidence(entry)) =>
+                {
+                    self.issue_evidence_focus_after_removal(id, None)
+                }
+                None if dialog.phase == Submission::Unavailable
+                    || !self.can_add_issue_evidence() =>
+                {
+                    self.issue_evidence.focus.clone()
+                }
+                _ => dialog.opener,
+            });
+            window.focus(&focus, cx);
             cx.notify();
         }
     }

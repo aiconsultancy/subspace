@@ -74,11 +74,11 @@ impl Issues {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(dialog) = &mut self.issue_evidence.writes.dialog {
+            dialog.phase = Submission::Ready;
+        }
         let Outcome::Done(result) = outcome else {
-            if let Some(dialog) = &mut self.issue_evidence.writes.dialog {
-                dialog.phase = Submission::Ready;
-                cx.notify();
-            }
+            cx.notify();
             return;
         };
         match (write.removal(), result) {
@@ -93,11 +93,7 @@ impl Issues {
                 self.apply_issue_evidence_entry(saved, cx);
                 self.finish_issue_evidence_save(scope, &id, window, cx);
             }
-            (_, Err(Error::Unsupported)) => {
-                self.mark_issue_evidence_writes_unavailable();
-                cx.notify();
-            }
-            (_, Err(error)) => self.issue_evidence_write_failed(write, error, cx),
+            (_, Err(error)) => self.issue_evidence_write_failed(&scope.issue, write, error, cx),
         }
         self.send_next_issue_evidence_screenshot(cx);
     }
@@ -145,10 +141,22 @@ impl Issues {
 
     fn issue_evidence_write_failed(
         &mut self,
+        issue: &str,
         write: &IssueEvidenceWrite,
         error: Error,
         cx: &mut Context<Self>,
     ) {
+        if matches!(
+            (write, error),
+            (IssueEvidenceWrite::Add(_), Error::NotFound)
+        ) {
+            self.issue_evidence.writes.uploads.drop_issue(issue);
+        }
+        if error == Error::Unsupported || !self.issue_evidence.writes.available {
+            self.mark_issue_evidence_writes_unavailable();
+            cx.notify();
+            return;
+        }
         let Some(dialog) = &mut self.issue_evidence.writes.dialog else {
             return;
         };
@@ -162,15 +170,13 @@ impl Issues {
                 dialog.notice = Some("This evidence changed. Loading the latest version…".into());
                 true
             }
-            (IssueEvidenceWrite::Add(_), Error::Network) => {
-                dialog.phase = Submission::Ready;
+            (IssueEvidenceWrite::Add(_), Error::Network | Error::InvalidResponse) => {
                 dialog.notice = Some(
                     "The entry may have been saved. Check Evidence before saving again.".into(),
                 );
                 true
             }
             (_, error) => {
-                dialog.phase = Submission::Ready;
                 dialog.notice = Some(error.to_string());
                 false
             }
@@ -184,13 +190,19 @@ impl Issues {
     pub(in crate::issue_evidence) fn mark_issue_evidence_writes_unavailable(&mut self) {
         self.issue_evidence.writes.available = false;
         self.issue_evidence.writes.uploads.pause_queued();
-        if let Some(dialog) = &mut self.issue_evidence.writes.dialog {
+        if let Some(dialog) = &mut self.issue_evidence.writes.dialog
+            && dialog.phase != Submission::Saving
+        {
             dialog.phase = Submission::Unavailable;
             dialog.notice = Some("This server does not accept evidence changes.".into());
         }
     }
 
-    fn issue_evidence_focus_after_removal(&self, id: &str, image: Option<&str>) -> FocusHandle {
+    pub(super) fn issue_evidence_focus_after_removal(
+        &self,
+        id: &str,
+        image: Option<&str>,
+    ) -> FocusHandle {
         let rows = self.issue_evidence_rows().unwrap_or_default();
         let mut after = rows.iter().skip_while(|row| row.data.id != id);
         let next_image = after.next().and_then(|row| {

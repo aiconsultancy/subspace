@@ -37,15 +37,18 @@ The desktop creates an entry before sending screenshots to its own multipart
 route. It accepts screenshots up to 10 MiB each and counts retained uploads
 towards the 12-screenshot entry limit. The current account scope can hold
 120 MiB across the open draft and retained upload rows, including rows from
-other issues. Failed and paused uploads offer Dismiss. Retry is available
-when the server and entry still allow writes. Editors can remove screenshots
-or confirm removal of the entry. The palette uses the same entry and
-screenshot actions.
+other issues. When the evidence API confirms an issue is unavailable, its
+upload rows are released from the budget. Failed and paused uploads offer
+Dismiss. Retry is available when the server and entry still allow writes.
+Editors can remove screenshots or confirm removal of the entry. The palette
+uses the same entry and screenshot actions.
 
 Edits validate the fields the person changed. Edits and entry removals include
 the version. On a conflict, the dialog keeps its draft and refreshes before
-allowing another save. An entry removed elsewhere is marked unavailable in
-the editor, and Evidence refreshes. If an Add reply is lost, the dialog keeps
+allowing another save. If the issue goes offline, use **Reload issue** in
+the dialog to reconnect and refresh the evidence while keeping the draft.
+An entry removed elsewhere is marked unavailable in the editor, and Evidence
+refreshes. If an Add reply is lost, the dialog keeps
 the draft, asks the person to check Evidence before saving again and refreshes
 the list.
 

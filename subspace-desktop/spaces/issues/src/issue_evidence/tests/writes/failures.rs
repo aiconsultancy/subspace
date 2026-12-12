@@ -5,7 +5,7 @@ use super::fixture::{EvidenceFixture, ISSUE, fixture};
 use super::{ADD, EDIT, SUBMIT, click, entry, fields, has_count, open, wait_for_evidence};
 use crate::{
     issue_evidence::dialog::Submission,
-    tests::{click_detail_control, has, offline::settle_board, press, render},
+    tests::{click_detail_control, has, label, offline::settle_board, press, render},
 };
 
 #[gpui_kit::test]
@@ -75,14 +75,40 @@ fn an_edit_problem_404_keeps_the_unavailable_dialog_and_refreshes_the_list(
             Some("This evidence entry is no longer available.")
         );
     });
+    click(cx, "issue-evidence-cancel");
+    cx.update(|window, cx| {
+        assert!(
+            board
+                .read(cx)
+                .issue_evidence
+                .writes
+                .add_focus
+                .is_focused(window)
+        );
+    });
 }
 
 #[gpui_kit::test]
 fn a_lost_add_reply_keeps_the_draft_and_checks_evidence(cx: &mut TestAppContext) {
-    let (api, _) = fixture(EvidenceFixture {
+    let response = EvidenceFixture {
         drop_add_reply: true,
         ..Default::default()
-    });
+    };
+    assert_eq!(uncertain_add_requests(cx, response), 1);
+}
+
+#[gpui_kit::test]
+fn a_malformed_created_reply_keeps_the_draft_and_checks_evidence(cx: &mut TestAppContext) {
+    let response = EvidenceFixture {
+        malformed_add_reply: true,
+        ..Default::default()
+    };
+    assert_eq!(uncertain_add_requests(cx, response), 1);
+}
+
+// qual:test_helper
+fn uncertain_add_requests(cx: &mut TestAppContext, response: EvidenceFixture) -> usize {
+    let (api, _) = fixture(response);
     let (board, cx) = open(&api, cx);
     wait_for_evidence(&board, cx);
     click_detail_control(&board, cx, ADD);
@@ -106,14 +132,95 @@ fn a_lost_add_reply_keeps_the_draft_and_checks_evidence(cx: &mut TestAppContext)
             "Playback"
         );
     });
-    let requests = api.mock.requests();
-    assert_eq!(
-        requests
+    api.mock
+        .requests()
+        .iter()
+        .filter(|request| request.method == "POST")
+        .count()
+}
+
+#[gpui_kit::test]
+fn an_offline_conflict_reloads_the_issue_and_keeps_the_draft(cx: &mut TestAppContext) {
+    const RELOAD: &str = "issue-evidence-reload-version";
+    let (api, state) = fixture(EvidenceFixture {
+        row: Some(entry("entry-a", "Saved title", &[], 0)),
+        conflict: true,
+        ..Default::default()
+    });
+    let (board, cx) = open(&api, cx);
+    wait_for_evidence(&board, cx);
+    click_detail_control(&board, cx, EDIT);
+    fields(&board, cx, "My changed title", "Keep this note.");
+    state.lock().unwrap().read_failed = true;
+    click(cx, SUBMIT);
+    assert_eq!(label(cx, RELOAD).as_deref(), Some("Retry refresh"));
+
+    state.lock().unwrap().issue_offline = true;
+    board.update(cx, |board, cx| board.reload_detail(cx));
+    settle_board(&board, cx, |board| board.issue_evidence_offline());
+    wait_for_evidence(&board, cx);
+    assert_eq!(label(cx, RELOAD).as_deref(), Some("Reload issue"));
+    let before = api.mock.requests().len();
+    {
+        let mut state = state.lock().unwrap();
+        state.issue_offline = false;
+        state.read_failed = false;
+    }
+    click(cx, RELOAD);
+    settle_board(&board, cx, |board| {
+        board
+            .issue_view
+            .snapshot
+            .as_ref()
+            .is_some_and(|issue| *issue.status() == IssueStatus::Loaded)
+            && board
+                .issue_evidence_entry("entry-a")
+                .is_some_and(|row| row.data.version == 2)
+    });
+    wait_for_evidence(&board, cx);
+    cx.update(|_, cx| {
+        let dialog = board
+            .read(cx)
+            .issue_evidence
+            .writes
+            .dialog
+            .as_ref()
+            .unwrap();
+        assert!(!dialog.blocked());
+        let draft = dialog.form.draft().unwrap();
+        assert_eq!(draft.title.read(cx).value().as_ref(), "My changed title");
+        assert_eq!(draft.note.read(cx).value().as_ref(), "Keep this note.");
+    });
+    assert!(
+        api.mock.requests()[before..]
             .iter()
-            .filter(|request| request.method == "POST")
-            .count(),
-        1
+            .any(|r| r.path == "/api/v1/issues/SUB-1")
     );
+    click(cx, SUBMIT);
+    has_count(&board, cx, 1);
+}
+
+#[gpui_kit::test]
+fn an_uppercase_issue_id_in_a_save_reply_updates_the_cached_row(cx: &mut TestAppContext) {
+    let (api, state) = fixture(EvidenceFixture {
+        uppercase_add_reply: true,
+        ..Default::default()
+    });
+    let (board, cx) = open(&api, cx);
+    wait_for_evidence(&board, cx);
+    click_detail_control(&board, cx, ADD);
+    fields(&board, cx, "Playback", "Fixture note");
+    state.lock().unwrap().read_failed = true;
+    click(cx, SUBMIT);
+    wait_for_evidence(&board, cx);
+    cx.update(|_, cx| {
+        let board = board.read(cx);
+        assert_eq!(
+            board.issue_evidence_entry("entry-a").unwrap().data.issue_id,
+            ISSUE
+        );
+        assert_eq!(board.issue_evidence.cache.write_sequence(ISSUE), 1);
+    });
 }
 
 #[gpui_kit::test]

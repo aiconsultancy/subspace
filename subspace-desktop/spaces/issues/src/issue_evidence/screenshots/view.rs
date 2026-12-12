@@ -147,7 +147,9 @@ fn upload_label(state: UploadState) -> String {
         UploadState::Failed(UploadFailure::Refused(code)) => {
             format!("The service refused this screenshot ({code}).")
         }
-        UploadState::Failed(UploadFailure::MissingEntry) => "This record is unavailable.".into(),
+        UploadState::Failed(UploadFailure::MissingIssue | UploadFailure::MissingEntry) => {
+            "This record is unavailable.".into()
+        }
         UploadState::Failed(UploadFailure::NoPermission) => {
             "You do not have permission to read this record.".into()
         }

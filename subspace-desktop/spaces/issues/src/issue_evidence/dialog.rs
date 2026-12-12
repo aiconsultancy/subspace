@@ -6,7 +6,6 @@ use gpui_kit::{
     ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
     Window,
     component::{Disableable as _, FocusTrapElement as _, input::Paste, v_flex},
-    prelude::FluentBuilder as _,
 };
 use subspace_framework::{
     dashboard::{
@@ -40,10 +39,12 @@ pub(crate) fn render(
     window: &mut Window,
     cx: &mut Context<Issues>,
 ) -> Option<AnyElement> {
-    if board.issue_evidence.writes.awaiting_conflict_refresh() && !board.evidence_pending() {
+    let offline = board.issue_evidence_offline();
+    let refreshing = board.evidence_pending();
+    let pending = board.issue_evidence.writes.dialog.as_ref()?;
+    if pending.phase == Submission::Conflict && !refreshing && board.can_edit_issue() {
         cx.defer_in(window, Issues::refresh_issue_evidence_conflict);
     }
-    let pending = board.issue_evidence.writes.dialog.as_ref()?;
     let title = pending.form.title();
     let frame = dialog::frame(tokens, DialogWidth::D600, title.clone())
         .id("issue-evidence-dialog")
@@ -71,25 +72,33 @@ pub(crate) fn render(
                 .children(pending.notice.as_ref().map(|notice| {
                     fields::field_error(tokens, "issue-evidence-save-notice", notice)
                 }))
-                .when(
-                    pending.phase == Submission::Conflict
-                        && !board.evidence_pending()
-                        && !board.issue_evidence_offline(),
-                    |body| {
-                        body.child(
-                            action_button(
-                                "issue-evidence-reload-version",
-                                Intent::Quiet,
-                                Some(IconName::RefreshCw),
-                                "Retry refresh",
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| this.read_issue_evidence(cx))),
-                        )
-                    },
+                .children(
+                    (pending.phase == Submission::Conflict && (offline || !refreshing))
+                        .then(|| conflict_retry(offline, cx)),
                 ),
         )
         .child(footer(pending, cx));
     Some(dialog::backdrop(tokens, frame))
+}
+
+fn conflict_retry(offline: bool, cx: &mut Context<Issues>) -> impl IntoElement {
+    action_button(
+        "issue-evidence-reload-version",
+        Intent::Quiet,
+        Some(IconName::RefreshCw),
+        if offline {
+            "Reload issue"
+        } else {
+            "Retry refresh"
+        },
+    )
+    .on_click(cx.listener(move |this, _, _, cx| {
+        if offline {
+            this.reload_detail(cx);
+        } else {
+            this.read_issue_evidence(cx);
+        }
+    }))
 }
 
 fn body(

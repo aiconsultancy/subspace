@@ -398,9 +398,13 @@ impl Issues {
                 self.issue_evidence.cache.endpoint = Endpoint::Unsupported;
                 (EvidenceNotice::None, false)
             }
-            Ok(IssueEvidenceRead::Missing | IssueEvidenceRead::UnmarkedNotFound) => {
+            Ok(read @ (IssueEvidenceRead::Missing | IssueEvidenceRead::UnmarkedNotFound)) => {
                 self.issue_evidence.cache.endpoint = Endpoint::Supported;
-                self.issue_evidence.writes.leave_issue();
+                if matches!(read, IssueEvidenceRead::Missing) {
+                    self.issue_evidence.writes.issue_missing(&key.issue);
+                } else {
+                    self.issue_evidence.writes.leave_issue();
+                }
                 (
                     EvidenceNotice::Missing,
                     self.issue_evidence.cache.remove(&key.issue).is_some(),

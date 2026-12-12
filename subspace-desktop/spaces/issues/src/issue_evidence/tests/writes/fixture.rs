@@ -6,8 +6,8 @@ use subspace_framework::client_test_support::Request;
 use super::super::{entry, page};
 use crate::tests::offline::{Offline, detail, offline_with_headers};
 
-pub(super) const ISSUE: &str = "00000000-0000-4000-8000-000000000001";
-pub(super) const PATH: &str = "/api/v1/issues/00000000-0000-4000-8000-000000000001/evidence";
+pub(super) const ISSUE: &str = "00000000-0000-4000-8000-00000000000a";
+pub(super) const PATH: &str = "/api/v1/issues/00000000-0000-4000-8000-00000000000a/evidence";
 pub(super) const PNG: &[u8] = &[
     137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0,
     0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99, 48, 78, 155, 9, 0, 2, 2, 1,
@@ -18,14 +18,19 @@ const SHA: &str = "812bceb7008dd353b8cdf5f6fd8e80fd582b114bcb7ee1b6dd05a529bc382
 #[derive(Default)]
 pub(super) struct EvidenceFixture {
     pub(super) row: Option<Value>,
+    pub(super) added_row: Option<Value>,
     pub(super) upload_refused: Option<u16>,
     pub(super) write_refused: Option<u16>,
     pub(super) read_failed: bool,
+    pub(super) issue_missing: bool,
+    pub(super) issue_offline: bool,
     pub(super) viewer: bool,
     pub(super) conflict: bool,
     pub(super) missing_removal: bool,
     pub(super) missing_edit: bool,
     pub(super) drop_add_reply: bool,
+    pub(super) malformed_add_reply: bool,
+    pub(super) uppercase_add_reply: bool,
 }
 
 impl EvidenceFixture {
@@ -35,19 +40,13 @@ impl EvidenceFixture {
         let evidence = path.starts_with(PATH);
         let body = || serde_json::from_str::<Value>(&r.body).unwrap();
         let reply = match (r.method.as_str(), route) {
+            ("GET", "") if self.issue_missing => (404, json!({"title":"Issue not found."})),
             ("GET", "") if self.read_failed => (503, json!({})),
-            ("GET", "") => (200, page(self.row.clone().into_iter().collect())),
-            ("POST", "") => {
-                if let Some(code) = self.write_refused {
-                    return Some((code, "{}".into()));
-                }
-                let body = body();
-                let mut row = entry("entry-a", body["title"].as_str().unwrap(), &[], 0);
-                row["issueId"] = json!(ISSUE);
-                row["note"] = body["note"].clone();
-                self.row = Some(row.clone());
-                (if self.drop_add_reply { 0 } else { 201 }, row)
-            }
+            ("GET", "") => (
+                200,
+                page(self.row.iter().chain(&self.added_row).cloned().collect()),
+            ),
+            ("POST", "") => return Some(self.add_entry(body())),
             ("PATCH", "/entry-a") => self.edit_entry(body()),
             ("POST", "/entry-a/images") => {
                 if let Some(status) = self.upload_refused {
@@ -66,6 +65,35 @@ impl EvidenceFixture {
             _ => return None,
         };
         Some((reply.0, reply.1.to_string()))
+    }
+
+    fn add_entry(&mut self, body: Value) -> (u16, String) {
+        if self.issue_missing {
+            return (404, json!({"title":"Issue not found."}).to_string());
+        }
+        if let Some(code) = self.write_refused {
+            return (code, "{}".into());
+        }
+        let id = if self.row.is_some() {
+            "entry-b"
+        } else {
+            "entry-a"
+        };
+        let mut row = entry(id, body["title"].as_str().unwrap(), &[], 0);
+        row["issueId"] = json!(ISSUE);
+        row["note"] = body["note"].clone();
+        if self.row.is_some() {
+            self.added_row = Some(row.clone());
+        } else {
+            self.row = Some(row.clone());
+        }
+        if self.uppercase_add_reply {
+            row["issueId"] = json!(ISSUE.to_uppercase());
+        }
+        if self.malformed_add_reply {
+            return (201, "{".into());
+        }
+        (if self.drop_add_reply { 0 } else { 201 }, row.to_string())
     }
 
     fn edit_entry(&mut self, body: Value) -> (u16, Value) {
@@ -113,6 +141,7 @@ impl EvidenceFixture {
 
     fn read_other(&self, path: &str) -> Option<(u16, Value)> {
         Some(match ("GET", path) {
+            ("GET", "/api/v1/issues/SUB-1") if self.issue_offline => (0, Value::Null),
             ("GET", "/api/v1/issues/SUB-1") => {
                 let mut issue = detail("1");
                 issue["id"] = json!(ISSUE);
@@ -179,7 +208,7 @@ pub(super) fn fixture_with(
             let (status, body) = remote.lock().unwrap().respond(r)?;
             after_reply(r);
             let mut headers = Vec::new();
-            if status == 404 && body.contains("Evidence not found") {
+            if status == 404 && body.contains("not found") {
                 headers.push(("Content-Type".into(), "application/problem+json".into()));
             }
             Some((status, headers, body))

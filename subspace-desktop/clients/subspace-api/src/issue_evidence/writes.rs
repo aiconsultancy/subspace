@@ -89,8 +89,8 @@ impl Client {
         request: impl FnOnce(&ureq::Agent, &str) -> ureq::RequestBuilder<ureq::typestate::WithBody>,
         body: Option<&impl Serialize>,
     ) -> Result<IssueEvidence, Error> {
-        let issue = Uuid::parse_str(issue).map_err(|_| Error::InvalidRequest)?;
-        let url = self.issue_evidence_url(issue, tail)?;
+        let issue_id = Uuid::parse_str(issue).map_err(|_| Error::InvalidRequest)?;
+        let url = self.issue_evidence_url(issue_id, tail)?;
         let body = body
             .map(serde_json::to_vec)
             .transpose()
@@ -103,14 +103,15 @@ impl Client {
             transport::READ_TIMEOUT,
         )
         .map_err(|_| Error::Network)?;
-        let saved: IssueEvidence = transport::read_json(check_write_response(response)?)?;
-        if Uuid::parse_str(&saved.issue_id).ok() != Some(issue)
+        let mut saved: IssueEvidence = transport::read_json(check_write_response(response)?)?;
+        if Uuid::parse_str(&saved.issue_id).ok() != Some(issue_id)
             || tail.first().is_some_and(|id| *id != saved.id)
             || saved.id.is_empty()
         {
             return Err(Error::InvalidResponse);
         }
         self.current()?;
+        issue.clone_into(&mut saved.issue_id);
         Ok(saved)
     }
 

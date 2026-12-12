@@ -19,7 +19,8 @@ const IMAGE_REFUSAL: &str =
     "Choose PNG, JPEG, GIF or WebP screenshots up to 10 MiB and 4,096 px per side.";
 const CAPACITY_REFUSAL: &str = "Keep at most 12 screenshots per evidence entry.";
 const BYTE_BUDGET_REFUSAL: &str = "Too many screenshots are waiting. Retry or dismiss some first.";
-const MAX_WAITING_SCREENSHOT_BYTES: usize = 120 * 1024 * 1024;
+const MAX_WAITING_SCREENSHOT_BYTES: usize =
+    MAX_ISSUE_EVIDENCE_IMAGES * MAX_ISSUE_EVIDENCE_IMAGE_BYTES;
 
 // qual:allow(coupling, oi) reason: "The evidence dialog owns native picker and clipboard intake and background preflight."
 impl Issues {
@@ -68,11 +69,8 @@ impl Issues {
     ) -> bool {
         let batch = clipboard_batch(
             item,
-            AttachmentBudget::new(
-                MAX_ISSUE_EVIDENCE_IMAGES,
-                MAX_ISSUE_EVIDENCE_IMAGES * MAX_ISSUE_EVIDENCE_IMAGE_BYTES,
-            )
-            .with_image_limit(MAX_ISSUE_EVIDENCE_IMAGE_BYTES),
+            AttachmentBudget::new(MAX_ISSUE_EVIDENCE_IMAGES, MAX_WAITING_SCREENSHOT_BYTES)
+                .with_image_limit(MAX_ISSUE_EVIDENCE_IMAGE_BYTES),
         );
         let handled = !batch.sources.is_empty() || batch.notice.is_some();
         if handled {
@@ -177,7 +175,9 @@ fn prepare(
                 budget.consume(image.file.bytes.len());
                 images.push(image);
             }
-            Some(_) => refusal = Some(BYTE_BUDGET_REFUSAL),
+            Some(_) => {
+                refusal.get_or_insert(BYTE_BUDGET_REFUSAL);
+            }
             None => {
                 refusal.get_or_insert(IMAGE_REFUSAL);
             }

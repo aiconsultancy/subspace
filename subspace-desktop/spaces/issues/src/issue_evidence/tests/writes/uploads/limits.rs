@@ -1,10 +1,14 @@
-use gpui_kit::TestAppContext;
+use gpui_kit::{Entity, TestAppContext, VisualTestContext};
+use subspace_api_client::issue_evidence::{
+    MAX_ISSUE_EVIDENCE_IMAGE_BYTES, MAX_ISSUE_EVIDENCE_IMAGES,
+};
 
 use super::super::{EDIT, entry, open_with_row};
 use super::{
     ADD, EvidenceFixture, ISSUE, PNG, SUBMIT, click, fields, fixture, has, has_count, open, paste,
-    pick_paths, settle_board, wait_for_evidence,
+    pick_paths, picker_paths, settle_board, wait_for_evidence,
 };
+use crate::{Issues, issue_evidence::EvidenceNotice};
 
 #[gpui_kit::test]
 fn unsupported_image_uploads_can_be_dismissed_without_a_request(cx: &mut TestAppContext) {
@@ -82,17 +86,9 @@ fn disabling_writes_leaves_an_upload_in_flight(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn screenshot_budget_includes_paused_uploads_from_another_issue(cx: &mut TestAppContext) {
-    const IMAGE_LIMIT: u64 = 10 * 1024 * 1024;
     let (_api, board, cx) = open_with_row(cx, entry("entry-a", "Saved title", &[], 0));
     let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("large.png");
-    std::fs::write(&path, PNG).unwrap();
-    std::fs::OpenOptions::new()
-        .write(true)
-        .open(&path)
-        .unwrap()
-        .set_len(IMAGE_LIMIT)
-        .unwrap();
+    let path = large_screenshot(directory.path());
     crate::tests::click_detail_control(&board, cx, EDIT);
     pick_paths(cx, vec![path.clone(); 11]);
     cx.update(|_, cx| {
@@ -114,21 +110,94 @@ fn screenshot_budget_includes_paused_uploads_from_another_issue(cx: &mut TestApp
     crate::tests::click_detail_control(&board, cx, ADD);
     pick_paths(cx, vec![path]);
     paste(cx);
+    assert_one_staged(
+        &board,
+        cx,
+        Some("Too many screenshots are waiting. Retry or dismiss some first."),
+    );
+    pick_paths(
+        cx,
+        picker_paths(directory.path(), MAX_ISSUE_EVIDENCE_IMAGES, false),
+    );
+    assert_one_staged(
+        &board,
+        cx,
+        Some("Keep at most 12 screenshots per evidence entry."),
+    );
+}
+
+#[gpui_kit::test]
+fn a_missing_issue_releases_failed_uploads_before_intake_on_another_issue(cx: &mut TestAppContext) {
+    let (api, state) = fixture(EvidenceFixture {
+        upload_refused: Some(503),
+        ..Default::default()
+    });
+    let (board, cx) = open(&api, cx);
+    wait_for_evidence(&board, cx);
+    crate::tests::click_detail_control(&board, cx, ADD);
+    fields(&board, cx, "Screenshots", "Fixture note");
+    let directory = tempfile::tempdir().unwrap();
+    let path = large_screenshot(directory.path());
+    pick_paths(cx, vec![path; MAX_ISSUE_EVIDENCE_IMAGES]);
+    click(cx, SUBMIT);
+    settle_board(&board, cx, |board| {
+        board.issue_evidence.writes.uploads.stopped(ISSUE).count() == MAX_ISSUE_EVIDENCE_IMAGES
+    });
+    wait_for_evidence(&board, cx);
+    assert!(has(cx, "issue-evidence-retry-upload:0"));
+
+    state.lock().unwrap().issue_missing = true;
+    board.update(cx, |board, cx| board.read_issue_evidence(cx));
+    settle_board(&board, cx, |board| {
+        board.issue_view.issue_evidence.notice == EvidenceNotice::Missing
+    });
     cx.update(|_, cx| {
-        let draft = board
+        assert_eq!(
+            board
+                .read(cx)
+                .issue_evidence
+                .writes
+                .uploads
+                .count(ISSUE, "entry-a"),
+            0
+        );
+    });
+    board.update(cx, |board, cx| board.open_detail("SUB-2".into(), cx));
+    settle_board(&board, cx, |board| board.issue_evidence_count().is_some());
+    wait_for_evidence(&board, cx);
+    crate::tests::click_detail_control(&board, cx, ADD);
+    paste(cx);
+    assert_one_staged(&board, cx, None);
+}
+
+// qual:test_helper
+fn assert_one_staged(board: &Entity<Issues>, cx: &mut VisualTestContext, refusal: Option<&str>) {
+    cx.update(|_, cx| {
+        let dialog = board
             .read(cx)
             .issue_evidence
             .writes
             .dialog
             .as_ref()
-            .unwrap()
-            .form
-            .draft()
             .unwrap();
+        let draft = dialog.form.draft().unwrap();
         assert_eq!(draft.screenshots.len(), 1);
-        assert_eq!(
-            draft.refusal.as_deref(),
-            Some("Too many screenshots are waiting. Retry or dismiss some first.")
-        );
+        assert_eq!(draft.refusal.as_deref(), refusal);
     });
+}
+
+fn large_screenshot(directory: &std::path::Path) -> std::path::PathBuf {
+    let limit = MAX_ISSUE_EVIDENCE_IMAGE_BYTES;
+    let (png, end) = PNG.split_at(PNG.len() - 12);
+    let data_size = u32::try_from(limit - PNG.len() - 12).unwrap();
+    let mut image = png.to_vec();
+    image.extend(data_size.to_be_bytes());
+    image.extend(b"prVt");
+    image.resize(limit - 4 - end.len(), 0);
+    // CRC-32 of prVt and the 10,485,679 zero bytes in this fixture's chunk.
+    image.extend(0xaa30_c367u32.to_be_bytes());
+    image.extend(end);
+    let path = directory.join("large.png");
+    std::fs::write(&path, image).unwrap();
+    path
 }

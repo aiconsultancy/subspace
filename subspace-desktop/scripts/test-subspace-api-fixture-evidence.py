@@ -5,12 +5,21 @@ import importlib.util
 from pathlib import Path
 from urllib.parse import urlencode
 import unittest
+import zlib
 
 SPEC = importlib.util.spec_from_file_location(
     'fixture_server_tests', Path(__file__).with_name('test-subspace-api-test-server.py'))
 SERVER = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(SERVER)
 FIXTURE = SERVER.FIXTURE
+
+
+def png_at_size(size):
+    png = FIXTURE.fixture_png()
+    data_size = size - len(png) - 12
+    chunk = b'prVt' + bytes(data_size)
+    return (png[:-12] + data_size.to_bytes(4, 'big') + chunk
+            + zlib.crc32(chunk).to_bytes(4, 'big') + png[-12:])
 
 
 class EvidenceTests(SERVER.FixtureCase):
@@ -90,10 +99,10 @@ class EvidenceTests(SERVER.FixtureCase):
         self.assertEqual(status, 201)
         route = f'{path}/{entry["id"]}/images'
         limit = 10 * 1024 * 1024
-        image = FIXTURE.fixture_png().ljust(limit, b'\x00')
+        image = png_at_size(limit)
         status, accepted = self.upload(route, 'limit.png', 'image/png', image)
         self.assertEqual((status, accepted['sizeBytes']), (201, limit))
-        self.assertEqual(self.upload(route, 'over.png', 'image/png', image + b'\x00')[0], 400)
+        self.assertEqual(self.upload(route, 'over.png', 'image/png', png_at_size(limit + 1))[0], 400)
 
 
 if __name__ == '__main__':

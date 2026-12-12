@@ -65,6 +65,10 @@ impl IssueEvidenceUploads {
             .retain(|row| row.issue != issue || row.entry != entry);
     }
 
+    pub(super) fn drop_issue(&mut self, issue: &str) {
+        self.rows.retain(|row| row.issue != issue);
+    }
+
     pub(super) fn pause(&mut self) {
         self.pause_matching(|state| matches!(state, UploadState::Queued | UploadState::Sending));
     }
@@ -127,6 +131,11 @@ impl Issues {
         screenshots: Vec<IssueEvidenceScreenshot>,
         cx: &mut Context<Self>,
     ) {
+        let state = if self.issue_evidence.writes.available {
+            UploadState::Queued
+        } else {
+            UploadState::Paused
+        };
         self.issue_evidence
             .writes
             .uploads
@@ -135,7 +144,7 @@ impl Issues {
                 issue: issue.into(),
                 entry: entry.into(),
                 screenshot,
-                state: UploadState::Queued,
+                state,
                 seen: None,
             }));
         self.send_next_issue_evidence_screenshot(cx);
@@ -226,6 +235,7 @@ impl Issues {
                 row.state = UploadState::Paused;
                 self.mark_issue_evidence_writes_unavailable();
             }
+            Err(UploadFailure::MissingIssue) => uploads.drop_issue(&issue),
             Err(error) => row.state = UploadState::Failed(error),
         }
         self.send_next_issue_evidence_screenshot(cx);

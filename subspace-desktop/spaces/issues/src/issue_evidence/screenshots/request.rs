@@ -15,6 +15,7 @@ pub(super) enum UploadFailure {
     Unsupported,
     AtCapacity,
     Refused(u16),
+    MissingIssue,
     MissingEntry,
     NoPermission,
     Failed(Error),
@@ -52,7 +53,10 @@ impl UploadRequest {
                         IssueEvidenceRead::Unsupported => {
                             return Ok(Outcome::Done(Err(UploadFailure::Unsupported)));
                         }
-                        IssueEvidenceRead::Missing | IssueEvidenceRead::UnmarkedNotFound => {
+                        IssueEvidenceRead::Missing => {
+                            return Ok(Outcome::Done(Err(UploadFailure::MissingIssue)));
+                        }
+                        IssueEvidenceRead::UnmarkedNotFound => {
                             return Ok(Outcome::Done(Err(UploadFailure::MissingEntry)));
                         }
                         IssueEvidenceRead::Entries(entries) => entries,
