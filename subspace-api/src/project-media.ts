@@ -196,11 +196,12 @@ function storeProjectAttachment(
   reference: string,
   file: { readonly name: string; readonly contentType: string },
   bytes: Buffer,
+  reuseOriginal: boolean,
 ) {
   return Effect.map(
     storeReservedFile(
       {
-        reserve: (reserved) => writes.reserveProject(member, reference, reserved),
+        reserve: (reserved) => writes.reserveProject(member, reference, reserved, reuseOriginal),
         publish: (row) => writes.publishProject(member, row),
         stateOf: writes.stateOf,
         discardPending: writes.discardPending,
@@ -210,7 +211,7 @@ function storeProjectAttachment(
       // Finish or release the reservation if the caller disconnects during the blob write.
       { settle: true },
     ),
-    // Publication checked that the project is active, so a new attachment can be deleted.
+    // Reservation and publication checked that the project is active, so the file can be deleted.
     (row) => projectAttachmentDto(row, member, "available"),
   );
 }
@@ -222,13 +223,16 @@ export const addProjectAttachmentWith = (
   file: UploadedFile,
 ) =>
   Effect.flatMap(uploadedBytes(file, issueFileTypes, maxIssueBytes), (bytes) =>
-    storeProjectAttachment(writes, member, reference, file, bytes),
+    storeProjectAttachment(writes, member, reference, file, bytes, false),
   );
 
 export const addProjectAttachment = (member: Member, reference: string, file: UploadedFile) =>
   withStores(({ writes }) => addProjectAttachmentWith(writes, member, reference, file));
 
-/** Adds a file an MCP client sent. The schema allows its type; its decoded size is checked here. */
+/**
+ * Adds a file an MCP client sent. The schema allows its type; its decoded size is checked here. A
+ * retry of the same file by the same member returns the file it already added.
+ */
 export const createProjectAttachmentWith = (
   writes: MediaWriteStore,
   member: Member,
@@ -240,7 +244,7 @@ export const createProjectAttachmentWith = (
     if (bytes.length > maxIssueBytes)
       return yield* Effect.fail(problem(400, "This file type or size is not supported."));
     const file = { name: input.fileName, contentType: input.contentType };
-    return yield* storeProjectAttachment(writes, member, reference, file, bytes);
+    return yield* storeProjectAttachment(writes, member, reference, file, bytes, true);
   });
 
 export const createProjectAttachment = (

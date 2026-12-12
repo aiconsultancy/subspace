@@ -312,7 +312,8 @@ project optional.
 Each upload records `project.attachmentAdded` in the audit log. MCP clients use
 `subspace_list_project_attachments`, `subspace_get_project_attachment`,
 `subspace_read_project_attachment` (a page of extracted text, or the image
-itself), `subspace_create_project_attachment` (base64 content) and
+itself), `subspace_create_project_attachment` (base64 content; a retry of the same file
+by the same caller returns the file already added) and
 `subspace_delete_project_attachment`. See the
 [project attachments change record](docs/changes/project-attachments/README.md).
 

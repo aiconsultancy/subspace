@@ -50,13 +50,14 @@ export function reserveProjectMedia(
   member: Member,
   reference: string,
   file: ReservedFile,
+  reuseOriginal: boolean,
 ) {
   return Effect.gen(function* () {
     yield* ops.lockIssues(member.organisationId);
     const project = yield* writableProject(ops, member, reference);
     if (project.archivedAt) return yield* unarchiveProject("uploading");
     const owner = { issueId: null, projectId: project.id };
-    return yield* insertReserved(ops, member, owner, "project", file, false);
+    return yield* insertReserved(ops, member, owner, "project", file, reuseOriginal);
   });
 }
 

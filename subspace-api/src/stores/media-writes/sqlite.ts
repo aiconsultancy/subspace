@@ -69,8 +69,10 @@ export function mediaWriteStoreSqlite(db: SqliteDatabase): MediaWriteStore {
       db.transaction((tx) =>
         reserveIssueMedia(mediaWriteOpsSqlite(tx), member, reference, kind, file, reuseOriginal),
       ),
-    reserveProject: (member, reference, file) =>
-      db.transaction((tx) => reserveProjectMedia(mediaWriteOpsSqlite(tx), member, reference, file)),
+    reserveProject: (member, reference, file, reuseOriginal) =>
+      db.transaction((tx) =>
+        reserveProjectMedia(mediaWriteOpsSqlite(tx), member, reference, file, reuseOriginal),
+      ),
     publish: (member, row) =>
       db.transaction((tx) => publishIssueMedia(mediaWriteOpsSqlite(tx), member, row)),
     publishProject: (member, row) =>

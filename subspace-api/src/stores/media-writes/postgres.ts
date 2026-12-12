@@ -69,9 +69,9 @@ export function mediaWriteStorePostgres(db: EffectPgDatabase): MediaWriteStore {
       db.transaction((tx) =>
         reserveIssueMedia(mediaWriteOpsPostgres(tx), member, reference, kind, file, reuseOriginal),
       ),
-    reserveProject: (member, reference, file) =>
+    reserveProject: (member, reference, file, reuseOriginal) =>
       db.transaction((tx) =>
-        reserveProjectMedia(mediaWriteOpsPostgres(tx), member, reference, file),
+        reserveProjectMedia(mediaWriteOpsPostgres(tx), member, reference, file, reuseOriginal),
       ),
     publish: (member, row) =>
       db.transaction((tx) => publishIssueMedia(mediaWriteOpsPostgres(tx), member, row)),

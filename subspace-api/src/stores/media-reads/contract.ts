@@ -65,7 +65,7 @@ export type MediaReadStore = {
   readonly readyMedia: (
     organisationId: string,
     id: string,
-    kind?: "image" | "file" | "project",
+    kind?: "image" | "file",
   ) => Effect.Effect<UploadRow | undefined, EffectDrizzleQueryError>;
   /** The issue the member can read under its initiative scope, or nothing. */
   readonly readableIssue: (

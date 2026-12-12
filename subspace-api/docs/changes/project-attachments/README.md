@@ -35,6 +35,10 @@ The list is newest first by default, with `order=oldest` to reverse it, and
 `uploadedBy` filters by a user UUID or `me`. A cursor is bound to the filters
 it was issued with.
 
+An agent's upload through MCP that repeats the same name, type and bytes
+returns the file it already added, so a retry after a lost response makes no
+copy. Uploads from the web app make a new file each time, as issue uploads do.
+
 Deleting is permanent: the record is marked deleted and the upload cleanup
 removes the bytes. Uploads and deletions record `project.attachmentAdded` and
 `project.attachmentDeleted` audit entries.

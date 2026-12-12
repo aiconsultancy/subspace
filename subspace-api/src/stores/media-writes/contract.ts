@@ -96,11 +96,15 @@ export type MediaWriteStore = {
     file: ReservedFile,
     reuseOriginal?: boolean,
   ) => Effect.Effect<UploadRow, StoreError | Problem>;
-  /** Reserves a project's file. Only a member who may write the project can reserve one. */
+  /**
+   * Reserves a project's file. Only a member who may write the project can reserve one. With
+   * `reuseOriginal`, the member's ready copy of the same file is returned instead.
+   */
   readonly reserveProject: (
     member: Member,
     reference: string,
     file: ReservedFile,
+    reuseOriginal: boolean,
   ) => Effect.Effect<UploadRow, StoreError | Problem>;
   /**
    * Makes a reserved issue file ready. The issue and project checks run in the same transaction as

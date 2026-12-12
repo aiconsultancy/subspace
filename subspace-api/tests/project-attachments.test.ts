@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ProjectAttachment } from "../src/media-contract";
 import { projectAttachmentId, projectAttachmentReference } from "../src/project-media";
+import { projectAttachmentReferencePrefix } from "../src/short-reference";
 import { storage } from "../src/storage";
 import { isolatedDatabase, startApi, testDatabase } from "./entra-stack";
 import { isolatedSqliteDatabase } from "./local-sqlite";
@@ -44,7 +45,7 @@ test("a short reference names one attachment and resolves back to its UUID", () 
     reference.toLowerCase(),
     `${reference}A`,
     reference.slice(0, -1),
-    "ATT-",
+    projectAttachmentReferencePrefix,
     "PAF-1",
   ])
     expect(projectAttachmentId(other)).toBeNull();
@@ -467,6 +468,14 @@ for (const engine of ["sqlite", "postgres"] as const) {
         });
         expect(created.isError).toBeFalsy();
         const { reference, id } = created.structuredContent;
+        // A retry of the same file returns the one already added rather than a copy.
+        const retried = await tool<Attachment>("captain", "subspace_create_project_attachment", {
+          project: "PAF",
+          fileName: "brief.md",
+          contentType: "text/markdown",
+          base64: text("# Brief\n\nAgent upload.\n").toString("base64"),
+        });
+        expect(retried.structuredContent).toEqual(created.structuredContent);
         const latest = await tool<Page<Attachment>>(
           "captain",
           "subspace_list_project_attachments",
