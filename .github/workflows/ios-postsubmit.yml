@@ -2,8 +2,9 @@
 # touches the app or the Rust it shares, and nightly. Pull requests run only
 # the `iOS gate` presubmit (ios.yml), so this is where Smoke and Acceptance
 # catch a break, including one that two separately green pull requests make
-# together. A failure opens or updates one `red-main` issue for the build
-# cop; the next green run closes it.
+# together. A failure opens or updates a `red-main` issue for the build
+# cop, one for the suite and one for the nightly captures; the next run in
+# which those jobs pass closes it.
 #
 # Runs never cancel each other. GitHub keeps one running and one pending, and
 # a newer merge replaces the pending run, so each run tests the newest main.
@@ -209,8 +210,9 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # Reads what the report needs: the failed jobs and the merges since the
-  # last green run. The report job itself can only write issues.
+  # Decides what to do with the two red-main issues, the suite's and the
+  # nightly captures', in subspace-ios/scripts/ci-red-main.py. The report job
+  # itself can only write issues.
   summarise:
     name: Summarise the run
     needs: [core, xcframework, app, ui, nightly]
@@ -221,84 +223,30 @@ jobs:
       actions: read
       contents: read
     outputs:
-      red: ${{ steps.summary.outputs.red }}
-      body: ${{ steps.summary.outputs.body }}
+      suite: ${{ steps.summary.outputs.suite }}
+      suite_body: ${{ steps.summary.outputs.suite_body }}
+      captures: ${{ steps.summary.outputs.captures }}
+      captures_body: ${{ steps.summary.outputs.captures_body }}
     steps:
-      - name: List the failed jobs and the merges since the last green run
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: subspace-ios/scripts/ci-red-main.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Decide on the red-main issues
         id: summary
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.sha }}
           EVENT: ${{ github.event_name }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          COMMIT_URL: ${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }}
           CORE: ${{ needs.core.result }}
           XCFRAMEWORK: ${{ needs.xcframework.result }}
           APP: ${{ needs.app.result }}
           UI: ${{ needs.ui.result }}
           NIGHTLY: ${{ needs.nightly.result }}
-        run: |
-          set -euo pipefail
-          failed=""
-          for job in "Mobile core:$CORE" "XCFramework:$XCFRAMEWORK" "Unit tests and device build:$APP" \
-            "UI tests:$UI" "Screenshot captures:$NIGHTLY"; do
-            case "${job##*:}" in
-              success | skipped) ;;
-              *) failed="$failed- ${job%:*} (${job##*:})"$'\n' ;;
-            esac
-          done
-          if [ -z "$failed" ]; then
-            echo "red=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          last_green=$(gh run list -R "$GITHUB_REPOSITORY" --workflow ios-postsubmit.yml --branch main \
-            --status success --limit 1 --json headSha --jq '.[0].headSha // empty' || true)
-          merges=""
-          cop=""
-          if [ -n "$last_green" ]; then
-            # Merge commits, or every commit when the range has none.
-            commits=$(gh api "repos/$GITHUB_REPOSITORY/compare/$last_green...$HEAD_SHA" --jq '
-              [.commits[] | {sha, login: (.author.login // ""), subject: (.commit.message | split("\n")[0]),
-                             merge: ((.parents | length) > 1)}]
-              | (if any(.merge) then map(select(.merge)) else . end)' || echo '[]')
-            merges=$(jq -r --arg server "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" '.[] |
-              "- [`\(.sha[0:9])`](\($server)/commit/\(.sha)) \(.subject)\(if .login != "" then " (@\(.login))" else "" end)"' \
-              <<< "$commits")
-            cop=$(jq -r 'last // {} | .login // empty' <<< "$commits")
-          fi
-
-          body="$RUNNER_TEMP/red-main.md"
-          {
-            echo "iOS postsubmit failed on [\`${HEAD_SHA:0:9}\`]($COMMIT_URL) ($EVENT): [run]($RUN_URL)."
-            echo
-            echo "Failed jobs:"
-            echo
-            printf '%s' "$failed"
-            echo
-            if [ -n "$last_green" ]; then
-              echo "Merges since the last green run (\`${last_green:0:9}\`):"
-              echo
-              echo "${merges:-- none found}"
-            else
-              echo "No earlier green run was found to compare with."
-            fi
-            echo
-            if [ -n "$cop" ]; then
-              echo "Build cop: @$cop, who made the most recent merge, until someone else takes this issue."
-            else
-              echo "Build cop: whoever made the most recent merge, until someone else takes this issue."
-            fi
-            echo "Fix forward with a small pull request, or revert if a fix is not quick. The next green run closes this issue."
-          } > "$body"
-          cat "$body" | tee -a "$GITHUB_STEP_SUMMARY"
-          delimiter="EOF_$(openssl rand -hex 8)"
-          {
-            echo "red=true"
-            echo "body<<$delimiter"
-            cat "$body"
-            echo "$delimiter"
-          } >> "$GITHUB_OUTPUT"
+        run: python3 subspace-ios/scripts/ci-red-main.py | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
 
   report:
     name: Report red main
@@ -309,32 +257,39 @@ jobs:
     permissions:
       issues: write
     steps:
-      - name: Open, update or close the red-main issue
+      - name: Open, update or close the red-main issues
         env:
           GH_TOKEN: ${{ github.token }}
-          RED: ${{ needs.summarise.outputs.red }}
-          BODY: ${{ needs.summarise.outputs.body }}
+          SUITE: ${{ needs.summarise.outputs.suite }}
+          SUITE_BODY: ${{ needs.summarise.outputs.suite_body }}
+          CAPTURES: ${{ needs.summarise.outputs.captures }}
+          CAPTURES_BODY: ${{ needs.summarise.outputs.captures_body }}
           HEAD_SHA: ${{ github.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          title_prefix="Red main: iOS postsubmit"
-          open=$(gh issue list -R "$GITHUB_REPOSITORY" --label red-main --state open --limit 100 \
-            --json number,title --jq ".[] | select(.title | startswith(\"$title_prefix\")) | .number")
-          if [ "$RED" != true ]; then
-            for number in $open; do
-              gh issue close "$number" -R "$GITHUB_REPOSITORY" \
-                --comment "iOS postsubmit is green again on \`${HEAD_SHA:0:9}\`: [run]($RUN_URL)."
-            done
-            exit 0
-          fi
-          printf '%s\n' "$BODY" > "$RUNNER_TEMP/red-main.md"
           gh label create red-main -R "$GITHUB_REPOSITORY" --color b60205 \
             --description "main is failing a postsubmit check; fix forward" --force >/dev/null 2>&1 || true
-          number=$(printf '%s\n' "$open" | head -n 1)
-          if [ -n "$number" ]; then
-            gh issue comment "$number" -R "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/red-main.md"
-          else
-            gh issue create -R "$GITHUB_REPOSITORY" --label red-main \
-              --title "$title_prefix failed at ${HEAD_SHA:0:9}" --body-file "$RUNNER_TEMP/red-main.md"
-          fi
+          update() {
+            local prefix="$1" action="$2" body="$3" open number
+            open=$(gh issue list -R "$GITHUB_REPOSITORY" --label red-main --state open --limit 100 \
+              --json number,title | jq -r --arg prefix "$prefix" '.[] | select(.title | startswith($prefix)) | .number')
+            case "$action" in
+              close)
+                for number in $open; do
+                  gh issue close "$number" -R "$GITHUB_REPOSITORY" \
+                    --comment "Green again on \`${HEAD_SHA:0:9}\`: [run]($RUN_URL)."
+                done ;;
+              open)
+                printf '%s\n' "$body" > "$RUNNER_TEMP/red-main.md"
+                number=$(printf '%s\n' "$open" | head -n 1)
+                if [ -n "$number" ]; then
+                  gh issue comment "$number" -R "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/red-main.md"
+                else
+                  gh issue create -R "$GITHUB_REPOSITORY" --label red-main \
+                    --title "$prefix failed at ${HEAD_SHA:0:9}" --body-file "$RUNNER_TEMP/red-main.md"
+                fi ;;
+            esac
+          }
+          update "Red main: iOS postsubmit" "$SUITE" "$SUITE_BODY"
+          update "Red main: iOS nightly captures" "$CAPTURES" "$CAPTURES_BODY"

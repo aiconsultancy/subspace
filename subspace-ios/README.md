@@ -51,10 +51,12 @@ Xcode selection.
   three parallel shards that retry a failed test. Nightly runs also upload
   the iPhone and iPad screenshot captures. Runs never cancel each other; a
   newer merge replaces a pending run.
-- **A red `main`.** A failed postsubmit opens or updates one issue labelled
-  `red-main` that names the failed jobs and the merges since the last green
-  run. The author of the most recent merge is the build cop and fixes
-  forward, or reverts. The next green run closes the issue.
+- **A red `main`.** A failed postsubmit opens or updates an issue labelled
+  `red-main`, one for the suite and one for the nightly captures, that names
+  the failed jobs and the commits merged since the last green run. The most
+  recent person to merge is the build cop and fixes forward, or reverts. The
+  next run in which those jobs pass closes the issue. A run that a newer run
+  has overtaken leaves the issues alone.
 
 `main` saves the Rust dependency cache. The XCFramework cache is saved by
 `main` and by a pull request that builds a new one, so its later Swift-only

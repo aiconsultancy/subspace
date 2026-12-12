@@ -727,5 +727,86 @@ class GateChecks(unittest.TestCase):
         self.assertNotEqual(self.gate(CHANGES="failure"), 0)
 
 
+HEAD, OLDER, NEWER, GREEN = "h" * 40, "o" * 40, "n" * 40, "g" * 40
+REPO = "example/subspace"
+
+
+def commit(sha: str, parents: list[str], subject: str, login: str | None, kind: str = "User") -> dict:
+    return {"sha": sha, "parents": [{"sha": parent} for parent in parents],
+            "commit": {"message": f"{subject}\n\nbody"},
+            "author": {"login": login, "type": kind} if login else None}
+
+
+class RedMainChecks(unittest.TestCase):
+    def setUp(self):
+        self.red_main = load_checker("ci_red_main", "ci-red-main.py")
+        self.api = {
+            f"repos/{REPO}/git/ref/heads/main": {"object": {"sha": HEAD}},
+            f"repos/{REPO}/actions/workflows/ios-postsubmit.yml/runs?branch=main&per_page=20":
+                {"workflow_runs": [{"id": 100, "head_sha": HEAD}]},
+            f"repos/{REPO}/actions/workflows/ios-postsubmit.yml/runs?branch=main&status=success&per_page=1":
+                {"workflow_runs": [{"id": 90, "head_sha": GREEN}]},
+            # Side-branch commits and a merge: only the first-parent chain merged into main.
+            f"repos/{REPO}/compare/{GREEN}...{HEAD}": {"commits": [
+                commit("a" * 40, [GREEN], "feat: side work", "side-author"),
+                commit("m" * 40, [GREEN, "a" * 40], "Merge pull request #1 from x/y", "merger"),
+                commit("s" * 40, ["m" * 40], "fix: squashed change (#2)", "squasher"),
+                commit(HEAD, ["s" * 40], "chore: release 1.0 (#3)", "github-actions[bot]", "Bot"),
+            ]},
+        }
+
+    def summarise(self, **results):
+        env = {"GITHUB_REPOSITORY": REPO, "GITHUB_SERVER_URL": "https://github.com", "GITHUB_RUN_ID": "100",
+               "HEAD_SHA": HEAD, "EVENT": "push", "RUN_URL": "https://example.com/run",
+               "CORE": "success", "XCFRAMEWORK": "success", "APP": "success", "UI": "success",
+               "NIGHTLY": "skipped", **results}
+        return self.red_main.summarise(env, self.api.__getitem__)
+
+    def test_green_push_closes_the_suite_issue_and_leaves_captures_alone(self):
+        result = self.summarise()
+        self.assertEqual((result["suite"], result["captures"]), ("close", "none"))
+
+    def test_nightly_capture_results_open_and_close_only_the_captures_issue(self):
+        failed = self.summarise(EVENT="schedule", NIGHTLY="failure")
+        self.assertEqual((failed["suite"], failed["captures"]), ("close", "open"))
+        self.assertIn("Screenshot captures (failure)", failed["captures_body"])
+        passed = self.summarise(EVENT="schedule", NIGHTLY="success")
+        self.assertEqual((passed["suite"], passed["captures"]), ("close", "close"))
+
+    def test_failed_suite_opens_and_names_the_latest_human_on_the_first_parent_chain(self):
+        result = self.summarise(UI="failure", XCFRAMEWORK="success")
+        self.assertEqual((result["suite"], result["captures"]), ("open", "none"))
+        body = result["suite_body"]
+        self.assertIn("UI tests (failure)", body)
+        self.assertIn("Merge pull request #1", body)
+        self.assertIn("fix: squashed change (#2)", body)
+        self.assertNotIn("feat: side work", body)
+        self.assertIn("Build cop: @squasher", body)
+
+    def test_a_cancelled_job_counts_as_red(self):
+        self.assertEqual(self.summarise(APP="cancelled")["suite"], "open")
+
+    def test_a_run_on_a_superseded_commit_changes_nothing(self):
+        self.api[f"repos/{REPO}/git/ref/heads/main"] = {"object": {"sha": NEWER}}
+        self.api[f"repos/{REPO}/actions/workflows/ios-postsubmit.yml/runs?branch=main&per_page=20"] = {
+            "workflow_runs": [{"id": 101, "head_sha": NEWER}, {"id": 100, "head_sha": HEAD}]}
+        for results in ({}, {"UI": "failure"}, {"EVENT": "schedule", "NIGHTLY": "failure"}):
+            result = self.summarise(**results)
+            self.assertEqual((result["suite"], result["captures"]), ("none", "none"), results)
+
+    def test_a_run_behind_main_with_no_newer_run_still_reports(self):
+        # main moved on with a merge that starts no postsubmit run.
+        self.api[f"repos/{REPO}/git/ref/heads/main"] = {"object": {"sha": NEWER}}
+        self.assertEqual(self.summarise(UI="failure")["suite"], "open")
+
+    def test_without_a_green_run_the_head_commit_names_the_build_cop(self):
+        self.api[f"repos/{REPO}/actions/workflows/ios-postsubmit.yml/runs?branch=main&status=success&per_page=1"] = {
+            "workflow_runs": []}
+        self.api[f"repos/{REPO}/commits/{HEAD}"] = commit(HEAD, [OLDER], "fix: thing (#4)", "author")
+        body = self.summarise(CORE="failure")["suite_body"]
+        self.assertIn("No earlier green run", body)
+        self.assertIn("Build cop: @author", body)
+
+
 if __name__ == "__main__":
     unittest.main()
