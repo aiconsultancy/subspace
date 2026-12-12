@@ -1,3 +1,9 @@
+import {
+  RouterContextProvider,
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+} from "@tanstack/react-router";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { axe } from "jest-axe";
 import { describe, expect, it, vi } from "vitest";
@@ -5,23 +11,44 @@ import { describe, expect, it, vi } from "vitest";
 import { UrlSearchBox } from "./UrlSearchBox.tsx";
 import { useSearchDraft } from "./use-search-draft.ts";
 
+import type { ReactElement } from "react";
+
+function renderSearchBox(ui: ReactElement) {
+  const router = createRouter({
+    routeTree: createRootRoute(),
+    history: createMemoryHistory(),
+  });
+
+  return render(ui, {
+    wrapper: ({ children }) => (
+      <RouterContextProvider router={router}>{children}</RouterContextProvider>
+    ),
+  });
+}
+
 function SearchBox({
   value,
   onSearch,
+  visible = true,
 }: {
   readonly value: string;
   readonly onSearch: (text: string) => void;
+  readonly visible?: boolean;
 }) {
   const search = useSearchDraft(value, onSearch);
 
-  return <UrlSearchBox label="Search evidence" search={search} />;
+  return visible ? (
+    <UrlSearchBox label="Search evidence" search={search} />
+  ) : null;
 }
 
 describe("URL search", () => {
   it("submits on Enter and cancels the queued search", async () => {
     const onSearch = vi.fn<(text: string) => void>();
 
-    const { container } = render(<SearchBox value="" onSearch={onSearch} />);
+    const { container } = renderSearchBox(
+      <SearchBox value="" onSearch={onSearch} />,
+    );
 
     const field = screen.getByRole("searchbox", { name: "Search evidence" });
 
@@ -49,7 +76,9 @@ describe("URL search", () => {
     try {
       const onSearch = vi.fn<(text: string) => void>();
 
-      const { rerender } = render(<SearchBox value="" onSearch={onSearch} />);
+      const { rerender } = renderSearchBox(
+        <SearchBox value="" onSearch={onSearch} />,
+      );
 
       const field = screen.getByRole("searchbox", { name: "Search evidence" });
 
@@ -69,10 +98,40 @@ describe("URL search", () => {
     }
   });
 
+  it("discards the queued search when the field unmounts and the controller stays", () => {
+    const onSearch = vi.fn<(text: string) => void>();
+
+    const { rerender } = renderSearchBox(
+      <SearchBox value="applied" onSearch={onSearch} />,
+    );
+
+    vi.useFakeTimers();
+
+    try {
+      fireEvent.change(screen.getByRole("searchbox"), {
+        target: { value: "queued draft" },
+      });
+      rerender(
+        <SearchBox value="applied" onSearch={onSearch} visible={false} />,
+      );
+      expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
+
+      act(() => {
+        vi.runAllTimers();
+      });
+      expect(onSearch).not.toHaveBeenCalled();
+
+      rerender(<SearchBox value="applied" onSearch={onSearch} />);
+      expect(screen.getByRole("searchbox")).toHaveValue("applied");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("shows an external change when nothing is queued", () => {
     const onSearch = vi.fn<(text: string) => void>();
 
-    const { rerender } = render(
+    const { rerender } = renderSearchBox(
       <SearchBox value="deploy" onSearch={onSearch} />,
     );
 
@@ -87,7 +146,7 @@ describe("URL search", () => {
   it("submits a cleared draft even when the address still shows the old empty value", () => {
     const onSearch = vi.fn<(text: string) => void>();
 
-    render(<SearchBox value="" onSearch={onSearch} />);
+    renderSearchBox(<SearchBox value="" onSearch={onSearch} />);
 
     const field = screen.getByRole("searchbox", { name: "Search evidence" });
 

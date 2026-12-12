@@ -1,4 +1,11 @@
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useRouter } from "@tanstack/react-router";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+} from "react";
 
 const searchDelayMs = 300;
 
@@ -7,6 +14,8 @@ export function useSearchDraft(
   value: string,
   onSearch: (text: string) => void,
 ) {
+  const { history } = useRouter();
+
   const [draft, setDraft] = useState({
     value,
     text: value,
@@ -16,6 +25,28 @@ export function useSearchDraft(
 
   const pendingSearch = useRef<ReturnType<typeof setTimeout>>(undefined);
   const { text, submitted, editing } = draft;
+
+  const reset = useCallback((next?: string) => {
+    clearTimeout(pendingSearch.current);
+    setDraft(({ value: applied }) => {
+      const restored = next ?? applied;
+
+      return {
+        value: applied,
+        text: restored,
+        submitted: restored,
+        editing: false,
+      };
+    });
+  }, []);
+
+  useEffect(
+    () =>
+      history.subscribe(({ action }) => {
+        if (action.type !== "PUSH" && action.type !== "REPLACE") reset();
+      }),
+    [history, reset],
+  );
 
   if (value !== draft.value) {
     // A draft that is waiting to be submitted wins over an older navigation.
@@ -63,9 +94,9 @@ export function useSearchDraft(
       submit(text);
     },
     clear: () => {
-      clearTimeout(pendingSearch.current);
-      setDraft({ value, text: "", submitted: "", editing: false });
+      reset("");
     },
+    cancel: reset,
   };
 }
 
