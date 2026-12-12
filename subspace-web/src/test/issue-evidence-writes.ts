@@ -11,9 +11,9 @@ import { renderApp } from "./render.tsx";
 import type { IssueEvidence } from "@/integrations/issues/types.ts";
 
 export const key = "PLAT-31";
-export const listRoute = "*/api/v1/issues/PLAT-31/evidence";
+export const listRoute = `*/api/v1/issues/${issueEvidenceEntry.issueId}/evidence`;
 export const entryRoute = `${listRoute}/${issueEvidenceEntry.id}`;
-export const queryKey = issueKeys.issueEvidence(key);
+export const queryKey = issueKeys.issueEvidence(issueEvidenceEntry.issueId);
 const [seededImage, seededNeighbour] = issueEvidenceEntry.media;
 
 if (seededImage === undefined || seededNeighbour === undefined)
@@ -27,6 +27,7 @@ export const imageRemoval = `${entryRoute}/images/${image.id}/remove`;
 export const withoutImage = {
   ...issueEvidenceEntry,
   media: issueEvidenceEntry.media.slice(1),
+  mediaRevision: issueEvidenceEntry.mediaRevision + 1,
 };
 
 export function evidenceList(...items: IssueEvidence[]) {
@@ -103,6 +104,6 @@ export function failListReads() {
 
 export async function expectFailedRefresh() {
   await expect(
-    screen.findByText(/the latest could not be read/u),
+    screen.findByText(/the latest could not be read/u, {}, { timeout: 4000 }),
   ).resolves.toBeVisible();
 }

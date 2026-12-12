@@ -46,7 +46,8 @@ export function IssueMain({
       <RelationsPanel issue={issue} />
       <TodosPanel issue={issue} canEdit={canEdit} />
       <IssueEvidenceAndAttachments
-        issueKey={issue.identifier}
+        key={issue.id}
+        issue={issue}
         canEdit={canEdit}
         evidence={evidence}
       />

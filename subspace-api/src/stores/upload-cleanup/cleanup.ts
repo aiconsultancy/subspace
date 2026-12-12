@@ -1,6 +1,7 @@
 import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import { Effect } from "effect";
 import { Storage, storageOperation, uploadObjectKey } from "../../storage";
+import { pendingUploadCutoff } from "../uploads/query";
 import type { UploadIdentity } from "../chat-uploads/contract";
 
 type Query<A> = Effect.Effect<A, EffectDrizzleQueryError>;
@@ -25,7 +26,7 @@ export const deleteUploadBlob = (row: UploadIdentity, acknowledge: Query<void>) 
 export function purgeUploadsWith(metadata: UploadCleanupStore) {
   return Effect.gen(function* () {
     const expiration = new Date();
-    const pendingCutoff = new Date(expiration.valueOf() - 3_600_000);
+    const pendingCutoff = pendingUploadCutoff(expiration);
     const expired = yield* metadata.eligible(expiration, pendingCutoff);
     yield* Effect.forEach(
       expired,

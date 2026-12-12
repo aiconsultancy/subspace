@@ -2,17 +2,19 @@ import { Effect } from "effect";
 import { type Member } from "../../identity";
 import { cursorAfter, cursorAnchor } from "../../paging";
 import { person } from "../../projects";
-import { problem } from "../../problems";
+import { problem, problemTypes, typedProblem } from "../../problems";
 import {
   issueEvidenceImageMaximum,
   type IssueEvidenceAdd,
   type IssueEvidenceEdit,
 } from "../../issue-evidence-model";
-import { dateTime, isUuid } from "../../validation";
 import { issueActivityInput } from "../issue-activity/activity";
+import { dateTime, isUuid } from "../../validation";
 import type { ScopedUser } from "../issue-scope/contract";
-import { readableIssue, recordIssueActivity, writableIssue } from "../issue-scope/policy";
+import { readableIssue, recordIssueActivity } from "../issue-scope/policy";
+import { pendingUploadCutoff } from "../uploads/query";
 import type { ReservedFile } from "../media-writes/contract";
+import { readIssueProjectForWriteWith } from "../project-access/policy";
 import type {
   IssueEvidenceImageRow,
   IssueEvidenceReadStore,
@@ -20,7 +22,10 @@ import type {
   IssueEvidenceStore,
 } from "./contract";
 
-export type EvidenceImageReservation = ReservedFile & { readonly id: string };
+export type EvidenceImageReservation = ReservedFile & {
+  readonly id: string;
+  readonly idempotencyKey?: string | undefined;
+};
 export type EvidenceImageBatch = {
   readonly issueId: string;
   readonly rows: readonly IssueEvidenceImageRow[];
@@ -36,7 +41,7 @@ export const issueEvidenceImageUrl = (
   row: Pick<IssueEvidenceImageRow, "id" | "issueId" | "evidenceId">,
 ) => `/api/v1/issues/${row.issueId}/evidence/${row.evidenceId}/images/${row.id}`;
 
-export function issueEvidenceImageDto(row: IssueEvidenceImageRow) {
+export function issueEvidenceImageDto(row: IssueEvidenceImageRow, callerId: string) {
   return {
     id: row.id,
     fileName: row.fileName,
@@ -44,6 +49,9 @@ export function issueEvidenceImageDto(row: IssueEvidenceImageRow) {
     sizeBytes: row.sizeBytes,
     sha256: row.sha256,
     url: issueEvidenceImageUrl(row),
+    ...(row.uploadedById === callerId && row.idempotencyKey !== null
+      ? { idempotencyKey: row.idempotencyKey }
+      : {}),
   };
 }
 
@@ -52,13 +60,15 @@ function issueEvidenceDto(
   images: readonly IssueEvidenceImageRow[],
   profiles: ReadonlyMap<string, ScopedUser>,
   canEdit: boolean,
+  callerId: string,
 ) {
   return {
     id: row.id,
     issueId: row.issueId,
     title: row.title,
     note: row.note,
-    media: images.map(issueEvidenceImageDto),
+    media: images.map((image) => issueEvidenceImageDto(image, callerId)),
+    mediaRevision: row.mediaRevision,
     pullRequestUrl: row.pullRequestUrl,
     commitSha: row.commitSha,
     createdBy: person(profiles.get(row.createdById))!,
@@ -105,6 +115,7 @@ export function issueEvidenceDtos(
         row.removedAt === null ? (byEntry.get(row.id) ?? []) : [],
         profiles,
         writable && row.removedAt === null && mayChange(member, row),
+        member.id,
       ),
     );
   });
@@ -129,31 +140,82 @@ export function mayWriteEvidenceInProject(
   );
 }
 
-/** The issue an evidence change applies to, under the write lock. */
-const evidenceIssue = (store: IssueEvidenceStore, member: Member, reference: string) =>
-  writableIssue(store, member, reference, "evidence");
+const missingIssue = () => typedProblem(404, problemTypes.issueNotFound, "Issue not found.");
+const missingEntry = () => typedProblem(404, problemTypes.evidenceNotFound, "Evidence not found.");
+const missingImage = () =>
+  typedProblem(404, problemTypes.evidenceImageNotFound, "Evidence screenshot not found.");
 
-/** A live entry the member may change, under the write lock. */
-function changeableEntry(
-  store: IssueEvidenceStore,
+const evidenceReadIssue = (store: IssueEvidenceReadStore, member: Member, reference: string) =>
+  readableIssue(store, member, reference).pipe(
+    Effect.mapError((error) =>
+      "status" in error && error.status === 404 ? missingIssue() : error,
+    ),
+  );
+
+/** Resolves the canonical issue and checks project write access under the organisation lock. */
+function lockedEvidenceIssue(store: IssueEvidenceStore, member: Member, reference: string) {
+  return Effect.gen(function* () {
+    const found = yield* store.issueByReference(member.organisationId, reference);
+    if (!found) return yield* Effect.fail(missingIssue());
+    const issue = yield* store.lockIssue(member.organisationId, found);
+    if (!issue) return yield* Effect.fail(missingIssue());
+    const { project } = yield* readIssueProjectForWriteWith(store, member, issue).pipe(
+      Effect.mapError((error) =>
+        "status" in error && error.status === 404 ? missingIssue() : error,
+      ),
+    );
+    return { issue, archived: Boolean(issue.archivedAt || project.archivedAt) };
+  });
+}
+
+const archivedEvidence = () =>
+  problem(409, "Unarchive the issue and project before changing evidence.");
+
+function evidenceIssue(store: IssueEvidenceStore, member: Member, reference: string) {
+  return Effect.gen(function* () {
+    yield* store.lockIssues(member.organisationId);
+    const { issue, archived } = yield* lockedEvidenceIssue(store, member, reference);
+    if (archived) return yield* Effect.fail(archivedEvidence());
+    return issue;
+  });
+}
+
+function scopedEntry(
+  store: IssueEvidenceReadStore,
   member: Member,
-  reference: string,
+  issueId: string,
   evidenceId: string,
-  version?: number,
 ) {
   return Effect.gen(function* () {
-    const issue = yield* evidenceIssue(store, member, reference);
     const row = isUuid(evidenceId)
-      ? yield* store.entry(member.organisationId, issue.id, evidenceId)
+      ? yield* store.entry(member.organisationId, issueId, evidenceId)
       : undefined;
-    if (!row || row.removedAt) return yield* Effect.fail(problem(404, "Evidence not found."));
-    if (!mayChange(member, row))
-      return yield* Effect.fail(problem(403, "An agent may change only the evidence it added."));
-    if (version !== undefined && version !== row.version)
-      return yield* Effect.fail(problem(409, "The evidence version is stale.", row.version));
+    if (!row) return yield* Effect.fail(missingEntry());
     return row;
   });
 }
+
+function changeableEntry(
+  store: IssueEvidenceStore,
+  member: Member,
+  issueId: string,
+  evidenceId: string,
+  { version, allowRemoved = false }: { version?: number; allowRemoved?: boolean } = {},
+) {
+  return Effect.gen(function* () {
+    const row = yield* scopedEntry(store, member, issueId, evidenceId);
+    if (row.removedAt && !allowRemoved) return yield* Effect.fail(missingEntry());
+    if (!mayChange(member, row))
+      return yield* Effect.fail(problem(403, "An agent may change only the evidence it added."));
+    if (version !== undefined) yield* checkEvidenceVersion(row, version);
+    return row;
+  });
+}
+
+const checkEvidenceVersion = (row: IssueEvidenceRow, version: number) =>
+  version === row.version
+    ? Effect.void
+    : Effect.fail(problem(409, "The evidence version is stale.", row.version));
 
 /** The new value of a field an edit changes, or undefined to leave it as it is. */
 const changedValue = <T>(wanted: T | undefined, current: T) =>
@@ -171,7 +233,7 @@ export function listIssueEvidence(
 ) {
   return Effect.gen(function* () {
     const { organisationId } = member;
-    const { issue, project } = yield* readableIssue(store, member, reference);
+    const { issue, project } = yield* evidenceReadIssue(store, member, reference);
     const filter = { org: organisationId, issueEvidence: issue.id };
     const after = yield* cursorAnchor(filter, query.cursor);
     if (after !== undefined && !isUuid(after))
@@ -189,6 +251,71 @@ export function listIssueEvidence(
   });
 }
 
+export function readIssueEvidenceEntry(
+  store: IssueEvidenceReadStore,
+  member: Member,
+  reference: string,
+  evidenceId: string,
+) {
+  return Effect.gen(function* () {
+    const { issue, project } = yield* evidenceReadIssue(store, member, reference);
+    const row = yield* scopedEntry(store, member, issue.id, evidenceId);
+    if (row.removedAt) return yield* Effect.fail(missingEntry());
+    const writable =
+      !issue.archivedAt && (yield* mayWriteEvidenceInProject(store, member, project));
+    const [dto] = yield* issueEvidenceDtos(store, member, [row], writable);
+    return dto!;
+  });
+}
+
+/** Carries the saved entry back through the upload lifecycle when a keyed write replays. */
+const evidenceWriteReplayed = (entry: ReturnType<typeof issueEvidenceDto>) => ({
+  _tag: "EvidenceWriteReplayed" as const,
+  entry,
+});
+
+function evidenceAddTarget(
+  store: IssueEvidenceStore,
+  member: Member,
+  reference: string,
+  idempotencyKey: string | undefined,
+) {
+  return Effect.gen(function* () {
+    const { organisationId } = member;
+    yield* store.lockIssues(organisationId);
+    const saved =
+      idempotencyKey === undefined
+        ? undefined
+        : yield* store.replayEntry(organisationId, member.id, idempotencyKey);
+    const { issue, archived } = yield* lockedEvidenceIssue(
+      store,
+      member,
+      saved?.issueId ?? reference,
+    );
+    if (saved) {
+      if (saved.removedAt)
+        return yield* Effect.fail(
+          typedProblem(
+            410,
+            problemTypes.evidenceRemoved,
+            "The evidence this request added has since been removed.",
+          ),
+        );
+      const [entry] = yield* issueEvidenceDtos(store, member, [saved], !archived);
+      return { issueId: issue.id, replay: entry! };
+    }
+    if (archived) return yield* Effect.fail(archivedEvidence());
+    return { issueId: issue.id, replay: undefined };
+  });
+}
+
+export const replayIssueEvidenceAdd = (
+  store: IssueEvidenceStore,
+  member: Member,
+  reference: string,
+  key: string,
+) => Effect.map(evidenceAddTarget(store, member, reference, key), ({ replay }) => replay);
+
 export function addIssueEvidence(
   store: IssueEvidenceStore,
   member: Member,
@@ -198,23 +325,28 @@ export function addIssueEvidence(
 ) {
   return Effect.gen(function* () {
     const { organisationId } = member;
-    const issue = yield* evidenceIssue(store, member, reference);
+    const { idempotencyKey } = input;
+    const { issueId, replay } = yield* evidenceAddTarget(store, member, reference, idempotencyKey);
+    if (replay) {
+      if (mediaIds.length) return yield* Effect.fail(evidenceWriteReplayed(replay));
+      return replay;
+    }
     yield* checkImageCapacity(mediaIds.length);
-    const row = yield* store.insert(organisationId, issue.id, {
+    const row = yield* store.insert(organisationId, issueId, {
       title: input.title,
       note: input.note ?? null,
       pullRequestUrl: input.pullRequestUrl ?? null,
       commitSha: input.commitSha ?? null,
       createdById: member.id,
+      idempotencyKey,
       source: member.source ?? "rest",
       relayedCrew: member.relayedCrew ?? null,
     });
     if (!row) return yield* Effect.fail(problem(500, "The evidence could not be saved."));
     yield* publishReservedImages(store, row, null, mediaIds);
-    yield* recordIssueActivity(store, member, issue.id, "evidence.added", {
-      evidenceId: row.id,
-    });
-    return yield* entryDto(store, member, row);
+    const published = yield* advanceMediaRevision(store, row, mediaIds.length);
+    yield* recordIssueActivity(store, member, issueId, "evidence.added", { evidenceId: row.id });
+    return yield* entryDto(store, member, published);
   });
 }
 
@@ -225,9 +357,11 @@ export function removeIssueEvidence(
   evidenceId: string,
   version: number,
 ) {
-  return Effect.flatMap(changeableEntry(store, member, reference, evidenceId, version), (row) =>
-    withdrawIssueEvidence(store, member, row),
-  );
+  return Effect.gen(function* () {
+    const issue = yield* evidenceIssue(store, member, reference);
+    const row = yield* changeableEntry(store, member, issue.id, evidenceId, { version });
+    return yield* withdrawIssueEvidence(store, member, row);
+  });
 }
 
 function withdrawIssueEvidence(store: IssueEvidenceStore, member: Member, row: IssueEvidenceRow) {
@@ -237,12 +371,14 @@ function withdrawIssueEvidence(store: IssueEvidenceStore, member: Member, row: I
       version: row.version + 1,
       removedById: member.id,
     });
-    if (!removed) return yield* Effect.fail(problem(404, "Evidence not found."));
+    if (!removed) return yield* Effect.fail(missingEntry());
+    const images = yield* store.images(organisationId, [row.id]);
     yield* store.deleteImages(organisationId, row.id);
+    const final = yield* advanceMediaRevision(store, removed, images.length);
     yield* recordIssueActivity(store, member, row.issueId, "evidence.removed", {
       evidenceId: row.id,
     });
-    return yield* entryDto(store, member, removed);
+    return yield* entryDto(store, member, final);
   });
 }
 
@@ -266,8 +402,7 @@ function imageCountsAfterRemovals(
   return Effect.gen(function* () {
     const active = yield* store.activeImages(row.organisationId, row.id);
     const ready = new Set(active.filter(({ state }) => state === "ready").map(({ id }) => id));
-    if (removals.some((id) => !ready.has(id)))
-      return yield* Effect.fail(problem(404, "Evidence screenshot not found."));
+    if (removals.some((id) => !ready.has(id))) return yield* Effect.fail(missingImage());
     return { active: active.length - removals.length, ready: ready.size - removals.length };
   });
 }
@@ -284,8 +419,9 @@ function reserveImages(
       member.organisationId,
       issueId,
       evidenceId,
-      files.map(({ id, name, contentType, sizeBytes, sha256 }) => ({
+      files.map(({ id, idempotencyKey, name, contentType, sizeBytes, sha256 }) => ({
         id,
+        idempotencyKey,
         fileName: name,
         contentType,
         sizeBytes,
@@ -319,14 +455,142 @@ export function reserveIssueEvidenceImages(
   reference: string,
   evidenceId: string,
   files: readonly EvidenceImageReservation[],
-  version?: number,
-  removals: readonly string[] = [],
+  version: number,
+  removals: readonly string[],
+  idempotencyKey?: string,
 ) {
   return Effect.gen(function* () {
-    const row = yield* changeableEntry(store, member, reference, evidenceId, version);
+    const { row, archived, replay, expired } = yield* evidenceImageTarget(
+      store,
+      member,
+      reference,
+      evidenceId,
+      idempotencyKey,
+    );
+    if (replay) {
+      const entry = yield* replayedEntryDto(store, member, row, archived);
+      return yield* Effect.fail(evidenceWriteReplayed(entry));
+    }
+    yield* checkEvidenceVersion(row, version);
+    if (expired) yield* store.discardPendingImage(expired);
     const { active } = yield* imageCountsAfterRemovals(store, row, removals);
     yield* checkImageCapacity(active + files.length);
-    return yield* reserveImages(store, member, row.issueId, row.id, files);
+    // The first screenshot represents the batch, whose additions publish in one transaction.
+    const keyed = files.map((file, index) => (index === 0 ? { ...file, idempotencyKey } : file));
+    return yield* reserveImages(store, member, row.issueId, row.id, keyed);
+  });
+}
+
+function replayedEntryDto(
+  store: IssueEvidenceReadStore,
+  member: Member,
+  row: IssueEvidenceRow,
+  archived: boolean,
+) {
+  return Effect.map(issueEvidenceDtos(store, member, [row], !archived), ([entry]) => entry!);
+}
+
+export const replayIssueEvidenceEdit = (
+  store: IssueEvidenceStore,
+  member: Member,
+  reference: string,
+  evidenceId: string,
+  key: string,
+) =>
+  Effect.flatMap(
+    evidenceImageTarget(store, member, reference, evidenceId, key),
+    ({ row, archived, replay }) =>
+      replay ? replayedEntryDto(store, member, row, archived) : Effect.succeed(undefined),
+  );
+
+function evidenceImageTarget(
+  store: IssueEvidenceStore,
+  member: Member,
+  reference: string,
+  evidenceId: string,
+  idempotencyKey?: string,
+) {
+  return Effect.gen(function* () {
+    const { organisationId } = member;
+    yield* store.lockIssues(organisationId);
+    const { issue, archived } = yield* lockedEvidenceIssue(store, member, reference);
+    if (archived && idempotencyKey === undefined) return yield* Effect.fail(archivedEvidence());
+    const row = yield* changeableEntry(store, member, issue.id, evidenceId, {
+      allowRemoved: idempotencyKey !== undefined,
+    });
+    const saved =
+      idempotencyKey === undefined
+        ? undefined
+        : yield* store.replayImage(organisationId, row.id, member.id, idempotencyKey);
+    if (saved?.state === "ready") return { row, archived, replay: saved, expired: undefined };
+    if (saved && saved.state !== "pending")
+      return yield* Effect.fail(
+        typedProblem(
+          410,
+          problemTypes.evidenceRemoved,
+          "The screenshot this request uploaded has since been removed.",
+        ),
+      );
+    if (saved) {
+      const now = new Date();
+      const inProgress = saved.writeLeaseUntil
+        ? saved.writeLeaseUntil > now
+        : saved.createdAt >= pendingUploadCutoff(now);
+      if (inProgress)
+        return yield* Effect.fail(
+          typedProblem(
+            409,
+            problemTypes.uploadInProgress,
+            "The screenshot is still uploading. Try again.",
+          ),
+        );
+    }
+    if (row.removedAt) return yield* Effect.fail(missingEntry());
+    if (archived) return yield* Effect.fail(archivedEvidence());
+    return { row, archived, replay: undefined, expired: saved };
+  });
+}
+
+function imageSnapshot(
+  store: IssueEvidenceReadStore,
+  member: Member,
+  entry: IssueEvidenceRow,
+  image: IssueEvidenceImageRow,
+) {
+  return Effect.map(store.images(member.organisationId, [entry.id]), (images) => ({
+    ...issueEvidenceImageDto(image, member.id),
+    mediaRevision: entry.mediaRevision,
+    media: images.map((item) => issueEvidenceImageDto(item, member.id)),
+  }));
+}
+
+export function reserveIssueEvidenceImage(
+  store: IssueEvidenceStore,
+  member: Member,
+  reference: string,
+  evidenceId: string,
+  file: ReservedFile,
+  idempotencyKey?: string,
+) {
+  return Effect.gen(function* () {
+    const { row, replay, expired } = yield* evidenceImageTarget(
+      store,
+      member,
+      reference,
+      evidenceId,
+      idempotencyKey,
+    );
+    if (replay) {
+      const published = yield* imageSnapshot(store, member, row, replay);
+      return { kind: "replay", published } as const;
+    }
+    if (expired) yield* store.discardPendingImage(expired);
+    const { active } = yield* imageCountsAfterRemovals(store, row, []);
+    yield* checkImageCapacity(active + 1);
+    const batch = yield* reserveImages(store, member, row.issueId, row.id, [
+      { ...file, id: crypto.randomUUID(), idempotencyKey },
+    ]);
+    return { kind: "reserved", row: batch.rows[0]! } as const;
   });
 }
 
@@ -338,10 +602,12 @@ export function publishIssueEvidenceImage(
   mediaId: string,
 ) {
   return Effect.gen(function* () {
-    const row = yield* changeableEntry(store, member, issueId, evidenceId);
+    const issue = yield* evidenceIssue(store, member, issueId);
+    const row = yield* changeableEntry(store, member, issue.id, evidenceId);
     const [ready] = yield* publishReservedImages(store, row, row.id, [mediaId]);
+    const updated = yield* advanceMediaRevision(store, row, 1);
     yield* recordEvidenceEdits(store, member, row, [mediaId], []);
-    return issueEvidenceImageDto(ready!);
+    return yield* imageSnapshot(store, member, updated, ready!);
   });
 }
 
@@ -367,6 +633,11 @@ function publishReservedImages(
     return ready;
   });
 }
+
+const advanceMediaRevision = (store: IssueEvidenceStore, row: IssueEvidenceRow, count: number) =>
+  count
+    ? store.incrementMediaRevision(row.organisationId, row.issueId, row.id, count)
+    : Effect.succeed(row);
 
 function recordEvidenceEdits(
   store: IssueEvidenceStore,
@@ -400,12 +671,14 @@ export function removeIssueEvidenceImage(
   mediaId: string,
 ) {
   return Effect.gen(function* () {
-    const row = yield* changeableEntry(store, member, reference, evidenceId);
+    const issue = yield* evidenceIssue(store, member, reference);
+    const row = yield* changeableEntry(store, member, issue.id, evidenceId);
     const removals = [mediaId.toLowerCase()];
     yield* imageCountsAfterRemovals(store, row, removals);
     yield* store.deleteImages(row.organisationId, row.id, removals);
+    const updated = yield* advanceMediaRevision(store, row, removals.length);
     yield* recordEvidenceEdits(store, member, row, [], removals);
-    return yield* entryDto(store, member, row);
+    return yield* entryDto(store, member, updated);
   });
 }
 
@@ -420,7 +693,10 @@ export function updateIssueEvidence(
   removals: readonly string[] = [],
 ) {
   return Effect.gen(function* () {
-    const row = yield* changeableEntry(store, member, reference, evidenceId, input.version);
+    const issue = yield* evidenceIssue(store, member, reference);
+    const row = yield* changeableEntry(store, member, issue.id, evidenceId, {
+      version: input.version,
+    });
     const editsImages = additions.length > 0 || removals.length > 0;
     const text = {
       title: changedValue(input.title, row.title),
@@ -450,9 +726,14 @@ export function updateIssueEvidence(
       version: row.version + 1,
       updatedById: member.id,
     });
-    if (!updated) return yield* Effect.fail(problem(404, "Evidence not found."));
+    if (!updated) return yield* Effect.fail(missingEntry());
+    const published = yield* advanceMediaRevision(
+      store,
+      updated,
+      additions.length + removals.length,
+    );
     yield* recordEvidenceEdits(store, member, row, additions, removals, textChanged);
-    return yield* entryDto(store, member, updated);
+    return yield* entryDto(store, member, published);
   });
 }
 
@@ -464,17 +745,21 @@ export function readIssueEvidenceImage(
   entry?: { reference: string; evidenceId: string },
 ) {
   return Effect.gen(function* () {
-    const route = entry && (yield* readableIssue(store, member, entry.reference));
+    let owner: IssueEvidenceRow | undefined;
+    if (entry) {
+      const { issue } = yield* evidenceReadIssue(store, member, entry.reference);
+      owner = yield* scopedEntry(store, member, issue.id, entry.evidenceId);
+      if (owner.removedAt) return yield* Effect.fail(missingEntry());
+    }
     const image = isUuid(mediaId)
       ? yield* store.servedImage(member.organisationId, mediaId)
       : undefined;
     if (
       !image?.issueId ||
-      (entry &&
-        (image.issueId !== route?.issue.id || image.evidenceId !== entry.evidenceId.toLowerCase()))
+      (owner && (image.issueId !== owner.issueId || image.evidenceId !== owner.id))
     )
-      return yield* Effect.fail(problem(404, "Evidence screenshot not found."));
-    if (!route) yield* readableIssue(store, member, image.issueId);
+      return yield* Effect.fail(missingImage());
+    if (!owner) yield* evidenceReadIssue(store, member, image.issueId);
     return image;
   });
 }

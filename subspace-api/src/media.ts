@@ -30,7 +30,11 @@ import type {
 } from "./stores/media-reads/contract";
 import { mediaReadStorePostgres } from "./stores/media-reads/postgres";
 import { mediaReadStoreSqlite } from "./stores/media-reads/sqlite";
-import type { MediaWriteStore, ReservedFile } from "./stores/media-writes/contract";
+import type {
+  MediaWriteStore,
+  ReservedFile,
+  UploadReservation,
+} from "./stores/media-writes/contract";
 import { mediaWriteStorePostgres } from "./stores/media-writes/postgres";
 import { mediaWriteStoreSqlite } from "./stores/media-writes/sqlite";
 import { purgeUploadsPostgres } from "./stores/upload-cleanup/postgres";
@@ -140,19 +144,26 @@ function readChat(media: MediaReadStore, chats: ChatUploadStore, member: Member,
   });
 }
 
-function commitBlob<Reserved extends Row | undefined, ReserveError, E, R>(
-  reserve: Effect.Effect<Reserved, ReserveError>,
-  publish: (row: Reserved) => Effect.Effect<Row | undefined, E, R>,
+function commitBlob<Published, ReserveError, ReserveServices, E, R>(
+  reserve: Effect.Effect<
+    UploadReservation<Row, Published> | undefined,
+    ReserveError,
+    ReserveServices
+  >,
+  publish: (row: Row | undefined) => Effect.Effect<Published | undefined, E, R>,
   cleanup: ChatUploadStore["cleanup"],
   bytes: Uint8Array,
   finishOnDisconnect = false,
 ) {
   return writeReservedUploads(
-    Effect.map(reserve, (row) => ({
-      pending: row?.state === "pending" ? [{ row, loadBytes: Effect.succeed(bytes) }] : [],
+    Effect.map(reserve, (reservation) => ({
+      pending:
+        reservation?.kind === "reserved"
+          ? [{ row: reservation.row, loadBytes: Effect.succeed(bytes) }]
+          : [],
       publish: Effect.gen(function* () {
-        if (row?.state === "ready") return row;
-        const ready = yield* publish(row);
+        if (reservation?.kind === "replay") return reservation.published;
+        const ready = yield* publish(reservation?.row);
         if (!ready)
           return yield* Effect.fail(
             problem(409, "The pending upload changed before it could be saved."),
@@ -244,7 +255,7 @@ function storeChatUpload(
       return current;
     });
     const row = yield* commitBlob(
-      reserve,
+      Effect.map(reserve, (row) => (row ? { kind: "reserved", row } : undefined)),
       (pending) => (pending ? chats.markReady(pending) : existing),
       chats.cleanup,
       bytes,
@@ -526,15 +537,25 @@ const addIssueMedia = (
     return yield* storeIssueMedia(writes, member, ref, kind, file, bytes);
   });
 
-type FileReservation = {
-  readonly reserve: (file: ReservedFile) => ReturnType<MediaWriteStore["reserve"]>;
-  readonly publish: (row: Row) => ReturnType<MediaWriteStore["publish"]>;
+type FileReservation<Published, ReserveError, ReserveServices, PublishError, PublishServices> = {
+  readonly reserve: (
+    file: ReservedFile,
+  ) => Effect.Effect<UploadReservation<Row, Published>, ReserveError, ReserveServices>;
+  readonly publish: (
+    row: Row,
+  ) => Effect.Effect<Published | undefined, PublishError, PublishServices>;
   readonly cleanup: MediaWriteStore["cleanup"];
 };
 
 /** Validates and stores a file through the reservation and write lifecycle shared by media uploads. */
-export function storeReservedFile(
-  steps: FileReservation,
+export function storeReservedFile<
+  Published,
+  ReserveError,
+  ReserveServices,
+  PublishError,
+  PublishServices,
+>(
+  steps: FileReservation<Published, ReserveError, ReserveServices, PublishError, PublishServices>,
   file: { name: string; contentType: string },
   bytes: Buffer,
   { finishOnDisconnect }: { readonly finishOnDisconnect: boolean },
@@ -546,7 +567,7 @@ export function storeReservedFile(
     const { name, contentType } = file;
     return yield* commitBlob(
       steps.reserve({ name, contentType, sizeBytes: bytes.length, sha256: digest(bytes) }),
-      steps.publish,
+      (row) => (row ? steps.publish(row) : Effect.succeed(undefined)),
       steps.cleanup,
       bytes,
       finishOnDisconnect,

@@ -8,8 +8,8 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div,
 };
 use subspace_framework::contracts::github::{PullRequestDetails, ResolutionState};
+use subspace_framework::dashboard::Tokens;
 use subspace_framework::dashboard::reference_card::{self, Treatment};
-use subspace_framework::dashboard::{Tokens, action::card_button};
 
 use super::compact::{self, number};
 use crate::markup::{PrRef, Ref};
@@ -47,7 +47,7 @@ fn available(
     let id: SharedString = format!("irc-line:{}:pr-tile:{}", entry.seq, found.key).into();
     let reference = Ref::PullRequest(found.clone());
     let claim = context.claim.clone();
-    let button = card_button(
+    let button = reference_card::tile_button(
         SharedString::from(format!("{id}:open")),
         compact::label(details),
         compact::tile(details, &tokens, cx),
@@ -64,9 +64,10 @@ fn loading(entry: &Entry, found: &PrRef, context: &RowContext, cx: &App) -> AnyE
     let content = crate::tiles::loading(number(&found.key), &tokens, cx);
     let id: SharedString = format!("irc-line:{}:pr-loading:{}", entry.seq, found.key).into();
     let label = super::tooltip::note(found.label(), None);
-    let button = card_button(SharedString::from(format!("{id}:slot")), label, content)
-        .min_w_0()
-        .disabled(true);
+    let button =
+        reference_card::tile_button(SharedString::from(format!("{id}:slot")), label, content)
+            .min_w_0()
+            .disabled(true);
     let surface = reference_card::surface(button, Treatment::Outline, &tokens, cx);
     crate::tiles::slot(hoverable(id, found, context, surface)).into_any_element()
 }

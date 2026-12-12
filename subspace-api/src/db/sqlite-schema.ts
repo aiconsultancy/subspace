@@ -1240,11 +1240,13 @@ export const issueEvidence = sqliteTable(
     pullRequestUrl: text("pull_request_url"),
     commitSha: text("commit_sha"),
     createdById: uuid("created_by_id").notNull(),
+    idempotencyKey: text("idempotency_key"),
     updatedById: uuid("updated_by_id"),
     removedById: uuid("removed_by_id"),
     source: text({ enum: issueEvidenceSources }).notNull().default("rest"),
     relayedCrew: json<{ name: string; model: string }>("relayed_crew"),
     version: integer().notNull().default(1),
+    mediaRevision: integer("media_revision").notNull().default(0),
     removedAt: timestamp("removed_at"),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
@@ -1266,6 +1268,12 @@ export const issueEvidence = sqliteTable(
       t.issueId,
       t.createdAt,
     ),
+    index("issue_evidence_live_issue_created_idx")
+      .on(t.organisationId, t.issueId, t.createdAt, t.id)
+      .where(sql`${t.removedAt} is null`),
+    uniqueIndex("issue_evidence_creator_key_unique")
+      .on(t.organisationId, t.createdById, t.idempotencyKey)
+      .where(sql`${t.idempotencyKey} is not null`),
     enumCheck("issue_evidence", t.source, issueEvidenceSources, "issue_evidence_source"),
     jsonCheck("issue_evidence", t.relayedCrew, "object"),
     foreignKey({
@@ -1299,6 +1307,7 @@ export const uploads = sqliteTable(
     chatSourceVerified: bool("chat_source_verified").notNull().default(false),
     clientId: uuid("client_id"),
     uploadedById: uuid("uploaded_by_id").notNull(),
+    idempotencyKey: text("idempotency_key"),
     kind: text({ enum: uploadKinds }).notNull(),
     state: text({ enum: uploadStates }).notNull().default("pending"),
     fileName: text("file_name").notNull(),
@@ -1331,6 +1340,9 @@ export const uploads = sqliteTable(
       t.projectId,
       t.state,
     ),
+    uniqueIndex("uploads_evidence_uploader_key_unique")
+      .on(t.organisationId, t.evidenceId, t.uploadedById, t.idempotencyKey)
+      .where(sql`${t.idempotencyKey} is not null`),
     foreignKey({
       columns: [t.organisationId, t.issueId],
       foreignColumns: [issues.organisationId, issues.id],

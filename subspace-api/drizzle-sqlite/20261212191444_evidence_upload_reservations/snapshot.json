@@ -1,10 +1,9 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "b0ccbe63-9f37-485c-9699-b21c7fd12770",
+  "id": "e16d905c-0b29-412d-b89e-002ca0ee2dc4",
   "prevIds": [
-    "7f0c0131-c4a2-4691-a13b-92e0e9152f4e",
-    "8e2890f5-c30b-4d97-b9f8-e552af1b7f39"
+    "ef361a03-0839-436e-8908-67354c96bd97"
   ],
   "ddl": [
     {
@@ -3183,6 +3182,16 @@
     },
     {
       "table": "issue_evidence",
+      "name": "idempotency_key",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "issue_evidence",
       "name": "updated_by_id",
       "type": "text",
       "notNull": false,
@@ -3228,6 +3237,16 @@
       "notNull": true,
       "autoincrement": false,
       "default": "1",
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "issue_evidence",
+      "name": "media_revision",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": "0",
       "generated": null,
       "entityType": "columns"
     },
@@ -6093,6 +6112,16 @@
     },
     {
       "table": "uploads",
+      "name": "idempotency_key",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "uploads",
       "name": "kind",
       "type": "text",
       "notNull": true,
@@ -6814,6 +6843,54 @@
       "entityType": "indexes"
     },
     {
+      "table": "issue_evidence",
+      "name": "issue_evidence_live_issue_created_idx",
+      "columns": [
+        {
+          "value": "organisation_id",
+          "isExpression": false
+        },
+        {
+          "value": "issue_id",
+          "isExpression": false
+        },
+        {
+          "value": "created_at",
+          "isExpression": false
+        },
+        {
+          "value": "id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": "\"issue_evidence\".\"removed_at\" is null",
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "issue_evidence",
+      "name": "issue_evidence_creator_key_unique",
+      "columns": [
+        {
+          "value": "organisation_id",
+          "isExpression": false
+        },
+        {
+          "value": "created_by_id",
+          "isExpression": false
+        },
+        {
+          "value": "idempotency_key",
+          "isExpression": false
+        }
+      ],
+      "isUnique": true,
+      "where": "\"issue_evidence\".\"idempotency_key\" is not null",
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
       "table": "issue_notifications",
       "name": "issue_notifications_organisation_id_user_id_created_at_id_index",
       "columns": [
@@ -7334,6 +7411,32 @@
       ],
       "isUnique": false,
       "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "uploads",
+      "name": "uploads_evidence_uploader_key_unique",
+      "columns": [
+        {
+          "value": "organisation_id",
+          "isExpression": false
+        },
+        {
+          "value": "evidence_id",
+          "isExpression": false
+        },
+        {
+          "value": "uploaded_by_id",
+          "isExpression": false
+        },
+        {
+          "value": "idempotency_key",
+          "isExpression": false
+        }
+      ],
+      "isUnique": true,
+      "where": "\"uploads\".\"idempotency_key\" is not null",
       "origin": "manual",
       "entityType": "indexes"
     },

@@ -1065,11 +1065,13 @@ export const issueEvidence = pgTable(
     pullRequestUrl: text("pull_request_url"),
     commitSha: text("commit_sha"),
     createdById: uuid("created_by_id").notNull(),
+    idempotencyKey: text("idempotency_key"),
     updatedById: uuid("updated_by_id"),
     removedById: uuid("removed_by_id"),
     source: text({ enum: issueEvidenceSources }).notNull().default("rest"),
     relayedCrew: jsonb("relayed_crew").$type<{ name: string; model: string }>(),
     version: integer().default(1).notNull(),
+    mediaRevision: integer("media_revision").notNull().default(0),
     removedAt: timestamp("removed_at", { withTimezone: true }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
@@ -1077,6 +1079,12 @@ export const issueEvidence = pgTable(
   (table) => [
     unique().on(table.organisationId, table.issueId, table.id),
     index().on(table.organisationId, table.issueId, table.createdAt),
+    index("issue_evidence_live_issue_created_idx")
+      .on(table.organisationId, table.issueId, table.createdAt, table.id)
+      .where(sql`${table.removedAt} is null`),
+    uniqueIndex("issue_evidence_creator_key_unique")
+      .on(table.organisationId, table.createdById, table.idempotencyKey)
+      .where(sql`${table.idempotencyKey} is not null`),
     check("issue_evidence_source", sql`${table.source} in ('rest', 'mcp')`),
     foreignKey({
       columns: [table.organisationId, table.issueId],
@@ -1111,6 +1119,7 @@ export const uploads = pgTable(
     chatSourceVerified: boolean("chat_source_verified").notNull().default(false),
     clientId: uuid("client_id"),
     uploadedById: uuid("uploaded_by_id").notNull(),
+    idempotencyKey: text("idempotency_key"),
     kind: text({ enum: ["chat", "image", "file", "evidence", "project"] }).notNull(),
     state: text({ enum: ["pending", "ready", "removed", "deleted"] })
       .notNull()
@@ -1129,6 +1138,9 @@ export const uploads = pgTable(
     index().on(table.organisationId, table.issueId, table.kind),
     index().on(table.organisationId, table.evidenceId),
     index().on(table.organisationId, table.projectId, table.state),
+    uniqueIndex("uploads_evidence_uploader_key_unique")
+      .on(table.organisationId, table.evidenceId, table.uploadedById, table.idempotencyKey)
+      .where(sql`${table.idempotencyKey} is not null`),
     foreignKey({
       columns: [table.organisationId, table.issueId],
       foreignColumns: [issues.organisationId, issues.id],

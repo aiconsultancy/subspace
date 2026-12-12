@@ -8,6 +8,7 @@ CREATE TABLE `__new_uploads` (
 	`source_issue_id` text,
 	`chat_source_verified` integer DEFAULT false NOT NULL,
 	`client_id` text,
+	`idempotency_key` text,
 	`uploaded_by_id` text NOT NULL,
 	`kind` text NOT NULL,
 	`state` text DEFAULT 'pending' NOT NULL,
@@ -49,10 +50,11 @@ CREATE TABLE `__new_uploads` (
 	CONSTRAINT "upload_size" CHECK("size_bytes" between 1 and 25000000)
 );
 --> statement-breakpoint
-INSERT INTO `__new_uploads`(`id`, `organisation_id`, `issue_id`, `project_id`, `evidence_id`, `source_issue_id`, `chat_source_verified`, `client_id`, `uploaded_by_id`, `kind`, `state`, `file_name`, `content_type`, `size_bytes`, `sha256`, `expires_at`, `purged_at`, `created_at`) SELECT `id`, `organisation_id`, `issue_id`, `project_id`, `evidence_id`, `source_issue_id`, `chat_source_verified`, `client_id`, `uploaded_by_id`, `kind`, `state`, `file_name`, `content_type`, `size_bytes`, `sha256`, `expires_at`, `purged_at`, `created_at` FROM `uploads`;--> statement-breakpoint
+INSERT INTO `__new_uploads`(`id`, `organisation_id`, `issue_id`, `project_id`, `evidence_id`, `source_issue_id`, `chat_source_verified`, `client_id`, `idempotency_key`, `uploaded_by_id`, `kind`, `state`, `file_name`, `content_type`, `size_bytes`, `sha256`, `expires_at`, `purged_at`, `created_at`) SELECT `id`, `organisation_id`, `issue_id`, `project_id`, `evidence_id`, `source_issue_id`, `chat_source_verified`, `client_id`, `idempotency_key`, `uploaded_by_id`, `kind`, `state`, `file_name`, `content_type`, `size_bytes`, `sha256`, `expires_at`, `purged_at`, `created_at` FROM `uploads`;--> statement-breakpoint
 DROP TABLE `uploads`;--> statement-breakpoint
 ALTER TABLE `__new_uploads` RENAME TO `uploads`;--> statement-breakpoint
 PRAGMA foreign_keys=ON;--> statement-breakpoint
 CREATE INDEX `uploads_organisation_id_issue_id_kind_index` ON `uploads` (`organisation_id`,`issue_id`,`kind`);--> statement-breakpoint
 CREATE INDEX `uploads_organisation_id_evidence_id_index` ON `uploads` (`organisation_id`,`evidence_id`);--> statement-breakpoint
-CREATE INDEX `uploads_organisation_id_project_id_state_index` ON `uploads` (`organisation_id`,`project_id`,`state`);
+CREATE INDEX `uploads_organisation_id_project_id_state_index` ON `uploads` (`organisation_id`,`project_id`,`state`);--> statement-breakpoint
+CREATE UNIQUE INDEX `uploads_evidence_uploader_key_unique` ON `uploads` (`organisation_id`,`evidence_id`,`uploaded_by_id`,`idempotency_key`) WHERE "uploads"."idempotency_key" is not null;

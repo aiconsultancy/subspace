@@ -1,0 +1,243 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "5c1978f6-7d5a-45bb-b34e-5762df010efc",
+  "prevIds": [
+    "0a970e66-c9d6-4fa5-87a3-18bd13e77c96"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "issue_evidence",
+        "idempotency_key"
+      ],
+      "writes": [
+        "s|col|public.issue_evidence.idempotency_key",
+        "n|col|public.issue_evidence.idempotency_key",
+        "e|col|public.issue_evidence.idempotency_key"
+      ],
+      "reads": [
+        "n|tbl|public.issue_evidence",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "issue_evidence",
+        "media_revision"
+      ],
+      "writes": [
+        "s|col|public.issue_evidence.media_revision",
+        "n|col|public.issue_evidence.media_revision",
+        "e|col|public.issue_evidence.media_revision"
+      ],
+      "reads": [
+        "n|tbl|public.issue_evidence",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "uploads",
+        "idempotency_key"
+      ],
+      "writes": [
+        "s|col|public.uploads.idempotency_key",
+        "n|col|public.uploads.idempotency_key",
+        "e|col|public.uploads.idempotency_key"
+      ],
+      "reads": [
+        "n|tbl|public.uploads",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "issue_evidence",
+        "issue_evidence_creator_key_unique"
+      ],
+      "writes": [
+        "s|idx|public.issue_evidence_creator_key_unique",
+        "n|idx|public.issue_evidence_creator_key_unique",
+        "e|idx|public.issue_evidence_creator_key_unique",
+        "n|rel|public.issue_evidence_creator_key_unique"
+      ],
+      "reads": [
+        "n|tbl|public.issue_evidence",
+        "n|sch|public",
+        "n|col|public.issue_evidence.organisation_id",
+        "n|col|public.issue_evidence.created_by_id",
+        "n|col|public.issue_evidence.idempotency_key"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "uploads",
+        "uploads_evidence_uploader_key_unique"
+      ],
+      "writes": [
+        "s|idx|public.uploads_evidence_uploader_key_unique",
+        "n|idx|public.uploads_evidence_uploader_key_unique",
+        "e|idx|public.uploads_evidence_uploader_key_unique",
+        "n|rel|public.uploads_evidence_uploader_key_unique"
+      ],
+      "reads": [
+        "n|tbl|public.uploads",
+        "n|sch|public",
+        "n|col|public.uploads.organisation_id",
+        "n|col|public.uploads.evidence_id",
+        "n|col|public.uploads.uploaded_by_id",
+        "n|col|public.uploads.idempotency_key"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "issue_evidence",
+        "name": "idempotency_key",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "issue_evidence",
+        "name": "media_revision",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "uploads",
+        "name": "idempotency_key",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "issue_evidence",
+        "name": "issue_evidence_creator_key_unique",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "organisation_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_by_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "idempotency_key",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"idempotency_key\" is not null",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "uploads",
+        "name": "uploads_evidence_uploader_key_unique",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "organisation_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "evidence_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "uploaded_by_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "idempotency_key",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"idempotency_key\" is not null",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    }
+  ]
+}

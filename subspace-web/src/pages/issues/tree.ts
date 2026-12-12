@@ -3,7 +3,7 @@
  * Subspace Desktop draws them:
  *
  * - groups by workflow state (one project) or by state type (several), open
- *   work first and the done, cancelled and duplicate groups last and folded;
+ *   work first and the closed groups last, usually folded;
  * - while sub-issues are shown, a sub-issue whose parent is in the list sits
  *   under it (any depth, the indent capped), keeping its own state; one whose
  *   parent is not in the list stays in its own group and names its parent;
@@ -58,7 +58,7 @@ export interface IssueGroupModel {
   readonly key: string;
   readonly name: string;
   readonly stateType: StateType;
-  /** Done, cancelled and duplicate groups start folded. */
+  /** Whether the group starts folded. */
   readonly folded: boolean;
   /** Top-level rows only. */
   readonly count: number;
@@ -75,6 +75,8 @@ export interface TreeOptions {
   readonly showSubIssues: boolean;
   /** "state" for one project's workflow states, "stateType" across projects. */
   readonly groupBy: "state" | "stateType";
+  /** Overrides the default of folding closed groups. */
+  readonly isInitiallyFolded?: ((type: StateType) => boolean) | undefined;
   /** The project's workflow, to order state groups by position. */
   readonly states?: readonly WorkflowState[] | undefined;
   /** Parents that may not be in the list (the trackers read for the list). */
@@ -332,7 +334,9 @@ export function buildIssueList(
 ): IssueListModel {
   const { visible, hiddenCount } = visibleRows(items, options.showSubIssues);
   const groups = groupRows(visible, options);
-  const folded = groups.map((group) => isClosedType(group.stateType));
+
+  const { isInitiallyFolded = isClosedType } = options;
+  const folded = groups.map(({ stateType }) => isInitiallyFolded(stateType));
 
   const entries: Entry[] = groups.flatMap((group, groupIndex) =>
     group.items.map((issue) => ({ index: 0, group: groupIndex, issue })),

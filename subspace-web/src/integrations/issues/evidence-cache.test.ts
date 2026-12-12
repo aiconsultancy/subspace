@@ -8,12 +8,31 @@ import { createTestServices, signInAs } from "@/test/services.ts";
 import {
   evidenceEntryWasRemoved,
   issueEvidenceQuery,
+  refreshIssueEvidenceAfterWrite,
   updateIssueEvidence,
 } from "./evidence-cache.ts";
+import { issueKeys } from "./keys.ts";
 
 import type { IssueEvidence } from "./types.ts";
 
 describe("issue evidence cache", () => {
+  it("invalidates evidence-filtered counts after a write", async () => {
+    const { queryClient } = createTestServices();
+    const gaps = issueKeys.count({ project: "PLAT", hasEvidence: "false" });
+    const covered = issueKeys.count({ project: "PLAT", hasEvidence: "true" });
+    const total = issueKeys.count({ project: "PLAT" });
+
+    queryClient.setQueryData(gaps, 2);
+    queryClient.setQueryData(covered, 3);
+    queryClient.setQueryData(total, 5);
+
+    await refreshIssueEvidenceAfterWrite(queryClient, "PLAT-8");
+
+    expect(queryClient.getQueryState(gaps)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(covered)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(total)?.isInvalidated).toBe(false);
+  });
+
   it("keeps a removed entry marked until a complete read lists it again", async () => {
     const key = "PLAT-31";
     const route = `*/api/v1/issues/${key}/evidence`;

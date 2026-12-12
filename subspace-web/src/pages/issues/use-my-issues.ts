@@ -12,6 +12,7 @@ import {
   applicableFilters,
   myIssuesFilterFields,
   myIssuesQuery,
+  noFilters,
 } from "./query.ts";
 import {
   liveProjectKeys,
@@ -45,7 +46,8 @@ export function useMyIssues(
 ) {
   const identity = useIdentity();
   const directory = useProjectDirectory();
-  const { filters, subIssues } = controls;
+  const { subIssues } = controls;
+  const [filters, setFilters] = useState(noFilters);
   const [firstTab, setFirstTab] = useState<MyIssuesTab | null>(null);
 
   const tabQueries = useMemo(
@@ -93,6 +95,9 @@ export function useMyIssues(
     tab,
     fields,
     applied,
+    handleFiltersChange: (patch: typeof noFilters) => {
+      setFilters((previous) => ({ ...previous, ...patch }));
+    },
     ownerProjects: current,
     counts: counts.map((count) =>
       count.isError ? null : (count.data ?? null),

@@ -1,5 +1,7 @@
 //! Theme and font registration for the application.
 
+#[cfg(test)]
+mod card_tests;
 mod document;
 mod fonts;
 mod loader;

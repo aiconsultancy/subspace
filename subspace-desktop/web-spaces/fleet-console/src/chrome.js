@@ -3,15 +3,69 @@
 // Everything API-derived is escaped by html.js before it reaches innerHTML.
 
 import { formatClock, formatDuration, formatUptime } from "./format.js";
-import { fleetStats, lookup } from "./model.js";
+import { crewView, fleetStats, lookup, shipCounts } from "./model.js";
 import { esc, goAttrs, since } from "./html.js";
-import { isSpace, wordsFor } from "./universe.js";
+import { DAY_MS, countText, doneSince, startOfDay } from "./outcomes.js";
+import { article, isSpace, statusWord, universeOf } from "./universe.js";
 
 const $ = (id) => document.getElementById(id);
 
+const stat = (label, value, optional = false) => `<span class="stat${optional ? " optional" : ""}"><em>${label}</em><b>${value}</b></span>`;
+
+/** The fleet's numbers for the status strip. */
+function fleetStatsHtml(fleet, ships, now, universe) {
+  const words = universeOf(universe).words;
+  const stats = fleetStats(fleet, ships);
+  if (!stats) return "";
+  return [
+    stat(words.ships, `${stats.shipsOnline}/${stats.shipsTotal}`),
+    stat(words.busy, `${stats.busy}/${stats.people}`),
+    stat(universeOf(universe).terms.waiting, stats.queued, true),
+    stats.uncertain ? stat(statusWord(universe, "uncertain"), stats.uncertain, true) : "",
+    stats.longestIdle ? stat("Longest idle", since(stats.longestIdle.since, now), true) : "",
+  ].join("");
+}
+
+/** A board's numbers for one set or team: busy, waiting, done today and its longest idle. */
+function shipStatsHtml(ship, detail, now, universe) {
+  if (!ship.available) return stat(universeOf(universe).words.ship, statusWord(universe, "unreachable"));
+  const members = detail?.crewMembers ?? [];
+  const counts = shipCounts(ship, detail);
+  const idle = members.map(crewView).filter((view) => view.state === "idle").map((view) => view.idleSince ?? view.since).filter(Number.isFinite);
+  return [
+    stat(universeOf(universe).words.busy, `${counts.busy}/${counts.people}`),
+    stat(universeOf(universe).terms.waiting, counts.queued, true),
+    stat(universeOf(universe).terms.today, countText(doneSince(universe, members, startOfDay(now), now)), true),
+    idle.length ? stat("Longest idle", since(Math.min(...idle), now), true) : "",
+  ].join("");
+}
+
+/** A board's numbers for one runner or engineer: their state, queue, last day's work and subagents. */
+function memberStatsHtml(member, now, universe) {
+  const view = crewView(member);
+  const terms = universeOf(universe).terms;
+  return [
+    stat(statusWord(universe, view.state), since(view.since, now)),
+    stat(terms.queued, view.queuedCount, true),
+    stat(terms.day, countText(doneSince(universe, [member], now - DAY_MS, now)), true),
+    stat(terms.subagents, view.subagents.length, true),
+  ].join("");
+}
+
+/**
+ * The status strip's numbers. The map shows the fleet's at every tier; a
+ * board shows the tier's own once inside a set or team.
+ */
+export function statsHtml(fleet, ships, selection, now, universe) {
+  if (!fleet) return "";
+  const { ship, detail, member } = lookup(fleet, ships, selection);
+  if (isSpace(universe) || selection.level < 1 || !ship) return fleetStatsHtml(fleet, ships, now, universe);
+  return selection.level === 2 && member ? memberStatsHtml(member, now, universe) : shipStatsHtml(ship, detail, now, universe);
+}
+
 /** The breadcrumb's HTML. Pure, for tests. */
 export function crumbsHtml(fleet, ships, selection, fleetName, landscape = false, universe) {
-  const words = wordsFor(universe);
+  const words = universeOf(universe).words;
   const { ship, member } = lookup(fleet, ships, selection);
   const sep = '<span class="sep" aria-hidden="true">›</span>';
   let html = "";
@@ -34,7 +88,7 @@ export function crumbsHtml(fleet, ships, selection, fleetName, landscape = false
 
 /** The tier stack's HTML: L0 Fleets only when there are two or more fleets. Pure, for tests. */
 export function depthHtml(selection, landscape = false, universe) {
-  const words = wordsFor(universe);
+  const words = universeOf(universe).words;
   const tiers = [
     ...(landscape ? [{ level: -1, name: words.fleets, c4: "landscape", ok: true }] : []),
     { level: 0, name: words.fleet, c4: "context", ok: selection.level >= 0 || !landscape },
@@ -93,19 +147,15 @@ export function createChrome(universe = () => "space") {
     },
     /** Totals across fleets, for the Fleets tier. */
     landscapeStats(totals) {
-      const words = wordsFor(universe());
+      const words = universeOf(universe()).words;
       const html = `<span class="stat"><em>${words.fleets}</em><b>${totals.answering}/${totals.fleets}</b></span><span class="stat"><em>${words.ships}</em><b>${totals.shipsOnline}/${totals.shipsTotal}</b></span><span class="stat"><em>${words.busy}</em><b>${totals.busy}/${totals.people}</b></span>`;
       if (html !== lastStats) {
         el.stats.innerHTML = html;
         lastStats = html;
       }
     },
-    stats(fleet, ships, now) {
-      const words = wordsFor(universe());
-      const stats = fleetStats(fleet, ships);
-      const html = stats
-        ? `<span class="stat"><em>${words.ships}</em><b>${stats.shipsOnline}/${stats.shipsTotal}</b></span><span class="stat"><em>${words.busy}</em><b>${stats.busy}/${stats.people}</b></span><span class="stat optional"><em>Queued</em><b>${stats.queued}</b></span>${stats.uncertain ? `<span class="stat optional"><em>Uncertain</em><b>${stats.uncertain}</b></span>` : ""}${stats.longestIdle ? `<span class="stat optional"><em>Longest idle</em><b>${since(stats.longestIdle.since, now)}</b></span>` : ""}`
-        : "";
+    stats(fleet, ships, selection, now) {
+      const html = statsHtml(fleet, ships, selection, now, universe());
       const key = html.replace(/<span data-since[^>]*>[^<]*<\/span>/g, "");
       if (key !== lastStats) {
         el.stats.innerHTML = html;
@@ -132,8 +182,8 @@ export function createChrome(universe = () => "space") {
         el.depth.innerHTML = html;
         lastDepth = html;
       }
-      const words = wordsFor(universe());
-      const hints = !isSpace(universe()) ? [`Browse ${words.fleets.toLowerCase()}`, `Open a ${words.ship.toLowerCase()}`, "Open a roster entry · Esc goes back", "Esc goes back"] : [
+      const words = universeOf(universe()).words;
+      const hints = !isSpace(universe()) ? [`Open ${article(words.fleet)}`, `Open ${article(words.ship)}`, `Open ${article(words.runner)} · Esc goes back`, "Esc goes back · hover a task for more"] : [
         "Click a fleet to warp in",
         landscape ? "Click a ship to warp in · Esc pulls out" : "Click a ship to warp in",
         "Click a crew member to warp in · Esc pulls out",

@@ -22,6 +22,8 @@ export const uploadRowFilter = (table: UploadTable, { organisationId, id, kind, 
     issueId ? eq(table.issueId, issueId) : undefined,
   );
 
+export const pendingUploadCutoff = (now: Date) => new Date(now.valueOf() - 3_600_000);
+
 export const uploadPurgeEligible = (table: UploadTable, expiration: Date, pendingCutoff: Date) =>
   and(
     isNull(table.purgedAt),
@@ -70,7 +72,9 @@ const deleteUploadStatement = (
 ) => sql`
   update ${table} set ${sql.identifier(table.state.name)} = ${sql.param("deleted", table.state)},
     ${sql.identifier(table.clientId.name)} = case when ${eq(table.state, "pending")}
-      then null else ${table.clientId} end
+      then null else ${table.clientId} end,
+    ${sql.identifier(table.idempotencyKey.name)} = case when ${eq(table.state, "pending")}
+      then null else ${table.idempotencyKey} end
     ${
       leaseUntil === undefined
         ? sql.empty()
@@ -79,6 +83,10 @@ const deleteUploadStatement = (
   where ${and(uploadRowFilter(table, row), eligible)}
   returning ${table.id}
 `;
+
+/** Releases an expired pending reservation without changing its cleanup lease. */
+export const discardPendingUpload = (table: UploadTable, row: UploadIdentity) =>
+  deleteUploadStatement(table, row, eq(table.state, "pending"));
 
 /** Discards a reservation and records when its PUT can be cleaned up. */
 export const discardUpload = (table: UploadTable, row: UploadIdentity, leaseUntil: Date | null) =>

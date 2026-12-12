@@ -6,11 +6,11 @@ import {
   commentSeeds,
   todoSeeds,
 } from "@/mocks/fixtures/issues-conversation.ts";
+import { relationSeeds } from "@/mocks/fixtures/issues-relations.ts";
 import {
   issueIdFor,
   issueLabels,
   issueSeeds,
-  relationSeeds,
   workflows,
 } from "@/mocks/fixtures/issues.ts";
 import { milestoneNamed } from "@/mocks/fixtures/milestones.ts";
@@ -19,7 +19,7 @@ import { projects } from "@/mocks/fixtures/projects.ts";
 import { initiativeAccess, readableProjects } from "@/mocks/scope.ts";
 import { onMockReset } from "@/mocks/state.ts";
 
-import type { RelationSeed } from "@/mocks/fixtures/issues.ts";
+import type { RelationSeed } from "@/mocks/fixtures/issues-relations.ts";
 import type { StateType } from "@/lib/format/statuses.ts";
 
 export interface IssueRecord {

@@ -3,6 +3,7 @@ import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
 import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import { alias } from "drizzle-orm/pg-core";
 import { Effect } from "effect";
+import { postgresLiteralSearch } from "../../db/literal-search";
 import type { Database } from "../../db";
 import { readableProjectIds, visibleProjectFilter } from "../../initiative-policy";
 import { cursorTime, encodeCursor, readCursor } from "../../paging";
@@ -138,7 +139,7 @@ function searchCondition(search: SearchPlan) {
           decisions.why,
           decisions.implications,
           decisions.alternatives,
-        ].map((column) => sql`strpos(lower(${column}), ${search.needle}) > 0`),
+        ].map(postgresLiteralSearch(search.needle)),
       );
   }
 }

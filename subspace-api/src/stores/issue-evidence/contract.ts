@@ -1,20 +1,25 @@
 import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import type { Effect } from "effect";
 import type { issueEvidenceSources } from "../../issue-evidence-sources";
+import type { ProjectEvidence } from "../../project-evidence-model";
 import type { issueEvidence, uploads } from "../../schema";
 import type { RelayedCrew } from "../issue-activity/activity";
 import type { InitiativePolicy } from "../initiative-access/policy";
 import type { IssueScopeReads, IssueScopeWrites } from "../issue-scope/contract";
-import type {
-  ProjectEvidenceFilters,
-  ProjectEvidencePosition,
-  ProjectEvidenceRow,
-} from "./project-query";
+import type { ProjectEvidenceFilters, ProjectEvidencePosition } from "./project-query";
 
 /** An evidence entry as either backend returns it. */
 export type IssueEvidenceRow = typeof issueEvidence.$inferSelect;
 /** An evidence screenshot: an `evidence` upload that names its entry. */
 export type IssueEvidenceImageRow = typeof uploads.$inferSelect;
+
+type ProjectEvidenceResult = typeof ProjectEvidence.Type;
+export type ProjectEvidencePage = Pick<ProjectEvidenceResult, "summary" | "groups"> & {
+  items: readonly Omit<ProjectEvidenceResult["items"][number], "evidence">[];
+  previewEntries: readonly IssueEvidenceRow[];
+  nextAnchor: { group: ProjectEvidencePosition["group"]; time: string; id: string } | null;
+  revision: string;
+};
 
 /** The fields a person or agent writes on an entry. */
 export type IssueEvidenceFields = {
@@ -26,6 +31,7 @@ export type IssueEvidenceFields = {
 
 export type NewIssueEvidence = IssueEvidenceFields & {
   readonly createdById: string;
+  readonly idempotencyKey?: string | undefined;
   readonly source: (typeof issueEvidenceSources)[number];
   readonly relayedCrew: RelayedCrew | null;
 };
@@ -42,6 +48,7 @@ export type IssueEvidenceChange = {
 export type NewIssueEvidenceImage = {
   readonly id: string;
   readonly uploadedById: string;
+  readonly idempotencyKey?: string | undefined;
   readonly fileName: string;
   readonly contentType: string;
   readonly sizeBytes: number;
@@ -67,7 +74,7 @@ export type IssueEvidenceReadStore = IssueScopeReads & {
     organisationId: string,
     evidenceIds: readonly string[],
   ) => Query<readonly IssueEvidenceImageRow[]>;
-  /** The project page and its totals, after the caller has checked project access. */
+  /** The project page, totals, revision and selected previews from the same read snapshot. */
   readonly projectPage: (
     organisationId: string,
     projectId: string,
@@ -75,12 +82,7 @@ export type IssueEvidenceReadStore = IssueScopeReads & {
     filters: ProjectEvidenceFilters,
     limit: number,
     after?: ProjectEvidencePosition,
-  ) => Query<readonly ProjectEvidenceRow[]>;
-  /** The newest live entries of every issue on that page, limited per issue in SQL. */
-  readonly latestEntries: (
-    organisationId: string,
-    issueIds: readonly string[],
-  ) => Query<readonly IssueEvidenceRow[]>;
+  ) => Query<ProjectEvidencePage>;
   /** A ready screenshot and its owning entry and issue. */
   readonly servedImage: (
     organisationId: string,
@@ -97,6 +99,17 @@ export type IssueEvidenceReadStore = IssueScopeReads & {
 /** The reads and writes of one evidence operation, in a single transaction. */
 export type IssueEvidenceStore = IssueEvidenceReadStore &
   IssueScopeWrites & {
+    readonly replayEntry: (
+      organisationId: string,
+      creatorId: string,
+      key: string,
+    ) => Query<IssueEvidenceRow | undefined>;
+    readonly replayImage: (
+      organisationId: string,
+      evidenceId: string,
+      uploaderId: string,
+      key: string,
+    ) => Query<IssueEvidenceImageRow | undefined>;
     readonly insert: (
       organisationId: string,
       issueId: string,
@@ -108,6 +121,13 @@ export type IssueEvidenceStore = IssueEvidenceReadStore &
       evidenceId: string,
       change: IssueEvidenceChange,
     ) => Query<IssueEvidenceRow | undefined>;
+    readonly discardPendingImage: (row: IssueEvidenceImageRow) => Query<void>;
+    readonly incrementMediaRevision: (
+      organisationId: string,
+      issueId: string,
+      evidenceId: string,
+      count: number,
+    ) => Query<IssueEvidenceRow>;
     readonly markRemoved: (
       organisationId: string,
       issueId: string,

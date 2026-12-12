@@ -27,25 +27,42 @@ export const issueEvidenceEntry: IssueEvidence = {
   updatedBy: null,
   createdAt: at,
   updatedAt: at,
+  mediaRevision: 0,
   version: 1,
   canEdit: true,
   relayedCrew: null,
   source: "mcp",
-  media: ["live-update-before.png", "live-update-after.png"].map(
-    (fileName, index) => {
-      const id = `00000000-0000-4000-8000-00000000032${index}`;
-
-      return {
-        id,
-        fileName,
-        contentType: "image/png",
-        sizeBytes: bytes.length,
-        sha256: mockBuildMarker,
-        url: `/api/v1/issues/${issueId}/evidence/${evidenceId}/images/${id}`,
-      };
-    },
-  ),
+  media: [
+    screenshot(
+      issueId,
+      evidenceId,
+      "00000000-0000-4000-8000-000000000320",
+      "live-update-before.png",
+    ),
+    screenshot(
+      issueId,
+      evidenceId,
+      "00000000-0000-4000-8000-000000000321",
+      "live-update-after.png",
+    ),
+  ],
 };
+
+function screenshot(
+  issue: string,
+  entry: string,
+  id: string,
+  fileName: string,
+) {
+  return {
+    id,
+    fileName,
+    contentType: "image/png",
+    sizeBytes: bytes.length,
+    sha256: mockBuildMarker,
+    url: `/api/v1/issues/${issue}/evidence/${entry}/images/${id}`,
+  };
+}
 
 export const issueEvidenceSeedBytes = bytes;
 
@@ -70,7 +87,7 @@ const linkedEvidence = [
 
 export const issueEvidenceFixtures: readonly IssueEvidence[] = [
   issueEvidenceEntry,
-  ...linkedEvidence.map(
+  ...linkedEvidence.map<IssueEvidence>(
     ({ issueId: parentIssue, id, pullRequestUrl, title, note, date }) => ({
       ...issueEvidenceEntry,
       id,
@@ -81,7 +98,19 @@ export const issueEvidenceFixtures: readonly IssueEvidence[] = [
       commitSha: null,
       createdAt: date,
       updatedAt: date,
-      media: [],
+      createdBy: personOf(people.ada),
+      source: "rest",
+      media:
+        pullRequestUrl === publishIssueUpdatesPullRequest.url
+          ? [
+              screenshot(
+                parentIssue,
+                id,
+                "00000000-0000-4000-8000-000000000326",
+                "update-stream.png",
+              ),
+            ]
+          : [],
     }),
   ),
 ];

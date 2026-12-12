@@ -3,7 +3,7 @@ import { OptionalRelay, RelayedCrew } from "./crew";
 import { Version } from "./initiative-contract";
 import { issueEvidenceSources } from "./issue-evidence-sources";
 import { Person } from "./projects";
-import { hasControl, Line, Paragraph, Timestamp, Uuid } from "./validation";
+import { hasControl, IdempotencyKey, Line, Paragraph, Timestamp, Uuid } from "./validation";
 
 /**
  * Issue evidence: entries that show an issue's work was done right, each with an optional note,
@@ -22,7 +22,17 @@ export const IssueEvidenceImage = Schema.Struct({
   sizeBytes: Schema.Int,
   sha256: Schema.String,
   url: Schema.String,
+  idempotencyKey: Schema.optional(IdempotencyKey),
 }).annotate({ identifier: "IssueEvidenceImage" });
+
+const MediaRevision = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+
+/** The original uploaded screenshot and the entry's media snapshot at this revision. */
+export const IssueEvidenceImageUpload = Schema.Struct({
+  ...IssueEvidenceImage.fields,
+  mediaRevision: MediaRevision,
+  media: Schema.Array(IssueEvidenceImage),
+}).annotate({ identifier: "IssueEvidenceImageUpload" });
 
 export const IssueEvidence = Schema.Struct({
   id: Uuid,
@@ -31,6 +41,7 @@ export const IssueEvidence = Schema.Struct({
   note: Schema.NullOr(Schema.String),
   /** Its screenshots, in upload order. */
   media: Schema.Array(IssueEvidenceImage),
+  mediaRevision: MediaRevision,
   pullRequestUrl: Schema.NullOr(Schema.String),
   commitSha: Schema.NullOr(Schema.String),
   createdBy: Person,
@@ -87,6 +98,7 @@ export const AddIssueEvidence = Schema.Struct({
   pullRequestUrl: Schema.optional(PullRequestUrl),
   commitSha: Schema.optional(CommitSha),
   relayedCrew: OptionalRelay,
+  idempotencyKey: Schema.optional(IdempotencyKey),
 });
 
 export const EditIssueEvidence = Schema.Struct({

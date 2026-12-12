@@ -1,4 +1,5 @@
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
+import { Multipart } from "effect/http";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import { withCrew } from "./crew";
 import { onBackend } from "./db/selected";
@@ -11,20 +12,19 @@ import {
   IssueEvidence,
   type IssueEvidenceAdd,
   type IssueEvidenceEdit,
-  IssueEvidenceImage,
+  IssueEvidenceImageUpload,
   RemoveIssueEvidence,
 } from "./issue-evidence-model";
 import {
   chatUploadFile,
-  digest,
   maxImageBytes,
   readBytes,
+  storeReservedFile,
   uploadedBytes,
   type UploadedFile,
   viewableImage,
 } from "./media";
 import { mediaBody } from "./media-contract";
-import { imageFile } from "./media-http";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { endpointErrors, problem } from "./problems";
 import type { Storage } from "./storage";
@@ -36,9 +36,13 @@ import {
   type IssueEvidencePageQuery,
   listIssueEvidence,
   publishIssueEvidenceImage,
+  readIssueEvidenceEntry,
   readIssueEvidenceImage,
   removeIssueEvidence,
   removeIssueEvidenceImage,
+  replayIssueEvidenceAdd,
+  replayIssueEvidenceEdit,
+  reserveIssueEvidenceImage,
   reserveIssueEvidenceImages,
   reserveNewIssueEvidenceImages,
   updateIssueEvidence,
@@ -55,7 +59,7 @@ import type { ReservedFile } from "./stores/media-writes/contract";
 import { uploadCleanupPostgres } from "./stores/upload-cleanup/postgres";
 import { uploadCleanupSqlite } from "./stores/upload-cleanup/sqlite";
 import { writeReservedUploads } from "./upload-write";
-import { isUuid, pageOf, PageQuery, Ref, Uuid } from "./validation";
+import { IdempotencyKey, isUuid, pageOf, PageQuery, Ref, Uuid } from "./validation";
 
 const readOnly = { isolationLevel: "repeatable read", accessMode: "read only" } as const;
 
@@ -73,7 +77,9 @@ export const readIssueEvidenceWith = <A, E>(
   });
 
 /** Runs a write in one transaction on the selected engine, with its issue activity. */
-const writeIssueEvidenceWith = <A, E>(write: (store: IssueEvidenceStore) => Effect.Effect<A, E>) =>
+export const writeIssueEvidenceWith = <A, E>(
+  write: (store: IssueEvidenceStore) => Effect.Effect<A, E>,
+) =>
   onBackend({
     postgres: (db) => db.transaction((tx) => write(postgresIssueEvidenceStore(tx))),
     sqlite: (activity) =>
@@ -84,7 +90,9 @@ export const listEvidence = (member: Member, reference: string, query: IssueEvid
   readIssueEvidenceWith((store) => listIssueEvidence(store, member, reference, query));
 
 export const addEvidence = (member: Member, reference: string, input: IssueEvidenceAdd) =>
-  writeIssueEvidenceWith((store) => addIssueEvidence(store, member, reference, input));
+  writeIssueEvidenceWith((store) => addIssueEvidence(store, member, reference, input)).pipe(
+    Effect.catchTag("EvidenceWriteReplayed", ({ entry }) => Effect.succeed(entry)),
+  );
 
 export const editEvidence = (
   member: Member,
@@ -188,21 +196,30 @@ function saveEvidenceImages<A, PublishError, ReserveError>(
   });
 }
 
-export const addEvidenceFromUploads = (
+export function addEvidenceFromUploads(
   member: Member,
   reference: string,
   input: IssueEvidenceAdd,
   uploads: readonly string[],
-) =>
-  uploads.length
-    ? Effect.flatMap(chatScreenshots(member, uploads), (sources) =>
-        saveEvidenceImages(
-          sources,
-          (store, files) => reserveNewIssueEvidenceImages(store, member, reference, files),
-          (store, issueId, mediaIds) => addIssueEvidence(store, member, issueId, input, mediaIds),
-        ),
-      )
-    : addEvidence(member, reference, input);
+) {
+  if (!uploads.length) return addEvidence(member, reference, input);
+  const save = Effect.gen(function* () {
+    const { idempotencyKey } = input;
+    if (idempotencyKey !== undefined) {
+      const replay = yield* writeIssueEvidenceWith((store) =>
+        replayIssueEvidenceAdd(store, member, reference, idempotencyKey),
+      );
+      if (replay) return replay;
+    }
+    const sources = yield* chatScreenshots(member, uploads);
+    return yield* saveEvidenceImages(
+      sources,
+      (store, files) => reserveNewIssueEvidenceImages(store, member, reference, files),
+      (store, issueId, mediaIds) => addIssueEvidence(store, member, issueId, input, mediaIds),
+    );
+  });
+  return Effect.catchTag(save, "EvidenceWriteReplayed", ({ entry }) => Effect.succeed(entry));
+}
 
 export function editEvidenceFromUploads(
   member: Member,
@@ -211,28 +228,37 @@ export function editEvidenceFromUploads(
   input: IssueEvidenceEdit,
   addUploads: readonly string[],
   removeMediaIds: readonly string[],
+  idempotencyKey?: string,
 ) {
   const removals = [...new Set(removeMediaIds.map((id) => id.toLowerCase()))];
   const publish = (store: IssueEvidenceStore, issueId: string, mediaIds: readonly string[]) =>
     updateIssueEvidence(store, member, issueId, evidenceId, input, mediaIds, removals);
-  return addUploads.length
-    ? Effect.flatMap(chatScreenshots(member, addUploads), (sources) =>
-        saveEvidenceImages(
-          sources,
-          (store, files) =>
-            reserveIssueEvidenceImages(
-              store,
-              member,
-              reference,
-              evidenceId,
-              files,
-              input.version,
-              removals,
-            ),
-          publish,
+  if (!addUploads.length) return writeIssueEvidenceWith((store) => publish(store, reference, []));
+  const save = Effect.gen(function* () {
+    if (idempotencyKey !== undefined) {
+      const replay = yield* writeIssueEvidenceWith((store) =>
+        replayIssueEvidenceEdit(store, member, reference, evidenceId, idempotencyKey),
+      );
+      if (replay) return replay;
+    }
+    const sources = yield* chatScreenshots(member, addUploads);
+    return yield* saveEvidenceImages(
+      sources,
+      (store, files) =>
+        reserveIssueEvidenceImages(
+          store,
+          member,
+          reference,
+          evidenceId,
+          files,
+          input.version,
+          removals,
+          idempotencyKey,
         ),
-      )
-    : writeIssueEvidenceWith((store) => publish(store, reference, []));
+      publish,
+    );
+  });
+  return Effect.catchTag(save, "EvidenceWriteReplayed", ({ entry }) => Effect.succeed(entry));
 }
 
 export const addEvidenceImage = (
@@ -240,27 +266,34 @@ export const addEvidenceImage = (
   reference: string,
   evidenceId: string,
   file: UploadedFile,
+  idempotencyKey?: string,
 ) =>
   Effect.gen(function* () {
     const bytes = yield* uploadedBytes(file, imageTypes, maxImageBytes);
     yield* checkImageMetadata(file.contentType, bytes.length);
-    // Validate the multipart bytes before applying evidence policy, as with other REST uploads.
-    yield* checkImageBytes(file, bytes);
-    return yield* saveEvidenceImages(
-      [
-        {
-          file: {
-            name: file.name,
-            contentType: file.contentType,
-            sizeBytes: bytes.length,
-            sha256: digest(bytes),
-          },
-          loadBytes: Effect.succeed(bytes),
-        },
-      ],
-      (store, files) => reserveIssueEvidenceImages(store, member, reference, evidenceId, files),
-      (store, issueId, [mediaId]) =>
-        publishIssueEvidenceImage(store, member, issueId, evidenceId, mediaId!),
+    const cleanup = yield* evidenceUploadCleanup;
+    return yield* storeReservedFile(
+      {
+        reserve: (reserved) =>
+          writeIssueEvidenceWith((store) =>
+            reserveIssueEvidenceImage(
+              store,
+              member,
+              reference,
+              evidenceId,
+              reserved,
+              idempotencyKey,
+            ),
+          ),
+        publish: (row) =>
+          writeIssueEvidenceWith((store) =>
+            publishIssueEvidenceImage(store, member, row.issueId!, row.evidenceId!, row.id),
+          ),
+        cleanup,
+      },
+      file,
+      bytes,
+      { finishOnDisconnect: true },
     );
   });
 
@@ -288,6 +321,10 @@ export const viewEvidenceImage = (member: Member, mediaId: string) =>
 const params = { reference: Ref };
 const entryParams = { ...params, evidenceId: Uuid };
 const imageParams = { ...entryParams, mediaId: Uuid };
+const evidenceImageFile = Schema.Struct({
+  file: Multipart.SingleFileSchema,
+  idempotencyKey: Schema.optional(IdempotencyKey),
+}).pipe(HttpApiSchema.asMultipart({ maxParts: 2, maxFileSize: maxImageBytes }));
 
 export const issueEvidenceGroup = HttpApiGroup.make("issueEvidence")
   .add(
@@ -301,6 +338,11 @@ export const issueEvidenceGroup = HttpApiGroup.make("issueEvidence")
       params,
       payload: AddIssueEvidence,
       success: IssueEvidence.pipe(HttpApiSchema.status(201)),
+      error: endpointErrors,
+    }),
+    HttpApiEndpoint.get("getIssueEvidence", "/issues/:reference/evidence/:evidenceId", {
+      params: entryParams,
+      success: IssueEvidence,
       error: endpointErrors,
     }),
     HttpApiEndpoint.patch("editIssueEvidence", "/issues/:reference/evidence/:evidenceId", {
@@ -320,8 +362,8 @@ export const issueEvidenceGroup = HttpApiGroup.make("issueEvidence")
       "/issues/:reference/evidence/:evidenceId/images",
       {
         params: entryParams,
-        payload: imageFile,
-        success: IssueEvidenceImage.pipe(HttpApiSchema.status(201)),
+        payload: evidenceImageFile,
+        success: IssueEvidenceImageUpload.pipe(HttpApiSchema.status(201)),
         error: endpointErrors,
       },
     ),
@@ -365,6 +407,15 @@ export const issueEvidenceHandlers = (
     .handle("addIssueEvidence", ({ params, payload: { relayedCrew, ...input } }) =>
       handleDb(withRelay(relayedCrew, (member) => addEvidence(member, params.reference, input))),
     )
+    .handle("getIssueEvidence", ({ params }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) =>
+          readIssueEvidenceWith((store) =>
+            readIssueEvidenceEntry(store, member, params.reference, params.evidenceId),
+          ),
+        ),
+      ),
+    )
     .handle("editIssueEvidence", ({ params, payload: { relayedCrew, ...input } }) =>
       handleDb(
         withRelay(relayedCrew, (member) =>
@@ -382,7 +433,13 @@ export const issueEvidenceHandlers = (
     .handle("uploadIssueEvidenceImage", ({ params, payload }) =>
       handleDb(
         Effect.flatMap(CurrentMember, (member) =>
-          addEvidenceImage(member, params.reference, params.evidenceId, payload.file),
+          addEvidenceImage(
+            member,
+            params.reference,
+            params.evidenceId,
+            payload.file,
+            payload.idempotencyKey,
+          ),
         ),
       ),
     )

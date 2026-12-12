@@ -70,7 +70,7 @@ function drawCrewNode(list, ctx, ship, node, pillMax) {
   const hot = ctx.hover === id || (ctx.focus?.level === 2 && ctx.focus.crew === view.id);
   drawDial(list, ctx, view, node.x, node.y, node.r, hot);
   if (view.contexts.length > 1) list.pill(`${view.contexts.length} repos`, node.x - node.r - 14, node.y - node.r + 2, { size: 9.5, h: 15, color: ["fg", 1] });
-  drawIssueBadge(list, ctx.issueBadge?.(ship.id, view.id), node.x + node.r * 0.72, node.y - node.r - 4);
+  drawIssueBadge(list, ctx.issues?.badge(ship.id, view.id), node.x + node.r * 0.72, node.y - node.r - 4);
   const above = Math.sin(node.angle) < -0.4;
   const ly = above ? node.y - node.r - 50 : node.y + node.r + 18;
   list.text(view.name, node.x, ly, { size: 12.5, weight: 600, color: ["strong", 1], align: "center" });

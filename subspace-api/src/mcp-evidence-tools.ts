@@ -16,7 +16,7 @@ import { ChatUploadId } from "./media-contract";
 import { onBehalfMarker, tool } from "./mcp-tool";
 import { projectEvidence } from "./project-evidence";
 import { ProjectEvidenceQuery } from "./project-evidence-model";
-import { PageQuery, Ref, Uuid } from "./validation";
+import { IdempotencyKey, PageQuery, Ref, Uuid } from "./validation";
 
 const issue = { issue: Ref };
 const entry = { ...issue, evidenceId: Uuid };
@@ -28,6 +28,7 @@ const UpdateInput = Schema.Struct({
   ...entry,
   ...EditIssueEvidence.fields,
   addUploads: Uploads,
+  idempotencyKey: Schema.optional(IdempotencyKey),
   removeMediaIds: Schema.optional(Schema.Array(Uuid)),
 });
 const screenshotGuidance =
@@ -41,7 +42,7 @@ export const evidenceTools = {
     (member, { issue, ...query }) => listEvidence(member, issue, query),
   ),
   subspace_add_issue_evidence: tool(
-    `Add evidence that an issue's work succeeds. Give it a one-line title and an optional Markdown note, pull request URL or commit. As a person's local agent, start the note with ${onBehalfMarker}. Captains and rear admirals may pass relayedCrew. ${screenshotGuidance}`,
+    `Add evidence that an issue's work succeeds. Give it a one-line title and an optional Markdown note, pull request URL or commit. As a person's local agent, start the note with ${onBehalfMarker}. Captains and rear admirals may pass relayedCrew. Reuse an idempotencyKey to retry the add. ${screenshotGuidance}`,
     false,
     AddInput,
     (member, { issue, relayedCrew, uploads = [], ...input }) =>
@@ -50,12 +51,31 @@ export const evidenceTools = {
       ),
   ),
   subspace_update_issue_evidence: tool(
-    `Edit an evidence entry with its current version. Use null to clear an optional text field, addUploads to copy screenshots, and removeMediaIds to remove screenshots by UUID. ${screenshotGuidance}`,
+    `Edit an evidence entry with its current version. Use null to clear an optional text field, addUploads to copy screenshots, and removeMediaIds to remove screenshots by UUID. Reuse an idempotencyKey to retry an edit that adds screenshots. ${screenshotGuidance}`,
     false,
     UpdateInput,
-    (member, { issue, evidenceId, relayedCrew, addUploads = [], removeMediaIds = [], ...input }) =>
+    (
+      member,
+      {
+        issue,
+        evidenceId,
+        relayedCrew,
+        addUploads = [],
+        removeMediaIds = [],
+        idempotencyKey,
+        ...input
+      },
+    ) =>
       Effect.flatMap(withCrew(member, relayedCrew), (actor) =>
-        editEvidenceFromUploads(actor, issue, evidenceId, input, addUploads, removeMediaIds),
+        editEvidenceFromUploads(
+          actor,
+          issue,
+          evidenceId,
+          input,
+          addUploads,
+          removeMediaIds,
+          idempotencyKey,
+        ),
       ),
   ),
   subspace_remove_issue_evidence: tool(

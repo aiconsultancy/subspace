@@ -489,6 +489,73 @@ for (const engine of ["sqlite", "postgres"] as const) {
       for (const [key] of writes.mock.calls) expect(deleteBlob).not.toHaveBeenCalledWith(key);
     });
 
+    test("replays keyed MCP adds and screenshot edits and returns typed refusals", async () => {
+      const { identifier: issue, id } = await createIssue("Check keyed evidence tools");
+      const { reference } = await stage();
+      const create = { uploads: [reference], idempotencyKey: "create:proof" };
+      const entry = await add(issue, "Proof", create);
+      expect(entry.mediaRevision).toBe(1);
+      expect(await add(issue, "Changed title", create)).toEqual(entry);
+
+      const edit = {
+        issue,
+        evidenceId: entry.id,
+        version: entry.version,
+        addUploads: [reference],
+        idempotencyKey: "edit:screenshot",
+      };
+      expect(
+        await refusal("update_issue_evidence", { ...edit, evidenceId: crypto.randomUUID() }, 404),
+      ).toHaveProperty("type", "urn:subspace:problem:evidence-not-found");
+      const put = api.store.put;
+      let inProgress: unknown;
+      const writes = spyOn(api.store, "put").mockImplementationOnce(async (...args) => {
+        inProgress = await refusal("update_issue_evidence", edit, 409);
+        return put(...args);
+      });
+      const updated = await value<Evidence>("update_issue_evidence", edit);
+      expect(inProgress).toHaveProperty("type", "urn:subspace:problem:upload-in-progress");
+      expect(updated.mediaRevision).toBe(2);
+      expect(updated.media.at(-1)).toHaveProperty("idempotencyKey", edit.idempotencyKey);
+      expect(await value<Evidence>("update_issue_evidence", edit)).toEqual(updated);
+      expect(writes).toHaveBeenCalledTimes(1);
+      expect((await activity(id)).filter(({ kind }) => kind.startsWith("evidence."))).toHaveLength(
+        2,
+      );
+
+      await value("remove_issue_evidence", {
+        issue,
+        evidenceId: entry.id,
+        version: updated.version,
+      });
+      expect(await refusal("update_issue_evidence", edit, 410)).toHaveProperty(
+        "type",
+        "urn:subspace:problem:evidence-removed",
+      );
+      expect(
+        await refusal("add_issue_evidence", { issue, title: "Proof", ...create }, 410),
+      ).toHaveProperty("type", "urn:subspace:problem:evidence-removed");
+    });
+
+    test("discards a copied screenshot when another add publishes the same key first", async () => {
+      const { identifier: issue, id } = await createIssue("Check concurrent evidence adds");
+      const { reference } = await stage();
+      const blobs = await api.blobNames();
+      const put = api.store.put;
+      const idempotencyKey = "create:race";
+      let winner: Evidence | undefined;
+      spyOn(api.store, "put").mockImplementationOnce(async (...args) => {
+        winner = await add(issue, "First to publish", { idempotencyKey });
+        return put(...args);
+      });
+
+      const replay = await add(issue, "Copy first", { idempotencyKey, uploads: [reference] });
+      expect(replay).toEqual(winner!);
+      expect((await list(issue)).items).toEqual([winner!]);
+      expect(await reservations(id)).toMatchObject([{ evidence_id: null, state: "deleted" }]);
+      expect(await api.blobNames()).toEqual(blobs);
+    });
+
     test("consumes the version for a screenshot-only MCP edit and rejects a stale retry", async () => {
       const { identifier: issue, id } = await createIssue("Check screenshot edit versions");
       const entry = await add(issue, "Screenshot revisions");
