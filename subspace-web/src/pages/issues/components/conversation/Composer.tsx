@@ -13,19 +13,12 @@ export function Composer({
 }: {
   readonly conversation: Conversation;
 }) {
-  const body = conversation.newComment;
-
-  const post = async () => {
-    if (await conversation.comment(body))
-      conversation.handleNewCommentChange("");
-  };
-
   return (
     <form
       className="flex flex-col gap-2"
       onSubmit={(event) => {
         event.preventDefault();
-        void post();
+        void conversation.comment();
       }}
     >
       <label htmlFor="issue-comment" className="text-[13px] font-semibold">
@@ -34,7 +27,7 @@ export function Composer({
       <Textarea
         id="issue-comment"
         placeholder="Write a comment."
-        value={body}
+        value={conversation.newComment}
         onChange={(event) => {
           conversation.handleNewCommentChange(event.target.value);
         }}

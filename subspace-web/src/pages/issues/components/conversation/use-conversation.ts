@@ -192,16 +192,21 @@ export function useConversation(
           : { id: comment.id, version: comment.version, newer: null },
       );
     },
-    comment: async (body: string) => {
-      if (body.trim() === "") {
+    /** Posts the new comment's text; clears it once posted, keeps it if refused. */
+    comment: async () => {
+      const body = newComment.trim();
+
+      if (body === "") {
         setNotice("Write a comment first.");
 
-        return false;
+        return;
       }
 
-      return attempt(async () => {
-        onPosted(await writes.post(body.trim(), null));
+      const posted = await attempt(async () => {
+        onPosted(await writes.post(body, null));
       });
+
+      if (posted) setNewComment("");
     },
     // A reply joins a thread the comment filter shows, which stays shown.
     reply: async (root: Comment, body: string) => {

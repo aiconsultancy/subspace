@@ -202,6 +202,18 @@ describe("the conversation", () => {
     ).toHaveValue("");
   });
 
+  it("keeps the new comment's text when the post is refused", async () => {
+    const { user, panel } = await activity();
+    const box = within(panel).getByRole("textbox", { name: "Add a comment" });
+
+    await user.type(box, "Looks good.");
+    failNext({ status: 403, path: "/comments", method: "POST" });
+    await user.click(within(panel).getByRole("button", { name: "Comment" }));
+
+    await expect(within(panel).findByRole("alert")).resolves.toBeVisible();
+    expect(box).toHaveValue("Looks good.");
+  });
+
   it("replies to a thread and resolves it", async () => {
     const { user, panel } = await activity();
     const root = article(panel, "Should the stream share");
