@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from importlib.util import module_from_spec, spec_from_file_location
 import os
 import json
+import re
 import shutil
 import struct
 import subprocess
@@ -32,6 +33,7 @@ select_simulator = load_checker(
     "simulator_destination", "simulator-destination.py"
 ).destination_for_devices
 capture = load_checker("capture", "capture.py")
+ci_paths = load_checker("ci_paths", "ci-paths.py")
 
 
 def write_png(path: Path, width: int, height: int) -> None:
@@ -572,6 +574,96 @@ class ProjectChecks(unittest.TestCase):
         }
         with self.assertRaisesRegex(ValueError, "No available iPhone iOS simulator"):
             select_simulator(devices, sdk_version="26.5")
+
+    def test_simulator_selection_can_choose_the_newest_ipad(self):
+        devices = {
+            "devices": {
+                "com.apple.CoreSimulator.SimRuntime.iOS-26-5": [
+                    {"name": "iPhone 17", "udid": "phone", "isAvailable": True},
+                    {"name": "iPad Pro 13-inch (M5)", "udid": "tablet", "isAvailable": True},
+                ],
+            }
+        }
+        self.assertEqual(
+            select_simulator(devices, sdk_version="26.5", family="iPad"),
+            "platform=iOS Simulator,id=tablet",
+        )
+
+
+class CiPathChecks(unittest.TestCase):
+    REPO = SCRIPTS.parents[1]
+
+    def areas(self, *paths):
+        return ci_paths.areas(paths, ci_paths.core_inputs(self.REPO))
+
+    def test_core_inputs_follow_path_and_workspace_dependencies(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            def manifest(path: str, text: str) -> None:
+                (root / path).mkdir(parents=True, exist_ok=True)
+                (root / path / "Cargo.toml").write_text(text)
+
+            manifest("subspace-ios/core", '[package]\nname = "core"\n[workspace]\n'
+                     '[dependencies]\nclient = { path = "../../desktop/client" }\n'
+                     '[dev-dependencies]\nfixture = { path = "../../desktop/fixture" }\n'
+                     '[patch.crates-io]\nvendored = { path = "../../shared/vendored" }\n')
+            manifest("desktop", '[workspace]\n[workspace.dependencies]\n'
+                     'shared = { path = "../shared/lib" }\nunused = { path = "unused" }\n')
+            manifest("desktop/client", '[package]\nname = "client"\n'
+                     '[dependencies]\nshared.workspace = true\n'
+                     '[dev-dependencies]\nnever-built = { path = "../never-built" }\n')
+            manifest("desktop/fixture", '[package]\nname = "fixture"\n')
+            manifest("shared/lib", '[package]\nname = "shared"\n')
+            manifest("shared/vendored", '[package]\nname = "vendored"\n')
+            self.assertEqual([str(path) for path in ci_paths.core_inputs(root)], [
+                "desktop/Cargo.toml", "desktop/client", "desktop/fixture", "shared/lib",
+                "shared/vendored", "subspace-ios/core", "subspace-ios/mise.toml",
+                "subspace-ios/scripts/build-core.sh",
+            ])
+
+    def test_core_inputs_include_the_shared_desktop_crates(self):
+        inputs = {str(path) for path in ci_paths.core_inputs(self.REPO)}
+        for shared in ("subspace-desktop/Cargo.toml", "subspace-desktop/clients/irc",
+                       "subspace-desktop/spaces/irc/crates/core", "subspace-ios/core"):
+            self.assertIn(shared, inputs)
+
+    def test_swift_change_runs_the_app_without_the_core(self):
+        self.assertEqual(self.areas("subspace-ios/Subspace/App/RootView.swift"),
+                         {"lint": True, "app": True, "core": False})
+
+    def test_shared_rust_change_runs_the_core(self):
+        for path in ("subspace-desktop/clients/irc/src/lib.rs", "subspace-ios/core/Cargo.lock",
+                     "subspace-framework/Cargo.toml", "subspace-ios/mise.toml"):
+            self.assertEqual(self.areas(path), {"lint": True, "app": True, "core": True}, path)
+
+    def test_documentation_runs_only_the_lint(self):
+        self.assertEqual(self.areas("subspace-ios/docs/network.md",
+                                    "subspace-ios/docs/changes/x/evidence/iphone-a.png"),
+                         {"lint": True, "app": False, "core": False})
+        self.assertEqual(self.areas("subspace-desktop/docs/changes/subspace-ios/evidence/a.png",
+                                    "subspace-framework/docs/guide.md",
+                                    "subspace-desktop/clients/irc/README.md"),
+                         {"lint": False, "app": False, "core": False})
+
+    def test_unrelated_change_runs_nothing(self):
+        self.assertEqual(self.areas("subspace-api/src/main.ts", "subspace-desktop/spaces/github/src/lib.rs",
+                                    "subspace-desktop/Cargo.lock", ".release-please-manifest.json"),
+                         {"lint": False, "app": False, "core": False})
+
+    def test_pipeline_change_runs_everything(self):
+        for path in (".github/workflows/ios.yml", ".github/actions/ios-setup/action.yml",
+                     "subspace-ios/Makefile"):
+            self.assertEqual(self.areas(path), {"lint": True, "app": True, "core": True}, path)
+
+    def test_postsubmit_paths_cover_every_core_input(self):
+        workflow = (self.REPO / ".github" / "workflows" / "ios-postsubmit.yml").read_text()
+        paths = workflow.split("paths:", 1)[1].split("\n\n", 1)[0]
+        patterns = re.findall(r'^\s+- "([^"!]+?)(/\*\*)?"$', paths, re.MULTILINE)
+        covered = [PurePosixPath(pattern) for pattern, _ in patterns]
+        for path in ci_paths.core_inputs(self.REPO) + list(ci_paths.PIPELINE):
+            self.assertTrue(any(path == prefix or prefix in path.parents for prefix in covered),
+                            f"{path} is missing from the postsubmit paths")
 
 
 if __name__ == "__main__":

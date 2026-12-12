@@ -159,11 +159,15 @@ class StargatePinCheckTests(unittest.TestCase):
         self.assertNotIn("pr merge", bump)
 
     def test_every_action_is_pinned_to_a_commit(self) -> None:
-        for workflow in sorted(WORKFLOWS.glob("*.yml")):
+        # The repository's own composite actions are checked out with the
+        # workflow, so they need no pin, but the actions they use do.
+        actions = sorted(WORKFLOWS.parent.glob("actions/*/action.yml"))
+        for workflow in sorted(WORKFLOWS.glob("*.yml")) + actions:
             for line in workflow.read_text().splitlines():
                 if line.strip().startswith(("uses:", "- uses:")):
                     with self.subTest(workflow=workflow.name, line=line):
-                        self.assertRegex(line, r"uses: [\w.-]+/[\w./-]+@[0-9a-f]{40} # v\d")
+                        self.assertRegex(line, r"uses: (\./\.github/actions/[\w-]+$|"
+                                               r"[\w.-]+/[\w./-]+@[0-9a-f]{40} # v\d)")
 
 
 STARGATE_API = "https://api.github.com/repos/aiconsultancy/stargate"

@@ -19,16 +19,46 @@ Smoke UI launch plan; `make lint-checks` validates layout, documentation
 links and checker tests without Xcode; `make check` runs those checks and
 builds; `make clean` removes generated output. Simulator tests select the
 newest available iPhone by default; set `SIMULATOR_ID` to choose a specific
-available simulator.
+available simulator, or `SIMULATOR_FAMILY=iPad` for the newest iPad.
+
+`make test`, `make smoke` and `make acceptance` share one
+`make build-tests` (`build-for-testing`), then run their plan with
+`make test-built PLAN=<plan>` (`test-without-building`). `test-built` also
+takes `TESTS` and `SKIP_TESTS` (test identifiers such as
+`SubspaceUITests/LaunchTests`) and `RETRY=1`. `SKIP_CORE=1` uses the
+XCFramework already in `Generated/`.
 
 The default bundle identifier is the reserved example value
 `com.example.subspace`. Override `SUBSPACE_BUNDLE_IDENTIFIER` at build time
 for local signing; never commit an organisation identifier or signing data.
+## CI
+
 CI explicitly selects `/Applications/Xcode_26.6.app` on `macos-26` before
 building so simulator destinations do not depend on the runner's default
-Xcode selection. It caches the Rust core's build output from `main`, keyed
-to the Xcode build and deployment target; pull requests restore that cache
-but do not save one.
+Xcode selection.
+
+- **Presubmit, the `iOS gate` check** (`.github/workflows/ios.yml`) runs on
+  every pull request. `scripts/ci-paths.py` picks the jobs from the changed
+  paths: the lint checks for any change here, the app for app code, and the
+  Rust core's tests and Tear models (on Ubuntu) when the core or a Rust crate
+  it shares changes. The app job restores the XCFramework by a hash of the
+  core's inputs, or builds it, then builds once, boots one simulator, runs the
+  Unit plan and the launch smoke tests, and builds for a device. A pull
+  request that changes none of these paths passes in under a minute.
+- **Postsubmit** (`.github/workflows/ios-postsubmit.yml`) runs the full
+  suite on `main` after each merge that touches these paths, and nightly:
+  the core, Unit and the device build, and the Smoke and Acceptance plans in
+  three parallel shards that retry a failed test. Nightly runs also run
+  Acceptance on an iPad and upload the screenshot captures. Runs never
+  cancel each other; a newer merge replaces a pending run.
+- **A red `main`.** A failed postsubmit opens or updates one issue labelled
+  `red-main` that names the failed jobs and the merges since the last green
+  run. The author of the most recent merge is the build cop and fixes
+  forward, or reverts. The next green run closes the issue.
+
+`main` saves the Rust dependency cache. The XCFramework cache is saved by
+`main` and by a pull request that builds a new one, so its later Swift-only
+pushes restore it.
 
 ## Shared Rust core
 

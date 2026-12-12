@@ -1,0 +1,65 @@
+name: iOS setup
+description: >-
+  Select Xcode, install the iOS tools and restore the mobile core's
+  XCFramework by a hash of the core's inputs, building it only on a miss.
+inputs:
+  save-cache:
+    description: Save a newly built XCFramework under its key.
+    default: "false"
+  save-rust-cache:
+    description: Save the Rust dependency cache after building the core.
+    default: "false"
+outputs:
+  cache-hit:
+    description: Whether the XCFramework came from the cache.
+    value: ${{ steps.restore.outputs.cache-hit }}
+runs:
+  using: composite
+  steps:
+    - name: Select Xcode 26.6
+      shell: bash
+      run: |
+        sudo xcode-select --switch /Applications/Xcode_26.6.app/Contents/Developer
+        xcodebuild -version
+    - uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
+      with:
+        working_directory: subspace-ios
+    # The key hashes every file Cargo reads for the core (its path
+    # dependencies and their workspace manifests, found from the manifests),
+    # the build script, the toolchain pin, the Xcode build and the deployment
+    # target. A change to any of them builds a new XCFramework.
+    - name: Key the XCFramework to the core's inputs
+      id: key
+      shell: bash
+      working-directory: subspace-ios
+      run: |
+        python3 scripts/ci-paths.py core-key >> "$GITHUB_OUTPUT"
+        xcode_build=$(xcodebuild -version | awk '/^Build version/ { print $3 }')
+        deployment_target=$(sed -n 's/^let minimumIOSVersion = "\(.*\)"$/\1/p' Project.swift)
+        echo "rust=xcode-$xcode_build-ios-$deployment_target" >> "$GITHUB_OUTPUT"
+    - name: Restore the XCFramework
+      id: restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: subspace-ios/Generated
+        key: ${{ steps.key.outputs.key }}
+    # On a miss, restore the dependencies that main compiled for the iOS
+    # targets, so only the core and its path crates build.
+    - if: steps.restore.outputs.cache-hit != 'true'
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        workspaces: subspace-ios/core -> target
+        key: ${{ steps.key.outputs.rust }}
+        cache-bin: false
+        save-if: ${{ inputs.save-rust-cache }}
+    - name: Build the XCFramework
+      if: steps.restore.outputs.cache-hit != 'true'
+      shell: bash
+      working-directory: subspace-ios
+      run: make core
+    - name: Save the XCFramework
+      if: steps.restore.outputs.cache-hit != 'true' && inputs.save-cache == 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: subspace-ios/Generated
+        key: ${{ steps.key.outputs.key }}

@@ -1,11 +1,16 @@
 .DEFAULT_GOAL := help
-.PHONY: help core core-test core-tear project build test smoke acceptance capture lint-checks check clean
+.PHONY: help core core-test core-tear project build build-tests test-built build-device test smoke acceptance capture lint-checks check clean
 help:
-	@printf '%s\n' 'core         Build the Rust XCFramework and Swift bindings' 'core-tear    Run the Tear model tests on the mobile core' 'project      Build the core and generate Subspace.xcodeproj' 'build        Build for iOS Simulator' 'test         Run Unit test tier' 'smoke        Run Smoke UI test tier' 'acceptance   Run Acceptance UI test tier' 'capture      Capture iPhone and iPad screenshots (OUT=<dir>)' 'lint-checks  Run layout, link and script checks' 'check        Run lint checks and build' 'clean        Remove generated outputs'
+	@printf '%s\n' 'core         Build the Rust XCFramework and Swift bindings' 'core-tear    Run the Tear model tests on the mobile core' 'project      Build the core and generate Subspace.xcodeproj' 'build        Build for iOS Simulator' 'build-tests  Build the app and test bundles once for iOS Simulator' 'test-built   Run PLAN=<plan> from build-tests (TESTS, SKIP_TESTS, RETRY=1)' 'build-device Build for a generic iOS device' 'test         Run Unit test tier' 'smoke        Run Smoke UI test tier' 'acceptance   Run Acceptance UI test tier' 'capture      Capture iPhone and iPad screenshots (OUT=<dir>)' 'lint-checks  Run layout, link and script checks' 'check        Run lint checks and build' 'clean        Remove generated outputs'
 XCODEBUILD = xcodebuild -project Subspace.xcodeproj -scheme Subspace -derivedDataPath DerivedData CODE_SIGNING_ALLOWED=NO ARCHS=arm64
 override OUT := $(value OUT)
 override ONLY := $(value ONLY)
 override APPEARANCE := $(value APPEARANCE)
+# SKIP_CORE=1 uses the Generated/ XCFramework as it is, as CI does after
+# restoring it from its cache.
+PROJECT_DEPS := $(if $(SKIP_CORE),,core)
+DESTINATION = dest=$$(python3 scripts/simulator-destination.py)
+TEST_FILTERS = $(addprefix -only-testing:,$(TESTS)) $(addprefix -skip-testing:,$(SKIP_TESTS)) $(if $(RETRY),-retry-tests-on-failure -test-iterations 3)
 core:
 	mise exec -- bash "$(CURDIR)/scripts/build-core.sh"
 core-test:
@@ -21,22 +26,31 @@ $(TEAR):
 core-tear: $(TEAR)
 	mise exec -- cargo build --locked --manifest-path core/Cargo.toml --features tear-faults $(addprefix --example ,$(TEAR_HOSTS))
 	for host in $(TEAR_HOSTS); do "$(TEAR)" test --host "core/target/debug/examples/$$host" $(TEAR_FLAGS) || exit $$?; done
-project: core
+project: $(PROJECT_DEPS)
 	mise exec -- tuist generate --no-open
 build: project
 	$(XCODEBUILD) -destination 'generic/platform=iOS Simulator' build
+# One build serves every test plan; test-built then runs a plan without
+# building again.
+build-tests: project
+	$(XCODEBUILD) -destination 'generic/platform=iOS Simulator' build-for-testing
+test-built:
+	@test -n "$(PLAN)" || { echo 'PLAN must name a test plan, for example PLAN=Unit.' >&2; exit 2; }
+	$(DESTINATION) && $(XCODEBUILD) -destination "$$dest" -testPlan $(PLAN) $(TEST_FILTERS) test-without-building
+build-device: project
+	$(XCODEBUILD) -destination 'generic/platform=iOS' build
 
-test: project
-	dest=$$(python3 scripts/simulator-destination.py) && $(XCODEBUILD) -destination "$$dest" -testPlan Unit test
-smoke: project
-	dest=$$(python3 scripts/simulator-destination.py) && $(XCODEBUILD) -destination "$$dest" -testPlan Smoke test
+test: build-tests
+	@$(MAKE) --no-print-directory test-built PLAN=Unit
+smoke: build-tests
+	@$(MAKE) --no-print-directory test-built PLAN=Smoke
 capture: export OUT := $(value OUT)
 capture: export ONLY := $(value ONLY)
 capture: export APPEARANCE := $(value APPEARANCE)
 capture: project
 	mise exec -- python3 scripts/capture.py
-acceptance: project
-	dest=$$(python3 scripts/simulator-destination.py) && $(XCODEBUILD) -destination "$$dest" -testPlan Acceptance test
+acceptance: build-tests
+	@$(MAKE) --no-print-directory test-built PLAN=Acceptance
 lint-checks:
 	@python3 scripts/check-layout.py
 	@python3 scripts/check-doc-links.py
