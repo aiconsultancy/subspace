@@ -7,29 +7,32 @@ pub(crate) enum Destination {
     EvidenceReturn(EvidenceReturn),
 }
 
-impl Destination {
-    fn tab(&self) -> Tab {
-        match self {
-            Self::Page(tab) => *tab,
-            Self::EvidenceReturn(_) => Tab::Evidence,
-        }
-    }
-}
-
 // qual:allow(coupling, oi) reason: "A page transition closes the current reader and starts the read owned by its destination."
 impl Projects {
+    pub(crate) fn close_milestone(&mut self, cx: &mut Context<Self>) {
+        if let Some(detail) = &self.milestone_pages.detail {
+            self.show_page(Destination::Page(detail.from), cx);
+        }
+    }
+
+    pub(crate) fn available_page(&self, tab: Tab) -> Tab {
+        if tab == Tab::Evidence && !self.evidence.visible() {
+            Tab::Overview
+        } else {
+            tab
+        }
+    }
+
     pub(crate) fn show_page(&mut self, destination: Destination, cx: &mut Context<Self>) {
-        let tab = destination.tab();
         if self.editing_held() {
             return;
         }
-        if let Destination::Page(tab) = destination {
-            if tab == self.tab && self.milestone_pages.detail.is_none() {
-                return;
-            }
-            if tab == Tab::Evidence && !self.evidence.visible() {
-                return;
-            }
+        let (tab, place) = match destination {
+            Destination::Page(tab) => (self.available_page(tab), None),
+            Destination::EvidenceReturn(place) => (Tab::Evidence, Some(place)),
+        };
+        if place.is_none() && tab == self.tab && self.milestone_pages.detail.is_none() {
+            return;
         }
         self.milestone_pages.detail = None;
         self.milestone_pages.preview = None;
@@ -37,10 +40,7 @@ impl Projects {
             self.documents.close_page();
         }
         self.tab = tab;
-        self.evidence.set_return(match destination {
-            Destination::Page(_) => None,
-            Destination::EvidenceReturn(place) => Some(place),
-        });
+        self.evidence.set_return(place);
         match tab {
             Tab::Documents => self.show_documents(cx),
             Tab::Evidence => self.refresh_evidence(cx),

@@ -1,12 +1,19 @@
 mod navigation;
 mod reads;
+mod refresh;
+
+use std::{
+    future::ready,
+    pin::pin,
+    task::{Context, Poll, Waker},
+};
 
 use gpui_kit::{TestAppContext, VisualTestContext, point, px, test::TestWindowExt as _};
 use serde_json::{Value, json};
 use subspace_api_client::project_evidence::ProjectEvidence;
 use subspace_framework::dashboard::{Dashboard, icon_button::IconButtonSize};
 
-use super::{Availability, Filters, Pending, Read};
+use super::{Availability, Filters, PageResponse, Pending, Read, ReadResult, Snapshot};
 use crate::{
     Projects, Tab,
     view::tests::{Page, narrow, reachable, settle},
@@ -131,15 +138,8 @@ fn a_refresh_keeps_the_rows_and_scroll_through_pending_equal_and_failed_replies(
     let mut updated = report;
     updated.summary.issues_with_evidence = 30;
     board.update(view, |board, cx| {
-        complete(board, Read::Refresh(1), Ok(Some(updated.clone())), cx);
-        assert_eq!(
-            board.evidence.pending.as_ref().map(|p| &p.read),
-            Some(&Read::First)
-        );
-        hold_read(board, Read::First, cx);
+        complete(board, Read::Refresh(1), Ok(Some(updated)), cx);
     });
-    assert_rows_and_scroll(view, &board);
-    board.update(view, |board, cx| finish_pages(board, [updated], cx));
     assert_rows_and_scroll(view, &board);
     view.update(|_, cx| {
         let summary = board.read(cx).evidence_summary().unwrap();
@@ -249,10 +249,23 @@ fn finish_pages(
 
 fn finish_read(
     board: &mut Projects,
-    fetch: impl FnMut(Option<String>) -> Result<Option<ProjectEvidence>, subspace_api_client::Error>,
+    fetch: impl FnMut(Option<String>) -> PageResponse,
     cx: &mut gpui_kit::Context<Projects>,
 ) {
     let read = board.evidence.pending.as_ref().unwrap().read.clone();
     let snapshot = board.evidence.snapshot_for(&read);
-    board.finish_evidence(read.read_with(snapshot, fetch), cx);
+    let result = read_ready(read, snapshot, fetch);
+    board.finish_evidence(result, cx);
+}
+
+pub(super) fn read_ready(
+    read: Read,
+    snapshot: Option<Snapshot>,
+    mut fetch: impl FnMut(Option<String>) -> PageResponse,
+) -> Result<ReadResult, subspace_api_client::Error> {
+    let mut read = pin!(read.read_with(snapshot, |cursor| ready(fetch(cursor))));
+    match read.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(result) => result,
+        Poll::Pending => panic!("the fixture pages are ready"),
+    }
 }

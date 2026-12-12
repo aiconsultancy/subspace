@@ -11,13 +11,14 @@ use gpui_kit::{App, Context, ScrollHandle, Task};
 use subspace_api_client::{
     Error,
     project_evidence::{
-        ProjectEvidence, ProjectEvidenceGroupBy, ProjectEvidenceState, ProjectEvidenceSummary,
+        ProjectEvidence, ProjectEvidenceGroupBy, ProjectEvidenceQuery, ProjectEvidenceState,
+        ProjectEvidenceSummary,
     },
 };
 
 pub(crate) use navigation::EvidenceReturn;
 use navigation::RowAnchor;
-use pagination::{Pages, Read, ReadResult, Snapshot};
+use pagination::{PageResponse, Pages, Read, ReadResult, Snapshot};
 
 use crate::{Projects, Tab, requests::ProjectScope};
 
@@ -82,10 +83,8 @@ impl Evidence {
     }
 
     fn snapshot_for(&self, read: &Read) -> Option<Snapshot> {
-        match read {
-            Read::First => None,
-            _ => self.report().map(Snapshot::from),
-        }
+        let Read::More(_) = read else { return None };
+        self.report().map(Snapshot::from)
     }
 
     fn set_filters(&mut self, filters: Filters) -> bool {
@@ -163,12 +162,7 @@ impl Projects {
 
     pub(crate) fn refresh_evidence(&mut self, cx: &mut Context<Self>) {
         let pages = self.evidence.pages.as_ref().map_or(1, Pages::page_count);
-        let read = if matches!(self.evidence.error, Some((Read::First, _))) {
-            Read::First
-        } else {
-            Read::Refresh(pages)
-        };
-        self.read_evidence(read, cx);
+        self.read_evidence(Read::Refresh(pages), cx);
     }
 
     fn filter_evidence(&mut self, filters: Filters, cx: &mut Context<Self>) {
@@ -187,13 +181,44 @@ impl Projects {
             return;
         };
         let filters = self.evidence.filters;
-        let snapshot = self.evidence.snapshot_for(&read);
-        let request = read.clone();
-        let task = scope.spawn(
-            move |client, project| request.fetch(&client, &project, filters, snapshot),
-            |this, result, cx| this.finish_evidence(result, cx),
+        let executor = cx.background_executor().clone();
+        let target = scope.clone();
+        self.spawn_evidence_read(
+            read,
+            scope,
+            move |cursor| {
+                let scope = target.clone();
+                executor.spawn(async move {
+                    scope.run_scoped(|client, project| {
+                        let mut query = ProjectEvidenceQuery::default();
+                        query.group_by = filters.group_by;
+                        query.state = filters.state;
+                        query.page.cursor = cursor;
+                        client.project_evidence(&project, &query)
+                    })
+                })
+            },
             cx,
         );
+    }
+
+    fn spawn_evidence_read<F: Future<Output = PageResponse> + 'static>(
+        &mut self,
+        read: Read,
+        scope: ProjectScope,
+        fetch: impl FnMut(Option<String>) -> F + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let snapshot = self.evidence.snapshot_for(&read);
+        let request = read.clone();
+        let task = cx.spawn(async move |board, cx| {
+            let result = request.read_with(snapshot, fetch).await;
+            _ = board.update(cx, |board, cx| {
+                if scope.current(board) {
+                    board.finish_evidence(result, cx);
+                }
+            });
+        });
         self.evidence.pending = Some(Pending { read, _task: task });
         cx.notify();
     }

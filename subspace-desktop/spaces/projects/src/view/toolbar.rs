@@ -20,7 +20,7 @@ pub(super) fn render(this: &mut Projects, cx: &mut Context<Projects>) -> workspa
     this.menu_anchors.set_toolbar(&leading);
     let mut bar = workspace::Toolbar::new("projects-toolbar").strip();
     if let Some(detail) = &this.milestone_pages.detail {
-        let label = match detail.from {
+        let label = match this.available_page(detail.from) {
             Tab::Overview => "Back to overview",
             Tab::Milestones => "Back to milestones",
             Tab::Documents => "Back to documents",
@@ -28,6 +28,7 @@ pub(super) fn render(this: &mut Projects, cx: &mut Context<Projects>) -> workspa
         };
         bar = bar.leading(
             icon_button("milestone-back", Intent::Quiet, IconName::ArrowLeft, label)
+                .disabled(this.editing_held())
                 .on_click(cx.listener(|this, _, _, cx| this.close_milestone(cx))),
         );
     }
@@ -79,7 +80,7 @@ fn initiative_unit(this: &Projects, owner: WeakEntity<Projects>, cx: &App) -> Op
 /// Project pages, with the current view latched.
 fn page_unit(this: &Projects, tab: Tab, owner: WeakEntity<Projects>) -> Option<OverflowUnit> {
     this.selected.as_ref()?;
-    if tab == Tab::Evidence && !this.evidence.visible() {
+    if this.available_page(tab) != tab {
         return None;
     }
     let blocked = this.editing_held();

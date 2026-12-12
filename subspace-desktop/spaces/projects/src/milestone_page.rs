@@ -91,13 +91,6 @@ impl Projects {
         cx.notify();
     }
 
-    pub(crate) fn close_milestone(&mut self, cx: &mut Context<Self>) {
-        if let Some(detail) = self.milestone_pages.detail.take() {
-            self.tab = detail.from;
-            cx.notify();
-        }
-    }
-
     pub(crate) fn open_linked_issue(&mut self, issue: &str, cx: &mut Context<Self>) {
         if self.account != signed_in_generation() {
             return;
