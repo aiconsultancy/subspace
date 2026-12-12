@@ -3,17 +3,24 @@
 These skills let the coding agents on your own computer (Claude Code, Codex
 and OpenCode) work with your Subspace fleet: the issue tracker, decisions,
 documents, projects and initiatives through the Subspace API's MCP server, and
-the fleet's IRC channels. The installer can also connect Claude Desktop to the
-same MCP server, without the skills.
+the fleet's IRC channels. Install them as a plugin in Claude Code or Codex
+([Install as a plugin](#install-as-a-plugin)), or with the skills installer,
+which also covers OpenCode and can connect Claude Desktop to the same MCP
+server, without the skills ([Install with the skills installer](#install-with-the-skills-installer)).
 
 | Path | What it is |
 | --- | --- |
-| [`subspace-irc/`](subspace-irc/SKILL.md) | Read and post in Starbase, fleet command and the ship channels, in threads, and wait for an officer's reply. The same skill works in every agent. |
-| [`claude/subspace-tracker/`](claude/subspace-tracker/SKILL.md) | The tracker through MCP, for Claude Code (`mcp__subspace__*` tools). |
-| [`codex/subspace-tracker/`](codex/subspace-tracker/SKILL.md) | The tracker through MCP, for Codex (`codex mcp`). |
+| [`skills/subspace-tracker/`](skills/subspace-tracker/SKILL.md) | The tracker through MCP, for the plugin in any client. |
+| [`skills/subspace-irc/`](skills/subspace-irc/SKILL.md) | Read and post in Starbase, fleet command and the ship channels, in threads, and wait for an officer's reply. The same skill works in every agent. |
+| [`skills/subspace-setup/`](skills/subspace-setup/SKILL.md) | Connects the plugin: checks Node.js, asks for your Subspace address, signs you in and connects the MCP server. |
+| [`claude/subspace-tracker/`](claude/subspace-tracker/SKILL.md) | The tracker through MCP, for Claude Code with the skills installer (`mcp__subspace__*` tools). |
+| [`codex/subspace-tracker/`](codex/subspace-tracker/SKILL.md) | The tracker through MCP, for Codex with the skills installer (`codex mcp`). |
 | [`opencode/subspace-tracker/`](opencode/subspace-tracker/SKILL.md) | The tracker through MCP, for OpenCode (`opencode.json`). |
-| [`bin/subspace_token.py`](bin/subspace_token.py) | Uses a paired Desktop device, WorkOS or a development sign-in, and bridges stdio MCP to a hosted API. |
-| [`bin/subspace_irc.py`](bin/subspace_irc.py) | A small IRC client that signs in as you and marks every message as from your agent. With a hosted API it signs in with a short-lived IRC password the API issues to your account. |
+| [`bin/subspace_token.mjs`](bin/subspace_token.mjs) | Signs in with a paired Desktop device, WorkOS, Microsoft Entra or development sign-in, finds the method from the API's `/config.json`, and bridges stdio MCP to the API. |
+| [`bin/subspace_irc.mjs`](bin/subspace_irc.mjs) | A small IRC client that signs in as you and marks every message as from your agent. With a hosted API it signs in with a short-lived IRC password the API issues to your account. |
+| [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json), [`plugin.json`](plugin.json), [`mcp.json`](mcp.json) | The plugin's manifests for Claude Code and for Codex. |
+
+The helpers run on Node.js 22 or later and need nothing else installed.
 
 ## The fleet's own agents
 
@@ -32,7 +39,7 @@ issue, a one-line summary on every issue, related issues grouped under a
 tracker, and the on-behalf marker.
 
 The API's own tests check that every tool these skills name is in the MCP
-tool catalogue, that the three tracker skills share the same rules, and that
+tool catalogue, that the four tracker skills share the same rules, and that
 the server's instructions agree with them
 (`subspace-api/tests/agent-skills.test.ts`).
 
@@ -106,7 +113,55 @@ is then shared with the team, with the reasons and who made the choice. Small
 questions, such as a missing detail or how to make a minor change, still come
 as the host's usual question.
 
-## Install
+## Install as a plugin
+
+The repository is a plugin marketplace for Claude Code and Codex. The
+`subspace` plugin brings the tracker's MCP server, with its cards, and the
+`subspace-tracker`, `subspace-irc` and `subspace-setup` skills. It asks for
+one thing, your Subspace API address (your Subspace web app's address, such
+as `https://subspace.example.com`); the sign-in method comes from the API's
+`/config.json`. Install Node.js 22 or later first.
+
+In Claude Code:
+
+```sh
+claude plugin marketplace add aiconsultancy/subspace --sparse .claude-plugin agent-skills
+claude plugin install subspace@subspace --config api_url=https://subspace.example.com
+```
+
+Without `--config`, set the address with `/plugin configure
+subspace@subspace`; the plugin's server starts only once it is set. The
+optional `sign_in` setting (`auto`, `pairing`, `workos`, `entra` or `dev`)
+picks a method instead of the API's choice. Then ask Claude to set up
+Subspace: the `subspace-setup` skill signs you in and has you reconnect the
+server.
+
+In Codex:
+
+```sh
+codex plugin marketplace add aiconsultancy/subspace --sparse .agents/plugins --sparse agent-skills
+codex plugin add subspace@subspace
+```
+
+Codex has no plugin settings, so its server reads `~/.subspace/agent.json`.
+Until that exists it says that Subspace is not set up: ask Codex to set up
+Subspace, and the `subspace-setup` skill asks for your address, signs you in
+and writes the file. Codex starts the server with each new session.
+
+Use the plugin or the skills installer, not both. Codex lets a `subspace`
+server registered with `codex mcp` take the plugin's server's place, but
+Claude Code runs both, so every tool appears twice; remove the installer's
+with `claude mcp remove --scope user subspace` and its skills from
+`~/.claude/skills/`.
+
+The setup also copies the helpers to `~/.subspace/bin/`, where the IRC
+skill runs them. Codex refreshes the marketplace from GitHub when a session
+starts, or with `codex plugin marketplace upgrade subspace`; in Claude Code
+run `claude plugin marketplace update subspace` and
+`claude plugin update subspace@subspace`. Both follow the repository's
+latest commit, so the plugin has no version number of its own.
+
+## Install with the skills installer
 
 From the repository root, run the skills installer. For a hosted API,
 configure the corresponding sign-in below first.
@@ -118,7 +173,7 @@ configure the corresponding sign-in below first.
 ```
 
 On Windows, use `.\install.ps1 skills ...`. The command needs Python 3.9
-or later and does the following.
+or later, and Node.js 22 or later for the helpers, and does the following.
 
 - copies the helpers to `~/.subspace/bin/` and saves your name and fleet in
   `~/.subspace/agents.env`;
@@ -127,7 +182,20 @@ or later and does the following.
   `~/.config/opencode/skills/`, replacing only `subspace-irc` and
   `subspace-tracker`;
 - registers the MCP server `subspace` in Claude Code, Codex and OpenCode,
-  and in Claude Desktop when it is chosen or its settings folder exists.
+  and in Claude Desktop when it is chosen or its settings folder exists, as
+  a local stdio server: the helper forwards each request to the API's `/mcp`
+  URL with a current token, for every sign-in method.
+
+The helper reads `~/.subspace/agent.json` (under `SUBSPACE_HOME` if set) and
+the matching `SUBSPACE_*` environment variables, which override the file.
+Every setting is optional: with only `api_url`, the helper reads the API's
+`/config.json` to choose the sign-in method and fill in the rest, using a
+paired Subspace Desktop first, otherwise the first method the API offers
+that works on this computer. Set `identity_provider` (`pairing`, `workos`,
+`entra` or `dev`) to choose one. Without any settings, the helper uses the
+installed fleet's [development sign-in](#development-sign-in).
+`node ~/.subspace/bin/subspace_token.mjs --setup --api-url <address>` signs
+in and writes the file for you.
 
 ### Claude Desktop
 
@@ -141,26 +209,24 @@ It keeps every other setting and replaces the file in one step:
 {
   "mcpServers": {
     "subspace": {
-      "command": "python3",
-      "args": ["/home/you/.subspace/bin/subspace_token.py", "--mcp-stdio",
+      "command": "node",
+      "args": ["/home/you/.subspace/bin/subspace_token.mjs", "--mcp-stdio",
                "--mcp-endpoint", "https://api.example.com/mcp"]
     }
   }
 }
 ```
 
-On Windows the command is the full path of your Python. Quit and reopen
-Claude Desktop afterwards, as it reads the file only when it starts.
+Quit and reopen Claude Desktop afterwards, as it reads the file only when it
+starts.
 
 Claude Desktop starts only local servers, so it runs the helper as a stdio
-bridge to the hosted `/mcp` URL. The bridge signs in with
-[device pairing](#hosted-api-with-device-pairing) or
-[WorkOS](#hosted-api-with-workos). Development sign-in has no bridge, so the
-installer skips Claude Desktop for it and says so. Claude Desktop starts the
-helper with its own `PATH`, which must find `python3` and, for device
-pairing, `node`. Claude Desktop has no skills folder: the MCP server's own
-instructions give it the essential rules. Use a server in this file for
-cards in the Claude desktop app; see [Cards and answers](#cards-and-answers).
+bridge to the API's `/mcp` URL, with any sign-in method. Claude Desktop
+starts the helper with its own `PATH`, which must find `node`; if it does
+not, put `node`'s full path in `command`. Claude Desktop has no skills
+folder: the MCP server's own instructions give it the essential rules. Use
+a server in this file for cards in the Claude desktop app; see
+[Cards and answers](#cards-and-answers).
 
 ### OpenCode
 
@@ -183,28 +249,31 @@ settings or by removing the key.
 First [enrol this computer in Subspace Desktop](../docs/headscale.md) and
 confirm the tracker opens in that app. Install Node.js 22 or later and make
 `node` available in the agent's PATH. Point `~/.subspace/agent.json` (or
-`agent.json` under `SUBSPACE_HOME`) to the same API and Desktop profile.
+`agent.json` under `SUBSPACE_HOME`) to the same API.
 
 ```json
 {
-  "identity_provider": "pairing",
-  "api_url": "https://api.example.com",
-  "paired_profile": "~/Library/Application Support/subspace"
+  "api_url": "https://api.example.com"
 }
 ```
 
-Use the absolute profile folder containing `paired-device.json`. Use the
-profile for the channel you paired, such as `subspace-beta` for Beta, or
-the directory you passed as `SUBSPACE_DESKTOP_DIR`. On Linux the standard
-profile is under `~/.config` or `XDG_CONFIG_HOME`, and on Windows it is
-under `%APPDATA%` for a standard installation. The device vault stays in
-the Desktop profile. The helper supports `SUBSPACE_PAIRED_PROFILE` alongside
-`SUBSPACE_IDENTITY_PROVIDER` and `SUBSPACE_API_URL` for user-level settings.
+When the API offers pairing, the helper uses it and finds the Desktop
+profile paired with this API by itself: it looks in `SUBSPACE_DESKTOP_DIR`
+if set, then in each `subspace*` folder under
+`~/Library/Application Support` on macOS, `~/.config` (or
+`XDG_CONFIG_HOME`) on Linux and `%APPDATA%` on Windows. If several profiles
+are paired with the same API, or to be explicit, add
+`"identity_provider": "pairing"` and `"paired_profile"` with the absolute
+profile folder that contains `paired-device.json`, such as
+`~/Library/Application Support/subspace-beta` for Beta. The device vault
+stays in the Desktop profile. The helper supports `SUBSPACE_PAIRED_PROFILE`
+alongside `SUBSPACE_IDENTITY_PROVIDER` and `SUBSPACE_API_URL` for user-level
+settings.
 
 ```sh
 ./install.sh skills --agents claude,codex,opencode --name "Your Name"
-python3 "${SUBSPACE_HOME:-$HOME/.subspace}/bin/subspace_token.py" --me
-python3 "${SUBSPACE_HOME:-$HOME/.subspace}/bin/subspace_irc.py" channels
+node "${SUBSPACE_HOME:-$HOME/.subspace}/bin/subspace_token.mjs" --me
+node "${SUBSPACE_HOME:-$HOME/.subspace}/bin/subspace_irc.mjs" channels
 ```
 
 Restart any agent that had already loaded the old MCP registration. The
@@ -221,13 +290,15 @@ to enrol again if the device was revoked. Run `--login` only for WorkOS.
 ### Hosted API with WorkOS
 
 Create `~/.subspace/agent.json` (under `SUBSPACE_HOME` if set) with the
-API URL and the WorkOS AuthKit client ID used by that API.
+API URL. `identity_provider` picks WorkOS when the API offers more than one
+method. The helper reads the WorkOS AuthKit client ID from the API's
+`/config.json`; add `"workos_client_id": "client_EXAMPLE"` only for an API
+that does not publish it.
 
 ```json
 {
   "identity_provider": "workos",
-  "api_url": "https://api.example.com",
-  "workos_client_id": "client_EXAMPLE"
+  "api_url": "https://api.example.com"
 }
 ```
 
@@ -244,22 +315,21 @@ tracker identity.
 
 ```sh
 ./install.sh skills --agents claude,codex,opencode --name "Your Name"
-python3 ~/.subspace/bin/subspace_token.py --login
-python3 ~/.subspace/bin/subspace_token.py --me
+node ~/.subspace/bin/subspace_token.mjs --login
+node ~/.subspace/bin/subspace_token.mjs --me
 ```
 
-On Windows, run `py "$HOME/.subspace/bin/subspace_token.py" --login` and
-`py "$HOME/.subspace/bin/subspace_token.py" --me` in PowerShell. The helper
+On Windows, run `node "$HOME/.subspace/bin/subspace_token.mjs" --login` and
+`node "$HOME/.subspace/bin/subspace_token.mjs" --me` in PowerShell. The helper
 saves the session in the macOS login Keychain where available and otherwise
 uses owner-only storage under `~/.subspace/workos/`. Use `--logout` to
 forget that session on this computer.
 
-Claude Code calls the headers helper for the hosted `/mcp` URL. Codex,
-OpenCode and Claude Desktop run the helper as a local stdio MCP server that
-forwards requests to the same hosted URL with a current access token. They
-all reuse the same session and refresh it when needed. If sign-in expires,
-run `--login` again. Re-run the skills installer when you change the
-Subspace API URL.
+Claude Code, Codex, OpenCode and Claude Desktop run the helper as a local
+stdio MCP server that forwards requests to the API's `/mcp` URL with a
+current access token. They all reuse the same session and refresh it when
+needed. If sign-in expires, run `--login` again. Re-run the skills installer
+when you change the Subspace API URL.
 
 The IRC helper uses the same session. It reads your fleets' channels and IRC
 server from the API and asks the API for a short-lived IRC password for your
@@ -267,7 +337,31 @@ account (`POST /api/v1/me/irc-credential`), so there are no IRC settings to
 enter. That needs an IRC server that checks sign-ins with the API, as the
 desktop's Channels does (see "IRC sign-in" in the
 [API guide](../subspace-api/README.md#irc-sign-in)). The helper sends the
-password only over TLS, or to IRC on this computer.
+password only over TLS, or to IRC on this computer. Device pairing and
+Microsoft Entra use the same IRC sign-in.
+
+### Hosted API with Microsoft Entra
+
+With an API that offers Microsoft Entra sign-in, the helper asks the Azure
+CLI for a token for the API's scope; it reads the tenant and scope from the
+API's `/config.json`. Install the [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli)
+and sign in with the tenant the API uses:
+
+```sh
+az login --tenant <tenant> --allow-no-subscriptions
+node ~/.subspace/bin/subspace_token.mjs --me
+```
+
+On Windows, run both in PowerShell. The helper caches the token in memory
+only, and when the Azure CLI is signed out it prints the exact `az login`
+line to run. For this to work, the API's Entra app registration must let
+the Azure CLI request its scope, for example by listing the Azure CLI as an
+authorised client application of the scope: that is for the API's
+administrator. `az logout` signs out of the Azure CLI.
+
+The `entra_tenant_id` and `entra_scope` settings override what the API
+publishes. Set `identity_provider` to `entra` to use Entra when the API
+offers more than one method.
 
 ### In a deployment repository
 
@@ -277,27 +371,27 @@ them for that folder: see [Your deployment repository](../docs/deployment-reposi
 There the helpers run with `--config agent-kit/agent.json`, the repository's
 own settings, which the environment does not override. Use the matching
 provider above and check it with
-`python3 agent-kit/bin/subspace_token.py --config agent-kit/agent.json --me`.
-For pairing, register the helper as a stdio MCP server for each harness
-with `--config agent-kit/agent.json --mcp-stdio --mcp-endpoint` followed by
-the deployment's exact MCP URL.
+`node agent-kit/bin/subspace_token.mjs --config agent-kit/agent.json --me`.
+Register the helper as a stdio MCP server for each harness with
+`--config agent-kit/agent.json --mcp-stdio --mcp-endpoint` followed by the
+deployment's exact MCP URL.
 
 ### Development sign-in
 
-The default `dev` mode uses the installed fleet and registers
-`http://127.0.0.1:3000/mcp`. Keep the fleet's tunnel running
-(`./install.sh tunnel --background`). Claude Code calls the helper itself.
-Codex and OpenCode read the development token from the environment, so start
-them with:
-
-```sh
-export SUBSPACE_API_TOKEN="$(python3 ~/.subspace/bin/subspace_token.py)"
-```
+Without settings, the helper uses the installed fleet's development
+sign-in and its MCP URL, `http://127.0.0.1:3000/mcp`. Keep the fleet's
+tunnel running (`./install.sh tunnel --background`). Every agent runs the
+helper as a stdio server, which mints and refreshes the development token
+itself. For another API that offers development sign-in, set its `api_url`
+and `"identity_provider": "dev"`; `dev_email` and `dev_organisation` set the
+identity (default `developer@example.com` in `local`).
 
 To remove the skills, delete those two folders from each agent's skills
 folder and run `claude mcp remove --scope user subspace`, `codex mcp remove
 subspace`, or delete `mcp.subspace` from `opencode.json`. For Claude Desktop,
-delete `mcpServers.subspace` from `claude_desktop_config.json`.
+delete `mcpServers.subspace` from `claude_desktop_config.json`. To remove the
+plugin, run `claude plugin uninstall subspace@subspace` or
+`codex plugin remove subspace@subspace`.
 
 ### Hosted clients
 

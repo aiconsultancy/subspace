@@ -16,33 +16,42 @@ input schema; this skill names them without the harness's prefix.
 ## Connecting
 
 **A person's local agent** uses the person's Subspace account. Start with
-`python3 ~/.subspace/bin/subspace_token.py --me`. If this is a deployment
-repository, use its helper and configuration with
-`python3 agent-kit/bin/subspace_token.py --config agent-kit/agent.json --me`.
+`node ~/.subspace/bin/subspace_token.mjs --me` (the helpers need Node.js 22
+or later). If this is a deployment repository, use its helper and
+configuration with
+`node agent-kit/bin/subspace_token.mjs --config agent-kit/agent.json --me`.
+
+The helper signs in with the method set in `~/.subspace/agent.json`, or else
+with one the API's `/config.json` offers that works on this computer:
 
 - **Device pairing** (`identity_provider: pairing`). Use the already-paired
   Subspace Desktop profile on this computer. The helper signs each request.
-  Check the machine's private network route and the configured `paired_profile`.
-  If Desktop itself has never been paired, ask the person to pair it with
-  their deployment's invite.
+  Check the machine's private network route and `paired_profile` if it is
+  set. If Desktop itself has never been paired, ask the person to pair it
+  with their deployment's invite.
 - **WorkOS**. Ask the person to run the same command with `--login` in place
   of `--me` if the helper says the WorkOS session needs sign-in.
+- **Microsoft Entra**. The helper uses the Azure CLI. If it prints an
+  `az login --tenant <tenant> --allow-no-subscriptions` line, ask the person
+  to run it (in PowerShell on Windows).
 - **Development**. Use the fleet's tunnel.
 
 The installer registers `subspace` as a user-scope MCP server in Claude
-Code. With device pairing it runs the local stdio helper, which signs each
-request separately. WorkOS and development use a remote MCP registration
-with `headersHelper`. Check the registration with `claude mcp get subspace`.
+Code that runs the helper as a local stdio server (`--mcp-stdio`). It
+forwards each MCP request to the API's `/mcp` URL with a current token, for
+every sign-in method. Check the registration with `claude mcp get subspace`.
 In a deployment repository Claude Code uses the approved `.mcp.json`
-registration bound to its own `agent-kit/agent.json`.
+registration bound to its own `agent-kit/agent.json`. The Subspace plugin
+starts a server of its own instead; its `subspace-setup` skill connects it.
 
 If no `subspace` tools are available in this session (search for them first
 if your harness loads tools on demand), say so, and help the person find out
 why:
 
 - `claude mcp get subspace` shows no server: run `./install.sh skills
-  --agents claude --name "<Name>"` from a Subspace checkout, then start a
-  new session.
+  --agents claude --name "<Name>"` from a Subspace checkout, or install the
+  Subspace plugin and follow its `subspace-setup` skill, then start a new
+  session.
 - `claude mcp get subspace` shows one that fails to connect: run the
   helper's `--me` check above, or `--login` for WorkOS, then start a new
   session.
@@ -620,6 +629,7 @@ person. A 403 means the same: report it, never work around it.
 - **HTTP 401 locally**. Check the configured provider using `--me` as
   above. If pairing works there but MCP still fails, update the local skills
   or deployment kit and restart the agent so it launches the current
-  stdio helper. For WorkOS, use `--login` when the helper asks.
+  stdio helper. For WorkOS, use `--login` when the helper asks; for Entra,
+  the `az login` line it prints.
 - **HTTP 403**: the person's account may not do that; tell them rather than
   working around it.

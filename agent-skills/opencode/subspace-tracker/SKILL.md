@@ -16,28 +16,30 @@ input schema; this skill names them without the harness's prefix.
 ## Connecting
 
 **A person's local agent** uses the person's Subspace account. Start with
-`python3 ~/.subspace/bin/subspace_token.py --me`. If this is a deployment
-repository, use its helper and configuration with
-`python3 agent-kit/bin/subspace_token.py --config agent-kit/agent.json --me`.
+`node ~/.subspace/bin/subspace_token.mjs --me` (the helpers need Node.js 22
+or later). If this is a deployment repository, use its helper and
+configuration with
+`node agent-kit/bin/subspace_token.mjs --config agent-kit/agent.json --me`.
+
+The helper signs in with the method set in `~/.subspace/agent.json`, or else
+with one the API's `/config.json` offers that works on this computer:
 
 - **Device pairing** (`identity_provider: pairing`). Use the already-paired
   Subspace Desktop profile on this computer. The helper signs each request.
-  Check the machine's private network route and the configured `paired_profile`.
-  If Desktop itself has never been paired, ask the person to pair it with
-  their deployment's invite.
+  Check the machine's private network route and `paired_profile` if it is
+  set. If Desktop itself has never been paired, ask the person to pair it
+  with their deployment's invite.
 - **WorkOS**. Ask the person to run the same command with `--login` in place
   of `--me` if the helper says the WorkOS session needs sign-in.
+- **Microsoft Entra**. The helper uses the Azure CLI. If it prints an
+  `az login --tenant <tenant> --allow-no-subscriptions` line, ask the person
+  to run it (in PowerShell on Windows).
 - **Development**. Use the fleet's tunnel.
 
 The installer registers `subspace` in `~/.config/opencode/opencode.json`.
-For device pairing and WorkOS, it runs the helper to forward MCP requests to the hosted
-`/mcp` URL with a current access token. With development sign-in it uses
-`http://127.0.0.1:3000/mcp` and reads the bearer token from the environment.
-
-```sh
-export SUBSPACE_API_TOKEN="$(python3 ~/.subspace/bin/subspace_token.py)"
-opencode
-```
+It runs the helper as a local stdio server (`--mcp-stdio`) that forwards
+each MCP request to the API's `/mcp` URL with a current token, for every
+sign-in method.
 
 If no `subspace` tools are available in this session (search for them first
 if your harness loads tools on demand), say so, and help the person find out
@@ -47,8 +49,7 @@ why:
   `./install.sh skills --agents opencode --name "<Name>"` from a Subspace
   checkout, then restart OpenCode.
 - It has one that fails to connect: run the helper's `--me` check above, or
-  `--login` for WorkOS; with development sign-in, export `SUBSPACE_API_TOKEN`
-  as above, then restart OpenCode.
+  `--login` for WorkOS, then restart OpenCode.
 
 Do not reach the tracker another way in its place, such as `curl` with the
 helper's token: this skill's rules are written for the MCP tools.
@@ -629,7 +630,7 @@ person. A 403 means the same: report it, never work around it.
 - **HTTP 401 locally**. Check the configured provider using `--me` as
   above. If pairing works there but MCP still fails, update the local skills
   or deployment kit and restart the agent so it launches the current
-  stdio helper. For WorkOS, use `--login` when the helper asks.
-  For development, export a fresh `SUBSPACE_API_TOKEN` and restart the agent.
+  stdio helper. For WorkOS, use `--login` when the helper asks; for Entra,
+  the `az login` line it prints.
 - **HTTP 403**: you may not do that; tell a person rather than working around
   it. A deactivated agent also receives 403.
