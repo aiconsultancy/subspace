@@ -56,6 +56,22 @@ jobs:
       - uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
         with:
           working_directory: subspace-ios
+      # The iOS dependencies compile with Xcode's SDK and the app's deployment
+      # target, so a change to either starts a new cache.
+      - name: Key the Rust cache to the Xcode build and deployment target
+        id: rust-cache-key
+        run: |
+          xcode_build=$(xcodebuild -version | awk '/^Build version/ { print $3 }')
+          deployment_target=$(sed -n 's/^let minimumIOSVersion = "\(.*\)"$/\1/p' Project.swift)
+          echo "key=xcode-$xcode_build-ios-$deployment_target" >> "$GITHUB_OUTPUT"
+      # Pull requests restore the cache that main saves; only main writes it,
+      # so pull requests cannot evict it or fill the repository's cache quota.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: subspace-ios/core -> target
+          key: ${{ steps.rust-cache-key.outputs.key }}
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check layout, documentation, mobile core and build
         run: make check
       - name: Run Unit test plan
