@@ -1,15 +1,18 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { overlaySignature } from "../src/overlay.js";
 import { createBatcher, createInstances, ringPieces, ringSplit, sweepBounds, SHAPE_FLOATS } from "../src/gl/batches.js";
-import { composeFrame } from "../src/scene/index.js";
+import { buildTier, composeFrame } from "../src/scene/index.js";
 import { createNavigator, TOP } from "../src/camera.js";
 import { createFrameStats, createPerfToggle, createRing, hudLines, isPerfToggleKey } from "../src/perf.js";
+import { universeOf } from "../src/universe.js";
+import { production } from "./board-helpers.js";
 import { loadedState, NOW } from "./fixtures.js";
 
 async function context(overrides = {}) {
   const state = await loadedState();
-  return { W: 1000, H: 640, now: NOW, clock: NOW, anim: 1000, reduced: false, dark: true, fleet: state.fleet, ships: state.ships, packets: [], unavailableSince: state.unavailableSince, hover: null, issueBadge: () => null, ...overrides };
+  return { W: 1000, H: 640, now: NOW, clock: NOW, anim: 1000, reduced: false, dark: true, fleet: state.fleet, ships: state.ships, packets: [], unavailableSince: state.unavailableSince, hover: null, issues: null, ...overrides };
 }
 
 function landedNav() {
@@ -200,4 +203,53 @@ test("only Shift+P toggles the readout", () => {
   assert.equal(isPerfToggleKey(key({ shiftKey: true, altKey: true, key: "P", code: "KeyP" })), false);
   assert.equal(isPerfToggleKey(key({ shiftKey: true, repeat: true, key: "P", code: "KeyP" })), false, "holding it does not flicker");
   assert.equal(isPerfToggleKey(key({ shiftKey: true, key: "O", code: "KeyO" })), false);
+});
+
+test("a scrolled board draws what reaches into the stage, and pulses only while a rolling lamp is in view", async () => {
+  const state = await loadedState();
+  const source = state.fleet.ships[0];
+  const crew = state.ships.galactica.crewMembers;
+  const still = (member) => ({ ...member, activity: "idle", contexts: member.contexts.map((entry) => ({ ...entry, activity: "idle", current: null })) });
+  const ships = {};
+  const fleetShips = [];
+  for (let s = 0; s < 12; s += 1) {
+    const id = `${source.id}-${s}`;
+    const last = s === 11;
+    const members = Array.from({ length: 8 }, (_, i) => {
+      const member = { ...crew[i % crew.length], id: `${crew[i % crew.length].id}-${i}` };
+      return last && i === 0 ? { ...member, activity: "running" } : still(member);
+    });
+    fleetShips.push({ ...source, id, name: `${source.name} ${s + 1}`, captain: { ...source.captain, activity: "idle" } });
+    ships[id] = { ...state.ships.galactica, id, crewMembers: members };
+  }
+  const fleet = { ...state.fleet, admiral: { ...state.fleet.admiral, activity: "idle" }, ships: fleetShips };
+  const ctx = (scroll) => ({ ...state, fleet, ships, universe: "movies", W: 1200, H: 700, foot: 44, now: NOW, reduced: false, anim: 5000, scroll: (selection, room) => Math.min(scroll, room) });
+  const nav = createNavigator({ board: () => universeOf("movies").board, reduced: () => false });
+  nav.jump(production, 0);
+  const all = buildTier(production, ctx(0));
+  assert.ok(all.items.length > 1500, `a big production: ${all.items.length} items`);
+  const top = composeFrame(nav.state, ctx(0), 5000, 0.016);
+  const drawn = top.layers.find((layer) => layer.items.some((item) => item.k === "text"));
+  assert.ok(all.extent > 2.5 * 700, `${all.extent}px tall`);
+  assert.ok(drawn.items.length < all.items.length / 2, `${drawn.items.length} of ${all.items.length} drawn at the top`);
+  for (const item of drawn.items) if (item.k === "rrect") assert.ok(item.y < 700 + 48 && item.y + item.h > -48, "only what reaches the stage");
+  assert.equal(top.animated, false, "the rolling lamp is far below");
+  assert.equal(top.hits.length, all.hits.length, "every hit region is still known");
+  const end = composeFrame(nav.state, ctx(Infinity), 5000, 0.016);
+  assert.equal(end.animated, true, "scrolled to it, the lamp pulses");
+});
+
+test("the frame loop keeps one loop when something in the frame has already asked for the next one", () => {
+  const main = readFileSync(new URL("../src/main.js", import.meta.url), "utf8");
+  const start = main.indexOf("function frame()");
+  const body = main.slice(start, main.indexOf("\n}\n", start));
+  // The frame clears rafId first, so a board scrolling to a reveal mid-frame queues one through requestRender.
+  assert.match(body, /^function frame\(\) \{\n  rafId = 0;/);
+  assert.ok(body.includes("boardHost.afterFrame("), "the reveal runs inside the frame");
+  assert.match(main, /function requestRender[^]*?if \(!rafId && !document\.hidden\) rafId = requestAnimationFrame\(frame\);/);
+  // The loop's own continuation must not queue a second callback on top of it.
+  const tail = body.slice(body.indexOf("boardHost.afterFrame("));
+  const asks = tail.match(/requestAnimationFrame\(frame\)/g) ?? [];
+  assert.equal(asks.length, 1);
+  assert.ok(tail.includes("if (!rafId) rafId = requestAnimationFrame(frame);"), "the continuation is guarded");
 });
