@@ -27,8 +27,13 @@ function relatedKeys(
   ]);
 }
 
-function concerns(change: IssueChange, keys: ReadonlySet<string>) {
+function concerns(
+  change: IssueChange,
+  keys: ReadonlySet<string>,
+  issueId: string | undefined,
+) {
   return (
+    (issueId !== undefined && change.issueId === issueId) ||
     keys.has(change.identifier) ||
     (change.parentIdentifier !== null && keys.has(change.parentIdentifier))
   );
@@ -61,7 +66,7 @@ export function useIssueLive(
 
     if (
       change !== null &&
-      !concerns(change, relatedKeys(key, issue, relations))
+      !concerns(change, relatedKeys(key, issue, relations), issue?.id)
     )
       return;
 

@@ -3,8 +3,10 @@ import { useEffect, useState } from "react";
 import { AttachmentsPanel } from "./AttachmentsPanel.tsx";
 import { IssueEvidencePanel } from "./IssueEvidencePanel.tsx";
 
-import type { IssueEvidenceEditor } from "./IssueEvidencePanel.tsx";
-import type { IssueEvidenceState } from "./use-issue-evidence-state.ts";
+import type {
+  IssueEvidenceEditor,
+  IssueEvidenceState,
+} from "./use-issue-evidence-state.ts";
 
 interface IssueEvidenceAndAttachmentsProps {
   readonly issueKey: string;
@@ -29,9 +31,8 @@ export function IssueEvidenceAndAttachments({
     canEdit &&
     evidence.status === "ready" &&
     (editor.kind === "new" ||
-      evidence.entries.some(
-        ({ id, canEdit: canChange }) => canChange && id === editor.id,
-      ));
+      evidence.entries.find(({ id }) => id === editor.entry.id)?.canEdit !==
+        false);
 
   useEffect(() => {
     // Discard the selection so a later permission change cannot reopen it.

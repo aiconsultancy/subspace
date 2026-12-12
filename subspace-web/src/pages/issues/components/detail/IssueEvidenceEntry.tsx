@@ -16,9 +16,11 @@ interface IssueEvidenceEntryProps {
   readonly entry: IssueEvidence;
   readonly issueKey: string;
   readonly canEdit: boolean;
+  readonly removed: boolean;
   readonly linkedPull: IssuePullRequest | undefined;
   readonly editing: boolean;
   readonly editorOpen: boolean;
+  readonly onHeading: (heading: HTMLHeadingElement | null) => void;
   readonly onEdit: (opener: HTMLButtonElement) => void;
   readonly onClose: () => void;
   readonly onRemove: (opener: HTMLButtonElement) => void;
@@ -29,9 +31,11 @@ export function IssueEvidenceEntry({
   entry,
   issueKey,
   canEdit,
+  removed,
   linkedPull,
   editing,
   editorOpen,
+  onHeading,
   onEdit,
   onClose,
   onRemove,
@@ -42,54 +46,63 @@ export function IssueEvidenceEntry({
 
   return (
     <article
-      aria-labelledby={titleId}
+      aria-labelledby={removed ? undefined : titleId}
       className="flex min-w-0 flex-col gap-2.5 py-3 last:pb-0"
     >
-      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-        <h4
-          ref={heading}
-          id={titleId}
-          tabIndex={-1}
-          className="min-w-0 flex-1 text-sm font-semibold wrap-anywhere text-strong focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
-        >
-          {entry.title}
-        </h4>
-        {canEdit ? (
-          <div className="flex gap-1">
-            <Button
-              ref={editButton}
-              size="xs"
-              variant="ghost"
-              disabled={editorOpen && !editing}
-              aria-expanded={editing}
-              onClick={(event) => {
-                onEdit(event.currentTarget);
+      {removed ? null : (
+        <>
+          <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+            <h4
+              ref={(node) => {
+                heading.current = node;
+                onHeading(node);
               }}
+              id={titleId}
+              tabIndex={-1}
+              className="min-w-0 flex-1 text-sm font-semibold wrap-anywhere text-strong focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
             >
-              Edit
-            </Button>
-            <Button
-              size="xs"
-              variant="ghost"
-              disabled={editing}
-              onClick={(event) => {
-                onRemove(event.currentTarget);
-              }}
-            >
-              Remove
-            </Button>
+              {entry.title}
+            </h4>
+            {canEdit ? (
+              <div className="flex gap-1">
+                <Button
+                  ref={editButton}
+                  size="xs"
+                  variant="ghost"
+                  disabled={editorOpen && !editing}
+                  aria-expanded={editing}
+                  onClick={(event) => {
+                    onEdit(event.currentTarget);
+                  }}
+                >
+                  Edit
+                </Button>
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  disabled={editing}
+                  onClick={(event) => {
+                    onRemove(event.currentTarget);
+                  }}
+                >
+                  Remove
+                </Button>
+              </div>
+            ) : null}
           </div>
-        ) : null}
-      </div>
-      <IssueEvidenceByline entry={entry} linkedPull={linkedPull} />
-      {entry.note ? <Markdown source={entry.note} fileImages="link" /> : null}
-      <IssueEvidenceGallery
-        issueKey={issueKey}
-        entry={entry}
-        canEdit={canEdit}
-        heading={heading}
-        editButton={editButton}
-      />
+          <IssueEvidenceByline entry={entry} linkedPull={linkedPull} />
+          {entry.note ? (
+            <Markdown source={entry.note} fileImages="link" />
+          ) : null}
+          <IssueEvidenceGallery
+            issueKey={issueKey}
+            entry={entry}
+            canEdit={canEdit}
+            heading={heading}
+            editButton={editButton}
+          />
+        </>
+      )}
       {editing ? (
         <IssueEvidenceForm
           issueKey={issueKey}

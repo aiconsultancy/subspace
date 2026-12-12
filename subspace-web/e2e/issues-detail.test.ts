@@ -274,8 +274,11 @@ for (const theme of ["dark", "light"] as const) {
       await page.keyboard.press("Enter");
       await expect(edited).toHaveCount(0);
       await expect(confirm).toBeHidden();
+      // Focus moves to the remaining entry's heading.
       await expect(
-        evidence.getByRole("button", { name: "Add evidence" }),
+        evidence
+          .getByRole("article", { name: "Live updates reach the issue page" })
+          .getByRole("heading"),
       ).toBeFocused();
       await expect(
         properties(page).getByRole("link", { name: "1 item" }),

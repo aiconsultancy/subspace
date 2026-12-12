@@ -125,10 +125,17 @@ export function useIssueEvidenceEditor(
 
       if (!scope.current || saved === undefined) return;
 
-      const lateProblem = screenshotCapacityProblem(
-        count,
-        spacesAfterSave(saved),
-      );
+      const available = spacesAfterSave(saved);
+
+      if (available === null) {
+        setProblem(
+          "This evidence was removed. Copy your notes and add it again.",
+        );
+
+        return;
+      }
+
+      const lateProblem = screenshotCapacityProblem(count, available);
 
       if (lateProblem !== null) {
         setBase(saved);

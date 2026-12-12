@@ -101,7 +101,7 @@ export function useRemoveIssueEvidence(key: string) {
       evidenceId: string;
       version: number;
     }) => removeIssueEvidence(api, key, evidenceId, version),
-    onSuccess: async (_removed, { evidenceId }) => {
+    onSuccess: (_removed, { evidenceId }) => {
       updateIssueEvidence(services, key, (entries) =>
         entries.filter(({ id }) => id !== evidenceId),
       );
@@ -110,11 +110,11 @@ export function useRemoveIssueEvidence(key: string) {
         key,
         evidenceId,
       });
-      await refreshIssueEvidence(queryClient, key);
+      void refreshIssueEvidence(queryClient, key);
     },
-    onError: async (error) => {
+    onError: (error) => {
       if (isApiError(error, "versionConflict") || isApiError(error, "notFound"))
-        await refreshIssueEvidence(queryClient, key);
+        void refreshIssueEvidence(queryClient, key);
     },
   });
 }
@@ -126,7 +126,7 @@ export function useRemoveIssueEvidenceImage(key: string, evidenceId: string) {
   return useSessionMutation(sessionResets, {
     mutationFn: async (mediaId: string) =>
       removeIssueEvidenceImage(api, key, evidenceId, mediaId),
-    onSuccess: async (_saved, mediaId) => {
+    onSuccess: (_saved, mediaId) => {
       updateIssueEvidence(services, key, (entries) =>
         entries.map((entry) =>
           entry.id === evidenceId
@@ -137,11 +137,11 @@ export function useRemoveIssueEvidenceImage(key: string, evidenceId: string) {
             : entry,
         ),
       );
-      await refreshIssueEvidence(queryClient, key);
+      void refreshIssueEvidence(queryClient, key);
     },
-    onError: async (error) => {
+    onError: (error) => {
       if (isApiError(error, "versionConflict") || isApiError(error, "notFound"))
-        await refreshIssueEvidence(queryClient, key);
+        void refreshIssueEvidence(queryClient, key);
     },
   });
 }

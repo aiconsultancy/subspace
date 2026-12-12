@@ -62,19 +62,68 @@ function evictRemovedEvidenceImages(
 
 interface EvidenceListSnapshot {
   readonly entries: readonly IssueEvidence[];
-  readonly read: symbol | undefined;
+  readonly fetched: readonly IssueEvidence[] | undefined;
+  readonly removedMedia: Set<string>;
 }
 
 const snapshots = new WeakMap<object, EvidenceListSnapshot>();
 const watched = new WeakSet<Services>();
 
-/** Identifies the last successful list read, independently of local writes. */
-export function lastEvidenceRead(queryClient: QueryClient, key: string) {
-  const query = queryClient.getQueryCache().find({
+function evidenceList(queryClient: QueryClient, key: string) {
+  return queryClient.getQueryCache().find<readonly IssueEvidence[]>({
     queryKey: issueKeys.issueEvidence(key),
   });
+}
 
-  return query === undefined ? undefined : snapshots.get(query)?.read;
+/** A fetched list saw this image and a later fetched list omitted it. */
+export function evidenceImageWasRemoved(
+  queryClient: QueryClient,
+  key: string,
+  id: string,
+) {
+  const query = evidenceList(queryClient, key);
+
+  return (
+    query !== undefined && snapshots.get(query)?.removedMedia.has(id) === true
+  );
+}
+
+/** Uses the saved entry as a fallback when a successful read is unavailable. */
+export function evidenceEntryAfterSave(
+  queryClient: QueryClient,
+  key: string,
+  saved: IssueEvidence,
+) {
+  const query = evidenceList(queryClient, key);
+  const latest = query?.state.data?.find(({ id }) => id === saved.id);
+
+  if (latest !== undefined) return latest;
+
+  const fetched =
+    query === undefined ? undefined : snapshots.get(query)?.fetched;
+
+  if (
+    query?.state.status === "success" &&
+    fetched?.every(({ id }) => id !== saved.id)
+  )
+    return null;
+
+  return saved;
+}
+
+function trackRemovedMedia(
+  before: readonly IssueEvidence[] | undefined,
+  after: readonly IssueEvidence[],
+  removed: Set<string>,
+) {
+  const present = new Set(
+    after.flatMap(({ media }) => media.map(({ id }) => id)),
+  );
+
+  for (const id of present) removed.delete(id);
+
+  for (const { media } of before ?? [])
+    for (const { id } of media) if (!present.has(id)) removed.add(id);
 }
 
 /** Watches evidence writes and refreshes for as long as these services live. */
@@ -115,9 +164,15 @@ function watchIssueEvidence(services: Services) {
     if (after === undefined) return;
 
     const previous = snapshots.get(query);
+    const removedMedia = previous?.removedMedia ?? new Set<string>();
+
+    if (!event.action.manual)
+      trackRemovedMedia(previous?.fetched, after, removedMedia);
+
     snapshots.set(query, {
       entries: after,
-      read: event.action.manual ? previous?.read : Symbol("evidence list read"),
+      fetched: event.action.manual ? previous?.fetched : after,
+      removedMedia,
     });
 
     if (previous !== undefined && previous.entries !== after)

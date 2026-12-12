@@ -13,7 +13,7 @@ import { toApiError } from "@/lib/api/errors.ts";
 
 import { uploadAttachment, uploadIssueEvidenceImage } from "./api.ts";
 import {
-  lastEvidenceRead,
+  evidenceImageWasRemoved,
   refreshIssueEvidence,
   updateIssueEvidence,
 } from "./evidence-cache.ts";
@@ -80,14 +80,13 @@ function evidenceDestination(
   { key, evidenceId }: EvidenceTarget,
 ): UploadDestination<IssueEvidence["media"][number]> {
   const { api, queryClient } = services;
-  const readAtStart = lastEvidenceRead(queryClient, key);
 
   return {
     upload: async (file, progress) =>
       uploadIssueEvidenceImage(api, key, evidenceId, file, progress),
     settle: (image) => {
       // A newer list read may already have seen this image and its removal.
-      if (lastEvidenceRead(queryClient, key) === readAtStart)
+      if (!evidenceImageWasRemoved(queryClient, key, image.id))
         updateIssueEvidence(services, key, (entries) =>
           entries.map((entry) =>
             entry.id === evidenceId &&

@@ -4,6 +4,10 @@ import { toApiError } from "@/lib/api/errors.ts";
 import type { IssueEvidence } from "@/integrations/issues/types.ts";
 import type { ApiError } from "@/lib/api/errors.ts";
 
+export type IssueEvidenceEditor =
+  | { readonly kind: "new" }
+  | { readonly kind: "edit"; readonly entry: IssueEvidence };
+
 export type IssueEvidenceState =
   | { readonly status: "unsupported" }
   | { readonly status: "loading" }

@@ -3,21 +3,21 @@ import { useRemoveIssueEvidence } from "@/integrations/issues/mutations.ts";
 
 import { useIssueEvidenceRemoval } from "./use-issue-evidence-removal.ts";
 
-import type { RefObject } from "react";
 import type { IssueEvidence } from "@/integrations/issues/types.ts";
 
 export interface EntryConfirmation {
   readonly entry: IssueEvidence;
   readonly opener: HTMLButtonElement;
-  readonly open: boolean;
+  readonly neighbours: readonly (HTMLHeadingElement | undefined)[];
+  readonly status: "open" | "dismissed" | "removed";
 }
 
 interface IssueEvidenceEntryRemovalProps {
   readonly issueKey: string;
   readonly selection: EntryConfirmation | null;
   readonly canEdit: boolean;
-  readonly fallback: RefObject<HTMLButtonElement | null>;
-  readonly onClose: () => void;
+  readonly fallback: () => void;
+  readonly onClose: (removed?: boolean) => void;
 }
 
 /** Keeps the confirmation mounted when a successful write removes its entry. */
@@ -32,8 +32,11 @@ export function IssueEvidenceEntryRemoval({
   const { busy, problem, remove } = useIssueEvidenceRemoval();
 
   async function confirmRemoval({ id, version }: IssueEvidence) {
-    await remove(async () => mutation.mutateAsync({ evidenceId: id, version }));
-    onClose();
+    const removed = await remove(async () =>
+      mutation.mutateAsync({ evidenceId: id, version }),
+    );
+
+    onClose(removed);
   }
 
   return (
@@ -44,7 +47,7 @@ export function IssueEvidenceEntryRemoval({
         </p>
       ) : null}
       <ConfirmDialog
-        open={selection?.open === true && canEdit}
+        open={selection?.status === "open" && canEdit}
         busy={busy}
         question="Remove evidence?"
         description={
@@ -66,7 +69,22 @@ export function IssueEvidenceEntryRemoval({
 
           const button = selection?.opener;
 
-          (button?.isConnected === true ? button : fallback.current)?.focus();
+          if (
+            selection?.status !== "removed" &&
+            button?.isConnected === true &&
+            !button.disabled
+          ) {
+            button.focus();
+
+            return;
+          }
+
+          const neighbour = selection?.neighbours.find(
+            (heading) => heading?.isConnected,
+          );
+
+          if (neighbour === undefined) fallback();
+          else neighbour.focus();
         }}
       />
     </>

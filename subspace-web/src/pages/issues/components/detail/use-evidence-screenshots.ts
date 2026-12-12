@@ -1,5 +1,5 @@
 import { useServices } from "@/app/services-context.ts";
-import { issueKeys } from "@/integrations/issues/keys.ts";
+import { evidenceEntryAfterSave } from "@/integrations/issues/evidence-cache.ts";
 import { useIssueUploadList } from "@/integrations/issues/uploads.ts";
 import {
   evidenceScreenshotPolicy,
@@ -56,9 +56,9 @@ export function useEvidenceScreenshots(
 
   // The submit handler's render can be older than a completed save or refresh.
   function spacesAfterSave(saved: IssueEvidence) {
-    const latest = queryClient
-      .getQueryData<readonly IssueEvidence[]>(issueKeys.issueEvidence(key))
-      ?.find(({ id }) => id === saved.id);
+    const latest = evidenceEntryAfterSave(queryClient, key, saved);
+
+    if (latest === null) return null;
 
     const queued = uploads.entries({
       key,
@@ -66,7 +66,7 @@ export function useEvidenceScreenshots(
       evidenceId: saved.id,
     });
 
-    return screenshotSpaces((latest ?? saved).media.length, queued.length);
+    return screenshotSpaces(latest.media.length, queued.length);
   }
 
   return { files, uploads, spaces, hasScreenshot, spacesAfterSave };

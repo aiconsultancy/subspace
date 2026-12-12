@@ -11,11 +11,10 @@ import { IssueEvidenceEntryRemoval } from "./IssueEvidenceEntryRemoval.tsx";
 import { IssueEvidenceForm } from "./IssueEvidenceForm.tsx";
 
 import type { EntryConfirmation } from "./IssueEvidenceEntryRemoval.tsx";
-import type { IssueEvidenceState } from "./use-issue-evidence-state.ts";
-
-export type IssueEvidenceEditor =
-  | { readonly kind: "new" }
-  | { readonly kind: "edit"; readonly id: string };
+import type {
+  IssueEvidenceEditor,
+  IssueEvidenceState,
+} from "./use-issue-evidence-state.ts";
 
 interface IssueEvidencePanelProps {
   readonly issueKey: string;
@@ -38,6 +37,8 @@ export function IssueEvidencePanel({
 }: IssueEvidencePanelProps) {
   const addButton = useRef<HTMLButtonElement>(null);
   const opener = useRef<HTMLButtonElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const entryHeadings = useRef(new Map<string, HTMLHeadingElement>());
 
   const [confirmation, setConfirmation] = useState<EntryConfirmation | null>(
     null,
@@ -54,20 +55,31 @@ export function IssueEvidencePanel({
     onEditorChange(mode);
   }
 
-  function closeForm() {
-    onEditorChange(null);
-    opener.current?.focus();
+  function focusPanel() {
+    const add = addButton.current;
+
+    (add?.disabled === false ? add : heading.current)?.focus();
   }
 
-  function closeConfirmation() {
+  function closeForm() {
+    onEditorChange(null);
+
+    if (opener.current?.isConnected) opener.current.focus();
+    else focusPanel();
+  }
+
+  function closeConfirmation(removed = false) {
     if (confirmation !== null)
-      setConfirmation({ ...confirmation, open: false });
+      setConfirmation({
+        ...confirmation,
+        status: removed ? "removed" : "dismissed",
+      });
   }
 
   switch (evidence.status) {
     case "loading": {
       return (
-        <Panel title="Evidence">
+        <Panel title="Evidence" headingRef={heading}>
           <output className="text-[13px] text-muted-foreground">
             Loading evidence…
           </output>
@@ -79,7 +91,7 @@ export function IssueEvidencePanel({
       const { retry: handleRetry } = evidence;
 
       return (
-        <Panel title="Evidence">
+        <Panel title="Evidence" headingRef={heading}>
           <ProblemState
             level={3}
             error={evidence.error}
@@ -103,10 +115,34 @@ export function IssueEvidencePanel({
   }
 
   const { entries, refreshFailed } = evidence;
+  const edited = editor?.kind === "edit" ? editor.entry : undefined;
+
+  // Keep the keyed form mounted if a refresh removes the entry being edited.
+  const missing =
+    edited !== undefined && !entries.some(({ id }) => id === edited.id);
+
+  const rows = missing ? [...entries, edited] : entries;
+
+  function confirmRemoval(button: HTMLButtonElement, index: number) {
+    const entry = entries[index];
+
+    if (entry === undefined) return;
+
+    const neighbours = [
+      ...entries.slice(index + 1),
+      ...entries.slice(0, index).toReversed(),
+    ].map(({ id }) => entryHeadings.current.get(id));
+
+    setConfirmation({ entry, opener: button, neighbours, status: "open" });
+  }
 
   return (
     <div id="issue-evidence" className="scroll-mt-20">
-      <Panel title="Evidence" count={String(entries.length)}>
+      <Panel
+        title="Evidence"
+        headingRef={heading}
+        count={String(entries.length)}
+      >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="text-[13px] text-muted-foreground">
             What shows this issue was solved.
@@ -130,25 +166,30 @@ export function IssueEvidencePanel({
         {entries.length === 0 && editor === null ? (
           <p className="text-[13px] text-muted-foreground">No evidence yet.</p>
         ) : null}
-        {entries.length > 0 ? (
+        {rows.length > 0 ? (
           <div className="divide-y divide-line border-t border-line">
-            {entries.map((entry) => (
+            {rows.map((entry, index) => (
               <IssueEvidenceEntry
                 key={entry.id}
                 issueKey={issueKey}
                 entry={entry}
                 canEdit={canEdit && entry.canEdit}
+                removed={missing && entry.id === edited.id}
                 linkedPull={linked?.find(
                   ({ url }) => url === entry.pullRequestUrl,
                 )}
-                editing={editor?.kind === "edit" && editor.id === entry.id}
+                editing={edited?.id === entry.id}
                 editorOpen={editor !== null}
+                onHeading={(node) => {
+                  if (node === null) entryHeadings.current.delete(entry.id);
+                  else entryHeadings.current.set(entry.id, node);
+                }}
                 onEdit={(button) => {
-                  openForm({ kind: "edit", id: entry.id }, button);
+                  openForm({ kind: "edit", entry }, button);
                 }}
                 onClose={closeForm}
                 onRemove={(button) => {
-                  setConfirmation({ entry, opener: button, open: true });
+                  confirmRemoval(button, index);
                 }}
               />
             ))}
@@ -161,7 +202,7 @@ export function IssueEvidencePanel({
           issueKey={issueKey}
           selection={confirmation}
           canEdit={canEdit}
-          fallback={addButton}
+          fallback={focusPanel}
           onClose={closeConfirmation}
         />
       </Panel>

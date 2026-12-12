@@ -20,11 +20,13 @@ const key = "PLAT-31";
 const listRoute = "*/api/v1/issues/PLAT-31/evidence";
 const entryRoute = `${listRoute}/${issueEvidenceEntry.id}`;
 const queryKey = issueKeys.issueEvidence(key);
-const [seededImage] = issueEvidenceEntry.media;
+const [seededImage, seededNeighbour] = issueEvidenceEntry.media;
 
-if (seededImage === undefined) throw new Error("Missing screenshot fixture.");
+if (seededImage === undefined || seededNeighbour === undefined)
+  throw new Error("Missing screenshot fixture.");
 
 const image = seededImage;
+const neighbour = seededNeighbour;
 const imageName = image.fileName;
 const imageRemoval = `${entryRoute}/images/${image.id}/remove`;
 
@@ -251,6 +253,108 @@ describe("evidence writes", { timeout: 15_000 }, () => {
     ).not.toBeInTheDocument();
   });
 
+  it("keeps both screenshots when uploads settle across a successful and a failed refresh", async () => {
+    const refreshed = Promise.withResolvers<void>();
+    const secondResponse = Promise.withResolvers<void>();
+    const first = { ...image, fileName: "first-upload.png" };
+    const second = { ...neighbour, fileName: "second-upload.png" };
+
+    onTestFinished(() => {
+      secondResponse.resolve();
+    });
+    server.use(
+      http.get(listRoute, () =>
+        evidenceList({ ...issueEvidenceEntry, media: [] }),
+      ),
+      http.post(
+        `${entryRoute}/images`,
+        () => {
+          server.use(
+            http.get(listRoute, () => {
+              refreshed.resolve();
+
+              return evidenceList({ ...issueEvidenceEntry, media: [first] });
+            }),
+          );
+
+          return HttpResponse.json(first, { status: 201 });
+        },
+        { once: true },
+      ),
+      http.post(`${entryRoute}/images`, async () => {
+        await secondResponse.promise;
+
+        return HttpResponse.json(second, { status: 201 });
+      }),
+    );
+
+    const issue = await openIssue();
+    const form = within(await openEdit(issue));
+    const entry = within(issue.article);
+
+    await issue.user.upload(form.getByLabelText("Add screenshots"), [
+      screenshot(first.fileName),
+      screenshot(second.fileName),
+    ]);
+    await issue.user.click(form.getByRole("button", { name: "Save" }));
+    await refreshed.promise;
+    await waitFor(() => {
+      expect(issue.queryClient.getQueryState(queryKey)?.fetchStatus).toBe(
+        "idle",
+      );
+    });
+    failListReads();
+    secondResponse.resolve();
+
+    await expectFailedRefresh();
+    expect(
+      entry.getByRole("button", { name: /^first-upload\.png/u }),
+    ).toBeVisible();
+    expect(
+      entry.getByRole("button", { name: /^second-upload\.png/u }),
+    ).toBeVisible();
+  });
+
+  it("keeps screenshots staged when the entry disappears after a successful edit", async () => {
+    const issue = await openIssue();
+    const form = within(await openEdit(issue));
+
+    const upload = vi.fn<() => Response>(() =>
+      HttpResponse.json(image, { status: 201 }),
+    );
+
+    server.use(
+      http.patch(entryRoute, () => {
+        server.use(http.get(listRoute, () => evidenceList()));
+
+        return HttpResponse.json({
+          ...issueEvidenceEntry,
+          note: "Saved note.",
+          version: 2,
+        });
+      }),
+      http.post(`${entryRoute}/images`, upload),
+    );
+
+    const notes = form.getByRole("textbox", { name: "Notes" });
+    await issue.user.clear(notes);
+    await issue.user.type(notes, "Saved note.");
+    await issue.user.upload(
+      form.getByLabelText("Add screenshots"),
+      screenshot("staged.png"),
+    );
+    await issue.user.click(form.getByRole("button", { name: "Save" }));
+
+    await expect(form.findByRole("alert")).resolves.toHaveTextContent(
+      "This evidence was removed.",
+    );
+    expect(notes).toHaveValue("Saved note.");
+    expect(
+      form.getByRole("button", { name: "Remove staged.png" }),
+    ).toBeVisible();
+    expect(upload).not.toHaveBeenCalled();
+  });
+
   it("keeps a successful edit visible when the list refresh fails", async () => {
     const issue = await openIssue();
     const form = await openEdit(issue);
@@ -317,26 +421,83 @@ describe("evidence writes", { timeout: 15_000 }, () => {
       route: `${entryRoute}/remove`,
       result: [],
       response: { ...issueEvidenceEntry, media: [] },
+      label: "Remove evidence?",
+      focus: "Add evidence",
     },
     {
       kind: "screenshot",
       route: imageRemoval,
       result: [withoutImage],
       response: withoutImage,
+      label: "Remove screenshot?",
+      focus: `Remove ${neighbour.fileName}`,
     },
   ] as const)(
-    "keeps a removed $kind off the list when the refresh fails",
-    async ({ kind, route, result, response }) => {
+    "closes the $kind confirmation and restores focus while evidence refreshes",
+    async ({ kind, route, result, response, label, focus }) => {
       const issue = await openIssue();
+      const refreshing = Promise.withResolvers<void>();
+      const listResponse = Promise.withResolvers<void>();
 
-      server.use(http.post(route, () => HttpResponse.json(response)));
-      failListReads();
+      onTestFinished(() => {
+        listResponse.resolve();
+      });
+      server.use(
+        http.post(route, () => HttpResponse.json(response)),
+        http.get(listRoute, async () => {
+          refreshing.resolve();
+          await listResponse.promise;
+
+          return new HttpResponse(null, { status: 503 });
+        }),
+      );
       await remove(issue, kind);
+      await refreshing.promise;
 
+      await waitFor(() => {
+        expect(
+          screen.queryByRole("alertdialog", { name: label }),
+        ).not.toBeInTheDocument();
+        expect(screen.getByRole("button", { name: focus })).toHaveFocus();
+      });
+      listResponse.resolve();
       await expectFailedRefresh();
       expect(issue.queryClient.getQueryData(queryKey)).toStrictEqual(result);
     },
   );
+
+  it("focuses the next entry's heading when another entry is being edited", async () => {
+    const next = {
+      ...issueEvidenceEntry,
+      id: "00000000-0000-4000-8000-000000000399",
+      title: "Another check",
+      media: [],
+    };
+
+    let items = [issueEvidenceEntry, next];
+
+    server.use(
+      http.get(listRoute, () => evidenceList(...items)),
+      http.post(`${entryRoute}/remove`, () => {
+        items = [next];
+
+        return HttpResponse.json(issueEvidenceEntry);
+      }),
+    );
+
+    const issue = await openIssue();
+    const nextEntry = screen.getByRole("article", { name: next.title });
+
+    await openEdit({ ...issue, article: nextEntry });
+    expect(screen.getByRole("button", { name: "Add evidence" })).toBeDisabled();
+    await remove(issue, "entry");
+
+    await waitFor(() => {
+      expect(
+        within(nextEntry).getByRole("heading", { name: next.title }),
+      ).toHaveFocus();
+    });
+  });
 
   it.each([
     { kind: "edit", write: editNote, result: [] },
