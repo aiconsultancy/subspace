@@ -49,7 +49,13 @@ export function useMyIssues(
   const [firstTab, setFirstTab] = useState<MyIssuesTab | null>(null);
 
   const tabQueries = useMemo(
-    () => myIssuesTabs.map((tab) => myIssuesQuery(tab.id, filters)),
+    () =>
+      myIssuesTabs.map((tab) =>
+        myIssuesQuery(
+          tab.id,
+          applicableFilters(filters, myIssuesFilterFields(tab.id)),
+        ),
+      ),
     [filters],
   );
 
@@ -65,9 +71,10 @@ export function useMyIssues(
 
   const tab = urlTab ?? firstTab;
   const fields = myIssuesFilterFields(tab);
+  const applied = applicableFilters(filters, fields);
 
   const list = useIssueListView(
-    tab === null ? null : myIssuesQuery(tab, filters),
+    tab === null ? null : myIssuesQuery(tab, applied),
     { showSubIssues: subIssues, groupBy: "stateType", trackerProject: null },
   );
 
@@ -85,7 +92,7 @@ export function useMyIssues(
   return {
     tab,
     fields,
-    applied: applicableFilters(filters, fields),
+    applied,
     ownerProjects: current,
     counts: counts.map((count) =>
       count.isError ? null : (count.data ?? null),

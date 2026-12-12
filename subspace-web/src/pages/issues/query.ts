@@ -74,7 +74,8 @@ export function myIssuesFilterFields(tab: MyIssuesTab | null): FilterFields {
 
 /**
  * The filters as a list applies them: those it does not offer are blank.
- * Pages decide this once, and everything after reads the result.
+ * Pages decide this once, and everything after reads the result: the
+ * badge, the empty state and the query builders below.
  */
 export function applicableFilters(
   filters: IssueFilters,
@@ -126,15 +127,15 @@ function filterQuery(filters: IssueFilters) {
 }
 
 /**
- * The query for one tab of My issues. The assignee filter never applies
- * there, nor the owner filter on "I own".
+ * The query for one tab of My issues, from the filters as the tab applies
+ * them (see `applicableFilters` and `myIssuesFilterFields`).
  */
 export function myIssuesQuery(
   tab: MyIssuesTab,
-  filters: IssueFilters,
+  applied: IssueFilters,
 ): IssueQuery {
   const query: IssueQuery = {
-    ...filterQuery(applicableFilters(filters, myIssuesFilterFields(tab))),
+    ...filterQuery(applied),
     order: "priority",
   };
 
@@ -145,14 +146,17 @@ export function myIssuesQuery(
   return query;
 }
 
-/** The query for a project's view. The backlog keeps its manual order. */
+/**
+ * The query for a project's view, from the filters as the page applies
+ * them. The backlog keeps its manual order.
+ */
 export function projectIssuesQuery(
   projectKey: string,
   view: IssueView,
-  filters: IssueFilters,
+  applied: IssueFilters,
 ): IssueQuery {
   const query: IssueQuery = {
-    ...filterQuery(filters),
+    ...filterQuery(applied),
     project: projectKey,
     order: view === "backlog" ? "manual" : "priority",
   };

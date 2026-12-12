@@ -46,15 +46,14 @@ describe("issue queries", () => {
     expect(readView("backlog")).toBe("backlog");
   });
 
-  it("asks for the tab's people and never the assignee filter", () => {
-    const filters = { ...noFilters, q: "  stream  ", assignee: "me" as const };
+  it("asks for the tab's issues, trimming the search", () => {
+    const filters = { ...noFilters, q: "  stream  " };
 
     expect(myIssuesQuery("following", filters)).toStrictEqual({
       q: "stream",
       order: "priority",
       subscribed: "true",
     });
-    expect(activeFilterCount(filters)).toBe(1);
   });
 
   it("asks for the owner on project issues and on every tab of My issues but I own", () => {
@@ -68,7 +67,12 @@ describe("issue queries", () => {
       assignee: ["me"],
       owner: ["user-2"],
     });
-    expect(myIssuesQuery("owned", filters)).toStrictEqual({
+    expect(
+      myIssuesQuery(
+        "owned",
+        applicableFilters(filters, myIssuesFilterFields("owned")),
+      ),
+    ).toStrictEqual({
       order: "priority",
       owner: ["me"],
     });
