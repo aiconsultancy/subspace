@@ -6,7 +6,7 @@ import type { EditorField, EditorValues } from "./editor-model.ts";
 import type { IssueDetail } from "@/integrations/issues/types.ts";
 import type { Project } from "@/integrations/projects/types.ts";
 import type { ApiError } from "@/lib/api/errors.ts";
-import type { CheckedFile } from "@/pages/issues/components/files/upload-entry.ts";
+import type { CheckedFile } from "@/lib/files/attachment-rules.ts";
 
 /** What the drawer reports after a failed save, or after loading their changes. */
 export interface EditorProblem {

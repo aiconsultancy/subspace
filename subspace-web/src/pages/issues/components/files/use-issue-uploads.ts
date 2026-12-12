@@ -1,33 +1,41 @@
-import { useSyncExternalStore } from "react";
+import { useState } from "react";
 
-import { useServices } from "@/app/services-context.ts";
+import { useIssueUploadList } from "@/integrations/issues/uploads.ts";
 
-import { issueUploadsFor } from "./issue-uploads.ts";
+import { chooseFile } from "./upload-entry.ts";
 
-/** The session's uploads, to send files to an issue not on screen yet. */
-export function useUploadQueue() {
-  return issueUploadsFor(useServices());
-}
+import type { UploadEntry } from "./upload-entry.ts";
 
 /**
  * The files being sent to one issue, or failed, and what can be done with
- * them: add more, send a failed one again, or take it off the list.
+ * them: add more, send a failed one again, or take it off the list. A file
+ * the attachment rules refuse is not sent; it says why until dismissed.
  */
 export function useIssueUploads(key: string) {
-  const uploads = useUploadQueue();
-
-  const read = () => uploads.entries(key);
-  const entries = useSyncExternalStore(uploads.subscribe, read, read);
+  const { uploads, entries } = useIssueUploadList(key);
+  const [refused, setRefused] = useState<readonly UploadEntry[]>([]);
 
   return {
-    entries,
+    entries: refused.length === 0 ? entries : [...entries, ...refused],
     handleFiles: (files: readonly File[]) => {
-      uploads.add(key, files);
+      const chosen = files.map((file) => chooseFile(file));
+
+      setRefused((list) => [
+        ...list,
+        ...chosen.flatMap(({ entry, checked }) =>
+          checked === null ? [entry] : [],
+        ),
+      ]);
+      uploads.send(
+        key,
+        chosen.flatMap(({ checked }) => (checked === null ? [] : [checked])),
+      );
     },
     handleRetry: (id: number) => {
       uploads.retry(key, id);
     },
     handleDismiss: (id: number) => {
+      setRefused((list) => list.filter((entry) => entry.id !== id));
       uploads.dismiss(key, id);
     },
   };

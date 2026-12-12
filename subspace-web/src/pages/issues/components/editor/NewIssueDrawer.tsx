@@ -1,7 +1,7 @@
 import { useNavigate } from "@tanstack/react-router";
 
 import { useCreateIssue } from "@/integrations/issues/mutations.ts";
-import { useUploadQueue } from "@/pages/issues/components/files/use-issue-uploads.ts";
+import { useIssueUploads } from "@/integrations/issues/uploads.ts";
 
 import { createBody } from "./editor-model.ts";
 import { IssueEditorDrawer } from "./IssueEditorDrawer.tsx";
@@ -29,7 +29,7 @@ export function NewIssueDrawer({
   projectKey,
 }: NewIssueDrawerProps) {
   const create = useCreateIssue();
-  const uploads = useUploadQueue();
+  const uploads = useIssueUploads();
   const navigate = useNavigate();
 
   return (

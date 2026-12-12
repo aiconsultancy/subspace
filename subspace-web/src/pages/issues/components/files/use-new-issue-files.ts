@@ -1,10 +1,11 @@
 import { useState } from "react";
 
-import { enterFile } from "./upload-entry.ts";
+import { chooseFile } from "./upload-entry.ts";
 import { useFileDrop } from "./use-file-drop.ts";
 import { usePastedFiles } from "./use-pasted-files.ts";
 
-import type { CheckedFile, UploadEntry } from "./upload-entry.ts";
+import type { CheckedFile } from "@/lib/files/attachment-rules.ts";
+import type { UploadEntry } from "./upload-entry.ts";
 
 interface Chosen {
   readonly entry: UploadEntry;
@@ -22,10 +23,7 @@ export function useNewIssueFiles(enabled: boolean) {
   const [chosen, setChosen] = useState<readonly Chosen[]>([]);
 
   const handleFiles = (files: readonly File[]) => {
-    setChosen((list) => [
-      ...list,
-      ...files.map((file) => enterFile(file, "chosen")),
-    ]);
+    setChosen((list) => [...list, ...files.map((file) => chooseFile(file))]);
   };
 
   const drop = useFileDrop(enabled, handleFiles);
