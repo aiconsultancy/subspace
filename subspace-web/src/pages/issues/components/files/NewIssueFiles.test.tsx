@@ -169,8 +169,6 @@ describe("files on a new issue", () => {
     expect(
       within(drawer).getByRole("list", { name: "Files to add" }),
     ).toHaveTextContent(/first\.md.*second\.md/u);
-    await expect(axe(drawer)).resolves.toHaveNoViolations();
-
     await create(user, drawer);
 
     const panel = await attachmentsPanel();
@@ -336,5 +334,6 @@ describe("files on a new issue", () => {
     expect(within(drawer).getByRole("alert")).toHaveTextContent(
       "Discard this issue? What you entered is lost.",
     );
+    await expect(axe(drawer)).resolves.toHaveNoViolations();
   });
 });
