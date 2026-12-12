@@ -56,8 +56,8 @@ export function AttachmentTiles({
   return (
     <FileTiles
       label="Attachments"
-      files={items.map((file) => ({
-        ...issueFile(file),
+      tiles={items.map((file) => ({
+        file: issueFile(file),
         action: canEdit ? actionFor(file) : undefined,
       }))}
     />

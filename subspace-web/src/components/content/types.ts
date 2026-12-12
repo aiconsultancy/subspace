@@ -15,7 +15,11 @@ export interface FileItem {
   readonly name: string;
   readonly contentType: string;
   readonly sizeBytes: number;
-  /** Shown under the file's tile, such as a Remove button. */
+}
+
+/** One file tile: the file, and anything shown under it, such as Remove. */
+export interface FileTile {
+  readonly file: FileItem;
   readonly action?: ReactNode | undefined;
 }
 

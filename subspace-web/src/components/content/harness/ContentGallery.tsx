@@ -72,7 +72,10 @@ export function ContentGallery() {
           <h2 id="gallery-files" className="text-lg font-semibold">
             Attachments
           </h2>
-          <FileTiles files={files} label="Attachments" />
+          <FileTiles
+            tiles={files.map((file) => ({ file }))}
+            label="Attachments"
+          />
         </section>
         <section
           aria-labelledby="gallery-documents"
