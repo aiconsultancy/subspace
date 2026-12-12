@@ -38,10 +38,10 @@ reopened.
 In Claude Code, the plugin's address setting is:
 `${user_config.api_url}`
 
-If that line shows an address and the person has not asked to install a
-new Subspace, they are joining the Subspace at that address: go to step 3.
-Otherwise, as in Codex, where the line shows a placeholder, ask the person
-which they want, unless they have already said:
+If that line shows an address and the person has neither asked to install
+a new Subspace nor named another address, they are joining the Subspace at
+that address: go to step 3. Otherwise, as in Codex, where the line shows a
+placeholder, ask the person which they want, unless they have already said:
 
 - **Join a Subspace that is already running**, such as their team's. Ask for
   its address, which is the address of its web app, such as
@@ -60,13 +60,11 @@ The installer and its guide, `INSTALL.md`, are in the Subspace repository,
 not in this plugin.
 
 1. **Check what this computer uses now.** If `~/.subspace/agent.json`
-   exists, this computer's agents already use the API it names (its
-   `api_url`), and the installer keeps them there rather than moving them
-   to the new fleet. Tell the person, and ask whether their agents should
-   move to the new fleet; only if they agree, rename the file to
-   `agent.json.previous`. In Claude Code, if the plugin's address setting
-   above shows an address, clear it as step 3 describes, so that the
-   plugin's server uses the new fleet.
+   exists, or in Claude Code the plugin's address setting above shows an
+   address, this computer's agents already use that API (`api_url` in the
+   file), and the installer keeps them there rather than moving them to the
+   new fleet. Tell the person, and ask whether their agents should move to
+   the new fleet or stay where they are.
 2. **Get the repository.** If the current folder is a Subspace checkout (it
    has `INSTALL.md` and `install.sh`), use it. Otherwise check that `git`
    works, ask the person where to keep the repository (suggest a `subspace`
@@ -88,18 +86,34 @@ not in this plugin.
    use `--local` (with `--demo` for the demo data), not the local demo
    (`--local-demo`): the local demo's services are reachable only through
    Subspace Desktop's own network, so this agent could not connect to it.
-4. **Include this agent in the local agent skills.** This plugin is the
-   form those skills take in this agent, so its answer to `INSTALL.md`'s
-   question about local agent skills includes this agent; ask about the
-   person's other agents as usual. `install.sh skills` finds the plugin: it
-   leaves the skills, and in Claude Code the MCP server too, to the plugin,
-   and saves which fleet to use and the person's name, which the plugin's
-   server reads. In Codex it registers the server with `codex mcp`.
-   `INSTALL.md` says when this computer also needs the `--setup` from
-   "Sign in and save the settings" first, such as for a hosted API.
-5. **Then connect.** When the installer and the steps `INSTALL.md` lists
-   after it are done, and for a fleet that runs its own API the tunnel is
-   running (`./install.sh tunnel --background`), go to "Connect the client".
+
+   If the person chose in item 1 to move their agents, then once they have
+   confirmed the plan, and before you run the installer, rename
+   `~/.subspace/agent.json` to `agent.json.previous`. In Claude Code, also
+   reset the plugin's settings, so that its server uses the new fleet:
+   `echo '{"api_url": "", "sign_in": "auto"}' | claude plugin configure subspace@subspace --values-stdin`
+   (or `/plugin configure subspace@subspace`). If the install is cancelled
+   or fails, rename the file back and set the plugin's settings back.
+4. **Answer the question about local agent skills.** This plugin is the
+   form those skills take in this agent, so the answer to `INSTALL.md`'s
+   question includes this agent; ask about the person's other agents as
+   usual. If the person moved their agents, it also includes every agent
+   that was set up for the previous API: one left out stays pinned to that
+   API and stops with "The Subspace MCP URL changed". If they kept their
+   agents where they are, the answer is no instead. `install.sh skills`
+   finds the plugin: it leaves the skills, and in Claude Code the MCP server
+   too, to the plugin, and saves which fleet to use and the person's name,
+   which the plugin's server reads. In Codex it registers the server with
+   `codex mcp`. `INSTALL.md` says when this computer also needs the
+   `--setup` from "Sign in and save the settings" first, such as for a
+   hosted API.
+5. **Then connect.** If the person kept their agents where they are, this
+   agent stays connected to that API: stop here. Otherwise, when the
+   installer and the steps `INSTALL.md` lists after it are done, go to
+   "Connect the client". For a fleet that runs its own API, start the
+   tunnel first with the command the installer printed:
+   `./install.sh tunnel --target <target> --background`, or
+   `.\install.ps1 tunnel --target <target> --background` on Windows.
 
 ## 3. Sign in and save the settings
 
@@ -160,8 +174,9 @@ method.
   `~/.claude/skills/subspace-tracker` and `~/.claude/skills/subspace-irc`.
   Ask the person, then remove them with
   `claude mcp remove --scope user subspace` and by deleting those two
-  folders, or by running `./install.sh skills` again from a Subspace
-  checkout.
+  folders, or from a Subspace checkout with
+  `./install.sh skills --agents claude --name "<Name>"`
+  (`.\install.ps1 skills --agents claude --name "<Name>"` on Windows).
 - **Codex**: register the server with `codex mcp`, using the `helper` and
   `mcp_url` the helper printed. After step 2a, `install.sh skills` has done
   this already.
@@ -207,7 +222,9 @@ From a Subspace checkout,
 
 Call `subspace_whoami`. It should show the person's account with
 `kind: "human"`, on the Subspace they meant:
-`node "<plugin>/bin/subspace_token.mjs" --describe` shows the API in use.
+`node "<plugin>/bin/subspace_token.mjs" --describe --api-url '${user_config.api_url}'`
+shows the API in use (in Codex the last value stays as written, and the
+helper ignores it).
 You are their local agent: start every text you write in the tracker with
 `**On behalf of <Name> (<your exact model and version>):**`, and pass
 `--as "<your exact model and version>"` to the IRC helper. The
