@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useRef } from "react";
 
 import { Panel } from "@/components/patterns/Panel.tsx";
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
@@ -10,14 +10,19 @@ import { IssueEvidenceEntry } from "./IssueEvidenceEntry.tsx";
 import { IssueEvidenceEntryRemoval } from "./IssueEvidenceEntryRemoval.tsx";
 import { IssueEvidenceForm } from "./IssueEvidenceForm.tsx";
 
-import type { EntryConfirmation } from "./IssueEvidenceEntryRemoval.tsx";
+import {
+  useEvidenceItemFocus,
+  useIssueEvidenceRemoval,
+} from "./use-issue-evidence-state.ts";
 import type {
+  EvidenceIssue,
+  IssueEvidence,
   IssueEvidenceEditor,
   IssueEvidenceState,
 } from "./use-issue-evidence-state.ts";
 
 interface IssueEvidencePanelProps {
-  readonly issueKey: string;
+  readonly issue: EvidenceIssue;
   readonly evidence: Exclude<
     IssueEvidenceState,
     { readonly status: "unsupported" }
@@ -29,7 +34,7 @@ interface IssueEvidencePanelProps {
 
 /** The issue's evidence entries, their screenshots and the inline editor. */
 export function IssueEvidencePanel({
-  issueKey,
+  issue,
   evidence,
   canEdit,
   editor,
@@ -40,12 +45,8 @@ export function IssueEvidencePanel({
   const heading = useRef<HTMLHeadingElement>(null);
   const entryHeadings = useRef(new Map<string, HTMLHeadingElement>());
 
-  const [confirmation, setConfirmation] = useState<EntryConfirmation | null>(
-    null,
-  );
-
   const { data: linked } = useIssuePullRequests(
-    issueKey,
+    issue.identifier,
     evidence.status === "ready" &&
       evidence.entries.some(({ pullRequestUrl }) => pullRequestUrl !== null),
   );
@@ -67,6 +68,29 @@ export function IssueEvidencePanel({
     if (opener.current?.isConnected) opener.current.focus();
     else focusPanel();
   }
+
+  const entryIds =
+    evidence.status === "ready" ? evidence.entries.map(({ id }) => id) : [];
+
+  function focusAfterRemoval(ids: readonly string[]) {
+    const next = ids
+      .map((id) => entryHeadings.current.get(id))
+      .find((node) => node?.isConnected);
+
+    if (next === undefined) focusPanel();
+    else next.focus();
+  }
+
+  const itemFocus = useEvidenceItemFocus(entryIds, focusAfterRemoval);
+
+  const removal = useIssueEvidenceRemoval<IssueEvidence>({
+    successMessage: "Evidence removed.",
+    canRemove: ({ id }) =>
+      canEdit &&
+      evidence.status === "ready" &&
+      evidence.entries.some((entry) => entry.id === id && entry.canEdit),
+    focusFallback: focusAfterRemoval,
+  });
 
   switch (evidence.status) {
     case "loading": {
@@ -119,28 +143,6 @@ export function IssueEvidencePanel({
     ? entries.toSpliced(edited.index, 0, edited.entry)
     : entries;
 
-  function confirmRemoval(
-    button: HTMLButtonElement,
-    entry: EntryConfirmation["entry"],
-  ) {
-    const index = entries.findIndex(({ id }) => id === entry.id);
-
-    if (index === -1) return;
-
-    const neighbours = [
-      ...entries.slice(index + 1),
-      ...entries.slice(0, index).toReversed(),
-    ].map(({ id }) => entryHeadings.current.get(id));
-
-    setConfirmation({
-      entry,
-      targetId: entry.id,
-      opener: button,
-      neighbours,
-      status: "open",
-    });
-  }
-
   return (
     <div id="issue-evidence" className="scroll-mt-20">
       <Panel
@@ -177,12 +179,16 @@ export function IssueEvidencePanel({
               const editing = edited?.entry.id === entry.id;
 
               // Keep the draft mounted when recovery changes the entry ID.
-              const rowKey = editing ? edited.originalId : entry.id;
+              let rowKey = entry.id;
+
+              if (editing) rowKey = edited.originalId;
+              else if (edited?.originalId === entry.id)
+                rowKey = `original:${entry.id}`;
 
               return (
                 <IssueEvidenceEntry
                   key={rowKey}
-                  issueKey={issueKey}
+                  issue={issue}
                   entry={entry}
                   canEdit={canEdit && entry.canEdit}
                   orphaned={editing && orphaned}
@@ -191,6 +197,7 @@ export function IssueEvidencePanel({
                   )}
                   editing={editing}
                   editorOpen={editor !== null}
+                  focus={itemFocus(entry.id)}
                   onHeading={(node) => {
                     if (node === null) entryHeadings.current.delete(entry.id);
                     else entryHeadings.current.set(entry.id, node);
@@ -207,7 +214,7 @@ export function IssueEvidencePanel({
                   }}
                   onClose={closeForm}
                   onRemove={(button) => {
-                    confirmRemoval(button, entry);
+                    removal.open(entry, button, entryIds);
                   }}
                 />
               );
@@ -215,16 +222,9 @@ export function IssueEvidencePanel({
           </div>
         ) : null}
         {editor?.kind === "new" ? (
-          <IssueEvidenceForm issueKey={issueKey} onClose={closeForm} />
+          <IssueEvidenceForm issue={issue} onClose={closeForm} />
         ) : null}
-        <IssueEvidenceEntryRemoval
-          issueKey={issueKey}
-          selection={confirmation}
-          present={entries.some(({ id }) => id === confirmation?.entry.id)}
-          canEdit={canEdit}
-          fallback={focusPanel}
-          onSelectionChange={setConfirmation}
-        />
+        <IssueEvidenceEntryRemoval issue={issue} removal={removal} />
       </Panel>
     </div>
   );

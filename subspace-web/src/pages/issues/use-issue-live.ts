@@ -72,6 +72,11 @@ export function useIssueLive(
 
     void queryClient.invalidateQueries({ queryKey: issueKeys.detail(key) });
 
+    if (issue && issue.id !== key)
+      void queryClient.invalidateQueries({
+        queryKey: issueKeys.issueEvidence(issue.id),
+      });
+
     if (issue && issue.identifier !== key)
       void queryClient.invalidateQueries({
         queryKey: issueKeys.detail(issue.identifier),

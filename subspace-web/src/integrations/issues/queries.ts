@@ -29,7 +29,7 @@ import { issueKeys } from "./keys.ts";
 
 import type { ApiClient } from "@/lib/api/client.ts";
 import type { DecisionDetail } from "@/integrations/decisions/types.ts";
-import type { IssueQuery } from "./types.ts";
+import type { EvidenceIssue, IssueQuery } from "./types.ts";
 
 /**
  * The rows of an issue list. Refreshes and new filters keep the last rows
@@ -153,11 +153,15 @@ export function useRemovedAttachments(key: string, enabled: boolean) {
   });
 }
 
-export function useActivity(key: string, enabled: boolean) {
+export function useActivity(
+  { id, identifier: key }: EvidenceIssue,
+  enabled: boolean,
+) {
   const { api } = useServices();
 
   return useQuery({
     queryKey: issueKeys.activity(key),
+    meta: { issueId: id },
     queryFn: async () => fetchActivity(api, key),
     enabled,
   });

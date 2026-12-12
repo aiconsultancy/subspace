@@ -50,7 +50,7 @@ describe("the evidence gallery", { timeout: 15_000 }, () => {
   it("drops removed screenshots from the viewer and its caches, then restores focus", async () => {
     const { user, services, entry } = await openGallery();
     const { queryClient } = services;
-    const queryKey = issueKeys.issueEvidence(key);
+    const queryKey = issueKeys.issueEvidence(issueEvidenceEntry.issueId);
     const files = fileCacheFor(services);
 
     async function removeRemotely(id: string) {

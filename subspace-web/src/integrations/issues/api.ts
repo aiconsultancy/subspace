@@ -14,7 +14,9 @@ import type {
   CreateIssueBody,
   EditIssueBody,
   EditIssueEvidence,
+  EvidenceMediaSnapshot,
   IssueDetail,
+  IssueEvidence,
   IssueGroupsQuery,
   IssueQuery,
   IssueSummary,
@@ -138,6 +140,7 @@ export async function fetchRemovedAttachments(
 export function fileUploadOptions(
   upload: CheckedFile,
   onProgress?: UploadProgress,
+  idempotencyKey?: string,
 ) {
   const form = new FormData();
 
@@ -145,6 +148,9 @@ export function fileUploadOptions(
     "file",
     new File([upload.file], upload.file.name, { type: upload.type }),
   );
+
+  if (idempotencyKey !== undefined)
+    form.append("idempotencyKey", idempotencyKey);
 
   // The schema types the file part as a string; the form carries the file.
   return {
@@ -173,17 +179,23 @@ export async function uploadIssueEvidenceImage(
   reference: string,
   evidenceId: string,
   upload: CheckedFile,
-  onProgress?: UploadProgress,
-) {
-  return api.unwrap(
+  onProgress: UploadProgress,
+  idempotencyKey: string,
+): Promise<EvidenceMediaSnapshot> {
+  const { media, mediaRevision } = await api.unwrap(
     api.client.POST("/api/v1/issues/{reference}/evidence/{evidenceId}/images", {
-      ...fileUploadOptions(upload, onProgress),
+      ...fileUploadOptions(upload, onProgress, idempotencyKey),
       params: { path: { reference, evidenceId } },
     }),
   );
+
+  return { media, mediaRevision };
 }
 
-export async function fetchIssueEvidence(api: ApiClient, reference: string) {
+export async function fetchIssueEvidence(
+  api: ApiClient,
+  reference: string,
+): Promise<{ items: readonly IssueEvidence[]; more: boolean }> {
   const { items, more } = await collectPages(async (page) =>
     api.unwrap(
       api.client.GET("/api/v1/issues/{reference}/evidence", {

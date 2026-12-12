@@ -98,7 +98,14 @@ describe("evidence writes", { timeout: 15_000 }, () => {
 
     server.use(
       http.post(`${entryRoute}/images`, () =>
-        HttpResponse.json(added, { status: 201 }),
+        HttpResponse.json(
+          {
+            ...added,
+            mediaRevision: 1,
+            media: [...issueEvidenceEntry.media, added],
+          },
+          { status: 201 },
+        ),
       ),
     );
     failListReads();
@@ -137,18 +144,28 @@ describe("evidence writes", { timeout: 15_000 }, () => {
             http.get(listRoute, () => {
               refreshed.resolve();
 
-              return evidenceList({ ...issueEvidenceEntry, media: [first] });
+              return evidenceList({
+                ...issueEvidenceEntry,
+                mediaRevision: 1,
+                media: [first],
+              });
             }),
           );
 
-          return HttpResponse.json(first, { status: 201 });
+          return HttpResponse.json(
+            { ...first, mediaRevision: 1, media: [first] },
+            { status: 201 },
+          );
         },
         { once: true },
       ),
       http.post(`${entryRoute}/images`, async () => {
         await secondResponse.promise;
 
-        return HttpResponse.json(second, { status: 201 });
+        return HttpResponse.json(
+          { ...second, mediaRevision: 2, media: [first, second] },
+          { status: 201 },
+        );
       }),
     );
 

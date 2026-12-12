@@ -62,10 +62,21 @@ export type IssueEvidence = components["schemas"]["IssueEvidence"];
 
 export type IssueEvidenceImage = components["schemas"]["IssueEvidenceImage"];
 
+export type EvidenceMediaSnapshot = Pick<
+  IssueEvidence,
+  "media" | "mediaRevision"
+>;
+
+export type EvidenceIssue = Pick<IssueDetail, "id" | "identifier">;
+
 export type IssuePullRequest = components["schemas"]["IssuePullRequest"];
 
-export type AddIssueEvidence =
+type AddEvidenceBody =
   operations["issueEvidence.addIssueEvidence"]["requestBody"]["content"]["application/json"];
+
+export type AddIssueEvidence = AddEvidenceBody & {
+  idempotencyKey: NonNullable<AddEvidenceBody["idempotencyKey"]>;
+};
 
 export type EditIssueEvidence =
   operations["issueEvidence.editIssueEvidence"]["requestBody"]["content"]["application/json"];

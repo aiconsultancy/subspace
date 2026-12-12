@@ -27,6 +27,7 @@ export const issueEvidenceEntry: IssueEvidence = {
   updatedBy: null,
   createdAt: at,
   updatedAt: at,
+  mediaRevision: 0,
   version: 1,
   canEdit: true,
   relayedCrew: null,
