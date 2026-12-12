@@ -1,5 +1,6 @@
 import { toast } from "sonner";
 
+import { useServices } from "@/app/services-context.ts";
 import {
   useRemoveAttachment,
   useRestoreAttachment,
@@ -21,40 +22,47 @@ function failure(file: Attachment, what: string, error: unknown) {
  * list offers Restore. Failures say why in a toast.
  */
 export function useAttachmentRemoval(issueKey: string) {
+  const { sessionResets } = useServices();
   const remove = useRemoveAttachment(issueKey);
   const restore = useRestoreAttachment(issueKey);
 
-  const restoreFile = async (file: Attachment) => {
-    try {
-      await restore.mutateAsync(file.mediaId);
-      toast.success(`${file.fileName} is back.`);
-    } catch (error) {
-      failure(file, "restored", error);
-    }
-  };
+  const changeFile = async (file: Attachment, action: "remove" | "restore") => {
+    const scope = sessionResets.scope();
+    const mutation = action === "remove" ? remove : restore;
 
-  const removeFile = async (file: Attachment) => {
     try {
-      await remove.mutateAsync(file.mediaId);
-      toast.success(`${file.fileName} removed.`, {
-        action: {
-          label: "Undo",
-          onClick: () => {
-            void restoreFile(file);
-          },
-        },
-      });
+      await mutation.mutateAsync(file.mediaId);
     } catch (error) {
-      failure(file, "removed", error);
+      if (scope.current)
+        failure(file, action === "remove" ? "removed" : "restored", error);
+
+      return;
     }
+
+    if (!scope.current) return;
+
+    if (action === "restore") {
+      toast.success(`${file.fileName} is back.`);
+
+      return;
+    }
+
+    toast.success(`${file.fileName} removed.`, {
+      action: {
+        label: "Undo",
+        onClick: () => {
+          if (scope.current) void changeFile(file, "restore");
+        },
+      },
+    });
   };
 
   return {
     handleRemove: (file: Attachment) => {
-      void removeFile(file);
+      void changeFile(file, "remove");
     },
     handleRestore: (file: Attachment) => {
-      void restoreFile(file);
+      void changeFile(file, "restore");
     },
     busy: remove.isPending || restore.isPending,
   };

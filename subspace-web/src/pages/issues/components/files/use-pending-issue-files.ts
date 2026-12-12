@@ -63,8 +63,7 @@ export function usePendingIssueFiles(
     });
   };
 
-  // Take locked drops too, so the browser does not open the file.
-  const drop = useFileDrop(enabled && !locked, handleFiles, true);
+  const drop = useFileDrop(enabled && !locked, handleFiles);
 
   usePastedFiles(enabled && !locked, handleFiles, scope, filesInFields);
 

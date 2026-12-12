@@ -1,4 +1,10 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
 import { HttpResponse, http } from "msw";
@@ -290,6 +296,41 @@ describe("adding files to an issue", () => {
 });
 
 describe("removing files from an issue", () => {
+  it("ignores an attachment removal that finishes after the session resets", async () => {
+    const { user, panel, services } = await attachmentsOf("PLAT-31");
+    const response = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+
+    onTestFinished(() => {
+      response.resolve();
+    });
+    server.use(
+      http.post("*/api/v1/issues/attachments/:id/remove", async () => {
+        started.resolve();
+        await response.promise;
+
+        return HttpResponse.json(
+          attachment("budget.xlsx", "application/octet-stream"),
+        );
+      }),
+    );
+    await user.click(
+      await within(panel).findByRole("button", { name: "Remove budget.xlsx" }),
+    );
+    await started.promise;
+
+    const [removal] = services.queryClient.getMutationCache().getAll();
+
+    await act(async () => {
+      services.sessionResets.run();
+      response.resolve();
+    });
+    await waitFor(() => {
+      expect(removal?.state.status).toBe("success");
+    });
+    expect(screen.queryByText("budget.xlsx removed.")).not.toBeInTheDocument();
+  });
+
   it("says why a file a comment links to stays, in place of Remove", async () => {
     const { panel } = await attachmentsOf("PLAT-31");
 

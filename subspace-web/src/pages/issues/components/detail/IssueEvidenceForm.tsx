@@ -4,15 +4,15 @@ import { describedBy, invalidWith } from "@/components/patterns/field-aria.ts";
 import { FormField } from "@/components/patterns/FormField.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { Input, Textarea } from "@/components/ui/input.tsx";
-import { issueEvidenceFieldLimits } from "@/integrations/issues/evidence-fields.ts";
+import {
+  issueEvidenceFieldLimits,
+  screenshotHint,
+} from "@/integrations/issues/evidence-fields.ts";
 import { AttachmentDropZone } from "@/pages/issues/components/files/AttachmentDropZone.tsx";
 import { UploadList } from "@/pages/issues/components/files/UploadList.tsx";
 
 import { IssueEvidencePullRequest } from "./IssueEvidencePullRequest.tsx";
-import {
-  screenshotHint,
-  useIssueEvidenceEditor,
-} from "./use-issue-evidence-editor.ts";
+import { useIssueEvidenceEditor } from "./use-issue-evidence-editor.ts";
 
 import type { IssueEvidenceField } from "@/integrations/issues/evidence-fields.ts";
 import type { IssueEvidenceDraftProps } from "./use-issue-evidence-editor.ts";

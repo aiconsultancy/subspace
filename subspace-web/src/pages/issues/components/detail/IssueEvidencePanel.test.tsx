@@ -549,6 +549,9 @@ describe("the issue evidence panel", { timeout: 15_000 }, () => {
     await expect(panel.findByText("No evidence yet.")).resolves.toBeVisible();
     expect(properties().getByRole("link", { name: "0 items" })).toBeVisible();
     await expect(screen.findByText("removed evidence")).resolves.toBeVisible();
+    await waitFor(() => {
+      expect(panel.getByRole("button", { name: "Add evidence" })).toHaveFocus();
+    });
   });
 
   it("keeps evidence screenshots and attachments in their own galleries", async () => {

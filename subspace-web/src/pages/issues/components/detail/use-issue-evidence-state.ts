@@ -1,8 +1,4 @@
-import { useEffect, useRef } from "react";
-
-import { useServices } from "@/app/services-context.ts";
-import { evictRemovedEvidenceImages } from "@/integrations/issues/evidence-cache.ts";
-import { useIssueEvidence } from "@/integrations/issues/queries.ts";
+import { useIssueEvidence } from "@/integrations/issues/evidence-cache.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 
 import type { IssueEvidence } from "@/integrations/issues/types.ts";
@@ -28,21 +24,8 @@ export type IssueEvidenceState =
  * entries and show a notice. Only ready evidence has a count.
  */
 export function useIssueEvidenceState(key: string): IssueEvidenceState {
-  const services = useServices();
   const { data, error, isRefetchError, refetch } = useIssueEvidence(key);
   const failure = error === null ? null : toApiError(error);
-
-  const previous = useRef<{
-    key: string;
-    entries: readonly IssueEvidence[];
-  } | null>(null);
-
-  useEffect(() => {
-    if (previous.current?.key === key && data !== undefined)
-      evictRemovedEvidenceImages(services, previous.current.entries, data);
-
-    previous.current = data === undefined ? null : { key, entries: data };
-  }, [services, key, data]);
 
   if (failure?.kind === "notFound") return { status: "unsupported" };
 

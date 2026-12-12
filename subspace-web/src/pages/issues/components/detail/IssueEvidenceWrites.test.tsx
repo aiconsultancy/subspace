@@ -20,10 +20,11 @@ const key = "PLAT-31";
 const listRoute = "*/api/v1/issues/PLAT-31/evidence";
 const entryRoute = `${listRoute}/${issueEvidenceEntry.id}`;
 const queryKey = issueKeys.issueEvidence(key);
-const [image] = issueEvidenceEntry.media;
+const [seededImage] = issueEvidenceEntry.media;
 
-if (image === undefined) throw new Error("Missing screenshot fixture.");
+if (seededImage === undefined) throw new Error("Missing screenshot fixture.");
 
+const image = seededImage;
 const imageName = image.fileName;
 const imageRemoval = `${entryRoute}/images/${image.id}/remove`;
 
@@ -117,7 +118,107 @@ async function expectFailedRefresh() {
   ).resolves.toBeVisible();
 }
 
+async function openCapacityTest() {
+  const ready = Array.from({ length: 11 }, (_, index) => ({
+    ...image,
+    id: `ready-${index}`,
+    fileName: `ready-${index}.png`,
+    url: image.url.replace(image.id, `ready-${index}`),
+  }));
+
+  let current = { ...issueEvidenceEntry, media: ready.slice(1) };
+
+  const upload = vi.fn<() => Response>(
+    () => new HttpResponse(null, { status: 503 }),
+  );
+
+  server.use(
+    http.get(listRoute, () => evidenceList(current)),
+    http.post(`${entryRoute}/images`, upload),
+  );
+  const issue = await openIssue();
+  const form = within(await openEdit(issue));
+
+  await issue.user.upload(form.getByLabelText("Add screenshots"), [
+    screenshot("first-staged.png"),
+    screenshot("second-staged.png"),
+  ]);
+
+  return {
+    issue,
+    form,
+    ready,
+    upload,
+    change: (entry: IssueEvidence) => {
+      current = entry;
+    },
+  };
+}
+
+async function expectCapacityProblem(form: ReturnType<typeof within>) {
+  await expect(form.findByRole("alert")).resolves.toHaveTextContent(
+    "Only 1 screenshot place is left.",
+  );
+  expect(
+    form.getByRole("button", { name: "Remove first-staged.png" }),
+  ).toBeVisible();
+  expect(
+    form.getByRole("button", { name: "Remove second-staged.png" }),
+  ).toBeVisible();
+}
+
 describe("evidence writes", { timeout: 15_000 }, () => {
+  it("keeps focus in the confirmation until a slow removal fails, then returns it to the opener", async () => {
+    const { article, user } = await openIssue();
+    const entry = within(article);
+    const response = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+
+    const opener = entry.getByRole("button", {
+      name: `Remove ${imageName}`,
+    });
+
+    onTestFinished(() => {
+      response.resolve();
+    });
+    server.use(
+      http.post(imageRemoval, async () => {
+        started.resolve();
+        await response.promise;
+
+        return HttpResponse.json(
+          { detail: "You cannot remove this screenshot." },
+          { status: 403 },
+        );
+      }),
+    );
+    await user.click(opener);
+
+    const dialog = screen.getByRole("alertdialog", {
+      name: "Remove screenshot?",
+    });
+
+    const confirm = within(dialog).getByRole("button", {
+      name: "Remove screenshot",
+    });
+
+    await user.click(confirm);
+    await started.promise;
+    expect(confirm).toHaveAttribute("aria-disabled", "true");
+    await user.keyboard("{Escape}{Tab}");
+    expect(dialog).toBeVisible();
+    expect(dialog.contains(document.activeElement)).toBe(true);
+
+    response.resolve();
+    await waitFor(() => {
+      expect(dialog).not.toBeInTheDocument();
+      expect(opener).toHaveFocus();
+    });
+    expect(entry.getByRole("alert")).toHaveTextContent(
+      "You cannot remove this screenshot.",
+    );
+  });
+
   it("keeps a successful upload visible when the list refresh fails", async () => {
     const issue = await openIssue();
     const form = await openEdit(issue);
@@ -395,44 +496,112 @@ describe("evidence writes", { timeout: 15_000 }, () => {
     ).resolves.toBeVisible();
   });
 
-  it("keeps staged screenshots when a refresh uses up their places before Save", async () => {
-    const ready = Array.from({ length: 11 }, (_, index) => ({
-      ...image,
-      id: `ready-${index}`,
-      fileName: `ready-${index}.png`,
-      url: image.url.replace(image.id, `ready-${index}`),
-    }));
-
-    let current = { ...issueEvidenceEntry, media: ready.slice(1) };
-
-    const upload = vi.fn<() => Response>(
-      () => new HttpResponse(null, { status: 503 }),
-    );
-
-    server.use(
-      http.get(listRoute, () => evidenceList(current)),
-      http.post(`${entryRoute}/images`, upload),
-    );
+  it("uses the revision read for the conflict even after a newer list refresh", async () => {
     const issue = await openIssue();
     const form = within(await openEdit(issue));
+    const save = form.getByRole("button", { name: "Save" });
+    const versions: unknown[] = [];
 
-    await issue.user.upload(form.getByLabelText("Add screenshots"), [
-      screenshot("first-staged.png"),
-      screenshot("second-staged.png"),
+    let remote = {
+      ...issueEvidenceEntry,
+      title: "Second revision",
+      version: 2,
+    };
+
+    server.use(
+      http.get(listRoute, () => evidenceList(remote)),
+      http.patch(entryRoute, async ({ request }) => {
+        versions.push(await request.json());
+
+        return HttpResponse.json(
+          {
+            detail: "The evidence version is stale.",
+            currentVersion: remote.version,
+          },
+          { status: 409 },
+        );
+      }),
+    );
+    await issue.user.clear(form.getByRole("textbox", { name: "Notes" }));
+    await issue.user.type(
+      form.getByRole("textbox", { name: "Notes" }),
+      "My draft.",
+    );
+    await issue.user.click(save);
+    await waitFor(() => {
+      expect(form.getByRole("alert")).toHaveTextContent(
+        "Save again to apply them.",
+      );
+      expect(
+        form.getByRole("textbox", { name: "What does it show?" }),
+      ).toHaveValue("Second revision");
+    });
+
+    remote = { ...remote, title: "Third revision", version: 3 };
+    await act(async () => issue.queryClient.invalidateQueries({ queryKey }));
+    await screen.findByRole("article", { name: remote.title });
+    await issue.user.click(save);
+
+    await waitFor(() => {
+      expect(
+        form.getByRole("textbox", { name: "What does it show?" }),
+      ).toHaveValue(remote.title);
+    });
+    expect(versions).toStrictEqual([
+      { note: "My draft.", version: 1 },
+      { note: "My draft.", version: 2 },
     ]);
-    current = { ...current, media: ready };
+  });
+
+  it("keeps staged screenshots when a refresh uses up their places before Save", async () => {
+    const { issue, form, ready, change, upload } = await openCapacityTest();
+
+    change({ ...issueEvidenceEntry, media: ready });
     await act(async () => issue.queryClient.invalidateQueries({ queryKey }));
     await issue.user.click(form.getByRole("button", { name: "Save" }));
 
-    expect(form.getByRole("alert")).toHaveTextContent(
-      "Only 1 screenshot place is left.",
+    await expectCapacityProblem(form);
+    expect(upload).not.toHaveBeenCalled();
+  });
+
+  it("rechecks screenshot capacity when the entry save has settled", async () => {
+    const { issue, form, ready, change, upload } = await openCapacityTest();
+    const response = Promise.withResolvers<void>();
+    const saving = Promise.withResolvers<void>();
+
+    onTestFinished(() => {
+      response.resolve();
+    });
+    server.use(
+      http.patch(entryRoute, async () => {
+        saving.resolve();
+        await response.promise;
+
+        const saved = {
+          ...issueEvidenceEntry,
+          media: ready,
+          note: "Saved note.",
+          version: 2,
+        };
+
+        change(saved);
+
+        return HttpResponse.json(saved);
+      }),
     );
-    expect(
-      form.getByRole("button", { name: "Remove first-staged.png" }),
-    ).toBeVisible();
-    expect(
-      form.getByRole("button", { name: "Remove second-staged.png" }),
-    ).toBeVisible();
+
+    const notes = form.getByRole("textbox", { name: "Notes" });
+    await issue.user.clear(notes);
+    await issue.user.type(notes, "Saved note.");
+    await issue.user.click(form.getByRole("button", { name: "Save" }));
+    await saving.promise;
+
+    change({ ...issueEvidenceEntry, media: ready });
+    await act(async () => issue.queryClient.invalidateQueries({ queryKey }));
+    response.resolve();
+
+    await expectCapacityProblem(form);
+    expect(notes).toHaveValue("Saved note.");
     expect(upload).not.toHaveBeenCalled();
   });
 });

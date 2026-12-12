@@ -1,39 +1,39 @@
 import { useState } from "react";
 
 import { useServices } from "@/app/services-context.ts";
-import { issueEvidenceQuery } from "@/integrations/issues/queries.ts";
+import { issueEvidenceQuery } from "@/integrations/issues/evidence-cache.ts";
 
 import type { IssueEvidence } from "@/integrations/issues/types.ts";
 
-interface EvidenceConflict {
-  readonly version: number;
-  readonly status: "reading" | "failed" | "ready";
-}
+type EvidenceConflict =
+  | { readonly version: number; readonly status: "reading" | "failed" }
+  | { readonly entry: IssueEvidence; readonly status: "ready" };
 
 /** Allows a draft to use a newer base after reading the conflicting revision. */
 export function useIssueEvidenceConflict(
   key: string,
   entry: IssueEvidence | undefined,
 ) {
-  const { api, queryClient, sessionResets } = useServices();
+  const services = useServices();
+  const { queryClient, sessionResets } = services;
   const [conflict, setConflict] = useState<EvidenceConflict | null>(null);
 
   async function read(version: number) {
     if (entry === undefined) return;
 
-    const generation = sessionResets.generation;
+    const scope = sessionResets.scope();
 
     setConflict({ version, status: "reading" });
 
-    let found = false;
+    let latest: IssueEvidence | undefined;
 
     try {
       const entries = await queryClient.query({
-        ...issueEvidenceQuery(api, key),
+        ...issueEvidenceQuery(services, key),
         staleTime: 0,
       });
 
-      found = entries.some(
+      latest = entries.find(
         (candidate) =>
           candidate.id === entry.id && candidate.version >= version,
       );
@@ -41,17 +41,16 @@ export function useIssueEvidenceConflict(
       // The form keeps the draft and offers to retry the read.
     }
 
-    if (generation !== sessionResets.generation) return;
+    if (!scope.current) return;
 
-    setConflict({ version, status: found ? "ready" : "failed" });
+    setConflict(
+      latest === undefined
+        ? { version, status: "failed" }
+        : { entry: latest, status: "ready" },
+    );
   }
 
-  const latest =
-    conflict?.status === "ready" &&
-    entry !== undefined &&
-    entry.version >= conflict.version
-      ? entry
-      : undefined;
+  const latest = conflict?.status === "ready" ? conflict.entry : undefined;
 
   const blocked = conflict !== null && latest === undefined;
   let message: string | null = null;
@@ -73,8 +72,11 @@ export function useIssueEvidenceConflict(
     blocked,
     message,
     read,
+    clear: () => {
+      setConflict(null);
+    },
     retry:
-      blocked && conflict.status !== "reading"
+      conflict?.status === "failed"
         ? () => {
             void read(conflict.version);
           }

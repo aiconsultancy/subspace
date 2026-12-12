@@ -1,3 +1,8 @@
+export interface SessionScope {
+  /** True until the next reset. */
+  readonly current: boolean;
+}
+
 /**
  * Callbacks that forget data held under the person's old access, such as
  * a cache of downloaded files. They run on sign-out, when the session
@@ -5,8 +10,8 @@
  * The same shape serves the session resets, which skip access changes.
  */
 export interface AccessResets {
-  /** Changes whenever the registered data is forgotten. */
-  readonly generation: number;
+  /** Captures the scope of work that may outlast a reset. */
+  readonly scope: () => SessionScope;
   /** Adds a callback; the returned function removes it. */
   readonly register: (reset: () => void) => () => void;
   /** Runs every callback. One that throws does not stop the others. */
@@ -15,11 +20,17 @@ export interface AccessResets {
 
 export function createAccessResets(): AccessResets {
   const resets = new Set<() => void>();
-  let generation = 0;
+  let marker = {};
 
   return {
-    get generation() {
-      return generation;
+    scope: () => {
+      const captured = marker;
+
+      return {
+        get current() {
+          return captured === marker;
+        },
+      };
     },
     register: (reset) => {
       resets.add(reset);
@@ -29,7 +40,7 @@ export function createAccessResets(): AccessResets {
       };
     },
     run: () => {
-      generation += 1;
+      marker = {};
 
       for (const reset of resets) {
         try {

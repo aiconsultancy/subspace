@@ -2,7 +2,7 @@ import { AlertDialog } from "radix-ui";
 
 import { Button } from "@/components/ui/button.tsx";
 
-import type { ReactNode } from "react";
+import type { MouseEvent, ReactNode } from "react";
 
 interface ConfirmDialogProps {
   readonly open: boolean;
@@ -11,7 +11,8 @@ interface ConfirmDialogProps {
   readonly cancel: string;
   readonly confirm: string;
   readonly onCancel: () => void;
-  readonly onConfirm: () => void;
+  readonly onConfirm: (event: MouseEvent<HTMLButtonElement>) => void;
+  readonly busy?: boolean;
   readonly onCloseAutoFocus?: (event: Event) => void;
 }
 
@@ -24,13 +25,14 @@ export function ConfirmDialog({
   confirm,
   onCancel,
   onConfirm,
+  busy = false,
   onCloseAutoFocus,
 }: ConfirmDialogProps) {
   return (
     <AlertDialog.Root
       open={open}
       onOpenChange={(next) => {
-        if (!next) onCancel();
+        if (!next && !busy) onCancel();
       }}
     >
       <AlertDialog.Portal>
@@ -47,12 +49,26 @@ export function ConfirmDialog({
           </AlertDialog.Description>
           <div className="flex justify-end gap-2">
             <AlertDialog.Cancel asChild>
-              <Button size="sm" variant="ghost">
+              <Button
+                size="sm"
+                variant="ghost"
+                className="aria-disabled:opacity-50"
+                aria-disabled={busy}
+              >
                 {cancel}
               </Button>
             </AlertDialog.Cancel>
             <AlertDialog.Action asChild>
-              <Button size="sm" variant="destructive" onClick={onConfirm}>
+              <Button
+                size="sm"
+                variant="destructive"
+                className="aria-disabled:opacity-50"
+                aria-disabled={busy}
+                onClick={(event) => {
+                  if (busy) event.preventDefault();
+                  else onConfirm(event);
+                }}
+              >
                 {confirm}
               </Button>
             </AlertDialog.Action>

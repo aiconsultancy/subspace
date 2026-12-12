@@ -214,23 +214,27 @@ for (const theme of ["dark", "light"] as const) {
         name: "Remove screenshot?",
       });
 
+      await expect(removeScreenshot).toBeVisible();
       await expect(
         removeScreenshot.getByRole("button", { name: "Cancel" }),
       ).toBeFocused();
       await page.keyboard.press("Tab");
       await page.keyboard.press("Enter");
       await expect(first).toHaveCount(0);
+      await expect(removeScreenshot).toBeHidden();
 
       await expect(
         added.getByRole("button", { name: "Remove keyboard-second.gif" }),
       ).toBeFocused();
       await page.keyboard.press("Enter");
+      await expect(removeScreenshot).toBeVisible();
       await expect(
         removeScreenshot.getByRole("button", { name: "Cancel" }),
       ).toBeFocused();
       await page.keyboard.press("Tab");
       await page.keyboard.press("Enter");
       await expect(second).toHaveCount(0);
+      await expect(removeScreenshot).toBeHidden();
       await expect(added.getByRole("button", { name: "Edit" })).toBeFocused();
       await page.keyboard.press("Enter");
       const edit = added.getByRole("form", { name: "Edit evidence" });
@@ -248,19 +252,31 @@ for (const theme of ["dark", "light"] as const) {
         name: "Verified by keyboard",
       });
 
-      await edited.getByRole("button", { name: "Remove", exact: true }).focus();
+      const removeEntry = edited.getByRole("button", {
+        name: "Remove",
+        exact: true,
+      });
+
+      await expect(edit).toBeHidden();
+      await expect(removeEntry).toBeEnabled();
+      await removeEntry.focus();
       await page.keyboard.press("Enter");
 
       const confirm = page.getByRole("alertdialog", {
         name: "Remove evidence?",
       });
 
+      await expect(confirm).toBeVisible();
       await expect(
         confirm.getByRole("button", { name: "Cancel" }),
       ).toBeFocused();
       await page.keyboard.press("Tab");
       await page.keyboard.press("Enter");
       await expect(edited).toHaveCount(0);
+      await expect(confirm).toBeHidden();
+      await expect(
+        evidence.getByRole("button", { name: "Add evidence" }),
+      ).toBeFocused();
       await expect(
         properties(page).getByRole("link", { name: "1 item" }),
       ).toBeVisible();

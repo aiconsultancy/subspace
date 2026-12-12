@@ -1,5 +1,6 @@
-import { useRef, useState } from "react";
+import { useState } from "react";
 
+import { useServices } from "@/app/services-context.ts";
 import {
   issueEvidenceFieldNames,
   issueEvidenceFieldRules,
@@ -8,7 +9,10 @@ import { useSaveIssueEvidence } from "@/integrations/issues/mutations.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 import { splitFieldErrors, writeProblem } from "@/lib/api/messages.ts";
 
-import { useEvidenceScreenshots } from "./use-evidence-screenshots.ts";
+import {
+  screenshotCapacityProblem,
+  useEvidenceScreenshots,
+} from "./use-evidence-screenshots.ts";
 import { useIssueEvidenceConflict } from "./use-issue-evidence-conflict.ts";
 
 import type { IssueEvidenceField } from "@/integrations/issues/evidence-fields.ts";
@@ -17,8 +21,6 @@ import type {
   IssueEvidence,
 } from "@/integrations/issues/types.ts";
 import type { RefObject } from "react";
-
-export { screenshotHint } from "./use-evidence-screenshots.ts";
 
 const fieldMap = Object.fromEntries(
   issueEvidenceFieldNames.map((field) => [field, field] as const),
@@ -37,7 +39,9 @@ export function useIssueEvidenceEditor(
   { issueKey, entry, onClose }: IssueEvidenceDraftProps,
   form: RefObject<HTMLFormElement | null>,
 ) {
-  const base = useRef(entry);
+  const { sessionResets } = useServices();
+  const [base, setBase] = useState(entry);
+  const current = entry ?? base;
 
   const [draft, setDraft] = useState<
     Partial<Record<IssueEvidenceField, string>>
@@ -46,17 +50,13 @@ export function useIssueEvidenceEditor(
   const [errors, setErrors] = useState<FieldMessages>({});
   const [problem, setProblem] = useState<string | null>(null);
   const save = useSaveIssueEvidence(issueKey);
-  const conflict = useIssueEvidenceConflict(issueKey, entry);
+  const conflict = useIssueEvidenceConflict(issueKey, current);
 
-  const { files, uploads, checkAtSave } = useEvidenceScreenshots(
-    issueKey,
-    entry,
-    form,
-    !save.isPending,
-  );
+  const { files, uploads, spaces, hasScreenshot, spacesAfterSave } =
+    useEvidenceScreenshots(issueKey, current, form, !save.isPending);
 
   function valueOf(field: IssueEvidenceField) {
-    return draft[field] ?? (conflict.latest ?? base.current)?.[field] ?? "";
+    return draft[field] ?? (conflict.latest ?? base)?.[field] ?? "";
   }
 
   function change(field: IssueEvidenceField, value: string) {
@@ -67,11 +67,7 @@ export function useIssueEvidenceEditor(
   async function submit() {
     if (conflict.blocked || save.isPending) return;
 
-    const generation = uploads.generation;
-
-    const { entryGone, hasScreenshot, spaces } = checkAtSave();
-
-    if (entryGone) return;
+    const scope = sessionResets.scope();
 
     const title = valueOf("title").trim();
     const noteText = valueOf("note");
@@ -96,54 +92,67 @@ export function useIssueEvidenceEditor(
 
     if (Object.keys(invalid).length > 0) return;
 
-    if (files.accepted.length > spaces) {
-      setProblem(
-        spaces === 1
-          ? "Only 1 screenshot place is left. Remove staged screenshots to continue."
-          : `Only ${spaces} screenshot places are left. Remove staged screenshots to continue.`,
-      );
+    const count = files.accepted.length;
+    const capacityProblem = screenshotCapacityProblem(count, spaces);
+
+    if (capacityProblem !== null) {
+      setProblem(capacityProblem);
 
       return;
     }
 
     const body = { title, note, pullRequestUrl, commitSha };
-    const version = conflict.latest?.version ?? base.current?.version;
+    const version = conflict.latest?.version ?? base?.version;
 
     try {
-      let saved = entry;
+      let saved = current;
 
-      if (entry === undefined) {
-        saved = await save.mutateAsync({ fields: body, generation });
+      if (current === undefined) {
+        saved = await save.mutateAsync({ fields: body });
       } else if (Object.keys(draft).length > 0) {
         const edits: EditIssueEvidence = {
-          version: version ?? entry.version,
+          version: version ?? current.version,
         };
 
         for (const field of issueEvidenceFieldNames)
           if (draft[field] !== undefined) edits[field] = body[field];
 
         saved = await save.mutateAsync({
-          evidenceId: entry.id,
+          evidenceId: current.id,
           fields: edits,
-          generation,
         });
       }
 
-      if (generation !== uploads.generation || saved === undefined) return;
+      if (!scope.current || saved === undefined) return;
+
+      const lateProblem = screenshotCapacityProblem(
+        count,
+        spacesAfterSave(saved),
+      );
+
+      if (lateProblem !== null) {
+        setBase(saved);
+        setDraft({});
+        conflict.clear();
+        setProblem(lateProblem);
+
+        return;
+      }
 
       uploads.send(
         { kind: "evidence", key: issueKey, evidenceId: saved.id },
         files.accepted,
-        generation,
       );
       onClose();
     } catch (error) {
-      if (generation !== uploads.generation) return;
+      if (!scope.current) return;
 
       const failure = toApiError(error);
 
-      if (failure.kind === "versionConflict" && entry !== undefined) {
-        await conflict.read(failure.currentVersion ?? entry.version + 1);
+      if (failure.kind === "versionConflict" && current !== undefined) {
+        await conflict.read(
+          failure.currentVersion ?? (version ?? current.version) + 1,
+        );
       } else {
         const { fields: invalidFields, others } = splitFieldErrors(
           failure,

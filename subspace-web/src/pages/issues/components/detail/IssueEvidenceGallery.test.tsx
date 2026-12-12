@@ -101,9 +101,11 @@ describe("the evidence gallery", { timeout: 15_000 }, () => {
     expect(cachedScreenshot()).toStrictEqual([undefined, undefined, undefined]);
     await removeRemotely(second.id);
 
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(
-      entry.getByRole("heading", { name: issueEvidenceEntry.title }),
-    ).toHaveFocus();
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(
+        entry.getByRole("heading", { name: issueEvidenceEntry.title }),
+      ).toHaveFocus();
+    });
   });
 });

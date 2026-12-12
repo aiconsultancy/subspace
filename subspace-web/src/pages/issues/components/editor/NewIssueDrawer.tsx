@@ -1,5 +1,6 @@
 import { useNavigate } from "@tanstack/react-router";
 
+import { useServices } from "@/app/services-context.ts";
 import { useCreateIssue } from "@/integrations/issues/mutations.ts";
 import { useIssueUploads } from "@/integrations/issues/uploads.ts";
 
@@ -32,6 +33,7 @@ export function NewIssueDrawer({
   stateId,
 }: NewIssueDrawerProps) {
   const create = useCreateIssue();
+  const { sessionResets } = useServices();
   const uploads = useIssueUploads();
   const navigate = useNavigate();
 
@@ -41,19 +43,15 @@ export function NewIssueDrawer({
       onOpenChange={onOpenChange}
       mode={{ kind: "create", projects, projectKey, stateId }}
       onSubmit={async (values, effective, _start, files) => {
-        const generation = uploads.generation;
+        const scope = sessionResets.scope();
 
         const issue = await create.mutateAsync(
           createBody(values, effective.stateId, effective.assigneeId),
         );
 
-        if (generation !== uploads.generation) return;
+        if (!scope.current) return;
 
-        uploads.send(
-          { key: issue.identifier, kind: "attachment" },
-          files,
-          generation,
-        );
+        uploads.send({ key: issue.identifier, kind: "attachment" }, files);
         onOpenChange(false);
         await navigate({
           to: "/issues/$issueKey",

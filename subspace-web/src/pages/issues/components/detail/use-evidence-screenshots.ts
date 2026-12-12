@@ -5,17 +5,22 @@ import {
   evidenceScreenshotPolicy,
   maxIssueEvidenceImages,
 } from "@/lib/files/attachment-rules.ts";
-import { formatFileSize } from "@/lib/files/file-kind.ts";
 import { usePendingIssueFiles } from "@/pages/issues/components/files/use-pending-issue-files.ts";
 
 import type { RefObject } from "react";
 import type { IssueEvidence } from "@/integrations/issues/types.ts";
 
-const screenshotSize = formatFileSize(
-  evidenceScreenshotPolicy.maxBytes,
-).replace(".0 MB", " MB");
+function screenshotSpaces(ready: number, queued: number) {
+  return Math.max(0, maxIssueEvidenceImages - ready - queued);
+}
 
-export const screenshotHint = `Or drop images here, or paste a screenshot. ${evidenceScreenshotPolicy.kindsLabel}, up to ${screenshotSize} each.`;
+export function screenshotCapacityProblem(count: number, spaces: number) {
+  if (count <= spaces) return null;
+
+  return spaces === 1
+    ? "Only 1 screenshot place is left. Remove staged screenshots to continue."
+    : `Only ${spaces} screenshot places are left. Remove staged screenshots to continue.`;
+}
 
 /** Stages screenshots and checks their capacity against the latest ready and queued files. */
 export function useEvidenceScreenshots(
@@ -32,39 +37,37 @@ export function useEvidenceScreenshots(
       : ({ kind: "evidence", key, evidenceId: entry.id } as const);
 
   const { uploads, entries } = useIssueUploadList(target);
+  const ready = entry?.media.length ?? 0;
+  const spaces = screenshotSpaces(ready, entries.length);
+
+  const hasScreenshot =
+    ready > 0 ||
+    entries.some((upload) => upload.state === "sending" || upload.canRetry);
 
   const files = usePendingIssueFiles(enabled, {
     scope: "page",
     policy: evidenceScreenshotPolicy,
     filesInFields: form,
     limit: {
-      spaces:
-        maxIssueEvidenceImages - (entry?.media.length ?? 0) - entries.length,
+      spaces,
       message: `An evidence entry can have at most ${maxIssueEvidenceImages} screenshots.`,
     },
   });
 
-  function checkAtSave() {
-    const currentEntries = queryClient.getQueryData<readonly IssueEvidence[]>(
-      issueKeys.issueEvidence(key),
-    );
+  // The submit handler's render can be older than a completed save or refresh.
+  function spacesAfterSave(saved: IssueEvidence) {
+    const latest = queryClient
+      .getQueryData<readonly IssueEvidence[]>(issueKeys.issueEvidence(key))
+      ?.find(({ id }) => id === saved.id);
 
-    const latest =
-      currentEntries === undefined
-        ? entry
-        : currentEntries.find(({ id }) => id === entry?.id);
+    const queued = uploads.entries({
+      key,
+      kind: "evidence",
+      evidenceId: saved.id,
+    });
 
-    const queued = target === null ? [] : uploads.entries(target);
-    const ready = latest?.media.length ?? 0;
-
-    return {
-      entryGone: entry !== undefined && latest === undefined,
-      spaces: Math.max(0, maxIssueEvidenceImages - ready - queued.length),
-      hasScreenshot:
-        ready > 0 ||
-        queued.some((upload) => upload.state === "sending" || upload.canRetry),
-    };
+    return screenshotSpaces((latest ?? saved).media.length, queued.length);
   }
 
-  return { files, uploads, checkAtSave };
+  return { files, uploads, spaces, hasScreenshot, spacesAfterSave };
 }

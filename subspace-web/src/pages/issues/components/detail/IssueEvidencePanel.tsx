@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useRef, useState } from "react";
 
 import { Panel } from "@/components/patterns/Panel.tsx";
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
@@ -7,8 +7,10 @@ import { Button } from "@/components/ui/button.tsx";
 import { useIssuePullRequests } from "@/integrations/issues/queries.ts";
 
 import { IssueEvidenceEntry } from "./IssueEvidenceEntry.tsx";
+import { IssueEvidenceEntryRemoval } from "./IssueEvidenceEntryRemoval.tsx";
 import { IssueEvidenceForm } from "./IssueEvidenceForm.tsx";
 
+import type { EntryConfirmation } from "./IssueEvidenceEntryRemoval.tsx";
 import type { IssueEvidenceState } from "./use-issue-evidence-state.ts";
 
 export type IssueEvidenceEditor =
@@ -37,6 +39,10 @@ export function IssueEvidencePanel({
   const addButton = useRef<HTMLButtonElement>(null);
   const opener = useRef<HTMLButtonElement>(null);
 
+  const [confirmation, setConfirmation] = useState<EntryConfirmation | null>(
+    null,
+  );
+
   const { data: linked } = useIssuePullRequests(
     issueKey,
     evidence.status === "ready" &&
@@ -51,6 +57,11 @@ export function IssueEvidencePanel({
   function closeForm() {
     onEditorChange(null);
     opener.current?.focus();
+  }
+
+  function closeConfirmation() {
+    if (confirmation !== null)
+      setConfirmation({ ...confirmation, open: false });
   }
 
   switch (evidence.status) {
@@ -136,9 +147,8 @@ export function IssueEvidencePanel({
                   openForm({ kind: "edit", id: entry.id }, button);
                 }}
                 onClose={closeForm}
-                onRemoved={() => {
-                  if (document.activeElement === document.body)
-                    addButton.current?.focus();
+                onRemove={(button) => {
+                  setConfirmation({ entry, opener: button, open: true });
                 }}
               />
             ))}
@@ -147,6 +157,13 @@ export function IssueEvidencePanel({
         {editor?.kind === "new" ? (
           <IssueEvidenceForm issueKey={issueKey} onClose={closeForm} />
         ) : null}
+        <IssueEvidenceEntryRemoval
+          issueKey={issueKey}
+          selection={confirmation}
+          canEdit={canEdit}
+          fallback={addButton}
+          onClose={closeConfirmation}
+        />
       </Panel>
     </div>
   );

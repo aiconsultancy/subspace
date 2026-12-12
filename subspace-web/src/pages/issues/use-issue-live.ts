@@ -20,6 +20,7 @@ function relatedKeys(
 ) {
   return new Set([
     key,
+    ...(issue && issue.identifier !== key ? [issue.identifier] : []),
     ...(issue?.parent ? [issue.parent.identifier] : []),
     ...(issue?.children?.items.map((child) => child.identifier) ?? []),
     ...relations.map((relation) => relation.identifier),
@@ -54,12 +55,22 @@ export function useIssueLive(
       ...((cursor === null
         ? undefined
         : queryClient.getQueryData<CollectedPages<Page<IssueRelation>>>(
-            issueKeys.relationsAfter(key, cursor),
+            issueKeys.relationsAfter(issue?.identifier ?? key, cursor),
           )?.items) ?? []),
     ];
 
-    if (change === null || concerns(change, relatedKeys(key, issue, relations)))
-      void queryClient.invalidateQueries({ queryKey: issueKeys.detail(key) });
+    if (
+      change !== null &&
+      !concerns(change, relatedKeys(key, issue, relations))
+    )
+      return;
+
+    void queryClient.invalidateQueries({ queryKey: issueKeys.detail(key) });
+
+    if (issue && issue.identifier !== key)
+      void queryClient.invalidateQueries({
+        queryKey: issueKeys.detail(issue.identifier),
+      });
   });
 
   useOnAccessChange(() => {

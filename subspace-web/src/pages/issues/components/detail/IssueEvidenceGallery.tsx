@@ -1,10 +1,13 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 
 import { FileTiles } from "@/components/content/index.ts";
 import { ConfirmDialog } from "@/components/patterns/ConfirmDialog.tsx";
 import { Button } from "@/components/ui/button.tsx";
+import { useRemoveIssueEvidenceImage } from "@/integrations/issues/mutations.ts";
 import { UploadList } from "@/pages/issues/components/files/UploadList.tsx";
 import { useTargetUploads } from "@/pages/issues/components/files/use-target-uploads.ts";
+
+import { useIssueEvidenceRemoval } from "./use-issue-evidence-removal.ts";
 
 import type { IssueEvidence } from "@/integrations/issues/types.ts";
 import type { RefObject } from "react";
@@ -13,10 +16,15 @@ interface IssueEvidenceGalleryProps {
   readonly issueKey: string;
   readonly entry: IssueEvidence;
   readonly canEdit: boolean;
-  readonly busy: boolean;
   readonly heading: RefObject<HTMLHeadingElement | null>;
   readonly editButton: RefObject<HTMLButtonElement | null>;
-  readonly onRemoveImage: (id: string) => Promise<boolean>;
+}
+
+interface ScreenshotConfirmation {
+  readonly image: IssueEvidence["media"][number];
+  readonly earlier: ReadonlySet<string>;
+  readonly opener: HTMLButtonElement;
+  readonly status: "open" | "dismissed" | "removed";
 }
 
 /** One entry's screenshot tiles and upload progress. */
@@ -24,10 +32,8 @@ export function IssueEvidenceGallery({
   issueKey,
   entry,
   canEdit,
-  busy,
   heading,
   editButton,
-  onRemoveImage,
 }: IssueEvidenceGalleryProps) {
   const uploads = useTargetUploads({
     key: issueKey,
@@ -35,45 +41,46 @@ export function IssueEvidenceGallery({
     evidenceId: entry.id,
   });
 
-  const [confirmId, setConfirmId] = useState<string | null>(null);
-  const confirmation = entry.media.find(({ id }) => id === confirmId);
+  const [confirmation, setConfirmation] =
+    useState<ScreenshotConfirmation | null>(null);
+
   const removeButtons = useRef(new Map<string, HTMLButtonElement>());
-  const opener = useRef<HTMLButtonElement | null>(null);
-  const finishClosing = useRef<(() => void) | null>(null);
+  const mutation = useRemoveIssueEvidenceImage(issueKey, entry.id);
+  const { busy, problem, remove } = useIssueEvidenceRemoval();
 
-  const [focusAfterRemoval, setFocusAfterRemoval] = useState<
-    readonly string[] | null
-  >(null);
+  async function confirmRemoval(selected: ScreenshotConfirmation) {
+    const removed = await remove(async () =>
+      mutation.mutateAsync(selected.image.id),
+    );
 
-  useLayoutEffect(() => {
-    if (busy || focusAfterRemoval === null) return;
+    setConfirmation({ ...selected, status: removed ? "removed" : "dismissed" });
+  }
 
-    const neighbour = focusAfterRemoval
+  function restoreFocus() {
+    if (confirmation === null) return;
+
+    const { image, earlier, opener, status } = confirmation;
+
+    if (status !== "removed" && opener.isConnected && !opener.disabled) {
+      opener.focus();
+
+      return;
+    }
+
+    const ids = entry.media.map(({ id }) => id);
+
+    const neighbours = [
+      ...ids.filter((id) => id !== image.id && !earlier.has(id)),
+      ...ids.filter((id) => earlier.has(id)).toReversed(),
+    ];
+
+    const next = neighbours
       .map((id) => removeButtons.current.get(id))
       .find((button) => button?.disabled === false);
 
     const edit = editButton.current;
 
-    (neighbour ?? (edit?.disabled === false ? edit : heading.current))?.focus();
-    // oxlint-disable-next-line react/set-state-in-effect -- Consume the focus request after its controls are enabled.
-    setFocusAfterRemoval(null);
-  }, [busy, editButton, focusAfterRemoval, heading]);
-
-  async function confirmRemoval(id: string) {
-    const ids = entry.media.map((image) => image.id);
-    const index = ids.indexOf(id);
-    const closed = Promise.withResolvers<void>();
-
-    finishClosing.current = closed.resolve;
-
-    // Radix releases its focus trap as the dialog finishes closing.
-    const [removed] = await Promise.all([onRemoveImage(id), closed.promise]);
-
-    setFocusAfterRemoval(
-      removed
-        ? [...ids.slice(index + 1), ...ids.slice(0, index).toReversed()]
-        : [id],
-    );
+    (next ?? (edit?.disabled === false ? edit : heading.current))?.focus();
   }
 
   return (
@@ -81,7 +88,7 @@ export function IssueEvidenceGallery({
       <FileTiles
         label="Screenshots"
         viewerFallback={heading}
-        tiles={entry.media.map((image) => ({
+        tiles={entry.media.map((image, index) => ({
           file: {
             name: image.fileName,
             url: image.url,
@@ -97,11 +104,16 @@ export function IssueEvidenceGallery({
               variant="ghost"
               size="xs"
               className="self-start"
-              disabled={busy}
               aria-label={`Remove ${image.fileName}`}
               onClick={(event) => {
-                opener.current = event.currentTarget;
-                setConfirmId(image.id);
+                setConfirmation({
+                  image,
+                  earlier: new Set(
+                    entry.media.slice(0, index).map(({ id }) => id),
+                  ),
+                  opener: event.currentTarget,
+                  status: "open",
+                });
               }}
             >
               Remove
@@ -110,26 +122,27 @@ export function IssueEvidenceGallery({
         }))}
       />
       <ConfirmDialog
-        open={confirmation !== undefined && canEdit}
+        open={confirmation?.status === "open" && canEdit}
+        busy={busy}
         question="Remove screenshot?"
         description={
-          <>“{confirmation?.fileName}” will be permanently removed.</>
+          <>“{confirmation?.image.fileName}” will be permanently removed.</>
         }
         cancel="Cancel"
         confirm="Remove screenshot"
         onCancel={() => {
-          setConfirmId(null);
+          if (confirmation !== null)
+            setConfirmation({ ...confirmation, status: "dismissed" });
         }}
-        onConfirm={() => {
-          if (confirmation !== undefined) void confirmRemoval(confirmation.id);
+        onConfirm={(event) => {
+          event.preventDefault();
+
+          if (confirmation !== null) void confirmRemoval(confirmation);
         }}
         onCloseAutoFocus={(event) => {
           event.preventDefault();
 
-          if (finishClosing.current === null) opener.current?.focus();
-          else finishClosing.current();
-
-          finishClosing.current = null;
+          restoreFocus();
         }}
       />
       <UploadList
@@ -138,6 +151,11 @@ export function IssueEvidenceGallery({
         onDismiss={uploads.handleDismiss}
         onRetry={canEdit ? uploads.handleRetry : undefined}
       />
+      {problem ? (
+        <p role="alert" className="text-[13px] text-danger">
+          {problem}
+        </p>
+      ) : null}
     </>
   );
 }

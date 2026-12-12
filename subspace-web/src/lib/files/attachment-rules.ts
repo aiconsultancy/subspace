@@ -45,6 +45,7 @@ export interface UploadPolicy {
   readonly kindsLabel: string;
   readonly noun: string;
   readonly typeRefusal: string;
+  readonly compactSize?: boolean;
 }
 
 export const attachmentPolicy: UploadPolicy = {
@@ -64,6 +65,7 @@ export const evidenceScreenshotPolicy: UploadPolicy = {
   maxBytes: 10 * 1024 * 1024,
   kindsLabel: screenshotKinds,
   noun: "screenshots",
+  compactSize: true,
   typeRefusal: `Choose a ${screenshotKinds} screenshot.`,
 };
 
@@ -107,7 +109,7 @@ export function checkAttachment(
 
   if (file.size > maxBytes)
     return refused(
-      `This file is too big: ${noun} can be up to ${formatFileSize(maxBytes)}.`,
+      `This file is too big: ${noun} can be up to ${uploadSizeLabel(policy)}.`,
     );
 
   if (file.size === 0) return refused("This file is empty.");
@@ -118,6 +120,13 @@ export function checkAttachment(
     );
 
   return { accepted: true, type };
+}
+
+export function uploadSizeLabel({
+  maxBytes,
+  compactSize = false,
+}: UploadPolicy) {
+  return formatFileSize(maxBytes, { compact: compactSize });
 }
 
 /**

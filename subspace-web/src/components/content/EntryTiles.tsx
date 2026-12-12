@@ -19,7 +19,7 @@ export interface EntryTilesProps {
   readonly tiles: readonly EntryTile[];
   readonly label: string;
   readonly compact: boolean;
-  /** Follow changes to the open gallery and use this if its opener disappears. */
+  /** Receives focus if the viewer's opener disappears. */
   readonly viewerFallback?: RefObject<HTMLElement | null> | undefined;
 }
 
@@ -34,13 +34,12 @@ export function EntryTiles({
   const items = useMemo(() => tiles.map((tile) => tile.item), [tiles]);
 
   useLayoutEffect(() => {
-    if (viewerFallback !== undefined)
-      updateFileViewer(owner, items, viewerFallback.current);
+    updateFileViewer(owner, items, viewerFallback?.current ?? null);
   }, [owner, items, viewerFallback]);
 
   return (
     <>
-      {viewerFallback !== undefined && tiles.length === 0 ? null : (
+      {tiles.length === 0 ? null : (
         <ul
           aria-label={label}
           className={cn(

@@ -24,6 +24,8 @@ import {
 } from "./api.ts";
 import { refreshIssueEvidence, updateIssueEvidence } from "./evidence-cache.ts";
 import { issueKeys } from "./keys.ts";
+import { useSessionMutation } from "./session-mutation.ts";
+import { issueUploadsFor } from "./uploads.ts";
 
 import type { QueryClient } from "@tanstack/react-query";
 import type {
@@ -39,16 +41,15 @@ import type {
   StateSummary,
 } from "./types.ts";
 
-type EvidenceChange = { readonly generation: number } & (
+type EvidenceChange =
   | { readonly fields: AddIssueEvidence; readonly evidenceId?: never }
-  | { readonly fields: EditIssueEvidence; readonly evidenceId: string }
-);
+  | { readonly fields: EditIssueEvidence; readonly evidenceId: string };
 
 export function useSaveIssueEvidence(key: string) {
   const services = useServices();
   const { api, queryClient, sessionResets } = services;
 
-  return useMutation({
+  return useSessionMutation(sessionResets, {
     onMutate: ({ evidenceId }: EvidenceChange) =>
       evidenceId === undefined
         ? undefined
@@ -57,19 +58,11 @@ export function useSaveIssueEvidence(key: string) {
               issueKeys.issueEvidence(key),
             )
             ?.find(({ id }) => id === evidenceId)?.media,
-    mutationFn: async (change: EvidenceChange) => {
-      if (change.generation !== sessionResets.generation)
-        throw new Error(
-          "The session ended before the evidence could be saved.",
-        );
-
-      return change.evidenceId === undefined
+    mutationFn: async (change: EvidenceChange) =>
+      change.evidenceId === undefined
         ? addIssueEvidence(api, key, change.fields)
-        : editIssueEvidence(api, key, change.evidenceId, change.fields);
-    },
+        : editIssueEvidence(api, key, change.evidenceId, change.fields),
     onSuccess: async (entry, change, previousMedia) => {
-      if (change.generation !== sessionResets.generation) return;
-
       updateIssueEvidence(services, key, (entries) => {
         if (change.evidenceId === undefined)
           return entries.some(({ id }) => id === entry.id)
@@ -89,36 +82,38 @@ export function useSaveIssueEvidence(key: string) {
 
       await refreshIssueEvidence(queryClient, key);
     },
-    onError: async (error, change) => {
-      if (change.generation !== sessionResets.generation) return;
-
+    onError: async (error) => {
       if (isApiError(error, "notFound"))
         await refreshIssueEvidence(queryClient, key);
     },
   });
 }
 
-export function useRemoveIssueEvidence(key: string, evidenceId: string) {
+export function useRemoveIssueEvidence(key: string) {
   const services = useServices();
   const { api, queryClient, sessionResets } = services;
 
-  return useMutation({
-    onMutate: () => sessionResets.generation,
-    mutationFn: async (version: number) =>
-      removeIssueEvidence(api, key, evidenceId, version),
-    onSuccess: async (_removed, _version, generation) => {
-      if (generation !== sessionResets.generation) return;
-
+  return useSessionMutation(sessionResets, {
+    mutationFn: async ({
+      evidenceId,
+      version,
+    }: {
+      evidenceId: string;
+      version: number;
+    }) => removeIssueEvidence(api, key, evidenceId, version),
+    onSuccess: async (_removed, { evidenceId }) => {
       updateIssueEvidence(services, key, (entries) =>
         entries.filter(({ id }) => id !== evidenceId),
       );
+      issueUploadsFor(services).clearTarget({
+        kind: "evidence",
+        key,
+        evidenceId,
+      });
       await refreshIssueEvidence(queryClient, key);
     },
-    onError: async (error, _version, generation) => {
-      if (
-        generation === sessionResets.generation &&
-        (isApiError(error, "versionConflict") || isApiError(error, "notFound"))
-      )
+    onError: async (error) => {
+      if (isApiError(error, "versionConflict") || isApiError(error, "notFound"))
         await refreshIssueEvidence(queryClient, key);
     },
   });
@@ -128,13 +123,10 @@ export function useRemoveIssueEvidenceImage(key: string, evidenceId: string) {
   const services = useServices();
   const { api, queryClient, sessionResets } = services;
 
-  return useMutation({
-    onMutate: () => sessionResets.generation,
+  return useSessionMutation(sessionResets, {
     mutationFn: async (mediaId: string) =>
       removeIssueEvidenceImage(api, key, evidenceId, mediaId),
-    onSuccess: async (_saved, mediaId, generation) => {
-      if (generation !== sessionResets.generation) return;
-
+    onSuccess: async (_saved, mediaId) => {
       updateIssueEvidence(services, key, (entries) =>
         entries.map((entry) =>
           entry.id === evidenceId
@@ -147,11 +139,8 @@ export function useRemoveIssueEvidenceImage(key: string, evidenceId: string) {
       );
       await refreshIssueEvidence(queryClient, key);
     },
-    onError: async (error, _mediaId, generation) => {
-      if (
-        generation === sessionResets.generation &&
-        (isApiError(error, "versionConflict") || isApiError(error, "notFound"))
-      )
+    onError: async (error) => {
+      if (isApiError(error, "versionConflict") || isApiError(error, "notFound"))
         await refreshIssueEvidence(queryClient, key);
     },
   });
@@ -167,9 +156,9 @@ async function refreshLists(queryClient: QueryClient) {
 }
 
 export function useCreateIssue() {
-  const { api, queryClient } = useServices();
+  const { api, queryClient, sessionResets } = useServices();
 
-  return useMutation({
+  return useSessionMutation(sessionResets, {
     mutationFn: async (body: CreateIssueBody) => createIssue(api, body),
     onSuccess: async (issue) => {
       queryClient.setQueryData(issueKeys.detail(issue.identifier), issue);
@@ -299,9 +288,9 @@ export function useResolveThread(key: string) {
 
 /** Removes a file (it can be restored); the files and removed files are read again. */
 export function useRemoveAttachment(key: string) {
-  const { api, queryClient } = useServices();
+  const { api, queryClient, sessionResets } = useServices();
 
-  return useMutation({
+  return useSessionMutation(sessionResets, {
     mutationFn: async (id: string) => removeAttachment(api, id),
     onSuccess: async () =>
       queryClient.invalidateQueries({ queryKey: issueKeys.attachments(key) }),
@@ -310,9 +299,9 @@ export function useRemoveAttachment(key: string) {
 
 /** Puts a removed file back; the files and removed files are read again. */
 export function useRestoreAttachment(key: string) {
-  const { api, queryClient } = useServices();
+  const { api, queryClient, sessionResets } = useServices();
 
-  return useMutation({
+  return useSessionMutation(sessionResets, {
     mutationFn: async (id: string) => restoreAttachment(api, key, id),
     onSuccess: async () =>
       queryClient.invalidateQueries({ queryKey: issueKeys.attachments(key) }),

@@ -16,7 +16,6 @@ import {
   fetchAttachments,
   fetchChildren,
   fetchIssue,
-  fetchIssueEvidence,
   fetchIssuePullRequests,
   fetchIssues,
   fetchLabels,
@@ -132,19 +131,6 @@ export function useAttachments(key: string, enabled: boolean) {
     queryFn: async () => fetchAttachments(api, key),
     enabled,
   });
-}
-
-export function issueEvidenceQuery(api: ApiClient, key: string) {
-  return queryOptions({
-    queryKey: issueKeys.issueEvidence(key),
-    queryFn: async () => fetchIssueEvidence(api, key),
-  });
-}
-
-export function useIssueEvidence(key: string) {
-  const { api } = useServices();
-
-  return useQuery(issueEvidenceQuery(api, key));
 }
 
 export function useIssuePullRequests(key: string, enabled = true) {

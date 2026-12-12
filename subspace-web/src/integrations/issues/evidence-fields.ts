@@ -1,3 +1,10 @@
+import {
+  evidenceScreenshotPolicy,
+  uploadSizeLabel,
+} from "@/lib/files/attachment-rules.ts";
+
+export const screenshotHint = `Or drop images here, or paste a screenshot. ${evidenceScreenshotPolicy.kindsLabel}, up to ${uploadSizeLabel(evidenceScreenshotPolicy)} each.`;
+
 export const issueEvidenceFieldNames = [
   "title",
   "note",

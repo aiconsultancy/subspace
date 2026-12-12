@@ -14,7 +14,6 @@ function carriesFiles(event: DragEvent) {
 export function useFileDrop(
   enabled: boolean,
   onFiles: (files: readonly File[]) => void,
-  preventWhenDisabled = false,
 ) {
   const [dragging, setDragging] = useState(false);
   const depth = useRef(0);
@@ -34,8 +33,7 @@ export function useFileDrop(
     },
     handleDragOver: (event: DragEvent) => {
       // Without this the browser opens a dropped file instead.
-      if ((enabled || preventWhenDisabled) && carriesFiles(event))
-        event.preventDefault();
+      if (carriesFiles(event)) event.preventDefault();
     },
     handleDragLeave: (event: DragEvent) => {
       if (depth.current === 0 || !carriesFiles(event)) return;
@@ -45,7 +43,7 @@ export function useFileDrop(
       if (depth.current <= 0) end();
     },
     handleDrop: (event: DragEvent) => {
-      if ((!enabled && !preventWhenDisabled) || !carriesFiles(event)) return;
+      if (!carriesFiles(event)) return;
 
       event.preventDefault();
       end();
