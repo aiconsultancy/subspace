@@ -7,6 +7,7 @@ import { commentId } from "@/mocks/fixtures/issues-conversation.ts";
 import { failNext } from "@/mocks/state.ts";
 import { send } from "@/test/mock-requests.ts";
 import { loaded } from "@/test/issues.ts";
+import { holdNextPost } from "@/test/hold-request.ts";
 import { renderApp } from "@/test/render.tsx";
 
 import type { Persona } from "@/mocks/state.ts";
@@ -138,6 +139,59 @@ describe("the conversation", () => {
     expect(within(panel).getByRole("textbox", { name: "Reply" })).toHaveValue(
       "Half a thought",
     );
+  });
+
+  it("keeps an edit's draft while other comments are shown", async () => {
+    const { user, panel } = await activity();
+    const whose = within(panel).getByRole("group", { name: "Whose comments" });
+
+    await user.click(
+      within(article(panel, "Proxies buffer responses")).getByRole("button", {
+        name: "Edit",
+      }),
+    );
+    await user.type(
+      within(panel).getByRole("textbox", { name: "Edit comment" }),
+      " Thanks.",
+    );
+    await user.click(within(whose).getByRole("button", { name: /^Agents/u }));
+    await user.click(within(whose).getByRole("button", { name: /^People/u }));
+
+    expect(
+      within(panel).getByRole("textbox", { name: "Edit comment" }),
+    ).toHaveDisplayValue(/ Thanks\.$/u);
+  });
+
+  it("keeps an edit's draft when a reply sent before it lands", async () => {
+    const { user, panel } = await activity();
+    const held = holdNextPost("*/api/v1/issues/PLAT-31/comments");
+
+    await user.click(
+      within(article(panel, "Should the stream share")).getByRole("button", {
+        name: "Reply",
+      }),
+    );
+    const reply = within(panel).getByRole("textbox", { name: "Reply" });
+
+    await user.type(reply, "Agreed.");
+    await user.click(
+      within(formOf(reply)).getByRole("button", { name: "Reply" }),
+    );
+    await user.click(
+      within(article(panel, "Proxies buffer responses")).getByRole("button", {
+        name: "Edit",
+      }),
+    );
+    await user.type(
+      within(panel).getByRole("textbox", { name: "Edit comment" }),
+      " Thanks.",
+    );
+    held.release();
+    await within(panel).findByText("Agreed.");
+
+    expect(
+      within(panel).getByRole("textbox", { name: "Edit comment" }),
+    ).toHaveDisplayValue(/ Thanks\.$/u);
   });
 
   it("shows people's comments after posting one while agents' are shown", async () => {
