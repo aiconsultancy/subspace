@@ -477,6 +477,7 @@ const INSTALL = {
   chromium: { darwin: "pnpm exec playwright install chromium", linux: "pnpm exec playwright install --with-deps chromium",
     win32: "pnpm exec playwright install chromium" },
   xcode: { darwin: "install Xcode from the App Store, then run xcode-select --install" },
+  vulkan: { linux: "sudo apt-get install libvulkan1 mesa-vulkan-drivers (Mesa lavapipe gives software Vulkan without a GPU)" },
 };
 const LINUX_DESKTOP = ["Xvfb", "xvfb-run", "dbus-run-session", "xauth"];
 
@@ -485,6 +486,37 @@ function onPath(name, { env, platform, isFile }) {
   const extensions = windows ? (env.PATHEXT ?? ".EXE;.CMD;.BAT").split(";") : [""];
   return (env.PATH ?? "").split(windows ? ";" : delimiter).filter(Boolean)
     .some(directory => extensions.some(extension => isFile(join(directory, name + extension))));
+}
+
+/**
+ * Where the Vulkan loader looks for driver (ICD) manifests on Linux: VK_DRIVER_FILES or the older
+ * VK_ICD_FILENAMES replace the search, otherwise the XDG config and data folders and /etc.
+ */
+export function vulkanManifestPlaces({ env, home }) {
+  const override = settingValue(env.VK_DRIVER_FILES) ?? settingValue(env.VK_ICD_FILENAMES);
+  if (override) return { override: true, places: override.split(":").filter(Boolean) };
+  const list = (value, fallback) => (settingValue(value) ?? fallback).split(":").filter(Boolean);
+  return { override: false, places: [
+    join(settingValue(env.XDG_CONFIG_HOME) ?? join(home, ".config"), "vulkan", "icd.d"),
+    ...list(env.XDG_CONFIG_DIRS, "/etc/xdg").map(directory => join(directory, "vulkan", "icd.d")),
+    "/etc/vulkan/icd.d",
+    join(settingValue(env.XDG_DATA_HOME) ?? join(home, ".local", "share"), "vulkan", "icd.d"),
+    ...list(env.XDG_DATA_DIRS, "/usr/local/share:/usr/share").map(directory => join(directory, "vulkan", "icd.d")),
+  ] };
+}
+
+/** Whether a readable JSON driver manifest is installed. It says nothing about whether the driver works. */
+function vulkanManifest(system) {
+  const manifest = path => {
+    try {
+      return typeof JSON.parse(system.readFile(path))?.ICD === "object";
+    } catch {
+      return false;
+    }
+  };
+  const { places } = vulkanManifestPlaces(system);
+  return places.some(place => (place.endsWith(".json") && system.isFile(place) ? manifest(place)
+    : system.list(place).some(name => name.endsWith(".json") && manifest(join(place, name)))));
 }
 
 function playwrightBrowsers({ env, platform, home }) {
@@ -496,7 +528,7 @@ function playwrightBrowsers({ env, platform, home }) {
 
 /**
  * The doctor's findings. `system` holds every lookup (platform, Node version, environment, home,
- * isFile and list), so tests can stub them.
+ * isFile, list and readFile), so tests can stub them.
  */
 export function doctor(captures, system) {
   const { platform } = system;
@@ -513,6 +545,7 @@ export function doctor(captures, system) {
       need("desktop capture", false, "desktop capture does not run on Windows yet (SUB-155): capture on macOS or Linux");
     } else if (capture === "desktop" && platform === "linux") {
       LINUX_DESKTOP.forEach(tool);
+      need("Vulkan driver manifest", vulkanManifest(system), "vulkan");
     } else if (capture === "web") {
       need("Playwright's Chromium", system.list(playwrightBrowsers(system)).some(name => name.startsWith("chromium")), "chromium");
     } else if (capture === "ios" && platform !== "darwin") {
@@ -537,6 +570,7 @@ function localSystem() {
     env: process.env,
     home: homedir(),
     isFile: path => statSync(path, { throwIfNoEntry: false })?.isFile() ?? false,
+    readFile: path => readFileSync(path, "utf8"),
     list(path) {
       try {
         return readdirSync(path);

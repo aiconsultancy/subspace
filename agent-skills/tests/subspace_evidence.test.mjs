@@ -402,11 +402,21 @@ describe("list", () => {
 });
 
 describe("doctor", () => {
-  const system = (platform, tools, { nodeVersion = "v22.12.0", browsers = [] } = {}) => ({
-    platform, nodeVersion, home: "/home/example", env: { PATH: "/bin" },
-    isFile: path => tools.some(tool => path === join("/bin", tool) || path === join("/bin", `${tool}.EXE`)),
-    list: () => browsers,
+  const LAVAPIPE = { "/usr/share/vulkan/icd.d/lvp_icd.aarch64.json":
+    JSON.stringify({ file_format_version: "1.0.1", ICD: { library_path: "libvulkan_lvp.so", api_version: "1.3.0" } }) };
+  /** Every lookup stubbed: tools in /bin, files with their text, and Playwright's browsers. */
+  const system = (platform, tools, { nodeVersion = "v22.12.0", browsers = [], files = {}, env = {} } = {}) => ({
+    platform, nodeVersion, home: "/home/example", env: { PATH: "/bin", ...env },
+    isFile: path => Object.hasOwn(files, path)
+      || tools.some(tool => path === join("/bin", tool) || path === join("/bin", `${tool}.EXE`)),
+    list: path => path.endsWith("ms-playwright") ? browsers
+      : Object.keys(files).filter(file => file.startsWith(`${path}/`)).map(file => file.slice(path.length + 1)),
+    readFile(path) {
+      if (!Object.hasOwn(files, path)) throw Object.assign(new Error("absent"), { code: "ENOENT" });
+      return files[path];
+    },
   });
+  const DESKTOP_TOOLS = ["git", "uv", "Xvfb", "xvfb-run", "dbus-run-session", "xauth"];
 
   test("passes with Node, git and uv, and checks only the captures asked for", () => {
     const report = doctor([], system("linux", ["git", "uv"]));
@@ -430,12 +440,38 @@ describe("doctor", () => {
     assert.match(text, /missing {2}dbus-run-session: install with: sudo apt-get install dbus-daemon/);
     assert.match(text, /missing {2}xauth: install with: sudo apt-get install xauth/);
     assert.match(text, /missing {2}Playwright's Chromium: install with: pnpm exec playwright install --with-deps chromium/);
-    assert.equal(doctor(["desktop", "web"], system("linux", ["git", "uv", ...["Xvfb", "xvfb-run", "dbus-run-session", "xauth"]],
-      { browsers: ["chromium-1200"] })).ok, true);
+    assert.equal(doctor(["desktop", "web"], system("linux", DESKTOP_TOOLS, { browsers: ["chromium-1200"], files: LAVAPIPE })).ok, true);
     assert.equal(doctor(["desktop"], system("darwin", ["git", "uv"])).ok, true);
     assert.match(formatDoctor(doctor(["desktop"], system("win32", ["git", "uv"]))), /does not run on Windows yet \(SUB-155\)/);
     assert.match(formatDoctor(doctor(["ios"], system("linux", ["git", "uv"]))), /iOS capture needs macOS with Xcode/);
     assert.equal(doctor(["ios"], system("darwin", ["git", "uv", "xcrun", "xcodebuild"])).ok, true);
+  });
+
+  test("a Linux desktop capture needs a readable Vulkan driver manifest, and only that capture checks it", () => {
+    const absent = doctor(["desktop"], system("linux", DESKTOP_TOOLS));
+    assert.equal(absent.ok, false);
+    assert.match(formatDoctor(absent),
+      /missing {2}Vulkan driver manifest: install with: sudo apt-get install libvulkan1 mesa-vulkan-drivers/);
+    assert.equal(doctor(["desktop"], system("linux", DESKTOP_TOOLS, { files: LAVAPIPE })).ok, true);
+    // /etc and the XDG folders count, and a file that is not a driver manifest does not.
+    const etc = { "/etc/vulkan/icd.d/radeon_icd.json": LAVAPIPE["/usr/share/vulkan/icd.d/lvp_icd.aarch64.json"] };
+    assert.equal(doctor(["desktop"], system("linux", DESKTOP_TOOLS, { files: etc })).ok, true);
+    const user = { "/home/example/.local/share/vulkan/icd.d/own.json": etc["/etc/vulkan/icd.d/radeon_icd.json"] };
+    assert.equal(doctor(["desktop"], system("linux", DESKTOP_TOOLS, { files: user })).ok, true);
+    const broken = { "/usr/share/vulkan/icd.d/broken.json": "{ not json", "/usr/share/vulkan/icd.d/other.json": "{}" };
+    assert.equal(doctor(["desktop"], system("linux", DESKTOP_TOOLS, { files: broken })).ok, false);
+    // VK_DRIVER_FILES replaces the search, as it does for the Vulkan loader.
+    const override = { env: { VK_DRIVER_FILES: "/opt/example/icd.json" }, files: LAVAPIPE };
+    assert.equal(doctor(["desktop"], system("linux", DESKTOP_TOOLS, override)).ok, false);
+    assert.equal(doctor(["desktop"], system("linux", DESKTOP_TOOLS,
+      { env: { VK_ICD_FILENAMES: "/opt/example/icd.json" }, files: { "/opt/example/icd.json": etc["/etc/vulkan/icd.d/radeon_icd.json"] } })).ok, true);
+    // No capture, web, macOS and Windows are as before.
+    for (const report of [doctor([], system("linux", ["git", "uv"])), doctor(["web"], system("linux", ["git", "uv"], { browsers: ["chromium-1"] })),
+      doctor(["desktop"], system("darwin", ["git", "uv"]))]) {
+      assert.equal(report.ok, true);
+      assert.doesNotMatch(formatDoctor(report), /Vulkan/);
+    }
+    assert.doesNotMatch(formatDoctor(doctor(["desktop"], system("win32", ["git", "uv"]))), /Vulkan/);
   });
 
   test("exits non-zero while something is missing and refuses an unknown capture", async () => {

@@ -60,9 +60,15 @@ evidence doctor --capture web --capture ios
 ```
 
 It checks Node.js 22 or later, git and uv, and for each capture that
-operating system's prerequisites: `Xvfb`, `xvfb-run`, `dbus-run-session`
-and `xauth` for desktop captures on Linux, Playwright's Chromium for web
-captures, and Xcode for iOS captures. For each missing tool it prints the
+operating system's prerequisites: `Xvfb`, `xvfb-run`, `dbus-run-session`,
+`xauth` and a Vulkan driver manifest for desktop captures on Linux,
+Playwright's Chromium for web captures, and Xcode for iOS captures. The
+Vulkan check finds a driver's JSON manifest where the Vulkan loader looks
+(`/usr/share/vulkan/icd.d`, `/etc/vulkan/icd.d`, the XDG folders, or
+`VK_DRIVER_FILES`); it cannot tell whether the driver works, so a capture
+can still fail to start its renderer. On Debian and Ubuntu the advice is
+`sudo apt-get install libvulkan1 mesa-vulkan-drivers`, whose lavapipe
+driver gives software Vulkan without a GPU. For each missing tool it prints the
 exact install command for this operating system, such as `brew install uv`
 on macOS, `curl -LsSf https://astral.sh/uv/install.sh | sh` on Linux or
 `winget install astral-sh.uv` on Windows. It exits non-zero while anything
