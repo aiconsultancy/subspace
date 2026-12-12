@@ -62,16 +62,15 @@ const preload = 'data:text/javascript;base64,' + Buffer.from('await (' + async f
       return request(actual, options, callback);
     };
   }
-  if (process.env.FIXTURE_STALE_SOCKET) {
-    let remainingFailures = Number(process.env.FIXTURE_STALE_SOCKET_FAILURES);
+  if (process.env.FIXTURE_DROPPED_MCP) {
+    let remainingFailures = 1;
     https.request = (url, options, callback) => {
       if (url.pathname === '/mcp' && remainingFailures-- > 0) {
         const request = new EventEmitter();
-        request.reusedSocket = true;
         request.end = () => queueMicrotask(() => request.emit('error', new Error('Socket closed')));
         return request;
       }
-      return http.request(new URL(url.pathname, process.env.FIXTURE_STALE_SOCKET), { ...options, agent: false }, callback);
+      return http.request(new URL(url.pathname, process.env.FIXTURE_DROPPED_MCP), { ...options, agent: false }, callback);
     };
   }
   child.spawnSync = (file, args, options) => {
@@ -765,16 +764,14 @@ test('the bridge keeps the initialised MCP session for notifications, tool listi
     [undefined, sessionId, sessionId, sessionId, undefined]);
 });
 
-test('a request on a stale pooled connection retries once before any response', async t => {
+test('a failed MCP request is reported and never sent again', async t => {
   const f = fixture(t);
   const base = await api(t, [dev]);
   const args = ['--api-url', 'https://api.example.com', '--sign-in', 'dev', '--mcp-stdio'];
-  const input = lines(rpc(1));
-  const env = { FIXTURE_STALE_SOCKET: base.url, FIXTURE_STALE_SOCKET_FAILURES: '1' };
-  const [retried] = readLines(success(await run(f, args, { input, env })));
-  assert.deepEqual(retried.result, {});
-  const [failed] = readLines(success(await run(f, args, { input, env: { ...env, FIXTURE_STALE_SOCKET_FAILURES: '2' } })));
+  const input = lines(rpc(1), rpc(2));
+  const [failed, next] = readLines(success(await run(f, args, { input, env: { FIXTURE_DROPPED_MCP: base.url } })));
   assert.match(failed.error.message, /MCP request failed/);
+  assert.deepEqual(next.result, {});
   assert.equal(base.requests.filter(entry => entry.path === '/mcp').length, 1);
 });
 

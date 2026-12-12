@@ -39,7 +39,9 @@ const scriptPath = fileURLToPath(import.meta.url);
 const notSetUp = 'Subspace is not set up on this computer yet. Use the subspace-setup skill: it asks for your Subspace API address and connects this agent.';
 const routeFailure = "Subspace MCP request failed. Check this computer's route to the Subspace API.";
 const runFile = promisify(execFile);
-const hostedAgent = new HttpsAgent({ proxyEnv: process.env, keepAlive: true, timeout: 5000 });
+// A new connection for each request, as the Python helper made: a pooled one can be dead after the
+// computer sleeps, and a request that may have reached the API must not be sent again.
+const hostedAgent = new HttpsAgent({ proxyEnv: process.env });
 
 if (['linux', 'win32'].includes(process.platform) && tls.getCACertificates && tls.setDefaultCACertificates) {
   tls.setDefaultCACertificates([...tls.getCACertificates('default'), ...tls.getCACertificates('system')]);
@@ -121,20 +123,7 @@ async function request(url, { method = 'GET', headers = {}, body, redirects = fa
     const send = secure ? httpsRequest : httpRequest;
     const agent = loopback(address.hostname) ? false : secure ? hostedAgent : undefined;
     const response = await new Promise((fulfil, reject) => {
-      const attempt = retry => {
-        let received = false;
-        const connection = send(address, { method, headers, signal, agent }, incoming => {
-          received = true;
-          fulfil(incoming);
-        });
-        connection.on('error', error => {
-          if (received) return;
-          if (retry && connection.reusedSocket && !signal.aborted) attempt(false);
-          else reject(error);
-        });
-        connection.end(body);
-      };
-      attempt(true);
+      send(address, { method, headers, signal, agent }, fulfil).on('error', reject).end(body);
     });
     const status = response.statusCode;
     if (!redirects || ![301, 302, 303, 307, 308].includes(status) || !response.headers.location) {
