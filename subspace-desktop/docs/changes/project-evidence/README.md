@@ -83,7 +83,7 @@ Layout and UI
 - [x] The project reading column keeps the shared text edge and width.
       The existing pane and dock strips provide the shared hairlines.
 - [x] Top navigator and inspector choices follow the existing Projects docks.
-- [ ] Twilight Two captures against the shell anatomy are tracked under Captures.
+- [x] Twilight Two captures against the shell anatomy are recorded under Captures.
 - [x] The Projects workspace composes the filtered groups and inspector.
       It uses existing menu, row, thumbnail and feedback components.
 - [x] Filters and Refresh stay accessible through toolbar overflow. The status
@@ -138,9 +138,30 @@ Links, logging and diagnostics
 Testing and evidence
 
 - [x] Headless coverage exercises the page, refresh and cross-Space navigation.
-- [ ] Visual verification is tracked under Captures.
+- [x] Visual verification is recorded under Captures.
 
 ## Captures
 
-TODO(captures) — Add Twilight Two before and after captures for the project
-page, narrow layout and older API. Include the Capn cards in the pull request.
+Captured on macOS with `make capture` in Twilight Two against the loopback
+fixture, with the Subspace fixture project selected. The page is new, so there
+are no before captures. `CAPTURE_NO_EVIDENCE=1` removes the fixture's issue
+and project evidence routes for the older-API capture.
+
+- The Project evidence page at 1440 x 900.
+  [After](evidence/project-after.png) · [Card](evidence/card-project.png)
+- A 960-point window with both docks shown.
+  [After](evidence/narrow-after.png) · [Card](evidence/card-narrow.png)
+- Against an API without project evidence.
+  [After](evidence/older-api-after.png) · [Card](evidence/card-older-api.png)
+
+```sh
+export CAPTURE_THEME="Twilight Two"
+CAPTURE_STATE='{"app.dashboard":"projects","app.window":"[40,40,1440,900]"}' \
+  make capture OUT=dist/capture STEPS='wait:8000;click:751,55;wait:5000;shot:project'
+CAPTURE_STATE='{"app.dashboard":"projects","app.window":"[40,40,960,900]"}' \
+  make capture OUT=dist/capture \
+  STEPS='wait:8000;click:427,56;wait:1500;click:491,164;wait:5000;shot:narrow'
+CAPTURE_NO_EVIDENCE=1 \
+  CAPTURE_STATE='{"app.dashboard":"projects","app.window":"[40,40,1440,900]"}' \
+  make capture OUT=dist/capture STEPS='wait:8000;shot:older'
+```
