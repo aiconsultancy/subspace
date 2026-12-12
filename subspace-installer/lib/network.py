@@ -81,23 +81,25 @@ def web_rules(uid, dns, allowed):
 
 
 def rules(ports, admins, model_clients, view_user, *, officers=(), dns=(), allowed=(), clients={},
-          loopback_sites={}, history_reader=None, web_uid=None, web_allowed=()):
+          loopback_sites={}, history_reader=None, web_uid=None, web_allowed=(), engine_clients={}):
     """Match local client socket owners, independently of the listener UID. clients maps a service to further
     UIDs that may connect to it, such as the captains to previews and the web server to the services its sites
     name. loopback_sites maps a loopback site listener, (address, port), to the overlay node UIDs that alone, with
     root and the operators, may connect to it. web_uid is the web server's UID, whose own connections to this host
-    and its containers go only to web_allowed and the resolvers (web_rules)."""
+    and its containers go only to web_allowed and the resolvers (web_rules). engine_clients maps each engine port
+    to the UIDs that may connect to it alongside root."""
     admin_ids = {0, *admins}
     listeners = ", ".join(str(port) for port in sorted(ports.values()))
-    output = []
     service_clients = {"proxy": set(model_clients), "agentsview": {view_user}, "agentsview-history": set(officers)}
     for service, uids in clients.items():
         service_clients.setdefault(service, set()).update(uids)
     if history_reader is not None:
         # AgentsView opens a connection to its own listener to finish startup.
         service_clients["agentsview-history"].add(history_reader)
-    for service, port in ports.items():
-        users = admin_ids | service_clients.get(service, set())
+    port_clients = [(port, admin_ids | service_clients.get(service, set())) for service, port in ports.items()]
+    port_clients.extend((port, {0, *uids}) for port, uids in engine_clients.items())
+    output = []
+    for port, users in port_clients:
         ids = ", ".join(str(uid) for uid in sorted(users))
         output.append(f'        oifname "lo" tcp dport {port} meta skuid != {{ {ids} }} reject with tcp reset')
     # Scoped to the listener's own address, so another site's port of the same number keeps its own rule.

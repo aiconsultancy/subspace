@@ -459,6 +459,47 @@ class FleetPolicyTests(unittest.TestCase):
         self.assertIn('oifname "lo" tcp dport 8317 meta skuid != { 0, 701, 702, 1700 } reject', result)
         self.assertIn('iifname != "lo" tcp dport { 8070, 8080, 8317 } reject', result)
 
+    def test_engine_firewall_follows_active_allocations_and_officer_code_routes(self):
+        config = example_config()
+        config["operatorUsers"] = ["operator"]
+        config["officerCode"] = OfficerCodeTests.options
+        cfg = validate(config, officer_secrets(), check_files=False)
+        uids = {"operator": 1700, runtime.VIEW: 701, "ss-atlas": 702, "ss-ouzel": 703,
+                runtime.GATEWAY: 704, runtime.web.USER: 705}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "identity").mkdir()
+            saved = root / runtime.ENGINE_PORTS
+            firewall = root / "firewall.nft"
+            with patch.object(runtime, "STATE", root), patch.object(runtime, "ETC", root), \
+                    patch.object(runtime, "SYSTEMD", root), \
+                    patch.object(runtime, "write", side_effect=lambda path, content, *_: path.write_text(content)), \
+                    patch.object(runtime.pwd, "getpwnam", side_effect=lambda user: SimpleNamespace(pw_uid=uids[user])), \
+                    patch.object(runtime.network, "resolvers", return_value=[]), \
+                    patch.object(runtime.network, "destinations", side_effect=lambda host, port: {
+                        (ip_address("127.0.0.1" if host == "127.0.0.1" else "192.0.2.1"), port, None)}):
+                saved.write_text(runtime.json_text({"atlas": 4101, "ouzel": 4102, "retired": 4104}))
+                runtime.render_firewall(cfg, runtime.allocate_ports(cfg))
+                initial = firewall.read_text()
+                # The web server still serves an operator site after OfficerCode is disabled.
+                cfg = {**cfg, "officerCode": None, "sites": [{"upstream": "dashboard", "target": 8070}]}
+                saved.write_text(runtime.json_text({"atlas": 4103, "ouzel": 4102, "retired": 4104}))
+                runtime.render_firewall(cfg, runtime.allocate_ports(cfg))
+                updated = firewall.read_text()
+                self.assertEqual(json.loads(saved.read_text())["retired"], 4104)
+                saved.write_text(runtime.json_text({"atlas": 4103, "ouzel": 4103}))
+                with self.assertRaisesRegex(Invalid, "OpenCode engines need distinct ports"):
+                    runtime.allocate_ports(cfg)
+        self.assertIn('oifname "lo" tcp dport 4101 meta skuid != { 0, 702, 704, 705 } reject with tcp reset', initial)
+        self.assertIn('oifname "lo" tcp dport 4102 meta skuid != { 0, 703, 704, 705 } reject with tcp reset', initial)
+        self.assertIn("ip daddr 127.0.0.1 tcp dport 4101 return", initial)
+        self.assertIn('oifname "lo" tcp dport 4103 meta skuid != { 0, 702, 704 } reject with tcp reset', updated)
+        self.assertIn('oifname "lo" tcp dport 4102 meta skuid != { 0, 703, 704 } reject with tcp reset', updated)
+        self.assertIn("web_destinations", updated)
+        self.assertNotIn("4101", updated)
+        self.assertNotIn("4104", initial)
+        self.assertNotIn("4104", updated)
+
     def test_firewall_applies_private_egress_only_to_officers_before_dnat(self):
         result = rules({"dashboard": 8070}, [1700], [701, 702, 900], 703,
                        officers=[701, 702], dns={ip_address("10.0.0.53")},

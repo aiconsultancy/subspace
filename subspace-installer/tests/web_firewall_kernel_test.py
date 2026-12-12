@@ -1,4 +1,4 @@
-"""The web server's firewall rules in the kernel, with the pinned Caddy (CADDY) and real nftables.
+"""Web server and engine firewall rules in the kernel, with Caddy (CADDY) and real nftables.
 
 It creates a bridge and a network namespace and runs as unused numeric UIDs (no accounts), so it runs only where
 SUBSPACE_KERNEL_TEST=1 says the host is disposable (a privileged container; smoke-container.sh runs it when nftables
@@ -9,6 +9,7 @@ works there), and always in a private network namespace of its own, whose nftabl
          SUBSPACE_KERNEL_TEST=1 CADDY=/caddy python3 /src/subspace-installer/tests/web_firewall_kernel_test.py'
 """
 
+from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import ip_address
 import os
@@ -177,6 +178,32 @@ http://127.0.0.1:{LISTENER} {{
         self.assertEqual(as_user(WEB, DATAGRAM, RESOLVER, 53).returncode, 0)
         self.assertNotEqual(as_user(WEB, DATAGRAM, "127.0.0.1", UDP).returncode, 0)
         self.assertEqual(as_user(CLIENT, DATAGRAM, "127.0.0.1", UDP).returncode, 0)
+
+    def test_engine_ports_refuse_other_officers_on_ipv4_and_ipv6_after_reload(self):
+        first, second, gateway, viewer = 64503, 64504, 64505, 64506
+        old_port, second_port, new_port = 24001, 24002, 24003
+        families = [("127.0.0.1", socket.AF_INET), ("::1", socket.AF_INET6)]
+        with ExitStack() as listeners:
+            for host, family in families:
+                for port in (old_port, second_port, new_port):
+                    listeners.enter_context(socket.create_server((host, port), family=family))
+
+            for first_port in (old_port, new_port):
+                engines = {first_port: {first, gateway, WEB}, second_port: {second, gateway}}
+                rules = network.rules({"dashboard": 8070}, {CLIENT}, set(), viewer, engine_clients=engines)
+                subprocess.run(["nft", "-f", "-"], input=rules, text=True, check=True)
+                for host, _ in families:
+                    for port, allowed in engines.items():
+                        for uid in (ROOT, first, second, gateway, WEB, CLIENT, viewer):
+                            with self.subTest(host=host, port=port, uid=uid):
+                                result = as_user(uid, CONNECT, host, port)
+                                if uid in allowed or uid == ROOT:
+                                    self.assertEqual(result.returncode, 0, result.stderr)
+                                else:
+                                    self.assertIn("ConnectionRefusedError", result.stderr)
+                    unguarded = new_port if first_port == old_port else old_port
+                    result = as_user(second, CONNECT, host, unguarded)
+                    self.assertEqual(result.returncode, 0, result.stderr)
 
 
 if __name__ == "__main__":
