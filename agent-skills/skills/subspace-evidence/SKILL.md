@@ -1,0 +1,173 @@
+---
+name: subspace-evidence
+description: Record evidence for a change from start to finish - check the capture tools first, take fixture-only screenshots of the desktop app, web app or iOS app, make Capn review cards, embed them in the pull request at commit-pinned URLs, and put the same cards on the Subspace issue as its single evidence entry for that pull request with the subspace_evidence.mjs helper. Use before raising or updating a pull request with visual changes, when asked for screenshots, Capn cards or evidence, or before completing an issue that needs evidence.
+---
+
+# Subspace evidence
+
+This skill covers the whole path in one place:
+
+1. check the tools with the helper's preflight;
+2. take fixture captures;
+3. make Capn cards;
+4. embed them in the pull request at commit-pinned URLs;
+5. post the same cards as the issue's single evidence entry for that pull
+   request.
+
+The tracker skill's Evidence part says what evidence is and the rule of one
+set of evidence; this skill is how to produce it.
+
+## The helper
+
+`subspace_evidence.mjs` runs on Node.js 22 or later and signs in as the
+person, like the other Subspace helpers. Run the copy that fits:
+
+- **Subspace plugin**: `node "<plugin>/bin/subspace_evidence.mjs" …`, where
+  `<plugin>` is two folders above this skill's folder (this file is
+  `<plugin>/skills/subspace-evidence/SKILL.md`); in Claude Code it is
+  `${CLAUDE_PLUGIN_ROOT}`.
+- **Skills installer**: `node ~/.subspace/bin/subspace_evidence.mjs …`
+  (`node "$HOME\.subspace\bin\subspace_evidence.mjs" …` in PowerShell).
+- **Deployment repository** (one with `agent-kit/agent.json`):
+  `node agent-kit/bin/subspace_evidence.mjs --config agent-kit/agent.json …`
+  from its root.
+
+Below, `evidence` stands for that command. A fleet's own agents have no
+helper: they follow the tracker skill's Evidence part for the fleet route.
+
+## Rules
+
+- **Fixture data only.** Never capture real hosts, people, accounts, tokens
+  or customer data. Check every capture and card before it leaves this
+  computer.
+- **No silent installs.** The preflight prints install commands; it never
+  runs them. Ask the person before running any install command, and run
+  only the ones they agree to.
+- **One set of evidence.** The pull request and its issue show the same
+  cards. Each pull request has one evidence entry on its issue, updated in
+  place when the head moves. Never attach the files to the issue's
+  attachments or images as well, or paste them into a comment or the
+  description.
+
+## 1. Preflight
+
+Run the preflight, `subspace_evidence.mjs doctor`, before anything else,
+naming each capture you are about to take:
+
+```sh
+evidence doctor --capture desktop
+evidence doctor --capture web --capture ios
+```
+
+It checks Node.js 22 or later, git and uv, and for each capture that
+operating system's prerequisites: `Xvfb`, `xvfb-run`, `dbus-run-session`
+and `xauth` for desktop captures on Linux, Playwright's Chromium for web
+captures, and Xcode for iOS captures. For each missing tool it prints the
+exact install command for this operating system, such as `brew install uv`
+on macOS, `curl -LsSf https://astral.sh/uv/install.sh | sh` on Linux or
+`winget install astral-sh.uv` on Windows. It exits non-zero while anything
+required is missing. Show the person what is missing and the commands,
+ask, and run `doctor` again after any install.
+
+Captures run on macOS and Linux. Desktop capture does not run on Windows
+yet (SUB-155), and iOS capture needs macOS: say so rather than working
+round it. Capn and the helper run on Windows too.
+
+## 2. Take fixture captures
+
+In the Subspace repository each app has a fixture-only capture. In another
+repository, use its own fixture capture and keep the same rules.
+
+- **Desktop app**: from `subspace-desktop/`, run `make capture` (which runs
+  `scripts/capture.sh`), for example
+  `make capture OUT=dist/capture STEPS='wait:5000;shot:main'`. It starts the
+  app with fictional accounts against loopback fixture APIs; on Linux it
+  uses a private Xvfb display and D-Bus session. Follow
+  `subspace-desktop/docs/capture.md` and the desktop's UI change evidence
+  rules for states, themes and sizes.
+- **Web app**: from `subspace-web/`, start mock mode with
+  `mise run dev:mock`, which serves the API from the browser with sample
+  data, then capture with Playwright, for example
+  `pnpm exec playwright screenshot --full-page 'http://localhost:5173/?as=contributor' after.png`.
+  Never point a capture at a real API.
+- **iOS app**: on macOS, from `subspace-ios/`, run
+  `make capture OUT=../docs/changes/<slug>/evidence/after`. It captures the
+  iPhone and iPad with fixture data; follow `subspace-ios/docs/capture.md`.
+
+Capture before and after for a change to an existing screen, in the same
+theme and size.
+
+## 3. Make Capn cards
+
+Capn turns a capture, or a before-and-after pair, into one review card.
+It runs offline. From the repository root:
+
+```sh
+uv run tools/capn/capn.py docs/changes/<slug>/evidence/review.json docs/changes/<slug>/evidence/review.png
+```
+
+Follow `tools/capn/README.md` for the spec: a plain comparison first, and
+callouts only when the change is hard to see. A spec can also name the
+evidence it belongs to with the optional `issue`, `pullRequest` and
+`commit` keys, which Capn ignores and the helper reads. Keep the spec
+beside the card so it can be made again, and open the card at the size it
+will appear in the pull request.
+
+## 4. Embed them in the pull request
+
+Commit the cards, their specs and source captures with the change. In the
+pull request, embed each card under **Screenshots** and link its source
+captures, at URLs pinned to the full commit SHA, never to a branch:
+
+```text
+https://github.com/<owner>/<repo>/blob/<full commit sha>/docs/changes/<slug>/evidence/review.png?raw=true
+```
+
+## 5. Post the same cards as the issue's evidence
+
+Put exactly the cards the pull request embeds on its issue, with the pull
+request URL, its head commit and the checks you ran:
+
+```sh
+evidence add --issue NAV-12 --pr https://github.com/example/app/pull/7 \
+  --commit <head sha> --spec docs/changes/<slug>/evidence/review.json \
+  --note-file checks.md --image docs/changes/<slug>/evidence/review.png
+evidence list --issue NAV-12
+```
+
+- `--spec` fills the title from the spec's `title` and the note from its
+  `description`, and `issue`, `pullRequest` and `commit` from the optional
+  keys; a flag overrides the spec. Give `--title`, `--note` or
+  `--note-file`, `--pr` and `--commit` directly without a spec. Repeat
+  `--image` for each card.
+- Start the note with the on-behalf marker from the tracker skill, then
+  the checks and their results.
+- **One entry per pull request.** With `--pr`, `add` updates the issue's
+  live entry for that pull request in place: it replaces the title, note
+  and commit, keeps the images that are unchanged, uploads new ones and
+  removes the ones this run leaves out, so the entry holds exactly what the
+  pull request shows. A note or commit the run leaves out is cleared. Run
+  it again whenever the head moves or the captures change. It prints
+  whether it added, updated or left the entry unchanged.
+- **Work with no pull request** gets one entry: run `add` without `--pr`
+  and with the same title and commit to bring it up to date.
+- The helper checks every image first (PNG, JPEG, GIF or WebP, at most
+  10 MiB and 4,096 px on a side; at most 12 on an entry) and uploads only
+  to the entry's own routes, never the issue's images or attachments.
+- **When it fails** it says why and exits non-zero. A refused upload to a
+  new entry removes the entry it had just added; on an update the old
+  images and text stay until the new images are in, and it removes the
+  ones it uploaded. If the API's answer was lost (exit status 3), nothing
+  is undone: run the same command again, which sends the same retry keys
+  and finishes without a second copy. Never fall back to attaching the
+  files or pasting them anywhere.
+- If it reports more than one entry for the same pull request, ask the
+  person which to keep rather than adding another.
+
+## Make a repository require it
+
+A repository can require this workflow with one line in its `AGENTS.md`:
+
+```text
+Before raising a PR with visual changes, run the subspace-evidence skill's preflight and follow the skill.
+```

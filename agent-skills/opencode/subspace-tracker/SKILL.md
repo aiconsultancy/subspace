@@ -54,12 +54,29 @@ why:
 Do not reach the tracker another way in its place, such as `curl` with the
 helper's token: this skill's rules are written for the MCP tools.
 
+Local files are the one exception: the evidence helper is the supported way
+to put a screenshot or Capn card on an issue as evidence (see Evidence
+below). It signs in as the token helper does:
+
+```sh
+node ~/.subspace/bin/subspace_evidence.mjs list --issue NAV-12
+node ~/.subspace/bin/subspace_evidence.mjs add --issue NAV-12 --pr https://github.com/example/app/pull/7 \
+  --commit <head sha> --title "Settings shows the new fleet picker" \
+  --note-file note.md --image review.png
+```
+
+In a deployment repository run its copy with its settings,
+`node agent-kit/bin/subspace_evidence.mjs --config agent-kit/agent.json …`.
+On Windows run `node "$HOME\.subspace\bin\subspace_evidence.mjs" …` in
+PowerShell.
+
 **A fleet agent** (a rear admiral or captain on a fleet VM, and the crew
 on a captain's server) uses the fleet installer's MCP registration. It
 connects to the API's agent listener on the VM's loopback
 (`http://127.0.0.1:3001/mcp` by default) and sends
 `X-Subspace-Agent: <your IRC account>`. The listener serves registered
-agents and has no sign-in or administrator route.
+agents and has no sign-in or administrator route. A fleet agent has no
+evidence helper: it adds evidence through the chat upload route in Evidence.
 
 <!-- shared:start -->
 ## Who you are in the tracker
@@ -593,6 +610,7 @@ a person, and its rules for decisions that need a person are unchanged.
   `subspace_attach_chat_upload(issue, reference)` with its existing UPL
   reference. This attaches the original file and returns its media UUID.
   Use the issue's authenticated multipart upload for a private local file.
+  Neither is for evidence: see Evidence below.
 - **Find or share issue files**: When available, use
   `subspace_list_attachments` to find a media UUID and `subspace_view_image`
   to inspect an issue image or chat upload. On a request to attach an issue
@@ -608,6 +626,47 @@ a person, and its rules for decisions that need a person are unchanged.
   with no project needed; the reference never grants access on its own. Upload with
   `subspace_create_project_attachment` only when asked. Viewers cannot upload
   or delete.
+
+## Evidence
+
+Evidence shows that an issue's work was done right: a short entry with a
+title, a note, the pull request and commit, and the screenshots or Capn
+cards a reviewer looks at. It is a part of the issue of its own. **Evidence
+is not an attachment**: a screenshot that proves the work goes on as
+evidence, never through `subspace_attach_chat_upload` or the issue's
+attachment upload.
+
+- **Good evidence** uses fixture data only, never real hosts, people,
+  tokens or customer data. It shows the change itself, names the commit it
+  was taken from and lists the checks that were run, with their results.
+- **Add it before the issue is completed**, and keep it current while the
+  pull request changes.
+- **One set of evidence.** Each pull request has one entry on each issue
+  it delivers. The entry holds the pull request URL, its head commit, the
+  same Capn cards or screenshots the pull request embeds and the checks
+  that were run: the pull request's own evidence, not a second set. Before
+  adding, list the issue's evidence. If a live entry for the same pull
+  request exists, edit it instead of adding another: update the commit and
+  note, add the new or changed images and remove the images that no longer
+  apply. Work with no pull request gets one entry, which you edit in the
+  same way. Never attach the same files to the issue's attachments or
+  images as well, or paste them into a comment or the description.
+- **Tools.** The `subspace` server's issue-evidence tools list an issue's
+  evidence, add an entry, edit it and add or remove its images, where the
+  server offers them. Find them in `tools/list` and take their names and
+  inputs from there.
+- **Local files.** A person's local agent uploads PNG, JPEG, GIF or WebP
+  files with the `subspace_evidence.mjs` helper, the supported way to put a
+  local file on an issue as evidence (Connecting shows how to run it here).
+  `add` with `--pr` updates the entry for that pull request in place, or
+  adds it when there is none; `list` shows the issue's entries. For the
+  whole path, from fixture captures and Capn cards to the pull request and
+  its entry, use the `subspace-evidence` skill.
+- **Fleet agents** stage the file as a chat upload and pass its `UPL-…`
+  reference in the add tool's `uploads`, or the edit tool's `addUploads`.
+- **The note** starts with the on-behalf marker when you are a person's
+  local agent, as every text you write does. A fleet agent writes as
+  itself.
 
 ## Fleets and IRC
 

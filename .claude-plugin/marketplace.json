@@ -1,7 +1,7 @@
 {
   "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
   "name": "subspace",
-  "description": "The Subspace plugin for Claude Code: the tracker's MCP server and the tracker, IRC and setup skills.",
+  "description": "The Subspace plugin for Claude Code: the tracker's MCP server and the tracker, IRC, evidence and setup skills.",
   "owner": {
     "name": "The Subspace Authors",
     "url": "https://github.com/aiconsultancy/subspace"
