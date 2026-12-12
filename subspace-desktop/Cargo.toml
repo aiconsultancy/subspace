@@ -19,7 +19,7 @@ markdown = { path = "../subspace-framework/vendor/markdown" }
 nsh-platform-gpui = { path = "vendor/nsh-platform-gpui" }
 
 [workspace.package]
-version = "0.15.0"
+version = "0.16.0"
 publish = false
 edition = "2024"
 rust-version = "1.100.0"
