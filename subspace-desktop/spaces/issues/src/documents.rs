@@ -100,7 +100,7 @@ impl Issues {
 
     pub(crate) fn follow_document_url(&mut self, url: &str, cx: &mut Context<Self>) -> bool {
         let Some(link) = DocumentLink::from_url(url) else {
-            return self.open_issue_link(url, cx);
+            return false;
         };
         if self.editor.is_none() && !self.inline_navigation_blocked(cx) {
             let origin = self

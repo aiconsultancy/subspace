@@ -2,21 +2,27 @@ use gpui_kit::{TestAppContext, test::TestWindowExt as _};
 
 use super::{has, json, offline_with, opened, render, settle_board};
 
-#[gpui_kit::test]
-fn a_project_access_change_closes_the_document_reader(cx: &mut TestAppContext) {
-    let fixture = offline_with(|request| {
+/// One issue document whose latest revision is `latest`, with revision 5
+/// readable as `content`.
+fn guide(latest: u32, content: &'static str) -> super::Offline {
+    offline_with(move |request| {
         let value = match request.path.as_str() {
             "/api/v1/issues/1/documents" => json!({
                 "items":[{"id":"document-1","reference":"SUB-DOC-1","title":"Sample guide",
-                    "revision":5,"type":"spec","archived":false}],"nextCursor":null
+                    "revision":latest,"type":"spec","archived":false}],"nextCursor":null
             }),
             "/api/v1/documents/SUB-DOC-1/revisions/5" => json!({
-                "title":"Sample guide","content":"## Sample content","number":5
+                "title":"Sample guide","content":content,"number":5
             }),
             _ => return None,
         };
         Some((200, value.to_string()))
-    });
+    })
+}
+
+#[gpui_kit::test]
+fn a_project_access_change_closes_the_document_reader(cx: &mut TestAppContext) {
+    let fixture = guide(5, "## Sample content");
     let (board, cx) = opened(&fixture, cx);
     settle_board(&board, cx, |board| board.issue_view.documents.has_rows());
     board.update(cx, |board, cx| {
@@ -37,19 +43,7 @@ fn a_project_access_change_closes_the_document_reader(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn issue_documents_are_visible_and_a_pinned_link_reads_the_saved_revision(cx: &mut TestAppContext) {
-    let fixture = offline_with(|request| {
-        let value = match request.path.as_str() {
-            "/api/v1/issues/1/documents" => json!({
-                "items":[{"id":"document-1","reference":"SUB-DOC-1","title":"Sample guide",
-                    "revision":7,"type":"spec","archived":false}],"nextCursor":null
-            }),
-            "/api/v1/documents/SUB-DOC-1/revisions/5" => json!({
-                "title":"Sample guide","content":"## Historical content","number":5
-            }),
-            _ => return None,
-        };
-        Some((200, value.to_string()))
-    });
+    let fixture = guide(7, "## Historical content");
     let (board, cx) = opened(&fixture, cx);
     let read = |path: &str| {
         fixture
@@ -120,4 +114,23 @@ fn a_pinned_revision_offers_only_its_own_issue_screenshots(cx: &mut TestAppConte
         cx,
         "design-screenshot-open:00000000-0000-4000-8000-000000000002"
     ));
+}
+
+#[gpui_kit::test]
+fn a_tracker_link_in_the_document_reader_leaves_the_open_issue(cx: &mut TestAppContext) {
+    let fixture = guide(5, "## Sample content");
+    let tracker = format!(
+        "{}/api/v1/issues/SUB-2?profile=subspace-api",
+        fixture.mock.base_url()
+    );
+    let (board, cx) = opened(&fixture, cx);
+    settle_board(&board, cx, |board| board.issue_view.documents.has_rows());
+    board.update(cx, |board, cx| {
+        assert!(board.follow_document_url("subspace-document:SUB-DOC-1/5", cx));
+        // Only evidence notes open tracker links in place; the reader would
+        // otherwise cover the issue it opened.
+        assert!(!board.follow_document_url(&tracker, cx));
+    });
+    render(cx);
+    assert!(has(cx, "document-reader"));
 }

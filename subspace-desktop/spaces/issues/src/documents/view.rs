@@ -28,9 +28,22 @@ pub(crate) fn markdown_with_tiles(
     let tiles = previews::row(&id, links, move |link, _, cx| {
         _ = owner.update(cx, |this, cx| this.follow_document_url(&link.url(), cx));
     });
-    (issue_markdown(id, source, cx), tiles)
+    (rich(id, source, cx), tiles)
 }
 
+/// Markdown that follows document links and refuses unsafe and search links.
+fn rich(id: String, source: impl Into<SharedString>, cx: &Context<Issues>) -> RichText {
+    let owner = cx.weak_entity();
+    rich_text_prepared(id, source, move |url, _, cx| {
+        owner
+            .update(cx, |this, cx| this.follow_document_url(url, cx))
+            .unwrap_or(false)
+            || refused(url)
+    })
+}
+
+/// Markdown for an evidence note, which also opens tracker links in place:
+/// the issue page shows it, so no reader covers the issue that opens.
 pub(crate) fn issue_markdown(
     id: String,
     source: impl Into<SharedString>,
@@ -39,11 +52,16 @@ pub(crate) fn issue_markdown(
     let owner = cx.weak_entity();
     rich_text_prepared(id, source, move |url, _, cx| {
         owner
-            .update(cx, |this, cx| this.follow_document_url(url, cx))
+            .update(cx, |this, cx| {
+                this.follow_document_url(url, cx) || this.open_issue_link(url, cx)
+            })
             .unwrap_or(false)
-            || safe_url(url).is_none()
-            || url.starts_with("subspace-search:")
+            || refused(url)
     })
+}
+
+fn refused(url: &str) -> bool {
+    safe_url(url).is_none() || url.starts_with("subspace-search:")
 }
 
 pub(crate) fn section(
@@ -174,8 +192,7 @@ fn document_markdown(
         content,
         &subspace_issues_core::markdown::Options::new(&media, &[]),
     );
-    let body =
-        issue_markdown("document-content".into(), link_markdown(&source), cx).chat(MenuChat::Off);
+    let body = rich("document-content".into(), link_markdown(&source), cx).chat(MenuChat::Off);
     crate::media::plugin::document(body, &cx.weak_entity())
 }
 
