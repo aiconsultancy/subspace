@@ -153,7 +153,8 @@ new session.
 In Claude Code the plugin has two optional settings, which you can give at
 install (`--config api_url=https://subspace.example.com`) or later with
 `/plugin configure subspace@subspace`. With `api_url` blank, the plugin's
-server uses the address the setup saved; with it set, it uses that address.
+server uses the address the setup saved, or the fleet the skills installer
+set up; with it set, it uses that address.
 `sign_in` (`auto`, `pairing`, `workos`, `entra` or `dev`) picks a method
 instead of the API's choice.
 
@@ -167,9 +168,9 @@ The skills installer knows about the plugin. For Claude Code with the
 plugin, it leaves the skills and the MCP server to the plugin; for Codex
 with the plugin, it leaves the skills to the plugin and registers the
 server with `codex mcp`. Either way it removes the copies it made before,
-so no skill appears twice. A `subspace` server added to Claude Code some
-other way still runs beside the plugin's, so every tool appears twice:
-remove it with `claude mcp remove --scope user subspace`.
+so no skill appears twice. A `subspace` server added to Claude Code at
+another scope still runs beside the plugin's, so every tool appears twice:
+remove it with `claude mcp remove subspace` at its scope.
 
 The setup also copies the helpers to `~/.subspace/bin/`, where the IRC
 skill runs them. Codex refreshes the marketplace from GitHub when a session

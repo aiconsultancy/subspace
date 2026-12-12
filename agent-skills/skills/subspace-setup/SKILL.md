@@ -83,10 +83,10 @@ not in this plugin.
    leaves the skills, and in Claude Code the MCP server too, to the plugin,
    and saves which fleet to use and the person's name, which the plugin's
    server reads. In Codex it registers the server with `codex mcp`.
-   `INSTALL.md` says when this computer also needs step 3's `--setup`
-   first, such as for a hosted API.
+   `INSTALL.md` says when this computer also needs the `--setup` from
+   "Sign in and save the settings" first, such as for a hosted API.
 4. **Then connect.** When the installer and the steps `INSTALL.md` lists
-   after it are done, go to step 4.
+   after it are done, go to "Connect the client".
 
 ## 3. Sign in and save the settings
 

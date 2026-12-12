@@ -1,6 +1,6 @@
 {
   "name": "subspace",
-  "description": "The Subspace issue tracker and your fleet's IRC for your local agent: the tracker's MCP server with its cards, the tracker and IRC skills, and a setup skill that connects this computer to your Subspace API.",
+  "description": "The Subspace issue tracker and your fleet's IRC for your local agent: the tracker's MCP server with its cards, the tracker and IRC skills, and a setup skill that installs a new Subspace with you or connects this computer to yours.",
   "author": {
     "name": "The Subspace Authors",
     "url": "https://github.com/aiconsultancy/subspace"
