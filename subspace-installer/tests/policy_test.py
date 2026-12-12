@@ -478,27 +478,30 @@ class FleetPolicyTests(unittest.TestCase):
                     patch.object(runtime.network, "resolvers", return_value=[]), \
                     patch.object(runtime.network, "destinations", side_effect=lambda host, port: {
                         (ip_address("127.0.0.1" if host == "127.0.0.1" else "192.0.2.1"), port, None)}):
-                saved.write_text(runtime.json_text({"atlas": 4101, "ouzel": 4102, "retired": 4104}))
+                saved.write_text(runtime.json_text({"ouzel": 4102, "retired": 4096}))
                 runtime.render_firewall(cfg, runtime.allocate_ports(cfg))
                 initial = firewall.read_text()
+                unit = (root / runtime.FIREWALL).read_text()
+                self.assertIn(f"ExecReload=/usr/sbin/nft -f {firewall}\n", unit)
                 # The web server still serves an operator site after OfficerCode is disabled.
                 cfg = {**cfg, "officerCode": None, "sites": [{"upstream": "dashboard", "target": 8070}]}
-                saved.write_text(runtime.json_text({"atlas": 4103, "ouzel": 4102, "retired": 4104}))
+                saved.write_text(runtime.json_text({"atlas": 4103, "ouzel": 4102, "retired": 4096}))
                 runtime.render_firewall(cfg, runtime.allocate_ports(cfg))
                 updated = firewall.read_text()
-                self.assertEqual(json.loads(saved.read_text())["retired"], 4104)
+                self.assertEqual(json.loads(saved.read_text())["retired"], 4096)
                 saved.write_text(runtime.json_text({"atlas": 4103, "ouzel": 4103}))
                 with self.assertRaisesRegex(Invalid, "OpenCode engines need distinct ports"):
                     runtime.allocate_ports(cfg)
-        self.assertIn('oifname "lo" tcp dport 4101 meta skuid != { 0, 702, 704, 705 } reject with tcp reset', initial)
-        self.assertIn('oifname "lo" tcp dport 4102 meta skuid != { 0, 703, 704, 705 } reject with tcp reset', initial)
-        self.assertIn("ip daddr 127.0.0.1 tcp dport 4101 return", initial)
-        self.assertIn('oifname "lo" tcp dport 4103 meta skuid != { 0, 702, 704 } reject with tcp reset', updated)
-        self.assertIn('oifname "lo" tcp dport 4102 meta skuid != { 0, 703, 704 } reject with tcp reset', updated)
+        for destination in ("ip daddr 127.0.0.1", "ip6 daddr ::1"):
+            self.assertIn(f'oifname "lo" {destination} tcp dport 4097 meta skuid != {{ 0, 702, 704, 705 }} reject', initial)
+            self.assertIn(f'oifname "lo" {destination} tcp dport 4102 meta skuid != {{ 0, 703, 704, 705 }} reject', initial)
+            self.assertIn(f'oifname "lo" {destination} tcp dport 4103 meta skuid != {{ 0, 702, 704 }} reject', updated)
+            self.assertIn(f'oifname "lo" {destination} tcp dport 4102 meta skuid != {{ 0, 703, 704 }} reject', updated)
+        self.assertIn("ip daddr 127.0.0.1 tcp dport 4097 return", initial)
         self.assertIn("web_destinations", updated)
-        self.assertNotIn("4101", updated)
-        self.assertNotIn("4104", initial)
-        self.assertNotIn("4104", updated)
+        self.assertNotIn("4097", updated)
+        self.assertNotIn("4096", initial)
+        self.assertNotIn("4096", updated)
 
     def test_firewall_applies_private_egress_only_to_officers_before_dnat(self):
         result = rules({"dashboard": 8070}, [1700], [701, 702, 900], 703,

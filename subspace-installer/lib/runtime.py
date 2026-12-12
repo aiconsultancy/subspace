@@ -3678,6 +3678,7 @@ def render_firewall(cfg, engines):
         "After=nftables.service",
         "", "[Service]", "Type=oneshot", "RemainAfterExit=yes",
         f"ExecStart=/usr/sbin/nft -f {config}",
+        f"ExecReload=/usr/sbin/nft -f {config}",
         "", "[Install]", "WantedBy=multi-user.target", "",
     ]), 0o644)
     return FIREWALL

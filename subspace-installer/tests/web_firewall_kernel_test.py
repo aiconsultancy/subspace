@@ -182,17 +182,21 @@ http://127.0.0.1:{LISTENER} {{
     def test_engine_ports_refuse_other_officers_on_ipv4_and_ipv6_after_reload(self):
         first, second, gateway, viewer = 64503, 64504, 64505, 64506
         old_port, second_port, new_port = 24001, 24002, 24003
-        families = [("127.0.0.1", socket.AF_INET), ("::1", socket.AF_INET6)]
+        non_loopback_v6 = "2001:db8::1"
+        ip("-6", "addr", "add", f"{non_loopback_v6}/64", "dev", BRIDGE, "nodad")
+        self.addCleanup(ip, "-6", "addr", "del", f"{non_loopback_v6}/64", "dev", BRIDGE)
+        addresses = [("127.0.0.1", BRIDGED[0], socket.AF_INET), ("::1", non_loopback_v6, socket.AF_INET6)]
         with ExitStack() as listeners:
-            for host, family in families:
+            for loopback, interface_address, family in addresses:
                 for port in (old_port, second_port, new_port):
-                    listeners.enter_context(socket.create_server((host, port), family=family))
+                    for host in (loopback, interface_address):
+                        listeners.enter_context(socket.create_server((host, port), family=family))
 
             for first_port in (old_port, new_port):
                 engines = {first_port: {first, gateway, WEB}, second_port: {second, gateway}}
                 rules = network.rules({"dashboard": 8070}, {CLIENT}, set(), viewer, engine_clients=engines)
                 subprocess.run(["nft", "-f", "-"], input=rules, text=True, check=True)
-                for host, _ in families:
+                for host, interface_address, _ in addresses:
                     for port, allowed in engines.items():
                         for uid in (ROOT, first, second, gateway, WEB, CLIENT, viewer):
                             with self.subTest(host=host, port=port, uid=uid):
@@ -201,6 +205,8 @@ http://127.0.0.1:{LISTENER} {{
                                     self.assertEqual(result.returncode, 0, result.stderr)
                                 else:
                                     self.assertIn("ConnectionRefusedError", result.stderr)
+                        result = as_user(CLIENT, CONNECT, interface_address, port)
+                        self.assertEqual(result.returncode, 0, result.stderr)
                     unguarded = new_port if first_port == old_port else old_port
                     result = as_user(second, CONNECT, host, unguarded)
                     self.assertEqual(result.returncode, 0, result.stderr)

@@ -202,10 +202,25 @@ else
     warn 'Agents can reach the cloud metadata service, so a cloud identity on this VM is available to them.'
 fi
 if [[ -f /etc/subspace-fleet/fleet.json ]]; then
-    if nft list table inet subspace_fleet >/dev/null 2>&1; then
-        pass "Fleet service firewall for the configured loopback services is loaded."
+    if ! fleet_output=$(nft -n list chain inet subspace_fleet output 2>/dev/null) ||
+            ! grep -Fq 'type filter hook output' <<<"$fleet_output"; then
+        fail 'Fleet service firewall output chain is not loaded. Re-run the installer.'
+    elif [[ ! -r /etc/subspace-fleet/units ]]; then
+        fail 'Could not read the fleet service list for the engine firewall audit.'
     else
-        fail 'Fleet service firewall (inet subspace_fleet) is not loaded. Re-run the installer.'
+        pass 'Fleet service firewall output chain is loaded.'
+        while IFS= read -r unit; do
+            [[ $unit == subspace-fleet-engine-*.service ]] || continue
+            engine=${unit#subspace-fleet-}
+            engine=${engine%.service}
+            if ! port=$(jq -er '.port | numbers' "/etc/subspace-fleet/$engine.json" 2>/dev/null) ||
+                    [[ ! $port =~ ^[0-9]+$ ]]; then
+                fail "Could not read the port for $unit. Re-run the installer."
+            elif ! grep -Eq "oifname \"lo\" ip daddr 127\\.0\\.0\\.1 tcp dport $port meta skuid != .+ reject with tcp reset$" <<<"$fleet_output" ||
+                    ! grep -Eq "oifname \"lo\" ip6 daddr ::1 tcp dport $port meta skuid != .+ reject with tcp reset$" <<<"$fleet_output"; then
+                fail "Loopback firewall rules are missing for $unit (TCP port $port). Re-run the installer."
+            fi
+        done < /etc/subspace-fleet/units
     fi
     hook=$(nft -n list chain inet subspace_fleet private_egress 2>/dev/null) || hook=
     egress=$(nft -n list chain inet subspace_fleet officer_destinations 2>/dev/null) || egress=

@@ -746,7 +746,8 @@ class RenderTests(unittest.TestCase):
 
 
 class AuditTests(unittest.TestCase):
-    def audit(self, sockets, published="", *, choice=CHOICE, guard=True, near_expiry=False, web_listeners=None):
+    def audit(self, sockets, published="", *, choice=CHOICE, guard=True, near_expiry=False, web_listeners=None,
+              fleet_output=None):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             bin_dir = root / "bin"
@@ -759,8 +760,15 @@ case ${0##*/} in
     nft) case "$*" in
              *'chain inet subspace_lockdown prerouting') echo 'tcp dport 9443 ip saddr != { 10.0.0.0/8 } drop' ;;
              *'table inet subspace_lockdown') echo 'policy drop' ;;
+             *'chain inet subspace_fleet output') printf '%s\\n' "$AUDIT_FLEET_OUTPUT" ;;
+             *'chain inet subspace_fleet private_egress')
+                 printf '%s\\n' 'type filter hook output' 'meta skuid { 701, 702 } jump officer_destinations' ;;
+             *'chain inet subspace_fleet officer_destinations')
+                 printf '%s\\n' 'ip daddr { 10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16 } reject' \\
+                     'ip6 daddr { fc00::/7, fe80::/10 } reject' ;;
              *) exit 1 ;;
          esac ;;
+    id) case "$*" in '-u -- ss-atlas') echo 701 ;; '-u -- ss-ouzel') echo 702 ;; *) exec /usr/bin/id "$@" ;; esac ;;
     python3) if [[ $3 == listeners ]]; then exec /usr/bin/python3 -B "$AUDIT_HELPER" listeners "$4";
              else test "$AUDIT_GUARD" = yes; fi ;;
     openssl) test "$AUDIT_NEAR_EXPIRY" = no ;;
@@ -773,14 +781,20 @@ case ${0##*/} in
 esac
 ''')
             mock.chmod(0o755)
-            for command in ("ss", "jq", "nft", "python3", "docker", "ip", "systemctl", "curl", "sshd", "openssl"):
+            for command in ("ss", "jq", "nft", "id", "python3", "docker", "ip", "systemctl", "curl", "sshd", "openssl"):
                 (bin_dir / command).symlink_to("fixture")
             (root / "answers.json").touch(mode=0o600)
             (root / "subspace-private-network").mkdir()
             (root / "subspace-private-network/tls.pem").touch(mode=0o600)
+            fleet = root / "subspace-fleet"
+            fleet.mkdir()
             if web_listeners is not None:
-                (root / "subspace-fleet").mkdir()
-                (root / "subspace-fleet/web-listeners").write_text(web_listeners)
+                (fleet / "web-listeners").write_text(web_listeners)
+            if fleet_output is not None:
+                (fleet / "fleet.json").write_text('{"rearAdmiral":{"id":"atlas"},"captains":[{"id":"ouzel"}]}')
+                (fleet / "units").write_text("subspace-fleet-engine-atlas.service\nsubspace-fleet-engine-ouzel.service\n")
+                for member, port in (("atlas", 4096), ("ouzel", 4097), ("retired", 4098)):
+                    (fleet / f"engine-{member}.json").write_text(json.dumps({"port": port}))
             program = (VM / "audit.sh").read_text().replace("export PATH=", f'export PATH="{bin_dir}":', 1)
             program = re.sub(r"^\(\( EUID == 0 \)\).*$", "", program, flags=re.M)
             # Use only fixtures, never live host files or firewall. The fixture owns its answers, not root.
@@ -793,7 +807,20 @@ esac
                 "AUDIT_HELPER": str(VM / "private_network.py"),
                 "AUDIT_SOCKETS": sockets, "AUDIT_PUBLISHED": published or "{}",
                 "AUDIT_NEAR_EXPIRY": "yes" if near_expiry else "no",
+                "AUDIT_FLEET_OUTPUT": fleet_output or "",
             })
+
+    def test_engine_firewall_audit_requires_both_loopback_rules_for_each_configured_engine(self):
+        hook = "type filter hook output priority filter; policy accept;"
+        rules = [f'oifname "lo" {address} tcp dport {port} meta skuid != {{ 0, {uid}, 710 }} reject with tcp reset'
+                 for port, uid in ((4096, 701), (4097, 702)) for address in ("ip daddr 127.0.0.1", "ip6 daddr ::1")]
+        complete = self.audit("", choice="", fleet_output="\n".join([hook, *rules]))
+        self.assertEqual(complete.returncode, 0, complete.stdout + complete.stderr)
+        for missing in range(len(rules)):
+            with self.subTest(rule=rules[missing]):
+                incomplete = self.audit("", choice="", fleet_output="\n".join([hook, *rules[:missing], *rules[missing + 1:]]))
+                self.assertEqual(incomplete.returncode, 1, incomplete.stdout + incomplete.stderr)
+                self.assertIn(f"(TCP port {4096 + missing // 2})", incomplete.stdout)
 
     def test_recorded_listener_pair_passes_and_an_unexpected_listener_or_publish_fails(self):
         allowed = ('tcp LISTEN 0 20 10.20.1.4:443 0.0.0.0:* users:(("haproxy",pid=123,fd=6))\n'
