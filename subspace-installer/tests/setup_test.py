@@ -80,7 +80,7 @@ def fleet_installer(root, output=None):
     real run's 'prepare' makes the same checks before it installs anything, which here it never does. Git's reading
     of public repositories and the fixture Stargate's feature checks are left out. Each run's (dry_run, quiet, plan
     text) goes to output."""
-    def installer(config_path, dry_run=False, secrets_dir=None, quiet=False):
+    def installer(config_path, dry_run=False, secrets_dir=None, quiet=False, isolation=()):
         if secrets_dir is None and (beside := Path(config_path).with_name("fleet.secrets")).is_dir():
             secrets_dir = beside  # As install.sh takes the secrets directory beside the configuration.
         text = io.StringIO()
@@ -2228,11 +2228,15 @@ class SetupInputsTests(unittest.TestCase):
         self.assertEqual(validate(config, private, check_files=False)["members"][0]["harness"]["type"], "claude-sdk")
         answers = {"keyVault": "example-vault"}
         with self.assertRaisesRegex(fleet_setup.SetupError, "could use the VM's Key Vault identity"):
-            fleet_setup.teams_metadata_user(answers, config)
-        self.assertEqual(fleet_setup.teams_metadata_user({}, config), "ss-atlas")
+            fleet_setup.teams_metadata_user(answers, config, private)
+        rear = validate(config, private, check_files=False)["members"][0]
+        self.assertEqual(runtime.gateway_account(rear), ("ss-atlas", runtime.STATE / "agents" / "atlas"))
+        self.assertEqual(fleet_setup.teams_metadata_user({}, config, private), "ss-atlas")
         del config["rearAdmiral"]["harness"]
-        self.assertEqual(fleet_setup.teams_metadata_user(answers, config), runtime.GATEWAY)
-        self.assertIsNone(fleet_setup.teams_metadata_user(answers, {}))
+        shared = validate(config, private, check_files=False)["members"][0]
+        self.assertEqual(runtime.gateway_account(shared), (runtime.GATEWAY, runtime.STATE / "gateway"))
+        self.assertEqual(fleet_setup.teams_metadata_user(answers, config, private), runtime.GATEWAY)
+        self.assertIsNone(fleet_setup.teams_metadata_user(answers, {}, {}))
 
 
 class TrackerOwnershipTests(unittest.TestCase):
@@ -4141,9 +4145,9 @@ class HostedApiSetupTests(unittest.TestCase):
                          stat.S_IMODE(Path(config_path).parent.stat().st_mode)))
         isolation_args, isolated = fleet_setup.isolation_args, []
 
-        def isolating(answers, config, access, ingress=None):
+        def isolating(answers, config, access, ingress=None, **kwargs):
             isolated.append(config)
-            return isolation_args(answers, config, access, ingress)
+            return isolation_args(answers, config, access, ingress, **kwargs)
         with patch.object(fleet_setup, "isolation_args", isolating):
             error, _ = self.hosted_rerun(installer=installing)
         self.assertEqual(error, "stop here")
@@ -4182,13 +4186,16 @@ class HostedApiSetupTests(unittest.TestCase):
         self.assertEqual(order[:4], ["check", "remove", "lockdown.sh isolate", "install"])
         self.assertNotIn("api", order)
 
-    def test_hosted_setup_grants_teams_metadata_to_the_shared_gateway_before_install(self):
+    def test_hosted_setup_grants_teams_metadata_to_the_shared_gateway_at_activation(self):
         self.check_hosted_teams_setup("opencode", runtime.GATEWAY, "gateway")
 
-    def test_hosted_teams_setup_creates_the_claude_sdk_rear_admiral_home_before_isolation(self):
+    def test_hosted_setup_defers_an_explicit_shared_gateway_metadata_grant_until_activation(self):
+        self.check_hosted_teams_setup("opencode", runtime.GATEWAY, "gateway", explicit=(runtime.GATEWAY, "metadata-reader"))
+
+    def test_hosted_setup_grants_teams_metadata_to_the_claude_sdk_account_at_activation(self):
         self.check_hosted_teams_setup("claude-sdk", "ss-atlas", "agents/atlas")
 
-    def check_hosted_teams_setup(self, harness, gateway_user, home_path):
+    def check_hosted_teams_setup(self, harness, gateway_user, home_path, *, explicit=()):
         config_path = fleet_setup.INPUTS / "fleet.json"
         state = self.root / "state"
         home = state / home_path
@@ -4210,8 +4217,16 @@ class HostedApiSetupTests(unittest.TestCase):
                  "--irc", "remote", "--irc-host", "irc.example.com", "--irc-auth", "password",
                  "--agentsview-database-url-file", str(writer_path), "--agentsview-reader-url-file", str(reader_path),
                  "--repositories", "https://git.example.com/example/project.git", *CREW]
+        if explicit:
+            first += ["--metadata-user", ",".join(explicit)]
         events = []
         users = {"operator": SimpleNamespace(pw_uid=1000), "root": SimpleNamespace(pw_uid=0)}
+        early_rules = ["--operator", "operator", "--protect-metadata"]
+        for uid, user in enumerate(explicit, start=901):
+            if user != gateway_user:
+                users[user] = SimpleNamespace(pw_uid=uid)
+                early_rules += ["--metadata-user", user]
+        activation_rules = [*early_rules, "--metadata-user", gateway_user]
 
         def useradd(*command):
             self.assertEqual(command[0], "useradd")
@@ -4221,9 +4236,11 @@ class HostedApiSetupTests(unittest.TestCase):
             events.append("account")
 
         def run(*command, **_):
-            if command[0] == fleet_setup.HERE / "lockdown.sh" and command[1] in ("isolate", "apply"):
-                self.assertEqual(command[2:], ("--operator", "operator", "--protect-metadata",
-                                              "--metadata-user", gateway_user))
+            if command[:2] == (fleet_setup.HERE / "lockdown.sh", "isolate"):
+                self.assertEqual(command[2:], ("--keep-metadata", *early_rules))
+                events.append("isolate")
+            if command[:2] == (fleet_setup.HERE / "lockdown.sh", "apply"):
+                self.assertEqual(command[2:], tuple(activation_rules))
                 self.assertEqual(stat.S_IMODE(home.stat().st_mode), 0o700)
                 self.assertEqual((state / "identity" / gateway_user).read_text(), "900\n")
                 if harness == "claude-sdk":
@@ -4233,7 +4250,7 @@ class HostedApiSetupTests(unittest.TestCase):
                 events.append("audit")
             return ""
 
-        def install(config, *, dry_run=False, **_):
+        def install(config, *, dry_run=False, isolation=(), **_):
             events.append("check" if dry_run else "install")
             cfg = fleet_setup.read_json(config)
             private = fleet_setup.read_json(config.with_name("fleet.secrets.json"))
@@ -4247,6 +4264,12 @@ class HostedApiSetupTests(unittest.TestCase):
             self.assertEqual(cfg["irc"]["auth"], "password")
             self.assertEqual(cfg["officerNames"], "plain")
             self.assertEqual(len(rendered["members"][1]["crew"]), 4)
+            if not dry_run:
+                # The runtime provisions the selected account before the isolation handoff.
+                runtime.directory(state, 0o755)
+                runtime.directory(state / "agents", 0o711)
+                runtime.account(*runtime.gateway_account(rendered["members"][0]))
+                self.assertEqual(isolation, activation_rules)
 
         with patch.object(fleet_setup.os, "geteuid", return_value=0), patch.object(fleet_setup, "say"), \
                 patch.object(runtime, "STATE", state), patch.object(runtime, "run", side_effect=useradd), \
@@ -4263,7 +4286,7 @@ class HostedApiSetupTests(unittest.TestCase):
             self.assertFalse(state.exists())
             events.clear()
             fleet_setup.setup(fleet_setup.parse_args([*common, *first]))
-            self.assertEqual(events, ["check", "account", "isolate", "install", "apply", "audit"])
+            self.assertEqual(events, ["check", "isolate", "install", "account", "apply", "audit"])
             events.clear()
             fleet_setup.setup(fleet_setup.parse_args(common))
             self.assertEqual(events, ["check", "isolate", "install", "apply", "audit"])
@@ -4294,7 +4317,7 @@ class HostedApiSetupTests(unittest.TestCase):
                     installed.write_text(before)
                     checked = []
 
-                    def installer(config_path, dry_run=False, secrets_dir=None, quiet=False):
+                    def installer(config_path, dry_run=False, secrets_dir=None, quiet=False, isolation=()):
                         config = json.loads(Path(config_path).read_text())
                         private = json.loads((Path(config_path).parent / "fleet.secrets.json").read_text())
                         cfg = validate(config, private, check_files=False)

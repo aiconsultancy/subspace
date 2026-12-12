@@ -2166,6 +2166,18 @@ def account_matches(user, home, current):
     return uid == str(current.pw_uid) and current.pw_dir == str(home)
 
 
+def officer_account(person):
+    agent_id = person["id"]
+    return f"ss-{agent_id}", STATE / "agents" / agent_id
+
+
+def gateway_account(person=None):
+    """The Linux user and home of the gateway serving a validated officer, or the shared gateway."""
+    if person is not None and person["harness"]["type"] != "opencode":
+        return officer_account(person)
+    return GATEWAY, STATE / "gateway"
+
+
 def account(user, home, mode=0o700, group=None):
     registry = STATE / "identity"
     directory(registry, 0o700)
@@ -3148,11 +3160,6 @@ def irc_client_pem(agent_id):
     return IRC_CERTS / f"{agent_id}.pem"
 
 
-def irc_gateway_user(person):
-    """The Linux user whose gateway serves an officer: its own for a Claude SDK officer, else the shared one."""
-    return GATEWAY if person["harness"]["type"] == "opencode" else f"ss-{person['id']}"
-
-
 def irc_fingerprint(bundle, label):
     """Check a client bundle as Stargate does and return the SHA-256 fingerprint of its first certificate, the
     lower-case hex form that Ergo's NickServ CERT ADD takes."""
@@ -3268,7 +3275,7 @@ def irc_certificates(cfg):
         if bundle is None:
             bundle = new_irc_bundle(person["account"])
         irc_fingerprint(bundle, str(path))
-        own_file(path, bundle, irc_gateway_user(person))
+        own_file(path, bundle, gateway_account(person)[0])
 
 
 def irc_sign_in(cfg, bundles=None, installed=True):
@@ -4703,7 +4710,7 @@ def render(cfg, extra, prune=False):
     seed = bytes.fromhex(seed_path.read_text().strip())
     ports = allocate_ports(cfg)
 
-    gateway_home = account(GATEWAY, STATE / "gateway")
+    gateway_home = account(*gateway_account())
     sockets = []
     if enrolled(cfg):
         # A hosted API: the gateway user keeps the fleet's enrolment token and, through Stargate, each officer's
@@ -4726,8 +4733,8 @@ def render(cfg, extra, prune=False):
     documents = {}
     for person in cfg["members"]:
         agent_id = person["id"]
-        user = f"ss-{agent_id}"
-        home = homes[agent_id] = account(user, STATE / "agents" / agent_id)
+        user, home = officer_account(person)
+        homes[agent_id] = account(user, home)
         run("mkdir", "-p", "--", home / "workspace", user=user)
         configure_git(person, user, home, prune, cfg["protectedBranches"], cfg["workflowRepositories"])
         if subspace_mcp_url(cfg) or enrolled(cfg):
@@ -4803,17 +4810,16 @@ def render(cfg, extra, prune=False):
     units.extend(medical_units(cfg, extra.get("medical", {}), medical_after))
     groups = {}
     rear = cfg["members"][0]
-    default_group = "gateway" if rear["harness"]["type"] == "opencode" else "gateway-opencode"
+    default_group = "gateway" if gateway_account(rear)[0] == GATEWAY else "gateway-opencode"
     for person in cfg["members"]:
         agent_id = person["id"]
         if person["crew"] and not pins.get(agent_id):
             # Joins the shared gateway once its root session is pinned (runtime.py commission), so the
             # gateway never serves it unpinned and keeps serving the rest of the fleet meanwhile.
             continue
-        native = person["harness"]["type"] != "opencode"
+        user, home = gateway_account(person)
+        native = user != GATEWAY
         group = ("gateway" if person is rear else f"gateway-agent-{agent_id}") if native else default_group
-        user = f"ss-{agent_id}" if native else GATEWAY
-        home = homes[agent_id] if native else gateway_home
         opts = groups.setdefault(group, {"user": user, "home": home, "irc": [], "environment": {}, "ready": [],
                                          "writable": [], "native": native})
         if native:

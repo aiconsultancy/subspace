@@ -544,6 +544,76 @@ class AccountTests(unittest.TestCase):
 
 
 class RenderTests(unittest.TestCase):
+    def test_metadata_policy_follows_service_handoff(self):
+        source = (VM / "lockdown.sh").read_text().split("\ncase ${1:-} in")[0]
+        functions = source[source.index("unique_list()"):]
+        kernel = os.environ.get("SUBSPACE_KERNEL_TEST") == "1"
+        program = r"""
+state=$1; isolation=$state/isolation.nft; live=$state/live.nft
+kernel=$2; stop_fails=false; invalid=false
+die() { echo "$*" >&2; exit 1; }
+say() { :; }
+""" + functions + r"""
+lock_state() { :; }
+install_boot_unit() { :; }
+sync() { :; }
+id() {
+    case $3 in operator) echo 1000 ;; old) echo 900 ;; new) echo 901 ;; esac
+}
+nft() {
+    if [[ $1 == -c ]] && "$invalid"; then return 1; fi
+    if "$kernel"; then
+        command nft "$@"
+    elif [[ $1 == -f ]]; then
+        cp "$2" "$live"
+    fi
+}
+check_rules() {
+    local applied
+    applied=$(metadata_rules "$isolation")
+    [[ $(grep -c "\b$1\b" <<<"$applied") == 2 && $applied != *"$2"* ]] || return 1
+    if "$kernel"; then
+        applied=$(nft -nn list chain inet subspace_isolation output)
+    else
+        applied=$(metadata_rules "$live")
+    fi
+    [[ $(grep -c "\b$1\b" <<<"$applied") == 2 && $applied != *"$2"* ]]
+}
+systemctl() {
+    [[ $* == 'stop subspace-fleet-gateway.service' ]] || return 1
+    check_rules 900 901 || return 1
+    echo stop >> "$state/events"
+    ! "$stop_fails"
+}
+options=(--operator operator --protect-metadata)
+handoff=(--handoff subspace-fleet-gateway.service "${options[@]}" --metadata-user new)
+isolate "${options[@]}" --metadata-user old
+# Preparation can end here. An unrelated port change must leave the live and boot metadata rules alone.
+isolate --keep-metadata "${options[@]}" --operator-only-port 3001
+check_rules 900 901
+grep -q 'dport.*3001' "$isolation"
+invalid=true
+if isolate "${handoff[@]}"; then exit 1; fi
+check_rules 900 901
+test ! -e "$state/events"
+invalid=false
+stop_fails=true
+if isolate "${handoff[@]}"; then exit 1; fi
+check_rules 900 901
+stop_fails=false
+isolate "${handoff[@]}"
+check_rules 901 900
+# An unchanged rerun reloads the same rules without stopping the current gateway.
+isolate "${handoff[@]}"
+[[ $(wc -l < "$state/events") -eq 2 ]]
+"""
+        with tempfile.TemporaryDirectory() as root:
+            command = ["bash", "-eu", "-c", program, "bash", root, str(kernel).lower()]
+            if kernel:
+                command = ["unshare", "--net", *command]
+            result = subprocess.run(command, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_lockdown_accepts_distinct_private_ports_in_either_order(self):
         source = (VM / "lockdown.sh").read_text()
         parse = re.search(r"^parse_private_ingress\(\) \{.*?^\}$", source, re.M | re.S).group()

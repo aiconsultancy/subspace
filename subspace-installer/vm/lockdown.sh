@@ -146,6 +146,11 @@ parse() {
 
 isolation_wanted() { "$protect_metadata" || (( ${#protected[@]} )); }
 
+metadata_rules() {
+    # Select the UID restrictions on destination addresses written by render_isolation.
+    awk '$1 ~ /^ip6?$/ && $2 == "daddr" && / meta skuid != / && $NF == "reject"' "$1"
+}
+
 render_isolation() {
     local entry
     {
@@ -166,7 +171,9 @@ render_isolation() {
             printf '        oifname { "docker0", "br-*" } tcp dport { %s } meta skuid != { %s } reject with tcp reset\n' \
                 "$(unique_list "${protected[@]}")" "$(unique_list "${uids[@]}")"
         fi
-        if "$protect_metadata"; then
+        if [[ -n ${2:-} ]]; then
+            printf '%s\n' "$2"
+        elif "$protect_metadata"; then
             printf '        ip daddr 169.254.169.254 meta skuid != { %s } reject\n' \
                 "$(unique_list "${uids[@]}" ${metadata_uids[@]+"${metadata_uids[@]}"})"
             printf '        ip6 daddr fd00:ec2::254 meta skuid != { %s } reject\n' \
@@ -378,9 +385,17 @@ UNIT
 }
 
 load_isolation() {
-    # load_isolation STAGED: check, keep and load agent isolation. It never blocks root or the operators.
+    # load_isolation STAGED [SERVICE]: validate before stopping a service that is changing metadata access.
     nft -c -f "$1" || die 'The generated agent isolation rules are invalid; nothing changed.'
     lock_state
+    if [[ -n ${2:-} && -f $isolation ]]; then
+        local previous next
+        previous=$(metadata_rules "$isolation")
+        next=$(metadata_rules "$1")
+        if [[ $next != "$previous" ]]; then
+            systemctl stop "$2" || die "Could not stop $2 for the metadata rule change; nothing changed."
+        fi
+    fi
     mv -f -- "$1" "$isolation"
     nft -f "$isolation"
     install_boot_unit || die 'Could not install the boot unit.'
@@ -388,14 +403,23 @@ load_isolation() {
 }
 
 isolate() (
-    local staging
+    local staging handoff='' metadata='' keep_metadata=false
+    case ${1:-} in
+        --keep-metadata) keep_metadata=true; shift ;;
+        --handoff) handoff=${2:?}; shift 2 ;;
+    esac
     command -v nft >/dev/null || { apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends nftables; }
     parse "$@"
     install -d -m 0700 "$state"
     staging=$(mktemp -d "$state/isolate.XXXXXX")
     trap 'rm -rf -- "$staging"' EXIT
-    render_isolation "$staging/isolation.nft"
-    load_isolation "$staging/isolation.nft"
+    lock_state
+    if "$keep_metadata" && [[ -f $isolation ]]; then
+        # Keep the existing metadata rules while setting up ports for the new configuration.
+        metadata=$(metadata_rules "$isolation")
+    fi
+    render_isolation "$staging/isolation.nft" "$metadata"
+    load_isolation "$staging/isolation.nft" "$handoff"
     if isolation_wanted; then
         say 'agent isolation loaded: only root and the operators reach operator-only ports and cloud metadata.'
     else

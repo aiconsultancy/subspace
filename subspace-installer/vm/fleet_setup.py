@@ -107,7 +107,6 @@ SHA = re.compile(r"[0-9a-f]{40}")
 JWT = re.compile(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
 UUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 VAULT = re.compile(r"[a-zA-Z][a-zA-Z0-9-]{1,22}[a-zA-Z0-9]")
-GATEWAY_USER = "ss-fleet-gateway"  # The fleet installer's shared Stargate gateway user (runtime.GATEWAY).
 # The local demo's overlay node (vm/local-demo-network.sh), which forwards the overlay's HTTPS port to the
 # fleet's web server, the only account besides root and the operators that may reach the demo API's site.
 LOCAL_DEMO_NETWORK_USER = "subspace-local-network"
@@ -1107,7 +1106,7 @@ def check_answers(answers):
         require(VAULT.fullmatch(answers["keyVault"]), "Invalid Key Vault name.")
     for user in answers.get("metadataUsers", []):
         require(LINUX_USER.fullmatch(user) and user != "root", f"Invalid --metadata-user {user}.")
-        require(not user.startswith("ss-") or user == GATEWAY_USER,
+        require(not user.startswith("ss-") or user == runtime.GATEWAY,
                 f"--metadata-user {user} is a fleet agent's account; agents never reach cloud metadata.")
     for name in [answers["name"], *answers["captains"], answers["rearAdmiral"]]:
         require("\n" not in name and len(name) <= 100, "Names must be single lines of at most 100 characters.")
@@ -2209,7 +2208,7 @@ def install_copy(folder):
     return folder / FLEET_CONFIG
 
 
-def installer(config_path, dry_run=False, secrets_dir=None, quiet=False):
+def installer(config_path, dry_run=False, secrets_dir=None, quiet=False, isolation=()):
     """Run the fleet installer. quiet keeps its plan to itself, as a check whose plan would mislead does; what it
     refuses still reaches the terminal."""
     args = [INSTALLER / "install.sh", "--config", config_path]
@@ -2217,6 +2216,8 @@ def installer(config_path, dry_run=False, secrets_dir=None, quiet=False):
         args += ["--secrets-dir", secrets_dir]
     if dry_run:
         args.append("--dry-run")
+    if isolation:
+        args += ["--isolation", *isolation]
     say("running the fleet installer" + (" (dry run)" if dry_run else ""))
     run(*args, capture=quiet)
 
@@ -2310,14 +2311,13 @@ def configure_decision_outcome_dms(answers, rear, ref):
     answers["decisionOutcomeDms"] = True
 
 
-def rear_harness_type(rear, *, config=None):
+def rear_harness_type(rear):
     # The installed fleet's harness types stay in effect when setup changes models or effort.
-    if config is None:
-        config = read_json(INPUTS / "fleet.json", {})
-    harness = config.get("harness") or {}
-    officer = config.get("rearAdmiral") or {}
-    fleet_type = harness.get("type", "opencode")
-    return (officer.get("harness") or {}).get("type", fleet_type) if officer.get("id") == rear else fleet_type
+    previous = read_json(INPUTS / "fleet.json", {})
+    harness = previous.get("harness") or {}
+    officer = previous.get("rearAdmiral") or {}
+    role_type = (harness.get("rearAdmiral") or {}).get("type", harness.get("type", "opencode"))
+    return (officer.get("harness") or {}).get("type", role_type) if officer.get("id") == rear else role_type
 
 
 def check_usage_guard_source(answers, rear, ref):
@@ -4304,7 +4304,7 @@ def configure(args, staging):
     planned_config, planned_private = planned_run_inputs(
         answers, members, secret_store, stargate_ref, stargate_api=stargate_api,
     )
-    teams_user = teams_metadata_user(answers, planned_config)
+    teams_user = teams_metadata_user(answers, planned_config, planned_private)
     if args.dry_run:
         if external_database(answers):
             database_checks(answers, args.migrate)
@@ -4344,26 +4344,23 @@ def configure(args, staging):
     else:
         # Never proxy the API while changing its sign-in settings, even if setup is interrupted.
         ingress.quiesce(write_private=write_private, run=run)
-    # Reserve the gateway UIDs needed by isolation before the installer starts services.
-    try:
-        if local_signing or teams_user:
+    if answers["api"] and (local_signing or dispatch_uses_api(answers)):
+        # A gateway that uses the local API needs its port exception before services start.
+        try:
             runtime.directory(runtime.STATE, 0o755)
-        if local_signing or teams_user == GATEWAY_USER:
-            runtime.account(GATEWAY_USER, runtime.STATE / "gateway")
-        if teams_user and teams_user != GATEWAY_USER:
-            agents = runtime.STATE / "agents"
-            runtime.directory(agents, 0o711)
-            runtime.account(teams_user, agents / rear)
-    except runtime.Invalid as error:
-        raise SetupError(str(error)) from None
+            runtime.account(*runtime.gateway_account())
+        except runtime.Invalid as error:
+            raise SetupError(str(error)) from None
 
     irc_ref = irc_source() if local_irc else None
     # The API and PostgreSQL come first. On a single host, Ergo keeps its history in the
     # same PostgreSQL (a second database), so the fleet installer runs once with both.
     # Keep the agents away from operator-only ports and cloud metadata before any service starts.
-    # This never blocks the operator, so it applies at once and is never rolled back.
-    run(HERE / "lockdown.sh", "isolate",
-        *isolation_args(answers, planned_config, api_access(answers, local_signing), ingress))
+    # Keep the running gateway's metadata policy and defer the planned account until it is provisioned.
+    early_metadata = [user for user in answers["metadataUsers"] if user != teams_user]
+    isolation = isolation_args({**answers, "metadataUsers": early_metadata}, planned_config,
+                               api_access(answers, local_signing), ingress)
+    run(HERE / "lockdown.sh", "isolate", "--keep-metadata", *isolation)
     api_block, token, history = None, "", None
     if answers["api"]:
         run(HERE / "docker.sh")
@@ -4439,7 +4436,9 @@ def configure(args, staging):
     config_path = install_copy(staging.scratch.parent / "install")
     GUARD.verify_copy(config_path.parent, INSTALLER_INPUTS)
     GUARD = None
-    installer(config_path)
+    if teams_user:
+        isolation += ["--metadata-user", teams_user]
+    installer(config_path, isolation=isolation)
     # What was installed, which every later step goes by.
     installed = read_json(config_path, {}) or {}
     if not answers["api"]:
@@ -4447,7 +4446,7 @@ def configure(args, staging):
     if dispatch_uses_api(answers) or answers["api"]:
         # The installer has created the officers' users and Stargate's gateway user: let the gateway, and only it,
         # reach the API's port, and the officers, and only they, reach the agent listener.
-        run(HERE / "lockdown.sh", "isolate", *isolation_args(answers, installed, access, ingress))
+        run(HERE / "lockdown.sh", "isolate", *isolation_args(answers, installed, access, ingress, teams_user=teams_user))
     if restart_view:
         run("systemctl", "restart", runtime.PREFIX + "view.service", runtime.PREFIX + "view-reader.service")
     if stargate_api:
@@ -4464,7 +4463,7 @@ def configure(args, staging):
 
     lockdown_id = ""
     if answers["lockdown"]:
-        lockdown = [HERE / "lockdown.sh", "apply", *isolation_args(answers, installed, access, ingress)]
+        lockdown = [HERE / "lockdown.sh", "apply", *isolation_args(answers, installed, access, ingress, teams_user=teams_user)]
         for address in answers["sshFrom"]:
             lockdown += ["--ssh-from", address]
         for value in answers["allowPorts"]:
@@ -4578,7 +4577,7 @@ def api_access(answers, signed):
     return signed, bool(answers["api"]) and api_environment(answers, {})[1]
 
 
-def isolation_args(answers, config, access, ingress=None):
+def isolation_args(answers, config, access, ingress=None, *, teams_user=None):
     """lockdown.sh options that keep the agents away from operator-only ports and cloud metadata. access is
     api_access(), which a run resolves before the install and keeps after it."""
     signed, listener = access
@@ -4599,19 +4598,19 @@ def isolation_args(answers, config, access, ingress=None):
                 for user in agentsview_service_users():
                     args += ["--port-user", f"{runtime.SUBSPACE_DATABASE_PORT}:{user}"]
         try:
-            pwd.getpwnam(GATEWAY_USER)
+            pwd.getpwnam(runtime.GATEWAY)
             gateway = dispatch_uses_api(answers) or signed
         except KeyError:
             gateway = False  # Not yet created: setup isolates again once the installer has run.
         if gateway:
             # Agent dispatch: Stargate's gateway polls the API as the rear admiral. Agents never reach this port.
-            args += ["--port-user", f"{API_PORT}:{GATEWAY_USER}"]
+            args += ["--port-user", f"{API_PORT}:{runtime.GATEWAY}"]
         # Keep the legacy port restricted even when it is off. Admit officers only while setup enables it.
         args += ["--operator-only-port", str(AGENT_API_PORT)]
         if listener:
             for user in officer_users(config):
                 args += ["--port-user", f"{AGENT_API_PORT}:{user}"]
-    for user in metadata_users(answers, config):
+    for user in metadata_users(answers, teams_user):
         args += ["--metadata-user", user]
     return args
 
@@ -4634,35 +4633,36 @@ def officer_users(config):
         agent_id = person.get("id") if isinstance(person, dict) else None
         if not (isinstance(agent_id, str) and NAME_ID.fullmatch(agent_id)):
             continue
-        user = f"ss-{agent_id}"
+        user, home = runtime.officer_account(person)
         try:
             current = pwd.getpwnam(user)
         except KeyError:
             continue  # Not yet created: setup isolates again once the installer has run.
-        if runtime.account_matches(user, runtime.STATE / "agents" / agent_id, current):
+        if runtime.account_matches(user, home, current):
             users.append(user)
     return users
 
 
-def teams_metadata_user(answers, config):
-    """The user whose gateway serves Teams, from the fleet configuration being installed."""
-    if not config.get("stakeholders", {}).get("teams"):
-        return None
-    rear = config["rearAdmiral"]["id"]
-    if rear_harness_type(rear, config=config) == "opencode":
-        return GATEWAY_USER
-    # With a Claude Agent SDK rear admiral, the gateway runs as the rear admiral's own user.
-    require(not answers.get("keyVault"),
+def teams_metadata_user(answers, config, private):
+    """The Linux user whose gateway needs cloud metadata for Teams."""
+    try:
+        if not runtime.integrations_config(config)["teams"]:
+            return None
+        fleet = runtime.validate(config, private, check_files=False)
+    except runtime.Invalid as error:
+        raise SetupError(str(error)) from None
+    user, _ = runtime.gateway_account(fleet["members"][0])
+    require(not answers.get("keyVault") or user == runtime.GATEWAY,
             "Teams signs in through Stargate's gateway user, which here is the rear admiral's own user, so "
             "the rear admiral could use the VM's Key Vault identity. Use an OpenCode rear admiral, or keep "
             "Key Vault and Teams on separate VMs.")
-    return f"ss-{rear}"
+    return user
 
 
-def metadata_users(answers, config):
+def metadata_users(answers, teams_user):
     """Users besides root and the operator that may reach the cloud metadata service."""
-    users = list(answers.get("metadataUsers", []))
-    if teams_user := teams_metadata_user(answers, config):
+    users = [user for user in answers.get("metadataUsers", []) if user != teams_user]
+    if teams_user:
         users.append(teams_user)
     users = list(dict.fromkeys(users))
     for user in users:

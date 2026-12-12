@@ -16,6 +16,7 @@ prune_secrets=false
 dry_run=false
 no_systemd=false
 verify_toolchains=false
+isolation=()
 
 usage() {
     cat <<'USAGE'
@@ -41,6 +42,7 @@ while (( $# )); do
         --dry-run) dry_run=true; shift ;;
         --no-systemd) no_systemd=true; shift ;;
         --verify-toolchains) verify_toolchains=true; shift ;;
+        --isolation) shift; isolation=("$@"); break ;;  # Guided setup's lockdown options.
         --help|-h) usage; exit ;;
         *) die "Unknown argument $1" ;;
     esac
@@ -386,11 +388,14 @@ start_services() {
             fi
         done
     fi
+    local publisher
+    publisher=$(python3 "$app/lib/runtime.py" preview-publisher)
+    if (( ${#isolation[@]} )); then
+        "$here/vm/lockdown.sh" isolate --handoff subspace-fleet-gateway.service "${isolation[@]}"
+    fi
     # After every fallible step before the units start: the old preview publisher stops while earlier previews become
     # the web server's group's, then starts again with the units below, or here if starting them fails. A failure to
     # share only warns: the next install tries again.
-    local publisher
-    publisher=$(python3 "$app/lib/runtime.py" preview-publisher)
     python3 "$app/lib/runtime.py" share-previews ||
         printf 'subspace-fleet: warning: earlier previews could not be shared with the web server; the next install tries again.\n' >&2
     local activation=start
