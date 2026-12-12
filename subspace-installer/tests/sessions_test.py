@@ -418,7 +418,7 @@ class InstalledFleet(unittest.TestCase):
         self.start(patch.object(runtime, "render_firewall", return_value=runtime.FIREWALL))
         self.start(patch.object(runtime, "maintenance_units", return_value=[]))
         self.start(patch.object(runtime, "reconcile_workspaces",
-                                       side_effect=lambda cfg, homes: self.state / "references" / "atlas"))
+                                       side_effect=lambda cfg, homes, **_: self.state / "references" / "atlas"))
         self.start(patch.object(runtime, "allocate_ports",
                                        side_effect=lambda cfg: {person["id"]: 4096 + index
                                                                 for index, person in enumerate(cfg["members"])}))
@@ -1542,7 +1542,7 @@ class InstalledFleet(unittest.TestCase):
         self.assertFalse(collector_path.exists())
         self.assertEqual(set((self.etc / "retired-units").read_text().splitlines()), {service, timer})
 
-    def test_usage_collector_maintenance_render_keeps_the_running_proxy_key(self):
+    def test_usage_collector_installed_render_keeps_the_running_proxy_key(self):
         config, private = self.usage_collector_fleet()
         proxy_user = SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid())
         self.start(patch.object(runtime.pwd, "getpwnam", return_value=proxy_user))
@@ -1559,7 +1559,7 @@ class InstalledFleet(unittest.TestCase):
         runtime.write(gateway_key, legacy_key)
         collector_key.unlink()
 
-        # Checkout activation and recovery render the installed secrets without restarting the proxy.
+        # A re-render during commissioning uses the installed secrets.
         runtime.render(cfg, json.loads(installed))
 
         self.assertEqual(cache.read_text(), installed)
@@ -1600,6 +1600,28 @@ class InstalledFleet(unittest.TestCase):
         activated = json.loads(cache.read_text())
         self.assertEqual(activated["proxyManagement"], {"applied": prepared})
 
+    def test_usage_collector_rotates_a_recorded_snapshot_key_matching_the_model_client_key(self):
+        config, private = self.usage_collector_fleet()
+        self.start(patch.object(runtime.pwd, "getpwnam", return_value=pwd.getpwuid(os.getuid())))
+        extra = {"tokens": MANAGEMENT_KEY, "cloud": {}}
+        cache = self.etc / "extra-secrets.json"
+        for state in ("applied", "pending"):
+            with self.subTest(state=state):
+                client_key = private["proxyKey"]
+                applied = {"mode": "direct", "key": MANAGEMENT_KEY["proxy-management-key"]}
+                record = {"applied": applied, state: {"mode": "snapshot", "key": client_key}}
+                runtime.write(cache, runtime.json_text({**extra, "proxyManagement": record}))
+
+                runtime.install_render(runtime.validate(config, private), extra, False)
+
+                key = (self.etc / "quota-management-key").read_text()
+                proxy = json.loads((self.etc / "proxy.json").read_text())
+                self.assertEqual(proxy["access"]["api-keys"], [client_key])
+                self.assertNotEqual(key, client_key)
+                self.assertEqual(proxy["management"]["secret-key"], key)
+                self.assertEqual(json.loads(cache.read_text())["proxyManagement"]["pending"],
+                                 {"mode": "snapshot", "key": key})
+
     def test_usage_collector_retry_rotates_a_published_snapshot_key_after_gateway_copy_is_deleted(self):
         config, private = self.usage_collector_fleet()
         proxy_user = SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid())
@@ -1636,8 +1658,9 @@ class InstalledFleet(unittest.TestCase):
         gateway_key.unlink()
 
         saved = json.loads(cache.read_text())
+        applied = saved["proxyManagement"]["applied"]
         with self.assertRaisesRegex(runtime.Invalid, "replace the published snapshot management key"):
-            runtime.render(snapshot, saved, proxy_management=runtime.applied_proxy_management(snapshot, saved))
+            runtime.render(snapshot, {**saved, "proxyManagement": {"applied": applied}})
 
         runtime.install_render(snapshot, extra, False)
         runtime.finish_proxy_management()
@@ -1684,54 +1707,128 @@ class InstalledFleet(unittest.TestCase):
         self.assertEqual((self.etc / "quota-management-key").read_text(), key)
         self.assertFalse(any(call.args[0][-1] == "gateway-key" for call in runtime.subprocess.run.call_args_list))
 
-    def test_usage_checkout_recovery_renders_the_applied_pair_during_snapshot_upgrade(self):
+    def usage_checkout_fleet(self):
         config, private, extra, _, _, _ = self.hosted()
         config["captains"][1].pop("harness")
         config["fleetCheckout"] = {"defaultRepository": "project", "calendar": "daily"}
         config["stargate"]["api"] = {"port": 8484}
         self.start(patch.object(runtime, "APP", Path(self.root.name) / "app"))
         runtime.render_proxy.side_effect = self.render_proxy
-        runtime.install_render(runtime.validate(config, private), extra, False)
-        runtime.finish_proxy_management()
-        cache = self.etc / "extra-secrets.json"
-        key = MANAGEMENT_KEY["proxy-management-key"]
-        applied = {"mode": "direct", "key": key}
-
-        config["stargate"]["ref"] = "b" * 40
-        collector_source = runtime.stargate_checkout(config["stargate"]["ref"]) / "src/backends/quota/collector-snapshot.ts"
+        collector_source = runtime.stargate_checkout("b" * 40) / "src/backends/quota/collector-snapshot.ts"
         collector_source.parent.mkdir(parents=True)
         collector_source.touch()
-        fleet_path = self.etc / "fleet.json"
-        runtime.write(fleet_path, runtime.json_text(config))
-        current = runtime.read_json(fleet_path, private=True)
-        cfg = runtime.validate(current, private)
+        return config, private, extra
+
+    def checkout_recovery_receipt(self, cfg):
         receipt = self.state / "pending-fleet-checkouts"
-        recovery = {"previous": [], "staged": [], "phase": "activating", "ircKeys": [],
-                    "signature": {"stargateRef": config["stargate"]["ref"], "repositories": []}}
+        runtime.write(receipt, runtime.json_text({
+            "previous": [], "staged": [{"id": "library", "url": "https://github.com/example/library", "private": False}],
+            "phase": "activating", "ircKeys": [],
+            "signature": {"stargateRef": cfg["stargate"]["ref"], "repositories": ["example/library"]},
+        }), pending=False)
+        return receipt
+
+    def write_checkout_fleet_config(self, config, private):
+        runtime.write(self.etc / "fleet.json", runtime.json_text(config))
+        runtime.write(self.etc / "secrets.json", runtime.json_text(private))
+
+    def assert_checkout_recovery_defers(self, config, private, receipt):
+        self.write_checkout_fleet_config(config, private)
+        saved = receipt.read_bytes()
+        self.events.clear()
+        runtime.render_proxy.reset_mock()
+        runtime.run.reset_mock()
+        runtime.subprocess.run.reset_mock()
+
+        with patch.object(runtime, "validate") as validate:
+            runtime.provision_fleet_checkouts()
+
+        validate.assert_not_called()
+        self.assertEqual(receipt.read_bytes(), saved)
+        self.assertEqual(self.events, [])
+        runtime.render_proxy.assert_not_called()
+        runtime.run.assert_not_called()
+        runtime.subprocess.run.assert_not_called()
+
+    def test_usage_checkout_recovery_defers_after_proxy_restart_before_promotion(self):
+        config, private, extra = self.usage_checkout_fleet()
+        cfg = runtime.validate(config, private)
+        runtime.install_render(cfg, extra, False)
+        runtime.finish_proxy_management()
+        receipt = self.checkout_recovery_receipt(cfg)
+
+        config["stargate"]["ref"] = "b" * 40
+        cfg = runtime.validate(config, private)
+        runtime.install_render(cfg, extra, False)
+        runtime.run("systemctl", "restart", "subspace-fleet-proxy.service")
+        # Model interruption after the proxy restart. The pair alone must prevent recovery.
+        (self.state / "pending").unlink()
+        cached = json.loads((self.etc / "extra-secrets.json").read_text())["proxyManagement"]
+        proxy = self.etc / "proxy.json"
+        before = proxy.read_bytes()
+        self.assertEqual(cached["applied"]["mode"], "direct")
+        self.assertEqual(cached["pending"]["mode"], "snapshot")
+        self.assertEqual(json.loads(before)["management"]["secret-key"], cached["pending"]["key"])
+
+        self.assert_checkout_recovery_defers(config, private, receipt)
+        self.assertEqual(proxy.read_bytes(), before)
+
+    def test_usage_checkout_recovery_defers_during_a_pending_downgrade(self):
+        config, private, extra = self.usage_checkout_fleet()
+        config["stargate"]["ref"] = "b" * 40
+        cfg = runtime.validate(config, private)
+        runtime.install_render(cfg, extra, False)
+        runtime.finish_proxy_management()
+        receipt = self.checkout_recovery_receipt(cfg)
+        config["stargate"]["ref"] = "a" * 40
+        (self.state / "pending").touch()
+        cache = self.etc / "extra-secrets.json"
+        self.assertNotIn("pending", json.loads(cache.read_text())["proxyManagement"])
+
+        self.assert_checkout_recovery_defers(config, private, receipt)
+        self.assertTrue((self.state / "pending").exists())
+
+    def test_usage_checkout_recovery_rolls_back_projects_with_the_installed_snapshot(self):
+        config, private, extra = self.usage_checkout_fleet()
+        config["stargate"]["ref"] = "b" * 40
+        cfg = runtime.validate(config, private)
+        receipt = self.checkout_recovery_receipt(cfg)
+        staged = runtime.read_json(receipt, private=True)["staged"]
+        progress = runtime.validate(config, private, checkout_rows=staged)
+        self.start(patch.object(runtime, "stargate_has_pull_request_repositories", return_value=True))
+        workspace = self.state / "agents/ouzel/workspace"
+        self.store.save({"sessionID": "ses_fixture", "directory": str(workspace), "project": str(workspace / "project"),
+                         "crew": list(fixture.CREW), "confirmed": True})
+        runtime.install_render(progress, extra, False)
+        runtime.finish_proxy_management()
+        (self.state / "pending").unlink()
+        protected = [self.etc / name for name in ("extra-secrets.json", "proxy.json", "usage-collector.json",
+                                                 "quota-management-key", "units")]
+        before = [path.read_bytes() for path in protected]
+        gateway = self.etc / "stargate.json"
+        settings = runtime.read_json(gateway)
+        self.assertTrue(settings["api"]["pullRequestRepositories"])
+        self.assertNotIn("proxy", settings["usageGuard"])
         self.start(patch.object(runtime.fleet_checkout, "active_irc_keys", return_value=set()))
-        self.start(patch.object(runtime.fleet_checkout, "drain_source", return_value=collector_source.parent))
+        self.start(patch.object(runtime.fleet_checkout, "drain_source"))
         self.start(patch.object(runtime.fleet_checkout, "hold_admission", return_value=contextlib.nullcontext()))
         self.start(patch.object(runtime.fleet_checkout, "local_work_idle", return_value=True))
         self.start(patch.object(runtime.fleet_checkout, "wait_for", return_value=True))
+        runtime.render_proxy.reset_mock()
+        self.write_checkout_fleet_config(config, private)
 
-        for staged in (False, True):
-            with self.subTest(pending_pair_already_recorded=staged):
-                if staged:
-                    runtime.install_render(cfg, extra, False)
-                    self.assertTrue((self.etc / "usage-collector.json").exists())
-                state_before = json.loads(cache.read_text())["proxyManagement"]
-                self.assertEqual(state_before["applied"], applied)
-                runtime.write(receipt, runtime.json_text(recovery))
-                (self.state / "pending").touch()
+        runtime.provision_fleet_checkouts()
 
-                runtime.provision_fleet_checkouts(current, private, cfg, {})
-
-                self.assertFalse(receipt.exists())
-                self.assertEqual((self.state / "pending").exists(), staged)
-                self.assertEqual(json.loads(cache.read_text())["proxyManagement"], state_before)
-                self.assertEqual(json.loads((self.etc / "proxy.json").read_text())["management"]["secret-key"], key)
-                self.assertIn("proxy", json.loads((self.etc / "stargate.json").read_text())["usageGuard"])
-                self.assertFalse((self.etc / "usage-collector.json").exists())
+        self.assertFalse(receipt.exists())
+        self.assertFalse((self.state / "pending").exists())
+        self.assertEqual([path.read_bytes() for path in protected], before)
+        runtime.render_proxy.assert_not_called()
+        options = runtime.read_json(self.etc / "opencode-ouzel.json")["plugins"][0]["options"]
+        self.assertNotIn("projects", options)
+        after = runtime.read_json(gateway)
+        self.assertEqual(after["usageGuard"], settings["usageGuard"])
+        self.assertNotIn("example/library", after["api"]["pullRequestRepositories"].values())
+        self.assertNotIn("library", runtime.read_json(self.etc / "repo-refresh.json")["repositories"])
 
     def test_usage_collector_legacy_upgrade_discards_an_older_gateway_key(self):
         config, private = self.usage_collector_fleet()

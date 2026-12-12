@@ -127,8 +127,8 @@ install_file() {
     local source=$1 destination=$2 mode=$3
     if ! cmp -s -- "$source" "$destination" || [[ $(stat -c %a -- "$destination") != "${mode#0}" ]]; then
         install -m "$mode" -- "$source" "$destination.tmp"
-        mv -Tf -- "$destination.tmp" "$destination"
         touch "$state/pending"
+        mv -Tf -- "$destination.tmp" "$destination"
     fi
 }
 
