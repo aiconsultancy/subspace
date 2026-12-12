@@ -35,10 +35,7 @@ concurrency:
 jobs:
   check:
     runs-on: macos-26
-    # Without the Rust cache below the job takes about 35 minutes, and about 28
-    # with it; the UI test plans alone take about 18. The cap leaves room for
-    # runner variance and a growing UI test suite.
-    timeout-minutes: 45
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: subspace-ios
