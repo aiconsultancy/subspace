@@ -147,7 +147,7 @@ parse() {
 isolation_wanted() { "$protect_metadata" || (( ${#protected[@]} )); }
 
 render_isolation() {
-    local entry
+    local entry metadata_ids
     {
         printf 'add table inet subspace_isolation\ndelete table inet subspace_isolation\n'
         isolation_wanted || return 0
@@ -157,6 +157,18 @@ render_isolation() {
         # or not Docker's userland proxy is in use. Container traffic is forwarded, so it does
         # not pass through this chain.
         printf '        type filter hook output priority -110; policy accept;\n'
+        if "$protect_metadata"; then
+            metadata_ids=$(unique_list "${uids[@]}" ${metadata_uids[@]+"${metadata_uids[@]}"})
+            # The audit reads the common IPv4 endpoint's rule to report allowed UIDs.
+            printf '        ip daddr 169.254.169.254 meta skuid != { %s } reject\n' "$metadata_ids"
+            printf '        ip daddr { %s } meta skuid != { %s } reject\n' \
+                '100.100.100.200, 169.254.0.23, 169.254.10.10, 169.254.42.42' "$metadata_ids"
+            # This IPv6 metadata endpoint also serves DNS.
+            printf '        ip6 daddr fd20:ce::254 meta l4proto { tcp, udp } th dport 53 return\n'
+            printf '        ip6 daddr { %s } meta skuid != { %s } reject\n' \
+                'fd00:42::42, fd00:a9fe:a9fe::1, fd00:c1::a9fe:a9fe, fd00:ec2::254, fd20:ce::254, fe80::a9fe:a9fe' \
+                "$metadata_ids"
+        fi
         if (( ${#protected[@]} )); then
             for entry in ${port_uids[@]+"${port_uids[@]}"}; do
                 printf '        oifname "lo" tcp dport %s meta skuid %s accept\n' "${entry%%:*}" "${entry#*:}"
@@ -165,12 +177,6 @@ render_isolation() {
                 "$(unique_list "${protected[@]}")" "$(unique_list "${uids[@]}")"
             printf '        oifname { "docker0", "br-*" } tcp dport { %s } meta skuid != { %s } reject with tcp reset\n' \
                 "$(unique_list "${protected[@]}")" "$(unique_list "${uids[@]}")"
-        fi
-        if "$protect_metadata"; then
-            printf '        ip daddr 169.254.169.254 meta skuid != { %s } reject\n' \
-                "$(unique_list "${uids[@]}" ${metadata_uids[@]+"${metadata_uids[@]}"})"
-            printf '        ip6 daddr fd00:ec2::254 meta skuid != { %s } reject\n' \
-                "$(unique_list "${uids[@]}" ${metadata_uids[@]+"${metadata_uids[@]}"})"
         fi
         printf '    }\n'
         printf '}\n'

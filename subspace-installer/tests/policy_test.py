@@ -394,7 +394,7 @@ class AgentEgressTests(unittest.TestCase):
     def test_configuration_accepts_and_deduplicates_networks_and_hosts(self):
         config = example_config()
         config["agentEgress"] = ["10.42.0.0/24:1", "[FD12:3456::/64]:65535", "git.example.com:443",
-                                 "[fd12:3456:0:0::/64]:65535", "169.254.169.254/32:80"]
+                                 "[fd12:3456:0:0::/64]:65535", "GIT.EXAMPLE.COM:443", "169.254.169.254/32:80"]
         cfg = validate(config, officer_secrets(), check_files=False)
         self.assertEqual(cfg["agentEgress"], [
             (ipaddress.ip_network("10.42.0.0/24"), 1),
@@ -418,8 +418,14 @@ class AgentEgressTests(unittest.TestCase):
                 runtime.agent_egress([destination])
 
     def test_rejects_cidrs_that_overlap_metadata_destinations(self):
-        for destination in ("169.254.0.0/16:443", "169.254.0.0/24:443", "169.254.169.0/24:80", "0.0.0.0/0:80",
-                            "[fd00:ec2::/64]:80", "[fd00:ec2::254/128]:80", "[::/0]:80"):
+        for destination in (
+            "169.254.0.0/16:443", "169.254.0.23/32:80", "169.254.10.10/32:80", "169.254.42.42/32:80",
+            "169.254.169.0/24:80",
+            "100.64.0.0/10:443", "100.100.100.200/32:80", "0.0.0.0/0:80",
+            "[fc00::/7]:443", "[fd00:42::42/128]:80", "[fd00:a9fe:a9fe::1/128]:80", "[fd00:c1::a9fe:a9fe/128]:80",
+            "[fd00:ec2::254/128]:80", "[fd20:ce::254/128]:80",
+            "[fe80::/10]:443", "[fe80::a9fe:a9fe/128]:80", "[::/0]:80",
+        ):
             with self.subTest(destination), self.assertRaisesRegex(Invalid, "metadata"):
                 runtime.agent_egress([destination])
 

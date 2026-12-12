@@ -2827,7 +2827,7 @@ class AgentDispatchSetupTests(unittest.TestCase):
         self.assertIn(str(fleet_setup.AGENT_API_PORT), args)
         self.assertNotIn("--port-user", args)
 
-    def test_lockdown_admits_only_the_named_users_to_each_protected_port(self):
+    def test_lockdown_restricts_metadata_and_protected_ports_to_their_named_users(self):
         script = Path(fleet_setup.HERE) / "lockdown.sh"
         source = script.read_text()
         functions = re.findall(r"^(?:unique_list|isolation_wanted)\(\).*$", source, re.M)
@@ -2837,7 +2837,7 @@ class AgentDispatchSetupTests(unittest.TestCase):
             program = "\n".join([
                 *functions, render,
                 "protected=(3000 5432 3001) uids=(0 1000) port_uids=(3000:900 3001:901 3001:902)",
-                "metadata_uids=() protect_metadata=false", f"render_isolation {out}",
+                "metadata_uids=(900 1000) protect_metadata=true", f"render_isolation {out}",
             ])
             subprocess.run(["bash", "-c", program], check=True)
             rules = [line.strip() for line in out.read_text().splitlines()]
@@ -2853,6 +2853,17 @@ class AgentDispatchSetupTests(unittest.TestCase):
         self.assertLess(rules.index(accepts[-1]), rules.index(reject))
         self.assertIn('oifname { "docker0", "br-*" } tcp dport { 3000,5432,3001 } meta skuid != { 0,1000 } '
                       'reject with tcp reset', rules)
+        ipv6_metadata = ("ip6 daddr { fd00:42::42, fd00:a9fe:a9fe::1, fd00:c1::a9fe:a9fe, "
+                         "fd00:ec2::254, fd20:ce::254, fe80::a9fe:a9fe }")
+        for destinations in (
+            "ip daddr 169.254.169.254",
+            "ip daddr { 100.100.100.200, 169.254.0.23, 169.254.10.10, 169.254.42.42 }",
+            ipv6_metadata,
+        ):
+            rule = f"{destinations} meta skuid != {{ 0,1000,900 }} reject"
+            self.assertLess(rules.index(rule), rules.index(accepts[0]))
+        dns = "ip6 daddr fd20:ce::254 meta l4proto { tcp, udp } th dport 53 return"
+        self.assertLess(rules.index(dns), rules.index(f"{ipv6_metadata} meta skuid != {{ 0,1000,900 }} reject"))
 
 
 class ExternalDatabaseTests(unittest.TestCase):

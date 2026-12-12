@@ -8,7 +8,10 @@ from urllib.parse import urlsplit
 
 LINK_LOCAL_V4 = IPv4Network("169.254.0.0/16")
 METADATA_V4 = IPv4Network("169.254.169.254/32")
-METADATA_V6 = ip_address("fd00:ec2::254")
+METADATA_OUTSIDE_V4_LINK_LOCAL = tuple(map(ip_address, (
+    "100.100.100.200",
+    "fd00:42::42", "fd00:a9fe:a9fe::1", "fd00:c1::a9fe:a9fe", "fd00:ec2::254", "fd20:ce::254", "fe80::a9fe:a9fe",
+)))
 PRIVATE_V4 = f"10.0.0.0/8, 100.64.0.0/10, {LINK_LOCAL_V4}, 172.16.0.0/12, 192.168.0.0/16"
 PRIVATE_V6 = "fc00::/7, fe80::/10"
 
@@ -35,11 +38,10 @@ def cidr_endpoint(value):
     if ipv6 is not None and network.version != 6:
         raise ValueError("Use square brackets only for IPv6.")
     # Keep a subnet allowance from exposing cloud instance credentials implicitly.
-    if isinstance(network, IPv4Network):
-        if network.overlaps(LINK_LOCAL_V4) and network != METADATA_V4:
-            raise ValueError(f"Only {METADATA_V4} may be allowed in the {LINK_LOCAL_V4} metadata range.")
-    elif METADATA_V6 in network:
-        raise ValueError("An IPv6 CIDR must exclude the cloud metadata address.")
+    if isinstance(network, IPv4Network) and network.overlaps(LINK_LOCAL_V4) and network != METADATA_V4:
+        raise ValueError(f"Only {METADATA_V4} may be allowed in the {LINK_LOCAL_V4} metadata range.")
+    if any(address in network for address in METADATA_OUTSIDE_V4_LINK_LOCAL):
+        raise ValueError("A CIDR must exclude cloud metadata addresses.")
     return network, port
 
 

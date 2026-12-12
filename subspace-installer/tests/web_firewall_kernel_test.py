@@ -1,4 +1,4 @@
-"""The web server's firewall rules in the kernel, with the pinned Caddy (CADDY) and real nftables.
+"""Officer egress and web server firewall rules in the kernel, with real nftables and Caddy for the web tests.
 
 It creates a bridge and a network namespace and runs as unused numeric UIDs (no accounts), so it runs only where
 SUBSPACE_KERNEL_TEST=1 says the host is disposable (a privileged container; smoke-container.sh runs it when nftables
@@ -34,7 +34,7 @@ RESOLVER = "127.0.0.53"
 DISPOSABLE = os.environ.get("SUBSPACE_KERNEL_TEST") == "1"
 PRIVATE = os.environ.get("SUBSPACE_KERNEL_NETNS") == "1"
 TOOLS = all(shutil.which(tool) for tool in ("nft", "setpriv", "unshare", "ip"))
-READY = DISPOSABLE and PRIVATE and os.geteuid() == 0 and TOOLS and os.environ.get("CADDY")
+READY = DISPOSABLE and PRIVATE and os.geteuid() == 0 and TOOLS
 
 
 def serve(port, text, host="127.0.0.1"):
@@ -86,7 +86,38 @@ def ip(*args):
     subprocess.run(["ip", *args], check=True)
 
 
-@unittest.skipUnless(READY, "Needs SUBSPACE_KERNEL_TEST=1 on a disposable root host, run as a script (which enters "
+@unittest.skipUnless(READY, "Needs SUBSPACE_KERNEL_TEST=1 on a disposable root host with nftables and iproute2.")
+class OfficerEgressKernelTests(unittest.TestCase):
+    def test_cidrs_allow_only_matching_tcp_destinations_for_officers(self):
+        ip("link", "set", "lo", "up")
+        destinations = ("10.42.0.0/24:18080", "[fd12:3456::/64]:18080")
+        allowed = {(*network.cidr_endpoint(destination), None) for destination in destinations}
+        rules = network.rules({"dashboard": 8070}, set(), set(), 0, officers=[CLIENT], allowed=allowed)
+        subprocess.run(["nft", "-f", "-"], input=rules, text=True, check=True)
+        self.addCleanup(subprocess.run, ["nft", "delete", "table", "inet", "subspace_fleet"], check=True)
+
+        for family, inside, outside in (
+            (socket.AF_INET, "10.42.0.7", "10.42.1.7"),
+            (socket.AF_INET6, "fd12:3456::7", "fd12:3456:0:1::7"),
+        ):
+            with self.subTest(family=family), socket.socket(family) as allowed_port, socket.socket(family) as other_port:
+                for address in (inside, outside):
+                    ip("addr", "add", address, "dev", "lo")
+                allowed_port.bind(("", ALLOWED))
+                other_port.bind(("", OTHER))
+                allowed_port.listen()
+                other_port.listen()
+                for uid, address, port, permitted in (
+                    (CLIENT, inside, ALLOWED, True), (CLIENT, outside, ALLOWED, False),
+                    (CLIENT, inside, OTHER, False), (ROOT, outside, ALLOWED, True), (ROOT, inside, OTHER, True),
+                ):
+                    with self.subTest(uid=uid, address=address, port=port):
+                        result = as_user(uid, CONNECT, address, port)
+                        self.assertEqual(result.returncode == 0, permitted, result.stderr)
+
+
+@unittest.skipUnless(READY and os.environ.get("CADDY"),
+                     "Needs SUBSPACE_KERNEL_TEST=1 on a disposable root host, run as a script (which enters "
                      "its own network namespace), with nftables, setpriv, unshare, iproute2 and CADDY.")
 class WebFirewallKernelTests(unittest.TestCase):
     @classmethod

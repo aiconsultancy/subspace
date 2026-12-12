@@ -3369,10 +3369,14 @@ CIDRs require a numeric prefix length and a network address with all host bits
 clear. Ports must be between 1 and 65535.
 
 To keep subnet allowances from exposing cloud instance credentials, a CIDR
-must exclude the IPv4 metadata range `169.254.0.0/16` and the IPv6 metadata
-address `fd00:ec2::254`. The single-address CIDR `169.254.169.254/32` is an
-explicit opt-in to the IPv4 metadata service on the chosen port. The VM's
-separate metadata protection still applies when enabled.
+must exclude the IPv4 link-local range `169.254.0.0/16` and the known metadata
+addresses outside it (`100.100.100.200`, `fd00:42::42`, `fd00:a9fe:a9fe::1`,
+`fd00:c1::a9fe:a9fe`, `fd00:ec2::254`, `fd20:ce::254` and `fe80::a9fe:a9fe`). The
+single-address CIDR `169.254.169.254/32` explicitly allows that destination on
+the chosen TCP port in the fleet egress table. When VM metadata protection is
+enabled, its separate isolation table still reserves metadata access for
+root, operators and configured metadata users. DNS on port 53 at
+`fd20:ce::254` can still pass through the isolation table.
 
 The shared Stargate gateway keeps its IRC and API routes. A native Claude
 gateway shares its officer's Linux user and retains access to its configured
