@@ -26,7 +26,9 @@ comments mixed people and agents with no way to read only the people.
   field stays in the field). Each file shows its progress; a file the API
   would refuse (type, size up to 10,000,000 bytes, or name) says why
   before it is sent, and a refusal from the API shows the API's words.
-  Both stay until dismissed. A file that failed for want of an answer
+  A refusal from the API stays until dismissed; a file the rules refuse
+  says why until it is dismissed or the person leaves the issue, since it
+  was never sent. A file that failed for want of an answer
   (a network failure, a server error, the API briefly unavailable, or an
   unexpected answer) also offers Retry; one the API refused, such as a
   damaged image, offers only Dismiss. Files keep sending, and show their

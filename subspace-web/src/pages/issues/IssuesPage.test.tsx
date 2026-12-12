@@ -165,6 +165,18 @@ describe("project issues", () => {
 
   it("keeps showing an owner who is not in the next project chosen", async () => {
     const user = userEvent.setup();
+    const listReads: { project: string | null; owner: string[] }[] = [];
+
+    server.use(
+      http.get("*/api/v1/issues", ({ request }) => {
+        const url = new URL(request.url);
+
+        listReads.push({
+          project: url.searchParams.get("project"),
+          owner: url.searchParams.getAll("owner"),
+        });
+      }),
+    );
 
     await projectIssues("/issues?project=PLAT");
     await loaded("Live updates for the web app");
@@ -195,6 +207,13 @@ describe("project issues", () => {
     expect(screen.getByRole("button", { name: /^Filters/u })).toHaveTextContent(
       "1",
     );
+    // The select, the badge and the request agree.
+    await waitFor(() => {
+      expect(listReads).toContainEqual({
+        project: "MOB",
+        owner: ["00000000-0000-4000-8000-000000000003"],
+      });
+    });
   });
 
   it("offers the project's people as owners to a member of the project alone", async () => {

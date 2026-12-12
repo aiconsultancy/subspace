@@ -9,7 +9,8 @@ import type { UploadEntry } from "./upload-entry.ts";
 /**
  * The files being sent to one issue, or failed, and what can be done with
  * them: add more, send a failed one again, or take it off the list. A file
- * the attachment rules refuse is not sent; it says why until dismissed.
+ * the attachment rules refuse is not sent; it says why until dismissed or
+ * until the person leaves the issue, as it is held by this page alone.
  */
 export function useIssueUploads(key: string) {
   const { uploads, entries } = useIssueUploadList(key);
