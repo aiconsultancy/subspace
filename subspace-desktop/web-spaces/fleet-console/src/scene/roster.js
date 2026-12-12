@@ -3,7 +3,7 @@ import { clamp, easeOut } from "../camera.js";
 import { crewView, labelOf, lookup, shipCounts, shipState, toneOf } from "../model.js";
 import { plural } from "../format.js";
 import { createList } from "./list.js";
-import { roleGlyph, wordsFor } from "../universe.js";
+import { crewCount, roleGlyph, wordsFor } from "../universe.js";
 
 const MARGIN = 28;
 const GAP = 10;
@@ -93,7 +93,7 @@ function fleetRoster(list, ctx) {
   const cards = fleet.ships.map((ship) => {
     const detail = ctx.ships[ship.id];
     const counts = shipCounts(ship, detail);
-    const summary = ship.available ? `${counts.busy} of ${counts.people} ${words.crew.toLowerCase()} busy` : "Unavailable";
+    const summary = ship.available ? `${counts.busy} of ${crewCount(counts.people, ctx.universe)} busy` : "Unavailable";
     const lead = ship.captain.name === ship.name ? words.captain : ship.captain.name;
     return { title: ship.name, detail: `${lead} · ${summary}`, role: "captain", state: shipState(ship, detail), hit: { id: `ship:${ship.id}`, kind: "ship", ship: ship.id } };
   });

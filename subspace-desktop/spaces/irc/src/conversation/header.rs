@@ -88,7 +88,7 @@ pub(super) fn live(
 
 /// `3 of 4 crew busy`.
 fn crew_busy((busy, people): (usize, usize), universe: FleetUniverse) -> String {
-    let team = universe.word("crew", "runners", "engineers");
+    let team = universe.crew().counted(people);
     format!("{busy} of {people} {team} busy")
 }
 
@@ -410,6 +410,31 @@ mod tests {
             "Acme IRC · Release day",
             "the tab's tooltip still names the network"
         );
+    }
+
+    #[test]
+    fn the_crew_count_names_one_member_in_the_singular() {
+        use subspace_framework::dashboard::avatar::FleetUniverse;
+        for (universe, one, many) in [
+            (
+                FleetUniverse::Space,
+                "1 of 1 crew member busy",
+                "3 of 4 crew busy",
+            ),
+            (
+                FleetUniverse::Movies,
+                "1 of 1 runner busy",
+                "3 of 4 runners busy",
+            ),
+            (
+                FleetUniverse::Business,
+                "1 of 1 engineer busy",
+                "3 of 4 engineers busy",
+            ),
+        ] {
+            assert_eq!(super::crew_busy((1, 1), universe), one);
+            assert_eq!(super::crew_busy((3, 4), universe), many);
+        }
     }
 
     #[test]
