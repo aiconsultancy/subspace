@@ -103,7 +103,7 @@ impl Client {
             transport::READ_TIMEOUT,
         )
         .map_err(|_| Error::Network)?;
-        let mut saved: IssueEvidence = transport::read_json(check_write_response(response)?)?;
+        let saved: IssueEvidence = transport::read_json(check_write_response(response)?)?;
         if Uuid::parse_str(&saved.issue_id).ok() != Some(issue_id)
             || tail.first().is_some_and(|id| *id != saved.id)
             || saved.id.is_empty()
@@ -111,7 +111,6 @@ impl Client {
             return Err(Error::InvalidResponse);
         }
         self.current()?;
-        issue.clone_into(&mut saved.issue_id);
         Ok(saved)
     }
 

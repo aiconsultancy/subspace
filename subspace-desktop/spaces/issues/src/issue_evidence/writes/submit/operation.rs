@@ -56,6 +56,7 @@ impl IssueEvidenceWrite {
 impl Issues {
     pub(super) fn issue_evidence_write(
         &self,
+        issue: &str,
         dialog: &IssueEvidenceDialog,
         cx: &Context<Self>,
     ) -> Result<Save, &'static str> {
@@ -77,25 +78,24 @@ impl Issues {
                 basis,
                 version,
             } => {
-                let row = self.writable_evidence_entry(entry)?;
+                let row = self.writable_evidence_entry(issue, entry)?;
                 let uploads = &self.issue_evidence.writes.uploads;
-                let count = row.data.media.len()
-                    + uploads.count(&row.data.issue_id, entry)
-                    + draft.screenshots.len();
+                let count =
+                    row.data.media.len() + uploads.count(issue, entry) + draft.screenshots.len();
                 check_capacity(count)?;
                 let changes = draft.changes(basis, cx)?;
                 check_content(changes.note_after(row.data.note.as_deref()), count)?;
                 Ok(save_edit(entry, *version, changes))
             }
             IssueEvidenceForm::RemoveImage { entry, image, .. } => {
-                self.writable_evidence_entry(entry)?;
+                self.writable_evidence_entry(issue, entry)?;
                 Ok(Save::Send(IssueEvidenceWrite::RemoveImage(
                     entry.clone(),
                     image.clone(),
                 )))
             }
             IssueEvidenceForm::RemoveEntry { entry, version, .. } => {
-                self.writable_evidence_entry(entry)?;
+                self.writable_evidence_entry(issue, entry)?;
                 Ok(Save::Send(IssueEvidenceWrite::RemoveEntry(
                     entry.clone(),
                     *version,
@@ -104,17 +104,12 @@ impl Issues {
         }
     }
 
-    fn writable_evidence_entry(&self, id: &str) -> Result<&Entry, &'static str> {
+    fn writable_evidence_entry(&self, issue: &str, id: &str) -> Result<&Entry, &'static str> {
         let entry = self
             .issue_evidence_entry(id)
             .filter(|entry| self.can_edit_issue_evidence(entry))
             .ok_or("You can no longer change this evidence.")?;
-        if self
-            .issue_evidence
-            .writes
-            .uploads
-            .sending(&entry.data.issue_id, id)
-        {
+        if self.issue_evidence.writes.uploads.sending(issue, id) {
             return Err("Wait for the current screenshot upload to finish.");
         }
         Ok(entry)

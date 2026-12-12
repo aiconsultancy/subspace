@@ -23,7 +23,7 @@ impl Issues {
         if dialog.blocked() {
             return;
         }
-        let write = self.issue_evidence_write(dialog, cx);
+        let write = self.issue_evidence_write(&scope.issue, dialog, cx);
         let Some(dialog) = &mut self.issue_evidence.writes.dialog else {
             return;
         };
@@ -82,15 +82,15 @@ impl Issues {
             return;
         };
         match (write.removal(), result) {
-            (Some((id, image)), Ok(saved)) => {
-                self.finish_issue_evidence_removal(id, image, Some(saved), window, cx);
+            (Some(target), Ok(saved)) => {
+                self.finish_issue_evidence_removal(&scope.issue, target, Some(saved), window, cx);
             }
-            (Some((id, image)), Err(Error::NotFound)) => {
-                self.finish_issue_evidence_removal(id, image, None, window, cx);
+            (Some(target), Err(Error::NotFound)) => {
+                self.finish_issue_evidence_removal(&scope.issue, target, None, window, cx);
             }
             (None, Ok(saved)) => {
                 let id = saved.id.clone();
-                self.apply_issue_evidence_entry(saved, cx);
+                self.apply_issue_evidence_entry(&scope.issue, saved, cx);
                 self.finish_issue_evidence_save(scope, &id, window, cx);
             }
             (_, Err(error)) => self.issue_evidence_write_failed(&scope.issue, write, error, cx),
@@ -123,8 +123,8 @@ impl Issues {
 
     fn finish_issue_evidence_removal(
         &mut self,
-        id: &str,
-        image: Option<&str>,
+        issue: &str,
+        (id, image): (&str, Option<&str>),
         saved: Option<IssueEvidence>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -132,7 +132,7 @@ impl Issues {
         let focus = self.issue_evidence_focus_after_removal(id, image);
         match (image, saved) {
             (None, _) => self.drop_issue_evidence_entry(id, cx),
-            (Some(_), Some(entry)) => self.apply_issue_evidence_entry(entry, cx),
+            (Some(_), Some(entry)) => self.apply_issue_evidence_entry(issue, entry, cx),
             (Some(image), None) => self.drop_issue_evidence_image(id, image, cx),
         }
         self.close_issue_evidence_dialog(Some(focus), window, cx);

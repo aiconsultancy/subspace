@@ -21,7 +21,7 @@ pub(super) struct IssueEvidenceWrites {
     pub(super) dialog: Option<IssueEvidenceDialog>,
     pub(super) add_focus: FocusHandle,
     pub(super) uploads: IssueEvidenceUploads,
-    pub(super) available: bool,
+    available: bool,
     visit: Arc<AtomicBool>,
 }
 
@@ -67,6 +67,10 @@ impl IssueEvidenceWrites {
         self.dialog
             .as_ref()
             .is_some_and(|dialog| dialog.phase == Submission::Conflict)
+    }
+
+    pub(super) fn writes_available(&self) -> bool {
+        self.available
     }
 
     pub(super) fn follow_entries(&mut self, issue: &str, entries: &[IssueEvidence]) -> bool {
@@ -295,24 +299,27 @@ impl Issues {
         cx: &mut Context<Self>,
     ) {
         if let Some(dialog) = self.issue_evidence.writes.dialog.take() {
-            let focus = focus.unwrap_or_else(|| match dialog.form.entry() {
-                Some(id)
-                    if dialog.phase == Submission::Unavailable
-                        || !self
-                            .issue_evidence_entry(id)
-                            .is_some_and(|entry| self.can_edit_issue_evidence(entry)) =>
-                {
-                    self.issue_evidence_focus_after_removal(id, None)
-                }
-                None if dialog.phase == Submission::Unavailable
-                    || !self.can_add_issue_evidence() =>
-                {
-                    self.issue_evidence.focus.clone()
-                }
-                _ => dialog.opener,
-            });
+            let focus = focus.unwrap_or_else(|| self.focus_after_closing(&dialog));
             window.focus(&focus, cx);
             cx.notify();
+        }
+    }
+
+    fn focus_after_closing(&self, dialog: &IssueEvidenceDialog) -> FocusHandle {
+        let unavailable = dialog.phase == Submission::Unavailable;
+        match dialog.form.entry() {
+            Some(id)
+                if unavailable
+                    || !self
+                        .issue_evidence_entry(id)
+                        .is_some_and(|entry| self.can_edit_issue_evidence(entry)) =>
+            {
+                self.issue_evidence_focus_after_removal(id, None)
+            }
+            None if unavailable || !self.can_add_issue_evidence() => {
+                self.issue_evidence.focus.clone()
+            }
+            _ => dialog.opener.clone(),
         }
     }
 

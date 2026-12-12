@@ -131,7 +131,7 @@ impl Issues {
         screenshots: Vec<IssueEvidenceScreenshot>,
         cx: &mut Context<Self>,
     ) {
-        let state = if self.issue_evidence.writes.available {
+        let state = if self.issue_evidence.writes.writes_available() {
             UploadState::Queued
         } else {
             UploadState::Paused

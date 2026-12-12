@@ -217,7 +217,7 @@ fn an_uppercase_issue_id_in_a_save_reply_updates_the_cached_row(cx: &mut TestApp
         let board = board.read(cx);
         assert_eq!(
             board.issue_evidence_entry("entry-a").unwrap().data.issue_id,
-            ISSUE
+            ISSUE.to_uppercase()
         );
         assert_eq!(board.issue_evidence.cache.write_sequence(ISSUE), 1);
     });

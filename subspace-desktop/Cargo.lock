@@ -10602,6 +10602,7 @@ name = "subspace-issues-board"
 version = "0.15.0"
 dependencies = [
  "chrono",
+ "crc32fast",
  "gpui-kit",
  "image",
  "regex",

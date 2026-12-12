@@ -455,8 +455,13 @@ impl Issues {
         }
     }
 
-    fn apply_issue_evidence_entry(&mut self, data: IssueEvidence, cx: &mut Context<Self>) {
-        if let Some(entries) = self.issue_evidence.cache.entries_for_write(&data.issue_id) {
+    fn apply_issue_evidence_entry(
+        &mut self,
+        issue: &str,
+        data: IssueEvidence,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(entries) = self.issue_evidence.cache.entries_for_write(issue) {
             if let Some(row) = entries.iter_mut().find(|row| row.data.id == data.id) {
                 row.replace(data, cx);
             } else {

@@ -96,7 +96,7 @@ impl Issues {
         if matches!(dialog.phase, Submission::Saving | Submission::Unavailable) || draft.preparing {
             return;
         }
-        let budget = self.evidence_screenshot_budget(dialog.form.entry(), draft);
+        let budget = self.evidence_screenshot_budget(&scope.issue, dialog.form.entry(), draft);
         let writes = &mut self.issue_evidence.writes;
         let next_id = writes.uploads.next_id;
         writes.uploads.next_id += budget.remaining_images as u64;
@@ -127,6 +127,7 @@ impl Issues {
 
     fn evidence_screenshot_budget(
         &self,
+        issue: &str,
         entry: Option<&str>,
         draft: &IssueEvidenceDraft,
     ) -> AttachmentBudget {
@@ -134,7 +135,7 @@ impl Issues {
         let used_slots = entry
             .and_then(|id| self.issue_evidence_entry(id))
             .map_or(0, |row| {
-                row.data.media.len() + uploads.count(&row.data.issue_id, &row.data.id)
+                row.data.media.len() + uploads.count(issue, &row.data.id)
             });
         let used_bytes: usize = uploads
             .rows

@@ -218,10 +218,12 @@ fn assert_media_separation(board: &Entity<Issues>, cx: &mut VisualTestContext) {
 #[gpui_kit::test]
 fn editing_waits_for_a_screenshot_already_uploading_to_the_entry(cx: &mut TestAppContext) {
     let row = super::entry("entry-a", "Saved title", &[], 0);
-    let (api, _) = fixture(EvidenceFixture {
+    let (api, state) = fixture(EvidenceFixture {
         row: Some(row),
         ..Default::default()
     });
+    state.lock().unwrap().row.as_mut().unwrap()["issueId"] =
+        serde_json::json!(ISSUE.to_uppercase());
     let (board, cx) = open(&api, cx);
     wait_for_evidence(&board, cx);
     crate::tests::click_detail_control(&board, cx, super::EDIT);

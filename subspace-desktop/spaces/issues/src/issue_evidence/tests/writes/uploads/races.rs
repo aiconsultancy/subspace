@@ -50,7 +50,7 @@ fn an_unsupported_upload_leaves_another_save_in_flight_and_pauses_its_screenshot
 
     // The upload replied, but its result is still waiting for the foreground.
     cx.update(|window, cx| board.update(cx, |board, cx| board.submit_issue_evidence(window, cx)));
-    while cx.update(|_, cx| board.read(cx).issue_evidence.writes.available) {
+    while cx.update(|_, cx| board.read(cx).issue_evidence.writes.writes_available()) {
         assert!(executor.tick(), "the unsupported reply did not settle");
     }
     cx.update(|_, cx| {

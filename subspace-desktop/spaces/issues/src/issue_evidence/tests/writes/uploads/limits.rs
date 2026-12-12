@@ -1,4 +1,5 @@
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
+use serde_json::json;
 use subspace_api_client::issue_evidence::{
     MAX_ISSUE_EVIDENCE_IMAGE_BYTES, MAX_ISSUE_EVIDENCE_IMAGES,
 };
@@ -81,6 +82,66 @@ fn disabling_writes_leaves_an_upload_in_flight(cx: &mut TestAppContext) {
         board
             .issue_evidence_images("entry-a")
             .is_some_and(|images| images.len() == 1)
+    });
+}
+
+#[gpui_kit::test]
+fn an_uppercase_issue_id_in_a_list_read_keeps_failed_uploads_and_their_slots(
+    cx: &mut TestAppContext,
+) {
+    let (api, state) = fixture(EvidenceFixture {
+        upload_refused: Some(503),
+        ..Default::default()
+    });
+    let (board, cx) = open(&api, cx);
+    wait_for_evidence(&board, cx);
+    crate::tests::click_detail_control(&board, cx, ADD);
+    fields(&board, cx, "Screenshots", "Fixture note");
+    paste(cx);
+    click(cx, SUBMIT);
+    settle_board(&board, cx, |board| {
+        board.issue_evidence.writes.uploads.stopped(ISSUE).count() == 1
+    });
+    wait_for_evidence(&board, cx);
+
+    let uppercase = ISSUE.to_uppercase();
+    state.lock().unwrap().row.as_mut().unwrap()["issueId"] = json!(uppercase);
+    board.update(cx, |board, cx| board.read_issue_evidence(cx));
+    wait_for_evidence(&board, cx);
+    cx.update(|_, cx| {
+        assert_eq!(
+            board
+                .read(cx)
+                .issue_evidence_entry("entry-a")
+                .unwrap()
+                .data
+                .issue_id,
+            uppercase
+        );
+    });
+    assert!(has(cx, "issue-evidence-retry-upload:0"));
+    assert!(has(cx, "issue-evidence-dismiss-upload:0"));
+
+    crate::tests::click_detail_control(&board, cx, EDIT);
+    let directory = tempfile::tempdir().unwrap();
+    pick_paths(
+        cx,
+        picker_paths(directory.path(), MAX_ISSUE_EVIDENCE_IMAGES, false),
+    );
+    cx.update(|_, cx| {
+        let dialog = board
+            .read(cx)
+            .issue_evidence
+            .writes
+            .dialog
+            .as_ref()
+            .unwrap();
+        let draft = dialog.form.draft().unwrap();
+        assert_eq!(draft.screenshots.len(), MAX_ISSUE_EVIDENCE_IMAGES - 1);
+        assert_eq!(
+            draft.refusal.as_deref(),
+            Some("Keep at most 12 screenshots per evidence entry.")
+        );
     });
 }
 
@@ -192,10 +253,10 @@ fn large_screenshot(directory: &std::path::Path) -> std::path::PathBuf {
     let data_size = u32::try_from(limit - PNG.len() - 12).unwrap();
     let mut image = png.to_vec();
     image.extend(data_size.to_be_bytes());
+    let chunk = image.len();
     image.extend(b"prVt");
     image.resize(limit - 4 - end.len(), 0);
-    // CRC-32 of prVt and the 10,485,679 zero bytes in this fixture's chunk.
-    image.extend(0xaa30_c367u32.to_be_bytes());
+    image.extend(crc32fast::hash(&image[chunk..]).to_be_bytes());
     image.extend(end);
     let path = directory.join("large.png");
     std::fs::write(&path, image).unwrap();

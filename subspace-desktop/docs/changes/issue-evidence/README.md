@@ -71,6 +71,8 @@ readable and write actions stay hidden after Cancel.
 - Write tests cover note-only and screenshot saves, a stale read during
   a three-screenshot Add, a Saving dialog retired on navigation, lost
   replies, missing edits, version conflicts and changed-field validation.
+- Upper-case issue UUIDs in replies still update the scoped cache and keep
+  failed uploads visible and counted towards the entry limit after a refresh.
 - Upload and interaction tests cover the scoped byte budget, refused files,
   Retry and Dismiss, unsupported writes, file-specific accessible names,
   paste routing, read-only access, issue-level Retry when offline and focus

@@ -85,9 +85,12 @@ pub(in crate::issue_evidence) fn upload_rows(
     cx: &mut Context<Issues>,
 ) -> impl Iterator<Item = AnyElement> {
     let rows = &board.issue_evidence.writes.uploads.rows;
+    let key = board.issue_view.issue_evidence.key.as_ref();
     let editable = board.can_edit_issue_evidence(entry);
     rows.iter()
-        .filter(move |row| row.issue == entry.data.issue_id && row.entry == entry.data.id)
+        .filter(move |row| {
+            key.is_some_and(|key| row.issue == key.issue) && row.entry == entry.data.id
+        })
         .map(move |row| {
             layout(
                 ("issue-evidence-upload", &row.screenshot.id.to_string()),
