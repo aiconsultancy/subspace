@@ -6,15 +6,35 @@ import { createIssueResolver, extractIdentifiers, issueStateOf } from "./issues.
 import { issueSources, workSources } from "./model.js";
 import { SAMPLE_SCOPE, sampleResolve } from "./sample.js";
 
+/** `compute(key)` worked out once per key object, until `clear()`. */
+function memo(compute) {
+  let values = new WeakMap();
+  const get = (key) => {
+    if (!values.has(key)) values.set(key, compute(key));
+    return values.get(key);
+  };
+  get.clear = () => {
+    values = new WeakMap();
+  };
+  return get;
+}
+
 /** `getBridge()` returns the connected bridge (it is set up after this binding). */
 export function createIssueBinding({ getBridge, onChange }) {
   let enabled = false;
   let scope = null;
   let resolver = null;
   let canOpen = false;
-  let cache = new WeakMap();
-  let taskIds = new WeakMap();
-  let workIds = new WeakMap();
+  /** Identifiers `sources` name, at most `limit`; the resolver is asked about them. */
+  const wanted = (sources, limit = Infinity) => {
+    const ids = extractIdentifiers(sources, scope).slice(0, limit);
+    if (ids.length) resolver.want(ids);
+    return ids;
+  };
+  // Per member: every identifier, and the one of the work in flight. Per task: the first its summary names.
+  const linkedIds = memo((member) => wanted(issueSources(member)));
+  const workId = memo((member) => wanted(workSources(member), 1)[0] ?? null);
+  const taskId = memo((task) => extractIdentifiers([{ kind: "text", text: task.summary }], scope)[0] ?? null);
 
   return {
     get enabled() {
@@ -29,9 +49,7 @@ export function createIssueBinding({ getBridge, onChange }) {
     /** Choose the answer source for `sample` or live mode. */
     async setup(sample) {
       resolver?.clear();
-      cache = new WeakMap();
-      taskIds = new WeakMap();
-      workIds = new WeakMap();
+      for (const cache of [linkedIds, workId, taskId]) cache.clear();
       enabled = false;
       resolver = null;
       scope = null;
@@ -56,13 +74,7 @@ export function createIssueBinding({ getBridge, onChange }) {
     },
     /** A crew member's identifiers, in order; asks the resolver for new ones. Cached per member object. */
     idsFor(member) {
-      if (!enabled || !member) return [];
-      const cached = cache.get(member);
-      if (cached) return cached;
-      const ids = extractIdentifiers(issueSources(member), scope);
-      cache.set(member, ids);
-      if (ids.length) resolver.want(ids);
-      return ids;
+      return enabled && member ? linkedIds(member) : [];
     },
     get(id) {
       return resolver?.get(id) ?? null;
@@ -88,13 +100,7 @@ export function createIssueBinding({ getBridge, onChange }) {
      * never one queued in another project. Cached per member object.
      */
     workIssue(member) {
-      if (!enabled || !member) return null;
-      if (!workIds.has(member)) {
-        const id = extractIdentifiers(workSources(member), scope)[0] ?? null;
-        workIds.set(member, id);
-        if (id) resolver.want([id]);
-      }
-      return this.describe(workIds.get(member));
+      return enabled && member ? this.describe(workId(member)) : null;
     },
     /** The canvas badge for a member: its first linked issue, toned by state. */
     badgeFor(member) {
@@ -103,9 +109,7 @@ export function createIssueBinding({ getBridge, onChange }) {
     },
     /** The first identifier a task's summary names, or null. Cached per task object. */
     taskIssue(task) {
-      if (!enabled || !task) return null;
-      if (!taskIds.has(task)) taskIds.set(task, extractIdentifiers([{ kind: "text", text: task.summary }], scope)[0] ?? null);
-      return taskIds.get(task);
+      return enabled && task ? taskId(task) : null;
     },
     refresh() {
       resolver?.refresh();

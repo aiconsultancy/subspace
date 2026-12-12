@@ -214,3 +214,25 @@ test("the issue beside a task in flight comes from that task's own project, not 
     assert.ok(!shown.some((s) => s.includes("FLT-188")), `${universe}: not the other project's queued one`);
   }
 });
+
+test("every issue and the issue of the work come from one reading of a member's projects", async () => {
+  const { issueSources, workSources } = await import("../src/model.js");
+  const { SAMPLE_SCOPE } = await import("../src/sample.js");
+  const { context } = await import("./board-helpers.js");
+  const ids = (sources) => extractIdentifiers(sources, SAMPLE_SCOPE);
+  const waiting = { queued: [{ id: "q", status: "queued", summary: "Theme tones (FLT-188)" }], queuedCount: 1, git: { branch: "feat/FLT-205-tests" } };
+  const busy = { id: "m", contexts: [context("one", [], { ...waiting, activity: "running", current: { id: "c", status: "running", summary: "Tier warp" } })] };
+  assert.deepEqual(ids(issueSources(busy)), ["FLT-188", "FLT-205"], "every issue: the queue follows the task in flight");
+  assert.deepEqual(ids(workSources(busy)), ["FLT-205"], "the work: no queue while something is in flight");
+  const idle = { id: "i", contexts: [context("one", [], { ...waiting, activity: "queued" })] };
+  assert.deepEqual(ids(workSources(idle)), ["FLT-205", "FLT-188"], "the work: the branch before what waits");
+
+  const { createIssueBinding } = await import("../src/issue-binding.js");
+  const binding = createIssueBinding({ getBridge: () => null, onChange: () => {} });
+  await binding.setup(true);
+  const first = binding.idsFor(busy);
+  assert.equal(binding.idsFor(busy), first, "cached per member object");
+  await binding.setup(true);
+  assert.notEqual(binding.idsFor(busy), first, "and worked out again after a new setup");
+  assert.deepEqual(binding.idsFor(busy), first);
+});
