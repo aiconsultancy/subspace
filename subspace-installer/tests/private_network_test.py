@@ -814,21 +814,43 @@ esac
                 "AUDIT_FLEET_OUTPUT": fleet_output or "",
             })
 
-    def test_engine_firewall_audit_matches_both_loopback_uid_sets_to_the_generated_policy(self):
+    def test_fleet_firewall_audit_matches_the_generated_output_chain_in_order(self):
         hook = "type filter hook output priority filter; policy accept;"
         uid_sets = ((4096, "0, 701, 710, 711"), (4097, "0, 702, 710"))
         rules = [f'oifname "lo" {address} tcp dport {port} meta skuid != {{ {uids} }} reject with tcp reset'
                  for port, uids in uid_sets for address in ("ip daddr 127.0.0.1", "ip6 daddr ::1")]
-        policy = "\n".join(["table inet subspace_fleet {", "    chain output {",
-                            *("        " + line for line in [hook, *rules]), "    }", "}", ""])
+        service_rule = 'oifname "lo" tcp dport 8070 meta skuid != { 0 } reject with tcp reset'
+
+        def chain(selected, *, annotation=""):
+            return "\n".join(["table inet subspace_fleet {", f"\tchain output {{{annotation}",
+                              *("\t\t" + line for line in [hook, *selected]), "\t}", "}", ""])
+
+        policy = chain([service_rule, *rules])
 
         def audit_rules(live_rules, generated=policy):
-            return self.audit("", choice="", fleet_output="\n".join([hook, *live_rules]), fleet_policy=generated)
+            return self.audit("", choice="", fleet_output=chain([service_rule, *live_rules]), fleet_policy=generated)
 
-        reordered = [rule.replace("0, 701, 710, 711", "711, 710, 701, 0").replace("0, 702, 710", "710, 702, 0")
-                     for rule in rules]
-        complete = audit_rules(reordered)
-        self.assertEqual(complete.returncode, 0, complete.stdout + complete.stderr)
+        decorated = [
+            rule.replace("0, 701, 710, 711", "711,710, 701,0").replace("0, 702, 710", "710,702,0")
+            .replace(" reject", "\t counter packets 12 bytes 720 reject") + f" # handle {index}"
+            for index, rule in enumerate(rules, start=3)
+        ]
+        live = chain([service_rule.replace("{ 0 }", "0"), *decorated], annotation=" # handle 1")
+        live = live.replace(hook, hook.replace("; ", " ;\t") + "\n \t")
+        for listing in (policy, live):
+            complete = self.audit("", choice="", fleet_output=listing, fleet_policy=policy)
+            self.assertEqual(complete.returncode, 0, complete.stdout + complete.stderr)
+            self.assertIn("output chain matches the generated policy", complete.stdout)
+
+        for change, live_rules in (
+            ("early accept", ['oifname "lo" tcp dport 4096 accept', *rules]),
+            ("reordered chain", [rules[1], rules[0], *rules[2:]]),
+        ):
+            with self.subTest(change=change):
+                result = audit_rules(live_rules)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("output chain differs from the generated policy", result.stdout)
+
         for index, rule in enumerate(rules):
             for change, replacement in (("missing rule", ""),
                                         ("extra UID", rule.replace(" }", ", 799 }")),
@@ -837,7 +859,14 @@ esac
                 with self.subTest(rule=rule, change=change):
                     result = audit_rules([*rules[:index], replacement, *rules[index + 1:]])
                     self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-                    self.assertIn(f"TCP port {uid_sets[index // 2][0]}", result.stdout)
+                    self.assertIn("output chain differs from the generated policy", result.stdout)
+
+        for index in (0, 1):
+            with self.subTest(family=rules[index]):
+                incomplete = [*rules[:index], *rules[index + 1:]]
+                result = audit_rules(incomplete, generated=chain([service_rule, *incomplete]))
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("Loopback firewall rule for subspace-fleet-engine-atlas.service", result.stdout)
 
         missing_policy = audit_rules(rules, generated=None)
         self.assertEqual(missing_policy.returncode, 1, missing_policy.stdout + missing_policy.stderr)

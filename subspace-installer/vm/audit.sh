@@ -34,20 +34,39 @@ loopback_address() {
     return 1
 }
 
-# Read one generated socket UID rule, normalising the spacing and UID order in nft output.
-firewall_rule_uids() {
-    awk -v prefix="$1 meta skuid != " '
-        { $1 = $1 }
-        index($0, prefix) == 1 {
-            if (++rules != 1 || !sub(/ reject with tcp reset$/, "")) exit 1
-            uids = substr($0, length(prefix) + 1)
-            if (uids !~ /^\{ *[0-9]+( *, *[0-9]+)* *\}$/) exit 1
-            gsub(/[{},]/, " ", uids)
-            count = split(uids, ids, " ")
-            for (i = 1; i <= count; i++) print ids[i]
+# Read the generated or live output chain, including its hook and policy, in rule order.
+firewall_output_chain() {
+    awk '
+        !NF { next }
+        { $1 = $1; sub(/ # handle [0-9]+$/, "") }
+        !closed && /^chain output *\{$/ { in_output = 1; next }
+        !in_output { next }
+        $0 == "}" { in_output = 0; closed = 1; next }
+        {
+            if ($0 ~ /^counter( packets [0-9]+ bytes [0-9]+)?$/) $0 = "counter"
+            else gsub(/(^| )counter( packets [0-9]+ bytes [0-9]+)?( |$)/, " ")
+            gsub(/ *; */, "; ")
+            gsub(/ *, */, ",")
+            gsub(/ *\{ */, " {")
+            gsub(/ *\} */, "} ")
+            $1 = $1
+            # nft sorts anonymous numeric sets and prints a singleton as a scalar.
+            if (match($0, /\{[0-9]+(,[0-9]+)*\}/)) {
+                count = split(substr($0, RSTART + 1, RLENGTH - 2), ids, ",")
+                for (i = 2; i <= count; i++) {
+                    uid = ids[i]
+                    for (j = i; j > 1 && ids[j - 1] + 0 > uid + 0; j--) ids[j] = ids[j - 1]
+                    ids[j] = uid
+                }
+                set = ids[1]
+                for (i = 2; i <= count; i++) set = set "," ids[i]
+                if (count > 1) set = "{" set "}"
+                $0 = substr($0, 1, RSTART - 1) set substr($0, RSTART + RLENGTH)
+            }
+            print
         }
-        END { if (rules != 1) exit 1 }
-    ' | sort -n
+        END { if (!closed) exit 1 }
+    ' "$@"
 }
 
 # Other private listeners (for example a shared Ergo) must have an explicit --allow-port rule in
@@ -218,15 +237,18 @@ else
     warn 'Agents can reach the cloud metadata service, so a cloud identity on this VM is available to them.'
 fi
 if [[ -f /etc/subspace-fleet/fleet.json ]]; then
-    if ! fleet_output=$(nft -n list chain inet subspace_fleet output 2>/dev/null) ||
-            ! grep -Fq 'type filter hook output' <<<"$fleet_output"; then
+    if ! fleet_output=$(nft list chain inet subspace_fleet output 2>/dev/null | firewall_output_chain) ||
+            [[ $fleet_output != 'type filter hook output '* ]]; then
         fail 'Fleet service firewall output chain is not loaded. Re-run the installer.'
     elif [[ ! -r /etc/subspace-fleet/units ]]; then
         fail 'Could not read the fleet service list for the engine firewall audit.'
-    elif ! fleet_policy=$(cat /etc/subspace-fleet/firewall.nft 2>/dev/null); then
-        fail 'Could not read the generated fleet firewall policy. Re-run the installer.'
+    elif ! fleet_policy=$(firewall_output_chain /etc/subspace-fleet/firewall.nft 2>/dev/null); then
+        fail 'Could not read the output chain in the generated fleet firewall policy. Re-run the installer.'
+    elif [[ $fleet_output != "$fleet_policy" ]]; then
+        fail 'Fleet service firewall output chain differs from the generated policy. Re-run the installer.'
     else
-        pass 'Fleet service firewall output chain is loaded.'
+        pass 'Fleet service firewall output chain matches the generated policy.'
+        uid_reject='([0-9]+|\{[0-9]+(,[0-9]+)+\}) reject with tcp reset'
         while IFS= read -r unit; do
             [[ $unit == subspace-fleet-engine-*.service ]] || continue
             engine=${unit#subspace-fleet-}
@@ -237,11 +259,9 @@ if [[ -f /etc/subspace-fleet/fleet.json ]]; then
                 continue
             fi
             for destination in 'ip daddr 127.0.0.1' 'ip6 daddr ::1'; do
-                rule="oifname \"lo\" $destination tcp dport $port"
-                if ! expected_uids=$(firewall_rule_uids "$rule" <<<"$fleet_policy") ||
-                        ! live_uids=$(firewall_rule_uids "$rule" <<<"$fleet_output") ||
-                        [[ $live_uids != "$expected_uids" ]]; then
-                    fail "Loopback firewall rule for $unit (TCP port $port, $destination) is missing or differs from the generated UID policy. Re-run the installer."
+                rule="oifname \"lo\" $destination tcp dport $port meta skuid != "
+                if [[ ! $fleet_policy =~ (^|$'\n')"$rule"$uid_reject($'\n'|$) ]]; then
+                    fail "Loopback firewall rule for $unit (TCP port $port, $destination) is missing from the generated policy. Re-run the installer."
                 fi
             done
         done < /etc/subspace-fleet/units

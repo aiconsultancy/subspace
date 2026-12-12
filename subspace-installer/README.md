@@ -3340,8 +3340,9 @@ operator accounts cannot connect directly. These rules cover `127.0.0.1`
 and `::1`, and the engine still requires its server password. With service
 activation enabled, the installer reloads the table on an unchanged re-run
 and replaces it on an update. Saved ports for inactive engines remain
-reserved for those engines. The VM audit checks that both loopback rules for
-each configured engine have the UID sets in the generated firewall policy.
+reserved for those engines. The VM audit checks that the live fleet output
+chain matches the generated firewall policy in rule order and that each
+configured engine has IPv4 and IPv6 loopback rules.
 Keep this table when reloading a site-managed firewall. Apply your site's
 SSH and deliberate IRC listener policy separately, including Docker-published
 ports.
