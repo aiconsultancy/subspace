@@ -64,6 +64,7 @@ export interface CommentRecord {
   createdAt: string;
   editedAt: string | null;
   deletedAt: string | null;
+  archivedAt?: string | null;
   resolvedById: string | null;
   resolvedAt: string | null;
   mediaIds: readonly string[];

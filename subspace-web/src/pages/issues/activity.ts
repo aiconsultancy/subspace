@@ -173,6 +173,10 @@ export function describeEntry(
     return resolved ? "resolved a thread" : "reopened a thread";
   }
 
+  if (kind === "comment.archived") return "archived a thread";
+
+  if (kind === "comment.restored") return "restored a thread";
+
   if (kind.startsWith("comment.")) return null;
 
   const fixed = fixedWords[kind];

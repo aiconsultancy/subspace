@@ -34,7 +34,7 @@ export function CommentArticle({
 }: CommentArticleProps) {
   const author = comment.actualAuthor;
   const deleted = comment.deletedAt !== null;
-  const editing = conversation.editingId === comment.id;
+  const editing = canDiscuss && conversation.editingId === comment.id;
 
   return (
     <article className="flex flex-col gap-1.5">

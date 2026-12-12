@@ -19,6 +19,13 @@ screenshots. An editor can confirm permanent removal of one screenshot
 or an entry and all of its screenshots. See the
 [issue evidence change record](docs/changes/issue-evidence/README.md).
 
+## Archive a discussion thread
+
+A contributor can use **Archive thread** in an issue's Activity panel. Open
+**Archived threads** to read its comments and replies. **Restore thread**
+returns it to the discussion. See the
+[issue thread archive change record](docs/changes/issue-thread-archive/README.md).
+
 ## Requirements
 
 [mise](https://mise.jdx.dev). It installs the pinned Node (26.5.0) and pnpm

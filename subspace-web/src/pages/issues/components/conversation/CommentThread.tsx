@@ -1,3 +1,5 @@
+import { Button } from "@/components/ui/button.tsx";
+
 import { CommentArticle } from "./CommentArticle.tsx";
 import { CommentForm } from "./CommentForm.tsx";
 
@@ -8,6 +10,7 @@ export interface CommentThreadProps {
   readonly thread: Thread;
   readonly conversation: Conversation;
   readonly canDiscuss: boolean;
+  readonly onArchive: ((root: Thread["root"]) => Promise<void>) | undefined;
   readonly userId: string;
 }
 
@@ -17,8 +20,15 @@ export function CommentThread({
   conversation,
   canDiscuss,
   userId,
+  onArchive,
 }: CommentThreadProps) {
   const { root, replies } = thread;
+
+  const hasOpenForm =
+    conversation.replyTo === root.id ||
+    conversation.editingId === root.id ||
+    replies.some((reply) => reply.id === conversation.editingId);
+
   const resolver = root.resolvedBy?.displayName ?? null;
 
   return (
@@ -35,6 +45,19 @@ export function CommentThread({
           {resolver === null ? "Resolved" : `Resolved by ${resolver}`}
         </p>
       ) : null}
+      {onArchive ? (
+        <Button
+          className="self-start"
+          variant="ghost"
+          size="sm"
+          disabled={conversation.busy || hasOpenForm}
+          onClick={() => {
+            void onArchive(root);
+          }}
+        >
+          Archive thread
+        </Button>
+      ) : null}
       {replies.length === 0 ? null : (
         <ol className="ml-3.5 flex flex-col gap-2.5 border-l-2 border-line pl-3.5">
           {replies.map((reply) => (
@@ -50,7 +73,7 @@ export function CommentThread({
           ))}
         </ol>
       )}
-      {conversation.replyTo === root.id ? (
+      {canDiscuss && conversation.replyTo === root.id ? (
         <div className="ml-7">
           <CommentForm
             label="Reply"

@@ -86,25 +86,28 @@ export function useConversation(
   const [draft, setDraft] = useState<Draft | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const fail = (error: unknown) => {
+  const fail = (error: unknown, conflictMessage = conflictText) => {
     const problem = toApiError(error);
     const conflict = problem.kind === "versionConflict";
 
-    setNotice(conflict ? conflictText : writeProblem(problem, "comment"));
+    setNotice(conflict ? conflictMessage : writeProblem(problem, "comment"));
 
     if (conflict || problem.kind === "forbidden")
       void queryClient.invalidateQueries({ queryKey: issueKeys.detail(key) });
   };
 
   /** Runs a write; true when it worked. */
-  const attempt = async (write: () => Promise<unknown>) => {
+  const attempt = async (
+    write: () => Promise<unknown>,
+    conflictMessage?: string,
+  ) => {
     try {
       await write();
       setNotice(null);
 
       return true;
     } catch (error) {
-      fail(error);
+      fail(error, conflictMessage);
 
       return false;
     }
@@ -231,6 +234,11 @@ export function useConversation(
           await rebaseEdit(comment.id);
       }
     },
+    setArchived: async (root: Comment, archived: boolean) =>
+      attempt(
+        async () => writes.archive(root, archived),
+        "Someone else changed this thread. It has been reloaded. Check it before trying again.",
+      ),
     setResolved: async (root: Comment, resolved: boolean) => {
       await attempt(async () => writes.resolve(root, resolved));
     },
