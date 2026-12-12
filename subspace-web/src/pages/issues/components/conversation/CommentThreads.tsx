@@ -1,5 +1,10 @@
+import { useRef } from "react";
+
 import { ToggleTabs } from "@/components/patterns/ToggleTabs.tsx";
 
+import { useIdentity } from "@/integrations/identity/queries.ts";
+
+import { ArchivedThreads } from "./ArchivedThreads.tsx";
 import { CommentThread } from "./CommentThread.tsx";
 import { commentFilters, filterThreads } from "./comment-filter.ts";
 
@@ -8,6 +13,7 @@ import type { Conversation } from "./use-conversation.ts";
 import type { Thread } from "@/integrations/issues/api.ts";
 
 export interface CommentThreadsProps {
+  readonly issueKey: string;
   readonly threads: readonly Thread[];
   /** Whose comments to show. */
   readonly filter: CommentFilter;
@@ -35,7 +41,18 @@ export function CommentThreads({
   conversation,
   canDiscuss,
   userId,
+  issueKey,
 }: CommentThreadsProps) {
+  const { me } = useIdentity();
+  const supportsArchive = me.features.includes("issueThreadArchive");
+  const canArchive = supportsArchive && canDiscuss && me.kind === "human";
+  const archiveDisclosure = useRef<HTMLButtonElement>(null);
+
+  const archive = async (root: Thread["root"]) => {
+    if (await conversation.setArchived(root, true))
+      archiveDisclosure.current?.focus();
+  };
+
   const shown = filterThreads(threads, filter);
 
   return (
@@ -65,10 +82,21 @@ export function CommentThreads({
               conversation={conversation}
               canDiscuss={canDiscuss}
               userId={userId}
+              onArchive={canArchive ? archive : undefined}
             />
           ))}
         </ol>
       )}
+      {supportsArchive ? (
+        <ArchivedThreads
+          key={issueKey}
+          issueKey={issueKey}
+          conversation={conversation}
+          canRestore={canArchive}
+          userId={userId}
+          disclosureRef={archiveDisclosure}
+        />
+      ) : null}
     </div>
   );
 }

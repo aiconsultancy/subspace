@@ -28,8 +28,12 @@ export function accessMode() {
 /** The feature flag of the decision lifecycle (assignment, withdrawal, comments, primary issues). */
 export const decisionLifecycleFeature = "decisionLifecycle";
 
-/** `/me.features`: the API always sends both flags. */
-export const features = [accessContractFeature, decisionLifecycleFeature];
+/** Features the mock API advertises in `/me`. */
+export const features = [
+  accessContractFeature,
+  decisionLifecycleFeature,
+  "issueThreadArchive",
+];
 
 /** True when the persona belongs to no initiative and is not an admin. */
 export function waitsForAccess() {

@@ -57,6 +57,7 @@ export function ActivityPanel({
     <Panel title="Activity">
       <ActivityList lines={lines} more={conversation.moreActivity} />
       <CommentThreads
+        issueKey={issue.identifier}
         threads={threads}
         filter={comments.filter}
         onFilterChange={comments.handleFilterChange}
