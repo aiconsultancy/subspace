@@ -1,0 +1,122 @@
+import { expect, test } from "@playwright/test";
+
+import { expectNoViolations } from "./helpers.ts";
+
+import type { Page } from "@playwright/test";
+
+const asAdmin = "?as=admin&latency=0";
+
+async function openProject(page: Page, query = "") {
+  await page.goto(`/issues${asAdmin}&project=PLAT${query}`);
+  await expect(page.getByText("Live updates for the web app")).toBeVisible();
+}
+
+function column(page: Page, name: string) {
+  return page.getByRole("region", { name, exact: true });
+}
+
+for (const theme of ["dark", "light"] as const) {
+  test.describe(`the issue board in the ${theme} theme`, () => {
+    test.beforeEach(async ({ page }) => {
+      await page.addInitScript((stored) => {
+        globalThis.localStorage.setItem("subspace.theme", stored);
+      }, theme);
+    });
+
+    test("has no accessibility violations", async ({ page }) => {
+      await openProject(page, "&layout=board&view=all");
+      await page.getByRole("button", { name: "Show closed columns" }).click();
+      await expect(column(page, "Cancelled")).toBeVisible();
+
+      await expectNoViolations(page);
+    });
+  });
+}
+
+test.describe("list or board", () => {
+  test("stays on the board after a reload", async ({ page }) => {
+    await openProject(page);
+    await page.getByRole("button", { name: "Board" }).click();
+    await expect(column(page, "Backlog")).toBeVisible();
+
+    await page.reload();
+
+    await expect(column(page, "Backlog")).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Board", pressed: true }),
+    ).toBeVisible();
+  });
+
+  test("a link with the list does not change the saved choice", async ({
+    page,
+  }) => {
+    await openProject(page);
+    await page.getByRole("button", { name: "Board" }).click();
+    await expect(column(page, "Backlog")).toBeVisible();
+
+    await openProject(page, "&layout=list");
+    await expect(
+      page.getByRole("button", { name: "List", pressed: true }),
+    ).toBeVisible();
+    await expect(column(page, "Backlog")).toBeHidden();
+
+    await openProject(page);
+    await expect(column(page, "Backlog")).toBeVisible();
+  });
+});
+
+test.describe("the issue board", () => {
+  test("moves a card from the keyboard menu", async ({ page }) => {
+    await openProject(page, "&layout=board");
+
+    const menu = page.getByRole("button", { name: "Move PLAT-21 to…" });
+
+    await menu.focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("menu")).toBeVisible();
+    await page.getByRole("menuitem", { name: "In progress" }).focus();
+    await page.keyboard.press("Enter");
+
+    await expect(
+      column(page, "In progress").getByRole("link", { name: /^PLAT-21:/u }),
+    ).toBeVisible();
+    await expect(
+      column(page, "Backlog").getByRole("link", { name: /^PLAT-21:/u }),
+    ).toBeHidden();
+
+    await column(page, "In progress")
+      .getByRole("link", { name: /^PLAT-21:/u })
+      .click();
+    await expect(
+      page
+        .getByRole("list", { name: "State" })
+        .locator('[aria-current="step"]'),
+    ).toContainText("In progress");
+  });
+
+  test("shows a card's preview when the pointer rests on it", async ({
+    page,
+  }) => {
+    await openProject(page, "&layout=board");
+    await page.getByRole("link", { name: /^PLAT-21:/u }).hover();
+
+    const preview = page.getByRole("tooltip");
+
+    await expect(preview).toBeVisible();
+    await expect(preview).toContainText("Index issue titles and summaries");
+    await expect(preview).toContainText("Ready for agents");
+  });
+
+  test("never scrolls sideways on a phone", async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 812 });
+    await openProject(page, "&layout=board&view=all");
+    await page.getByRole("button", { name: "Show closed columns" }).click();
+    await expect(column(page, "Cancelled")).toBeVisible();
+
+    const overflow = await page
+      .locator("html")
+      .evaluate((root) => root.scrollWidth - root.clientWidth);
+
+    expect(overflow).toBe(0);
+  });
+});
