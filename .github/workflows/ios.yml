@@ -41,8 +41,10 @@ jobs:
           persist-credentials: false
       # The checkout is the pull request merged into its base, so the first
       # parent is the base it will merge into.
+      # `shell: bash` adds pipefail, so a crash fails the step, not just tee.
       - name: Compare the pull request with its base
         id: areas
+        shell: bash
         run: python3 subspace-ios/scripts/ci-paths.py changes HEAD^1 HEAD | tee -a "$GITHUB_OUTPUT"
 
   lint:
@@ -150,12 +152,22 @@ jobs:
         env:
           CHANGES: ${{ needs.changes.result }}
           RESULTS: ${{ join(needs.*.result, ' ') }}
+          LINT: ${{ needs.changes.outputs.lint }}
+          APP: ${{ needs.changes.outputs.app }}
+          CORE: ${{ needs.changes.outputs.core }}
         run: |
           echo "Results: $RESULTS"
           if [ "$CHANGES" != success ]; then
             echo "The job selection did not succeed." >&2
             exit 1
           fi
+          # Missing outputs would skip every job and pass, so fail closed.
+          for output in "lint=$LINT" "app=$APP" "core=$CORE"; do
+            case "${output#*=}" in
+              true | false) ;;
+              *) echo "The job selection gave no valid '${output%%=*}' output." >&2; exit 1 ;;
+            esac
+          done
           for result in $RESULTS; do
             case "$result" in
               success | skipped) ;;

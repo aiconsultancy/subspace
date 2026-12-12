@@ -652,5 +652,80 @@ class CiPathChecks(unittest.TestCase):
                             f"{path} is missing from the postsubmit paths")
 
 
+
+def workflow_step(workflow: str, name: str) -> tuple[list[str], str]:
+    """The shell command line and script of a named step, read from the workflow."""
+    lines = (SCRIPTS.parents[1] / ".github" / "workflows" / workflow).read_text().splitlines()
+    start = next(i for i, line in enumerate(lines) if line.strip() == f"- name: {name}")
+    width = lambda line: len(line) - len(line.lstrip())
+    keys = width(lines[start]) + 2
+    # GitHub runs a step without `shell` as `bash -e`; `shell: bash` adds pipefail.
+    shell, script, i = ["bash", "-e", "-c"], "", start + 1
+    while i < len(lines) and (not lines[i].strip() or width(lines[i]) >= keys):
+        line = lines[i].strip()
+        if width(lines[i]) == keys and line == "shell: bash":
+            shell = ["bash", "-e", "-o", "pipefail", "-c"]
+        if width(lines[i]) == keys and line.startswith("run:"):
+            value = line[len("run:"):].strip()
+            if not value.startswith("|"):
+                script = value
+            else:
+                body, i = [], i + 1
+                while i < len(lines) and (not lines[i].strip() or width(lines[i]) > keys):
+                    body.append(lines[i][keys + 2:])
+                    i += 1
+                script = "\n".join(body)
+                continue
+        i += 1
+    return shell, script
+
+
+class GateChecks(unittest.TestCase):
+    def test_malformed_or_dangling_manifests_fail_the_selection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            core = root / "subspace-ios" / "core"
+            core.mkdir(parents=True)
+            (core / "Cargo.toml").write_text('[package\nname = "core"\n')
+            with self.assertRaises(Exception):
+                ci_paths.core_inputs(root)
+            (core / "Cargo.toml").write_text('[package]\nname = "core"\n[dependencies]\n'
+                                             'gone = { path = "../../missing" }\n')
+            with self.assertRaises(OSError):
+                ci_paths.core_inputs(root)
+
+    def test_a_crashing_selection_fails_its_step(self):
+        shell, script = workflow_step("ios.yml", "Compare the pull request with its base")
+        with tempfile.TemporaryDirectory() as directory:
+            fake = Path(directory) / "python3"
+            fake.write_text("#!/bin/sh\necho 'Traceback: invalid TOML' >&2\nexit 1\n")
+            fake.chmod(0o755)
+            env = {**os.environ, "PATH": f"{directory}:{os.environ['PATH']}",
+                   "GITHUB_OUTPUT": str(Path(directory) / "output")}
+            result = subprocess.run([*shell, script], env=env, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+
+    def gate(self, **outputs):
+        shell, script = workflow_step("ios.yml", "Pass when every selected job passed")
+        env = {**os.environ, "CHANGES": "success", "RESULTS": "success skipped skipped skipped",
+               "LINT": "false", "APP": "false", "CORE": "false", **outputs}
+        return subprocess.run([*shell, script], env=env, capture_output=True, text=True).returncode
+
+    def test_gate_passes_a_clean_selection(self):
+        self.assertEqual(self.gate(), 0)
+        self.assertEqual(self.gate(LINT="true", APP="true", CORE="false",
+                                   RESULTS="success success success skipped"), 0)
+
+    def test_gate_fails_without_a_selection(self):
+        for name in ("LINT", "APP", "CORE"):
+            for value in ("", "TRUE", "yes"):
+                self.assertNotEqual(self.gate(**{name: value}), 0, f"{name}={value!r}")
+
+    def test_gate_fails_on_a_failed_or_cancelled_job(self):
+        self.assertNotEqual(self.gate(RESULTS="success failure skipped skipped"), 0)
+        self.assertNotEqual(self.gate(RESULTS="success cancelled skipped skipped"), 0)
+        self.assertNotEqual(self.gate(CHANGES="failure"), 0)
+
+
 if __name__ == "__main__":
     unittest.main()
