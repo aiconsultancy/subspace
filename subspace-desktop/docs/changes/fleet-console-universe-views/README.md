@@ -48,8 +48,23 @@ standup and delivery per hour. Space stays as it is.
   in the stage above it, so no card or text is under them. Nothing scrolls
   sideways.
 - **Data.** Everything shown comes from the Fleet API. Counts of finished
-  work use each context's retained outcomes and its total; a count that may
-  miss older outcomes shows `+`. A failed take is an abandoned task.
+  work use each context's retained outcomes and its total; any count that
+  may miss older outcomes shows `+`, including Delivery's totals and the
+  standup's columns. A failed take is an abandoned task. Movies counts every
+  take; Business counts only completed tasks as done.
+- **Work issue.** The issue beside a member's current work comes from the
+  task in flight and its own project's branch and pull request, and from
+  that project's queue only when nothing is running.
+- **Unavailable sets and teams.** When a gateway is not answering, its lead
+  reads Unavailable and Not answering, its queue reads Queue unknown, its
+  facts read `—`, its Delivery row is drawn empty with a total of `—`, and
+  its Dailies lane reads Unavailable. Nothing claims zero work.
+- **Inspector crew bars.** A ship row shows one mark per crew member while
+  they fit an 84 px budget (nine in Movies, six in Business). A bigger crew
+  shows one bar split by state, so the row never widens the inspector.
+- **Cost.** A board at rest draws only what is in view, plus a margin, and
+  keeps frames coming only while a lamp pulse or fade is in view. A clock
+  tick redraws a board, so its charts and hit targets stay in step.
 
 ### Adapted from the mock-ups
 
@@ -70,14 +85,19 @@ standup and delivery per hour. Space stays as it is.
 
 ## Delivery
 
-`mise run test` in the Space folder runs 482 tests, all passing. New tests
+`mise run test` in the Space folder runs 508 tests, all passing. New tests
 cover the column steps for sets and teams, no drawing or hit target past the
 stage's sides at seven widths, even borders, inspector reach for every set,
 team, runner and engineer, words per universe, the outcome selectors behind
 Dailies, Delivery and the standup, text wrapping, board scrolling, status
 fades, the toolbar's counts, the clapstick phase, the org line, content
 ending above the footer band at several stage sizes, and Space frames
-unchanged.
+unchanged. Later tests cover completed-only done counts in Business, `+` on
+partial totals, unavailable sets and teams, Delivery marks within their own
+cell at narrow widths, finished takes painted over live work, reel arc hit
+targets, the wheel handing over to the page at a board's ends and holding
+during a transition, the deferred reveal, the work issue, culling, the crew
+bar's budget and one frame loop at a time.
 
 Space was compared with the code on `main` before this change, on the sample fleet at
 three widths, with and without reduced motion: its frames, inspector panels,
@@ -85,7 +105,9 @@ breadcrumbs and screen-reader descriptions are identical.
 
 Every Movies and Business tier was checked in a browser on the sample
 fleets at 1,440 pixels wide, and the Fleets tier at 700 pixels in Movies
-and Space.
+and Space. Business was checked again at 1,440 and 375 pixels after the
+review fixes: the unavailable team, Delivery at a narrow stage, the wheel
+reaching the page at a board's foot, and crew bars of 5 to 20 members.
 
 ### Screenshot evidence
 
