@@ -575,20 +575,6 @@ class ProjectChecks(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "No available iPhone iOS simulator"):
             select_simulator(devices, sdk_version="26.5")
 
-    def test_simulator_selection_can_choose_the_newest_ipad(self):
-        devices = {
-            "devices": {
-                "com.apple.CoreSimulator.SimRuntime.iOS-26-5": [
-                    {"name": "iPhone 17", "udid": "phone", "isAvailable": True},
-                    {"name": "iPad Pro 13-inch (M5)", "udid": "tablet", "isAvailable": True},
-                ],
-            }
-        }
-        self.assertEqual(
-            select_simulator(devices, sdk_version="26.5", family="iPad"),
-            "platform=iOS Simulator,id=tablet",
-        )
-
 
 class CiPathChecks(unittest.TestCase):
     REPO = SCRIPTS.parents[1]

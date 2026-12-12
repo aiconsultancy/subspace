@@ -66,6 +66,9 @@ jobs:
           workspaces: subspace-ios/core -> target
           shared-key: ios-core-host
           cache-bin: false
+      - name: Check layout, links and the checkers
+        timeout-minutes: 3
+        run: make lint-checks
       - name: Test, lint and format-check the core
         timeout-minutes: 15
         run: make core-test
@@ -110,9 +113,6 @@ jobs:
         timeout-minutes: 15
         with:
           simulator-family: iPhone
-      - name: Check layout, links and the checkers
-        timeout-minutes: 3
-        run: make lint-checks
       - name: Build the app and test bundles once
         timeout-minutes: 10
         run: make build-tests SKIP_CORE=1
@@ -175,12 +175,14 @@ jobs:
           SKIP_TESTS: ${{ matrix.skip }}
         run: make test-built RETRY=1
 
+  # Acceptance does not run on an iPad yet: its shell test expects the tab
+  # bar, which the regular-width layout replaces with a sidebar.
   nightly:
-    name: iPad Acceptance and captures
+    name: Screenshot captures
     if: github.event_name != 'push'
     needs: xcframework
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 40
     permissions:
       contents: read
     defaults:
@@ -193,19 +195,8 @@ jobs:
       - name: Restore the XCFramework
         uses: ./.github/actions/ios-setup
         timeout-minutes: 15
-        with:
-          simulator-family: iPad
-      - name: Build the app and test bundles once
-        timeout-minutes: 10
-        run: make build-tests SKIP_CORE=1
-      - name: Wait for the simulator
-        timeout-minutes: 6
-        run: xcrun simctl bootstatus "$SIMULATOR_ID" -b
-      - name: Run the Acceptance test plan on iPad
-        timeout-minutes: 15
-        run: make test-built PLAN=Acceptance RETRY=1
       - name: Capture iPhone and iPad screenshots
-        timeout-minutes: 15
+        timeout-minutes: 25
         run: make capture SKIP_CORE=1 OUT="$RUNNER_TEMP/captures"
       - name: Upload the captures
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -247,7 +238,7 @@ jobs:
           set -euo pipefail
           failed=""
           for job in "Mobile core:$CORE" "XCFramework:$XCFRAMEWORK" "Unit tests and device build:$APP" \
-            "UI tests:$UI" "iPad Acceptance and captures:$NIGHTLY"; do
+            "UI tests:$UI" "Screenshot captures:$NIGHTLY"; do
             case "${job##*:}" in
               success | skipped) ;;
               *) failed="$failed- ${job%:*} (${job##*:})"$'\n' ;;

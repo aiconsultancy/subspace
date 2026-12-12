@@ -71,7 +71,6 @@ def destination_for_devices(
     simulator_id: Optional[str] = None,
     sdk_version: str = "",
     deployment_target: str = MINIMUM_IOS_VERSION,
-    family: str = "iPhone",
 ) -> str:
     devices = [
         (runtime, device)
@@ -97,7 +96,7 @@ def destination_for_devices(
 
     iphones = []
     for runtime, device in devices:
-        if not device.get("name", "").startswith(family):
+        if not device.get("name", "").startswith("iPhone"):
             continue
         version = runtime_version(runtime)
         if version is None:
@@ -106,7 +105,7 @@ def destination_for_devices(
             iphones.append((version, device))
     if not iphones:
         raise ValueError(
-            f"No available {family} iOS simulator meets deployment target "
+            "No available iPhone iOS simulator meets deployment target "
             f"{deployment_target} and SDK {sdk_version}"
         )
 
@@ -146,7 +145,6 @@ def main() -> int:
             simctl_data,
             os.environ.get("SIMULATOR_ID"),
             sdk_version=sdk_version,
-            family=os.environ.get("SIMULATOR_FAMILY") or "iPhone",
         )
     except ValueError as error:
         print(error, file=sys.stderr)

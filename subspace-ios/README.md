@@ -19,7 +19,7 @@ Smoke UI launch plan; `make lint-checks` validates layout, documentation
 links and checker tests without Xcode; `make check` runs those checks and
 builds; `make clean` removes generated output. Simulator tests select the
 newest available iPhone by default; set `SIMULATOR_ID` to choose a specific
-available simulator, or `SIMULATOR_FAMILY=iPad` for the newest iPad.
+available simulator.
 
 `make test`, `make smoke` and `make acceptance` share one
 `make build-tests` (`build-for-testing`), then run their plan with
@@ -48,9 +48,9 @@ Xcode selection.
 - **Postsubmit** (`.github/workflows/ios-postsubmit.yml`) runs the full
   suite on `main` after each merge that touches these paths, and nightly:
   the core, Unit and the device build, and the Smoke and Acceptance plans in
-  three parallel shards that retry a failed test. Nightly runs also run
-  Acceptance on an iPad and upload the screenshot captures. Runs never
-  cancel each other; a newer merge replaces a pending run.
+  three parallel shards that retry a failed test. Nightly runs also upload
+  the iPhone and iPad screenshot captures. Runs never cancel each other; a
+  newer merge replaces a pending run.
 - **A red `main`.** A failed postsubmit opens or updates one issue labelled
   `red-main` that names the failed jobs and the merges since the last green
   run. The author of the most recent merge is the build cop and fixes
