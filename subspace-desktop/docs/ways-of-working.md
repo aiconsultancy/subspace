@@ -101,13 +101,14 @@ it. The repository's pull request template
   template, so copy its sections into the body.
 - [ ] Complete the [thermo-nuclear review](../../AGENTS.md#required-thermo-nuclear-review)
   and record the outcome and the reviewed head in the PR. The evidence stays
-  valid through merges of `main` that resolved no conflict. For a
+  valid through clean merges of `main`: merges of `main` for which
+  `git show --remerge-diff --format= <merge commit>` prints nothing. For a
   documentation-only diff, leave the review box unticked and mark the outcome
   N/A.
 - [ ] Before merging, two independent reviews from two different allowed models
-  clear every commit on the branch at medium effort or higher. A merge of
-  `main` that resolved no conflict needs no review, and a conflict resolution
-  or the changed commits after a rewrite need only one of the two reviewers.
+  clear every commit on the branch at medium effort or higher. A clean merge
+  of `main` needs no review. Any other merge of `main` and the changed commits
+  after a rewrite need only one of the two reviewers.
   Record each review's model,
   method and actual effort under **Reviews**, one row per review run, including
   any that is not clear. Fresh, isolated read-only

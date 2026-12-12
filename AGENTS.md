@@ -219,11 +219,13 @@ Tick the checkbox only after a person or agent has completed the review and
 resolved the blockers. Record the full reviewed head SHA, reviewer, model for
 an agent review, and the outcome or a link to the findings and their resolution.
 The evidence stays valid while the only commits after the recorded head are
-merges of `main` that resolved no conflict. Such a merge moves the head and
-leaves the PR's own changes as they were reviewed. Clear the checkbox if the
-recorded evidence is inaccurate, the branch is rewritten, or it gains any
-other commit, a merge that resolved a conflict included. Review the new or
-changed commits and update the evidence before ticking it again.
+clean merges of `main`, as
+[Run and record the reviews](#run-and-record-the-reviews) defines and tests
+them. Such a merge moves the head and leaves the PR's own changes as they were
+reviewed. Clear the checkbox if the recorded evidence is inaccurate, the
+branch is rewritten, or it gains any other commit, a merge of `main` that is
+not clean included. Review the new or changed commits and update the evidence
+before ticking it again.
 
 For documentation-only PRs, leave the review checkbox unticked and enter
 `N/A (documentation only)` in the outcome field. Remove that entry if the PR
@@ -287,7 +289,7 @@ Review material is limited as follows. Reviewers may get at most:
 - the pinned diff from the merge base to the PR head (and, for a delta or
   fix-round review, the pinned delta diff from the previously reviewed head to
   the new head);
-- for a review of a conflict resolution, the output of
+- for a review of a merge of `main` that is not clean, the output of
   `git show --remerge-diff` for the merge commit;
 - for a review after a rewrite, the `git range-diff` output and the diffs of
   the commits it shows as changed or new;
@@ -333,7 +335,7 @@ count, and any critical or high findings still need resolution.
   write tools and external actions disabled.
 - Reviews can run before or after opening the PR. Confirm that a local review
   covers the PR's target branch and every commit on the branch, apart from
-  merges of `main` that resolved no conflict.
+  clean merges of `main`, which a rule below defines.
 - Record every review that runs under **Reviews**, one row per review run,
   including any that is not clear. A P0 or P1 from any review must be fixed or refuted before merging,
   whichever model clears later.
@@ -397,22 +399,32 @@ count, and any critical or high findings still need resolution.
   or P1. Fix only P0 and P1 findings, so that each delta stays small. Making
   the path unreachable, as defined above, is a fix too, and its commits are
   reviewed like any other delta.
-- **Both reviews cover every commit on the branch**, apart from merges of
-  `main` that resolved no conflict. A fix commit gets a delta review from each
-  of the two reviews, whichever of them raised the finding. Two kinds of delta
-  need only one of the two reviewers, a deliberate choice for speed: the
-  resolution of a merge conflict, and the changed or new commits after a
-  rewrite. The next two rules set them out.
+- **Both reviews cover every commit on the branch**, apart from clean merges
+  of `main`. A fix commit gets a delta review from each of the two reviews,
+  whichever of them raised the finding. Two kinds of delta need only one of
+  the two reviewers, a deliberate choice for speed: a merge of `main` that is
+  not clean, and the changed or new commits after a rewrite. The rules below
+  set them out.
 - **Reviews follow the PR's own changes, not the position of `main`.** A
   change to `main`, to the merge base or to the target branch's head does not
   call for another review. Once a review has started, add commits; do not
   rebase, squash or amend the branch. To take in `main`, merge it into the
   branch locally and push, so that the push hook checks the result. GitHub's
-  **Update branch** button skips the hooks. A merge that resolved no conflict
-  needs no review, and the verdicts and the thermo-nuclear evidence stand:
-  `git show --remerge-diff <merge commit>` prints no diff for such a merge.
-  When a merge resolved conflicts, one of the two reviewers checks the
-  resolution alone, from that command's output, as a delta review.
+  **Update branch** button skips the hooks.
+- **A clean merge of `main` needs no review.** A merge commit is a clean merge
+  of `main` only when it passes two tests. Its second parent is a commit on
+  `main`: `git merge-base --is-ancestor <merge commit>^2 origin/main`
+  succeeds. And `git show --remerge-diff --format= <merge commit>` prints
+  nothing: the commit holds exactly what Git merges by itself, with no
+  conflict resolved and no other edit. Run both tests. Never judge a merge
+  clean from its message or from the absence of conflicts. The verdicts and
+  the thermo-nuclear evidence stand through a clean merge of `main`.
+- **Any other merge needs a review.** A merge of `main` whose remerge diff is
+  not empty is not clean, whether it resolved a conflict or carries an extra
+  edit such as a build fix. One of the two reviewers checks that merge alone,
+  from the output of `git show --remerge-diff <merge commit>`, as a delta
+  review. A merge of anything other than `main` brings in commits that both
+  reviews cover like any others.
 - **A rewrite after review** is required in one case and is otherwise a
   mistake. The case: content this repository must not hold, listed under P1
   above, is removed from the branch's history by rewriting the branch. This
@@ -528,9 +540,15 @@ race and turn `main` red as the price of speed.
   break on `main` in a project without postsubmit is found by the next
   pre-push check or by a person, and is fixed forward in the same way.
 - **Before merging:**
+  - Test every merge on the branch that no review covers. It is a clean merge
+    of `main` only if
+    `git merge-base --is-ancestor <merge commit>^2 origin/main` succeeds and
+    `git show --remerge-diff --format= <merge commit>` prints nothing. A merge
+    that fails either test needs its delta review before the pull request
+    merges.
   - Confirm that both clear verdicts, and the thermo-nuclear evidence where it
-    applies, cover every commit on the branch apart from merges of `main`
-    that resolved no conflict. A conflict resolution, and the changed or new
+    applies, cover every commit on the branch apart from clean merges of
+    `main`. A merge of `main` that is not clean, and the changed or new
     commits after a rewrite, need the verdict of one of the two reviewers.
   - For a change to agent instructions, hooks, workflows, task runners or the
     review helper, confirm that a maintainer's read is recorded in the pull
@@ -544,9 +562,9 @@ race and turn `main` red as the price of speed.
     a person asks for it, and never swallow its errors.
   - Check `isDraft` again right before calling `gh pr merge` with
     `--match-head-commit` set to the pull request's current head. That head
-    is the last reviewed commit, or merges of `main` that resolved no
-    conflict on top of it. If any other commit follows the last reviewed
-    one, it is unreviewed: stop.
+    is the last reviewed commit, or clean merges of `main` on top of it, each
+    one tested as above. If any other commit follows the last reviewed one,
+    it is unreviewed: stop.
 - Keep changes to agent instructions, hooks, workflows, task runners and the
   review helper in their own pull request. They wait for a maintainer to read
   them, and a feature pull request should not wait with them.

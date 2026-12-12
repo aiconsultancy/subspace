@@ -35,15 +35,17 @@ See [Ways of working](https://github.com/aiconsultancy/subspace/blob/main/subspa
 Leave the checkbox unticked and enter `N/A (documentation only)` in the
 outcome field if the full diff changes only documentation. Leave the reviewed
 head and reviewer blank for that outcome. The evidence stays valid through
-merges of `main` that resolved no conflict. If the branch gains any other
-commit, clear the checkbox and update the evidence after reviewing the new
-commits.
+clean merges of `main`: merges of `main` for which
+`git show --remerge-diff --format= <merge commit>` prints nothing. If the
+branch gains any other commit, clear the checkbox and update the evidence
+after reviewing the new commits.
 
 ## Reviews
 
-Both independent reviews must clear every commit on the branch before merging. A merge of `main`
-that resolved no conflict needs no review, and a conflict resolution or the changed commits after a
-rewrite need only one of the two reviewers. Fresh, isolated read-only
+Both independent reviews must clear every commit on the branch before merging. A clean merge of
+`main`, one for which `git show --remerge-diff --format= <merge commit>` prints nothing, needs no
+review. Any other merge of `main` and the changed commits after a rewrite need only one of the two
+reviewers. Fresh, isolated read-only
 subagents and restricted CLI reviewers count, under the conditions in
 [Pull request review clearance](https://github.com/aiconsultancy/subspace/blob/main/AGENTS.md#pull-request-review-clearance).
 Record the model, method and effort actually used, one row per review run,
