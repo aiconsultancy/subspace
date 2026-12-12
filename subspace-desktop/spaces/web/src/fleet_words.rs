@@ -4,16 +4,19 @@
 use subspace_framework::dashboard::avatar::FleetUniverse;
 
 /// The fleet menu's label: *Fleet: aurora*, *Production: aurora*.
+#[cfg(any(test, target_os = "macos", all(windows, feature = "agentsview")))]
 pub(crate) fn fleet_named(universe: FleetUniverse, name: &str) -> String {
     format!("{}: {name}", universe.fleet().one)
 }
 
 /// The OpenCode ship menu's label: *Ship: Lark*, *Team: Lark*.
+#[cfg(any(test, target_os = "macos"))]
 pub(crate) fn ship_named(universe: FleetUniverse, name: &str) -> String {
     format!("{}: {name}", universe.ship().one)
 }
 
 /// The palette command that switches a service to another fleet.
+#[cfg(any(test, target_os = "macos", all(windows, feature = "agentsview")))]
 pub(crate) fn switch_to(universe: FleetUniverse, service: Option<&str>, name: &str) -> String {
     let fleet = universe.fleet().one_lower;
     match service {
@@ -23,6 +26,7 @@ pub(crate) fn switch_to(universe: FleetUniverse, service: Option<&str>, name: &s
 }
 
 /// The pairing menu's copy item: a link for every ship listed.
+#[cfg(any(test, target_os = "macos"))]
 pub(crate) fn copy_links(universe: FleetUniverse, ships: usize) -> String {
     let ship = universe.ship();
     match ships {
@@ -32,6 +36,7 @@ pub(crate) fn copy_links(universe: FleetUniverse, ships: usize) -> String {
 }
 
 /// A ship in the pairing menu, with how many crew it has.
+#[cfg(any(test, target_os = "macos"))]
 pub(crate) fn with_crew(universe: FleetUniverse, ship: &str, crew: usize) -> String {
     match crew {
         0 => ship.to_owned(),
@@ -40,6 +45,7 @@ pub(crate) fn with_crew(universe: FleetUniverse, ship: &str, crew: usize) -> Str
 }
 
 /// The crew menu's label and its accessible name for `ship`.
+#[cfg(any(test, target_os = "macos"))]
 pub(crate) fn crew_menu(universe: FleetUniverse, ship: &str, crew: usize) -> (String, String) {
     let words = universe.crew().many;
     (format!("{words} ({crew})"), format!("{words} on {ship}"))
@@ -57,6 +63,7 @@ pub(crate) fn no_service(universe: FleetUniverse, opencode: bool) -> String {
 }
 
 /// AgentsView's setup title and its API key note, naming the fleet.
+#[cfg(any(test, all(feature = "agentsview", any(target_os = "macos", windows))))]
 pub(crate) fn agentsview_setup(universe: FleetUniverse) -> (String, String) {
     let fleet = universe.fleet().one_lower;
     (
