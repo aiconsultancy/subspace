@@ -12,7 +12,7 @@ use crate::{
 fn back_stops_on_a_malformed_continuation_and_offers_retry(cx: &mut TestAppContext) {
     let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
     let key = open_second_page_issue(&board, view);
-    let cursor = Some("second".into());
+    let cursor: String = "second".into();
     board.update(view, |board, cx| {
         board.filter_evidence(Filters::parse("milestone", "open").unwrap(), cx);
         assert!(board.return_to_evidence(&key, cx));
@@ -20,7 +20,7 @@ fn back_stops_on_a_malformed_continuation_and_offers_retry(cx: &mut TestAppConte
         first.items.truncate(1);
         let mut replies = [
             (None, Ok(ProjectEvidenceRead::Page(first))),
-            (cursor.clone(), Err(Error::InvalidResponse)),
+            (Some(cursor.clone()), Err(Error::InvalidResponse)),
         ]
         .into_iter();
         let mut fetch = |requested| {
@@ -43,7 +43,7 @@ fn back_stops_on_a_malformed_continuation_and_offers_retry(cx: &mut TestAppConte
         window.click("project-evidence-retry", cx);
         assert_eq!(
             board.read(cx).evidence.pending.as_ref().map(|p| &p.read),
-            Some(&Read::More(cursor.unwrap()))
+            Some(&Read::More(cursor))
         );
     });
 }
