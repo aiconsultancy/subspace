@@ -1,5 +1,6 @@
-import { count, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import { Effect } from "effect";
+import { uploadWriteLease } from "../../storage";
 import { type Database } from "../../db";
 import { issueEvidence, uploads } from "../../schema";
 import { issueScopeReadsPostgres, issueScopeWritesPostgres } from "../issue-scope/postgres";
@@ -13,7 +14,7 @@ import {
   latestEvidenceFilter,
   liveEvidenceFilter,
   newestEvidenceFirst,
-  pendingEvidenceImageFilter,
+  pendingEvidenceImagesFilter,
   servedEvidenceImageFilter,
   uploadOrder,
 } from "./query";
@@ -45,11 +46,11 @@ export function postgresIssueEvidenceReadStore(db: Db): IssueEvidenceReadStore {
         .from(issueEvidence)
         .where(latestEvidenceFilter(issueEvidence, organisationId, issueIds))
         .orderBy(...newestEvidenceFirst(issueEvidence)),
-    servedImage: (organisationId, issueId, evidenceId, mediaId) =>
+    servedImage: (organisationId, mediaId) =>
       db
         .select()
         .from(uploads)
-        .where(servedEvidenceImageFilter(uploads, organisationId, issueId, evidenceId, mediaId))
+        .where(servedEvidenceImageFilter(uploads, organisationId, mediaId))
         .pipe(Effect.map(([row]) => row)),
     entry: (organisationId, issueId, evidenceId) =>
       db
@@ -90,36 +91,36 @@ export function postgresIssueEvidenceStore(db: Db): IssueEvidenceStore {
         .where(evidenceRowScope(issueEvidence, organisationId, issueId, evidenceId))
         .returning()
         .pipe(Effect.map(([row]) => row)),
-    imageCount: (organisationId, evidenceId) =>
+    activeImages: (organisationId, evidenceId) =>
       db
-        .select({ count: count() })
+        .select({ id: uploads.id, state: uploads.state })
         .from(uploads)
-        .where(entryImagesFilter(uploads, organisationId, evidenceId))
-        .pipe(Effect.map(([row]) => row?.count ?? 0)),
-    insertPendingImage: (organisationId, issueId, image) =>
+        .where(entryImagesFilter(uploads, organisationId, evidenceId)),
+    reserveImages: (organisationId, issueId, evidenceId, images) =>
       db
         .insert(uploads)
-        .values({ organisationId, issueId, kind: evidenceUploadKind, ...image })
-        .returning()
-        .pipe(Effect.map(([row]) => row)),
-    image: (organisationId, evidenceId, mediaId) =>
-      db
-        .select()
-        .from(uploads)
-        .where(entryImagesFilter(uploads, organisationId, evidenceId, mediaId))
-        .pipe(Effect.map(([row]) => row)),
-    markImageReady: (organisationId, mediaId) =>
+        .values(
+          images.map((image): typeof uploads.$inferInsert => ({
+            organisationId,
+            issueId,
+            evidenceId,
+            kind: evidenceUploadKind,
+            ...image,
+            writeLeaseUntil: uploadWriteLease(),
+          })),
+        )
+        .returning(),
+    publishImages: (organisationId, issueId, reservedFor, evidenceId, mediaIds) =>
       db
         .update(uploads)
-        .set({ state: "ready" })
-        .where(pendingEvidenceImageFilter(uploads, organisationId, mediaId))
-        .returning()
-        .pipe(Effect.map(([row]) => row)),
-    deleteImages: (organisationId, evidenceId, mediaId) =>
+        .set({ state: "ready", evidenceId, writeLeaseUntil: null })
+        .where(pendingEvidenceImagesFilter(uploads, organisationId, issueId, reservedFor, mediaIds))
+        .returning(),
+    deleteImages: (organisationId, evidenceId, mediaIds) =>
       db
         .update(uploads)
         .set({ state: "deleted" })
-        .where(entryImagesFilter(uploads, organisationId, evidenceId, mediaId))
+        .where(entryImagesFilter(uploads, organisationId, evidenceId, mediaIds))
         .pipe(Effect.asVoid),
   };
 }

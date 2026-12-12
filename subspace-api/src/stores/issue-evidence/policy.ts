@@ -3,9 +3,14 @@ import { type Member } from "../../identity";
 import { cursorAfter, cursorAnchor } from "../../paging";
 import { person } from "../../projects";
 import { problem } from "../../problems";
-import type { IssueEvidenceAdd, IssueEvidenceEdit } from "../../issue-evidence-model";
+import {
+  issueEvidenceImageMaximum,
+  type IssueEvidenceAdd,
+  type IssueEvidenceEdit,
+} from "../../issue-evidence-model";
 import { dateTime, isUuid } from "../../validation";
-import type { ScopedIssue, ScopedUser } from "../issue-scope/contract";
+import { issueActivityInput } from "../issue-activity/activity";
+import type { ScopedUser } from "../issue-scope/contract";
 import { readableIssue, recordIssueActivity, writableIssue } from "../issue-scope/policy";
 import type { ReservedFile } from "../media-writes/contract";
 import type {
@@ -15,8 +20,11 @@ import type {
   IssueEvidenceStore,
 } from "./contract";
 
-/** The most screenshots one entry can hold, counting those still uploading. */
-export const issueEvidenceImageMaximum = 12;
+export type EvidenceImageReservation = ReservedFile & { readonly id: string };
+export type EvidenceImageBatch = {
+  readonly issueId: string;
+  readonly rows: readonly IssueEvidenceImageRow[];
+};
 
 export type IssueEvidencePageQuery = {
   readonly limit?: number | undefined;
@@ -129,16 +137,20 @@ const evidenceIssue = (store: IssueEvidenceStore, member: Member, reference: str
 function changeableEntry(
   store: IssueEvidenceStore,
   member: Member,
-  issue: ScopedIssue,
+  reference: string,
   evidenceId: string,
+  version?: number,
 ) {
   return Effect.gen(function* () {
+    const issue = yield* evidenceIssue(store, member, reference);
     const row = isUuid(evidenceId)
       ? yield* store.entry(member.organisationId, issue.id, evidenceId)
       : undefined;
     if (!row || row.removedAt) return yield* Effect.fail(problem(404, "Evidence not found."));
     if (!mayChange(member, row))
       return yield* Effect.fail(problem(403, "An agent may change only the evidence it added."));
+    if (version !== undefined && version !== row.version)
+      return yield* Effect.fail(problem(409, "The evidence version is stale.", row.version));
     return row;
   });
 }
@@ -182,10 +194,12 @@ export function addIssueEvidence(
   member: Member,
   reference: string,
   input: IssueEvidenceAdd,
+  mediaIds: readonly string[] = [],
 ) {
   return Effect.gen(function* () {
     const { organisationId } = member;
     const issue = yield* evidenceIssue(store, member, reference);
+    yield* checkImageCapacity(mediaIds.length);
     const row = yield* store.insert(organisationId, issue.id, {
       title: input.title,
       note: input.note ?? null,
@@ -196,47 +210,11 @@ export function addIssueEvidence(
       relayedCrew: member.relayedCrew ?? null,
     });
     if (!row) return yield* Effect.fail(problem(500, "The evidence could not be saved."));
+    yield* publishReservedImages(store, row, null, mediaIds);
     yield* recordIssueActivity(store, member, issue.id, "evidence.added", {
       evidenceId: row.id,
     });
     return yield* entryDto(store, member, row);
-  });
-}
-
-export function editIssueEvidence(
-  store: IssueEvidenceStore,
-  member: Member,
-  reference: string,
-  evidenceId: string,
-  input: IssueEvidenceEdit,
-) {
-  return Effect.gen(function* () {
-    const { organisationId } = member;
-    const issue = yield* evidenceIssue(store, member, reference);
-    const row = yield* changeableEntry(store, member, issue, evidenceId);
-    if (input.version !== row.version)
-      return yield* Effect.fail(problem(409, "The evidence version is stale.", row.version));
-    const { title, note, pullRequestUrl, commitSha } = input;
-    if ([title, note, pullRequestUrl, commitSha].every((value) => value === undefined))
-      return yield* Effect.fail(problem(400, "Supply a field to change."));
-    const changed = {
-      title: changedValue(title, row.title),
-      note: changedValue(note, row.note),
-      pullRequestUrl: changedValue(pullRequestUrl, row.pullRequestUrl),
-      commitSha: changedValue(commitSha, row.commitSha),
-    };
-    if (Object.values(changed).every((value) => value === undefined))
-      return yield* entryDto(store, member, row);
-    const updated = yield* store.update(organisationId, issue.id, row.id, {
-      ...changed,
-      version: row.version + 1,
-      updatedById: member.id,
-    });
-    if (!updated) return yield* Effect.fail(problem(404, "Evidence not found."));
-    yield* recordIssueActivity(store, member, issue.id, "evidence.edited", {
-      evidenceId: row.id,
-    });
-    return yield* entryDto(store, member, updated);
   });
 }
 
@@ -247,82 +225,170 @@ export function removeIssueEvidence(
   evidenceId: string,
   version: number,
 ) {
+  return Effect.flatMap(changeableEntry(store, member, reference, evidenceId, version), (row) =>
+    withdrawIssueEvidence(store, member, row),
+  );
+}
+
+function withdrawIssueEvidence(store: IssueEvidenceStore, member: Member, row: IssueEvidenceRow) {
   return Effect.gen(function* () {
     const { organisationId } = member;
-    const issue = yield* evidenceIssue(store, member, reference);
-    const row = yield* changeableEntry(store, member, issue, evidenceId);
-    if (version !== row.version)
-      return yield* Effect.fail(problem(409, "The evidence version is stale.", row.version));
-    const removed = yield* store.markRemoved(organisationId, issue.id, row.id, {
+    const removed = yield* store.markRemoved(organisationId, row.issueId, row.id, {
       version: row.version + 1,
       removedById: member.id,
     });
     if (!removed) return yield* Effect.fail(problem(404, "Evidence not found."));
     yield* store.deleteImages(organisationId, row.id);
-    yield* recordIssueActivity(store, member, issue.id, "evidence.removed", {
+    yield* recordIssueActivity(store, member, row.issueId, "evidence.removed", {
       evidenceId: row.id,
     });
     return yield* entryDto(store, member, removed);
   });
 }
 
-/**
- * Registers a pending screenshot on a live entry the member may change, within the entry's limit.
- * The bytes are written after this transaction commits, and `publishIssueEvidenceImage` makes the
- * screenshot ready.
- */
-export function reserveIssueEvidenceImage(
-  store: IssueEvidenceStore,
-  member: Member,
-  reference: string,
-  evidenceId: string,
-  file: ReservedFile,
-) {
-  return Effect.gen(function* () {
-    const { organisationId } = member;
-    const issue = yield* evidenceIssue(store, member, reference);
-    const row = yield* changeableEntry(store, member, issue, evidenceId);
-    if ((yield* store.imageCount(organisationId, row.id)) >= issueEvidenceImageMaximum)
-      return yield* Effect.fail(
+function checkImageCapacity(count: number) {
+  return count > issueEvidenceImageMaximum
+    ? Effect.fail(
         problem(
           409,
           `An evidence entry can have at most ${issueEvidenceImageMaximum} screenshots.`,
         ),
-      );
-    const pending = yield* store.insertPendingImage(organisationId, issue.id, {
-      evidenceId: row.id,
-      uploadedById: member.id,
-      fileName: file.name,
-      contentType: file.contentType,
-      sizeBytes: file.sizeBytes,
-      sha256: file.sha256,
-    });
-    if (!pending)
-      return yield* Effect.fail(problem(500, "The screenshot could not be registered."));
-    return pending;
+      )
+    : Effect.void;
+}
+
+/** One read validates every removal and counts all reservations and ready screenshots. */
+function imageCountsAfterRemovals(
+  store: IssueEvidenceStore,
+  row: IssueEvidenceRow,
+  removals: readonly string[],
+) {
+  return Effect.gen(function* () {
+    const active = yield* store.activeImages(row.organisationId, row.id);
+    const ready = new Set(active.filter(({ state }) => state === "ready").map(({ id }) => id));
+    if (removals.some((id) => !ready.has(id)))
+      return yield* Effect.fail(problem(404, "Evidence screenshot not found."));
+    return { active: active.length - removals.length, ready: ready.size - removals.length };
   });
 }
 
-/**
- * Makes a reserved screenshot ready once its bytes are stored. The issue, the entry and the
- * member's right to change it are checked again in this transaction, so a screenshot cannot outlive
- * an archive or a removed entry.
- */
+function reserveImages(
+  store: IssueEvidenceStore,
+  member: Member,
+  issueId: string,
+  evidenceId: string | null,
+  files: readonly EvidenceImageReservation[],
+) {
+  return Effect.gen(function* () {
+    const pending = yield* store.reserveImages(
+      member.organisationId,
+      issueId,
+      evidenceId,
+      files.map(({ id, name, contentType, sizeBytes, sha256 }) => ({
+        id,
+        fileName: name,
+        contentType,
+        sizeBytes,
+        sha256,
+        uploadedById: member.id,
+      })),
+    );
+    if (pending.length !== files.length)
+      return yield* Effect.fail(problem(500, "The screenshot could not be registered."));
+    return { issueId, rows: pending } satisfies EvidenceImageBatch;
+  });
+}
+
+/** A new entry's reservations belong to its issue until the entry and its media are published. */
+export function reserveNewIssueEvidenceImages(
+  store: IssueEvidenceStore,
+  member: Member,
+  reference: string,
+  files: readonly EvidenceImageReservation[],
+) {
+  return Effect.gen(function* () {
+    const issue = yield* evidenceIssue(store, member, reference);
+    yield* checkImageCapacity(files.length);
+    return yield* reserveImages(store, member, issue.id, null, files);
+  });
+}
+
+export function reserveIssueEvidenceImages(
+  store: IssueEvidenceStore,
+  member: Member,
+  reference: string,
+  evidenceId: string,
+  files: readonly EvidenceImageReservation[],
+  version?: number,
+  removals: readonly string[] = [],
+) {
+  return Effect.gen(function* () {
+    const row = yield* changeableEntry(store, member, reference, evidenceId, version);
+    const { active } = yield* imageCountsAfterRemovals(store, row, removals);
+    yield* checkImageCapacity(active + files.length);
+    return yield* reserveImages(store, member, row.issueId, row.id, files);
+  });
+}
+
 export function publishIssueEvidenceImage(
   store: IssueEvidenceStore,
   member: Member,
-  pending: IssueEvidenceImageRow,
+  issueId: string,
+  evidenceId: string,
+  mediaId: string,
 ) {
   return Effect.gen(function* () {
-    const issue = yield* evidenceIssue(store, member, pending.issueId!);
-    const row = yield* changeableEntry(store, member, issue, pending.evidenceId!);
-    const ready = yield* store.markImageReady(member.organisationId, pending.id);
-    if (!ready) return undefined;
-    yield* recordIssueActivity(store, member, issue.id, "evidence.edited", {
-      evidenceId: row.id,
-      addedMediaId: ready.id,
-    });
+    const row = yield* changeableEntry(store, member, issueId, evidenceId);
+    const [ready] = yield* publishReservedImages(store, row, row.id, [mediaId]);
+    yield* recordEvidenceEdits(store, member, row, [mediaId], []);
+    return issueEvidenceImageDto(ready!);
+  });
+}
+
+function publishReservedImages(
+  store: IssueEvidenceStore,
+  row: IssueEvidenceRow,
+  reservedFor: string | null,
+  mediaIds: readonly string[],
+) {
+  return Effect.gen(function* () {
+    if (!mediaIds.length) return [];
+    const ready = yield* store.publishImages(
+      row.organisationId,
+      row.issueId,
+      reservedFor,
+      row.id,
+      mediaIds,
+    );
+    if (ready.length !== mediaIds.length)
+      return yield* Effect.fail(
+        problem(409, "The pending upload changed before it could be saved."),
+      );
     return ready;
+  });
+}
+
+function recordEvidenceEdits(
+  store: IssueEvidenceStore,
+  member: Member,
+  row: IssueEvidenceRow,
+  additions: readonly string[],
+  removals: readonly string[],
+  textChanged = false,
+) {
+  const changes = [
+    ...(textChanged ? [{ evidenceId: row.id }] : []),
+    ...removals.map((removedMediaId) => ({ evidenceId: row.id, removedMediaId })),
+    ...additions.map((addedMediaId) => ({ evidenceId: row.id, addedMediaId })),
+  ];
+  if (!changes.length) return Effect.void;
+  return Effect.gen(function* () {
+    yield* store.touchIssue(member.organisationId, row.issueId);
+    for (const change of changes) {
+      yield* store.recordActivity(
+        issueActivityInput(member, row.issueId, "evidence.edited", change),
+      );
+    }
   });
 }
 
@@ -334,36 +400,81 @@ export function removeIssueEvidenceImage(
   mediaId: string,
 ) {
   return Effect.gen(function* () {
-    const { organisationId } = member;
-    const issue = yield* evidenceIssue(store, member, reference);
-    const row = yield* changeableEntry(store, member, issue, evidenceId);
-    const image = isUuid(mediaId) ? yield* store.image(organisationId, row.id, mediaId) : undefined;
-    if (!image || image.state !== "ready")
-      return yield* Effect.fail(problem(404, "Evidence screenshot not found."));
-    yield* store.deleteImages(organisationId, row.id, image.id);
-    yield* recordIssueActivity(store, member, issue.id, "evidence.edited", {
-      evidenceId: row.id,
-      removedMediaId: image.id,
-    });
+    const row = yield* changeableEntry(store, member, reference, evidenceId);
+    const removals = [mediaId.toLowerCase()];
+    yield* imageCountsAfterRemovals(store, row, removals);
+    yield* store.deleteImages(row.organisationId, row.id, removals);
+    yield* recordEvidenceEdits(store, member, row, [], removals);
     return yield* entryDto(store, member, row);
   });
 }
 
-/** A ready screenshot of a live entry, on an issue the member can read, by its entry route. */
-export function readIssueEvidenceImage(
-  store: IssueEvidenceReadStore,
+/** Applies an edit and any screenshot changes in the same transaction. */
+export function updateIssueEvidence(
+  store: IssueEvidenceStore,
   member: Member,
   reference: string,
   evidenceId: string,
-  mediaId: string,
+  input: IssueEvidenceEdit,
+  additions: readonly string[] = [],
+  removals: readonly string[] = [],
 ) {
   return Effect.gen(function* () {
-    const { issue } = yield* readableIssue(store, member, reference);
-    const image =
-      isUuid(evidenceId) && isUuid(mediaId)
-        ? yield* store.servedImage(member.organisationId, issue.id, evidenceId, mediaId)
-        : undefined;
-    if (!image) return yield* Effect.fail(problem(404, "Evidence screenshot not found."));
+    const row = yield* changeableEntry(store, member, reference, evidenceId, input.version);
+    const editsImages = additions.length > 0 || removals.length > 0;
+    const text = {
+      title: changedValue(input.title, row.title),
+      note: changedValue(input.note, row.note),
+      pullRequestUrl: changedValue(input.pullRequestUrl, row.pullRequestUrl),
+      commitSha: changedValue(input.commitSha, row.commitSha),
+    };
+    const textChanged = Object.values(text).some((value) => value !== undefined);
+    if (!editsImages && !textChanged) {
+      if (
+        [input.title, input.note, input.pullRequestUrl, input.commitSha].every(
+          (value) => value === undefined,
+        )
+      )
+        return yield* Effect.fail(problem(400, "Supply a field to change."));
+      return yield* entryDto(store, member, row);
+    }
+
+    if (editsImages) {
+      yield* publishReservedImages(store, row, row.id, additions);
+      const { ready } = yield* imageCountsAfterRemovals(store, row, removals);
+      yield* checkImageCapacity(ready);
+    }
+    if (removals.length) yield* store.deleteImages(row.organisationId, row.id, removals);
+    const updated = yield* store.update(member.organisationId, row.issueId, row.id, {
+      ...text,
+      version: row.version + 1,
+      updatedById: member.id,
+    });
+    if (!updated) return yield* Effect.fail(problem(404, "Evidence not found."));
+    yield* recordEvidenceEdits(store, member, row, additions, removals, textChanged);
+    return yield* entryDto(store, member, updated);
+  });
+}
+
+/** A ready screenshot on a readable issue, scoped to the owning entry when named by the route. */
+export function readIssueEvidenceImage(
+  store: IssueEvidenceReadStore,
+  member: Member,
+  mediaId: string,
+  entry?: { reference: string; evidenceId: string },
+) {
+  return Effect.gen(function* () {
+    const route = entry && (yield* readableIssue(store, member, entry.reference));
+    const image = isUuid(mediaId)
+      ? yield* store.servedImage(member.organisationId, mediaId)
+      : undefined;
+    if (
+      !image?.issueId ||
+      (entry &&
+        (image.issueId !== route?.issue.id || image.evidenceId !== entry.evidenceId.toLowerCase()))
+    )
+      return yield* Effect.fail(problem(404, "Evidence screenshot not found."));
+    if (!route) yield* readableIssue(store, member, image.issueId);
     return image;
   });
 }

@@ -1307,6 +1307,7 @@ export const uploads = sqliteTable(
     sha256: text().notNull(),
     expiresAt: timestamp("expires_at"),
     purgedAt: timestamp("purged_at"),
+    writeLeaseUntil: timestamp("write_lease_until"),
     createdAt: createdAt(),
   },
   (t) => [
@@ -1356,13 +1357,13 @@ export const uploads = sqliteTable(
     check(
       "upload_ownership",
       sql`(
-    (${t.kind} = 'chat' and ${t.issueId} is null and ${t.projectId} is null and ${t.clientId} is not null and ${t.expiresAt} is not null and ${t.evidenceId} is null)
+    (${t.kind} = 'chat' and ${t.issueId} is null and ${t.projectId} is null and (${t.clientId} is not null or ${t.state} = 'deleted') and ${t.expiresAt} is not null and ${t.evidenceId} is null)
     or
     (${t.kind} in ('image', 'file') and ${t.issueId} is not null and ${t.projectId} is null and ${t.clientId} is null and ${t.expiresAt} is null and ${t.evidenceId} is null)
     or
     (${t.kind} = 'project' and ${t.issueId} is null and ${t.projectId} is not null and ${t.clientId} is null and ${t.expiresAt} is null and ${t.evidenceId} is null)
     or
-    (${t.kind} = 'evidence' and ${t.issueId} is not null and ${t.projectId} is null and ${t.evidenceId} is not null and ${t.clientId} is null and ${t.expiresAt} is null)
+    (${t.kind} = 'evidence' and ${t.issueId} is not null and ${t.projectId} is null and (${t.evidenceId} is not null or ${t.state} in ('pending', 'deleted')) and ${t.clientId} is null and ${t.expiresAt} is null)
   )`,
     ),
     check("upload_size", sql`${t.sizeBytes} between 1 and 25000000`),

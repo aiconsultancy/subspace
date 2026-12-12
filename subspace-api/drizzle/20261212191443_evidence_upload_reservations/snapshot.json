@@ -1,0 +1,84 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "b75d2bd4-aa25-47fb-9c73-d75aeadc7e9b",
+  "prevIds": [
+    "72050cf5-2cd0-4d9f-82b1-14437002e95f",
+    "12cdb490-2659-4d1b-938b-d857fd44df22"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "uploads",
+        "write_lease_until"
+      ],
+      "writes": [
+        "s|col|public.uploads.write_lease_until",
+        "n|col|public.uploads.write_lease_until",
+        "e|col|public.uploads.write_lease_until"
+      ],
+      "reads": [
+        "n|tbl|public.uploads",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "uploads"
+      ],
+      "writes": [
+        "s|ck|public.uploads.upload_ownership"
+      ],
+      "reads": [
+        "n|tbl|public.uploads",
+        "n|sch|public",
+        "n|col|public.uploads.kind",
+        "n|col|public.uploads.issue_id",
+        "n|col|public.uploads.project_id",
+        "n|col|public.uploads.client_id",
+        "n|col|public.uploads.state",
+        "n|col|public.uploads.expires_at",
+        "n|col|public.uploads.evidence_id",
+        "e|col|public.uploads.kind",
+        "e|col|public.uploads.issue_id",
+        "e|col|public.uploads.project_id",
+        "e|col|public.uploads.client_id",
+        "e|col|public.uploads.expires_at",
+        "e|col|public.uploads.evidence_id"
+      ],
+      "sqlHash": "db5cda5b5e52ab3e"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "uploads",
+        "name": "write_lease_until",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"uploads\",\"upload_ownership\"]",
+      "set": {
+        "value": "(\n    (\"kind\" = 'chat' and \"issue_id\" is null and \"project_id\" is null and (\"client_id\" is not null or \"state\" = 'deleted') and \"expires_at\" is not null and \"evidence_id\" is null)\n    or\n    (\"kind\" in ('image', 'file') and \"issue_id\" is not null and \"project_id\" is null and \"client_id\" is null and \"expires_at\" is null and \"evidence_id\" is null)\n    or\n    (\"kind\" = 'project' and \"issue_id\" is null and \"project_id\" is not null and \"client_id\" is null and \"expires_at\" is null and \"evidence_id\" is null)\n    or\n    (\"kind\" = 'evidence' and \"issue_id\" is not null and \"project_id\" is null and (\"evidence_id\" is not null or \"state\" in ('pending', 'deleted')) and \"client_id\" is null and \"expires_at\" is null)\n  )"
+      }
+    }
+  ]
+}

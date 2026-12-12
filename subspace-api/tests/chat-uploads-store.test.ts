@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, setSystemTime, test } from "bun:
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Effect } from "effect";
+import { Deferred, Effect, Exit, Fiber } from "effect";
 import { inArray } from "drizzle-orm";
 import {
   chatUploadWith,
@@ -18,7 +18,7 @@ import { openSqlite, type SqliteDatabase } from "../src/db/sqlite";
 import * as sqlite from "../src/db/sqlite-schema";
 import * as postgres from "../src/schema";
 import { type ChatUploadInput } from "../src/media-contract";
-import { type ChatUploadStore } from "../src/stores/chat-uploads/contract";
+import { type ChatUploadStore, type UploadIdentity } from "../src/stores/chat-uploads/contract";
 import { chatUploadStorePostgres } from "../src/stores/chat-uploads/postgres";
 import { chatUploadStoreSqlite } from "../src/stores/chat-uploads/sqlite";
 import { type MediaReadStore } from "../src/stores/media-reads/contract";
@@ -167,9 +167,9 @@ async function isolatedBlobs() {
   const keys: string[] = [];
   const blobs: BlobStore = {
     ...local,
-    async put(key, bytes) {
+    async put(key, bytes, deadline) {
       keys.push(key);
-      await local.put(key, bytes);
+      return local.put(key, bytes, deadline);
     },
   };
   return { blobs, keys, drop: () => rm(directory, { recursive: true, force: true }) };
@@ -362,13 +362,11 @@ function chatUploadStoreTests(open: () => Promise<Store>) {
     });
   });
 
-  test("keeps a failed upload pending when its bytes are not stored", async () => {
+  test("keeps a refused upload unavailable and allows retrying its UUID", async () => {
     const uploadId = id();
-    const unavailable = {
+    const unavailable: BlobStore = {
       ...store.blobs,
-      put: async () => {
-        throw new Error("The disk is full.");
-      },
+      put: async () => "refused",
     };
     await expect(create(fixture.uploader, input(uploadId), unavailable)).rejects.toThrow(
       "Object storage operation failed",
@@ -377,24 +375,70 @@ function chatUploadStoreTests(open: () => Promise<Store>) {
       status: 404,
       detail: "Upload not found.",
     });
-    await expect(create(fixture.uploader, input(uploadId))).rejects.toMatchObject({
-      status: 409,
-      detail: expect.stringContaining("currently unavailable"),
-    });
+    expect(await create(fixture.uploader, input(uploadId))).toMatchObject({ id: uploadId });
+  });
+
+  test("discards a chat upload interrupted after reservation commits and releases its UUID", async () => {
+    const uploadId = id();
+    const { uploader, org } = fixture;
+    const keysBefore = store.keys.length;
+    await store.run(({ chats, reads }) =>
+      Effect.gen(function* () {
+        const reserved = yield* Deferred.make<UploadIdentity>();
+        const release = yield* Deferred.make<void>();
+        const writer = yield* Effect.forkChild(
+          createChatUploadWith(
+            reads,
+            {
+              ...chats,
+              reserve: (reservation) =>
+                chats
+                  .reserve(reservation)
+                  .pipe(
+                    Effect.tap((row) =>
+                      row
+                        ? Deferred.succeed(reserved, row).pipe(
+                            Effect.andThen(Deferred.await(release)),
+                          )
+                        : Effect.die("Expected a fresh reservation"),
+                    ),
+                  ),
+            },
+            uploader,
+            input(uploadId),
+          ),
+        );
+        const row = yield* Effect.raceFirst(
+          Deferred.await(reserved),
+          Fiber.join(writer).pipe(Effect.andThen(Effect.die("Upload finished before pausing"))),
+        );
+        const interrupt = yield* Effect.forkChild(Fiber.interrupt(writer), {
+          startImmediately: true,
+        });
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(interrupt);
+        expect(Exit.hasInterrupts(yield* Fiber.await(writer))).toBe(true);
+        expect(yield* chats.stateOf(row)).toBe("deleted");
+        expect(yield* chats.findByClientId(org, uploadId)).toBeUndefined();
+      }),
+    );
+    expect(store.keys).toHaveLength(keysBefore);
+    expect(await create(uploader, input(uploadId))).toMatchObject({ id: uploadId });
   });
 
   test("refuses to mark ready an upload that changed while its bytes were written", async () => {
     const uploadId = id();
     const changed = {
       ...store.blobs,
-      put: async (key: string, bytes: Uint8Array) => {
-        await store.blobs.put(key, bytes);
+      put: async (key: string, bytes: Uint8Array, deadline?: Date) => {
+        const outcome = await store.blobs.put(key, bytes, deadline);
         await store.run(({ chats }) =>
           Effect.gen(function* () {
             const row = yield* chats.findByClientId(fixture.org, uploadId);
             if (row) yield* chats.markDeleted(row);
           }),
         );
+        return outcome;
       },
     };
     await expect(create(fixture.uploader, input(uploadId), changed)).rejects.toMatchObject({

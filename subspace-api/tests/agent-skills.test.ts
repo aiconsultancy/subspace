@@ -149,6 +149,10 @@ test("agents comment only when a person needs to read or act", () => {
     // A change with no text of its own is recorded by the issue's activity, not a comment.
     expect([owner, text.includes("one-line comment")]).toEqual([owner, false]);
   }
+  expect(mcpInstructions).toContain(
+    "never to acknowledge, report waiting or restate unchanged state",
+  );
+  expect(mcpInstructions).toContain("with screenshots for UI changes");
   expect(mcpTools.subspace_create_decision_comment.description).toContain(
     "a person needs to read or act",
   );

@@ -2,13 +2,15 @@ import { and, eq } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import { uploads } from "../../schema";
+import { uploadWriteLease } from "../../storage";
 import type { ChatUploadStore, UploadIdentity, UploadState } from "./contract";
 import { setUploadState, uploadRowFilter, uploadStateQuery } from "../uploads/query";
+import { uploadCleanupPostgres } from "../upload-cleanup/postgres";
 
 export function markUploadReadyPostgres(db: Pick<EffectPgDatabase, "update">, row: UploadIdentity) {
   return db
     .update(uploads)
-    .set({ state: "ready" })
+    .set({ state: "ready", writeLeaseUntil: null })
     .where(and(uploadRowFilter(uploads, row), eq(uploads.state, "pending")))
     .returning()
     .pipe(Effect.map(([ready]) => ready));
@@ -25,7 +27,7 @@ export function chatUploadStorePostgres(db: EffectPgDatabase): ChatUploadStore {
     reserve: (input) =>
       db
         .insert(uploads)
-        .values({ ...input, kind: "chat" })
+        .values({ ...input, kind: "chat", writeLeaseUntil: uploadWriteLease() })
         .onConflictDoNothing({ target: [uploads.organisationId, uploads.clientId] })
         .returning()
         .pipe(Effect.map(([row]) => row)),
@@ -43,6 +45,7 @@ export function chatUploadStorePostgres(db: EffectPgDatabase): ChatUploadStore {
         .pipe(Effect.map(([row]) => row)),
     markReady: (row) => markUploadReadyPostgres(db, row),
     markDeleted: (row) => db.execute(setUploadState(uploads, row, "deleted")).pipe(Effect.asVoid),
+    cleanup: uploadCleanupPostgres(db),
     stateOf: (row) => uploadStatePostgres(db, row),
   };
 }

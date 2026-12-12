@@ -3,7 +3,7 @@ import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import { withCrew } from "./crew";
 import { onBackend } from "./db/selected";
 import { sqliteReadSnapshot } from "./db/sqlite";
-import { imageTypes } from "./file-validation";
+import { imageTypes, validContent } from "./file-validation";
 import { CurrentMember, type Member } from "./identity";
 import {
   AddIssueEvidence,
@@ -15,28 +15,33 @@ import {
   RemoveIssueEvidence,
 } from "./issue-evidence-model";
 import {
+  chatUploadFile,
+  digest,
   maxImageBytes,
   readBytes,
-  storeReservedFile,
   uploadedBytes,
   type UploadedFile,
+  viewableImage,
 } from "./media";
 import { mediaBody } from "./media-contract";
 import { imageFile } from "./media-http";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
-import { endpointErrors } from "./problems";
+import { endpointErrors, problem } from "./problems";
+import type { Storage } from "./storage";
 import type { IssueEvidenceReadStore, IssueEvidenceStore } from "./stores/issue-evidence/contract";
 import {
   addIssueEvidence,
-  editIssueEvidence,
-  issueEvidenceImageDto,
+  type EvidenceImageBatch,
+  type EvidenceImageReservation,
   type IssueEvidencePageQuery,
   listIssueEvidence,
   publishIssueEvidenceImage,
   readIssueEvidenceImage,
   removeIssueEvidence,
   removeIssueEvidenceImage,
-  reserveIssueEvidenceImage,
+  reserveIssueEvidenceImages,
+  reserveNewIssueEvidenceImages,
+  updateIssueEvidence,
 } from "./stores/issue-evidence/policy";
 import {
   postgresIssueEvidenceReadStore,
@@ -46,9 +51,11 @@ import {
   sqliteIssueEvidenceReadStore,
   sqliteIssueEvidenceStore,
 } from "./stores/issue-evidence/sqlite";
-import { mediaWriteStorePostgres } from "./stores/media-writes/postgres";
-import { mediaWriteStoreSqlite } from "./stores/media-writes/sqlite";
-import { pageOf, PageQuery, Ref, Uuid } from "./validation";
+import type { ReservedFile } from "./stores/media-writes/contract";
+import { uploadCleanupPostgres } from "./stores/upload-cleanup/postgres";
+import { uploadCleanupSqlite } from "./stores/upload-cleanup/sqlite";
+import { writeReservedUploads } from "./upload-write";
+import { isUuid, pageOf, PageQuery, Ref, Uuid } from "./validation";
 
 const readOnly = { isolationLevel: "repeatable read", accessMode: "read only" } as const;
 
@@ -66,9 +73,7 @@ export const readIssueEvidenceWith = <A, E>(
   });
 
 /** Runs a write in one transaction on the selected engine, with its issue activity. */
-export const writeIssueEvidenceWith = <A, E>(
-  write: (store: IssueEvidenceStore) => Effect.Effect<A, E>,
-) =>
+const writeIssueEvidenceWith = <A, E>(write: (store: IssueEvidenceStore) => Effect.Effect<A, E>) =>
   onBackend({
     postgres: (db) => db.transaction((tx) => write(postgresIssueEvidenceStore(tx))),
     sqlite: (activity) =>
@@ -87,7 +92,9 @@ export const editEvidence = (
   evidenceId: string,
   input: IssueEvidenceEdit,
 ) =>
-  writeIssueEvidenceWith((store) => editIssueEvidence(store, member, reference, evidenceId, input));
+  writeIssueEvidenceWith((store) =>
+    updateIssueEvidence(store, member, reference, evidenceId, input),
+  );
 
 export const removeEvidence = (
   member: Member,
@@ -109,41 +116,124 @@ export const removeEvidenceImage = (
     removeIssueEvidenceImage(store, member, reference, evidenceId, mediaId),
   );
 
-/** The upload state read and pending discard every stored file uses, on the selected engine. */
-const fileUploads = onBackend({
-  postgres: (db) => Effect.succeed(mediaWriteStorePostgres(db)),
-  sqlite: ({ db }) => Effect.succeed(mediaWriteStoreSqlite(db)),
+const evidenceUploadCleanup = onBackend({
+  postgres: (db) => Effect.succeed(uploadCleanupPostgres(db)),
+  sqlite: ({ db }) => Effect.succeed(uploadCleanupSqlite(db)),
 });
 
-/**
- * Stores a checked screenshot on an entry: the reservation, the blob write outside any
- * transaction, then publication with its activity. The save runs to its end, and a failure
- * discards the pending screenshot, so it never holds one of the entry's places.
- */
-export const storeEvidenceImage = (
+type ScreenshotSource = {
+  readonly file: ReservedFile;
+  readonly loadBytes: Effect.Effect<Uint8Array, ReturnType<typeof problem>, Storage>;
+};
+
+const checkImageMetadata = (contentType: string, sizeBytes: number) =>
+  sizeBytes > maxImageBytes || !imageTypes.some((type) => type === contentType)
+    ? Effect.fail(problem(400, "This file type or size is not supported."))
+    : Effect.void;
+
+const checkImageBytes = (file: { name: string; contentType: string }, bytes: Buffer) =>
+  validContent(file.name, file.contentType, bytes)
+    ? Effect.succeed(bytes)
+    : Effect.fail(problem(400, "The file does not match its name and media type."));
+
+const chatScreenshots = (member: Member, references: readonly string[]) =>
+  Effect.forEach(references, (ref) =>
+    Effect.gen(function* () {
+      const { file, loadBytes } = yield* chatUploadFile(member, ref);
+      yield* checkImageMetadata(file.contentType, file.sizeBytes);
+      return {
+        file,
+        loadBytes: Effect.flatMap(loadBytes, (bytes) => checkImageBytes(file, bytes)),
+      };
+    }),
+  );
+
+/** Owns the reservation and finishes publishing or releasing it even if the request disconnects. */
+function saveEvidenceImages<A, PublishError, ReserveError>(
+  sources: readonly ScreenshotSource[],
+  reserve: (
+    store: IssueEvidenceStore,
+    files: readonly EvidenceImageReservation[],
+  ) => Effect.Effect<EvidenceImageBatch, ReserveError>,
+  publish: (
+    store: IssueEvidenceStore,
+    issueId: string,
+    mediaIds: readonly string[],
+  ) => Effect.Effect<A, PublishError>,
+) {
+  return Effect.gen(function* () {
+    // A batch shares its creation time. Assign ascending IDs to preserve input order on both engines.
+    const ids = sources.map(() => crypto.randomUUID()).sort();
+    const byId = new Map<string, ScreenshotSource>(
+      sources.map((source, index) => [ids[index]!, source]),
+    );
+    const files = [...byId].map(([id, { file }]) => ({ ...file, id }));
+    const cleanup = yield* evidenceUploadCleanup;
+    return yield* writeReservedUploads(
+      writeIssueEvidenceWith((store) => reserve(store, files)).pipe(
+        Effect.map(({ issueId, rows }) => ({
+          pending: rows.map((row) => ({ row, loadBytes: byId.get(row.id)!.loadBytes })),
+          publish: writeIssueEvidenceWith((store) =>
+            publish(
+              store,
+              issueId,
+              rows.map(({ id }) => id),
+            ),
+          ),
+        })),
+      ),
+      cleanup,
+      { finishOnDisconnect: true },
+    );
+  });
+}
+
+export const addEvidenceFromUploads = (
+  member: Member,
+  reference: string,
+  input: IssueEvidenceAdd,
+  uploads: readonly string[],
+) =>
+  uploads.length
+    ? Effect.flatMap(chatScreenshots(member, uploads), (sources) =>
+        saveEvidenceImages(
+          sources,
+          (store, files) => reserveNewIssueEvidenceImages(store, member, reference, files),
+          (store, issueId, mediaIds) => addIssueEvidence(store, member, issueId, input, mediaIds),
+        ),
+      )
+    : addEvidence(member, reference, input);
+
+export function editEvidenceFromUploads(
   member: Member,
   reference: string,
   evidenceId: string,
-  file: { name: string; contentType: string },
-  bytes: Buffer,
-) =>
-  Effect.flatMap(fileUploads, (uploads) =>
-    storeReservedFile(
-      {
-        reserve: (reserved) =>
-          writeIssueEvidenceWith((store) =>
-            reserveIssueEvidenceImage(store, member, reference, evidenceId, reserved),
-          ),
-        publish: (row) =>
-          writeIssueEvidenceWith((store) => publishIssueEvidenceImage(store, member, row)),
-        stateOf: uploads.stateOf,
-        discardPending: uploads.discardPending,
-      },
-      file,
-      bytes,
-      { settle: true },
-    ),
-  ).pipe(Effect.map(issueEvidenceImageDto));
+  input: IssueEvidenceEdit,
+  addUploads: readonly string[],
+  removeMediaIds: readonly string[],
+) {
+  const removals = [...new Set(removeMediaIds.map((id) => id.toLowerCase()))];
+  const publish = (store: IssueEvidenceStore, issueId: string, mediaIds: readonly string[]) =>
+    updateIssueEvidence(store, member, issueId, evidenceId, input, mediaIds, removals);
+  return addUploads.length
+    ? Effect.flatMap(chatScreenshots(member, addUploads), (sources) =>
+        saveEvidenceImages(
+          sources,
+          (store, files) =>
+            reserveIssueEvidenceImages(
+              store,
+              member,
+              reference,
+              evidenceId,
+              files,
+              input.version,
+              removals,
+            ),
+          publish,
+        ),
+      )
+    : writeIssueEvidenceWith((store) => publish(store, reference, []));
+}
 
 export const addEvidenceImage = (
   member: Member,
@@ -151,9 +241,28 @@ export const addEvidenceImage = (
   evidenceId: string,
   file: UploadedFile,
 ) =>
-  Effect.flatMap(uploadedBytes(file, imageTypes, maxImageBytes), (bytes) =>
-    storeEvidenceImage(member, reference, evidenceId, file, bytes),
-  );
+  Effect.gen(function* () {
+    const bytes = yield* uploadedBytes(file, imageTypes, maxImageBytes);
+    yield* checkImageMetadata(file.contentType, bytes.length);
+    // Validate the multipart bytes before applying evidence policy, as with other REST uploads.
+    yield* checkImageBytes(file, bytes);
+    return yield* saveEvidenceImages(
+      [
+        {
+          file: {
+            name: file.name,
+            contentType: file.contentType,
+            sizeBytes: bytes.length,
+            sha256: digest(bytes),
+          },
+          loadBytes: Effect.succeed(bytes),
+        },
+      ],
+      (store, files) => reserveIssueEvidenceImages(store, member, reference, evidenceId, files),
+      (store, issueId, [mediaId]) =>
+        publishIssueEvidenceImage(store, member, issueId, evidenceId, mediaId!),
+    );
+  });
 
 export const evidenceImageBytes = (
   member: Member,
@@ -163,10 +272,18 @@ export const evidenceImageBytes = (
 ) =>
   Effect.flatMap(
     readIssueEvidenceWith((store) =>
-      readIssueEvidenceImage(store, member, reference, evidenceId, mediaId),
+      readIssueEvidenceImage(store, member, mediaId, { reference, evidenceId }),
     ),
     readBytes,
   );
+
+export const viewEvidenceImage = (member: Member, mediaId: string) =>
+  isUuid(mediaId)
+    ? Effect.flatMap(
+        readIssueEvidenceWith((store) => readIssueEvidenceImage(store, member, mediaId)),
+        viewableImage,
+      )
+    : Effect.fail(problem(400, "Use an evidence media UUID."));
 
 const params = { reference: Ref };
 const entryParams = { ...params, evidenceId: Uuid };

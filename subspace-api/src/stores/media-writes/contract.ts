@@ -4,7 +4,7 @@ import type { SqlError } from "effect/sql/SqlError";
 import type { Member } from "../../identity";
 import type { problem } from "../../problems";
 import type { AuditFields } from "../audit/contract";
-import type { ChatUploadStore, UploadIdentity } from "../chat-uploads/contract";
+import type { ChatUploadStore } from "../chat-uploads/contract";
 import type { IssueRow, ProjectRow, RemovalCheck, UploadRow } from "../media-reads/contract";
 import type { ProjectLookup } from "../project-lookup/lookup";
 
@@ -119,8 +119,7 @@ export type MediaWriteStore = {
     member: Member,
     row: UploadRow,
   ) => Effect.Effect<UploadRow | undefined, StoreError | Problem>;
-  readonly stateOf: ChatUploadStore["stateOf"];
-  readonly discardPending: (row: UploadIdentity) => Effect.Effect<void, StoreError>;
+  readonly cleanup: ChatUploadStore["cleanup"];
   readonly remove: (
     member: Member,
     id: string,

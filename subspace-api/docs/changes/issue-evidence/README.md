@@ -27,8 +27,8 @@ at most 10 MiB each. The README's Issue evidence section lists the routes.
   entry's version as it was.
 - Every write records issue activity and touches the issue:
   `evidence.added`, `evidence.edited` and `evidence.removed`, with IDs only.
-  A screenshot added or removed is `evidence.edited` with `addedMediaId` or
-  `removedMediaId`. The audit action is the activity kind and the live event
+  A screenshot added to or removed from an existing entry records
+  `evidence.edited` with `addedMediaId` or `removedMediaId`. The audit action is the activity kind and the live event
   is `issueUpdated`, from the existing triggers and their SQLite mirror. The
   inbox ignores these kinds. Camel-case audit names, as to-dos have, would
   need a migration that replaces the PostgreSQL audit trigger function, so
@@ -50,8 +50,10 @@ Evidence screenshots are rows in `uploads` with the new kind `evidence` and
 a new `evidence_id`. This reuses the reserve, blob write, content checks and
 byte serving that issue images use, so no second storage path was needed.
 
-- `upload_ownership` requires an evidence upload to name an issue and an
-  entry, with no client ID or expiry, and every other kind to name no entry.
+- `upload_ownership` requires every evidence upload to name an issue, and
+  every served screenshot to name an entry. Pending and discarded new-entry
+  reservations can omit the entry. Evidence uploads have no client ID or
+  expiry, and other kinds never name an evidence entry.
 - A composite foreign key from `(organisation_id, issue_id, evidence_id)` to
   the entry makes the screenshot's issue its entry's issue.
 - Every read of `uploads` was checked. Two leaked before this change and now
@@ -177,3 +179,57 @@ advertised MCP schema.
 The evidence suite passed nine scenarios on each engine. The web
 conventions passed with the regenerated declaration at 1,050,476 bytes,
 within the 2 MiB limit for the generated types.
+
+## SUB-140 MCP evidence tools
+
+- `subspace_list_issue_evidence` lists an issue's live entries and screenshots.
+- `subspace_add_issue_evidence` records an entry and can copy readable
+  `UPL-…` references into screenshots. It publishes the entry and screenshots
+  together with one `evidence.added` activity event.
+- `subspace_update_issue_evidence` uses the entry's version to edit its text,
+  add screenshots from `addUploads` and remove screenshots by
+  `removeMediaIds`. The edit, its screenshot changes and their activity
+  take effect together and advance the version once for any effective edit.
+  An identical retry with the old version returns 409. Screenshot activity
+  carries the command's `relayedCrew` when supplied.
+- `subspace_remove_issue_evidence` uses the entry's version to remove it
+  and its screenshots.
+- `subspace_list_project_evidence` returns the REST project evidence response,
+  with the same filters and cursor.
+
+Both write tools accept at most 12 upload references per request and check
+all source metadata before reading blobs. The entry's 12-screenshot limit
+includes pending reservations and allows slots freed in the same update.
+Reservations for a new entry belong to the issue until publication attaches
+them to the entry. The multipart route uses the same reservation, write and
+publication steps for its single screenshot. A failed write leaves no visible
+changes. A write lease sets a two-minute deadline for the PUT. An unknown
+PUT outcome has a one-hour reconciliation window. Once the lease clears or
+expires, the sweeper can claim an eligible row, delete its blob and
+acknowledge the purge after deletion succeeds. Discarding an unpublished
+chat upload releases its client UUID so the caller can retry. Evidence
+screenshots and chat-to-issue attachment copies finish after a disconnect.
+Ordinary uploads can be interrupted before publication once their current
+write has settled.
+Screenshot replacements touch the issue once and retain each activity event.
+
+`subspace_view_image` accepts `kind: "evidence"` and a screenshot media UUID.
+Attachment tools continue to handle attachments. The MCP instructions ask an
+agent to record evidence when it finishes an issue and to include screenshots
+for UI changes. See the [MCP tool guide](../../../README.md#issue-and-project-evidence-tools).
+
+### Verification
+
+`tests/mcp-evidence-tools.test.ts` exercises both database engines. It checks
+tool discovery, write and version rules, human and fleet permissions, crew
+attribution, copying without changing the source upload, evidence and
+attachment separation, copy failure without activity or leftover blobs,
+stale screenshot-only edits, no-op edits, count and metadata checks
+before blob I/O, one issue touch alongside all activity for a full screenshot
+replacement, and project read parity. `tests/upload-cleanup-store.test.ts`
+checks lease handling, reconciliation of late writes, retry after a failed blob
+deletion and reuse of a chat UUID after a failed discard on both engines.
+
+### Captures
+
+TODO(captures)

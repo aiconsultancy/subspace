@@ -87,50 +87,50 @@ export const latestEvidenceFilter = (
   );
 
 /**
- * A ready screenshot, found by the entry route's three IDs. Removing an entry deletes its
+ * A ready screenshot in the caller's organisation. Removing an entry deletes its
  * screenshots in the same transaction, and publishing checks the entry again, so a ready
  * screenshot's entry is live.
  */
 export const servedEvidenceImageFilter = (
   uploads: Uploads,
   organisationId: string,
-  issueId: string,
-  evidenceId: string,
   mediaId: string,
 ) =>
   and(
     eq(uploads.organisationId, organisationId),
-    eq(uploads.issueId, issueId),
-    eq(uploads.evidenceId, evidenceId.toLowerCase()),
     eq(uploads.id, mediaId.toLowerCase()),
     eq(uploads.kind, evidenceUploadKind),
     eq(uploads.state, "ready"),
   );
 
-/** The pending and ready screenshots of an entry, or one of them. */
+/** The pending and ready screenshots of an entry, or a subset by UUID. */
 export const entryImagesFilter = (
   uploads: Uploads,
   organisationId: string,
   evidenceId: string,
-  mediaId?: string,
+  mediaIds?: readonly string[],
 ) =>
   and(
     eq(uploads.organisationId, organisationId),
     eq(uploads.kind, evidenceUploadKind),
     eq(uploads.evidenceId, evidenceId.toLowerCase()),
-    mediaId === undefined ? undefined : eq(uploads.id, mediaId.toLowerCase()),
+    mediaIds === undefined ? undefined : inArray(uploads.id, mediaIds),
     inArray(uploads.state, ["pending", "ready"]),
   );
 
-/** The one pending evidence screenshot a finished upload makes ready. */
-export const pendingEvidenceImageFilter = (
+/** The pending reservations being published together, scoped to their original owner. */
+export const pendingEvidenceImagesFilter = (
   uploads: Uploads,
   organisationId: string,
-  mediaId: string,
+  issueId: string,
+  reservedFor: string | null,
+  mediaIds: readonly string[],
 ) =>
   and(
     eq(uploads.organisationId, organisationId),
-    eq(uploads.id, mediaId.toLowerCase()),
+    eq(uploads.issueId, issueId),
+    reservedFor === null ? isNull(uploads.evidenceId) : eq(uploads.evidenceId, reservedFor),
+    inArray(uploads.id, mediaIds),
     eq(uploads.kind, evidenceUploadKind),
     eq(uploads.state, "pending"),
   );

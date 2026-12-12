@@ -11,6 +11,9 @@ import { hasControl, Line, Paragraph, Timestamp, Uuid } from "./validation";
  * image or attachment, and these names stay apart from decision and review evidence.
  */
 
+/** The most screenshots one entry can hold, counting those still uploading. */
+export const issueEvidenceImageMaximum = 12;
+
 /** A screenshot of an evidence entry, served only from the entry's own route. */
 export const IssueEvidenceImage = Schema.Struct({
   id: Uuid,
