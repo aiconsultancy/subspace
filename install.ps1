@@ -968,6 +968,23 @@ function Invoke-IrcServer {
     Say "Shared IRC server '$Target' is ready. Add fleets with: .\install.ps1 --irc-server $Target ..."
 }
 
+function Update-AgentConfig([string]$Path, [string]$Json) {
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Path) | Out-Null
+    $tmp = "$Path.$([Guid]::NewGuid().ToString('N')).new"
+    [IO.File]::Open($tmp, [IO.FileMode]::CreateNew).Dispose()
+    try {
+        # Restrict the empty copy before it receives any credentials. Replace keeps the original ACL.
+        Write-Private $tmp $Json
+        if (Test-Path -LiteralPath $Path) {
+            [IO.File]::Replace($tmp, $Path, [NullString]::Value)
+        } else {
+            [IO.File]::Move($tmp, $Path)
+        }
+    } finally {
+        if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force }
+    }
+}
+
 function Invoke-Skills {
     # Local agents (Claude Code, Claude Desktop, Codex, OpenCode) on this PC: skills, helpers and MCP.
     $agents = @(); $person = ''; $openCodeMcpApps = $false
@@ -1068,7 +1085,6 @@ function Invoke-Skills {
             'claude-desktop' {
                 # Claude Desktop starts only local servers, so it runs the stdio helper.
                 $file = Join-Path $desktopDir 'claude_desktop_config.json'
-                $tmp = "$file.$([Guid]::NewGuid().ToString('N')).new"
                 try {
                     # ReadAllText reads UTF-8 without a byte order mark, as Claude Desktop writes it.
                     $config = if (Test-Path -LiteralPath $file) { [IO.File]::ReadAllText($file) | ConvertFrom-Json } else { [pscustomobject]@{} }
@@ -1077,14 +1093,10 @@ function Invoke-Skills {
                     if ($config.mcpServers -isnot [Management.Automation.PSCustomObject]) { throw 'mcpServers is not a JSON object.' }
                     $config.mcpServers | Add-Member -Force subspace ([pscustomobject][ordered]@{
                         command = $nodeExe; args = $server })
-                    New-Item -ItemType Directory -Force -Path $desktopDir | Out-Null
-                    [IO.File]::WriteAllText($tmp, ($config | ConvertTo-Json -Depth 32), (New-Object Text.UTF8Encoding $false))
-                    if (Test-Path -LiteralPath $file) { [IO.File]::Replace($tmp, $file, [NullString]::Value) } else { [IO.File]::Move($tmp, $file) }
+                    Update-AgentConfig $file ($config | ConvertTo-Json -Depth 32)
                     Say 'Registered Subspace in Claude Desktop. Quit and reopen Claude Desktop to load it.'
                 } catch {
                     Note 'Could not edit claude_desktop_config.json. Add mcpServers.subspace by hand; see agent-skills\README.md.'
-                } finally {
-                    if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force }
                 }
             }
             'codex' {
@@ -1117,7 +1129,7 @@ function Invoke-Skills {
                             $appsNote = "Turned on OpenCode's experimental MCP Apps views (experimental.mcp_apps) for its desktop app."
                         }
                     }
-                    [IO.File]::WriteAllText($file, ($config | ConvertTo-Json -Depth 12))
+                    Update-AgentConfig $file ($config | ConvertTo-Json -Depth 12)
                     if ($appsNote) { Note $appsNote }
                 } catch { Note "Could not edit opencode.json (comments?). Add mcp.subspace by hand; see agent-skills\README.md." }
             }

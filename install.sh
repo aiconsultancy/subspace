@@ -1432,11 +1432,10 @@ console.log(settings.mcp_url, settings.sign_in, settings.hosted);' "$describe" 2
                 if command -v claude >/dev/null 2>&1; then
                     claude mcp remove --scope user subspace >/dev/null 2>&1 || true
                     claude mcp add-json --scope user subspace "$("$node" -e '
-console.log(JSON.stringify({type: "stdio", command: "node", args: process.argv.slice(1)}));' \
-                        -- "$helper" --mcp-stdio --mcp-endpoint "$mcp")" >/dev/null
+console.log(JSON.stringify({type: "stdio", command: process.argv[1], args: process.argv.slice(2)}));' \
+                        -- "$node" "$helper" --mcp-stdio --mcp-endpoint "$mcp")" >/dev/null
                 fi ;;
             claude-desktop)
-                # Claude Desktop starts servers without the shell's PATH, so it gets node's full path.
                 if "$node" - "$desktop_dir/claude_desktop_config.json" "$node" "$helper" "$mcp" <<'JS'
 const fs = require("node:fs"), path = require("node:path");
 const [given, node, helper, url] = process.argv.slice(2);
@@ -1452,7 +1451,7 @@ try {
     fs.mkdirSync(path.dirname(file), {recursive: true});
     const tmp = path.join(path.dirname(file), `.claude_desktop_config.${process.pid}.new`);
     try {
-        fs.writeFileSync(tmp, JSON.stringify(config, null, 2) + "\n");
+        fs.writeFileSync(tmp, JSON.stringify(config, null, 2) + "\n", {mode: 0o600, flag: "wx"});
         if (fs.existsSync(file)) fs.chmodSync(tmp, fs.statSync(file).mode & 0o777);
         fs.renameSync(tmp, file);
     } finally {
@@ -1471,23 +1470,23 @@ JS
             codex)
                 if command -v codex >/dev/null 2>&1; then
                     codex mcp remove subspace >/dev/null 2>&1 || true
-                    codex mcp add subspace -- node "$helper" --mcp-stdio --mcp-endpoint "$mcp" >/dev/null
+                    codex mcp add subspace -- "$node" "$helper" --mcp-stdio --mcp-endpoint "$mcp" >/dev/null
                 fi ;;
             opencode)
                 version=
                 if [ -n "$opencode_apps" ] && command -v opencode >/dev/null 2>&1; then
                     version=$(opencode --version 2>/dev/null | head -n 1) || version=
                 fi
-                "$node" - "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/opencode.json" "$helper" "$mcp" \
+                "$node" - "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/opencode.json" "$node" "$helper" "$mcp" \
                     "$opencode_apps" "$version" <<'JS' ||
 const fs = require("node:fs"), path = require("node:path");
-const [file, helper, url, apps, version] = process.argv.slice(2);
+const [file, node, helper, url, apps, version] = process.argv.slice(2);
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 try {
     const config = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {$schema: "https://opencode.ai/config.json"};
     if (isObject(config) && !("mcp" in config)) config.mcp = {};
     if (!isObject(config) || !isObject(config.mcp)) throw new Error("opencode.json has no mcp object.");
-    config.mcp.subspace = {type: "local", command: ["node", helper, "--mcp-stdio", "--mcp-endpoint", url], enabled: true};
+    config.mcp.subspace = {type: "local", command: [node, helper, "--mcp-stdio", "--mcp-endpoint", url], enabled: true};
     // Opt-in only: OpenCode 2.5.0 added experimental.mcp_apps; an older OpenCode may refuse a setting it does not know.
     const found = /([0-9]+)\.([0-9]+)\.([0-9]+)/.exec(version);
     if (apps && found && (Number(found[1]) < 2 || (Number(found[1]) === 2 && Number(found[2]) < 5))) {
@@ -1499,8 +1498,14 @@ try {
         console.log("    Turned on OpenCode's experimental MCP Apps views (experimental.mcp_apps) for its desktop app.");
     }
     fs.mkdirSync(path.dirname(file), {recursive: true});
-    fs.writeFileSync(file + ".new", JSON.stringify(config, null, 2) + "\n");
-    fs.renameSync(file + ".new", file);
+    const tmp = file + "." + process.pid + ".new";
+    try {
+        fs.writeFileSync(tmp, JSON.stringify(config, null, 2) + "\n", {mode: 0o600, flag: "wx"});
+        if (fs.existsSync(file)) fs.chmodSync(tmp, fs.statSync(file).mode & 0o777);
+        fs.renameSync(tmp, file);
+    } finally {
+        fs.rmSync(tmp, {force: true});
+    }
 } catch (error) {
     console.error(`    ${error.message}`);
     process.exit(1);
