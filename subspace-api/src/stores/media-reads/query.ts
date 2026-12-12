@@ -54,18 +54,11 @@ export const projectMediaFilter = (
     uploadedById === undefined ? undefined : eq(uploads.uploadedById, uploadedById),
   );
 
-/** One ready project file by its ID, whichever project owns it. */
-export const projectFileFilter = (uploads: Uploads, organisationId: string, id: string) =>
-  and(
-    uploadRowFilter(uploads, { organisationId, id, kind: "project" }),
-    eq(uploads.state, "ready"),
-  );
-
 export const readyMediaFilter = (
   uploads: Uploads,
   organisationId: string,
   id: string,
-  kind?: "image" | "file",
+  kind?: "image" | "file" | "project",
 ) =>
   and(
     uploadRowFilter(uploads, { organisationId, id, kind }),

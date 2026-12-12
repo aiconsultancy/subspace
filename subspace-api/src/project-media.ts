@@ -16,18 +16,20 @@ import { ascendingTimeKey, byKey, descendingTimeKey, page } from "./paging";
 import { problem } from "./problems";
 import { person } from "./projects";
 import type { uploads } from "./schema";
-import { shortReference, uuidFromShortReference } from "./short-reference";
+import {
+  projectAttachmentReferencePrefix,
+  shortReference,
+  uuidFromShortReference,
+} from "./short-reference";
 import type { MediaReadStore, ProjectRow } from "./stores/media-reads/contract";
 import type { MediaWriteStore } from "./stores/media-writes/contract";
-import { namesProject } from "./stores/project-lookup/lookup";
+import { projectAttachmentNotFound } from "./stores/media-writes/project-policy";
+import { inNamedProject } from "./stores/project-lookup/lookup";
 import { storedFilePage } from "./text-page";
 import { dateTime, isUuid } from "./validation";
 
 type Row = typeof uploads.$inferSelect;
 type Removal = "available" | "archived";
-
-/** The prefix of a project attachment's short reference, such as `ATT-AAECAwQFBgcICQoLDA0ODw`. */
-export const projectAttachmentReferencePrefix = "ATT-";
 
 /** The short reference a person can paste into chat for an agent to resolve. */
 export const projectAttachmentReference = (id: string) =>
@@ -58,8 +60,6 @@ function projectAttachmentDto(row: Row, uploader: Member, removal: Removal) {
     removal,
   };
 }
-
-const notFound = Effect.fail(problem(404, "Project attachment not found."));
 
 export const listProjectAttachmentsWith = (
   media: MediaReadStore,
@@ -118,8 +118,8 @@ function readProjectFile(
   return Effect.gen(function* () {
     const id = projectAttachmentId(attachment);
     const found = id ? yield* media.projectFile(member, id) : undefined;
-    if (!found || (reference !== undefined && !namesProject(reference, found.project)))
-      return yield* notFound;
+    if (!found || !inNamedProject(found.project, reference))
+      return yield* projectAttachmentNotFound;
     return found;
   });
 }
@@ -256,7 +256,7 @@ export const deleteProjectAttachmentWith = (
   reference?: string,
 ) => {
   const id = projectAttachmentId(attachment);
-  return id ? writes.removeProject(member, id, reference) : notFound;
+  return id ? writes.removeProject(member, id, reference) : projectAttachmentNotFound;
 };
 
 export const deleteProjectAttachment = (member: Member, attachment: string, reference?: string) =>

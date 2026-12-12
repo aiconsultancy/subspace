@@ -3,10 +3,10 @@ import type { Member } from "../../identity";
 import { problem } from "../../problems";
 import type { UploadRow } from "../media-reads/contract";
 import type { MediaWriteOps, ReservedFile, UploadScope } from "./contract";
-import { namesProject } from "../project-lookup/lookup";
+import { inNamedProject } from "../project-lookup/lookup";
 import { insertReserved } from "./policy";
 
-const notFound = Effect.fail(problem(404, "Project attachment not found."));
+export const projectAttachmentNotFound = Effect.fail(problem(404, "Project attachment not found."));
 
 /**
  * The project the member may write: readable under their initiative scope, and Contributor access
@@ -91,8 +91,8 @@ export function removeProjectMedia(
       row?.projectId && row.state !== "pending"
         ? yield* ops.readableProject(member, row.projectId)
         : undefined;
-    if (!row || !project || (reference !== undefined && !namesProject(reference, project)))
-      return yield* notFound;
+    if (!row || !project || !inNamedProject(project, reference))
+      return yield* projectAttachmentNotFound;
     yield* ops.requireProjectWrite(member, project);
     if (row.state === "deleted") return false;
     if (project.archivedAt) return yield* unarchiveProject("deleting");

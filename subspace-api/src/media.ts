@@ -35,7 +35,11 @@ import { mediaWriteStorePostgres } from "./stores/media-writes/postgres";
 import { mediaWriteStoreSqlite } from "./stores/media-writes/sqlite";
 import { purgeUploadsPostgres } from "./stores/upload-cleanup/postgres";
 import { purgeUploadsSqlite } from "./stores/upload-cleanup/sqlite";
-import { shortReference, uuidFromShortReference } from "./short-reference";
+import {
+  chatUploadReferencePrefix,
+  shortReference,
+  uuidFromShortReference,
+} from "./short-reference";
 import { dateTime, isUuid } from "./validation";
 
 type Row = typeof uploads.$inferSelect;
@@ -72,9 +76,9 @@ const chatUploadChunkBytes = 32_768;
 export const digest = (data: Uint8Array) =>
   new Bun.CryptoHasher("sha256").update(data).digest("hex");
 
-const chatReferencePrefix = "UPL-";
-const reference = (id: string) => shortReference(chatReferencePrefix, id);
-const uuidFromReference = (value: string) => uuidFromShortReference(chatReferencePrefix, value);
+const reference = (id: string) => shortReference(chatUploadReferencePrefix, id);
+const uuidFromReference = (value: string) =>
+  uuidFromShortReference(chatUploadReferencePrefix, value);
 const url = (row: Row) =>
   row.kind === "chat" ? `/api/v1/chat/uploads/${reference(row.clientId!)}/content` : mediaUrl(row);
 

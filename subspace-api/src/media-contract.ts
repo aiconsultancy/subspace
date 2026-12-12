@@ -2,10 +2,16 @@ import { Schema } from "effect";
 import { HttpApiSchema } from "effect/http-api";
 import { chatTypes, fileTypes, imageTypes, issueFileTypes } from "./file-validation";
 import { Person } from "./projects";
-import { shortReferencePattern } from "./short-reference";
+import {
+  chatUploadReferencePrefix,
+  projectAttachmentReferencePrefix,
+  shortReferencePattern,
+} from "./short-reference";
 import { Line, PageQuery, Timestamp, Uuid } from "./validation";
 
-export const ChatUploadId = Schema.String.check(Schema.isPattern(/^UPL-[A-Za-z0-9_-]{22}$/u));
+export const ChatUploadId = Schema.String.check(
+  Schema.isPattern(shortReferencePattern(chatUploadReferencePrefix)),
+);
 export const ChatUploadInput = Schema.Struct({
   uploadId: Uuid,
   fileName: Line(200),
@@ -48,7 +54,7 @@ export const Attachment = Schema.Struct({
 }).annotate({ identifier: "Attachment" });
 /** A project attachment's short reference, for example to paste into chat. */
 export const ProjectAttachmentReference = Schema.String.check(
-  Schema.isPattern(shortReferencePattern("ATT-")),
+  Schema.isPattern(shortReferencePattern(projectAttachmentReferencePrefix)),
 );
 export const ProjectAttachment = Schema.Struct({
   id: Uuid,

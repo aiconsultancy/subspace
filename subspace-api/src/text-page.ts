@@ -33,7 +33,7 @@ export function textPage(bytes: Uint8Array, size: number, offset: number, revisi
   });
 }
 
-type TextRange = { bytes: Uint8Array; size: number; truncated?: boolean };
+type TextRange = Effect.Success<ReturnType<typeof textRange>>;
 
 /** A page of a file's text, saying when the extracted text was cut short. */
 function filePage({ bytes, size, truncated }: TextRange, offset: number) {

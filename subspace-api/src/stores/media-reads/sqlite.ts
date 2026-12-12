@@ -10,7 +10,6 @@ import type { MediaReadStore, MediaRow } from "./contract";
 import {
   issueMediaFilter,
   mediaProjectVisibilityFilter,
-  projectFileFilter,
   projectMediaFilter,
   readyMediaFilter,
   uploaderJoin,
@@ -76,7 +75,7 @@ export function mediaReadStoreSqlite(db: SqliteDatabase): MediaReadStore {
               .select({ upload: uploads, uploader: users })
               .from(uploads)
               .innerJoin(users, uploaderJoin(uploads, users))
-              .where(projectFileFilter(uploads, member.organisationId, id));
+              .where(readyMediaFilter(uploads, member.organisationId, id, "project"));
             if (!found?.upload.projectId) return undefined;
             const project = yield* readableProjectSqlite(tx, member, found.upload.projectId);
             return project ? { ...found, project } : undefined;

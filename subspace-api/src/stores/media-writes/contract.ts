@@ -50,7 +50,10 @@ export type NewUpload = {
  * SQLite's `BEGIN IMMEDIATE` write lock that the transaction already holds.
  */
 export type MediaWriteOps = {
-  /** Takes the organisation's issue write lock first: PostgreSQL's row lock, or nothing under BEGIN IMMEDIATE. */
+  /**
+   * Takes the organisation's initiative write lock first, which serialises its issue and project
+   * file writes: PostgreSQL's row lock, or nothing under BEGIN IMMEDIATE.
+   */
   readonly lockIssues: (organisationId: string) => Effect.Effect<void, StoreError>;
   /** The issue the member can read, as the read path resolves it. */
   readonly readableIssue: (
