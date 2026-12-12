@@ -6,6 +6,7 @@ import { MarkdownBody } from "./MarkdownBody.tsx";
 import { useViewerOwner } from "./viewer-markdown.ts";
 import { ViewerErrorCard } from "./ViewerErrorCard.tsx";
 import { ViewerStatus } from "./ViewerStatus.tsx";
+import { viewerSheetClass } from "./viewer-sheet.ts";
 
 import type { DocumentItem } from "./types.ts";
 
@@ -35,7 +36,7 @@ export function DocumentView({ document }: DocumentViewProps) {
 
   return (
     <div className="size-full overflow-auto p-3 sm:p-6">
-      <div className="mx-auto max-w-[860px] rounded-lg border border-line bg-popover px-4 py-[18px] shadow-sm sm:px-8 sm:py-7">
+      <div className={viewerSheetClass}>
         <article aria-label={document.title}>
           {query.data.content.trim() === "" ? (
             <p className="text-muted-foreground">This document is empty.</p>

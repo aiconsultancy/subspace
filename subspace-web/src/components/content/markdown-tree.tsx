@@ -10,6 +10,7 @@ import { REF_KIND_ATTRIBUTE } from "@/lib/refs/ref-dom.ts";
 
 import { MarkdownFileImage } from "./MarkdownFileImage.tsx";
 import { RefMark } from "./RefMark.tsx";
+import { SCROLLS_ATTRIBUTE } from "./viewer-keys.ts";
 
 import type { ReactNode } from "react";
 import type { RefKind } from "@/lib/refs/ref-pattern.ts";
@@ -49,6 +50,13 @@ const BOOLEAN_ATTRIBUTES: ReadonlySet<string> = new Set([
   "open",
   "reversed",
 ]);
+
+/**
+ * Blocks that scroll sideways when wider than the text. They take focus so
+ * the arrow keys can scroll them (WCAG 2.1.1), and the viewer leaves the
+ * arrow keys to one that is scrolling.
+ */
+const SCROLLING_BLOCKS: ReadonlySet<string> = new Set(["pre", "table"]);
 
 /** Table parts, where HTML allows no text: their whitespace between rows and cells is dropped. */
 const TABLE_PARTS: ReadonlySet<string> = new Set([
@@ -152,6 +160,11 @@ function convertElement(
   }
 
   const props = elementProps(element, key);
+
+  if (SCROLLING_BLOCKS.has(tag)) {
+    props["tabIndex"] = "0";
+    props[SCROLLS_ATTRIBUTE] = "";
+  }
 
   if (tag === "a" && fileIndex !== null) {
     return (

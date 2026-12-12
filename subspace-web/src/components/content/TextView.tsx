@@ -2,6 +2,7 @@ import { ScrollRegion } from "@/components/patterns/ScrollRegion.tsx";
 
 import { MarkdownBody } from "./MarkdownBody.tsx";
 import { useViewerOwner } from "./viewer-markdown.ts";
+import { viewerSheetClass } from "./viewer-sheet.ts";
 
 export interface TextViewProps {
   readonly title: string;
@@ -13,7 +14,7 @@ export interface TextViewProps {
 }
 
 /**
- * Text, code and Markdown on a centred sheet in a focusable scroll region.
+ * Text, code and Markdown on a sheet that fills a focusable scroll region.
  * Text is a `pre`; Markdown is an article with the app's safe rendering
  * and tiles.
  */
@@ -22,7 +23,7 @@ export function TextView({ title, text, markdown, truncated }: TextViewProps) {
 
   return (
     <ScrollRegion label={title} className="size-full overflow-auto p-3 sm:p-6">
-      <div className="mx-auto max-w-[860px] rounded-lg border border-line bg-popover px-4 py-[18px] shadow-sm sm:px-8 sm:py-7">
+      <div className={viewerSheetClass}>
         {markdown ? (
           <article aria-label={title}>
             <MarkdownBody source={text} owner={owner} />
