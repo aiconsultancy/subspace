@@ -2,7 +2,11 @@
 .PHONY: help core core-test core-tear project build build-tests test-built build-device test smoke acceptance capture lint-checks check clean
 help:
 	@printf '%s\n' 'core         Build the Rust XCFramework and Swift bindings' 'core-tear    Run the Tear model tests on the mobile core' 'project      Build the core and generate Subspace.xcodeproj' 'build        Build for iOS Simulator' 'build-tests  Build the app and test bundles once for iOS Simulator' 'test-built   Run PLAN=<plan> from build-tests (TESTS, SKIP_TESTS, RETRY=1)' 'build-device Build for a generic iOS device' 'test         Run Unit test tier' 'smoke        Run Smoke UI test tier' 'acceptance   Run Acceptance UI test tier' 'capture      Capture iPhone and iPad screenshots (OUT=<dir>)' 'lint-checks  Run layout, link and script checks' 'check        Run lint checks and build' 'clean        Remove generated outputs'
-XCODEBUILD = xcodebuild -project Subspace.xcodeproj -scheme Subspace -derivedDataPath DerivedData CODE_SIGNING_ALLOWED=NO ARCHS=arm64
+XCODEBUILD = xcodebuild -project Subspace.xcodeproj -scheme Subspace -derivedDataPath DerivedData ARCHS=arm64
+# Ad hoc signing gives the simulator app a code identity, so its Keychain
+# works and the live app can read secure storage. Device builds stay unsigned,
+# as before, and are out of scope for this setting.
+SIMULATOR_SIGNING = CODE_SIGN_IDENTITY=- CODE_SIGNING_ALLOWED=YES
 override OUT := $(value OUT)
 override ONLY := $(value ONLY)
 override APPEARANCE := $(value APPEARANCE)
@@ -29,16 +33,16 @@ core-tear: $(TEAR)
 project: $(PROJECT_DEPS)
 	mise exec -- tuist generate --no-open
 build: project
-	$(XCODEBUILD) -destination 'generic/platform=iOS Simulator' build
+	$(XCODEBUILD) $(SIMULATOR_SIGNING) -destination 'generic/platform=iOS Simulator' build
 # One build serves every test plan; test-built then runs a plan without
 # building again.
 build-tests: project
-	$(XCODEBUILD) -destination 'generic/platform=iOS Simulator' build-for-testing
+	$(XCODEBUILD) $(SIMULATOR_SIGNING) -destination 'generic/platform=iOS Simulator' build-for-testing
 test-built:
 	@test -n "$(PLAN)" || { echo 'PLAN must name a test plan, for example PLAN=Unit.' >&2; exit 2; }
-	$(DESTINATION) && $(XCODEBUILD) -destination "$$dest" -testPlan $(PLAN) $(TEST_FILTERS) test-without-building
+	$(DESTINATION) && $(XCODEBUILD) $(SIMULATOR_SIGNING) -destination "$$dest" -testPlan $(PLAN) $(TEST_FILTERS) test-without-building
 build-device: project
-	$(XCODEBUILD) -destination 'generic/platform=iOS' build
+	$(XCODEBUILD) CODE_SIGNING_ALLOWED=NO -destination 'generic/platform=iOS' build
 
 test: build-tests
 	@$(MAKE) --no-print-directory test-built PLAN=Unit
