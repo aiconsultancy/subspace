@@ -47,22 +47,41 @@ export const newestEvidenceFirst = (evidence: Evidence) => [
   desc(evidence.id),
 ];
 
-/** The ready screenshots of the given entries on one issue. */
+/** The ready screenshots of the given entries, whose UUIDs are unique across issues. */
 export const evidenceImagesFilter = (
   uploads: Uploads,
   organisationId: string,
-  issueId: string,
   evidenceIds: readonly string[],
 ) =>
   and(
     eq(uploads.organisationId, organisationId),
-    eq(uploads.issueId, issueId),
     eq(uploads.kind, evidenceUploadKind),
     inArray(uploads.evidenceId, [...evidenceIds]),
     eq(uploads.state, "ready"),
   );
 
 export const uploadOrder = (uploads: Uploads) => [asc(uploads.createdAt), asc(uploads.id)];
+
+/** Rank the page's live entries once, then look up only the retained UUIDs. */
+export const latestEvidenceFilter = (
+  evidence: Evidence,
+  organisationId: string,
+  issueIds: readonly string[],
+) =>
+  inArray(
+    evidence.id,
+    sql`(select ranked.id from (
+        select ${evidence.id}, row_number() over (
+          partition by ${evidence.issueId} order by ${sql.join(newestEvidenceFirst(evidence), sql`, `)}
+        ) as entry_rank
+        from ${evidence}
+        where ${and(
+          eq(evidence.organisationId, organisationId),
+          inArray(evidence.issueId, [...issueIds]),
+          isNull(evidence.removedAt),
+        )}
+      ) ranked where ranked.entry_rank <= 6)`,
+  );
 
 /**
  * A ready screenshot, found by the entry route's three IDs. Removing an entry deletes its

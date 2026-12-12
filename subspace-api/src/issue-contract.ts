@@ -245,6 +245,9 @@ export const IssueFilter = {
   milestone: Schema.optional(Schema.Array(Ref)),
   cycle: Schema.optional(Schema.Array(Ref)),
   subscribed: Schema.optional(Schema.Boolean),
+  hasEvidence: Schema.optional(
+    Schema.Boolean.annotate({ description: "Whether the issue has any live evidence entries." }),
+  ),
   readyForAgents: Schema.optional(Schema.Boolean),
   updatedSince: Schema.optional(Schema.DateTimeUtcFromString),
   completedSince: Schema.optional(Schema.DateTimeUtcFromString),

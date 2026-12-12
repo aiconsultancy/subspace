@@ -489,6 +489,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{reference}/evidence": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["projects.projectEvidence"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{reference}/human-approval-candidates": {
         parameters: {
             query?: never;
@@ -4305,6 +4321,54 @@ export interface components {
             type: "triage" | "backlog" | "unstarted" | "started" | "completed" | "canceled" | "duplicate";
             position: number;
             isDefault: boolean;
+        };
+        ProjectEvidence: {
+            summary: {
+                issuesWithEvidence: number;
+                entries: number;
+                completedWithoutEvidence: number;
+            };
+            groups: {
+                key: string;
+                tracker: {
+                    /** Format: uuid */
+                    id: string;
+                    identifier: string;
+                    title: string;
+                } | null;
+                milestone: {
+                    /** Format: uuid */
+                    id: string;
+                    name: string;
+                } | null;
+                issuesWithEvidence: number;
+                issuesTotal: number;
+            }[];
+            items: {
+                /** Format: uuid */
+                id: string;
+                identifier: string;
+                title: string;
+                /** @enum {string} */
+                type: "issue" | "tracker";
+                state: components["schemas"]["StateSummary"];
+                parent: {
+                    /** Format: uuid */
+                    id: string;
+                    identifier: string;
+                    title: string;
+                } | null;
+                milestone: {
+                    /** Format: uuid */
+                    id: string;
+                    name: string;
+                } | null;
+                groupKey: string;
+                evidenceCount: number;
+                latestEvidenceAt: string;
+                evidence: components["schemas"]["IssueEvidence"][];
+            }[];
+            nextCursor: string | null;
         };
         InitiativeStakeholder: {
             /** Format: uuid */
@@ -9052,6 +9116,107 @@ export interface operations {
             };
         };
     };
+    "projects.projectEvidence": {
+        parameters: {
+            query?: {
+                groupBy?: "tracker" | "milestone" | "none";
+                state?: "all" | "completed" | "open";
+                addedBy?: "anyone" | "people" | "agents";
+                q?: string;
+                limit?: string;
+                cursor?: string;
+            };
+            header?: never;
+            path: {
+                reference: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description ProjectEvidence */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectEvidence"];
+                };
+            };
+            /** @description Problem400 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem400"];
+                };
+            };
+            /** @description The bearer token is missing, invalid, expired, replayed, or for another audience or kind. A device token that verifies but whose credential was revoked is the exception: it receives this status with type urn:subspace:problem:device-revoked. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["BearerUnauthorised"];
+                };
+            };
+            /** @description Problem403 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem403"];
+                };
+            };
+            /** @description Problem404 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem404"];
+                };
+            };
+            /** @description Problem409 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem409"];
+                };
+            };
+            /** @description Problem410 */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem410"];
+                };
+            };
+            /** @description Problem500 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem500"];
+                };
+            };
+            /** @description Problem503 */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem503"];
+                };
+            };
+        };
+    };
     "projects.approvalCandidates": {
         parameters: {
             query?: never;
@@ -13570,6 +13735,7 @@ export interface operations {
                 milestone?: string[];
                 cycle?: string[];
                 subscribed?: "true" | "false";
+                hasEvidence?: "true" | "false";
                 readyForAgents?: "true" | "false";
                 updatedSince?: string;
                 completedSince?: string;
@@ -13818,6 +13984,7 @@ export interface operations {
                 milestone?: string[];
                 cycle?: string[];
                 subscribed?: "true" | "false";
+                hasEvidence?: "true" | "false";
                 readyForAgents?: "true" | "false";
                 updatedSince?: string;
                 completedSince?: string;

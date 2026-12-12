@@ -3,7 +3,13 @@ import type { Effect } from "effect";
 import type { issueEvidenceSources } from "../../issue-evidence-sources";
 import type { issueEvidence, uploads } from "../../schema";
 import type { RelayedCrew } from "../issue-activity/activity";
+import type { InitiativePolicy } from "../initiative-access/policy";
 import type { IssueScopeReads, IssueScopeWrites } from "../issue-scope/contract";
+import type {
+  ProjectEvidenceFilters,
+  ProjectEvidencePosition,
+  ProjectEvidenceRow,
+} from "./project-query";
 
 /** An evidence entry as either backend returns it. */
 export type IssueEvidenceRow = typeof issueEvidence.$inferSelect;
@@ -59,9 +65,22 @@ export type IssueEvidenceReadStore = IssueScopeReads & {
   /** The ready screenshots of the given entries, in upload order. */
   readonly images: (
     organisationId: string,
-    issueId: string,
     evidenceIds: readonly string[],
   ) => Query<readonly IssueEvidenceImageRow[]>;
+  /** The project page and its totals, after the caller has checked project access. */
+  readonly projectPage: (
+    organisationId: string,
+    projectId: string,
+    policy: InitiativePolicy | null,
+    filters: ProjectEvidenceFilters,
+    limit: number,
+    after?: ProjectEvidencePosition,
+  ) => Query<readonly ProjectEvidenceRow[]>;
+  /** The newest live entries of every issue on that page, limited per issue in SQL. */
+  readonly latestEntries: (
+    organisationId: string,
+    issueIds: readonly string[],
+  ) => Query<readonly IssueEvidenceRow[]>;
   /** A ready screenshot of the entry on the issue. */
   readonly servedImage: (
     organisationId: string,

@@ -7,11 +7,13 @@ import {
 } from "../issue-activity/sqlite";
 import { issueScopeReadsSqlite, issueScopeWritesSqlite } from "../issue-scope/sqlite";
 import type { IssueEvidenceReadStore, IssueEvidenceStore } from "./contract";
+import { projectEvidencePage, type ProjectEvidenceRow } from "./project-query";
 import {
   entryImagesFilter,
   evidenceImagesFilter,
   evidenceRowScope,
   evidenceUploadKind,
+  latestEvidenceFilter,
   liveEvidenceFilter,
   newestEvidenceFirst,
   pendingEvidenceImageFilter,
@@ -32,12 +34,22 @@ export function sqliteIssueEvidenceReadStore(tx: SqliteIssueTransaction): IssueE
         .where(liveEvidenceFilter(issueEvidence, organisationId, issueId, after))
         .orderBy(...newestEvidenceFirst(issueEvidence))
         .limit(limit),
-    images: (organisationId, issueId, evidenceIds) =>
+    images: (organisationId, evidenceIds) =>
       tx
         .select()
         .from(uploads)
-        .where(evidenceImagesFilter(uploads, organisationId, issueId, evidenceIds))
+        .where(evidenceImagesFilter(uploads, organisationId, evidenceIds))
         .orderBy(...uploadOrder(uploads)),
+    projectPage: (organisationId, ...args) =>
+      tx.all<ProjectEvidenceRow>(
+        projectEvidencePage("sqlite", organisationId.toLowerCase(), ...args),
+      ),
+    latestEntries: (organisationId, issueIds) =>
+      tx
+        .select()
+        .from(issueEvidence)
+        .where(latestEvidenceFilter(issueEvidence, organisationId, issueIds))
+        .orderBy(...newestEvidenceFirst(issueEvidence)),
     servedImage: (organisationId, issueId, evidenceId, mediaId) =>
       tx
         .select()

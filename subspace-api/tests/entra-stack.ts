@@ -177,13 +177,14 @@ export async function startApi(
   env: Record<string, string>,
   fetchRemote?: RemoteFetch,
   store = {} as (typeof Storage)["Service"],
+  devKey: Uint8Array | null = null,
 ) {
   const port = freePort();
   const database = databaseUrl === undefined ? {} : { DATABASE_URL: databaseUrl };
   const options = config({ ...env, ...database, PORT: String(port) });
   const scope = await Effect.runPromise(Scope.make());
   await Effect.runPromise(
-    Layer.buildWithScope(server(options, null, { store, fetchRemote }), scope),
+    Layer.buildWithScope(server(options, devKey, { store, fetchRemote }), scope),
   );
   const origin = `http://127.0.0.1:${port}`;
   return {

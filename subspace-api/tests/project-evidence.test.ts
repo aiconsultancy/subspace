@@ -1,0 +1,626 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { Database as Sqlite } from "bun:sqlite";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { IssueFields } from "../src/issue-contract";
+import type { IssueEvidence, IssueEvidenceImage } from "../src/issue-evidence-model";
+import type { Attachment, Image } from "../src/media-contract";
+import type { ProjectEvidence } from "../src/project-evidence";
+import type { Milestone, ProjectState } from "../src/projects";
+import { storage } from "../src/storage";
+import { isolatedDatabase, startApi, testDatabase } from "./entra-stack";
+import { isolatedSqliteDatabase } from "./local-sqlite";
+
+type Issue = typeof IssueFields.Type;
+type Evidence = typeof IssueEvidence.Type;
+type Page<T> = { items: T[] };
+type Person = { token: string; userId: string };
+const organisation = "example-evidence";
+const projectPath = "/projects/EVC/evidence";
+const png = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+  "base64",
+);
+const at = (second: number) => new Date(Date.UTC(2026, 2, 1, 0, 0, second));
+const identifiers = (items: readonly { identifier: string }[]) => items.map((i) => i.identifier);
+
+async function openFixture(engine: "sqlite" | "postgres") {
+  const database =
+    engine === "sqlite"
+      ? await isolatedSqliteDatabase()
+      : await isolatedDatabase("project_evidence");
+  const directory = await mkdtemp(join(tmpdir(), "project-evidence-"));
+  const sqlite = "path" in database ? new Sqlite(database.path) : null;
+  const drop = async () => {
+    sqlite?.close();
+    await database.drop();
+    await rm(directory, { recursive: true, force: true });
+  };
+  try {
+    const api = await startApi(
+      "url" in database ? database.url : undefined,
+      {
+        AUTH_PROVIDERS: "dev",
+        ENABLE_DEV_AUTH: "true",
+        ...("path" in database && {
+          DATABASE_BACKEND: "sqlite",
+          SQLITE_DATABASE_PATH: database.path,
+        }),
+      },
+      undefined,
+      storage({ STORAGE_PATH: join(directory, "blobs") }),
+      crypto.getRandomValues(new Uint8Array(32)),
+    );
+    return {
+      ...api,
+      async evidenceAt(id: string, time: Date) {
+        // PostgreSQL continuations must retain the part of the timestamp a JS Date drops.
+        if ("client" in database) {
+          await database.client.query(
+            "update issue_evidence set created_at = $1::timestamptz + interval '456 microseconds' where id = $2",
+            [time, id],
+          );
+        } else {
+          sqlite!
+            .query("update issue_evidence set created_at = $1 where id = $2")
+            .run(time.getTime(), id);
+        }
+      },
+      async scopeOrganisation(userId: string) {
+        const sql = `update organisations set initiative_access_mode = 'scoped'
+          where id = (select organisation_id from users where id = $1)`;
+        if ("client" in database) await database.client.query(sql, [userId]);
+        else sqlite!.query(sql).run(userId);
+      },
+      async close() {
+        await api.close();
+        await drop();
+      },
+    };
+  } catch (error) {
+    await drop();
+    throw error;
+  }
+}
+
+for (const engine of ["sqlite", "postgres"] as const) {
+  describe.skipIf(engine === "postgres" && !testDatabase)(`project evidence on ${engine}`, () => {
+    let api: Awaited<ReturnType<typeof openFixture>>;
+    let admin: Person;
+    let viewer: Person;
+    let nonMember: Person;
+    let foreign: Person;
+    let initiativeId: string;
+    let projectId: string;
+    let emptyProjectId: string;
+    let early: typeof Milestone.Type;
+    let late: typeof Milestone.Type;
+    let trackerA: Issue;
+    let trackerB: Issue;
+    let first: Issue;
+    let second: Issue;
+    let third: Issue;
+    let loose: Issue;
+    let cancelled: Issue;
+    let removedOnly: Issue;
+    let archived: Issue;
+    const entries: Evidence[] = [];
+
+    async function json<T>(response: Response, status: number): Promise<T> {
+      const body = await response.text();
+      expect(response.status, body).toBe(status);
+      return JSON.parse(body) as T;
+    }
+
+    const request = async <T>(
+      path: string,
+      status = 200,
+      method = "GET",
+      data?: unknown,
+      who = admin,
+    ) => json<T>(await api.call(`/api/v1${path}`, who?.token, method, data), status);
+
+    async function signIn(email: string, org = organisation): Promise<Person> {
+      const { accessToken: token } = await request<{ accessToken: string }>(
+        "/auth/dev/token",
+        200,
+        "POST",
+        { email, organisation: org },
+      );
+      return {
+        ...(await json<Omit<Person, "token">>(await api.call("/api/v1/me", token), 200)),
+        token,
+      };
+    }
+
+    const read = (query = "", who = admin, path = projectPath) =>
+      request<typeof ProjectEvidence.Type>(
+        `${path}${query ? `?${query}` : ""}`,
+        200,
+        "GET",
+        undefined,
+        who,
+      );
+    const createIssue = (title: string, fields: object = {}) =>
+      request<Issue>("/issues", 201, "POST", {
+        projectId,
+        title,
+        summary: "Example work",
+        ...fields,
+      });
+    const issuePath = (issue: Issue) => `/issues/${issue.id}`;
+    const evidence = (issue: Issue, title: string, who = admin, note?: string) =>
+      request<Evidence>(`${issuePath(issue)}/evidence`, 201, "POST", { title, note }, who);
+    const remove = (entry: Evidence) =>
+      request<Evidence>(`/issues/${entry.issueId}/evidence/${entry.id}/remove`, 200, "POST", {
+        version: entry.version,
+      });
+
+    beforeAll(async () => {
+      api = await openFixture(engine);
+      admin = await signIn("administrator@example.test");
+      viewer = await signIn("viewer@example.test");
+      nonMember = await signIn("member@example.test");
+      foreign = await signIn("administrator@example.test", "outside-evidence");
+      await request("/agents", 201, "POST", {
+        name: "Example-captain",
+        rank: "captain",
+        fleet: "example-fleet",
+        ship: "Example ship",
+        defaultModel: "example-model",
+        serviceTokenClientId: "captain@example.test",
+      });
+      const captain = await signIn("captain@example.test");
+      initiativeId = (await request<Page<{ id: string }>>("/me/initiatives")).items[0]!.id;
+      projectId = (
+        await request<{ id: string }>("/projects", 201, "POST", {
+          key: "EVC",
+          name: "Example evidence",
+          initiativeId,
+        })
+      ).id;
+      emptyProjectId = (
+        await request<{ id: string }>("/projects", 201, "POST", {
+          key: "EMP",
+          name: "Empty example",
+        })
+      ).id;
+      await request("/issues/EMP-1/archive", 200, "POST", {});
+      const states = (
+        await request<Page<typeof ProjectState.Type>>("/projects/EVC/workflow-states")
+      ).items;
+      const completedId = states.find((state) => state.type === "completed")!.id;
+      const cancelledId = states.find((state) => state.type === "canceled")!.id;
+      early = await request("/projects/EVC/milestones", 201, "POST", { name: "First checkpoint" });
+      late = await request("/projects/EVC/milestones", 201, "POST", { name: "Second checkpoint" });
+      trackerA = await createIssue("Tracker A", { type: "tracker" });
+      trackerB = await createIssue("Tracker B", { type: "tracker" });
+      first = await createIssue("Finished Café review", {
+        parentId: trackerA.id,
+        milestoneId: late.id,
+        stateId: completedId,
+      });
+      second = await createIssue("Open calibration", {
+        parentId: trackerA.id,
+        milestoneId: early.id,
+      });
+      third = await createIssue("Agent-only check", {
+        parentId: trackerB.id,
+        milestoneId: early.id,
+      });
+      const nested = await createIssue("Nested tracker", {
+        type: "tracker",
+        parentId: trackerA.id,
+      });
+      await createIssue("Nested completed work", { parentId: nested.id, stateId: completedId });
+      removedOnly = await createIssue("Completed without live entries", {
+        parentId: trackerB.id,
+        milestoneId: early.id,
+        stateId: completedId,
+      });
+      archived = await createIssue("Archived calibration", {
+        parentId: trackerA.id,
+        milestoneId: late.id,
+        stateId: completedId,
+      });
+      cancelled = await createIssue("Cancelled example", { stateId: cancelledId });
+      loose = await createIssue("Issue without a tracker", { parentId: cancelled.id });
+      for (let index = 0; index < 7; index++) {
+        const entry = await evidence(
+          first,
+          index === 0 ? "Étalon [*?]" : `Verification ${index}`,
+          index === 1 ? captain : admin,
+          index === 1 ? "Observe the Ñandú result." : undefined,
+        );
+        entries.push(entry);
+        await api.evidenceAt(entry.id, at(index));
+      }
+      for (const [issue, actor, secondOfMinute] of [
+        [second, admin, 6],
+        [third, captain, 9],
+        [loose, admin, 8],
+        [cancelled, admin, 7],
+      ] as const) {
+        const entry = await evidence(issue, "Release check", actor);
+        await api.evidenceAt(entry.id, at(secondOfMinute));
+      }
+      const discarded = await evidence(first, "Discarded calibration");
+      await api.evidenceAt(discarded.id, at(10));
+      await remove(discarded);
+      await remove(await evidence(removedOnly, "Discarded calibration"));
+      await evidence(archived, "Archived evidence");
+      await request(`${issuePath(archived)}/archive`, 200, "POST", {});
+      await api.scopeOrganisation(admin.userId);
+      await request(`/projects/${projectId}/members/${viewer.userId}`, 200, "PUT", {
+        role: "viewer",
+        version: 1,
+      });
+    }, 60_000);
+
+    afterAll(async () => api?.close());
+
+    test("counts live entries and groups by tracker, milestone, or all issues", async () => {
+      const outcome = await read();
+      expect(outcome.summary).toEqual({
+        issuesWithEvidence: 5,
+        entries: 11,
+        completedWithoutEvidence: 2,
+      });
+      expect(outcome.groups).toEqual([
+        {
+          key: trackerA.id,
+          tracker: { id: trackerA.id, identifier: trackerA.identifier, title: trackerA.title },
+          milestone: null,
+          issuesWithEvidence: 2,
+          issuesTotal: 3,
+        },
+        {
+          key: trackerB.id,
+          tracker: { id: trackerB.id, identifier: trackerB.identifier, title: trackerB.title },
+          milestone: null,
+          issuesWithEvidence: 1,
+          issuesTotal: 2,
+        },
+        { key: "none", tracker: null, milestone: null, issuesWithEvidence: 2, issuesTotal: 5 },
+      ]);
+      const milestone = await read("groupBy=milestone");
+      expect(milestone.summary).toEqual(outcome.summary);
+      expect(milestone.groups).toEqual([
+        {
+          key: early.id,
+          milestone: { id: early.id, name: early.name },
+          tracker: null,
+          issuesWithEvidence: 2,
+          issuesTotal: 3,
+        },
+        {
+          key: late.id,
+          milestone: { id: late.id, name: late.name },
+          tracker: null,
+          issuesWithEvidence: 1,
+          issuesTotal: 1,
+        },
+        { key: "none", milestone: null, tracker: null, issuesWithEvidence: 2, issuesTotal: 7 },
+      ]);
+      expect(milestone.items.map(({ groupKey }) => groupKey)).toEqual([
+        early.id,
+        early.id,
+        late.id,
+        "none",
+        "none",
+      ]);
+      expect(outcome.items.find(({ id }) => id === first.id)).toMatchObject({
+        identifier: first.identifier,
+        title: first.title,
+        type: first.type,
+        state: first.state,
+        groupKey: trackerA.id,
+        parent: { id: trackerA.id, identifier: trackerA.identifier, title: trackerA.title },
+        milestone: { id: late.id, name: late.name },
+        evidenceCount: 7,
+        latestEvidenceAt: at(6).toISOString(),
+      });
+      expect(outcome.items.find(({ id }) => id === loose.id)).toMatchObject({
+        groupKey: "none",
+        parent: { id: cancelled.id, identifier: cancelled.identifier, title: cancelled.title },
+      });
+      const ungrouped = await read("groupBy=none");
+      expect(ungrouped.groups).toEqual([
+        { key: "all", tracker: null, milestone: null, issuesWithEvidence: 5, issuesTotal: 11 },
+      ]);
+      expect(ungrouped.items.map(({ groupKey }) => groupKey)).toEqual(Array(5).fill("all"));
+      expect(
+        (await read("groupBy=none", admin, `/projects/${emptyProjectId}/evidence`)).groups,
+      ).toEqual([
+        { key: "all", tracker: null, milestone: null, issuesWithEvidence: 0, issuesTotal: 0 },
+      ]);
+    });
+
+    test("filters workflow states and evidence authors while keeping the full group totals", async () => {
+      expect(await read("state=all&addedBy=anyone")).toEqual(await read());
+      const completed = await read("state=completed");
+      expect(identifiers(completed.items)).toEqual([first.identifier]);
+      expect(completed.summary).toEqual({
+        issuesWithEvidence: 1,
+        entries: 7,
+        completedWithoutEvidence: 2,
+      });
+      expect(completed.groups).toMatchObject([{ issuesWithEvidence: 1, issuesTotal: 3 }]);
+      const open = await read("state=open");
+      expect(identifiers(open.items)).toEqual(identifiers([second, third, loose]));
+      expect(open.summary).toEqual({
+        issuesWithEvidence: 3,
+        entries: 3,
+        completedWithoutEvidence: 0,
+      });
+      const agents = await read("addedBy=agents");
+      expect(identifiers(agents.items)).toEqual(identifiers([first, third]));
+      expect(agents.summary).toEqual({
+        issuesWithEvidence: 2,
+        entries: 2,
+        completedWithoutEvidence: 2,
+      });
+      expect(agents.items[0]?.evidenceCount).toBe(1);
+      expect(agents.items[0]?.evidence.map(({ id }) => id)).toEqual(
+        entries
+          .slice(1)
+          .reverse()
+          .map(({ id }) => id),
+      );
+      const people = await read("addedBy=people");
+      expect(people.items.map(({ id }) => id).sort()).toEqual(
+        [first.id, second.id, loose.id, cancelled.id].sort(),
+      );
+      expect(people.summary).toEqual({
+        issuesWithEvidence: 4,
+        entries: 9,
+        completedWithoutEvidence: 2,
+      });
+    });
+
+    test("searches live titles and notes and issue keys and titles with literal, case-insensitive matching", async () => {
+      for (const [needle, count] of [
+        ["  étalon [*?]  ", 1],
+        ["ñANDÚ", 1],
+        [first.identifier.toLowerCase(), 7],
+        ["CAFÉ REVIEW", 7],
+      ] as const) {
+        const result = await read(`q=${encodeURIComponent(needle)}`);
+        expect(identifiers(result.items)).toEqual([first.identifier]);
+        expect(result.summary).toEqual({
+          issuesWithEvidence: 1,
+          entries: count,
+          completedWithoutEvidence: 2,
+        });
+      }
+      for (const query of ["q=Discarded", "q=Archived", "q=ñandú&addedBy=people"]) {
+        const result = await read(query);
+        expect(result.items).toEqual([]);
+        expect(result.groups).toEqual([]);
+        expect(result.summary).toEqual({
+          issuesWithEvidence: 0,
+          entries: 0,
+          completedWithoutEvidence: 2,
+        });
+      }
+    });
+
+    test("pages across tracker groups with an equal-time tie and returns the newest six live entries", async () => {
+      const expected = [...[first.id, second.id].sort(), third.id, loose.id, cancelled.id];
+      const ids: string[] = [];
+      let cursor: string | null = null;
+      const { groups, summary } = await read();
+      for (const id of expected) {
+        const encoded = cursor ? `&cursor=${encodeURIComponent(cursor)}` : "";
+        const page = await read(`limit=1${encoded}`, admin, `/projects/${projectId}/evidence`);
+        expect(page.groups).toEqual(groups);
+        expect(page.summary).toEqual(summary);
+        expect(page.items.map((row) => row.id)).toEqual([id]);
+        ids.push(page.items[0]!.id);
+        cursor = page.nextCursor;
+      }
+      expect(ids).toEqual(expected);
+      expect(cursor).toBeNull();
+      const row = (await read()).items.find(({ id }) => id === first.id)!;
+      const issue = await request<Page<Evidence>>(`${issuePath(first)}/evidence?limit=6`);
+      expect(row.evidence).toEqual(issue.items);
+      expect(row.evidence.map(({ id }) => id)).toEqual(
+        entries
+          .slice(1)
+          .reverse()
+          .map(({ id }) => id),
+      );
+      const anchor = (await read("limit=1")).nextCursor!;
+      await request(`${projectPath}?state=open&cursor=${encodeURIComponent(anchor)}`, 400);
+    });
+
+    test("lets a project viewer read with canEdit false and hides the project from other readers", async () => {
+      const expected = await read();
+      expect(expected.items.every(({ evidence }) => evidence.every(({ canEdit }) => canEdit))).toBe(
+        true,
+      );
+      const visible = await read("", viewer);
+      expect(visible).toEqual({
+        ...expected,
+        items: expected.items.map((row) => ({
+          ...row,
+          evidence: row.evidence.map((entry) => ({ ...entry, canEdit: false })),
+        })),
+      });
+      for (const [person, reference] of [
+        [nonMember, "EVC"],
+        [foreign, projectId],
+      ] as const) {
+        const response = await api.call(`/api/v1/projects/${reference}/evidence`, person.token);
+        expect(response.headers.get("content-type")).toContain("application/problem+json");
+        expect(await json(response, 404)).toMatchObject({
+          status: 404,
+          detail: "Project not found.",
+        });
+      }
+    });
+
+    test("groups visible cross-project parents and withholds unreadable parent rows", async () => {
+      const source = await request<{ id: string }>("/projects", 201, "POST", {
+        key: "SRC",
+        name: "Example source project",
+        initiativeId,
+      });
+      const related = await request<{ id: string }>("/projects", 201, "POST", {
+        key: "REL",
+        name: "Example related project",
+        initiativeId,
+      });
+      const tracker = await createIssue("Tracker in the related project", {
+        projectId: related.id,
+        type: "tracker",
+      });
+      const child = await createIssue("Child in the source project", {
+        projectId: source.id,
+        parentId: tracker.id,
+      });
+      const sibling = await createIssue("Child in the related project", {
+        projectId: related.id,
+        parentId: tracker.id,
+      });
+      await evidence(child, "Source evidence");
+      await evidence(sibling, "Related evidence");
+      await request(`/projects/${source.id}/members/${viewer.userId}`, 200, "PUT", {
+        role: "viewer",
+        version: 1,
+      });
+      const path = `/projects/${source.id}/evidence`;
+      expect(await read("", admin, path)).toMatchObject({
+        summary: { issuesWithEvidence: 1, entries: 1 },
+        groups: [{ key: tracker.id, issuesWithEvidence: 1, issuesTotal: 1 }],
+        items: [{ id: child.id, parent: { id: tracker.id } }],
+      });
+      expect(await read("", viewer, path)).toMatchObject({
+        groups: [{ key: "none", tracker: null }],
+        items: [{ id: child.id, parent: null }],
+      });
+      await request(`${issuePath(tracker)}/archive`, 200, "POST", {});
+      expect(await read("", admin, path)).toMatchObject({
+        groups: [{ key: "none", tracker: null }],
+        items: [{ id: child.id, parent: null }],
+      });
+    });
+
+    test("filters issue lists and groups on REST and advertises and applies the same MCP filter", async () => {
+      const rpc = async <T>(method: string, params = {}) =>
+        json<{ result: T }>(
+          await api.call(
+            "/mcp",
+            admin.token,
+            "POST",
+            {
+              jsonrpc: "2.0",
+              id: 1,
+              method,
+              params,
+            },
+            { Accept: "application/json, text/event-stream" },
+          ),
+          200,
+        );
+      const tools = await rpc<{
+        tools: { name: string; description: string; inputSchema: object }[];
+      }>("tools/list");
+      const list = tools.result.tools.find(({ name }) => name === "subspace_list_issues");
+      expect(list?.description).toContain("Set hasEvidence");
+      expect(list?.inputSchema).toMatchObject({
+        properties: {
+          filters: {
+            anyOf: expect.arrayContaining([
+              expect.objectContaining({
+                properties: expect.objectContaining({
+                  hasEvidence: expect.objectContaining({
+                    anyOf: expect.arrayContaining([expect.objectContaining({ type: "boolean" })]),
+                  }),
+                }),
+              }),
+            ]),
+          },
+        },
+      });
+      for (const hasEvidence of [true, false]) {
+        const query = `project=EVC&hasEvidence=${hasEvidence}`;
+        const rest = await request<Page<Issue>>(`/issues?${query}`);
+        const mcp = await rpc("tools/call", {
+          name: "subspace_list_issues",
+          arguments: { filters: { project: "EVC", hasEvidence } },
+        });
+        expect(mcp.result).toMatchObject({
+          structuredContent: { items: rest.items },
+          isError: false,
+        });
+        const count = hasEvidence ? 5 : 6;
+        expect(rest.items).toHaveLength(count);
+        const ids = rest.items.map(({ id }) => id);
+        expect(ids.includes(first.id)).toBe(hasEvidence);
+        expect(ids.includes(removedOnly.id)).toBe(!hasEvidence);
+        expect(ids).not.toContain(archived.id);
+        const groups = await request<{ groups: { count: number }[] }>(
+          `/issues/groups?${query}&groupBy=stateType`,
+        );
+        expect(groups.groups.reduce((total, group) => total + group.count, 0)).toBe(count);
+      }
+      const withArchived = await request<Page<Issue>>(
+        "/issues?project=EVC&hasEvidence=true&includeArchived=true",
+      );
+      expect(withArchived.items.map(({ id }) => id)).toContain(archived.id);
+    });
+
+    test("returns only evidence screenshots, serves their bytes, and records no read activity", async () => {
+      const upload = async <T>(
+        path: string,
+        bytes: Uint8Array<ArrayBuffer>,
+        name: string,
+        type: string,
+      ) => {
+        const form = new FormData();
+        form.set("file", new File([bytes], name, { type }));
+        return json<T>(
+          await fetch(`${api.origin}/api/v1${path}`, {
+            method: "POST",
+            headers: { Authorization: `Bearer ${admin.token}` },
+            body: form,
+          }),
+          201,
+        );
+      };
+      const entry = entries.at(-1)!;
+      const image = await upload<typeof Image.Type>(
+        `${issuePath(first)}/images`,
+        png,
+        "issue.png",
+        "image/png",
+      );
+      const attachment = await upload<typeof Attachment.Type>(
+        `${issuePath(first)}/attachments`,
+        new TextEncoder().encode("Example notes"),
+        "notes.txt",
+        "text/plain",
+      );
+      const shot = await upload<typeof IssueEvidenceImage.Type>(
+        `${issuePath(first)}/evidence/${entry.id}/images`,
+        png,
+        "evidence.png",
+        "image/png",
+      );
+      const activity = () => request(`${issuePath(first)}/activity`);
+      const before = await activity();
+      const result = await read("", viewer);
+      const media = result.items.flatMap((row) => row.evidence.flatMap((entry) => entry.media));
+      expect(media).toEqual([shot]);
+      expect(JSON.stringify(result)).not.toContain(image.id);
+      expect(JSON.stringify(result)).not.toContain(attachment.mediaId);
+      expect(shot.url).toBe(`/api/v1${issuePath(first)}/evidence/${entry.id}/images/${shot.id}`);
+      const bytes = await api.call(shot.url, viewer.token);
+      expect(bytes.status).toBe(200);
+      expect(Buffer.from(await bytes.arrayBuffer())).toEqual(png);
+      expect(await activity()).toEqual(before);
+    });
+  });
+}

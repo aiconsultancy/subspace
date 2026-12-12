@@ -38,6 +38,7 @@ import {
 import { MovePreview, MoveQuery, MoveRequest, MoveResult, moveIssue, previewMove } from "./moves";
 import { endpointErrors } from "./problems";
 import { listPeople, PeopleQuery } from "./initiative-people";
+import { ProjectEvidence, projectEvidence, ProjectEvidenceQuery } from "./project-evidence";
 import { editProject } from "./project-updates";
 import {
   assignProject,
@@ -83,6 +84,12 @@ export const projectGroup = HttpApiGroup.make("projects")
     HttpApiEndpoint.get("project", "/projects/:reference", {
       params,
       success: Project,
+      error: endpointErrors,
+    }),
+    HttpApiEndpoint.get("projectEvidence", "/projects/:reference/evidence", {
+      params,
+      query: ProjectEvidenceQuery,
+      success: ProjectEvidence,
       error: endpointErrors,
     }),
     HttpApiEndpoint.get("approvalCandidates", "/projects/:reference/human-approval-candidates", {
@@ -305,6 +312,11 @@ export const projectsHandlers = (
     )
     .handle("project", ({ params }) =>
       handleDb(Effect.flatMap(CurrentMember, (member) => getProject(member, params.reference))),
+    )
+    .handle("projectEvidence", ({ params, query }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) => projectEvidence(member, params.reference, query)),
+      ),
     )
     .handle("approvalCandidates", ({ params }) =>
       handleDb(

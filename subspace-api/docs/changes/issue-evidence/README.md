@@ -117,3 +117,60 @@ project's first issue from its existing fixture.
       screenshot.
 - [x] Store, schema and HTTP tests on both engines.
 - [x] OpenAPI and web API types, README, demo seed.
+
+## SUB-139 project evidence
+
+The Project evidence page needs the filtered project counts, the group
+directory and a page of issue summaries with recent evidence in one read.
+`GET /api/v1/projects/{reference}/evidence` accepts a project key or UUID
+and uses the project read check. The reply contains `summary`, `groups`,
+`items` and `nextCursor`. The
+[Project evidence API guide](../../../README.md#project-evidence) describes
+the query values, ordering and counts.
+
+### Contract choices
+
+- Group keys are tracker or milestone UUIDs, `none` for issues without a
+  matching parent tracker or milestone, and `all` for an ungrouped request.
+  Groups identify their tracker with `id`, `identifier` and `title`, or
+  their milestone with `id` and `name`, following their existing API
+  fields. Named groups are returned when they contain a matching issue.
+  A tracker's total counts its direct children in the requested project,
+  keeping the denominator in the same scope as the page.
+- Each issue's entry count uses the author and text filters. Its newest
+  timestamp and six-entry preview use all live entries, so the preview
+  reflects the issue's current evidence even when a search finds an older
+  entry. If `q` matches the issue, every entry that matches the author
+  filter counts.
+- The missing-evidence count follows `state` and includes work issues
+  whose live entry count is zero. Searching titles or notes or choosing an
+  author kind cannot change that gap count.
+- A non-archived parent may belong to another project or be an ordinary
+  issue. A caller with access sees the parent, and a readable tracker can
+  be a group. Unreadable and archived parents are omitted from the row and
+  its tracker group.
+
+The shared SQL calculates counts and pages in the project read snapshot.
+The cursor carries the group sort key and the full database timestamp with
+the issue UUID as the tie-break. A window query fetches the latest six live
+entries for all selected issues. Screenshot and profile reads are batched
+and build the existing `IssueEvidence` DTOs. The existing project,
+entry and upload indexes support the reads.
+
+The REST issue list and group list and MCP `subspace_list_issues` share
+the `hasEvidence` filter. It checks for a live entry on the issue in the
+caller's organisation.
+
+### Verification
+
+`tests/project-evidence.test.ts` runs the same REST and MCP scenarios on
+migrated SQLite and PostgreSQL databases. It covers group and summary
+counts, state and author filters, literal search, cursor ordering and
+precision, the six-entry preview, viewer and tenant scope, visible and
+hidden parent links, media separation and unchanged activity. The issue
+list tests exercise both Boolean values on REST and MCP and verify the
+advertised MCP schema.
+
+The evidence suite passed 16 scenarios across the two engines. The web
+conventions passed 123 tests with the regenerated declaration at 1,050,476
+bytes.
