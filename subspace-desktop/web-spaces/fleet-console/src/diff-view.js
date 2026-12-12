@@ -432,7 +432,7 @@ export function createDiffPanel({ doc, watcher, onClose, urls = globalThis.URL }
 
   function redraw() {
     const { view, member } = last;
-    const headerKey = JSON.stringify([view.status, view.mode, view.error?.message, view.banner, view.busy, view.diff?.fingerprint, view.diff?.computedAt, member.name]);
+    const headerKey = JSON.stringify([view.status, view.mode, view.error?.message, view.banner, view.busy, view.diff?.fingerprint, view.diff?.computedAt, member.name, member.universe]);
     if (headerKey !== keys.header) {
       replaceRegion(header, headerTree(view, member));
       keys.header = headerKey;
