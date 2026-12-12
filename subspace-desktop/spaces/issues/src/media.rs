@@ -10,7 +10,7 @@ pub(crate) mod view;
 mod viewer;
 
 use crate::Issues;
-use gpui_kit::{Context, FocusHandle, RenderImage, ScrollAnchor, Task};
+use gpui_kit::{Context, FocusHandle, RenderImage, ScrollAnchor};
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
@@ -19,6 +19,7 @@ use subspace_api_client::{
     hub::{HubSnapshot, IssueStatus, ScopeGeneration},
     model::IssueMedia,
 };
+use subspace_framework::dashboard::media::PreviewRequests;
 
 const MEMORY_LIMIT: usize = 128 * 1024 * 1024;
 pub(crate) const VIEWER_CONTEXT: &str = "IssueImageViewer";
@@ -54,7 +55,7 @@ enum Preview {
 
 pub(crate) struct MediaView {
     cache: cache::Cache<PreviewKey, Preview>,
-    tasks: HashMap<PreviewKey, Task<()>>,
+    tasks: PreviewRequests<PreviewKey>,
     scope: Option<ScopeGeneration>,
     issue: String,
     revision: Option<u64>,
@@ -70,7 +71,7 @@ impl Default for MediaView {
     fn default() -> Self {
         Self {
             cache: cache::Cache::new(MEMORY_LIMIT, Preview::Evicted),
-            tasks: HashMap::new(),
+            tasks: PreviewRequests::default(),
             scope: None,
             issue: String::new(),
             revision: None,
@@ -113,7 +114,7 @@ impl MediaView {
     ) {
         let current: HashSet<_> = media.map(key).collect();
         let keep = |id: &PreviewKey| id.owner == PreviewOwner::Issue || current.contains(id);
-        self.tasks.retain(|id, _| keep(id));
+        self.tasks.retain(keep);
         self.cache.retain(|id, _, _| keep(id));
     }
 

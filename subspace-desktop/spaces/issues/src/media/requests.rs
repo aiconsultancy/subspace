@@ -14,8 +14,6 @@ use subspace_api_client::{
 };
 use subspace_framework::dashboard::images::{DecodeLimits, decode_with_limits};
 
-const TILE_REQUESTS: usize = 3;
-const VIEWER_REQUESTS: usize = TILE_REQUESTS + 1;
 const BYTES_PER_PIXEL: usize = 4;
 
 struct Request {
@@ -32,12 +30,7 @@ impl MediaView {
 
     fn can_request(&self, id: &PreviewKey) -> bool {
         let viewer = self.viewer_key().as_ref() == Some(id);
-        let capacity = if viewer {
-            VIEWER_REQUESTS
-        } else {
-            TILE_REQUESTS
-        };
-        self.tasks.len() < capacity
+        self.tasks.can_start(id, viewer)
             && match self.cache.get(id) {
                 None => true,
                 Some(Preview::Evicted) => viewer,
@@ -94,27 +87,29 @@ impl Issues {
         self.media.record(&request, Preview::Loading);
         let id = request.id.clone();
         let content_type = media.content_type.clone();
-        let task = cx.spawn(async move |this, cx| {
-            let preview = match hub
-                .fetch_image(
-                    request.scope,
-                    request.revision,
-                    media.clone(),
-                    MAX_ENCODED_BYTES,
-                )
-                .await
-            {
-                Ok(bytes) => {
-                    cx.background_spawn(async move { decode_preview(&bytes, &content_type) })
-                        .await
-                }
-                Err(_) => Preview::Failed,
-            };
-            let _ = this.update(cx, |this, cx| {
-                this.finish_image(&request, &media, preview, cx)
-            });
+        let viewer = self.media.viewer_key().as_ref() == Some(&id);
+        self.media.tasks.start(id, viewer, || {
+            cx.spawn(async move |this, cx| {
+                let preview = match hub
+                    .fetch_image(
+                        request.scope,
+                        request.revision,
+                        media.clone(),
+                        MAX_ENCODED_BYTES,
+                    )
+                    .await
+                {
+                    Ok(bytes) => {
+                        cx.background_spawn(async move { decode_preview(&bytes, &content_type) })
+                            .await
+                    }
+                    Err(_) => Preview::Failed,
+                };
+                let _ = this.update(cx, |this, cx| {
+                    this.finish_image(&request, &media, preview, cx)
+                });
+            })
         });
-        self.media.tasks.insert(id, task);
     }
 
     fn finish_image(
