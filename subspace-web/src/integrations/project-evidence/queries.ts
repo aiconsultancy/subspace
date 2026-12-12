@@ -10,7 +10,12 @@ import { fetchProjectEvidence } from "./api.ts";
 import { projectEvidenceKeys } from "./keys.ts";
 import { projectEvidenceResults, sameEvidenceSnapshot } from "./results.ts";
 
-import type { QueryClient, QueryKey } from "@tanstack/react-query";
+import type {
+  InfiniteData,
+  QueryClient,
+  QueryFunctionContext,
+  QueryKey,
+} from "@tanstack/react-query";
 import type { ProjectEvidence, ProjectEvidenceFilters } from "./types.ts";
 
 interface Continuation {
@@ -19,6 +24,19 @@ interface Continuation {
 }
 
 const snapshotChanged = new Error("The project evidence snapshot changed.");
+
+const pagination = {
+  initialPageParam: undefined as Continuation | undefined,
+  getNextPageParam: (page: ProjectEvidence, [first]: ProjectEvidence[]) =>
+    page.nextCursor === null || first === undefined
+      ? undefined
+      : {
+          cursor: page.nextCursor,
+          snapshot: { summary: first.summary, groups: first.groups },
+        },
+  retry: (count: number, error: Error) =>
+    error !== snapshotChanged && shouldRetry(count, error),
+};
 
 function discardProjectEvidence(
   client: QueryClient,
@@ -40,6 +58,71 @@ function discardProjectEvidence(
   }
 }
 
+async function restartProjectEvidence(
+  queryClient: QueryClient,
+  queryKey: QueryKey,
+) {
+  const snapshot = { queryKey, exact: true };
+  const query = queryClient.getQueryCache().find<ProjectEvidence>({ queryKey });
+  const queryFn = query?.options.queryFn;
+
+  if (typeof queryFn !== "function") return;
+
+  // The cache exposes query functions without their page-param type.
+  const readPage: (
+    context: QueryFunctionContext<QueryKey, Continuation | undefined>,
+  ) => ProjectEvidence | Promise<ProjectEvidence> = queryFn;
+
+  void queryClient.cancelQueries(snapshot);
+
+  // Keep every accepted row, but retire its cursor before the reload.
+  queryClient.setQueryData<InfiniteData<ProjectEvidence>>(queryKey, (data) => {
+    const last = data?.pages.at(-1);
+
+    if (!data || !last?.nextCursor) return;
+
+    return {
+      ...data,
+      pages: [...data.pages.slice(0, -1), { ...last, nextCursor: null }],
+    };
+  });
+
+  // Replace the snapshot only once the fresh first page arrives.
+  try {
+    await queryClient.infiniteQuery({
+      queryKey,
+      queryFn: readPage,
+      ...pagination,
+      pages: 1,
+      staleTime: 0,
+    });
+  } catch {
+    // An active page shows the refresh error. If it left during the
+    // restart, discard the abandoned snapshot before it can reopen.
+    queryClient.removeQueries({ ...snapshot, type: "inactive" });
+  }
+}
+
+/** Forget inactive filters and reload any visible snapshot from page one. */
+export async function refreshProjectEvidence(
+  queryClient: QueryClient,
+  project: string,
+) {
+  const projectKey = { queryKey: projectEvidenceKeys.project(project) };
+
+  queryClient.removeQueries({ ...projectKey, type: "inactive" });
+
+  const active = queryClient
+    .getQueryCache()
+    .findAll({ ...projectKey, type: "active" });
+
+  await Promise.all(
+    active.map(async ({ queryKey }) =>
+      restartProjectEvidence(queryClient, queryKey),
+    ),
+  );
+}
+
 /** One project and filter set, with the rest of the pages pulled on demand. */
 export function useProjectEvidence(
   project: string | null,
@@ -54,16 +137,7 @@ export function useProjectEvidence(
 
     return infiniteQueryOptions({
       queryKey: [...projectKey, { state, groupBy, addedBy, q }],
-      initialPageParam: undefined as Continuation | undefined,
-      getNextPageParam: (page: ProjectEvidence, [first]) =>
-        page.nextCursor === null || first === undefined
-          ? undefined
-          : {
-              cursor: page.nextCursor,
-              snapshot: { summary: first.summary, groups: first.groups },
-            },
-      retry: (count, error) =>
-        error !== snapshotChanged && shouldRetry(count, error),
+      ...pagination,
       queryFn: async ({ client, pageParam, queryKey, signal }) => {
         const page = await fetchProjectEvidence(
           api,
@@ -98,32 +172,10 @@ export function useProjectEvidence(
     select: projectEvidenceResults,
   });
 
-  const restart = useCallback(async () => {
-    const snapshot = { queryKey: options.queryKey, exact: true };
-
-    void queryClient.cancelQueries(snapshot);
-
-    // Keep every accepted row, but retire its cursor before the reload.
-    queryClient.setQueryData(options.queryKey, (data) => {
-      const last = data?.pages.at(-1);
-
-      if (!data || !last?.nextCursor) return;
-
-      return {
-        ...data,
-        pages: [...data.pages.slice(0, -1), { ...last, nextCursor: null }],
-      };
-    });
-
-    // Replace the snapshot only once the fresh first page arrives.
-    try {
-      await queryClient.infiniteQuery({ ...options, pages: 1, staleTime: 0 });
-    } catch {
-      // An active page shows the refresh error. If it left during the
-      // restart, discard the abandoned snapshot before it can reopen.
-      queryClient.removeQueries({ ...snapshot, type: "inactive" });
-    }
-  }, [options, queryClient]);
+  const restart = useCallback(
+    async () => restartProjectEvidence(queryClient, options.queryKey),
+    [options, queryClient],
+  );
 
   const rejected = list.error === snapshotChanged;
 
@@ -134,13 +186,7 @@ export function useProjectEvidence(
   // Evidence writes arrive as ordinary issue changes. Reconnection may also
   // have missed a change, so restart the active snapshot and forget old filters.
   useLiveRefresh(project === null ? [] : [project], () => {
-    if (project === null) return;
-
-    queryClient.removeQueries({
-      queryKey: projectEvidenceKeys.project(project),
-      type: "inactive",
-    });
-    void restart();
+    if (project !== null) void refreshProjectEvidence(queryClient, project);
   });
 
   return {

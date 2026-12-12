@@ -45,6 +45,25 @@ function disclosure(title: string) {
   return summary;
 }
 
+function readOneEvidenceRowPerPage() {
+  const cursors: (string | null)[] = [];
+
+  server.use(
+    http.get(endpoint, async ({ request }) => {
+      const url = new URL(request.url);
+
+      if (url.searchParams.get("limit") === "1") return;
+
+      cursors.push(url.searchParams.get("cursor"));
+      url.searchParams.set("limit", "1");
+
+      return fetch(url, { headers: request.headers });
+    }),
+  );
+
+  return cursors;
+}
+
 describe("Project evidence", () => {
   it.each([
     ["tracker", trackerGroup],
@@ -168,6 +187,49 @@ describe("Project evidence", () => {
     );
   });
 
+  it("discards queued searches on Back and Forward within Project evidence", async () => {
+    const { router } = await openPage(`${page}&q=earlier`);
+
+    await content().findByRole("heading", { name: "No evidence matches" });
+    await act(async () =>
+      router.navigate({
+        to: "/project-evidence",
+        search: { project: "PLAT", q: "later" },
+      }),
+    );
+
+    const search = content().getByRole("searchbox", {
+      name: "Search evidence",
+    });
+
+    expect(search).toHaveValue("later");
+    const navigated = vi.fn<() => void>();
+    const unsubscribe = router.history.subscribe(navigated);
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+    try {
+      for (const [direction, q] of [
+        ["back", "earlier"],
+        ["forward", "later"],
+      ] as const) {
+        fireEvent.change(search, { target: { value: "queued draft" } });
+        await act(async () => {
+          router.history[direction]();
+        });
+        expect(search).toHaveValue(q);
+
+        await act(async () => vi.advanceTimersByTimeAsync(300));
+        expect(router.state.location.search).toMatchObject({ q });
+      }
+
+      expect(navigated).toHaveBeenCalledTimes(2);
+    } finally {
+      unsubscribe();
+      vi.useRealTimers();
+    }
+  });
+
   it("shares the remembered project with Issues and links back with the completed gap filter", async () => {
     const user = userEvent.setup();
     const { router } = await openPage(page);
@@ -240,6 +302,70 @@ describe("Project evidence", () => {
     expect(
       content().getByRole("button", { name: /^Filters\s*1$/u }),
     ).toBeVisible();
+  });
+
+  it("updates the gap list and reloads Project evidence from page one after adding evidence without live updates", async () => {
+    const cursors = readOneEvidenceRowPerPage();
+
+    // RenderApp's idle transport delivers no live events.
+    const { router } = await openPage(`${page}&groupBy=none`);
+    const user = userEvent.setup();
+
+    await user.click(
+      await content().findByRole("button", { name: "Show more" }),
+    );
+    await content().findByRole("link", { name: /^PLAT-2 /u });
+    expect(cursors).toStrictEqual([null, expect.any(String)]);
+    await user.click(
+      content().getByRole("link", {
+        name: "2 completed issues have no evidence",
+      }),
+    );
+
+    const completedIssue = { name: /Page every list with an opaque cursor/u };
+
+    await user.click(await content().findByRole("link", completedIssue));
+    await user.click(
+      await content().findByRole("button", { name: "Add evidence" }),
+    );
+    const form = within(content().getByRole("form", { name: "Add evidence" }));
+    const title = "Cursor paging verification";
+
+    await user.type(
+      form.getByRole("textbox", { name: "What does it show?" }),
+      title,
+    );
+    await user.type(
+      form.getByRole("textbox", { name: "Notes" }),
+      "The list continued correctly.",
+    );
+    await user.click(form.getByRole("button", { name: "Add evidence" }));
+    await content().findByRole("article", { name: title });
+
+    await act(async () => {
+      router.history.back();
+    });
+    await content().findByRole("link", { name: /Store audit events/u });
+    await waitFor(() => {
+      expect(
+        content().queryByRole("link", completedIssue),
+      ).not.toBeInTheDocument();
+    });
+
+    await act(async () => {
+      router.history.back();
+    });
+    await content().findByRole("link", completedIssue);
+    expect(
+      content().getByRole("status", { name: "Evidence totals" }),
+    ).toHaveTextContent("3 issues with evidence · 3 items");
+    expect(
+      content().getByRole("link", {
+        name: "1 completed issue has no evidence",
+      }),
+    ).toBeVisible();
+    expect(content().getByRole("button", { name: "Show more" })).toBeEnabled();
+    expect(cursors).toStrictEqual([null, expect.any(String), null]);
   });
 
   it("clears every Issues filter together after following the gap link", async () => {

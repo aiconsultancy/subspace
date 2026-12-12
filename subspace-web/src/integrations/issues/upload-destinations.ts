@@ -8,7 +8,7 @@ import { projectKeys } from "@/integrations/projects/keys.ts";
 import { uploadAttachment, uploadIssueEvidenceImage } from "./api.ts";
 import {
   evidenceImageWasRemoved,
-  refreshIssueEvidence,
+  refreshIssueEvidenceAfterWrite,
   updateIssueEvidence,
 } from "./evidence-cache.ts";
 import { issueKeys } from "./keys.ts";
@@ -48,7 +48,7 @@ function evidenceDestination(
       );
 
     // The queue can clear progress while the list refreshes.
-    void refreshIssueEvidence(queryClient, key);
+    void refreshIssueEvidenceAfterWrite(queryClient, key);
   };
 
   return async (file, progress) => {

@@ -26,6 +26,7 @@ import {
   addCachedEvidenceEntry,
   issueEvidenceQuery,
   refreshIssueEvidence,
+  refreshIssueEvidenceAfterWrite,
   removeCachedEvidenceEntry,
   removeCachedEvidenceImage,
   updateIssueEvidence,
@@ -82,7 +83,7 @@ export function useSaveIssueEvidence(key: string) {
           }),
         );
 
-      await refreshIssueEvidence(queryClient, key);
+      await refreshIssueEvidenceAfterWrite(queryClient, key);
     },
     onError: async (error) => {
       if (isApiError(error, "notFound"))
@@ -112,7 +113,7 @@ export function useRemoveIssueEvidence(key: string) {
         key,
         evidenceId,
       });
-      void refreshIssueEvidence(queryClient, key);
+      void refreshIssueEvidenceAfterWrite(queryClient, key);
     },
     onError: (error) => {
       if (isApiError(error, "versionConflict") || isApiError(error, "notFound"))
@@ -135,7 +136,7 @@ export function useRemoveIssueEvidenceImage(key: string, evidenceId: string) {
     onSuccess: (_saved, { mediaId, onRemoved }) => {
       onRemoved();
       removeCachedEvidenceImage(services, key, evidenceId, mediaId);
-      void refreshIssueEvidence(queryClient, key);
+      void refreshIssueEvidenceAfterWrite(queryClient, key);
     },
     onError: (error) => {
       if (isApiError(error, "versionConflict") || isApiError(error, "notFound"))
