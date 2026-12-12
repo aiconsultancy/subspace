@@ -134,7 +134,9 @@ On Windows run the same in PowerShell. The helper reads the API's public
 otherwise the first method the API offers that works here), signs in,
 checks the account, saves `~/.subspace/agent.json` and copies the helpers to
 `~/.subspace/bin/`. Add `--sign-in pairing`, `workos`, `entra` or `dev` only
-when the person wants that method.
+when the person wants that method. In Claude Code, the plugin's sign-in
+option is `${user_config.sign_in}`: if it is not `auto` and this is the API
+the person used it with, pass that method, unless they want another.
 
 In Claude Code, the plugin's own settings win over what this step saves.
 If its address, `${user_config.api_url}`, is not blank, or its sign-in
