@@ -69,6 +69,62 @@ final class DraftStoreTests: XCTestCase {
         XCTAssertEqual(request.title, "Mine")
     }
 
+    func testALateConfirmationNeverMovesTheBaseBack() async throws {
+        let drafts = DraftStore()
+        drafts.beginEditing(try await detail(version: 1))
+        drafts.edits["issue-sub-101"]?.title = "Sent"
+        let submitted = try XCTUnwrap(drafts.edits["issue-sub-101"])
+        drafts.follow(["issue-sub-101": try await detail(version: 3, title: "Sent", description: "Newer body")])
+
+        drafts.confirm("issue-sub-101", submitted: submitted, saved: try await detail(version: 2, title: "Sent"))
+
+        XCTAssertNil(drafts.edits["issue-sub-101"], "nothing unsent is left against the newer version")
+    }
+
+    func testAConfirmedCreateClearsTheSentFieldsAndKeepsTextTypedSince() {
+        let drafts = DraftStore()
+        drafts.newIssue = .init(title: "Sent", description: "")
+        let submitted = drafts.newIssue
+        drafts.newIssue.description = "Typed while creating"
+
+        drafts.confirmNewIssue(submitted)
+
+        XCTAssertEqual(drafts.newIssue, .init(title: "", description: "Typed while creating"))
+    }
+
+    func testAStateClashClearsOnceTheServerAgreesWithMine() async throws {
+        let drafts = DraftStore()
+        let base = try await detail(version: 1)
+        let states = try await FakeIssuesService.sample().catalogue().projects
+            .first { $0.id == base.fields.projectId }!.states.map(\.id).filter { $0 != base.fields.state.id }
+        drafts.beginEditing(base)
+        drafts.edits[base.id]?.stateId = states[0]
+
+        var theirs = try await detail(version: 2)
+        theirs.fields.state = IssueStateSummary(id: states[1], name: "Theirs", kind: .started)
+        drafts.follow([base.id: theirs])
+        XCTAssertNotNil(drafts.edits[base.id]?.conflict)
+
+        var agreed = try await detail(version: 3)
+        agreed.fields.state = IssueStateSummary(id: states[0], name: "Mine", kind: .started)
+        drafts.follow([base.id: agreed])
+        XCTAssertNil(drafts.edits[base.id]?.conflict, "no clash is left to review")
+    }
+
+    func testARefusalClearsOnlyTextUnchangedSinceTheWriteWasSent() async throws {
+        let drafts = DraftStore()
+        let base = try await detail()
+        drafts.beginEditing(base)
+        drafts.comments[base.id] = "Comment"
+        let sent = drafts.sent(base.id)
+        drafts.edits[base.id]?.title = "Typed after sending"
+
+        drafts.discard(base.id, unchangedSince: sent)
+
+        XCTAssertEqual(drafts.edits[base.id]?.title, "Typed after sending")
+        XCTAssertNil(drafts.comments[base.id])
+    }
+
     func testARefusalAndTheSessionEndClearTheText() async throws {
         let drafts = DraftStore()
         let base = try await detail()
@@ -77,7 +133,7 @@ final class DraftStoreTests: XCTestCase {
         drafts.comments["other"] = "Kept"
         drafts.newIssue.title = "New"
 
-        drafts.discard(base.id)
+        drafts.discard(base.id, unchangedSince: drafts.sent(base.id))
         XCTAssertNil(drafts.edits[base.id])
         XCTAssertNil(drafts.comments[base.id])
         XCTAssertEqual(drafts.comments["other"], "Kept")

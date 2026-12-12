@@ -43,6 +43,7 @@ final class IssuesStoreWriteTests: XCTestCase {
             try await setUp()
             drafts.edits[id]?.title = "Refused title"
             drafts.comments[id] = "Unsent comment"
+            drafts.comments["issue-flt-204"] = "Another issue's comment"
             let save = Task { await store.save(id) }
             try await waitFor("write")
             service.release(kind: "write", .fail(refusal))
@@ -50,6 +51,8 @@ final class IssuesStoreWriteTests: XCTestCase {
 
             XCTAssertNil(drafts.edits[id])
             XCTAssertNil(drafts.comments[id])
+            XCTAssertEqual(drafts.comments["issue-flt-204"], "Another issue's comment")
+            XCTAssertNil(store.edit(for: id), "a hidden issue offers no edit to render")
             XCTAssertEqual(store.snapshot.openIssue?.status, .unavailable(lost))
             XCTAssertFalse(store.snapshot.saving.contains(id))
             XCTAssertEqual(store.snapshot.phase, .ready, "a refused write is not an account refusal")
@@ -91,7 +94,7 @@ final class IssuesStoreWriteTests: XCTestCase {
         XCTAssertEqual(drafts.edits[id]?.conflict?.title, "Theirs")
         XCTAssertNotNil(store.snapshot.openIssue?.notice)
 
-        await store.save(id)
+        await finish(Task { await store.save(id) }, timeout: .seconds(1))
         XCTAssertTrue(service.pending.isEmpty, "a conflict waits for Keep my changes")
         drafts.keepMine(id)
         let retry = Task { await store.save(id) }
@@ -127,6 +130,10 @@ final class IssuesStoreWriteTests: XCTestCase {
         service.setPassThrough(false)
 
         let after = try XCTUnwrap(store.snapshot.openDetail)
+        XCTAssertEqual(service.updates, [
+            IssueUpdateRequest(issueId: id, expectedVersion: before.fields.version, stateId: state.id),
+            IssueUpdateRequest(issueId: id, expectedVersion: before.fields.version + 1, assigneeChange: .unassign),
+        ])
         XCTAssertEqual(after.fields.state.id, state.id)
         XCTAssertNil(after.fields.assignee)
         XCTAssertEqual(after.fields.title, before.fields.title)
@@ -184,6 +191,114 @@ final class IssuesStoreWriteTests: XCTestCase {
         XCTAssertTrue(drafts.edits.isEmpty)
     }
 
+    func testAWriteInFlightAcrossAnAccessChangeBlocksAResendUntilItSettles() async throws {
+        drafts.edits[id]?.title = "Sent once"
+        let save = Task { await store.save(id) }
+        try await waitFor("write")
+        let change = Task { await store.accessChanged() }
+        await serve(except: "write")
+
+        XCTAssertTrue(store.snapshot.saving.contains(id), "the server may still apply it")
+        await finish(Task { await store.save(id) }, timeout: .seconds(1))
+        XCTAssertEqual(service.updates.count, 1, "no duplicate is sent")
+        service.release(kind: "write")
+        await finish(save)
+        await finish(change)
+        XCTAssertFalse(store.snapshot.saving.contains(id))
+    }
+
+    func testAWriteCancelledBeforeItWasSentFreesItsIssue() async throws {
+        drafts.edits[id]?.title = "Never sent"
+        let save = Task { await store.save(id) }
+        let change = Task { await store.accessChanged() }
+        await finish(save)
+        await serve()
+        await finish(change)
+
+        XCTAssertTrue(service.updates.isEmpty)
+        XCTAssertFalse(store.snapshot.saving.contains(id))
+        XCTAssertEqual(drafts.edits[id]?.title, "Never sent")
+    }
+
+    func testAWriteConfirmedForAnOlderScopeIsRereadInTheNewOne() async throws {
+        drafts.edits[id]?.title = "Confirmed late"
+        let save = Task { await store.save(id) }
+        try await waitFor("write")
+        await passThrough { await store.accessChanged() }
+        XCTAssertNotEqual(store.snapshot.openDetail?.fields.title, "Confirmed late")
+
+        let reads = service.requestCount
+        service.release(kind: "write")
+        await finish(save)
+        try await waitFor("read")
+        XCTAssertGreaterThan(service.requestCount, reads)
+        service.release(kind: "read")
+        await eventually { self.store.snapshot.openDetail?.fields.title == "Confirmed late" }
+        XCTAssertEqual(store.snapshot.openDetail?.fields.title, "Confirmed late")
+    }
+
+    func testARefusalKeepsTextTypedAfterTheWriteWasSent() async throws {
+        drafts.edits[id]?.title = "Sent"
+        let save = Task { await store.save(id) }
+        try await waitFor("write")
+        drafts.edits[id]?.description = "Typed after sending"
+        service.release(kind: "write", .fail(.failure(.forbidden)))
+        await finish(save)
+
+        XCTAssertEqual(drafts.edits[id]?.description, "Typed after sending")
+    }
+
+    func testSavingAgainDuringASaveKeepsARevertedEdit() async throws {
+        let original = try XCTUnwrap(store.snapshot.openDetail?.fields.title)
+        drafts.edits[id]?.title = "Sent"
+        let save = Task { await store.save(id) }
+        try await waitFor("write")
+        drafts.edits[id]?.title = original
+        await finish(Task { await store.save(id) }, timeout: .seconds(1))
+
+        XCTAssertNotNil(drafts.edits[id], "the second save waits for the first instead of cancelling the edit")
+        service.release(kind: "write")
+        await finish(save)
+    }
+
+    func testAWriteNeverRecachesAnIssueTheCatalogueNoLongerShows() async throws {
+        drafts.edits[id]?.title = "Saved"
+        let save = Task { await store.save(id) }
+        try await waitFor("write")
+        service.changeAccess(hiding: ["project-sub"])
+        await passThrough { await store.reload() }
+        XCTAssertNil(store.snapshot.details[id])
+
+        service.release(kind: "write")
+        await finish(save)
+        XCTAssertNil(store.snapshot.details[id])
+        XCTAssertFalse(store.snapshot.rows.contains { $0.id == id })
+    }
+
+    func testACommentClearsTheNoticeWhenItStarts() async throws {
+        drafts.edits[id]?.title = ""
+        await finish(Task { await store.save(id) }, timeout: .seconds(1))
+        XCTAssertNotNil(store.snapshot.openIssue?.notice)
+
+        drafts.comments[id] = "A comment"
+        let comment = Task { await store.comment(on: id) }
+        try await waitFor("comment")
+        XCTAssertNil(store.snapshot.openIssue?.notice)
+        service.release(kind: "comment")
+        await finish(comment)
+    }
+
+    func testAnIssueTheDeviceCanNoLongerReadOffersNoEditToRender() async throws {
+        drafts.edits[id]?.title = "Unsent"
+        let reread = Task { await store.open(id) }
+        try await waitFor("read")
+        service.release(kind: "read", .fail(.failure(.forbidden)))
+        await finish(reread)
+
+        XCTAssertNotNil(drafts.edits[id], "a refused read is not a refused write")
+        XCTAssertNil(store.edit(for: id))
+    }
+
     // MARK: Helpers
 
     private func passThrough(_ work: () async -> Void) async {
@@ -200,10 +315,10 @@ final class IssuesStoreWriteTests: XCTestCase {
         XCTAssertTrue(arrived, "no \(kind) call arrived", file: file, line: line)
     }
 
-    private func serve() async {
+    private func serve(except held: String? = nil) async {
         var quiet = 0
         for _ in 0..<3000 where quiet < 20 {
-            let calls = service.pending
+            let calls = service.pending.filter { $0.kind != held }
             for call in calls { service.release(call.id) }
             quiet = calls.isEmpty ? quiet + 1 : 0
             try? await Task.sleep(for: .milliseconds(1))

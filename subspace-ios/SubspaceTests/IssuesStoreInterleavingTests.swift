@@ -3,12 +3,14 @@ import XCTest
 
 /// Random interleavings of reads, writes, access changes, the session's end and out-of-order
 /// answers. A call answers with the access of the epoch it was made in: calls in the current
-/// epoch always succeed, and calls from an older one succeed with old rows or fail with
+/// epoch succeed, apart from a create in a hidden project, an occasional stale-version write and
+/// an occasional refused list. Calls from an older epoch succeed with old rows or fail with
 /// `forbidden`, `notFound` or a network error, in any order.
 ///
 /// - I1: once settled after an access change, nothing from a hidden project is shown.
-/// - I2: the account is never refused, because no current-epoch call is.
+/// - I2: the account is refused only by a current-epoch refusal.
 /// - I3: after the end, the snapshot never changes, no request is sent and no draft is kept.
+/// - I4: once settled, no write is still marked in flight.
 ///
 /// Presubmit runs 50 seeds; set `ISSUES_INTERLEAVING_SEEDS` for a longer run.
 @MainActor
@@ -33,6 +35,7 @@ private final class Run {
     var running = 0
     var trace: [String] = []
     var ended: (snapshot: IssuesSnapshot, sent: Int)?
+    var refusedNow = false
     let issueIDs = ["issue-sub-101", "issue-sub-102", "issue-sub-103", "issue-flt-204"]
     let accessChoices: [Set<String>] = [[], ["project-flt"], ["project-sub"]]
 
@@ -72,23 +75,32 @@ private final class Run {
             let query = ["DEMO", "SAMPLE", "DEMO-12", ""].randomElement(using: &rng)!
             launch("jump \(query)") { await self.store.quickJump(query) }
         case ..<58: launch("open \(id)") { await self.store.open(id) }
-        case ..<66:
+        case ..<64:
             guard let detail = store.snapshot.openDetail else { return }
             drafts.beginEditing(detail)
             drafts.edits[detail.id]?.title = "edit \(choice)"
-            drafts.keepMine(detail.id)
+            // Some saves meet an unresolved conflict and must send nothing.
+            if choice.isMultiple(of: 2) { drafts.keepMine(detail.id) }
             launch("save \(detail.id)") { await self.store.save(detail.id) }
-        case ..<70:
-            guard let open = store.snapshot.openIssue?.id else { return }
+        case ..<67:
+            guard let open = store.snapshot.openIssue?.id, ended == nil else { return }
             drafts.comments[open] = "comment \(choice)"
             launch("comment \(open)") { await self.store.comment(on: open) }
+        case ..<70:
+            guard let open = store.snapshot.openDetail else { return }
+            let person = ([nil] + (store.snapshot.catalogue?.assignees.map(\.userId) ?? [])).randomElement(using: &rng)!
+            launch("assign \(open.id) \(person ?? "nobody")") { await self.store.changeAssignee(open.id, to: person) }
         case ..<73:
-            guard let open = store.snapshot.openIssue?.id else { return }
-            launch("assign \(open)") { await self.store.changeAssignee(open, to: nil) }
+            guard let open = store.snapshot.openDetail,
+                  let state = store.snapshot.catalogue?.projects.first(where: { $0.id == open.fields.projectId })?
+                      .states.randomElement(using: &rng)
+            else { return }
+            launch("state \(open.id) \(state.id)") { await self.store.changeState(open.id, to: state.id) }
         case ..<77:
-            guard !service.hidden.contains("project-sub") else { return }
+            guard ended == nil else { return }
+            let project = ["project-sub", "project-flt"].randomElement(using: &rng)!
             drafts.newIssue = .init(title: "new \(choice)", description: "")
-            launch("create") { await self.store.create(in: "project-sub") }
+            launch("create \(project)") { await self.store.create(in: project) }
         case ..<88:
             let hidden = accessChoices.randomElement(using: &rng)!
             service.changeAccess(hiding: hidden)
@@ -107,11 +119,18 @@ private final class Run {
         if let ended {
             if snapshot != ended.snapshot { return "I3 state changed after the end" }
             if service.requestCount != ended.sent { return "I3 request sent after the end" }
-            if !drafts.edits.isEmpty || !drafts.comments.isEmpty { return "I3 drafts survived the end" }
+            if !drafts.edits.isEmpty || !drafts.comments.isEmpty || drafts.newIssue != .init() {
+                return "I3 drafts survived the end"
+            }
             return nil
         }
-        if snapshot.phase == .refused { return "I2 account refused by a stale answer" }
+        if snapshot.phase == .refused, !refusedNow { return "I2 account refused by a stale answer" }
         guard settled else { return nil }
+        // Every answer has landed, so a current refusal released earlier is spent.
+        if snapshot.phase != .refused { refusedNow = false }
+        if !snapshot.saving.isEmpty || !snapshot.commenting.isEmpty || snapshot.isCreating {
+            return "I4 a write is still marked in flight"
+        }
         let hidden = service.hidden
         let shown = snapshot.rows.map(\.projectId)
             + snapshot.details.values.map(\.fields.projectId)
@@ -132,7 +151,15 @@ private final class Run {
         guard let call = service.pending.randomElement(using: &rng) else { return }
         let decision: GatedIssuesService.Decision
         if call.epoch == service.epoch {
-            decision = .serve
+            let roll = rng.next() % 20
+            if call.kind == "write", roll < 3 {
+                decision = .fail(.staleVersion(latest: nil))
+            } else if call.kind == "list", roll == 0 {
+                refusedNow = true
+                decision = .fail(.failure(.forbidden))
+            } else {
+                decision = .serve
+            }
         } else {
             decision = [.serve, .fail(.failure(.forbidden)), .fail(.failure(.notFound)), .fail(.failure(.network))]
                 .randomElement(using: &rng)!
