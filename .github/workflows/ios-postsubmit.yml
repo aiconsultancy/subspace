@@ -36,8 +36,10 @@ on:
 
 permissions: {}
 
+# Nightly runs take their own group, so their 40 minutes of captures never
+# hold up the runs for merges.
 concurrency:
-  group: ios-postsubmit
+  group: ios-postsubmit-${{ github.event_name == 'push' && 'main' || 'nightly' }}
   cancel-in-progress: false
 
 jobs:
