@@ -10103,7 +10103,7 @@ dependencies = [
 
 [[package]]
 name = "subspace"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "base64 0.23.1",
  "embed-resource",
@@ -10153,7 +10153,7 @@ dependencies = [
 
 [[package]]
 name = "subspace-actions-board"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "chrono",
  "gpui-kit",
@@ -10205,7 +10205,7 @@ dependencies = [
 
 [[package]]
 name = "subspace-api-client"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -10287,7 +10287,7 @@ dependencies = [
 
 [[package]]
 name = "subspace-client-fleet"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "base64 0.23.1",
  "gpui-kit",
@@ -10325,7 +10325,7 @@ dependencies = [
 
 [[package]]
 name = "subspace-client-irc"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -10343,7 +10343,7 @@ dependencies = [
 
 [[package]]
 name = "subspace-client-route"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "core-foundation 0.10.1",
  "rustls",
@@ -10442,7 +10442,7 @@ dependencies = [
 
 [[package]]
 name = "subspace-decisions-board"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "chrono",
  "gpui-kit",
@@ -10454,7 +10454,7 @@ dependencies = [
 
 [[package]]
 name = "subspace-descriptor"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "serde_json",
  "subspace-framework",
@@ -10510,7 +10510,7 @@ dependencies = [
 
 [[package]]
 name = "subspace-ghostty-config"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "tempfile",
 ]
@@ -10533,7 +10533,7 @@ dependencies = [
 
 [[package]]
 name = "subspace-github-board"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "chrono",
  "gpui-kit",
@@ -10550,7 +10550,7 @@ dependencies = [
 
 [[package]]
 name = "subspace-github-copilot-agents-board"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "chrono",
  "gpui-kit",
@@ -10562,7 +10562,7 @@ dependencies = [
 
 [[package]]
 name = "subspace-irc-board"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -10582,7 +10582,7 @@ dependencies = [
 
 [[package]]
 name = "subspace-irc-core"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "chrono",
  "hex",
@@ -10599,7 +10599,7 @@ dependencies = [
 
 [[package]]
 name = "subspace-issues-board"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "chrono",
  "crc32fast",
@@ -10616,7 +10616,7 @@ dependencies = [
 
 [[package]]
 name = "subspace-issues-core"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "chrono",
  "serde",
@@ -10661,7 +10661,7 @@ dependencies = [
 
 [[package]]
 name = "subspace-mxc-worker"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "anyhow",
  "mxc-sdk",
@@ -10679,7 +10679,7 @@ dependencies = [
 
 [[package]]
 name = "subspace-projects-board"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "chrono",
  "gpui-kit",
@@ -10690,7 +10690,7 @@ dependencies = [
 
 [[package]]
 name = "subspace-proxy-fixture"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "rcgen",
  "rustls",
@@ -10778,7 +10778,7 @@ dependencies = [
 
 [[package]]
 name = "subspace-space-lab-board"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -10799,7 +10799,7 @@ dependencies = [
 
 [[package]]
 name = "subspace-terminal"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "anyhow",
  "gpui-kit",
@@ -10819,7 +10819,7 @@ dependencies = [
 
 [[package]]
 name = "subspace-terminal-panel"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "gpui-kit",
  "serde_json",
@@ -10830,7 +10830,7 @@ dependencies = [
 
 [[package]]
 name = "subspace-tsx-board"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "async-trait",
  "gpui-kit",
@@ -10854,7 +10854,7 @@ dependencies = [
 
 [[package]]
 name = "subspace-tsx-system"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -10895,7 +10895,7 @@ dependencies = [
 
 [[package]]
 name = "subspace-web-board"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "block2 0.6.2",
  "gpui-kit",
