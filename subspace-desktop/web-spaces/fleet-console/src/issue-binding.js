@@ -3,7 +3,7 @@
 // permission or a board is missing (then every query quietly returns empty).
 
 import { createIssueResolver, extractIdentifiers, issueStateOf } from "./issues.js";
-import { issueSources } from "./model.js";
+import { issueSources, workSources } from "./model.js";
 import { SAMPLE_SCOPE, sampleResolve } from "./sample.js";
 
 /** `getBridge()` returns the connected bridge (it is set up after this binding). */
@@ -14,6 +14,7 @@ export function createIssueBinding({ getBridge, onChange }) {
   let canOpen = false;
   let cache = new WeakMap();
   let taskIds = new WeakMap();
+  let workIds = new WeakMap();
 
   return {
     get enabled() {
@@ -30,6 +31,7 @@ export function createIssueBinding({ getBridge, onChange }) {
       resolver?.clear();
       cache = new WeakMap();
       taskIds = new WeakMap();
+      workIds = new WeakMap();
       enabled = false;
       resolver = null;
       scope = null;
@@ -80,6 +82,20 @@ export function createIssueBinding({ getBridge, onChange }) {
     issueFor(member) {
       return this.describe(this.idsFor(member)[0]);
     },
+    /**
+     * The issue a member is working on, as `describe` tells it: the first one
+     * their task in flight and its own project context name (`workSources`),
+     * never one queued in another project. Cached per member object.
+     */
+    workIssue(member) {
+      if (!enabled || !member) return null;
+      if (!workIds.has(member)) {
+        const id = extractIdentifiers(workSources(member), scope)[0] ?? null;
+        workIds.set(member, id);
+        if (id) resolver.want([id]);
+      }
+      return this.describe(workIds.get(member));
+    },
     /** The canvas badge for a member: its first linked issue, toned by state. */
     badgeFor(member) {
       const issue = this.issueFor(member);
@@ -96,13 +112,13 @@ export function createIssueBinding({ getBridge, onChange }) {
     },
     /**
      * What the scene may ask about issues, and nothing else: a member's badge
-     * by ship and member id (found with `memberAt`), their first issue, the
-     * issue a task names and an issue by identifier.
+     * by ship and member id (found with `memberAt`), the issue they are
+     * working on, the issue a task names and an issue by identifier.
      */
     forScene(memberAt) {
       return Object.freeze({
         badge: (shipId, memberId) => this.badgeFor(memberAt(shipId, memberId)),
-        issueFor: (member) => this.issueFor(member),
+        workIssue: (member) => this.workIssue(member),
         taskIssue: (task) => this.taskIssue(task),
         describe: (id) => this.describe(id),
       });

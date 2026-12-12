@@ -154,7 +154,7 @@ function runnerFacts(ctx, ship, member, view) {
   const takes = (member.contexts ?? []).reduce((sum, context) => sum + context.recentCount, 0);
   return [
     [MOVIES.words.ship, ship.name, { mono: false }],
-    [MOVIES.terms.scene, ctx.issues?.issueFor(member)?.id ?? "—"],
+    [MOVIES.terms.scene, ctx.issues?.workIssue(member)?.id ?? "—"],
     [MOVIES.terms.takes, String(takes)],
     ["Model", view.model ?? "—"],
     ["Backend", view.backend ?? "—"],

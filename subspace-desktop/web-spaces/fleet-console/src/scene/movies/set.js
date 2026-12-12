@@ -15,7 +15,7 @@ const VIEWFINDER_H = 118;
 
 /** A shot's big key and its line: the scene and task, the queue, or the last take. */
 export function shotWords(ctx, member, view) {
-  const issue = ctx.issues?.issueFor(member)?.id ?? null;
+  const issue = ctx.issues?.workIssue(member)?.id ?? null;
   const since = formatDuration(ctx.now - (view.since ?? ctx.now));
   const key = issue && view.task ? issue : view.state === "queued" ? `${view.queuedCount} queued` : `${statusWord("movies", view.state)} ${since}`;
   if (view.task) return { key, title: view.task.summary, phase: view.task.phase ?? "" };

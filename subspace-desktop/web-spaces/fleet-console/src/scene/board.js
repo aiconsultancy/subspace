@@ -249,7 +249,7 @@ export function tookAgo(task, now) {
  * the issue they are on (else the running word), how much waits, or their state.
  */
 export function memberWhat(ctx, member, view) {
-  if (view.state === "running") return { text: ctx.issues?.issueFor(member)?.id ?? statusWord(ctx.universe, "running"), tone: "accent" };
+  if (view.state === "running") return { text: ctx.issues?.workIssue(member)?.id ?? statusWord(ctx.universe, "running"), tone: "accent" };
   if (view.state === "queued") return { text: `${view.queuedCount} ${lower(universeOf(ctx.universe).terms.waiting)}`, tone: "yellow" };
   return { text: statusWord(ctx.universe, view.state), tone: view.state === "idle" ? "muted" : toneOf(view.state) };
 }

@@ -174,10 +174,43 @@ test("describe tells an issue by identifier, issueFor is a member's first, and t
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal(sample.describe("FLT-212").id, "FLT-212");
   const scene = sample.forScene((ship, member) => (ship === "galactica" && member === starbuck.id ? starbuck : null));
-  assert.deepEqual(Object.keys(scene).sort(), ["badge", "describe", "issueFor", "taskIssue"]);
+  assert.deepEqual(Object.keys(scene).sort(), ["badge", "describe", "taskIssue", "workIssue"]);
   assert.ok(Object.isFrozen(scene));
   assert.deepEqual(scene.badge("galactica", starbuck.id), sample.badgeFor(starbuck));
   assert.equal(scene.badge("galactica", "nobody"), null);
-  assert.deepEqual(scene.issueFor(starbuck), sample.issueFor(starbuck));
+  assert.deepEqual(scene.workIssue(starbuck), sample.workIssue(starbuck));
   assert.equal(scene.taskIssue({ summary: "Fix FLT-212 now" }), "FLT-212");
+});
+
+test("the issue beside a task in flight comes from that task's own project, not another's queue", async () => {
+  const { createIssueBinding } = await import("../src/issue-binding.js");
+  const { workSources } = await import("../src/model.js");
+  const { SAMPLE_SCOPE } = await import("../src/sample.js");
+  const { buildTier } = await import("../src/scene/index.js");
+  const { context, production, texts, withContexts } = await import("./board-helpers.js");
+  const { NOW } = await import("./fixtures.js");
+  const queued = context("first", [], { activity: "queued", queued: [{ id: "q", status: "queued", summary: "Theme tones (FLT-188)" }], queuedCount: 1 });
+  const running = context("second", [], { activity: "running", current: { id: "c", status: "running", summary: "Tier warp (FLT-212)", phase: "Implementing" } });
+  const member = { id: "m", activity: "running", contexts: [queued, running] };
+  assert.deepEqual(extractIdentifiers(workSources(member), SAMPLE_SCOPE), ["FLT-212"]);
+  const idle = { id: "i", activity: "queued", contexts: [queued] };
+  assert.deepEqual(extractIdentifiers(workSources(idle), SAMPLE_SCOPE), ["FLT-188"], "with nothing in flight, what waits");
+  const branchOnly = { id: "b", activity: "running", contexts: [queued, { ...running, current: { id: "c", status: "running", summary: "Tier warp" }, git: { branch: "feat/FLT-205-tests" } }] };
+  assert.deepEqual(extractIdentifiers(workSources(branchOnly), SAMPLE_SCOPE), ["FLT-205"], "the task's own branch, before another project's queue");
+
+  const binding = createIssueBinding({ getBridge: () => null, onChange: () => {} });
+  await binding.setup(true);
+  assert.equal(binding.workIssue(member).id, "FLT-212");
+  assert.equal(binding.issueFor(member).id, "FLT-188", "the map's badge keeps the member's first issue");
+  const scene = binding.forScene(() => member);
+  assert.equal(scene.workIssue(member).id, "FLT-212");
+
+  const state = await withContexts([[queued, running]]);
+  const starbuck = { ...state.ships.galactica.crewMembers[0], activity: "running" };
+  const ships = { ...state.ships, galactica: { ...state.ships.galactica, crewMembers: [starbuck, ...state.ships.galactica.crewMembers.slice(1)] } };
+  for (const universe of ["movies", "business"]) {
+    const shown = texts(buildTier(production, { ...state, ships, universe, W: 1200, H: 700, now: NOW, issues: scene }));
+    assert.ok(shown.some((s) => s.includes("FLT-212")), `${universe}: the running task's issue`);
+    assert.ok(!shown.some((s) => s.includes("FLT-188")), `${universe}: not the other project's queued one`);
+  }
 });

@@ -214,6 +214,23 @@ export function featureRows(features) {
   }));
 }
 
+/**
+ * Text naming the issue a crew member is working on, labelled by kind for
+ * extraction: only the context that decides what they show (`primaryContext`),
+ * never another project's. Its task in flight comes first, then its branch
+ * and pull request; its queue only when nothing is in flight.
+ */
+export function workSources(member) {
+  const context = primaryContext(member);
+  if (!context) return [];
+  const current = context.current;
+  const sources = current ? [{ kind: "text", text: current.summary }, { kind: "text", text: current.phase }, { kind: "text", text: current.progress }] : [];
+  if (context.git?.branch) sources.push({ kind: "branch", text: context.git.branch });
+  if (context.pullRequest) sources.push({ kind: "text", text: context.pullRequest.title });
+  if (!current) for (const task of context.queued ?? []) sources.push({ kind: "text", text: task.summary });
+  return sources;
+}
+
 /** Text a crew member's issue references may hide in, labelled by kind for extraction. */
 export function issueSources(member, { includeQueued = true } = {}) {
   const sources = [];

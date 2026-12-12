@@ -217,7 +217,7 @@ test("tookParts and tookAgo say how long an outcome took and how long ago it end
 });
 
 test("memberWhat says the issue, what waits in the board's words, or the state", () => {
-  const issues = { issueFor: () => ({ id: "FLT-9" }) };
+  const issues = { workIssue: () => ({ id: "FLT-9" }) };
   const running = { state: "running" };
   const queued = { state: "queued", queuedCount: 2 };
   assert.deepEqual(memberWhat({ universe: "movies", issues }, {}, running), { text: "FLT-9", tone: "accent" });

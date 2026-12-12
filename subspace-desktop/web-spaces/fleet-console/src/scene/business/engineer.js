@@ -64,7 +64,7 @@ function issueCard(list, ctx, rect, member) {
   const [x, y, w] = rect;
   card(list, rect, { r: 8 });
   eyebrow(list, BUSINESS.terms.scene, x + 16, y + 26);
-  const issue = ctx.issues?.issueFor(member) ?? null;
+  const issue = ctx.issues?.workIssue(member) ?? null;
   if (!issue) {
     list.text("No issue named in the work", x + 16, y + 52, { size: 13, color: ["muted", 1], max: w - 32 });
     return;
