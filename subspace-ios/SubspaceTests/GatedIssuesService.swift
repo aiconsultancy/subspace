@@ -14,15 +14,17 @@ final class GatedIssuesService: IssuesService, @unchecked Sendable {
     struct Call: Sendable {
         let id: Int
         let kind: String
+        let epoch: Int
     }
 
     let base: FakeIssuesService
     private let lock = NSLock()
     private var waiting: [Int: (call: Call, resume: CheckedContinuation<Decision, Never>)] = [:]
     private var nextID = 0
-    private var hidden: Set<String> = []
+    private var hiddenByEpoch: [Set<String>] = [[]]
     private var requests = 0
     private var passThrough = false
+    private var checksCancellation = true
 
     init(pageSize: Int = 1) {
         base = FakeIssuesService.sample(pageSize: pageSize)
@@ -30,13 +32,19 @@ final class GatedIssuesService: IssuesService, @unchecked Sendable {
 
     var pending: [Call] { lock.withLock { waiting.values.map(\.call).sorted { $0.id < $1.id } } }
     var requestCount: Int { lock.withLock { requests } }
+    var epoch: Int { lock.withLock { hiddenByEpoch.count - 1 } }
+    var hidden: Set<String> { lock.withLock { hiddenByEpoch[hiddenByEpoch.count - 1] } }
 
     /// Lets calls through without waiting, for set-up.
     func setPassThrough(_ value: Bool) { lock.withLock { passThrough = value } }
 
+    /// Whether a cancelled caller is refused at entry, as the adapter contract asks. Turning it
+    /// off shows what the store's own guards do.
+    func setChecksCancellation(_ value: Bool) { lock.withLock { checksCancellation = value } }
+
     /// Starts a new server access epoch in which `projects` are not visible.
     func changeAccess(hiding projects: Set<String>) {
-        lock.withLock { hidden = projects }
+        lock.withLock { hiddenByEpoch.append(projects) }
     }
 
     func release(_ id: Int, _ decision: Decision = .serve) {
@@ -51,12 +59,12 @@ final class GatedIssuesService: IssuesService, @unchecked Sendable {
     }
 
     private func gate(_ kind: String) async throws -> Set<String> {
-        // Adapter contract: a cancelled caller sends nothing.
-        try Task.checkCancellation()
+        if lock.withLock({ checksCancellation }) { try Task.checkCancellation() }
         let (call, hidden, through) = lock.withLock { () -> (Call, Set<String>, Bool) in
             requests += 1
             nextID += 1
-            return (Call(id: nextID, kind: kind), self.hidden, passThrough)
+            let epoch = hiddenByEpoch.count - 1
+            return (Call(id: nextID, kind: kind, epoch: epoch), hiddenByEpoch[epoch], passThrough)
         }
         if through { return hidden }
         let decision = await withCheckedContinuation { continuation in
@@ -99,25 +107,31 @@ final class GatedIssuesService: IssuesService, @unchecked Sendable {
         )
     }
 
+    /// Answers with the issue as it was when the call was made.
     func readIssue(id: String) async throws -> IssueDetail {
-        let hidden = try await gate("read")
         let detail = try await base.readIssue(id: id)
+        let hidden = try await gate("read")
         if hidden.contains(detail.fields.projectId) { throw IssueServiceError.failure(.forbidden) }
         return detail
     }
 
     func createIssue(_ request: IssueCreateRequest) async throws -> IssueDetail {
-        _ = try await gate("create")
+        let hidden = try await gate("create")
+        if hidden.contains(request.projectId) { throw IssueServiceError.failure(.forbidden) }
         return try await base.createIssue(request)
     }
 
     func updateIssue(_ request: IssueUpdateRequest) async throws -> IssueDetail {
-        _ = try await gate("write")
+        let hidden = try await gate("write")
+        let current = try await base.readIssue(id: request.issueId)
+        if hidden.contains(current.fields.projectId) { throw IssueServiceError.failure(.forbidden) }
         return try await base.updateIssue(request)
     }
 
     func addComment(_ request: IssueCommentCreateRequest) async throws -> IssueDetail {
-        _ = try await gate("comment")
+        let hidden = try await gate("comment")
+        let current = try await base.readIssue(id: request.issueId)
+        if hidden.contains(current.fields.projectId) { throw IssueServiceError.failure(.forbidden) }
         return try await base.addComment(request)
     }
 
