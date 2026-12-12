@@ -34,8 +34,9 @@ Layout and UI
 - [x] The existing pane and dock strips provide the shared hairlines.
 - [x] The existing top navigator also applies on the issue page.
 - [x] Navigator and inspector visibility use the existing dock choices.
-- [ ] Visual comparison with the design guide is pending reviewer captures.
-      The section uses the page's heading, filled group and even-bordered tiles.
+- [x] The captures match the design guide's shell anatomy: Evidence uses the
+      page's heading, filled group and even-bordered tiles in the reading
+      column, and adds no zone.
 - [x] The open issue continues to use the Issues `ListDashboard` navigation.
 - [x] The existing group, links, fact rows, tiles and image viewer supply the
       visual components and interactions.
@@ -109,7 +110,7 @@ Links, logging and diagnostics
 Testing and evidence
 
 - [x] Headless tests exercise the layout, viewer and refresh lifecycle.
-- [ ] Screenshots are pending reviewer captures with fixture data.
+- [x] Fixture captures and review cards are under Captures.
 
 ## Captures
 
