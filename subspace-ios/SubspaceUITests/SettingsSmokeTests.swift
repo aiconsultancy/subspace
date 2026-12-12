@@ -4,8 +4,7 @@ import XCTest
 final class SettingsSmokeTests: XCTestCase {
     func testSettingsShowsUnjoinedEmbeddedDisabled() {
         let app = XCUIApplication()
-        // The fixture shows the pairing screen until the device is paired; the
-        // live app stops at secure storage without a signing identity.
+        // The fixture shows the pairing screen until the device is paired.
         app.launchArguments = ["--uitesting-fixture"]
         app.launchEnvironment["SUBSPACE_PAIRING_FIXTURE"] = "paired"
         app.launch()
@@ -22,7 +21,11 @@ final class SettingsSmokeTests: XCTestCase {
         let automatic = app.buttons["network-mode-automatic"]
         reveal(automatic, in: app)
         XCTAssertTrue(automatic.waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["network-mode-embedded"].isEnabled)
+        let embedded = app.buttons["network-mode-embedded"]
+        // The form is lazy: the row below the fold is absent from the
+        // accessibility hierarchy until it is scrolled into view.
+        reveal(embedded, in: app)
+        XCTAssertFalse(embedded.isEnabled)
         let status = app.staticTexts["embedded-node-status"]
         reveal(status, in: app)
         XCTAssertTrue(status.waitForExistence(timeout: 5))

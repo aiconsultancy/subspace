@@ -77,11 +77,13 @@ retry or manage the lifecycle budget; `PairingModel` does.
   (`core-used-invite`, `core-missing-root`, `core-lost-response`,
   `core-early-me-401`, `core-resume-pending` and `core-revoked`) run
   `CorePairingService` over a scripted `PairingApi` and software keys.
-- The unsigned simulator builds (`CODE_SIGNING_ALLOWED=NO`) have no Keychain
-  entitlement: unit tests use the in-memory vault, and the live app on such a
-  build cannot read its store, so it fails closed with the storage error.
-  Secure Enclave keys, their deletion, the Keychain store across a restart and
-  live pairing against a deployment need a signed build on a device (task 14).
+- The build and test targets sign simulator builds ad hoc
+  (`CODE_SIGN_IDENTITY=-`), which gives the app a Keychain identity: the live
+  app reads its device-only store and reaches pairing instead of failing closed
+  with the storage error. Unit tests still use the in-memory vault. Secure
+  Enclave keys, their deletion and live pairing
+  against a deployment need a signed build on a device (task 14); simulator
+  keys are software keys in the Keychain, not Secure Enclave keys.
 - `PairingIdentityStore` (`Subspace/Pairing/PairingIdentityStore.swift`) wraps
   device-only Keychain storage (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`)
   for the confirmed identity, the pending record (the pending identity and its
