@@ -1,3 +1,5 @@
+import { labelOf } from "./model.js";
+
 // Each universe's nouns, capitalised as they start a label. One line per
 // universe, so renaming a word is a one-line change; the desktop keeps the
 // same words in the Framework's FleetUniverse (avatar/universe.rs). `runner`
@@ -26,6 +28,9 @@ export const isSpace = (universe) => wordsFor(universe) === SPACE;
 
 /** A noun as it reads inside a sentence: "Engineering group" -> "engineering group". */
 export const lower = (word) => word.charAt(0).toLowerCase() + word.slice(1);
+
+/** A noun with its indefinite article inside a sentence: "a set", "an engineer". */
+export const article = (word) => `${/^[aeiou]/i.test(word) ? "an" : "a"} ${lower(word)}`;
 
 /** A count and its noun inside a sentence: "1 set", "3 sets". */
 export const counted = (count, one, many) => `${count} ${lower(count === 1 ? one : many)}`;
@@ -61,3 +66,42 @@ export function roleGlyph(universe, role) {
   if (universe === "movies") return movieGlyphs[role];
   if (universe === "business") return businessGlyphs[role];
 }
+
+// Status words: what Movies and Business call each crew, officer and ship
+// state on the stage, in the status strip and in the inspector. Space keeps
+// the model's labels. A Movies lamp is its word in capitals.
+const STATUS = Object.freeze({
+  movies: Object.freeze({ running: "Rolling", queued: "Standby", idle: "Idle", uncertain: "Uncertain", unreachable: "Unavailable" }),
+  business: Object.freeze({ running: "In progress", queued: "Waiting", idle: "Idle", uncertain: "Needs a look", unreachable: "Unavailable" }),
+});
+
+/** A state in a universe's words: "Rolling" in Movies, "In progress" in Business, "Running" in Space. */
+export const statusWord = (universe, state) => STATUS[universe]?.[state] ?? labelOf(state);
+
+// Words for work in each universe: the inspector's section titles, and the
+// words only the Movies and Business boards use. Finished tasks are takes in
+// Movies and done work in Business; Dailies and Delivery chart them;
+// subagents are stand-ins and helpers.
+const SPACE_TERMS = Object.freeze({
+  current: "Current task", recent: "Recent outcomes", subagents: "Subagents", subagent: "Subagent", issues: "Issues", queued: "Queued", waiting: "Queued",
+  open: "Click to warp in",
+});
+
+const MOVIES_TERMS = Object.freeze({
+  queued: "Queue", waiting: "Queued", subagent: "Stand-in", open: "Click to open",
+  takes: "Takes", today: "Takes today", day: "Takes, 24h", recent: "Recent takes", current: "Current take", now: "Now rolling",
+  timeline: "Dailies", scene: "Scene", issues: "Scenes", subagents: "Stand-ins", monitor: "Director's monitor",
+  storyboard: "Storyboard", reel: "The reel", log: "Take log",
+});
+
+const BUSINESS_TERMS = Object.freeze({
+  queued: "Up next", waiting: "Waiting", subagent: "Helper", open: "Click to open",
+  takes: "Done", today: "Done today", day: "Done, 24h", recent: "Recent tasks", current: "Current task",
+  timeline: "Delivery", scene: "Issue", issues: "Issues", subagents: "Helpers", standup: "Standup",
+  worklog: "Worklog", done: "Done", doing: "In progress", next: "Up next", look: "Needs a look",
+});
+
+const TERMS = Object.freeze({ space: SPACE_TERMS, movies: MOVIES_TERMS, business: BUSINESS_TERMS });
+
+/** A universe's words for work; only Movies and Business have board words. */
+export const termsFor = (universe) => TERMS[universeKey(universe)];

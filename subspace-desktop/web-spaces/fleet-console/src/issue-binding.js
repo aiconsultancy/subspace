@@ -13,6 +13,7 @@ export function createIssueBinding({ getBridge, onChange }) {
   let resolver = null;
   let canOpen = false;
   let cache = new WeakMap();
+  let taskIds = new WeakMap();
 
   return {
     get enabled() {
@@ -28,6 +29,7 @@ export function createIssueBinding({ getBridge, onChange }) {
     async setup(sample) {
       resolver?.clear();
       cache = new WeakMap();
+      taskIds = new WeakMap();
       enabled = false;
       resolver = null;
       scope = null;
@@ -63,13 +65,28 @@ export function createIssueBinding({ getBridge, onChange }) {
     get(id) {
       return resolver?.get(id) ?? null;
     },
-    /** The canvas badge for a member: its first linked issue, toned by state; hidden when the board has no such issue. */
-    badgeFor(member) {
+    /**
+     * A member's first linked issue: its identifier and tone, with its title
+     * and state once the board answers; null when the board has no such issue.
+     */
+    issueFor(member) {
       const id = this.idsFor(member)[0];
       if (!id) return null;
       const answer = resolver.get(id);
       if (answer && answer.state !== "available" && answer.state !== "pending") return null;
-      return { identifier: id, tone: answer?.state === "available" ? issueStateOf(answer.summary?.state?.kind).tone : "muted" };
+      const summary = answer?.state === "available" ? answer.summary : null;
+      return { id, title: summary?.title ?? null, state: summary?.state?.name ?? null, tone: summary ? issueStateOf(summary.state?.kind).tone : "muted" };
+    },
+    /** The canvas badge for a member: its first linked issue, toned by state. */
+    badgeFor(member) {
+      const issue = this.issueFor(member);
+      return issue && { identifier: issue.id, tone: issue.tone };
+    },
+    /** The first identifier a task's summary names, or null. Cached per task object. */
+    taskIssue(task) {
+      if (!enabled || !task) return null;
+      if (!taskIds.has(task)) taskIds.set(task, extractIdentifiers([{ kind: "text", text: task.summary }], scope)[0] ?? null);
+      return taskIds.get(task);
     },
     refresh() {
       resolver?.refresh();

@@ -4,7 +4,7 @@
 
 import { formatDuration, plural } from "./format.js";
 import { crewView, labelOf, lookup, shipCounts } from "./model.js";
-import { isSpace, wordsFor } from "./universe.js";
+import { isSpace, statusWord, wordsFor } from "./universe.js";
 
 const MAX_LABEL = 100;
 const MAX_CONTENT_BYTES = 8192;
@@ -38,7 +38,7 @@ export function crewContext(fleet, ships, selection, issueIds, now, fleetLabel =
     ...(fleetLabel ? [`${words.fleet}: ${fleetLabel}`] : []),
     `${words.ship}: ${ship.name}, ${words.captain.toLowerCase()} ${ship.captain.name}`,
     `${words.runner}: ${view.name}${view.role && isSpace(universe) ? `, ${view.role}` : ""}`,
-    `State: ${labelOf(view.state)}${Number.isFinite(view.since) ? ` for ${formatDuration(now - view.since)}` : ""}${view.task ? (view.observed ? " (observed live)" : " (live status not checked)") : ""}`,
+    `State: ${statusWord(universe, view.state)}${Number.isFinite(view.since) ? ` for ${formatDuration(now - view.since)}` : ""}${view.task ? (view.observed ? " (observed live)" : " (live status not checked)") : ""}`,
   ];
   if (view.task) {
     lines.push(`Task: ${view.task.summary}`);
@@ -88,5 +88,5 @@ export function describeTier(fleet, ships, selection, universe) {
   }
   if (!member) return isSpace(universe) ? "Crew map." : `${words.runner}.`;
   const view = crewView(member);
-  return `${words.runner} ${view.name} on ${ship.name}: ${labelOf(view.state).toLowerCase()}${view.task ? `, ${view.task.summary}` : ""}. ${back} the ${words.ship.toLowerCase()}.`;
+  return `${words.runner} ${view.name} on ${ship.name}: ${statusWord(universe, view.state).toLowerCase()}${view.task ? `, ${view.task.summary}` : ""}. ${back} the ${words.ship.toLowerCase()}.`;
 }

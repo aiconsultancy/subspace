@@ -48,7 +48,8 @@ export function primaryContext(member) {
   return best;
 }
 
-const taskEnd = (task) => task.finishedAt ?? task.updatedAt ?? task.createdAt ?? 0;
+/** When a task ended, or last changed when it has no end. */
+export const taskEnd = (task) => task.finishedAt ?? task.updatedAt ?? task.createdAt ?? 0;
 
 /** How long a finished task took, in milliseconds, or null when unknown. */
 export function taskTook(task) {
