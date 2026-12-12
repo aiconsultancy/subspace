@@ -87,6 +87,6 @@ covered by the node suite.
 - [x] Fleet Console forms, panels and alerts; Business heading stripe.
 - [x] Role marks on Made by, the compact tile and the crew header.
 - [x] Captures and review cards.
-- [x] Review fixes: channel search by shown title, the Fleet Console
-  Settings note, singular counts, the diff header after a universe save,
-  the remaining "fleet" labels and the Fleet API token doc.
+- [x] Channel search by shown title, the Fleet Console Settings note,
+  singular counts, the diff header after a universe save, the remaining
+  "fleet" labels and the Fleet API token doc.
