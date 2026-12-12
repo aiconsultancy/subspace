@@ -75,7 +75,10 @@ export function useMyIssues(
   const editable = editableProjects(identity, projects);
   const canEdit = editable.length > 0 || canEditAnywhere(identity);
 
-  const refresh = useListLive([...liveProjectKeys(projects)], () => {
+  // Readable projects that are not archived.
+  const current = [...liveProjectKeys(projects)];
+
+  const refresh = useListLive(current, () => {
     controls.handleCreatingChange(false);
   });
 
@@ -83,7 +86,7 @@ export function useMyIssues(
     tab,
     fields,
     applied: applicableFilters(filters, fields),
-    ownerProjects: projects.map((project) => project.key),
+    ownerProjects: current,
     counts: counts.map((count) =>
       count.isError ? null : (count.data ?? null),
     ),
