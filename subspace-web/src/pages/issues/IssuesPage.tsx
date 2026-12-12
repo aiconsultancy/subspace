@@ -19,24 +19,30 @@ const route = getRouteApi("/_shell/issues/");
  * filters) stays put when the layout changes.
  */
 export function IssuesPage() {
-  const search = route.useSearch();
+  const {
+    project: projectKey,
+    view,
+    layout: requestedLayout,
+    ...filters
+  } = route.useSearch();
+
   const navigate = route.useNavigate();
+  const controls = useListControls();
 
-  const controls = useListControls({
-    filters: { type: search.type ?? "", hasEvidence: search.hasEvidence },
-    onChange: ({ type, hasEvidence }) => {
-      void navigate({
-        search: (previous) => ({
-          ...previous,
-          type: type === "" ? undefined : type,
-          hasEvidence,
-        }),
-      });
-    },
-  });
+  function changeFilters(patch: typeof filters) {
+    void navigate({
+      search: (previous) => ({ ...previous, ...patch }),
+      replace: true,
+    });
+  }
 
-  const page = useProjectIssues(search, controls);
-  const { layout, choose } = useIssueLayout(search.layout);
+  const page = useProjectIssues(
+    { project: projectKey, view },
+    filters,
+    controls,
+  );
+
+  const { layout, choose } = useIssueLayout(requestedLayout);
   const { project, selection } = page;
 
   return (
@@ -67,6 +73,7 @@ export function IssuesPage() {
         <ProjectIssuesSection
           page={page}
           controls={controls}
+          onChange={changeFilters}
           before={
             "projects" in selection ? (
               <>
@@ -82,7 +89,7 @@ export function IssuesPage() {
                   <EvidenceFilterChip
                     hasEvidence={page.applied.hasEvidence}
                     onRemove={() => {
-                      controls.handleFiltersChange({ hasEvidence: undefined });
+                      changeFilters({ hasEvidence: undefined });
                     }}
                   />
                 )}

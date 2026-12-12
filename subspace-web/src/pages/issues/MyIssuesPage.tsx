@@ -59,7 +59,8 @@ export function MyIssuesPage() {
           }
           searchPlaceholder="Search issues"
           fields={page.fields}
-          applied={page.applied}
+          filters={page.applied}
+          onChange={page.handleFiltersChange}
           filtered={isFiltered(page.applied)}
           ownerProjects={page.ownerProjects}
           what="list"

@@ -1,10 +1,16 @@
 import { Button } from "@/components/ui/button.tsx";
 import { readIssueType } from "@/lib/issue-type.ts";
+import {
+  readIssueAssignee,
+  readIssuePriority,
+} from "@/pages/issues/filters.ts";
+import { noFilters } from "@/pages/issues/query.ts";
 
 import { FilterSelect } from "./FilterSelect.tsx";
 
 import type { Option } from "./FilterSelect.tsx";
-import type { FilterFields, IssueFilters } from "@/pages/issues/query.ts";
+import type { IssueFilters } from "@/pages/issues/filters.ts";
+import type { FilterFields } from "@/pages/issues/query.ts";
 import type { Label } from "@/integrations/issues/types.ts";
 
 const typeOptions: readonly Option[] = [
@@ -34,13 +40,9 @@ const ownerOptions: readonly Option[] = [
   { value: "none", label: "No owner" },
 ];
 
-function readAssignee(value: string): IssueFilters["assignee"] {
-  return value === "me" || value === "none" ? value : "";
-}
-
 export interface FiltersPanelProps {
   readonly filters: IssueFilters;
-  readonly onChange: (filters: Partial<IssueFilters>) => void;
+  readonly onChange: (patch: IssueFilters) => void;
   /** The label catalogue, by name. */
   readonly labels: readonly Label[];
   /** The people other than the viewer who may own issues, by name. */
@@ -72,62 +74,55 @@ export function FiltersPanel({
     >
       <FilterSelect
         label="Type"
-        value={filters.type}
+        value={filters.type ?? ""}
         options={typeOptions}
         onChange={(value) => {
-          onChange({ type: readIssueType(value) ?? "" });
+          onChange({ type: readIssueType(value) });
         }}
       />
       <FilterSelect
         label="Priority"
-        value={filters.priority}
+        value={filters.priority === undefined ? "" : String(filters.priority)}
         options={priorityOptions}
         onChange={(value) => {
-          onChange({ priority: value });
+          onChange({ priority: readIssuePriority(value) });
         }}
       />
       {fields.assignee ? (
         <FilterSelect
           label="Assignee"
-          value={filters.assignee}
+          value={filters.assignee ?? ""}
           options={assigneeOptions}
           onChange={(value) => {
-            onChange({ assignee: readAssignee(value) });
+            onChange({ assignee: readIssueAssignee(value) });
           }}
         />
       ) : null}
       {fields.owner ? (
         <FilterSelect
           label="Owner"
-          value={filters.owner}
+          value={filters.owner ?? ""}
           options={ownerOptions}
           group={{ label: "People", options: owners }}
           onChange={(value) => {
-            onChange({ owner: value });
+            onChange({ owner: value || undefined });
           }}
         />
       ) : null}
       <FilterSelect
         label="Label"
-        value={filters.label}
+        value={filters.label ?? ""}
         options={labelOptions}
         onChange={(value) => {
-          onChange({ label: value });
+          onChange({ label: value || undefined });
         }}
       />
       <Button
         variant="ghost"
         size="sm"
-        disabled={activeCount === 0}
+        disabled={activeCount === 0 && filters.q === undefined}
         onClick={() => {
-          onChange({
-            type: "",
-            hasEvidence: undefined,
-            priority: "",
-            assignee: "",
-            owner: "",
-            label: "",
-          });
+          onChange(noFilters);
         }}
       >
         Clear filters

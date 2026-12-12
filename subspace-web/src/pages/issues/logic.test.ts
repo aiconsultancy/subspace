@@ -90,7 +90,7 @@ describe("issue queries", () => {
 
     expect(applicableFilters(filters, allFilterFields)).toStrictEqual(filters);
     expect(activeFilterCount(filters)).toBe(2);
-    expect(following).toStrictEqual({ ...filters, assignee: "" });
+    expect(following).toStrictEqual({ ...filters, assignee: undefined });
     expect(activeFilterCount(following)).toBe(1);
     expect(isFiltered(owned)).toBe(false);
   });

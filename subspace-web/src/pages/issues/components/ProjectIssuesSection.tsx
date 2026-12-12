@@ -8,6 +8,7 @@ import { IssueListSection } from "./list/IssueListSection.tsx";
 import { usePreviewGuards } from "./preview/use-preview-guards.ts";
 
 import type { IssueLayout } from "@/lib/issue-layout.ts";
+import type { IssueFilters } from "@/pages/issues/filters.ts";
 import type { ReactNode } from "react";
 import type { ListControls } from "@/pages/issues/use-list-controls.ts";
 import type { ProjectIssues } from "@/pages/issues/use-project-issues.ts";
@@ -22,6 +23,7 @@ const IssueBoard = lazy(async () => {
 export interface ProjectIssuesSectionProps {
   readonly page: ProjectIssues;
   readonly controls: ListControls;
+  readonly onChange: (patch: IssueFilters) => void;
   readonly layout: IssueLayout;
   readonly before?: ReactNode;
   readonly onLayoutChange: (layout: IssueLayout) => void;
@@ -35,6 +37,7 @@ export interface ProjectIssuesSectionProps {
 export function ProjectIssuesSection({
   page,
   controls,
+  onChange,
   layout,
   before,
   onLayoutChange,
@@ -76,7 +79,8 @@ export function ProjectIssuesSection({
       before={before}
       searchPlaceholder={project ? `Search ${project.name}` : "Search issues"}
       fields={page.fields}
-      applied={page.applied}
+      filters={page.applied}
+      onChange={onChange}
       filtered={page.filtered}
       ownerProjects={page.ownerProjects}
       instead={project ? board : problem}

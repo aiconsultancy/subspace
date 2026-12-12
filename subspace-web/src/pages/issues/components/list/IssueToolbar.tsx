@@ -1,7 +1,7 @@
+import { UrlSearchBox } from "@/components/patterns/UrlSearchBox.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { IndentGlyph } from "@/pages/issues/components/IndentGlyph.tsx";
-
-import { SearchBox } from "./SearchBox.tsx";
+import { maxSearchLength } from "@/pages/issues/filters.ts";
 
 import type { ReactNode } from "react";
 
@@ -11,6 +11,7 @@ export interface IssueToolbarProps {
   /** A control before the search, such as the project select. */
   readonly before?: ReactNode;
   readonly searchPlaceholder: string;
+  readonly search: string;
   readonly onSearch: (text: string) => void;
   readonly filtersOpen: boolean;
   readonly onToggleFilters: () => void;
@@ -25,6 +26,7 @@ export function IssueToolbar({
   tabs,
   before,
   searchPlaceholder,
+  search,
   onSearch,
   filtersOpen,
   onToggleFilters,
@@ -37,7 +39,14 @@ export function IssueToolbar({
       {tabs}
       <div className="ml-auto flex flex-wrap items-center gap-2">
         {before}
-        <SearchBox placeholder={searchPlaceholder} onSearch={onSearch} />
+        <UrlSearchBox
+          label="Search issues"
+          placeholder={searchPlaceholder}
+          value={search}
+          onSearch={onSearch}
+          maxLength={maxSearchLength}
+          className="w-[280px] max-w-full"
+        />
         <div className="flex flex-wrap items-center gap-2">
           <Button
             variant="outline"

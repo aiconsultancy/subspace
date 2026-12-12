@@ -7,7 +7,8 @@ import { IssueToolbar } from "./IssueToolbar.tsx";
 import { useOwnerFilterOptions } from "./use-owner-filter-options.ts";
 
 import type { ReactNode } from "react";
-import type { FilterFields, IssueFilters } from "@/pages/issues/query.ts";
+import type { IssueFilters } from "@/pages/issues/filters.ts";
+import type { FilterFields } from "@/pages/issues/query.ts";
 import type { ListControls } from "@/pages/issues/use-list-controls.ts";
 import type { useIssueListView } from "@/pages/issues/use-issue-list.ts";
 
@@ -21,7 +22,8 @@ export interface IssueListSectionProps {
   /** The people filters the list offers (My issues' tabs already say who). */
   readonly fields: FilterFields;
   /** The filters as the list applies them (`applicableFilters`). */
-  readonly applied: IssueFilters;
+  readonly filters: IssueFilters;
+  readonly onChange: (patch: IssueFilters) => void;
   readonly filtered: boolean;
   /** The projects whose people the Owner filter offers. */
   readonly ownerProjects: readonly string[];
@@ -43,7 +45,8 @@ export function IssueListSection({
   before,
   searchPlaceholder,
   fields,
-  applied,
+  filters,
+  onChange,
   filtered,
   ownerProjects,
   instead,
@@ -58,10 +61,10 @@ export function IssueListSection({
   const owners = useOwnerFilterOptions(
     ownerProjects,
     controls.filtersOpen && fields.owner,
-    controls.filters.owner,
+    filters.owner ?? "",
   );
 
-  const activeCount = activeFilterCount(applied);
+  const activeCount = activeFilterCount(filters);
 
   return (
     <>
@@ -69,7 +72,10 @@ export function IssueListSection({
         tabs={tabs}
         before={before}
         searchPlaceholder={searchPlaceholder}
-        onSearch={controls.handleSearch}
+        search={filters.q ?? ""}
+        onSearch={(q) => {
+          onChange({ q: q || undefined });
+        }}
         filtersOpen={controls.filtersOpen}
         onToggleFilters={controls.handleToggleFilters}
         filterCount={activeCount}
@@ -80,8 +86,8 @@ export function IssueListSection({
       />
       {controls.filtersOpen ? (
         <FiltersPanel
-          filters={controls.filters}
-          onChange={controls.handleFiltersChange}
+          filters={filters}
+          onChange={onChange}
           labels={labels.data ?? []}
           owners={owners}
           fields={fields}

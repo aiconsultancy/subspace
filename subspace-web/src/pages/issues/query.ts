@@ -2,7 +2,10 @@
  * What an issue list asks the API for: the views of a project's issues, the
  * toolbar's filters, and the queries of My issues' tabs.
  */
-import type { IssueQuery, IssueType } from "@/integrations/issues/types.ts";
+import { maxSearchLength } from "./filters.ts";
+
+import type { IssueFilters } from "./filters.ts";
+import type { IssueQuery } from "@/integrations/issues/types.ts";
 import type { MyIssuesTab } from "./my-issues-tabs.ts";
 import type { StateType } from "@/lib/format/statuses.ts";
 
@@ -37,27 +40,15 @@ export function readView(value: unknown): IssueView {
   return issueViews.find((view) => view.id === value)?.id ?? "all";
 }
 
-/** The toolbar's filters. Empty strings mean "any". */
-export interface IssueFilters {
-  readonly q: string;
-  readonly type: IssueType | "";
-  readonly hasEvidence?: boolean | undefined;
-  /** "0" to "4", or "" for any. */
-  readonly priority: string;
-  readonly assignee: "me" | "none" | "";
-  /** "me", "none" (no owner), a person's user id, or "" for anyone. */
-  readonly owner: string;
-  /** A label id, or "" for any. */
-  readonly label: string;
-}
-
+/** An explicit patch to clear every filter in one update. */
 export const noFilters: IssueFilters = {
-  q: "",
-  type: "",
-  priority: "",
-  assignee: "",
-  owner: "",
-  label: "",
+  q: undefined,
+  type: undefined,
+  hasEvidence: undefined,
+  priority: undefined,
+  assignee: undefined,
+  owner: undefined,
+  label: undefined,
 };
 
 /**
@@ -88,13 +79,10 @@ export function applicableFilters(
 ): IssueFilters {
   return {
     ...filters,
-    assignee: fields.assignee ? filters.assignee : "",
-    owner: fields.owner ? filters.owner : "",
+    assignee: fields.assignee ? filters.assignee : undefined,
+    owner: fields.owner ? filters.owner : undefined,
   };
 }
-
-/** The API's search takes up to 200 characters. */
-export const maxSearchLength = 200;
 
 /** How many filters (not the search) apply, for the Filters button's badge. */
 export function activeFilterCount(filters: IssueFilters) {
@@ -105,34 +93,35 @@ export function activeFilterCount(filters: IssueFilters) {
       filters.assignee,
       filters.owner,
       filters.label,
-    ].filter((value) => value !== "").length +
+    ].filter((value) => value !== undefined).length +
     Number(filters.hasEvidence !== undefined)
   );
 }
 
 /** True when a search or any filter narrows the list. */
 export function isFiltered(filters: IssueFilters) {
-  return filters.q.trim() !== "" || activeFilterCount(filters) > 0;
+  return Boolean(filters.q?.trim()) || activeFilterCount(filters) > 0;
 }
 
 function filterQuery(filters: IssueFilters) {
   const query: IssueQuery = {};
-  const search = filters.q.trim().slice(0, maxSearchLength);
+  const search = filters.q?.trim().slice(0, maxSearchLength);
 
-  if (search !== "") query.q = search;
+  if (search) query.q = search;
 
-  if (filters.type !== "") query.type = filters.type;
+  if (filters.type !== undefined) query.type = filters.type;
 
   if (filters.hasEvidence !== undefined)
     query.hasEvidence = filters.hasEvidence ? "true" : "false";
 
-  if (filters.priority !== "") query.priority = [filters.priority];
+  if (filters.priority !== undefined)
+    query.priority = [String(filters.priority)];
 
-  if (filters.assignee !== "") query.assignee = [filters.assignee];
+  if (filters.assignee !== undefined) query.assignee = [filters.assignee];
 
-  if (filters.owner !== "") query.owner = [filters.owner];
+  if (filters.owner !== undefined) query.owner = [filters.owner];
 
-  if (filters.label !== "") query.label = [filters.label];
+  if (filters.label !== undefined) query.label = [filters.label];
 
   return query;
 }

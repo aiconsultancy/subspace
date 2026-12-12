@@ -13,6 +13,7 @@ import { useProjectSelection } from "@/integrations/projects/selection.ts";
 import { useIssueListView } from "./use-issue-list.ts";
 import { useListLive } from "./use-list-live.ts";
 
+import type { IssueFilters } from "./filters.ts";
 import type { ListControls } from "./use-list-controls.ts";
 
 /** Everything the project issues page shows, for the URL's project and view. */
@@ -21,6 +22,7 @@ export function useProjectIssues(
     readonly project?: string | undefined;
     readonly view?: string | undefined;
   },
+  applied: IssueFilters,
   controls: ListControls,
 ) {
   const identity = useIdentity();
@@ -31,8 +33,6 @@ export function useProjectIssues(
     selection.status === "selected" ? selection.project : undefined;
 
   const workflow = useWorkflow(project?.key ?? null);
-
-  const applied = controls.filters;
 
   const list = useIssueListView(
     project ? projectIssuesQuery(project.key, view, applied) : null,
