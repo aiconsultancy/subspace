@@ -24,7 +24,7 @@ import threading
 from types import SimpleNamespace
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, Mock, patch
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs
 
@@ -482,7 +482,7 @@ class UsageGuardAnswersTests(unittest.TestCase):
                     self.assertRaisesRegex(fleet_setup.SetupError, "requires a newer Stargate"):
                 fleet_setup.setup(args)
             self.assertEqual(check.call_args.args[0]["stargate"]["ref"], "a" * 40)
-            run.assert_called_once_with("systemctl", "stop", "subspace-fleet-gateway.service", check=False)
+            run.assert_not_called()
             self.assertEqual(list(Path(root).iterdir()), [])
 
     def refused_preflight(self, *extra, saved=None):
@@ -514,7 +514,7 @@ class UsageGuardAnswersTests(unittest.TestCase):
                 self.assertRaisesRegex(fleet_setup.SetupError, "Site sessions"):
             fleet_setup.setup(args)
         preflight.assert_called_once()
-        self.assertNotIn("isolate", [str(arg) for call in run.call_args_list for arg in call.args])
+        run.assert_not_called()
         api.assert_not_called()
         # Every saved file is as it was, and nothing was added.
         self.assertEqual(inputs_snapshot(Path(root.name)), before)
@@ -623,7 +623,7 @@ class UsageGuardAnswersTests(unittest.TestCase):
                     patch.object(fleet_setup, "run") as run, \
                     self.assertRaisesRegex(fleet_setup.SetupError, "--private-network requires an API"):
                 fleet_setup.setup(args)
-            run.assert_called_once_with("systemctl", "stop", "subspace-fleet-gateway.service", check=False)
+            run.assert_not_called()
             self.assertEqual(list(Path(root).iterdir()), [])
 
     def test_the_plan_and_the_install_give_a_stargate_site_the_same_fleet_api(self):
@@ -2868,11 +2868,11 @@ class AgentDispatchSetupTests(unittest.TestCase):
         script = Path(fleet_setup.HERE) / "lockdown.sh"
         source = script.read_text()
         functions = re.findall(r"^(?:unique_list|isolation_wanted)\(\).*$", source, re.M)
-        render = re.search(r"^render_isolation\(\) \{.*?^\}$", source, re.M | re.S).group(0)
+        render = re.findall(r"^(?:metadata_rules|render_isolation)\(\) \{.*?^\}$", source, re.M | re.S)
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory) / "isolation.nft"
             program = "\n".join([
-                *functions, render,
+                *functions, *render,
                 "protected=(3000 5432 3001) uids=(0 1000) port_uids=(3000:900 3001:901 3001:902)",
                 "metadata_uids=(900) protect_metadata=true", f"render_isolation {out}",
             ])
@@ -3198,7 +3198,7 @@ class ExternalDatabaseTests(unittest.TestCase):
                 self.assertRaisesRegex(fleet_setup.SetupError, "slack-app-token"):
             fleet_setup.setup(fleet_setup.parse_args(argv))
         self.assertEqual(checks, [(True, True, "example-fleet")])
-        run.assert_called_once_with("systemctl", "stop", "subspace-fleet-gateway.service", check=False)
+        run.assert_not_called()
         api_up.assert_not_called()
         compose.assert_not_called()
 
@@ -3214,7 +3214,7 @@ class ExternalDatabaseTests(unittest.TestCase):
                 patch.object(fleet_setup, "summary", side_effect=fleet_setup.SetupError("stop here")), \
                 self.assertRaisesRegex(fleet_setup.SetupError, "stop here"):
             fleet_setup.setup(fleet_setup.parse_args(argv))
-        self.assertEqual(order[:4], ["check", "lockdown.sh", "docker.sh", ("api", True)])
+        self.assertEqual(order[:5], ["check", "lockdown.sh", "lockdown.sh", "docker.sh", ("api", True)])
 
     def test_the_dry_run_checks_the_database_read_only_and_says_what_it_found(self):
         answers, _ = self.answers("--database-url-file", self.url_file)
@@ -4072,7 +4072,7 @@ class HostedApiSetupTests(unittest.TestCase):
         self.assertEqual((fleet_setup.INPUTS / "answers.json").read_bytes(), before)
         self.assertFalse((fleet_setup.INPUTS / "fleet.json").exists())
 
-    def hosted_rerun(self, *extra, installer=None, preflight=None, order=None):
+    def hosted_rerun(self, *extra, installer=None, preflight=None, provision=None, run=None):
         """Rerun an installed hosted fleet (saved answers, a toolchain record and its enrolment token) up to the
         installer, with this run's options."""
         ref = "a" * 40
@@ -4084,7 +4084,13 @@ class HostedApiSetupTests(unittest.TestCase):
             secrets.mkdir(mode=0o700)
             (secrets / runtime.ENROLMENT_TOKEN).write_text(HostedApi.token + "\n")
             (fleet_setup.INPUTS / fleet_setup.TOOLCHAIN_RECORD).write_text(json.dumps(fleet_setup.blank_record()))
-        order = [] if order is None else order
+        order = []
+
+        def run_command(*command, **kwargs):
+            order.append(" ".join(str(part).rsplit("/", 1)[-1] for part in command[:2]))
+            if run is not None:
+                return run(*command, **kwargs)
+
         with patch.object(fleet_setup.pwd, "getpwnam"), patch.object(fleet_setup.os, "geteuid", return_value=0), \
                 patch.object(fleet_setup, "say"), \
                 patch.object(fleet_setup, "configure_decision_outcome_dms"), \
@@ -4098,9 +4104,8 @@ class HostedApiSetupTests(unittest.TestCase):
                 patch.object(fleet_setup, "preflight", side_effect=preflight or (lambda *_: order.append("check"))), \
                 patch.object(fleet_setup.private_network, "remove", side_effect=lambda **_: order.append("remove")), \
                 patch.object(fleet_setup, "api_up", side_effect=lambda *_: order.append("api")), \
-                patch.object(runtime, "provision_accounts"), \
-                patch.object(fleet_setup, "run", side_effect=lambda *command, **_: order.append(
-                    " ".join(str(part).rsplit("/", 1)[-1] for part in command[:2]))), \
+                patch.object(runtime, "provision_accounts", side_effect=provision), \
+                patch.object(fleet_setup, "run", side_effect=run_command), \
                 patch.object(fleet_setup, "installer", side_effect=installer or (lambda *_, **__: order.append(
                     "install"))), \
                 patch.object(fleet_setup, "summary", side_effect=fleet_setup.SetupError("stop here")), \
@@ -4109,7 +4114,7 @@ class HostedApiSetupTests(unittest.TestCase):
             fleet_setup.setup(fleet_setup.parse_args(["--non-interactive", "--operator", "operator", *extra]))
         return str(stopped.exception), order
 
-    def test_a_refused_hosted_rerun_changes_no_saved_file(self):
+    def test_a_refused_hosted_rerun_leaves_the_gateway_and_saved_inputs_untouched(self):
         # A rerun that gives a new enrolment token and changes the answers, refused by the installer's check: the
         # answers, the stored token and the toolchain record are as they were, byte for byte.
         self.hosted_rerun()
@@ -4120,7 +4125,7 @@ class HostedApiSetupTests(unittest.TestCase):
         refused = fleet_setup.SetupError("Site sessions: this VM does not have the address 10.20.0.6.")
         error, order = self.hosted_rerun("--api-enrolment-token-file", str(token), "--name", "Renamed Fleet",
                                          "--toolchains", "python@3.13", preflight=refused)
-        self.assertEqual((error, order), (str(refused), ["systemctl stop"]))
+        self.assertEqual((error, order), (str(refused), []))
         self.assertEqual(inputs_snapshot(fleet_setup.INPUTS), before)
 
     def test_an_edit_after_the_check_stops_the_run_before_it_is_used_or_installed(self):
@@ -4135,7 +4140,8 @@ class HostedApiSetupTests(unittest.TestCase):
             error, order = self.hosted_rerun()
         # A secret setup never reads is found just before the install.
         self.assertIn("added-by-hand changed after setup checked", error)
-        self.assertEqual(order, ["check", "remove", "lockdown.sh isolate", "systemctl stop"])
+        self.assertEqual(order, ["check", "lockdown.sh revoke-metadata", "remove", "lockdown.sh isolate",
+                                 "systemctl stop", "lockdown.sh restore-metadata"])
 
         def editing(staging):
             publish(staging)
@@ -4194,26 +4200,55 @@ class HostedApiSetupTests(unittest.TestCase):
     def test_a_hosted_run_checks_then_removes_ingress_isolates_and_installs(self):
         error, order = self.hosted_rerun()
         self.assertEqual(error, "stop here")
-        self.assertEqual(order[:4], ["check", "remove", "lockdown.sh isolate", "install"])
+        self.assertEqual(order[:5], ["check", "lockdown.sh revoke-metadata", "remove", "lockdown.sh isolate",
+                                     "install"])
         self.assertNotIn("api", order)
 
-    def test_a_cleared_gateway_grant_is_applied_before_a_later_install_failure(self):
-        self.hosted_rerun("--metadata-user", runtime.GATEWAY)
-        isolation = fleet_setup.isolation_args
-        applied = []
+    def test_a_cleared_grant_is_revoked_before_publishing_and_provisioning(self):
+        self.hosted_rerun("--metadata-user", "metadata-reader")
+        saved = fleet_setup.INPUTS / "answers.json"
+        revoke = Mock()
 
-        def rules(*args, **kwargs):
-            options = isolation(*args, **kwargs)
-            applied.append(options)
-            return options
+        def run(*command, **_):
+            self.assertEqual(command[:2], (fleet_setup.HERE / "lockdown.sh", "revoke-metadata"))
+            self.assertEqual(command[3:], ("--operator", "operator", "--protect-metadata"))
+            self.assertEqual(fleet_setup.read_json(saved)["metadataUsers"], ["metadata-reader"])
+            revoke()
 
-        fail_install = MagicMock(side_effect=fleet_setup.SetupError("service installation failed"))
-        with patch.object(fleet_setup, "isolation_args", side_effect=rules):
-            error, order = self.hosted_rerun("--metadata-user", "", installer=fail_install)
-        fail_install.assert_called_once()
+        def provision(_):
+            revoke.assert_called_once()
+            self.assertEqual(fleet_setup.read_json(saved)["metadataUsers"], [])
+            raise runtime.Invalid("Officer account already exists outside the fleet.")
+
+        error, order = self.hosted_rerun("--metadata-user", "", provision=provision, run=run)
+        self.assertIn("Officer account already exists outside the fleet", error)
+        self.assertEqual(order, ["check", "lockdown.sh revoke-metadata", "remove"])
+
+    def test_an_sdk_switch_with_a_failed_install_restores_metadata_revocations(self):
+        config_path = fleet_setup.INPUTS / "fleet.json"
+        teams = {"botClientId": "00000000-0000-4000-8000-000000000001",
+                 "tenantId": "00000000-0000-4000-8000-000000000002",
+                 "users": ["00000000-0000-4000-8000-000000000003"]}
+        fleet_setup.write_json(config_path, {"stakeholders": {"teams": teams}})
+        self.hosted_rerun()
+        config = fleet_setup.read_json(config_path)
+        config["rearAdmiral"]["harness"] = {"type": "claude-sdk"}
+        fleet_setup.write_json(config_path, config)
+        run = Mock()
+
+        def fail_install(config):
+            self.assertEqual(fleet_setup.read_json(config)["rearAdmiral"]["harness"]["type"], "claude-sdk")
+            self.assertEqual(run.call_args.args[-2:], ("--metadata-user", "ss-atlas"))
+            raise fleet_setup.SetupError("service installation failed")
+
+        error, order = self.hosted_rerun(installer=fail_install, run=run)
         self.assertEqual(error, "service installation failed")
-        self.assertEqual(applied, [["--operator", "operator", "--protect-metadata"]])
-        self.assertEqual(order, ["check", "remove", "lockdown.sh isolate", "systemctl stop"])
+        self.assertEqual(order, ["check", "lockdown.sh revoke-metadata", "remove", "lockdown.sh isolate",
+                                 "systemctl stop", "lockdown.sh restore-metadata"])
+        first, _, _, last = run.call_args_list
+        self.assertEqual(first.args[3:], ("--operator", "operator", "--protect-metadata",
+                                         "--metadata-user", "ss-atlas"))
+        self.assertEqual(first.args[2], last.args[2])
 
     def test_hosted_setup_grants_teams_metadata_to_the_shared_gateway(self):
         self.check_hosted_teams_setup("opencode", runtime.GATEWAY, "gateway")

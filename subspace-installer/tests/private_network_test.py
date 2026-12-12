@@ -217,10 +217,10 @@ class SetupTests(unittest.TestCase):
                 else:
                     self.assertEqual(receipt.read_text(), "901:902\n")
                 # Off disables the proxy, once its check has passed, before it records off or replaces isolation.
-                self.assertEqual(order[0], "remove")
+                self.assertEqual(order[:2], ["lockdown.sh revoke-metadata", "remove"])
                 self.assertIn("lockdown.sh isolate", order)
                 if warning is None:
-                    self.assertEqual(order[-2:], ["lockdown.sh applied-id", "systemctl stop"])
+                    self.assertEqual(order[-1], "lockdown.sh applied-id")
                     continue
                 self.assertEqual(order[order.index("lockdown.sh applied-id"):],
                                  ["lockdown.sh applied-id", *status, "summary", "audit.sh", "sync",
@@ -556,7 +556,7 @@ die() { echo "$*" >&2; exit 1; }
 say() { :; }
 """ + functions + r"""
 lock_state() { :; }
-install_boot_unit() { [[ $scenario != boot-unit || ! -e $state/rerun ]]; }
+install_boot_unit() { [[ $scenario != *boot-unit || ! -e $state/cutover ]]; }
 sync() { :; }
 id() {
     case $3 in operator) echo 1000 ;; ss-atlas) echo 900 ;; ss-fleet-gateway) echo 901 ;; reader) echo 902 ;; esac
@@ -569,8 +569,14 @@ systemctl() {
     touch "$state/stopped"
 }
 nft() {
+    if [[ $1 == -nn ]]; then
+        if "$kernel"; then command nft "$@"; else cat "$live"; fi
+        return
+    fi
     if [[ -e $state/rerun ]]; then
         [[ -e $state/stopped ]] || die 'Gateway must be stopped before checking or loading the rules.'
+    fi
+    if [[ -e $state/cutover ]]; then
         if [[ $1 == -c ]]; then
             cmp -s "$isolation" "$state/original" || die 'Boot policy changed before validation.'
             touch "$state/checked"
@@ -600,37 +606,80 @@ check_metadata() {
     [[ $(wc -l <<<"$rules") -eq 2 ]] || die "Expected IPv4 and IPv6 metadata rules in $1."
     matches=$(grep -cw "$2" <<<"$rules" || true)
     if [[ $3 == exempt && $matches == 2 || $3 == blocked && $matches == 0 ]]; then return; fi
-    die "Expected UID $2 to be $3 for IPv4 and IPv6 in $1."
+    die "Expected UID $2 to be $3 for IPv4 and IPv6 in $1: $rules"
 }
 options=(--operator operator --protect-metadata --metadata-user reader)
-if [[ $scenario == switch-* ]]; then
+if [[ $scenario == switch-install || $scenario == switch-boot-unit ]]; then
+    old_uid=901; old_user=ss-fleet-gateway; new=(--metadata-user ss-atlas)
+elif [[ $scenario == switch-* ]]; then
     old_uid=900; old_user=ss-atlas; new=(--metadata-user ss-fleet-gateway)
 else
     old_uid=901; old_user=ss-fleet-gateway; new=()
 fi
 isolate "${options[@]}" --metadata-user "$old_user" --operator-only-port 3001
 check_metadata "$live" "$old_uid" exempt
+if [[ $scenario == live-drift ]]; then
+    sed 's/,902//g' "$isolation" > "$state/without-reader.nft"
+    nft -f "$state/without-reader.nft"
+    check_metadata "$live" 902 blocked
+fi
 cp "$isolation" "$state/original"
 touch "$state/rerun"
 
+if [[ $scenario == clear-provision || $scenario == live-drift ||
+      $scenario == switch-install || $scenario == switch-boot-unit ]]; then
+    snapshot=$state/revocations.nft
+    update_metadata revoke "$snapshot" "${options[@]}" ${new[@]+"${new[@]}"}
+    for file in "$isolation" "$live"; do
+        check_metadata "$file" 900 blocked
+        check_metadata "$file" 901 blocked
+        if [[ $scenario == live-drift ]]; then
+            check_metadata "$file" 902 blocked
+        else
+            check_metadata "$file" 902 exempt
+        fi
+        grep -q 'dport.*3001' "$file"
+    done
+    # Provisioning can fail here, before the complete policy has granted any new access.
+    if [[ $scenario == clear-provision || $scenario == live-drift ]]; then exit 0; fi
+    cp "$isolation" "$state/original"
+fi
+
 # Run in a separate shell with errexit enabled, as the command runs on the VM.
+touch "$state/cutover"
 set +e
 (set -e; isolate "${options[@]}" ${new[@]+"${new[@]}"} --operator-only-port 3000)
 result=$?
 set -e
-[[ $result != 0 && -e $state/stopped ]] || die 'Expected a failed install with the gateway stopped.'
+if [[ $scenario == switch-install || $scenario == switch-boot-unit ]]; then
+    if [[ $scenario == switch-install ]]; then
+        [[ $result == 0 ]] || die 'The policy must apply before the fleet installer fails.'
+    else
+        [[ $result != 0 ]] || die 'Expected boot-unit setup to fail.'
+    fi
+    check_metadata "$isolation" 900 exempt
+    check_metadata "$live" 900 exempt
+    rm "$state/cutover"
+    update_metadata restore "$snapshot"
+else
+    [[ $result != 0 && -e $state/stopped ]] || die 'Expected a failed install with the gateway stopped.'
+fi
+if [[ $scenario == switch-load ]]; then
+    [[ -e $state/rejected ]] || die 'Expected the new live load to be rejected.'
+fi
 for file in "$isolation" "$live"; do
     check_metadata "$file" 900 blocked
     check_metadata "$file" 901 blocked
     check_metadata "$file" 902 exempt
-    if [[ $scenario == switch-* ]]; then
+    if [[ $scenario == switch-load || $scenario == switch-validation ]]; then
         grep -q 'dport.*3001' "$file"
     else
         grep -q 'dport.*3000' "$file"
     fi
 done
 """
-        for scenario in ("switch-load", "switch-validation", "boot-unit"):
+        for scenario in ("switch-load", "switch-validation", "boot-unit", "clear-provision", "switch-install",
+                         "switch-boot-unit", "live-drift"):
             with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as root:
                 command = ["bash", "-eu", "-c", program, "bash", root, str(kernel).lower(), scenario]
                 if kernel:

@@ -4126,16 +4126,25 @@ def staged_configure(args):
         try:
             staging = setup_inputs.Staging(live, INPUTS, publishing=not args.dry_run)
             return configure(args, None if args.dry_run else staging)
-        except BaseException:
-            if not args.dry_run:
-                # This also covers failures after the fleet installer has started the services.
-                try:
-                    run("systemctl", "stop", runtime.PREFIX + "gateway.service", check=False)
-                except OSError as error:
-                    say(f"could not stop the gateway after setup failed: {error}")
-            raise
         finally:
             INPUTS, GUARD = live, None
+
+
+@contextlib.contextmanager
+def gateway_cutover(revocations=None):
+    try:
+        yield
+    except BaseException:
+        try:
+            run("systemctl", "stop", runtime.PREFIX + "gateway.service", check=False)
+        except OSError as error:
+            say(f"could not stop the gateway after cutover failed: {error}")
+        if revocations is not None:
+            try:
+                run(HERE / "lockdown.sh", "restore-metadata", revocations)
+            except (OSError, SetupError) as error:
+                say(f"could not restore the metadata revocations: {error}")
+        raise
 
 
 def save_answers_keeping_ingress(answers, saved):
@@ -4335,7 +4344,13 @@ def configure(args, staging):
     # private ingress down, changed the firewall or the API or, with --migrate, migrated it.
     preflight(planned_config, planned_private)
     local_signing = local_signed_api(planned_config)
-    # Key Vault first: if its writes or the publish fail, the next run reads the values back from it.
+    revocations = staging.scratch.parent / "metadata-revocations.nft"
+    metadata = ["--operator", answers["operator"], "--protect-metadata"]
+    for user in metadata_users(answers, teams_user, existing_only=True):
+        metadata += ["--metadata-user", user]
+    with gateway_cutover():
+        run(HERE / "lockdown.sh", "revoke-metadata", revocations, *metadata)
+    # Write Key Vault before publishing: if either fails, the next run reads the values back from it.
     secret_store.flush()
     # The run's inputs become the fleet's: its saved answers, any enrolment token, generated secrets and
     # certificates. From here every path is the live inputs' (the planned inputs name the copy's).
@@ -4359,90 +4374,91 @@ def configure(args, staging):
     except runtime.Invalid as error:
         raise SetupError(str(error)) from None
     isolation = isolation_args(answers, fleet, api_access(answers, local_signing), ingress, teams_user=teams_user)
-    run(HERE / "lockdown.sh", "isolate", *isolation)
+    with gateway_cutover(revocations):
+        run(HERE / "lockdown.sh", "isolate", *isolation)
 
-    irc_ref = irc_source() if local_irc else None
-    # The API and PostgreSQL come first. On a single host, Ergo keeps its history in the
-    # same PostgreSQL (a second database), so the fleet installer runs once with both.
-    api_block, token, history = None, "", None
-    if answers["api"]:
-        run(HERE / "docker.sh")
-        dev_auth = api_up(answers, secret_store, args.migrate)
-        if local_irc and not external_database(answers):
-            history = history_database(secret_store, managed_agentsview(answers))
-        elif local_irc:
-            say("Ergo keeps IRC history in its own SQLite file on this VM, not in the existing PostgreSQL")
-        if dev_auth:
-            # The first sign-in to an organisation becomes its administrator, so sign the admin in first.
-            token = api_token(answers)
-            if external_database(answers):
-                existing_administrator(answers, token)
-            # An existing database may already hold an officer's name: stop before anything is registered.
-            require_names(local_name_problems(answers, members, token))
-            # Only --initiative on this run adopts an initiative, and only one that exists: checked before any
-            # tracker record changes.
-            adopt = bool(args.initiative)
-            if adopt and not initiative_row(token, answers["initiativeId"]):
-                unknown_initiative(answers, saved)
-            if answers["demo"] and not answers.get("localDemo"):
-                seed_demo(answers)
-            initiative = fleet_initiative(token, answers["name"], answers["slug"], answers.get("initiativeId"),
-                                          adopt=adopt, hint=", or setup with --initiative "
-                                          f"{answers.get('initiativeId')}; to have setup find or create one by the "
-                                          "fleet's name instead, pass --initiative ''")
-            if initiative:
-                answers.update(initiativeId=initiative)
-                save_answers(answers)
-            api_block = local_api_block(answers, [initiative] if initiative else [], agent_listener_enabled())
-            # Register the fleet, its channels, ships and officers now: agent dispatch signs in as the rear
-            # admiral's agent record. The installer's 'fleetctl register' sends the same records again, and
-            # assigns the initiative when it belongs to no fleet; setup adds this fleet to an explicitly chosen initiative.
-            # The records are validated as the fleet is installed, signed access included (fleetCheckout needs it);
-            # the administrator's token stays this call's own credential.
-            if local_signing:
-                api_block["enrolment"] = True
-            records = register_own(token, *inputs(irc_ref, api_block, stargate_api, token, history))
-            if initiative and (adopt or api_block.get("enrolment")):
-                adopt_initiative(token, answers["slug"], initiative, adopt=adopt)
-            if api_block.get("enrolment"):
-                # Refresh the short-lived grant when installing. Existing keys stay valid and use none.
-                grant = api_call(token, "POST", f"/fleets/{answers['slug']}/enrolment-tokens",
-                                 {"expiresInSeconds": 3600, "maxUses": len(members)})["token"]
-                require(re.fullmatch(runtime.ENROLMENT_TOKEN_TEXT, grant),
-                        "The local API did not return a fleet enrolment token.")
-                store_enrolment_token(grant)
-            if answers["agentDispatch"] and not answers.get("decisionOutcomeDms"):
-                dispatch_token = rear_admiral_token(answers, records)
-        else:
-            say("the API no longer offers development sign-in, so setup leaves its fleet registration, "
-                "initiative and demo data as they are")
-            # Without development sign-in, setup writes no API settings, which dispatch needs.
-            require(not dispatch_uses_api(answers),
-                    "Agent dispatch needs the API's registration in the fleet's inputs, which setup writes only while "
-                    "the API offers development sign-in. Pass --no-agent-dispatch and --no-decision-outcome-dms, "
-                    "and configure api and agentDispatch for the fleet installer by hand (subspace-installer/README.md, "
-                    "'Agent dispatch').")
+        irc_ref = irc_source() if local_irc else None
+        # The API and PostgreSQL come first. On a single host, Ergo keeps its history in the
+        # same PostgreSQL (a second database), so the fleet installer runs once with both.
+        api_block, token, history = None, "", None
+        if answers["api"]:
+            run(HERE / "docker.sh")
+            dev_auth = api_up(answers, secret_store, args.migrate)
+            if local_irc and not external_database(answers):
+                history = history_database(secret_store, managed_agentsview(answers))
+            elif local_irc:
+                say("Ergo keeps IRC history in its own SQLite file on this VM, not in the existing PostgreSQL")
+            if dev_auth:
+                # The first sign-in to an organisation becomes its administrator, so sign the admin in first.
+                token = api_token(answers)
+                if external_database(answers):
+                    existing_administrator(answers, token)
+                # An existing database may already hold an officer's name: stop before anything is registered.
+                require_names(local_name_problems(answers, members, token))
+                # Only --initiative on this run adopts an initiative, and only one that exists: checked before any
+                # tracker record changes.
+                adopt = bool(args.initiative)
+                if adopt and not initiative_row(token, answers["initiativeId"]):
+                    unknown_initiative(answers, saved)
+                if answers["demo"] and not answers.get("localDemo"):
+                    seed_demo(answers)
+                initiative = fleet_initiative(token, answers["name"], answers["slug"], answers.get("initiativeId"),
+                                              adopt=adopt, hint=", or setup with --initiative "
+                                              f"{answers.get('initiativeId')}; to have setup find or create one by the "
+                                              "fleet's name instead, pass --initiative ''")
+                if initiative:
+                    answers.update(initiativeId=initiative)
+                    save_answers(answers)
+                api_block = local_api_block(answers, [initiative] if initiative else [], agent_listener_enabled())
+                # Register the fleet, its channels, ships and officers now: agent dispatch signs in as the rear
+                # admiral's agent record. The installer's 'fleetctl register' sends the same records again, and
+                # assigns the initiative when it belongs to no fleet; setup adds this fleet to an explicitly chosen initiative.
+                # The records are validated as the fleet is installed, signed access included (fleetCheckout needs it);
+                # the administrator's token stays this call's own credential.
+                if local_signing:
+                    api_block["enrolment"] = True
+                records = register_own(token, *inputs(irc_ref, api_block, stargate_api, token, history))
+                if initiative and (adopt or api_block.get("enrolment")):
+                    adopt_initiative(token, answers["slug"], initiative, adopt=adopt)
+                if api_block.get("enrolment"):
+                    # Refresh the short-lived grant when installing. Existing keys stay valid and use none.
+                    grant = api_call(token, "POST", f"/fleets/{answers['slug']}/enrolment-tokens",
+                                     {"expiresInSeconds": 3600, "maxUses": len(members)})["token"]
+                    require(re.fullmatch(runtime.ENROLMENT_TOKEN_TEXT, grant),
+                            "The local API did not return a fleet enrolment token.")
+                    store_enrolment_token(grant)
+                if answers["agentDispatch"] and not answers.get("decisionOutcomeDms"):
+                    dispatch_token = rear_admiral_token(answers, records)
+            else:
+                say("the API no longer offers development sign-in, so setup leaves its fleet registration, "
+                    "initiative and demo data as they are")
+                # Without development sign-in, setup writes no API settings, which dispatch needs.
+                require(not dispatch_uses_api(answers),
+                        "Agent dispatch needs the API's registration in the fleet's inputs, which setup writes only while "
+                        "the API offers development sign-in. Pass --no-agent-dispatch and --no-decision-outcome-dms, "
+                        "and configure api and agentDispatch for the fleet installer by hand (subspace-installer/README.md, "
+                        "'Agent dispatch').")
 
-    if certificates and operator:
-        # Before any officer starts, and once the API has its records: register the accounts, bind the certificates
-        # and check each sign-in.
-        check_certificates(answers, members, certificates, operator, register=True)
+        if certificates and operator:
+            # Before any officer starts, and once the API has its records: register the accounts, bind the certificates
+            # and check each sign-in.
+            check_certificates(answers, members, certificates, operator, register=True)
 
-    write_inputs(irc_ref, api_block, stargate_api, token, history)
-    # The installer installs exactly what the check accepted or setup wrote since: a copy of its inputs, verified
-    # against the guard's record as it is made. (irc-tls/ and api-irc-auth/ stay the live paths fleet.json names,
-    # which the installed fleet keeps using; setup made them, and the guard checks them again here.) From here the
-    # run reads no live installer input, so the guard ends.
-    config_path = install_copy(staging.scratch.parent / "install")
-    GUARD.verify_copy(config_path.parent, INSTALLER_INPUTS)
-    GUARD = None
-    installer(config_path)
-    # What was installed, which every later step goes by.
-    installed = read_json(config_path, {}) or {}
-    if not answers["api"]:
-        api_down()
-    if stargate_api:
-        require_installed_fleet_api(installed_stargate_source())
+        write_inputs(irc_ref, api_block, stargate_api, token, history)
+        # The installer installs exactly what the check accepted or setup wrote since: a copy of its inputs, verified
+        # against the guard's record as it is made. (irc-tls/ and api-irc-auth/ stay the live paths fleet.json names,
+        # which the installed fleet keeps using; setup made them, and the guard checks them again here.) From here the
+        # run reads no live installer input, so the guard ends.
+        config_path = install_copy(staging.scratch.parent / "install")
+        GUARD.verify_copy(config_path.parent, INSTALLER_INPUTS)
+        GUARD = None
+        installer(config_path)
+        # What was installed, which every later step goes by.
+        installed = read_json(config_path, {}) or {}
+        if not answers["api"]:
+            api_down()
+        if stargate_api:
+            require_installed_fleet_api(installed_stargate_source())
     ownership_check(answers, members, installed, adopt=bool(args.initiative))
     if answers["toolchains"] == "derive":
         # The repositories are cloned now. Nothing proposed is installed until the person confirms it, and nothing
@@ -4619,18 +4635,21 @@ def teams_metadata_user(answers, fleet):
     return user
 
 
-def metadata_users(answers, teams_user):
+def metadata_users(answers, teams_user, *, existing_only=False):
     """Users besides root and the operator that may reach the cloud metadata service."""
     users = [user for user in answers.get("metadataUsers", []) if user != teams_user]
     if teams_user:
         users.append(teams_user)
-    users = list(dict.fromkeys(users))
-    for user in users:
+    existing = []
+    for user in dict.fromkeys(users):
         try:
             pwd.getpwnam(user)
         except KeyError:
-            raise SetupError(f"The metadata user {user} does not exist on this VM.") from None
-    return users
+            if not existing_only:
+                raise SetupError(f"The metadata user {user} does not exist on this VM.") from None
+        else:
+            existing.append(user)
+    return existing
 
 
 # Rename ----------------------------------------------------------------------

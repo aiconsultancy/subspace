@@ -3180,14 +3180,15 @@ Subspace API's port from every account but root, the operators and named
 services. After adding or removing an `api` site, run `sudo subspace-setup`
 to update the web server's access to the API port.
 
-Guided setup provisions the officer and service accounts, then builds one
-isolation policy with all port grants and the Teams gateway's metadata grant
-when configured. It stops a running gateway if its metadata access changes,
-checks the policy with `nft -c`, saves it atomically and loads it before
-starting services. If loading fails, setup restores any previous saved
-policy with the revoked metadata grants removed. Later failures leave the
-revocations in force. Setup stops the gateway before returning an error.
-SSH confirmation applies to the inbound firewall only.
+After preflight, guided setup removes revoked metadata grants from the live
+and saved policies before publishing the answers or provisioning fleet
+accounts. It stops a running gateway before revoking that gateway's access.
+After provisioning, setup checks the complete policy with `nft -c`, saves it
+atomically and loads it before starting services. The complete policy adds
+the required port and metadata grants. If policy or service cutover fails,
+setup stops the gateway and withdraws any new metadata grants from both
+policies. A refused preflight leaves the gateway running. SSH confirmation
+applies to the inbound firewall only.
 
 ## Configuration reference
 

@@ -7,6 +7,8 @@
 # Usage:
 #   lockdown.sh isolate --operator USER [--operator USER2] [--operator-only-port PORT]...
 #                       [--port-user PORT:USER]... [--protect-metadata] [--metadata-user USER]...
+#   lockdown.sh revoke-metadata SNAPSHOT --operator USER --protect-metadata [--metadata-user USER]...
+#   lockdown.sh restore-metadata SNAPSHOT
 #   lockdown.sh apply   --operator USER [--operator USER2] [--ssh-from CIDR]...
 #                       [--tailscale | --cloudflare] [--ssh-port PORT]... [--allow-port PORT]...
 #                       [--private-ingress INTERFACE,ADDRESS,CLIENT-CIDR[,PORT,PORT]]
@@ -152,11 +154,11 @@ isolation_wanted() { "$protect_metadata" || (( ${#protected[@]} )); }
 metadata_access() {
     # Report whether each address family is blocked for this UID.
     awk -v uid="$2" '
-        $1 ~ /^ip6?$/ && $2 == "daddr" && / meta skuid != / && $NF == "reject" {
+        $1 ~ /^ip6?$/ && $2 == "daddr" && / skuid != .* reject( with |$)/ {
             family = $1
             access[family] = "blocked"
-            sub(/^.* meta skuid != /, "")
-            sub(/ reject$/, "")
+            sub(/^.* skuid != /, "")
+            sub(/ reject.*$/, "")
             count = split($0, parts, /[{},[:space:]]+/)
             for (i = 1; i <= count; i++)
                 if (parts[i] == uid) access[family] = "open"
@@ -176,6 +178,11 @@ running_service_uid() {
     [[ $pid =~ ^[1-9][0-9]*$ ]] || return 0
     # nft matches the filesystem UID recorded on the process's sockets.
     awk '/^Uid:/ { print $5; found=1 } END { exit !found }' "/proc/$pid/status"
+}
+
+metadata_rules() {
+    printf '        ip daddr 169.254.169.254 meta skuid != { %s } reject\n' "$1"
+    printf '        ip6 daddr fd00:ec2::254 meta skuid != { %s } reject\n' "$1"
 }
 
 render_isolation() {
@@ -199,10 +206,7 @@ render_isolation() {
                 "$(unique_list "${protected[@]}")" "$(unique_list "${uids[@]}")"
         fi
         if "$protect_metadata"; then
-            printf '        ip daddr 169.254.169.254 meta skuid != { %s } reject\n' \
-                "$(unique_list "${uids[@]}" ${metadata_uids[@]+"${metadata_uids[@]}"})"
-            printf '        ip6 daddr fd00:ec2::254 meta skuid != { %s } reject\n' \
-                "$(unique_list "${uids[@]}" ${metadata_uids[@]+"${metadata_uids[@]}"})"
+            metadata_rules "$(unique_list "${uids[@]}" ${metadata_uids[@]+"${metadata_uids[@]}"})"
         fi
         printf '    }\n'
         printf '}\n'
@@ -409,49 +413,98 @@ UNIT
         systemctl daemon-reload && systemctl enable --quiet subspace-lockdown.service
 }
 
-stop_gateway_for_metadata_change() {
-    local staged=$1 uid before=$'open\nopen' after
+stop_gateway_for_metadata_revocation() {
+    local staged=$1 current=${2:-$isolation} uid before=$'open\nopen' after
     # Stop an indeterminate running gateway as well.
     if uid=$(running_service_uid); then
         [[ -n $uid ]] || return 0
-        if [[ -f $isolation ]]; then before=$(metadata_access "$isolation" "$uid") || return 1; fi
+        if [[ -f $current ]]; then before=$(metadata_access "$current" "$uid") || return 1; fi
         after=$(metadata_access "$staged" "$uid") || return 1
-        [[ $before != "$after" ]] || return 0
+        [[ $before == open* && $after == blocked* || $before == *open && $after == *blocked ]] || return 0
     fi
     systemctl stop "$gateway_unit"
 }
 
-save_isolation_fallback() {
-    # Keep the previous policy, with any revoked metadata UIDs removed from both address families.
-    if ! "$protect_metadata"; then
-        cp -- "$isolation" "$1"
-        return
-    fi
-    awk -v allowed="$(unique_list "${uids[@]}" ${metadata_uids[@]+"${metadata_uids[@]}"})" '
-        BEGIN {
-            n = split(allowed, ids, ",")
-            for (i = 1; i <= n; i++) keep[ids[i]] = 1
+restrict_metadata() {
+    # Copy the current policy, intersecting each metadata allow-list with the ceiling in $1.
+    SUBSPACE_MISSING_METADATA_RULES=${4:-} awk '
+        BEGIN { split(ENVIRON["SUBSPACE_MISSING_METADATA_RULES"], missing, "\n") }
+        function uids(line, ids) {
+            sub(/^.* skuid != /, "", line)
+            sub(/ reject.*$/, "", line)
+            gsub(/[{}[:space:]]/, "", line)
+            return split(line, ids, ",")
         }
-        $1 ~ /^ip6?$/ && $2 == "daddr" && / meta skuid != \{ .* \} reject$/ {
-            match($0, /\{ .* \}/)
-            n = split(substr($0, RSTART + 2, RLENGTH - 4), ids, ",")
-            list = ""
-            for (i = 1; i <= n; i++) {
-                id = ids[i]
-                gsub(/[[:space:]]/, "", id)
-                if (id in keep) list = list (list == "" ? "" : ",") id
+        $1 ~ /^ip6?$/ && $2 == "daddr" && / skuid != .* reject( with |$)/ {
+            family = $1
+            n = uids($0, ids)
+            if (FILENAME == ARGV[1]) {
+                limited[family] = 1
+                for (i = 1; i <= n; i++) keep[family, ids[i]] = 1
+            } else {
+                found[family] = 1
+                if (limited[family]) {
+                    list = ""
+                    for (i = 1; i <= n; i++)
+                        if ((family, ids[i]) in keep) list = list (list == "" ? "" : ",") ids[i]
+                    sub(/\{ .* \}/, "{ " list " }")
+                }
             }
-            if (n != split(list, ids, ",")) sub(/\{ .* \}/, "{ " list " }")
+        }
+        FILENAME == ARGV[1] { next }
+        /^    \}$/ && 1 in missing {
+            if (!found["ip"]) print missing[1]
+            if (!found["ip6"]) print missing[2]
         }
         { print }
-    ' "$isolation" > "$1"
+    ' "$1" "$2" > "$3"
 }
+
+update_metadata() (
+    # Keep the current port policy, including any restrictions installed during cutover.
+    local action=$1 snapshot=$2 staging stopped=true
+    shift 2
+    ensure_nft
+    install -d -m 0700 "$state"
+    staging=$(mktemp -d "$state/metadata.XXXXXX")
+    trap 'rm -rf -- "$staging"' EXIT
+    lock_state
+    if [[ $action == revoke ]]; then
+        parse "$@"
+        if [[ -f $isolation ]] && grep -q '^    chain output {' "$isolation"; then
+            render_isolation "$staging/allowed.nft"
+            restrict_metadata "$staging/allowed.nft" "$isolation" "$staging/isolation.nft" "$(metadata_rules 0)"
+        else
+            # With no saved allow-list, start with root access only.
+            uids=(0) metadata_uids=()
+            render_isolation "$staging/isolation.nft"
+        fi
+    else
+        restrict_metadata "$snapshot" "$isolation" "$staging/isolation.nft"
+    fi
+    # A saved exemption may already be absent from the kernel, for example after a failed live load.
+    if nft -nn list chain inet subspace_isolation output > "$staging/live.nft" 2>/dev/null; then
+        restrict_metadata "$staging/live.nft" "$staging/isolation.nft" "$staging/limited.nft"
+        mv -f -- "$staging/limited.nft" "$staging/isolation.nft"
+    fi
+    if [[ $action == revoke ]]; then
+        cp -- "$staging/isolation.nft" "$snapshot"
+    fi
+    stop_gateway_for_metadata_revocation "$staging/isolation.nft" "$staging/live.nft" || stopped=false
+    mv -f -- "$staging/isolation.nft" "$isolation"
+    sync
+    nft -f "$isolation" || die 'Could not load the metadata revocations.'
+    "$stopped" || die 'Could not stop the gateway before revoking metadata access.'
+    if [[ $action == revoke ]]; then
+        install_boot_unit || die 'Could not install the boot unit.'
+    fi
+)
 
 load_isolation() {
     # The caller holds the state lock through the live and boot policy update.
     local staged=$1 previous=$1.previous
-    if [[ -f $isolation ]]; then save_isolation_fallback "$previous"; fi
-    if ! stop_gateway_for_metadata_change "$staged" || ! nft -c -f "$staged"; then
+    if [[ -f $isolation ]]; then restrict_metadata "$staged" "$isolation" "$previous"; fi
+    if ! stop_gateway_for_metadata_revocation "$staged" || ! nft -c -f "$staged"; then
         if [[ -f $previous ]] && ! cmp -s -- "$previous" "$isolation"; then
             mv -f -- "$previous" "$isolation"
             nft -f "$isolation" || die 'Could not load the metadata revocations.'
@@ -474,9 +527,13 @@ load_isolation() {
     sync
 }
 
+ensure_nft() {
+    command -v nft >/dev/null || { apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends nftables; }
+}
+
 isolate() (
     local staging
-    command -v nft >/dev/null || { apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends nftables; }
+    ensure_nft
     parse "$@"
     install -d -m 0700 "$state"
     staging=$(mktemp -d "$state/isolate.XXXXXX")
@@ -675,6 +732,8 @@ status() {
 
 case ${1:-} in
     isolate) shift; isolate "$@" ;;
+    revoke-metadata) shift; update_metadata revoke "$@" ;;
+    restore-metadata) shift; update_metadata restore "$@" ;;
     apply) shift; apply "$@" ;;
     confirm) confirm "${2:-}" ;;
     rollback) rollback "${2:-}" ;;
