@@ -82,7 +82,8 @@ async function fixture(t) {
     async run(args, options = {}) {
       try {
         const output = await runFile(process.execPath, [SCRIPT, ...args], {
-          cwd: home, timeout: 30_000, ...options, env: { ...env, ...options.env },
+          // A silent IRC server alone takes 20 seconds to time out, before allowing for process startup.
+          cwd: home, timeout: 60_000, ...options, env: { ...env, ...options.env },
         });
         return { ...output, code: 0 };
       } catch (error) {
