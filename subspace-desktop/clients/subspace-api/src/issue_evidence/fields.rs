@@ -5,7 +5,7 @@ const NOTE_LENGTH: usize = 10_000;
 const URL_LENGTH: usize = 2048;
 const SHA_LENGTH: std::ops::RangeInclusive<usize> = 7..=64;
 
-#[derive(Serialize)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IssueEvidenceFields {
     title: String,

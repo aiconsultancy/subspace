@@ -112,10 +112,10 @@ impl Issues {
         };
         let mut retry = Vec::new();
         let mut dismiss = Vec::new();
-        for (entry, id, file) in self.issue_evidence.writes.uploads.stopped(&key.issue) {
+        for (entry, id, file, retryable) in self.issue_evidence.writes.uploads.stopped(&key.issue) {
             if let Some(entry) = self.issue_evidence_entry(entry) {
                 let option = PaletteOption::new(id.to_string(), file.to_owned());
-                if self.can_edit_issue_evidence(entry) {
+                if retryable && self.can_edit_issue_evidence(entry) {
                     retry.push(option.clone());
                 }
                 dismiss.push(option);
