@@ -164,7 +164,7 @@ pids+=("$!")
 # is read-only to it, and proxy.json holds only the management key's bcrypt form.
 panel_static=$(sed -n 's/^Environment="MANAGEMENT_STATIC_PATH=\(.*\)"$/\1/p' /etc/systemd/system/subspace-fleet-proxy.service)
 test "$panel_static" = "$state/proxy/static"
-management_key=$(jq -er '.tokens["proxy-management-key"]' "$etc/extra-secrets.json")
+management_key=$(jq -er '.proxyManagement.pending.key' "$etc/extra-secrets.json")
 if grep -Fq "$management_key" "$etc/proxy.json"; then exit 1; fi
 jq -er '.management["secret-key"] | test("^\\$2a\\$10\\$")' "$etc/proxy.json" >/dev/null
 run_as proxy ss-fleet-proxy env "MANAGEMENT_STATIC_PATH=$panel_static" "$app/bin/cli-proxy-api" --local-model \

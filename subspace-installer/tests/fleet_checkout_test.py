@@ -155,8 +155,10 @@ class FleetCheckoutTests(unittest.TestCase):
             token = root / "gateway/data/api-token"
             token.parent.mkdir(parents=True)
             token.write_text("fixture")
-            for name in ("engine-example-admiral.json", "extra-secrets.json"):
-                (root / name).write_text("{}")
+            (root / "engine-example-admiral.json").write_text("{}")
+            (root / "extra-secrets.json").write_text(json.dumps({
+                "proxyManagement": {"applied": {"mode": "direct", "key": None}},
+            }))
             lookup = SimpleNamespace(returncode=0, stdout=json.dumps({"repositories": ["example/site"]}))
             with (patch.multiple(runtime, APP=root, ETC=root, STATE=root),
                   patch.object(runtime, "validate", validate), patch.object(runtime, "write", write),

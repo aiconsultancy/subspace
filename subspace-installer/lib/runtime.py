@@ -1542,20 +1542,6 @@ def quota_proxy(cfg, home):
             "managementKeyFile": str(home / QUOTA_MANAGEMENT_KEY)}
 
 
-def quota_key_hash(key):
-    return hashlib.sha256(key.encode("ascii")).hexdigest()
-
-
-def exposed_proxy_keys(extra):
-    if "exposedProxyManagementKeys" in extra:
-        return set(extra["exposedProxyManagementKeys"])
-    # Older records cannot establish whether the installed key reached a home.
-    exposed = set(extra.get("retiredProxyManagementKeys", []))
-    if key := extra.get("tokens", {}).get("proxy-management-key"):
-        exposed.add(quota_key_hash(key))
-    return exposed
-
-
 def usage_guard_settings(cfg, home, collector_uid=None):
     rear, *captains = cfg["members"]
     source = ({"proxy": quota_proxy(cfg, home)} if collector_uid is None else
@@ -2121,16 +2107,8 @@ def extra_snapshot(cfg, directory, previous, prune):
     for name in SLACK_TOKEN_FILES:
         configured = [slack_tokens[agent][name] for agent in slack_members(cfg)]
         require(len(set(configured)) == len(configured), f"Each Slack bot needs its own {name}: two officers share one.")
-    previous_key = previous.get("tokens", {}).get("proxy-management-key")
-    if previous.get("proxyManagementKeyState") == "pending":
-        tokens["proxy-management-key"] = previous_key
-    elif ("proxy-management-key",) in files:
-        key = pattern(files["proxy-management-key",].decode("ascii").strip(), r"[a-zA-Z0-9_=-]{20,256}", "proxy management key")
-        if key == previous_key or quota_key_hash(key) not in exposed_proxy_keys(previous):
-            tokens["proxy-management-key"] = key
-        elif previous_key:
-            # A secrets directory can still contain the key from before the snapshot upgrade.
-            tokens["proxy-management-key"] = previous_key
+    if ("proxy-management-key",) in files:
+        tokens["proxy-management-key"] = pattern(files["proxy-management-key",].decode("ascii").strip(), r"[a-zA-Z0-9_=-]{20,256}", "proxy management key")
     if enrolled(cfg):
         if (ENROLMENT_TOKEN,) in files:
             try:
@@ -4114,9 +4092,6 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
         print("Fleet checkout waits for the current installer changes to be applied.")
         return
     extra = read_json(ETC / "extra-secrets.json", private=True)
-    if extra.get("proxyManagementKeyState") == "pending":
-        print("Fleet checkout waits for the installer to finish the proxy key rotation.")
-        return
     previous = progress["previous"]
     saved = progress["staged"]
     sources = ETC / "repository-sources.json"
@@ -4217,7 +4192,7 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
     def activate(rows, restart=True, recovering=False):
         nonlocal restart_attempted
         candidate = validate(config, secrets_snapshot, check_files=False, checkout_rows=rows)
-        render(candidate, extra)
+        render(candidate, extra, proxy_management=applied_proxy_management(candidate, extra))
         run(APP / "lib/runtime.py", "check")
         if not restart:
             return
@@ -4257,7 +4232,8 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
             activate(previous, recovering=True)
             write(registry, json_text(previous), durable=True)
             write(rejected, json_text(progress["signature"]), pending=False, durable=True)
-            dirty.unlink(missing_ok=True)
+            if not extra.get("proxyManagement", {}).get("pending"):
+                dirty.unlink(missing_ok=True)
             receipt.unlink()
         return
 
@@ -4537,7 +4513,7 @@ def allocate_ports(cfg):
     return ports
 
 
-def stakeholder_settings(cfg, tokens, backend, user, data, environment):
+def stakeholder_settings(cfg, tokens, backend, user, data, environment, *, quota_watch=True):
     integrations = cfg["integrations"]
     settings, writable = {}, []
     if slack := integrations["slack"]:
@@ -4559,7 +4535,7 @@ def stakeholder_settings(cfg, tokens, backend, user, data, environment):
         if hosts := teams.get("attachmentFileHosts"):
             settings["teams"][0]["attachmentFileHosts"] = hosts
     usage = integrations["usage"]
-    if "reportChannel" in usage:
+    if quota_watch and "reportChannel" in usage:
         settings["quotaWatch"] = {
             "proxy": quota_proxy(cfg, data.parent),
             "stateFile": str(data / "quota.json"), "providers": usage["providers"],
@@ -4748,49 +4724,58 @@ IPAddressAllow=localhost
     return [service_unit, socket_unit]
 
 
-def install_render(cfg, extra, prune, *, activate):
-    """Save installer credentials before rendering and keep any replacement until activation."""
+def direct_proxy_management(cfg, extra):
+    key = extra.get("tokens", {}).get("proxy-management-key") if management_key_wanted(cfg) else None
+    return {"mode": "direct", "key": key}
+
+
+def applied_proxy_management(cfg, extra):
+    if record := extra.get("proxyManagement"):
+        return record["applied"]
+    # A legacy cache supplies a direct key only.
+    return direct_proxy_management(cfg, extra)
+
+
+def install_render(cfg, extra, prune):
+    """Record the mode and its key together before rendering either one."""
     cache = ETC / "extra-secrets.json"
     previous = read_json(cache, private=True) if cache.exists() else {}
-    name = "proxy-management-key"
-    previous_key = previous.get("tokens", {}).get(name)
-    state = previous.get("proxyManagementKeyState")
-    exposed = exposed_proxy_keys(previous)
-    collect = collects_usage(cfg)
-    extra = {**extra, "tokens": extra["tokens"].copy(), "exposedProxyManagementKeys": sorted(exposed)}
-    for field in ("proxyManagementKeyState", "retiredProxyManagementKeys"):
-        extra.pop(field, None)
-    if state == "pending":
-        require(activate, "Run the installer with systemd activation to finish the pending proxy key rotation.")
-        extra["tokens"][name] = previous_key
-    key = extra["tokens"].get(name)
-    if activate and collect:
-        if quota_key_hash(key) in exposed:
-            key = extra["tokens"][name] = secrets.token_hex(32)
-        state = "pending" if state == "pending" or (previous_key and key != previous_key) else "snapshot"
-    elif state != "pending" and (not collect or key != previous_key):
-        state = None
-    if state:
-        extra["proxyManagementKeyState"] = state
-    if state == "pending":
+    applied = applied_proxy_management(cfg, previous)
+    pending = previous.get("proxyManagement", {}).get("pending")
+    if collects_usage(cfg):
+        key = next((pair["key"] for pair in (pending, applied)
+                    if pair and pair["mode"] == "snapshot" and not pair.get("published")), None)
+        prepared = {"mode": "snapshot", "key": key or secrets.token_hex(32)}
+    else:
+        prepared = direct_proxy_management(cfg, extra)
+        # A pending snapshot is discarded here. Remember exposure only if the applied snapshot still holds the key.
+        if (applied["mode"] == "snapshot" and prepared["key"] == applied["key"]
+                and (cfg["usageGuard"]["enabled"] or "reportChannel" in cfg["integrations"]["usage"])):
+            applied = {**applied, "published": True}
+    if prepared != applied or (pending and pending != applied):
         # A retry must restart CLIProxyAPI even when all rendered files already match.
         (STATE / "pending").touch()
-    write(cache, json_text(extra), durable=True)
+    # Keep the operator's direct-mode credentials in tokens, independent of the selected snapshot key.
+    extra = {**extra, "proxyManagement": {"applied": applied, "pending": prepared}}
+    write(cache, json_text(extra), pending=False, durable=True)
     render(cfg, extra, prune)
 
 
-def finish_proxy_key_rotation():
+def finish_proxy_management():
     cache = ETC / "extra-secrets.json"
     extra = read_json(cache, private=True)
-    if extra.get("proxyManagementKeyState") == "pending":
-        if (ETC / "usage-collector.json").exists():
-            extra["proxyManagementKeyState"] = "snapshot"
-        else:
-            del extra["proxyManagementKeyState"]
+    if pending := extra.get("proxyManagement", {}).get("pending"):
+        extra["proxyManagement"] = {"applied": pending}
         write(cache, json_text(extra), pending=False, durable=True)
 
 
-def render(cfg, extra, prune=False):
+def render(cfg, extra, prune=False, *, proxy_management=None):
+    if proxy_management is None:
+        proxy_management = extra.get("proxyManagement", {}).get("pending") or applied_proxy_management(cfg, extra)
+    require(not proxy_management.get("published"),
+            "Run the installer to replace the published snapshot management key.")
+    management_key = proxy_management["key"]
+    collect_usage = proxy_management["mode"] == "snapshot"
     check_crew_ids(cfg)
     slug_path = STATE / "slug"
     if slug_path.exists():
@@ -4804,14 +4789,15 @@ def render(cfg, extra, prune=False):
     # Record each captain's root before its checkouts are cloned, so a later run keeps it (captain_roots).
     write(ETC / "session-roots.json",
           json_text({**recorded_roots(), **{agent_id: root["mode"] for agent_id, root in roots.items()}}))
-    guard_enabled = cfg["usageGuard"]["enabled"]
-    collect_usage = collects_usage(cfg)
+    guard_enabled = cfg["usageGuard"]["enabled"] and management_key is not None
     tokens = {**extra["tokens"], **extra.get("slack", {}).get(cfg["members"][0]["id"], {})}
-    if not management_key_wanted(cfg):
+    if management_key is None:
         tokens.pop("proxy-management-key", None)
+    else:
+        tokens["proxy-management-key"] = management_key
     units = [render_proxy(cfg, tokens)]
     collector_uid = pwd.getpwnam(PROXY).pw_uid if collect_usage else None
-    units.extend(usage_collector_units(cfg, tokens["proxy-management-key"] if collect_usage else None))
+    units.extend(usage_collector_units(cfg, management_key if collect_usage else None))
     units.extend(repository_refresh_units(cfg))
     # Every officer's memory and task limits, sized from this VM's memory and the fleet (lib/memory.py).
     limits = memory_plan(cfg)["limits"]
@@ -4982,17 +4968,14 @@ def render(cfg, extra, prune=False):
             # Slack and Teams keep their own sessions; a pinned root has one chat owner, the rear admiral's IRC.
             stakeholder_backend = {key: value for key, value in registrations[rear["id"]]["backend"].items()
                                    if key != "sessionID"}
-            integrations, paths = stakeholder_settings(cfg, tokens, stakeholder_backend, user, data, environment)
+            integrations, paths = stakeholder_settings(cfg, tokens, stakeholder_backend, user, data, environment,
+                                                       quota_watch=not collect_usage and management_key is not None)
             settings.update(integrations)
             writable.extend(paths)
             if not collect_usage and (guard_enabled or "quotaWatch" in settings):
-                key = tokens["proxy-management-key"]
-                exposed = exposed_proxy_keys(extra) | {quota_key_hash(key)}
-                key_state = {**extra, "exposedProxyManagementKeys": sorted(exposed)}
-                write(ETC / "extra-secrets.json", json_text(key_state), pending=False, durable=True)
                 subprocess.run(
                     ["runuser", "-u", user, "--", str(APP / "lib/runtime.py"), "gateway-key"],
-                    input=key, text=True, check=True,
+                    input=management_key, text=True, check=True,
                 )
             if guard_enabled:
                 directory(usage_guard_file().parent, 0o755, user)
@@ -5293,8 +5276,8 @@ def compose(args):
 
 def main(args):
     verb, *tail = args
-    if verb == "finish-proxy-key-rotation":
-        finish_proxy_key_rotation()
+    if verb == "finish-proxy-management":
+        finish_proxy_management()
         return
     if verb == "usage-guard-summary":
         config = read_json(ETC / "fleet.json", private=True)
@@ -5302,7 +5285,7 @@ def main(args):
         print(usage_guard_line(configured["usageGuard"], configured["members"][0]))
         return
     # install.sh --dry-run --no-systemd: the plan says what a run that leaves systemd and swap alone would do.
-    managed = not (verb in {"plan", "install-render"} and tail[-1:] == ["no-systemd"])
+    managed = not (verb == "plan" and tail[-1:] == ["no-systemd"])
     if not managed:
         tail = tail[:-1]
     if verb in {"prepare", "plan", "render", "install-render"}:
@@ -5339,12 +5322,9 @@ def main(args):
                 if root["notice"]:
                     print(root["notice"])
             if verb == "install-render":
-                install_render(cfg, read_json(tail[2], private=True), prune, activate=managed)
+                install_render(cfg, read_json(tail[2], private=True), prune)
             else:
-                extra = read_json(cache, private=True)
-                require(extra.get("proxyManagementKeyState") != "pending",
-                        "Run the installer to finish the pending proxy key rotation.")
-                render(cfg, extra, prune)
+                render(cfg, read_json(cache, private=True), prune)
             return
         directory = Path(tail[-2]) if tail[-2] else None
         previous = read_json(cache, private=True) if os.access(cache, os.R_OK) else {}
