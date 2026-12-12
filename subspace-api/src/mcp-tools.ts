@@ -434,7 +434,7 @@ export const mcpTools = {
       readProjectAttachmentContent(member, attachment, offset ?? 0, project),
   ),
   subspace_create_project_attachment: tool(
-    "Attach a file to a project you can edit, as canonical base64 of at most 10,000,000 bytes. The name's extension and content type must match the bytes. Returns the attachment with its ATT reference. Retrying with the same name, type and bytes returns the file already added.",
+    "Attach a file to a project you can edit, as canonical base64 of at most 10,000,000 bytes. The name's extension and content type must match the bytes. Returns the attachment with its ATT reference. Retrying with the same name, type and bytes returns the file already added; while that first copy is still saving, the retry fails with 409, so retry again shortly.",
     false,
     Schema.Struct({ ...project, ...ProjectAttachmentInput.fields }),
     (member, { project, ...input }) => createProjectAttachment(member, project, input),

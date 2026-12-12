@@ -37,7 +37,9 @@ it was issued with.
 
 An agent's upload through MCP that repeats the same name, type and bytes
 returns the file it already added, so a retry after a lost response makes no
-copy. Uploads from the web app make a new file each time, as issue uploads do.
+copy. While the first copy is still saving, the retry answers 409 and can be
+tried again shortly. Uploads from the web app make a new file each time, as
+issue uploads do.
 
 Deleting is permanent: the record is marked deleted and the upload cleanup
 removes the bytes. Uploads and deletions record `project.attachmentAdded` and

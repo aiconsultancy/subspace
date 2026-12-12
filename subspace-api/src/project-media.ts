@@ -196,7 +196,7 @@ function storeProjectAttachment(
   reference: string,
   file: { readonly name: string; readonly contentType: string },
   bytes: Buffer,
-  reuseOriginal: boolean,
+  { reuseOriginal }: { readonly reuseOriginal: boolean },
 ) {
   return Effect.map(
     storeReservedFile(
@@ -223,7 +223,7 @@ export const addProjectAttachmentWith = (
   file: UploadedFile,
 ) =>
   Effect.flatMap(uploadedBytes(file, issueFileTypes, maxIssueBytes), (bytes) =>
-    storeProjectAttachment(writes, member, reference, file, bytes, false),
+    storeProjectAttachment(writes, member, reference, file, bytes, { reuseOriginal: false }),
   );
 
 export const addProjectAttachment = (member: Member, reference: string, file: UploadedFile) =>
@@ -244,7 +244,9 @@ export const createProjectAttachmentWith = (
     if (bytes.length > maxIssueBytes)
       return yield* Effect.fail(problem(400, "This file type or size is not supported."));
     const file = { name: input.fileName, contentType: input.contentType };
-    return yield* storeProjectAttachment(writes, member, reference, file, bytes, true);
+    return yield* storeProjectAttachment(writes, member, reference, file, bytes, {
+      reuseOriginal: true,
+    });
   });
 
 export const createProjectAttachment = (
