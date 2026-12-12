@@ -64,8 +64,15 @@ fn content(issues: &mut Issues, window: &mut Window, cx: &mut Context<Issues>) -
             .size_full()
             .child(issue::render(issues, open, &tokens, window, cx));
         return root
-            .child(issue::panel::behind_modal(page, issues.media.is_open()).test_support())
+            .child(
+                issue::panel::behind_modal(
+                    page,
+                    issues.media.is_open() || issues.issue_evidence_dialog_open(),
+                )
+                .test_support(),
+            )
             .children(crate::media::view::viewer(issues, cx))
+            .children(crate::issue_evidence::dialog(issues, &tokens, cx))
             .children(issues.menu_anchors.view())
             .into_any_element();
     }

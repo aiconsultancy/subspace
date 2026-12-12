@@ -35,29 +35,36 @@ pub(super) fn row(
     if failed {
         actions.push(dismiss_button(id, cx).into_any_element());
     }
-    layout(upload, status, actions, tokens)
+    layout(
+        ("attachment-upload", id),
+        upload.file_name(),
+        status,
+        actions,
+        tokens,
+    )
 }
 
 /// An upload row within the panel's column: the name on its own line, cut
 /// with an ellipsis when it does not fit, as listed attachments are; what is
 /// happening to it below, wrapping however long it is; then its buttons,
 /// wrapping onto another line when they do not fit.
-fn layout(
-    upload: &AttachmentUpload,
+pub(crate) fn layout(
+    key: (&str, &str),
+    name: &str,
     status: String,
     actions: Vec<AnyElement>,
     tokens: &Tokens,
 ) -> impl IntoElement + use<> {
-    let id = upload.id();
+    let (prefix, id) = key;
     v_flex()
-        .id(format!("attachment-upload:{id}"))
+        .id(format!("{prefix}:{id}"))
         .test_support()
         .w_full()
         .min_w_0()
         .gap_1()
         .child(
             h_flex()
-                .id(format!("attachment-upload-name:{id}"))
+                .id(format!("{prefix}-name:{id}"))
                 .test_support()
                 .w_full()
                 .min_w_0()
@@ -73,12 +80,12 @@ fn layout(
                         .min_w_0()
                         .text_ellipsis()
                         .whitespace_nowrap()
-                        .child(upload.file_name().to_owned()),
+                        .child(name.to_owned()),
                 ),
         )
         .child(
             div()
-                .id(format!("attachment-upload-status:{id}"))
+                .id(format!("{prefix}-status:{id}"))
                 .test_support()
                 .w_full()
                 .text_color(tokens.muted)
@@ -87,7 +94,7 @@ fn layout(
         .when(!actions.is_empty(), |row| {
             row.child(
                 h_flex()
-                    .id(format!("attachment-upload-actions:{id}"))
+                    .id(format!("{prefix}-actions:{id}"))
                     .test_support()
                     .w_full()
                     .flex_wrap()
@@ -250,7 +257,13 @@ mod tests {
                     .id("fixture-column")
                     .test_support()
                     .w(px(COLUMN))
-                    .child(layout(&self.0, text, actions, &tokens)),
+                    .child(layout(
+                        ("attachment-upload", self.0.id()),
+                        self.0.file_name(),
+                        text,
+                        actions,
+                        &tokens,
+                    )),
             )
         }
     }

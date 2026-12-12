@@ -39,7 +39,11 @@ fn removing_three_pending_previews_frees_slots_and_refuses_late_completions(
 
         let next = replacement.screenshots().next().unwrap();
         let key = board.issue_view.issue_evidence.key.clone().unwrap();
-        board.apply_evidence_result(&key, Ok(Some(vec![replacement])), cx);
+        board.apply_evidence_result(
+            &key,
+            Ok(subspace_api_client::issue_evidence::IssueEvidenceRead::Entries(vec![replacement])),
+            cx,
+        );
         for media in &old {
             assert_eq!(board.media.preview_state_for_test(media), (false, false));
             board.finish_preview_for_test(media, cx);

@@ -2,7 +2,7 @@
 #[cfg(test)]
 mod tests;
 
-use super::{MediaView, Preview, key};
+use super::{MediaView, Preview, PreviewKey, key};
 use crate::Issues;
 use gpui_kit::{AppContext as _, Context};
 use subspace_api_client::uploads::{
@@ -20,18 +20,18 @@ const BYTES_PER_PIXEL: usize = 4;
 
 struct Request {
     issue: String,
-    id: String,
+    id: PreviewKey,
     scope: ScopeGeneration,
     revision: u64,
 }
 
 impl MediaView {
-    fn viewer_key(&self) -> Option<String> {
+    fn viewer_key(&self) -> Option<PreviewKey> {
         self.viewer.as_ref().map(|viewer| key(&viewer.media))
     }
 
-    fn can_request(&self, id: &str) -> bool {
-        let viewer = self.viewer_key().as_deref() == Some(id);
+    fn can_request(&self, id: &PreviewKey) -> bool {
+        let viewer = self.viewer_key().as_ref() == Some(id);
         let capacity = if viewer {
             VIEWER_REQUESTS
         } else {
@@ -45,7 +45,7 @@ impl MediaView {
             }
     }
 
-    fn request(&self, id: String) -> Option<Request> {
+    fn request(&self, id: PreviewKey) -> Option<Request> {
         if !self.can_request(&id) {
             return None;
         }
@@ -60,12 +60,8 @@ impl MediaView {
     fn record(&mut self, request: &Request, preview: Preview) {
         let keep = self.viewer_key();
         let bytes = preview_bytes(&preview);
-        self.cache.insert(
-            &request.id,
-            &request.issue,
-            (preview, bytes),
-            keep.as_deref(),
-        );
+        self.cache
+            .insert(&request.id, &request.issue, (preview, bytes), keep.as_ref());
     }
 }
 

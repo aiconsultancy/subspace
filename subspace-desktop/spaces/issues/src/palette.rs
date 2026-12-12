@@ -50,6 +50,7 @@ impl Issues {
         let mut commands = vec![back];
         commands.push(PaletteCommand::new("Copy identifier", keys::CopyIdentifier).shortcut("y"));
         commands.extend(self.related_commands(issue));
+        commands.extend(self.issue_evidence_commands());
         commands.extend(crate::navigation::commands(issue, &self.weak));
         match issue.status() {
             IssueStatus::Loaded => {

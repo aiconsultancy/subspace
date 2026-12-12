@@ -3,7 +3,7 @@
 //! The panel adds and saves files, and removes files the service lets go.
 mod disk;
 mod recovery;
-mod uploads;
+pub(crate) mod uploads;
 
 use crate::Issues;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};

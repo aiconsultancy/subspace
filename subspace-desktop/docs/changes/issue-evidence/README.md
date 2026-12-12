@@ -1,4 +1,4 @@
-# Read issue evidence
+# Issue evidence
 
 SUB-143 adds read-only Evidence between Documents and Images on the issue page.
 The inspector counts entries and the All timeline describes evidence changes.
@@ -7,9 +7,9 @@ selected evidence entry.
 
 The Issues Space retains the last valid result across refreshes and recent
 visits within the same account and access scope. The client follows cursors
-before publishing a count. Live updates coalesce into one follow-up read per
-issue, and a manual refresh fences results from the previous issue revision.
-The first successful read confirms support. Transient failures before that
+before publishing a count. A refresh starts a read for the visible revision and retires superseded reads
+between pages. A successful read or an issue-level problem response confirms
+endpoint support. Transient failures before that
 stay quiet and the next refresh can try again. An issue-level 404 or an
 unavailable issue clears its cached evidence and previews. If the first
 probe finds an older API without the route, Evidence stays hidden until the
@@ -22,13 +22,38 @@ and path unless they exactly match a pull request already linked to the issue.
 Assistive technology can read the full commit SHA and the image viewer's
 dialog name.
 
+## Add, edit and remove evidence
+
+SUB-144 lets people record what they verified from the issue page. The Evidence
+section stays available on an empty issue when the person can edit it. The
+dialog takes a title, note, screenshots, pull request URL and commit SHA. A note
+or screenshot is required. File selection and paste use the issue composer's
+image intake. The dialog owns the paste while open.
+
+The desktop creates an entry before sending screenshots to its own multipart
+route. Pending and failed uploads stay with the entry. The app checks file
+type, byte and dimension limits before sending and counts pending and failed
+uploads toward the 12-screenshot limit. Failed uploads offer Retry. Editors can
+remove screenshots or confirm removal of the entry. The palette uses the same
+entry and screenshot actions.
+
+Edits and entry removals include the version. On a conflict, the dialog keeps
+its draft and refreshes before allowing another save. Successful writes update
+the visible entry immediately. Refresh failures retain the shown data. The
+app rejects completions from a previous issue or account. A write route that
+returns 405 or 501 hides editing actions and leaves the reader available.
+
 ## Verification
 
 - The headless tests exercise section order, counts, quiet capability checks,
-  issue-level 404s, refresh fencing and coalescing, preview cancellation, link
+  issue-level 404s, read retirement, preview cancellation, link
   handling, accessible names, the timeline, viewer paging and focus return.
 - The client and loopback fixture tests exercise pagination, compatibility,
   bounded screenshot bytes and route isolation in both directions.
+- Write tests cover note-only and screenshot saves, refused files, upload retry,
+  paste routing, version conflicts, read-only access and focus after removal.
+  The fixture exercises the JSON and multipart routes and keeps screenshot
+  bytes in a separate store.
 
 ## Board checklist for Issues
 
@@ -53,13 +78,11 @@ Layout and UI
       visual components and interactions.
 - [x] The existing issue toolbar and account status apply. Entry counts stay
       in their section and in Properties.
-- [x] Palette commands are inapplicable because this change adds no toolbar
-      or menu commands.
+- [x] The palette offers Evidence actions through the same handlers as the section.
 - [x] The viewer uses the existing arrow keys, Tab and Escape.
 - [x] The shared issue viewer is reported by `modal` and closed by `dismiss`.
-- [x] Empty, unavailable and unsupported results collapse. A failed read
-      offers Retry once the endpoint has served a successful read.
-- [x] Quit warnings are inapplicable because evidence is read-only.
+- [x] Editable empty issues retain the section and Add evidence. Unsupported
+      results collapse. Failed reads can be retried from the section.
 
 Settings and configuration
 
@@ -87,7 +110,7 @@ Search
 
 Agent tools, MCP and CLI
 
-- [x] Desktop agent tools are inapplicable because this step is a read surface.
+- [x] Agent access uses the API’s issue evidence tools.
 - [x] App-only tools and cloud-task subjects are inapplicable because this
       surface adds neither.
 - [x] MCP and CLI documentation is inapplicable because their interfaces
@@ -100,8 +123,7 @@ Chat context
 
 Notifications and attention
 
-- [x] Notifications and badges are inapplicable because reading evidence
-      creates no notices and starts no process-owned work.
+- [x] Write and upload feedback stays with the dialog and entry.
 
 Help and docs
 
@@ -116,13 +138,12 @@ Communicating with other boards
 Links, logging and diagnostics
 
 - [x] Pull request links use the shared external link component.
-- [x] Failure messages describe the read and expose no evidence payload or
-      credentials. Write logging is inapplicable because this step is read-only.
+- [x] Failure messages expose no evidence payloads or credentials.
 
 Testing and evidence
 
 - [x] Headless tests exercise the layout, viewer and refresh lifecycle.
-- [x] Fixture captures and review cards are under Captures.
+- [x] The read-side fixture captures and review cards are under Captures.
 
 ## Captures
 

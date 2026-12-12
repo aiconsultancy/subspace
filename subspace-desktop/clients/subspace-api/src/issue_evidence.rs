@@ -1,5 +1,9 @@
-//! Read-only issue evidence and the private route for its screenshots.
+//! Issue evidence and its private screenshots.
+mod fields;
+mod writes;
+pub use fields::{IssueEvidenceChanges, IssueEvidenceFields};
 use serde::Deserialize;
+pub use writes::{MAX_ISSUE_EVIDENCE_IMAGE_BYTES, MAX_ISSUE_EVIDENCE_IMAGES};
 
 use crate::{
     Backend, Client, Error,
@@ -74,17 +78,33 @@ impl IssueEvidence {
     }
 }
 
+pub enum IssueEvidenceRead {
+    Entries(Vec<IssueEvidence>),
+    Unsupported,
+    Missing,
+    UnmarkedNotFound,
+}
+
 // qual:allow(coupling, oi) reason: "Evidence reads compose the scoped client transport, checked pagination and shared media byte limits."
 impl Client {
-    /// Read every page so the detail and inspector can show an exact count.
-    /// An empty router 404 is ambiguous. A problem response means the issue is gone.
-    pub fn issue_evidence(&self, reference: &str) -> Result<Option<Vec<IssueEvidence>>, Error> {
+    /// Read all pages while the caller still needs this revision.
+    pub fn issue_evidence(
+        &self,
+        reference: &str,
+        current: impl Fn() -> bool,
+    ) -> Result<IssueEvidenceRead, Error> {
         if self.backend != Backend::Subspace {
-            return Ok(None);
+            return Ok(IssueEvidenceRead::Unsupported);
         }
-        let entries = match self.get_pages_using(&[], |query| self.evidence_page(reference, query))
-        {
-            Err(Error::UnexpectedStatus(405 | 501)) => return Ok(None),
+        let entries = match self.get_pages_using(&[], |query| {
+            if !current() {
+                return Err(Error::InvalidRequest);
+            }
+            self.evidence_page(reference, query)
+        }) {
+            Err(Error::UnexpectedStatus(405 | 501)) => return Ok(IssueEvidenceRead::Unsupported),
+            Err(Error::UnexpectedStatus(404)) => return Ok(IssueEvidenceRead::UnmarkedNotFound),
+            Err(Error::NotFound) => return Ok(IssueEvidenceRead::Missing),
             result => result?,
         };
         if let Ok(issue_id) = uuid::Uuid::parse_str(reference)
@@ -94,7 +114,7 @@ impl Client {
         {
             return Err(Error::InvalidResponse);
         }
-        Ok(Some(entries))
+        Ok(IssueEvidenceRead::Entries(entries))
     }
 
     fn evidence_page(

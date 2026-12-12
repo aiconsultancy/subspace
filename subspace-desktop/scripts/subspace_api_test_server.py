@@ -1440,6 +1440,11 @@ def write_hint(fixture, method, path, status, value):
                 for item in value['moved']]
     if method == 'POST' and suffix == '/comments':
         return [(row, 'comment.created', None)]
+    if suffix == '/evidence':
+        return [(row, 'evidence.added', None)]
+    if suffix.startswith('/evidence/'):
+        removed = re.fullmatch(r'/evidence/[^/]+/remove', suffix)
+        return [(row, 'evidence.removed' if removed else 'evidence.edited', None)]
     if method == 'POST' and suffix in ('/images', '/attachments'):
         return [(row, 'attachment.added', None)]
     return []
@@ -2091,9 +2096,11 @@ class Handler(AttachmentHandler, BaseHTTPRequestHandler):
         if method == 'GET' and suffix == '/documents':
             rows = [EXAMPLE_ISSUE_DOCUMENT] if row['identifier'] == 'SUB-1' else []
             return 200, page(rows, query, row['id'] + suffix)
-        evidence = fixture.issue_evidence.route(method, row['id'], suffix, query)
-        if evidence is not None:
-            return evidence
+        if suffix == '/evidence' or suffix.startswith('/evidence/'):
+            project = next(project for project in fixture.projects if project['id'] == row['projectId'])
+            writable = (not row.get('archivedAt') and not project.get('archivedAt')
+                        and project.get('access', {}).get('canEditWork', True))
+            return fixture.issue_evidence.route(method, row['id'], suffix, query, self, writable=writable)
         media = self.issue_media_route(method, row, suffix, query)
         if media is not None:
             return media
@@ -2229,6 +2236,11 @@ class Handler(AttachmentHandler, BaseHTTPRequestHandler):
             raise Problem(400, 'Invalid JSON body.') from error
 
     def respond(self, status, value):
+        if status == 404 and value is None:
+            self.send_response(status)
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+            return
         if isinstance(value, MediaBytes):
             self.send_response(status)
             self.send_header('Content-Type', value.mime)

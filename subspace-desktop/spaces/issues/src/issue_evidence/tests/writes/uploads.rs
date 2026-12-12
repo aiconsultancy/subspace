@@ -1,0 +1,215 @@
+use gpui_kit::{
+    ClipboardItem, Entity, Image, ImageFormat, TestAppContext, VisualTestContext,
+    component::input::Paste,
+};
+
+use super::{
+    ADD, SUBMIT, click, fields,
+    fixture::{ENTRY_PATH, EvidenceFixture, PNG, fixture},
+    has_count, open, wait_for_evidence,
+};
+use crate::{
+    Issues,
+    tests::{has, offline::settle_board, render},
+};
+
+fn paste(cx: &mut VisualTestContext) {
+    cx.update(|_, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(
+            ImageFormat::Png,
+            PNG.to_vec(),
+        )))
+    });
+    cx.dispatch_action(Paste);
+    render(cx);
+}
+
+#[gpui_kit::test]
+fn picker_refuses_a_document_and_uploads_two_screenshots_to_the_entry(cx: &mut TestAppContext) {
+    let (api, state) = fixture(EvidenceFixture::default());
+    let (board, cx) = open(&api, cx);
+    wait_for_evidence(&board, cx);
+    crate::tests::click_detail_control(&board, cx, ADD);
+    fields(&board, cx, "Playback captures", "");
+    let dir = tempfile::tempdir().unwrap();
+    let paths = ["first.png", "fixture.txt", "second.png"].map(|name| dir.path().join(name));
+    for path in &paths {
+        std::fs::write(
+            path,
+            if path.extension().unwrap() == "png" {
+                PNG
+            } else {
+                b"fixture"
+            },
+        )
+        .unwrap();
+    }
+    click(cx, "issue-evidence-pick-screenshots");
+    cx.simulate_path_prompt_response(|options| {
+        assert!(options.multiple);
+        Some(paths.to_vec())
+    });
+    cx.run_until_parked();
+    render(cx);
+    assert!(has(cx, "plain-menu-Name(\"issue-evidence-image-refusal\")"));
+    click(cx, SUBMIT);
+    settle_board(&board, cx, |board| {
+        board
+            .issue_evidence_images("entry-a")
+            .is_some_and(|images| images.len() == 2)
+    });
+    assert_eq!(
+        state.lock().unwrap().row.as_ref().unwrap()["media"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    for request in api
+        .mock
+        .requests()
+        .iter()
+        .filter(|r| r.method == "POST")
+        .skip(1)
+    {
+        assert_eq!(request.path, format!("{ENTRY_PATH}/images"));
+    }
+}
+
+#[gpui_kit::test]
+fn paste_targets_the_open_dialog_and_retry_keeps_images_out_of_attachments(
+    cx: &mut TestAppContext,
+) {
+    let (api, state) = fixture(EvidenceFixture {
+        upload_refused: true,
+        ..Default::default()
+    });
+    let (board, cx) = open(&api, cx);
+    wait_for_evidence(&board, cx);
+    crate::tests::click_detail_control(&board, cx, ADD);
+    fields(&board, cx, "Pasted capture", "");
+    paste(cx);
+    click(cx, SUBMIT);
+    has_count(&board, cx, 1);
+    wait_for_evidence(&board, cx);
+    assert!(has(cx, "issue-evidence-retry-upload:0"));
+    state.lock().unwrap().upload_refused = false;
+    crate::tests::click_detail_control(&board, cx, "issue-evidence-retry-upload:0");
+    settle_board(&board, cx, |board| {
+        board
+            .issue_evidence_images("entry-a")
+            .is_some_and(|images| images.len() == 1)
+    });
+    render(cx);
+    assert_media_separation(&board, cx);
+    cx.update(|_, cx| board.read(cx).issue_view.scroll.scroll_to_bottom());
+    click(cx, "issue-comment-start");
+    paste(cx);
+    settle_board(&board, cx, |b| {
+        b.hub
+            .as_ref()
+            .unwrap()
+            .comment_draft("1", None)
+            .is_some_and(|draft| draft.attachments().len() == 1)
+    });
+    assert_eq!(
+        state.lock().unwrap().row.as_ref().unwrap()["media"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        api.mock
+            .requests()
+            .iter()
+            .all(|r| r.method != "POST" || !r.path.ends_with("/attachments"))
+    );
+}
+
+fn assert_media_separation(board: &Entity<Issues>, cx: &mut VisualTestContext) {
+    assert!(has(cx, "issue-evidence-image-open:screenshot-1"));
+    assert!(!has(cx, "image-panel-open:screenshot-1"));
+    assert!(!has(cx, "attachment-open-image:screenshot-1"));
+    cx.update(|_, cx| {
+        let board = board.read(cx);
+        let issue = board.issue_view.snapshot.as_ref().unwrap();
+        assert!(
+            issue
+                .images()
+                .items()
+                .iter()
+                .all(|image| image.media.media_id != "screenshot-1")
+        );
+        assert!(
+            issue
+                .files()
+                .items()
+                .iter()
+                .all(|file| file.media_id != "screenshot-1")
+        );
+        assert!(issue.files().uploads().is_empty());
+        assert_eq!(board.issue_evidence_images("entry-a").unwrap().len(), 1);
+        assert!(
+            board
+                .hub
+                .as_ref()
+                .unwrap()
+                .comment_draft("1", None)
+                .is_none()
+        );
+    });
+    assert!(has(cx, "attachment-open:fixture-attachment"));
+}
+
+#[gpui_kit::test]
+fn editing_waits_for_a_screenshot_already_uploading_to_the_entry(cx: &mut TestAppContext) {
+    use crate::issue_evidence::dialog::IssueEvidenceForm;
+
+    let row = super::entry("entry-a", "Saved title", &[], 0);
+    let (api, _) = fixture(EvidenceFixture {
+        row: Some(row),
+        ..Default::default()
+    });
+    let (board, cx) = open(&api, cx);
+    wait_for_evidence(&board, cx);
+    crate::tests::click_detail_control(&board, cx, super::EDIT);
+    fields(&board, cx, "Updated title", "Passed.");
+    paste(cx);
+
+    cx.update(|window, cx| {
+        board.update(cx, |board, cx| {
+            let dialog = board.issue_evidence.writes.dialog.as_mut().unwrap();
+            let IssueEvidenceForm::Edit(draft) = &mut dialog.form else {
+                panic!("expected editor")
+            };
+            let screenshots = std::mem::take(&mut draft.screenshots);
+            assert_eq!(screenshots.len(), 1);
+            board.queue_issue_evidence_screenshots("1", "entry-a", screenshots, cx);
+            board.submit_issue_evidence(window, cx);
+            assert_eq!(
+                board
+                    .issue_evidence
+                    .writes
+                    .dialog
+                    .as_ref()
+                    .unwrap()
+                    .notice
+                    .as_deref(),
+                Some("Wait for the current screenshot upload to finish.")
+            );
+        });
+    });
+    settle_board(&board, cx, |board| {
+        board
+            .issue_evidence_images("entry-a")
+            .is_some_and(|images| images.len() == 1)
+    });
+    click(cx, SUBMIT);
+    has_count(&board, cx, 1);
+    assert!(cx.update(|_, cx| {
+        let board = board.read(cx);
+        let entry = board.issue_evidence_entry("entry-a").unwrap();
+        entry.data.title == "Updated title" && entry.data.media.len() == 1
+    }));
+}

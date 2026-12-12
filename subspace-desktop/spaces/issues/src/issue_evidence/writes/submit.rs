@@ -1,0 +1,207 @@
+mod operation;
+
+use gpui_kit::{AppContext as _, Context, FocusHandle, Window};
+use operation::IssueEvidenceWrite;
+use subspace_api_client::{Error, issue_evidence::IssueEvidence};
+
+use super::{
+    super::dialog::{IssueEvidenceForm, Submission},
+    IssueEvidenceScope,
+};
+use crate::Issues;
+
+const CONFLICT: Error = Error::UnexpectedStatus(409);
+
+// qual:allow(coupling, oi) reason: "Evidence submission applies scoped API replies to the retained issue and dialog."
+impl Issues {
+    pub(in crate::issue_evidence) fn submit_issue_evidence(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(scope) = self.issue_evidence_scope() else {
+            return;
+        };
+        let Some(dialog) = &self.issue_evidence.writes.dialog else {
+            return;
+        };
+        if dialog.blocked() {
+            return;
+        }
+        let write = self.issue_evidence_write(dialog, cx);
+        let Some(dialog) = &mut self.issue_evidence.writes.dialog else {
+            return;
+        };
+        let write = match write {
+            Ok(write) => write,
+            Err(error) => {
+                dialog.notice = Some(error.into());
+                cx.notify();
+                return;
+            }
+        };
+        if let IssueEvidenceWrite::Keep(id) = write {
+            self.finish_issue_evidence_save(&scope, &id, window, cx);
+            return;
+        }
+        let dialog_focus = dialog.focus.clone();
+        dialog.phase = Submission::Saving;
+        dialog.notice = None;
+        cx.spawn_in(window, async move |this, cx| {
+            let (scope, write, result) = cx
+                .background_spawn(async move {
+                    let result = write.send(&scope);
+                    (scope, write, result)
+                })
+                .await;
+            _ = this.update_in(cx, |this, window, cx| {
+                if this.issue_evidence_scope_matches(&scope)
+                    && this
+                        .issue_evidence
+                        .writes
+                        .dialog
+                        .as_ref()
+                        .is_some_and(|dialog| dialog.focus == dialog_focus)
+                {
+                    this.finish_issue_evidence_write(&scope, &write, result, window, cx);
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn finish_issue_evidence_write(
+        &mut self,
+        scope: &IssueEvidenceScope,
+        write: &IssueEvidenceWrite,
+        result: Result<IssueEvidence, Error>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(saved) => {
+                if let Some((id, image)) = write.removal() {
+                    self.finish_issue_evidence_removal(id, image, Some(saved), window, cx);
+                } else {
+                    let id = saved.id.clone();
+                    self.apply_issue_evidence_entry(saved, cx);
+                    self.finish_issue_evidence_save(scope, &id, window, cx);
+                }
+            }
+            Err(Error::NotFound) if write.removal().is_some() => {
+                if let Some((id, image)) = write.removal() {
+                    self.finish_issue_evidence_removal(id, image, None, window, cx);
+                }
+            }
+            Err(Error::UnexpectedStatus(405 | 501)) => {
+                self.disable_issue_evidence_writes(window, cx)
+            }
+            Err(error) => self.issue_evidence_write_failed(error, cx),
+        }
+        self.send_next_issue_evidence_screenshot(cx);
+    }
+
+    fn finish_issue_evidence_save(
+        &mut self,
+        scope: &IssueEvidenceScope,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let screenshots = self
+            .issue_evidence
+            .writes
+            .dialog
+            .as_mut()
+            .and_then(|dialog| match &mut dialog.form {
+                IssueEvidenceForm::Edit(draft) => Some(std::mem::take(&mut draft.screenshots)),
+                _ => None,
+            })
+            .unwrap_or_default();
+        self.close_issue_evidence_dialog(None, window, cx);
+        self.queue_issue_evidence_screenshots(&scope.issue, id, screenshots, cx);
+        self.refresh_issue_evidence(cx);
+    }
+
+    fn finish_issue_evidence_removal(
+        &mut self,
+        id: &str,
+        image: Option<&str>,
+        saved: Option<IssueEvidence>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focus = self.issue_evidence_focus_after_removal(id, image);
+        match (image, saved) {
+            (None, _) => self.drop_issue_evidence_entry(id, cx),
+            (Some(_), Some(entry)) => self.apply_issue_evidence_entry(entry, cx),
+            (Some(image), None) => self.drop_issue_evidence_image(id, image, cx),
+        }
+        self.close_issue_evidence_dialog(Some(focus), window, cx);
+        self.refresh_issue_evidence(cx);
+    }
+
+    fn issue_evidence_write_failed(&mut self, error: Error, cx: &mut Context<Self>) {
+        let Some(dialog) = &mut self.issue_evidence.writes.dialog else {
+            return;
+        };
+        if error == CONFLICT
+            && let Some(version) = dialog.version
+        {
+            dialog.phase = Submission::Conflict(version);
+            dialog.notice = Some("This evidence changed. Loading the latest version…".into());
+            self.refresh_issue_evidence(cx);
+        } else {
+            dialog.phase = Submission::Ready;
+            dialog.notice = Some(error.to_string());
+        }
+        cx.notify();
+    }
+
+    pub(in crate::issue_evidence) fn disable_issue_evidence_writes(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.mark_issue_evidence_writes_unavailable();
+        let focus = self.issue_evidence.focus.clone();
+        self.close_issue_evidence_dialog(Some(focus), window, cx);
+        cx.notify();
+    }
+
+    pub(in crate::issue_evidence) fn mark_issue_evidence_writes_unavailable(&mut self) {
+        self.issue_evidence.writes.available = false;
+        self.issue_evidence.writes.uploads.pause();
+        if let Some(dialog) = &mut self.issue_evidence.writes.dialog {
+            dialog.phase = Submission::Unavailable;
+            dialog.notice = Some("Writing evidence is unavailable on this service.".into());
+        }
+    }
+
+    fn issue_evidence_focus_after_removal(&self, id: &str, image: Option<&str>) -> FocusHandle {
+        let rows = self.issue_evidence_rows().unwrap_or_default();
+        let mut after = rows.iter().skip_while(|row| row.data.id != id);
+        let next_image = after.next().and_then(|row| {
+            let image = image?;
+            row.data
+                .media
+                .iter()
+                .skip_while(|media| media.id != image)
+                .nth(1)
+                .and_then(|media| row.image_actions.get(&media.id))
+        });
+        next_image
+            .cloned()
+            .or_else(|| {
+                after
+                    .find(|entry| self.can_edit_issue_evidence(entry))
+                    .map(|row| row.edit_focus.clone())
+            })
+            .or_else(|| {
+                self.can_add_issue_evidence()
+                    .then(|| self.issue_evidence.writes.add_focus.clone())
+            })
+            .unwrap_or_else(|| self.issue_evidence.focus.clone())
+    }
+}

@@ -1,6 +1,7 @@
 use std::{
     cell::Cell,
     collections::{HashMap, VecDeque},
+    hash::Hash,
 };
 
 struct Entry<T> {
@@ -10,8 +11,8 @@ struct Entry<T> {
     used: Cell<u64>,
 }
 
-pub(super) struct Cache<T> {
-    entries: HashMap<String, Entry<T>>,
+pub(super) struct Cache<K, T> {
+    entries: HashMap<K, Entry<T>>,
     issues: VecDeque<String>,
     clock: Cell<u64>,
     limit: usize,
@@ -19,7 +20,7 @@ pub(super) struct Cache<T> {
     placeholder: T,
 }
 
-impl<T: Clone> Cache<T> {
+impl<K: Clone + Eq + Hash, T: Clone> Cache<K, T> {
     pub fn new(limit: usize, placeholder: T) -> Self {
         Self {
             entries: HashMap::new(),
@@ -40,27 +41,21 @@ impl<T: Clone> Cache<T> {
             .retain(|_, entry| self.issues.contains(&entry.issue));
         self.recount();
     }
-    pub fn get(&self, key: &str) -> Option<&T> {
+    pub fn get(&self, key: &K) -> Option<&T> {
         let entry = self.entries.get(key)?;
         self.clock.set(self.clock.get().wrapping_add(1));
         entry.used.set(self.clock.get());
         Some(&entry.value)
     }
-    pub fn insert(
-        &mut self,
-        key: &str,
-        issue: &str,
-        (value, bytes): (T, usize),
-        keep: Option<&str>,
-    ) {
+    pub fn insert(&mut self, key: &K, issue: &str, (value, bytes): (T, usize), keep: Option<&K>) {
         self.store(key, issue, value, bytes);
         self.recount();
         self.evict(keep);
     }
-    fn store(&mut self, key: &str, issue: &str, value: T, bytes: usize) {
+    fn store(&mut self, key: &K, issue: &str, value: T, bytes: usize) {
         self.clock.set(self.clock.get().wrapping_add(1));
         self.entries.insert(
-            key.into(),
+            key.clone(),
             Entry {
                 issue: issue.into(),
                 value,
@@ -69,13 +64,13 @@ impl<T: Clone> Cache<T> {
             },
         );
     }
-    fn evict(&mut self, keep: Option<&str>) {
+    fn evict(&mut self, keep: Option<&K>) {
         while self.bytes > self.limit {
             let Some((_, entry)) = self
                 .entries
                 .iter_mut()
                 .filter(|(_, entry)| entry.bytes > 0)
-                .min_by_key(|(key, entry)| (keep == Some(key.as_str()), entry.used.get()))
+                .min_by_key(|(key, entry)| (keep == Some(*key), entry.used.get()))
             else {
                 break;
             };
@@ -83,7 +78,7 @@ impl<T: Clone> Cache<T> {
             entry.value = self.placeholder.clone();
         }
     }
-    pub fn remove(&mut self, key: &str) {
+    pub fn remove(&mut self, key: &K) {
         self.entries.remove(key);
         self.recount();
     }
@@ -92,7 +87,7 @@ impl<T: Clone> Cache<T> {
         self.issues.clear();
         self.bytes = 0;
     }
-    pub fn retain(&mut self, mut keep: impl FnMut(&str, &str, &T) -> bool) {
+    pub fn retain(&mut self, mut keep: impl FnMut(&K, &str, &T) -> bool) {
         self.entries
             .retain(|key, entry| keep(key, &entry.issue, &entry.value));
         self.recount();
@@ -113,18 +108,18 @@ mod tests {
     fn retains_two_issues_and_evicts_least_recently_used_within_budget() {
         let mut cache = Cache::new(12, 0);
         cache.open("A");
-        cache.insert("a", "A", (1, 8), None);
+        cache.insert(&"a", "A", (1, 8), None);
         cache.open("B");
-        cache.insert("b", "B", (2, 4), None);
-        assert_eq!(cache.get("a"), Some(&1));
-        cache.insert("c", "B", (3, 4), None);
-        assert_eq!(cache.get("b"), Some(&0));
-        assert_eq!(cache.get("a"), Some(&1));
+        cache.insert(&"b", "B", (2, 4), None);
+        assert_eq!(cache.get(&"a"), Some(&1));
+        cache.insert(&"c", "B", (3, 4), None);
+        assert_eq!(cache.get(&"b"), Some(&0));
+        assert_eq!(cache.get(&"a"), Some(&1));
         cache.open("C");
-        assert_eq!(cache.get("a"), None);
-        assert_eq!(cache.get("c"), Some(&3));
+        assert_eq!(cache.get(&"a"), None);
+        assert_eq!(cache.get(&"c"), Some(&3));
         cache.clear();
-        assert_eq!(cache.get("c"), None);
+        assert_eq!(cache.get(&"c"), None);
         assert_eq!(cache.bytes(), 0);
     }
 }

@@ -310,8 +310,36 @@ class FixtureTests(FixtureCase):
         self.assertEqual(len(self.get('/issues/SUB-3/evidence')['items']), 1)
         self.assertEqual(self.get('/issues/SUB-1/evidence')['items'], [])
         self.server.fixture.issue_evidence.available = False
-        self.assertEqual(self.request(path)[0], 404)
+        self.assertEqual(self.media_request(path)[:2], (404, b""))
         self.assertEqual(self.media_request(first['items'][0]['media'][0]['url'].removeprefix('/api/v1'))[0], 404)
+
+    def test_issue_evidence_writes_keep_screenshots_private_and_check_versions(self):
+        issue = '/issues/SUB-1'
+        path = issue + '/evidence'
+        status, entry, _ = self.request(path, {'title': 'Keyboard playback'})
+        self.assertEqual((status, entry['version'], entry['media']), (201, 1, []))
+        entry_path = f'{path}/{entry["id"]}'
+
+        status, image = self.upload(entry_path + '/images', 'playback.png', 'image/png', FIXTURE.fixture_png())
+        self.assertEqual(status, 201)
+        image_path = entry_path + '/images/' + image['id']
+        self.assertEqual(self.media_request(image_path)[0], 200)
+        for suffix, key in [('/images', 'id'), ('/attachments', 'mediaId')]:
+            self.assertNotIn(image['id'], [row[key] for row in self.get(issue + suffix)['items']])
+        status, attachment = self.upload(issue + '/attachments', 'fixture.txt', 'text/plain', b'Fixture\n')
+        self.assertEqual(status, 201)
+        self.assertEqual(self.get(path)['items'][0]['media'], [image])
+        self.assertEqual(self.media_request(entry_path + '/images/' + attachment['mediaId'])[0], 404)
+
+        status, changed, _ = self.request(entry_path, {'version': 1, 'note': 'Tab reaches Save.'}, method='PATCH')
+        self.assertEqual((status, changed['version'], changed['note']), (200, 2, 'Tab reaches Save.'))
+        status, conflict, _ = self.request(entry_path + '/remove', {'version': 1})
+        self.assertEqual((status, conflict['currentVersion']), (409, 2))
+        status, changed, _ = self.request(image_path + '/remove', method='POST')
+        self.assertEqual((status, changed['media']), (200, []))
+        self.assertEqual(self.media_request(image_path)[0], 404)
+        self.assertEqual(self.request(entry_path + '/remove', {'version': 2})[0], 200)
+        self.assertEqual(self.get(path)['items'], [])
 
     def test_media_multipart_comments_and_distinct_cleanup_routes(self):
         status, image = self.upload('/issues/SUB-1/images', 'Fixture.png', 'image/png', FIXTURE.fixture_png())

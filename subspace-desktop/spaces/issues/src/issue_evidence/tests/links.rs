@@ -68,9 +68,11 @@ fn evidence_notes_open_tracker_links_and_refuse_search_links(cx: &mut TestAppCon
             .snapshot
             .as_ref()
             .is_some_and(|issue| issue.identifier() == "SUB-2")
+            && board.issue_evidence_count() == Some(0)
     });
     wait_for_evidence(&board, cx);
-    assert!(!has(cx, "issue-evidence"));
+    assert!(!has(cx, "issue-evidence-entry:tracker"));
+    assert!(has(cx, "issue-evidence-add"));
 }
 
 const MATCHED_PR: &str = "https://example.com/fixture/charts/pull/42";

@@ -8,9 +8,14 @@ pub(super) struct NewSubissue {
 
 pub(super) fn editable_detail(issues: &Issues) -> Option<&IssueDetail> {
     let open = issues.issue_view.snapshot.as_ref()?;
-    let detail = open.detail()?;
-    (*open.status() == IssueStatus::Loaded
-        && detail.fields.archived_at.is_none()
+    (*open.status() == IssueStatus::Loaded)
+        .then(|| writable_detail(issues))
+        .flatten()
+}
+
+pub(super) fn writable_detail(issues: &Issues) -> Option<&IssueDetail> {
+    let detail = issues.issue_view.snapshot.as_ref()?.detail()?;
+    (detail.fields.archived_at.is_none()
         && issues
             .projects
             .iter()

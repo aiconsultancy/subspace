@@ -390,7 +390,7 @@ impl Dashboard for Issues {
     }
 
     fn modal(&self, cx: &App) -> Option<Modal> {
-        if self.media.is_open() || self.decision.is_some() {
+        if self.media.is_open() || self.decision.is_some() || self.issue_evidence_dialog_open() {
             return Some(Modal::Dialog);
         }
         (self.menu.is_some()
@@ -403,6 +403,9 @@ impl Dashboard for Issues {
     }
 
     fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dismiss_issue_evidence_dialog(window, cx) {
+            return;
+        }
         if self.media.is_open() {
             self.close_image(window, cx);
             return;

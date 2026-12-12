@@ -1,4 +1,8 @@
-use crate::{Client, Error, issue_evidence::IssueEvidence, uploads::UploadError};
+use crate::{
+    Client, Error,
+    issue_evidence::{IssueEvidence, IssueEvidenceFields, IssueEvidenceRead},
+    uploads::UploadError,
+};
 use serde_json::{Value, json};
 use subspace_framework::client_test_support::Mock;
 
@@ -34,7 +38,9 @@ fn list_reads_all_pages_and_fences_the_issue_identity() {
         _ => (200, page(vec![entry("first", ISSUE)], None)),
     });
     let api = client(&mock);
-    let entries = api.issue_evidence("SUB-1").unwrap().unwrap();
+    let IssueEvidenceRead::Entries(entries) = api.issue_evidence("SUB-1", || true).unwrap() else {
+        panic!("expected evidence entries")
+    };
     assert_eq!(
         entries
             .iter()
@@ -48,9 +54,12 @@ fn list_reads_all_pages_and_fences_the_issue_identity() {
         entries[0].relayed_crew.as_ref().unwrap().name,
         "Fixture crew"
     );
-    assert!(api.issue_evidence(ISSUE).unwrap().is_some());
     assert!(matches!(
-        api.issue_evidence(OTHER_ISSUE),
+        api.issue_evidence(ISSUE, || true),
+        Ok(IssueEvidenceRead::Entries(_))
+    ));
+    assert!(matches!(
+        api.issue_evidence(OTHER_ISSUE, || true),
         Err(Error::InvalidResponse)
     ));
 }
@@ -59,12 +68,18 @@ fn list_reads_all_pages_and_fences_the_issue_identity() {
 fn absent_statuses_and_the_other_backend_hide_evidence() {
     for status in [405, 501] {
         let mock = Mock::new(move |_| (status, "{}".into()));
-        assert!(client(&mock).issue_evidence("1").unwrap().is_none());
+        assert!(matches!(
+            client(&mock).issue_evidence("1", || true),
+            Ok(IssueEvidenceRead::Unsupported)
+        ));
     }
     let mock = Mock::new(|_| (503, "{}".into()));
-    assert!(client(&mock).issue_evidence("1").is_err());
+    assert!(client(&mock).issue_evidence("1", || true).is_err());
     let nett = nett_client(&mock);
-    assert!(nett.issue_evidence("1").unwrap().is_none());
+    assert!(matches!(
+        nett.issue_evidence("1", || true),
+        Ok(IssueEvidenceRead::Unsupported)
+    ));
     assert_eq!(mock.requests().len(), 1);
 }
 
@@ -82,10 +97,13 @@ fn list_distinguishes_an_unreadable_issue_from_an_absent_route() {
         }
     });
     let api = client(&mock);
-    assert!(matches!(api.issue_evidence("1"), Err(Error::NotFound)));
     assert!(matches!(
-        api.issue_evidence("2"),
-        Err(Error::UnexpectedStatus(404))
+        api.issue_evidence("1", || true),
+        Ok(IssueEvidenceRead::Missing)
+    ));
+    assert!(matches!(
+        api.issue_evidence("2", || true),
+        Ok(IssueEvidenceRead::UnmarkedNotFound)
     ));
 }
 
@@ -153,4 +171,41 @@ fn nett_refuses_evidence_png_bytes_without_a_request() {
     assert_eq!(nett.fetch_image(&screenshot, 4), Err(Error::NotFound));
     assert_eq!(nett.fetch_file(&screenshot, 4), Err(Error::InvalidRequest));
     assert!(mock.requests().is_empty());
+}
+
+#[test]
+fn retiring_evidence_during_a_page_prevents_the_next_request() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let active = Arc::new(AtomicBool::new(true));
+    let current = active.clone();
+    let mock = Mock::new(move |_| {
+        current.store(false, Ordering::Release);
+        (200, page(vec![entry("first", "1")], Some("second")))
+    });
+    let _ = client(&mock).issue_evidence("1", || active.load(Ordering::Acquire));
+    assert_eq!(mock.requests().len(), 1);
+}
+
+#[test]
+fn evidence_fields_match_the_api_validation() {
+    let valid = |url, sha| IssueEvidenceFields::new("Playback", "Passed.", url, sha).is_ok();
+    assert!(valid("https://example.test/pull/42", "1aB34cD"));
+    assert!(valid("", ""));
+    for url in [
+        "http://example.test",
+        "https:example.test",
+        "https://",
+        "https://a@example.test",
+        "https://example.test/a b",
+    ] {
+        assert!(!valid(url, "a1b2c3d"), "{url}");
+    }
+    for sha in ["abcdef", "abcdefg", &"a".repeat(65)] {
+        assert!(!valid("", sha), "{sha}");
+    }
+    assert!(IssueEvidenceFields::new(&"x".repeat(201), "", "", "").is_err());
+    assert!(IssueEvidenceFields::new("Playback", &"x".repeat(10001), "", "").is_err());
 }

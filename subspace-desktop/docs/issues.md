@@ -710,18 +710,37 @@ integration checks owned by the client, board and Framework parts.
 ## Issue evidence
 
 The Issues Space reads all pages of `GET /v1/issues/{id}/evidence` in the
-background. **Evidence · N** appears between Documents and Images when the
-issue has entries. The entry title, author, date, pull request, commit and
+background. **Evidence** appears between Documents and Images when the
+issue has entries or the user can add evidence. The entry title, author, date, pull request, commit and
 Markdown note sit above its screenshots. The inspector's **Evidence** property
 shows the entry count, including zero on a server that supports the feature.
 The **All** timeline names the three `evidence.*` changes.
 
 The latest successful result for a recent issue stays visible during refresh
 and transient failures. The Space clears the cache when the account or project
-access changes. The first read checks availability quietly. A 404, 405 or 501
-turns off the section and the property. The NETT backend also leaves them out.
+access changes. The first read checks availability quietly. An unmarked 404
+before support is established, or a 405 or 501, hides the section and property.
+A problem response with a 404 identifies a missing issue. NETT follows its own
+capabilities.
 
-Screenshot bytes come from `GET /v1/issues/{id}/evidence/{entry}/images/{media}`.
+**Add evidence** is available to people who can edit the issue, including when
+the section is empty. The form takes a title, optional Markdown notes, a pull
+request URL starting with `https://` and a 7–64 digit hexadecimal commit SHA.
+Save requires notes or a screenshot. Choose several screenshots in the file
+picker or paste from the clipboard while the dialog is open. An entry can hold
+up to 12 screenshots, including uploads and failed rows awaiting Retry. Choose
+PNG, JPEG, GIF or WebP files up to 10,000,000 bytes and 4,096 pixels on either side.
+
+Use **Edit** or **Remove…** on an entry you can change. The command palette
+offers those actions and **Add evidence**. Each editable screenshot also has a
+remove action. Both removal actions ask for confirmation. A stale version
+keeps the draft and refreshes the entry before another save. On success the
+Space updates the visible entry and refreshes in the background. A 405 or 501
+from a write hides the write actions while evidence remains readable.
+
+Save creates the entry before uploading screenshots to its own multipart
+route. On failure the upload stays under that entry with **Retry**. Screenshot
+bytes come from `GET /v1/issues/{id}/evidence/{entry}/images/{media}`.
 The shared preview cache and viewer apply the usual image limits. The viewer's
 position counts screenshots in one entry. Evidence screenshots are available
 only here and have no attachment actions or managed Markdown references.

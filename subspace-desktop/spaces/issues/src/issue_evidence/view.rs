@@ -17,7 +17,7 @@ use subspace_framework::{
     lucide::IconName,
 };
 
-use super::{Entry, EvidenceNotice};
+use super::{Entry, EvidenceNotice, screenshots::upload_rows};
 use crate::{
     Issues,
     media::view::{TilePlacement, tile},
@@ -58,6 +58,9 @@ pub(crate) fn section(
                     )
                     .when(read.notice == EvidenceNotice::Failed, |panel| {
                         panel.child(retry(issues.evidence_pending(), tokens, cx))
+                    })
+                    .when(issues.can_add_issue_evidence(), |panel| {
+                        panel.child(add(issues, cx))
                     }),
             )
             .into_any_element(),
@@ -96,7 +99,10 @@ fn row(
                         .text_color(tokens.fg_strong)
                         .child(data.title.clone()),
                 )
-                .child(byline(issues, data, tokens, cx)),
+                .child(byline(issues, data, tokens, cx))
+                .when(issues.can_edit_issue_evidence(entry), |header| {
+                    header.child(entry_actions(entry, cx))
+                }),
         )
         .children(entry.note.as_ref().map(|note| {
             crate::documents::issue_markdown(
@@ -107,22 +113,42 @@ fn row(
             .chat(MenuChat::Off)
         }))
         .when(!entry.images.is_empty(), |row| {
-            row.child(
-                h_flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .children(entry.images.iter().map(|image| {
-                        tile(
-                            issues,
-                            image.media.clone(),
-                            &image.alt_text,
-                            TilePlacement::Evidence(&data.id),
-                            cx,
-                        )
-                    })),
-            )
+            row.child(screenshots(issues, entry, cx))
         })
+        .children(upload_rows(issues, entry, tokens, cx))
         .into_any_element()
+}
+
+fn screenshots(issues: &Issues, entry: &Entry, cx: &mut Context<Issues>) -> Div {
+    h_flex()
+        .flex_wrap()
+        .gap_2()
+        .children(entry.images.iter().map(|image| {
+            v_flex()
+                .gap_1()
+                .child(tile(
+                    issues,
+                    image.media.clone(),
+                    &image.alt_text,
+                    TilePlacement::Evidence(&entry.data.id),
+                    cx,
+                ))
+                .children(
+                    entry
+                        .image_actions
+                        .get(&image.media.media_id)
+                        .filter(|_| issues.can_edit_issue_evidence(entry))
+                        .map(|focus| {
+                            image_action(
+                                &entry.data.id,
+                                &image.media.media_id,
+                                &image.alt_text,
+                                focus,
+                                cx,
+                            )
+                        }),
+                )
+        }))
 }
 
 fn byline(issues: &Issues, data: &IssueEvidence, tokens: &Tokens, cx: &App) -> Div {
@@ -189,8 +215,13 @@ fn pull_request(url: &str, id: &str, linked: &[PullRequest], tokens: &Tokens) ->
 }
 
 fn retry(loading: bool, tokens: &Tokens, cx: &mut Context<Issues>) -> Div {
-    let button = action_button("issue-evidence-retry", Intent::Quiet, None, "Retry")
-        .on_click(cx.listener(|this, _, _, cx| this.read_issue_evidence(cx)));
+    let button = action_button(
+        "issue-evidence-retry",
+        Intent::Quiet,
+        Some(IconName::RefreshCw),
+        "Retry",
+    )
+    .on_click(cx.listener(|this, _, _, cx| this.retry_issue_evidence(cx)));
     v_flex()
         .gap_1()
         .child(feedback::empty_line(
@@ -203,4 +234,71 @@ fn retry(loading: bool, tokens: &Tokens, cx: &mut Context<Issues>) -> Div {
         } else {
             button
         })
+}
+
+fn add(issues: &Issues, cx: &Context<Issues>) -> impl IntoElement {
+    action_button(
+        "issue-evidence-add",
+        Intent::Quiet,
+        Some(IconName::Plus),
+        "Add evidence",
+    )
+    .track_focus(&issues.issue_evidence.writes.add_focus)
+    .on_click(cx.listener(|this, _, window, cx| this.open_issue_evidence_editor(None, window, cx)))
+}
+
+fn entry_actions(entry: &Entry, cx: &Context<Issues>) -> Div {
+    let edit = entry.data.id.clone();
+    let remove = edit.clone();
+    h_flex()
+        .gap_1()
+        .child(
+            action_button(
+                format!("issue-evidence-edit:{edit}"),
+                Intent::Quiet,
+                Some(IconName::Pencil),
+                "Edit",
+            )
+            .accessibility_label(format!("Edit evidence {}", entry.data.title))
+            .track_focus(&entry.edit_focus)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_issue_evidence_editor(Some(&edit), window, cx)
+            })),
+        )
+        .child(
+            action_button(
+                format!("issue-evidence-remove:{remove}"),
+                Intent::Quiet,
+                Some(IconName::Trash),
+                "Remove…",
+            )
+            .accessibility_label(format!("Remove evidence {}", entry.data.title))
+            .track_focus(&entry.remove_focus)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_issue_evidence_removal(&remove, None, window, cx)
+            })),
+        )
+}
+
+fn image_action(
+    entry: &str,
+    image: &str,
+    name: &str,
+    focus: &gpui_kit::FocusHandle,
+    cx: &Context<Issues>,
+) -> impl IntoElement {
+    let entry = entry.to_owned();
+    let image = image.to_owned();
+    action_button(
+        format!("issue-evidence-remove-image:{image}"),
+        Intent::Quiet,
+        Some(IconName::Trash),
+        "Remove…",
+    )
+    .accessibility_label(format!("Remove screenshot {name}"))
+    .tooltip(format!("Remove screenshot {name}"))
+    .track_focus(focus)
+    .on_click(cx.listener(move |this, _, window, cx| {
+        this.open_issue_evidence_removal(&entry, Some(&image), window, cx)
+    }))
 }

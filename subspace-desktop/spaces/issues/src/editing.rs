@@ -94,6 +94,16 @@ impl Issues {
             && editable_detail(self).is_some()
     }
 
+    pub(crate) fn can_edit_retained_issue(&self) -> bool {
+        self.is_ready()
+            && self
+                .hub
+                .as_ref()
+                .and_then(|hub| hub.issue_write_scope())
+                .is_some()
+            && target::writable_detail(self).is_some()
+    }
+
     pub(crate) fn open_issue_editor(
         &mut self,
         edit: bool,

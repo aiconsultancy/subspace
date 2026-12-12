@@ -368,6 +368,16 @@ Open **Documents** to read an issue's Markdown documents and see their revisions
 added it and when, and any pull request, commit, Markdown note and screenshots.
 Open a screenshot and use Left and Right to page through that entry. Escape
 returns to the thumbnail. Evidence screenshots appear in Evidence alone.
+If you can edit the issue, choose **Add evidence** at the foot of the section.
+Describe what the evidence shows and add a note or at least one screenshot.
+Use **Choose screenshots…** to select several files, or paste a screenshot from
+the clipboard. You can also add a pull request URL and a commit SHA.
+
+Use **Edit** or **Remove…** on an entry you can change. To remove an individual
+screenshot, use the action under its thumbnail. If an upload fails, choose
+**Retry** on its row. If someone edits the entry first, your draft stays open
+while the latest version loads. Review your edits before saving again.
+
 Choose **All** under Activity to see when evidence was added, edited or removed.
 
 ### Images and attachments
