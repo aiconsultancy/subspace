@@ -173,7 +173,7 @@ pub(crate) fn unjoined<'a>(state: &'a IrcState, network: &NetworkId) -> Vec<&'a 
 /// What `/` and the palette search: every buffer by its full name, under
 /// its group and its network, with its kind, so `#rust`, `libera carol` or
 /// `aurora lark` finds it, also once it moved into a fleet's group or
-/// `People`.
+/// `People`, and by the title the navigator shows it under.
 pub(crate) fn search(layout: &Layout) -> ItemSearch {
     let networks = &layout.network_names;
     ItemSearch::new(
@@ -195,13 +195,23 @@ pub(crate) fn search(layout: &Layout) -> ItemSearch {
                         .get(&row.key)
                         .or_else(|| layout.listed.get(&row.key))
                         .map_or_else(|| row.title.to_string(), |key| title(key).to_owned());
-                    let doc = SearchDoc::new(row.key.to_string(), name)
+                    let doc = SearchDoc::new(row.key.to_string(), searched(&row.title, name))
                         .parent(parent.clone())
                         .meta(kind_name(&row.key));
                     (doc, row.clone())
                 })
             }),
     )
+}
+
+/// A row's searched title: its IRC name, and the title the navigator shows
+/// when that is a different word, such as `studio` for `#aurora-starbase`.
+fn searched(shown: &str, name: String) -> String {
+    if name.to_lowercase().contains(&shown.to_lowercase()) {
+        name
+    } else {
+        format!("{name} {shown}")
+    }
 }
 
 /// A search document's parent: its group, and its network when the group
