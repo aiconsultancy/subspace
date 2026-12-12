@@ -44,7 +44,11 @@ export function ProjectAttachmentsPanel({
       className="mb-4"
     >
       {/* Focus lands here after a deletion removes the button that asked. */}
-      <div ref={files} tabIndex={-1} className="outline-none">
+      <div
+        ref={files}
+        tabIndex={-1}
+        className="rounded-md outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+      >
         <FileDropArea
           target={{ key: projectKey, kind: "project" }}
           canEdit={canEdit}

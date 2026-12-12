@@ -10,7 +10,10 @@ export interface ProjectAttachmentActionsProps {
   readonly canDelete: boolean;
   readonly deleting: boolean;
   /** Takes the Delete button too, so focus can return to it. */
-  readonly onDelete: (file: ProjectAttachment, opener: HTMLElement) => void;
+  readonly onDelete: (
+    file: ProjectAttachment,
+    opener: HTMLButtonElement,
+  ) => void;
 }
 
 async function copyReference(file: ProjectAttachment) {

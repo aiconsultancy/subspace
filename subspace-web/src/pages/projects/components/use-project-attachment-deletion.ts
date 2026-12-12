@@ -12,16 +12,16 @@ import type { RefObject } from "react";
 interface Question {
   readonly file: ProjectAttachment;
   /** The Delete button that asked, where focus returns. */
-  readonly opener: HTMLElement;
+  readonly opener: HTMLButtonElement;
 }
 
 /**
- * Deleting a project's file: `ask` names the file to confirm, `confirm`
- * deletes it for good, keeping the question open until the write settles,
- * and says how it went; `cancel` keeps it. A result from an ended session
- * says nothing. When the question closes, focus goes back to the button
- * that asked it, or to the files themselves once that file is deleted or
- * its button cannot take focus.
+ * Deleting a project's file: `handleAsk` opens the question for a file,
+ * `handleConfirm` deletes it for good, keeping the question open until the
+ * write settles, and says how it went; `handleCancel` keeps it. A result
+ * from an ended session says nothing. `handleClosed` returns focus to the
+ * button that asked, or to the files themselves once that file is deleted
+ * or its button cannot take focus.
  */
 export function useProjectAttachmentDeletion(
   projectKey: string,
@@ -31,9 +31,10 @@ export function useProjectAttachmentDeletion(
   const remove = useDeleteProjectAttachment(projectKey);
   const [asking, setAsking] = useState<Question | null>(null);
 
-  const closing = useRef<{ opener: HTMLElement; deleted: boolean } | null>(
-    null,
-  );
+  const closing = useRef<{
+    opener: HTMLButtonElement;
+    deleted: boolean;
+  } | null>(null);
 
   const close = (question: Question, deleted: boolean) => {
     closing.current = { opener: question.opener, deleted };
@@ -63,7 +64,7 @@ export function useProjectAttachmentDeletion(
   return {
     asking: asking?.file ?? null,
     pending: remove.isPending,
-    handleAsk: (file: ProjectAttachment, opener: HTMLElement) => {
+    handleAsk: (file: ProjectAttachment, opener: HTMLButtonElement) => {
       setAsking({ file, opener });
     },
     handleCancel: () => {
@@ -81,7 +82,7 @@ export function useProjectAttachmentDeletion(
         closed !== null &&
         !closed.deleted &&
         closed.opener.isConnected &&
-        !closed.opener.hasAttribute("disabled")
+        !closed.opener.disabled
           ? closed.opener
           : files.current;
 
