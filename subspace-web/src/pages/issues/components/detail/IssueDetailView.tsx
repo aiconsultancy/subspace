@@ -4,6 +4,7 @@ import { PropertiesPanel } from "@/pages/issues/components/properties/Properties
 
 import { IssueMain } from "./IssueMain.tsx";
 import { IssueNotices } from "./IssueNotices.tsx";
+import { useIssueEvidenceState } from "./use-issue-evidence-state.ts";
 
 import type {
   IssueDetail,
@@ -33,6 +34,7 @@ export function IssueDetailView({
 }: IssueDetailViewProps) {
   const [notice, setNotice] = useState<string | null>(null);
   const [version, setVersion] = useState(issue.version);
+  const evidence = useIssueEvidenceState(issue.identifier);
 
   // A saved change (or someone else's) brings a new version: the notice about
   // a failed follow no longer applies.
@@ -55,6 +57,7 @@ export function IssueDetailView({
           states={states}
           canEdit={canEdit}
           userId={userId}
+          evidence={evidence}
         />
         <PropertiesPanel
           issue={issue}
@@ -63,6 +66,9 @@ export function IssueDetailView({
           canEdit={canEdit}
           onDirtyChange={onPropertyDirtyChange}
           onNotice={setNotice}
+          evidenceCount={
+            evidence.status === "ready" ? evidence.entries.length : undefined
+          }
         />
       </div>
     </div>

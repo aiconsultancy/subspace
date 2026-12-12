@@ -1,4 +1,4 @@
-import { useCallback, useId, useRef, useState } from "react";
+import { useCallback, useId, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
 import { closeFileViewer, moveFileViewer } from "./file-viewer-store.ts";
@@ -65,6 +65,17 @@ export function FileViewer({ items, index }: FileViewerProps) {
       if (action === "zoom-in") current.image.region.current?.focus();
     }
   });
+
+  useLayoutEffect(() => {
+    const element = dialog.current;
+
+    if (
+      items.length > 0 &&
+      element?.open === true &&
+      !element.contains(document.activeElement)
+    )
+      closeButton.current?.focus();
+  }, [items]);
 
   const { item, title, image, download } = current;
   const { zoom: changeZoom, toggleSource, retry } = current;

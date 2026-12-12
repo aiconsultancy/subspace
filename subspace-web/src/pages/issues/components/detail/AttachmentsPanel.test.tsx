@@ -1,4 +1,10 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
 import { HttpResponse, http } from "msw";
@@ -261,9 +267,70 @@ describe("adding files to an issue", () => {
       within(panel).queryByRole("button", { name: /^Remove/u }),
     ).not.toBeInTheDocument();
   });
+
+  it("adds a page paste to Attachments when the evidence editor is closed", async () => {
+    const name = "page-paste.png";
+
+    acceptUploads([attachment(name, "image/png")]);
+
+    const { user, panel } = await attachmentsOf("PLAT-4");
+
+    const evidence = within(
+      await screen.findByRole("region", { name: /^Evidence\s*0$/u }),
+    );
+
+    fireEvent.paste(document.body, {
+      clipboardData: { files: [file(name, "image/png")], types: ["Files"] },
+    });
+
+    await expect(
+      within(panel).findByRole("button", { name: /^page-paste\.png/u }),
+    ).resolves.toBeVisible();
+    expect(evidence.getByText("No evidence yet.")).toBeVisible();
+
+    await user.click(evidence.getByRole("button", { name: "Add evidence" }));
+    expect(
+      evidence.queryByRole("list", { name: "Screenshots to add" }),
+    ).not.toBeInTheDocument();
+  });
 });
 
 describe("removing files from an issue", () => {
+  it("ignores an attachment removal that finishes after the session resets", async () => {
+    const { user, panel, services } = await attachmentsOf("PLAT-31");
+    const response = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+
+    onTestFinished(() => {
+      response.resolve();
+    });
+    server.use(
+      http.post("*/api/v1/issues/attachments/:id/remove", async () => {
+        started.resolve();
+        await response.promise;
+
+        return HttpResponse.json(
+          attachment("budget.xlsx", "application/octet-stream"),
+        );
+      }),
+    );
+    await user.click(
+      await within(panel).findByRole("button", { name: "Remove budget.xlsx" }),
+    );
+    await started.promise;
+
+    const [removal] = services.queryClient.getMutationCache().getAll();
+
+    await act(async () => {
+      services.sessionResets.run();
+      response.resolve();
+    });
+    await waitFor(() => {
+      expect(removal?.state.status).toBe("success");
+    });
+    expect(screen.queryByText("budget.xlsx removed.")).not.toBeInTheDocument();
+  });
+
   it("says why a file a comment links to stays, in place of Remove", async () => {
     const { panel } = await attachmentsOf("PLAT-31");
 

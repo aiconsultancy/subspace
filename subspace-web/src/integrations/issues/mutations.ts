@@ -5,30 +5,144 @@
 import { useMutation } from "@tanstack/react-query";
 
 import { useServices } from "@/app/services-context.ts";
+import { isApiError } from "@/lib/api/errors.ts";
 
 import {
+  addIssueEvidence,
   createIssue,
   editComment,
   editIssue,
+  editIssueEvidence,
   postComment,
   removeAttachment,
+  removeIssueEvidence,
+  removeIssueEvidenceImage,
   resolveThread,
   restoreAttachment,
   setFollowing,
   setTodoDone,
 } from "./api.ts";
+import {
+  addCachedEvidenceEntry,
+  issueEvidenceQuery,
+  refreshIssueEvidence,
+  removeCachedEvidenceEntry,
+  removeCachedEvidenceImage,
+  updateIssueEvidence,
+} from "./evidence-cache.ts";
 import { issueKeys } from "./keys.ts";
+import { useSessionMutation } from "./session-mutation.ts";
+import { issueUploadsFor } from "./uploads.ts";
 
 import type { QueryClient } from "@tanstack/react-query";
 import type {
+  AddIssueEvidence,
   Comment,
   CreateIssueBody,
   EditIssueBody,
+  EditIssueEvidence,
   IssueDetail,
   IssueSummary,
   IssueTodo,
   StateSummary,
 } from "./types.ts";
+
+type EvidenceChange =
+  | { readonly fields: AddIssueEvidence; readonly evidenceId?: never }
+  | { readonly fields: EditIssueEvidence; readonly evidenceId: string };
+
+export function useSaveIssueEvidence(key: string) {
+  const services = useServices();
+  const { api, queryClient, sessionResets } = services;
+
+  return useSessionMutation(sessionResets, {
+    onMutate: ({ evidenceId }: EvidenceChange) =>
+      evidenceId === undefined
+        ? undefined
+        : queryClient
+            .getQueryData(issueEvidenceQuery(services, key).queryKey)
+            ?.items.find(({ id }) => id === evidenceId)?.media,
+    mutationFn: async (change: EvidenceChange) =>
+      change.evidenceId === undefined
+        ? addIssueEvidence(api, key, change.fields)
+        : editIssueEvidence(api, key, change.evidenceId, change.fields),
+    onSuccess: async (entry, change, previousMedia) => {
+      if (change.evidenceId === undefined)
+        addCachedEvidenceEntry(services, key, entry);
+      else
+        updateIssueEvidence(services, key, (entries) =>
+          entries.map((current) => {
+            if (current.id !== entry.id || current.version > entry.version)
+              return current;
+
+            // Keep any screenshots that changed in the cache while the edit was in flight.
+            return current.media === previousMedia
+              ? entry
+              : { ...entry, media: current.media };
+          }),
+        );
+
+      await refreshIssueEvidence(queryClient, key);
+    },
+    onError: async (error) => {
+      if (isApiError(error, "notFound"))
+        await refreshIssueEvidence(queryClient, key);
+    },
+  });
+}
+
+export function useRemoveIssueEvidence(key: string) {
+  const services = useServices();
+  const { api, queryClient, sessionResets } = services;
+
+  return useSessionMutation(sessionResets, {
+    mutationFn: async ({
+      evidenceId,
+      version,
+    }: {
+      evidenceId: string;
+      version: number;
+      onRemoved: () => void;
+    }) => removeIssueEvidence(api, key, evidenceId, version),
+    onSuccess: (_removed, { evidenceId, onRemoved }) => {
+      onRemoved();
+      removeCachedEvidenceEntry(services, key, evidenceId);
+      issueUploadsFor(services).clearTarget({
+        kind: "evidence",
+        key,
+        evidenceId,
+      });
+      void refreshIssueEvidence(queryClient, key);
+    },
+    onError: (error) => {
+      if (isApiError(error, "versionConflict") || isApiError(error, "notFound"))
+        void refreshIssueEvidence(queryClient, key);
+    },
+  });
+}
+
+export function useRemoveIssueEvidenceImage(key: string, evidenceId: string) {
+  const services = useServices();
+  const { api, queryClient, sessionResets } = services;
+
+  return useSessionMutation(sessionResets, {
+    mutationFn: async ({
+      mediaId,
+    }: {
+      mediaId: string;
+      onRemoved: () => void;
+    }) => removeIssueEvidenceImage(api, key, evidenceId, mediaId),
+    onSuccess: (_saved, { mediaId, onRemoved }) => {
+      onRemoved();
+      removeCachedEvidenceImage(services, key, evidenceId, mediaId);
+      void refreshIssueEvidence(queryClient, key);
+    },
+    onError: (error) => {
+      if (isApiError(error, "versionConflict") || isApiError(error, "notFound"))
+        void refreshIssueEvidence(queryClient, key);
+    },
+  });
+}
 
 /** Lists, counts and tracker lists may show the issue: read them again. */
 async function refreshLists(queryClient: QueryClient) {
@@ -40,9 +154,9 @@ async function refreshLists(queryClient: QueryClient) {
 }
 
 export function useCreateIssue() {
-  const { api, queryClient } = useServices();
+  const { api, queryClient, sessionResets } = useServices();
 
-  return useMutation({
+  return useSessionMutation(sessionResets, {
     mutationFn: async (body: CreateIssueBody) => createIssue(api, body),
     onSuccess: async (issue) => {
       queryClient.setQueryData(issueKeys.detail(issue.identifier), issue);
@@ -172,9 +286,9 @@ export function useResolveThread(key: string) {
 
 /** Removes a file (it can be restored); the files and removed files are read again. */
 export function useRemoveAttachment(key: string) {
-  const { api, queryClient } = useServices();
+  const { api, queryClient, sessionResets } = useServices();
 
-  return useMutation({
+  return useSessionMutation(sessionResets, {
     mutationFn: async (id: string) => removeAttachment(api, id),
     onSuccess: async () =>
       queryClient.invalidateQueries({ queryKey: issueKeys.attachments(key) }),
@@ -183,9 +297,9 @@ export function useRemoveAttachment(key: string) {
 
 /** Puts a removed file back; the files and removed files are read again. */
 export function useRestoreAttachment(key: string) {
-  const { api, queryClient } = useServices();
+  const { api, queryClient, sessionResets } = useServices();
 
-  return useMutation({
+  return useSessionMutation(sessionResets, {
     mutationFn: async (id: string) => restoreAttachment(api, key, id),
     onSuccess: async () =>
       queryClient.invalidateQueries({ queryKey: issueKeys.attachments(key) }),

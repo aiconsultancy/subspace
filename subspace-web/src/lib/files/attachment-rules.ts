@@ -13,8 +13,7 @@ import {
   formatFileSize,
 } from "./file-kind.ts";
 
-/** The API's limit for one issue file. */
-export const maxAttachmentBytes = 10_000_000;
+export const maxIssueEvidenceImages = 12;
 
 /** The API's limit for a file name. */
 const maxNameLength = 200;
@@ -35,13 +34,49 @@ const attachmentTypes: Readonly<Record<string, string>> = {
   pptx: PPTX_TYPE,
 };
 
-/** The kinds of file an issue takes, for the drop zone's hint. */
-export const attachmentKinds =
+const attachmentKinds =
   "images, PDF, Word, Excel, PowerPoint, text and Markdown";
 
+const screenshotKinds = "PNG, JPEG, GIF or WebP";
+
+export interface UploadPolicy {
+  readonly types: Readonly<Record<string, string>>;
+  readonly maxBytes: number;
+  readonly kindsLabel: string;
+  readonly noun: string;
+  readonly typeRefusal: string;
+  readonly compactSize?: boolean;
+}
+
+export const attachmentPolicy: UploadPolicy = {
+  types: attachmentTypes,
+  maxBytes: 10_000_000,
+  kindsLabel: attachmentKinds,
+  noun: "issue files",
+  typeRefusal: `Issues take ${attachmentKinds} files (PNG, JPEG, GIF, WebP, PDF, DOCX, XLSX, PPTX, TXT, MD), not this type.`,
+};
+
+export const evidenceScreenshotPolicy: UploadPolicy = {
+  types: Object.fromEntries(
+    Object.entries(attachmentTypes).filter(([, type]) =>
+      type.startsWith("image/"),
+    ),
+  ),
+  maxBytes: 10 * 1024 * 1024,
+  kindsLabel: screenshotKinds,
+  noun: "screenshots",
+  compactSize: true,
+  typeRefusal: `Choose a ${screenshotKinds} screenshot.`,
+};
+
 /** The type the API expects for a file name, or undefined when it takes none. */
-export function attachmentType(name: string): string | undefined {
-  return attachmentTypes[fileExtension(name)];
+export function attachmentType(
+  name: string,
+  { types }: UploadPolicy = attachmentPolicy,
+): string | undefined {
+  const extension = fileExtension(name);
+
+  return Object.hasOwn(types, extension) ? types[extension] : undefined;
 }
 
 /** A file the API takes, with the type to send it as (see `checkAttachment`). */
@@ -60,20 +95,21 @@ function refused(refusal: string): AttachmentCheck {
 }
 
 /** Whether the API takes a file, and with which type, before it is sent. */
-export function checkAttachment(file: {
-  readonly name: string;
-  readonly size: number;
-}): AttachmentCheck {
-  const type = attachmentType(file.name);
+export function checkAttachment(
+  file: {
+    readonly name: string;
+    readonly size: number;
+  },
+  policy: UploadPolicy = attachmentPolicy,
+): AttachmentCheck {
+  const type = attachmentType(file.name, policy);
+  const { maxBytes, noun, typeRefusal } = policy;
 
-  if (type === undefined)
-    return refused(
-      `Issues take ${attachmentKinds} files (PNG, JPEG, GIF, WebP, PDF, DOCX, XLSX, PPTX, TXT, MD), not this type.`,
-    );
+  if (type === undefined) return refused(typeRefusal);
 
-  if (file.size > maxAttachmentBytes)
+  if (file.size > maxBytes)
     return refused(
-      `This file is too big: issue files can be up to ${formatFileSize(maxAttachmentBytes)}.`,
+      `This file is too big: ${noun} can be up to ${uploadSizeLabel(policy)}.`,
     );
 
   if (file.size === 0) return refused("This file is empty.");
@@ -84,6 +120,13 @@ export function checkAttachment(file: {
     );
 
   return { accepted: true, type };
+}
+
+export function uploadSizeLabel({
+  maxBytes,
+  compactSize = false,
+}: UploadPolicy) {
+  return formatFileSize(maxBytes, { compact: compactSize });
 }
 
 /**

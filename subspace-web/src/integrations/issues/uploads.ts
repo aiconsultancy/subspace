@@ -1,5 +1,5 @@
 /**
- * The files being sent to issues in this session, by issue key. They live
+ * The files being sent to issues in this session, by upload target. They live
  * outside any one component, so files chosen in the New issue form keep
  * going, and show with their progress, on the new issue's page. A failed
  * file keeps the API's error, and whether a second try may get past it.
@@ -11,11 +11,18 @@ import { useSyncExternalStore } from "react";
 import { useServices } from "@/app/services-context.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 
-import { uploadAttachment } from "./api.ts";
+import { uploadAttachment, uploadIssueEvidenceImage } from "./api.ts";
+import {
+  evidenceImageWasRemoved,
+  refreshIssueEvidence,
+  updateIssueEvidence,
+} from "./evidence-cache.ts";
 import { issueKeys } from "./keys.ts";
 
+import type { IssueEvidence, IssueUploadTarget } from "./types.ts";
 import type { Services } from "@/app/services.ts";
 import type { ApiError, ApiErrorKind } from "@/lib/api/errors.ts";
+import type { UploadProgress } from "@/lib/api/progress-fetch.ts";
 import type { CheckedFile } from "@/lib/files/attachment-rules.ts";
 
 export type IssueUpload = {
@@ -31,21 +38,77 @@ export type IssueUpload = {
   | {
       readonly state: "failed";
       readonly error: ApiError;
-      /** Sending it again may work (no answer, or the API failed). */
+      /** Sending it again may work. */
       readonly canRetry: boolean;
     }
 );
 
 export interface IssueUploads {
   readonly subscribe: (listener: () => void) => () => void;
-  /** The issue's files being sent, or failed; the same list until it changes. */
-  readonly entries: (key: string) => readonly IssueUpload[];
+  /** The target's files being sent, or failed; the same list until it changes. */
+  readonly entries: (target: IssueUploadTarget) => readonly IssueUpload[];
   /** Sends files the attachment rules take. */
-  readonly send: (key: string, files: readonly CheckedFile[]) => void;
+  readonly send: (
+    target: IssueUploadTarget,
+    files: readonly CheckedFile[],
+  ) => void;
   /** Sends a failed file again. */
-  readonly retry: (key: string, id: number) => void;
+  readonly retry: (target: IssueUploadTarget, id: number) => void;
   /** Takes a failed file off the list. */
-  readonly dismiss: (key: string, id: number) => void;
+  readonly dismiss: (target: IssueUploadTarget, id: number) => void;
+  /** Forgets the uploads for a removed evidence entry. */
+  readonly clearTarget: (target: IssueUploadTarget) => void;
+}
+
+interface QueuedFile {
+  readonly target: IssueUploadTarget;
+  readonly file: CheckedFile;
+}
+
+interface UploadDestination<Result> {
+  readonly upload: (
+    file: CheckedFile,
+    progress: UploadProgress,
+  ) => Promise<Result>;
+  readonly settle: (result: Result) => void | Promise<void>;
+}
+
+type EvidenceTarget = Extract<IssueUploadTarget, { kind: "evidence" }>;
+
+function evidenceDestination(
+  services: Services,
+  { key, evidenceId }: EvidenceTarget,
+): UploadDestination<IssueEvidence["media"][number]> {
+  const { api, queryClient } = services;
+
+  return {
+    upload: async (file, progress) =>
+      uploadIssueEvidenceImage(api, key, evidenceId, file, progress),
+    settle: (image) => {
+      // A newer list read may already have seen this image and its removal.
+      if (!evidenceImageWasRemoved(queryClient, key, image.id))
+        updateIssueEvidence(services, key, (entries) =>
+          entries.map((entry) =>
+            entry.id === evidenceId &&
+            !entry.media.some(({ id }) => id === image.id)
+              ? { ...entry, media: [...entry.media, image] }
+              : entry,
+          ),
+        );
+
+      // The queue can clear progress while the list refreshes.
+      void refreshIssueEvidence(queryClient, key);
+    },
+  };
+}
+
+function attachmentDestination({ api, queryClient }: Services, key: string) {
+  return {
+    upload: async (file: CheckedFile, progress: UploadProgress) =>
+      uploadAttachment(api, key, file, progress),
+    settle: async () =>
+      queryClient.invalidateQueries({ queryKey: issueKeys.attachments(key) }),
+  };
 }
 
 let lastId = 0;
@@ -67,6 +130,12 @@ const retryable: ReadonlySet<ApiErrorKind> = new Set([
   "unknown",
 ]);
 
+function targetKey(target: IssueUploadTarget) {
+  return JSON.stringify(
+    target.kind === "evidence" ? [target.key, target.evidenceId] : [target.key],
+  );
+}
+
 function sending(file: CheckedFile, id: number, percent = 0): IssueUpload {
   return {
     id,
@@ -81,7 +150,7 @@ function createIssueUploads(services: Services) {
   let lists: ReadonlyMap<string, readonly IssueUpload[]> = new Map();
   const listeners = new Set<() => void>();
   // The files of the entries being sent or failed, to send again.
-  const files = new Map<number, CheckedFile>();
+  const files = new Map<number, QueuedFile>();
 
   const update = (
     key: string,
@@ -99,23 +168,35 @@ function createIssueUploads(services: Services) {
   };
 
   const replace = (key: string, id: number, entry: IssueUpload) => {
+    if (!files.has(id)) return;
+
     update(key, (list) => list.map((each) => (each.id === id ? entry : each)));
   };
 
   const dismiss = (key: string, id: number) => {
+    if (!lists.get(key)?.some((entry) => entry.id === id)) return;
+
     files.delete(id);
     update(key, (list) => list.filter((entry) => entry.id !== id));
   };
 
-  const transmit = async (key: string, id: number, file: CheckedFile) => {
+  const transmit = async <Result>(
+    id: number,
+    { target, file }: QueuedFile,
+    destination: UploadDestination<Result>,
+  ) => {
+    if (!files.has(id)) return;
+
+    const key = targetKey(target);
+
     try {
-      await uploadAttachment(services.api, key, file, (sent, total) => {
+      const result = await destination.upload(file, (sent, total) => {
         replace(key, id, sending(file, id, Math.round((sent / total) * 100)));
       });
-      // The file leaves the list once the issue's files show it.
-      await services.queryClient.invalidateQueries({
-        queryKey: issueKeys.attachments(key),
-      });
+
+      if (!files.has(id)) return;
+
+      await destination.settle(result);
       dismiss(key, id);
     } catch (error_) {
       const error = toApiError(error_);
@@ -126,9 +207,20 @@ function createIssueUploads(services: Services) {
         size: file.file.size,
         state: "failed",
         error,
-        canRetry: retryable.has(error.kind),
+        // The evidence upload endpoint refuses a write when the entry is full.
+        canRetry:
+          retryable.has(error.kind) ||
+          (target.kind === "evidence" && error.kind === "refused"),
       });
     }
+  };
+
+  const start = (id: number, queued: QueuedFile) => {
+    const { target } = queued;
+
+    if (target.kind === "evidence")
+      void transmit(id, queued, evidenceDestination(services, target));
+    else void transmit(id, queued, attachmentDestination(services, target.key));
   };
 
   const uploads: IssueUploads = {
@@ -139,29 +231,43 @@ function createIssueUploads(services: Services) {
         listeners.delete(listener);
       };
     },
-    entries: (key) => lists.get(key) ?? none,
-    send: (key, checked) => {
+    entries: (target) => lists.get(targetKey(target)) ?? none,
+    send: (target, checked) => {
+      if (checked.length === 0) return;
+
       const started = checked.map((file) => ({
-        file,
+        queued: { target, file },
         entry: sending(file, nextUploadId()),
       }));
 
-      update(key, (list) => [...list, ...started.map(({ entry }) => entry)]);
+      for (const { queued, entry } of started) files.set(entry.id, queued);
 
-      for (const { file, entry } of started) {
-        files.set(entry.id, file);
-        void transmit(key, entry.id, file);
-      }
+      update(targetKey(target), (list) => [
+        ...list,
+        ...started.map(({ entry }) => entry),
+      ]);
+
+      for (const { queued, entry } of started) start(entry.id, queued);
     },
-    retry: (key, id) => {
-      const file = files.get(id);
+    retry: (target, id) => {
+      const key = targetKey(target);
+      const queued = files.get(id);
+      const entry = lists.get(key)?.find((item) => item.id === id);
 
-      if (file === undefined) return;
+      if (queued === undefined || entry?.state !== "failed" || !entry.canRetry)
+        return;
 
-      replace(key, id, sending(file, id));
-      void transmit(key, id, file);
+      replace(key, id, sending(queued.file, id));
+      start(id, queued);
     },
-    dismiss,
+    dismiss: (target, id) => {
+      dismiss(targetKey(target), id);
+    },
+    clearTarget: (target) => {
+      for (const entry of uploads.entries(target)) files.delete(entry.id);
+
+      update(targetKey(target), () => none);
+    },
   };
 
   return {
@@ -196,10 +302,10 @@ export function useIssueUploads() {
   return issueUploadsFor(useServices());
 }
 
-/** One issue's files being sent, or failed, re-rendering as they change. */
-export function useIssueUploadList(key: string) {
+/** One target's files being sent, or failed, re-rendering as they change. */
+export function useIssueUploadList(target: IssueUploadTarget | null) {
   const uploads = useIssueUploads();
-  const read = () => uploads.entries(key);
+  const read = () => (target === null ? none : uploads.entries(target));
 
   return {
     uploads,

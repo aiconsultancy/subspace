@@ -8,10 +8,12 @@ import type { UploadProgress } from "@/lib/api/progress-fetch.ts";
 import type { CheckedFile } from "@/lib/files/attachment-rules.ts";
 import type {
   ActivityPage,
+  AddIssueEvidence,
   Attachment,
   Comment,
   CreateIssueBody,
   EditIssueBody,
+  EditIssueEvidence,
   IssueDetail,
   IssueGroupsQuery,
   IssueQuery,
@@ -132,17 +134,8 @@ export async function fetchRemovedAttachments(
   return items;
 }
 
-/**
- * Attaches a file to an issue, reporting the bytes sent. The file goes as
- * `type`, the type its name calls for (see `checkAttachment`), which the
- * API checks it against.
- */
-export async function uploadAttachment(
-  api: ApiClient,
-  reference: string,
-  upload: CheckedFile,
-  onProgress?: UploadProgress,
-) {
+/** Multipart upload options with the media type the API expects for the name. */
+function fileUploadOptions(upload: CheckedFile, onProgress?: UploadProgress) {
   const form = new FormData();
 
   form.append(
@@ -150,14 +143,124 @@ export async function uploadAttachment(
     new File([upload.file], upload.file.name, { type: upload.type }),
   );
 
+  // The schema types the file part as a string; the form carries the file.
+  return {
+    body: { file: upload.file.name },
+    bodySerializer: () => form,
+    fetch: progressFetch(onProgress),
+  };
+}
+
+export async function uploadAttachment(
+  api: ApiClient,
+  reference: string,
+  upload: CheckedFile,
+  onProgress?: UploadProgress,
+) {
   return api.unwrap(
     api.client.POST("/api/v1/issues/{reference}/attachments", {
+      ...fileUploadOptions(upload, onProgress),
       params: { path: { reference } },
-      // The schema types the file part as a string; the form carries the file.
-      body: { file: upload.file.name },
-      bodySerializer: () => form,
-      fetch: progressFetch(onProgress),
     }),
+  );
+}
+
+export async function uploadIssueEvidenceImage(
+  api: ApiClient,
+  reference: string,
+  evidenceId: string,
+  upload: CheckedFile,
+  onProgress?: UploadProgress,
+) {
+  return api.unwrap(
+    api.client.POST("/api/v1/issues/{reference}/evidence/{evidenceId}/images", {
+      ...fileUploadOptions(upload, onProgress),
+      params: { path: { reference, evidenceId } },
+    }),
+  );
+}
+
+export async function fetchIssueEvidence(api: ApiClient, reference: string) {
+  const { items, more } = await collectPages(async (page) =>
+    api.unwrap(
+      api.client.GET("/api/v1/issues/{reference}/evidence", {
+        params: { path: { reference }, query: page },
+      }),
+    ),
+  );
+
+  return { items, more };
+}
+
+export async function fetchIssuePullRequests(
+  api: ApiClient,
+  reference: string,
+) {
+  const { items } = await collectPages(async (page) =>
+    api.unwrap(
+      api.client.GET("/api/v1/issues/{reference}/pull-requests", {
+        params: { path: { reference }, query: page },
+      }),
+    ),
+  );
+
+  return items;
+}
+
+export async function addIssueEvidence(
+  api: ApiClient,
+  reference: string,
+  body: AddIssueEvidence,
+) {
+  return api.unwrap(
+    api.client.POST("/api/v1/issues/{reference}/evidence", {
+      params: { path: { reference } },
+      body,
+    }),
+  );
+}
+
+export async function editIssueEvidence(
+  api: ApiClient,
+  reference: string,
+  evidenceId: string,
+  body: EditIssueEvidence,
+) {
+  return api.unwrap(
+    api.client.PATCH("/api/v1/issues/{reference}/evidence/{evidenceId}", {
+      params: { path: { reference, evidenceId } },
+      body,
+    }),
+  );
+}
+
+export async function removeIssueEvidence(
+  api: ApiClient,
+  reference: string,
+  evidenceId: string,
+  version: number,
+) {
+  return api.unwrap(
+    api.client.POST("/api/v1/issues/{reference}/evidence/{evidenceId}/remove", {
+      params: { path: { reference, evidenceId } },
+      body: { version },
+    }),
+  );
+}
+
+export async function removeIssueEvidenceImage(
+  api: ApiClient,
+  reference: string,
+  evidenceId: string,
+  mediaId: string,
+) {
+  return api.unwrap(
+    api.client.POST(
+      "/api/v1/issues/{reference}/evidence/{evidenceId}/images/{mediaId}/remove",
+      {
+        params: { path: { reference, evidenceId, mediaId } },
+      },
+    ),
   );
 }
 

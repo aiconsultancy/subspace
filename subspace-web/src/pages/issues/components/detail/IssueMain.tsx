@@ -1,13 +1,14 @@
 import { ActivityPanel } from "@/pages/issues/components/conversation/ActivityPanel.tsx";
 
-import { AttachmentsPanel } from "./AttachmentsPanel.tsx";
 import { DescriptionPanel } from "./DescriptionPanel.tsx";
 import { IssueHeading } from "./IssueHeading.tsx";
+import { IssueEvidenceAndAttachments } from "./IssueEvidenceAndAttachments.tsx";
 import { RelationsPanel } from "./RelationsPanel.tsx";
 import { StateStepper } from "./StateStepper.tsx";
 import { SubIssuesPanel } from "./SubIssuesPanel.tsx";
 import { TodosPanel } from "./TodosPanel.tsx";
 
+import type { IssueEvidenceState } from "./use-issue-evidence-state.ts";
 import type {
   IssueDetail,
   WorkflowState,
@@ -18,10 +19,17 @@ export interface IssueMainProps {
   readonly states: readonly WorkflowState[] | undefined;
   readonly canEdit: boolean;
   readonly userId: string;
+  readonly evidence: IssueEvidenceState;
 }
 
 /** The main column: title, state, description, the issue's parts and its activity. */
-export function IssueMain({ issue, states, canEdit, userId }: IssueMainProps) {
+export function IssueMain({
+  issue,
+  states,
+  canEdit,
+  userId,
+  evidence,
+}: IssueMainProps) {
   return (
     <div className="flex min-w-0 flex-col gap-4">
       <IssueHeading issue={issue} />
@@ -37,7 +45,11 @@ export function IssueMain({ issue, states, canEdit, userId }: IssueMainProps) {
       <SubIssuesPanel issue={issue} />
       <RelationsPanel issue={issue} />
       <TodosPanel issue={issue} canEdit={canEdit} />
-      <AttachmentsPanel issueKey={issue.identifier} canEdit={canEdit} />
+      <IssueEvidenceAndAttachments
+        issueKey={issue.identifier}
+        canEdit={canEdit}
+        evidence={evidence}
+      />
       <ActivityPanel
         issue={issue}
         states={states}

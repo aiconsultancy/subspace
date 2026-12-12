@@ -7,6 +7,12 @@ import { relateToWholeProject } from "@/test/issues.ts";
 import { issueLabels, workflows } from "@/mocks/fixtures/issues.ts";
 import { setPersona } from "@/mocks/state.ts";
 
+import type {
+  IssueDetail,
+  IssuePullRequest,
+} from "@/integrations/issues/types.ts";
+import type { Page as ApiPage } from "@/lib/api/pages.ts";
+
 interface Row {
   readonly identifier: string;
   readonly version: number;
@@ -195,12 +201,58 @@ describe("the issue mock", () => {
     });
   });
 
-  it("names linked pull requests in an issue's row", async () => {
-    const { body } = await call<{
-      pullRequestSummary: { total: number; open: number } | null;
-    }>("/issues/PLAT-4");
+  it("summarises the linked pull requests returned across pages", async () => {
+    const path = "/issues/PLAT-4/pull-requests";
+    const first = await call<ApiPage<IssuePullRequest>>(`${path}?limit=1`);
 
-    expect(body.pullRequestSummary).toMatchObject({ total: 3, open: 1 });
+    expect(first).toMatchObject({
+      status: 200,
+      body: {
+        items: [{ number: 46, state: "open" }],
+        nextCursor: expect.any(String),
+      },
+    });
+
+    const cursor = encodeURIComponent(String(first.body.nextCursor));
+
+    await expect(
+      call<ApiPage<IssuePullRequest>>(`${path}?limit=2&cursor=${cursor}`),
+    ).resolves.toMatchObject({
+      status: 200,
+      body: {
+        items: [
+          { number: 45, state: "merged" },
+          { number: 44, state: "closed" },
+        ],
+        nextCursor: null,
+      },
+    });
+
+    const { body } =
+      await call<Pick<IssueDetail, "pullRequestSummary">>("/issues/PLAT-4");
+
+    expect(body.pullRequestSummary).toMatchObject({
+      total: 3,
+      open: 1,
+      merged: 1,
+      closed: 1,
+      closingPending: 1,
+    });
+  });
+
+  it("checks pull request scope and page limits and returns an empty page for unlinked issues", async () => {
+    const path = "/issues/PLAT-4/pull-requests";
+
+    expect((await request(path, { token: null })).status).toBe(401);
+    expect((await request(`${path}?limit=0`)).status).toBe(400);
+    await expect(call("/issues/PLAT-1/pull-requests")).resolves.toMatchObject({
+      status: 200,
+      body: { items: [], nextCursor: null },
+    });
+
+    setPersona("viewer");
+
+    expect((await request("/issues/MOB-2/pull-requests")).status).toBe(404);
   });
 
   it("keeps an estimate off a tracker, as the API does", async () => {

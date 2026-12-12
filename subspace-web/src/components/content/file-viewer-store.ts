@@ -1,4 +1,5 @@
 import { externalStore, useExternalStore } from "./external-store.ts";
+import { entryKey } from "./viewer-entry.ts";
 
 import type { ViewerItem } from "./types.ts";
 
@@ -47,6 +48,38 @@ export function moveFileViewer(index: number) {
   if (current === null || index < 0 || index >= current.items.length) return;
 
   store.set({ ...current, index });
+}
+
+/** Keeps a viewer on its item or a remaining neighbour as its gallery changes. */
+export function updateFileViewer(
+  owner: string,
+  items: readonly ViewerItem[],
+  fallback: HTMLElement | null,
+) {
+  const current = store.get();
+
+  if (current?.owner !== owner) return;
+
+  if (returnFocus?.isConnected !== true) returnFocus = fallback;
+
+  if (items.length === 0) {
+    closeFileViewer();
+
+    return;
+  }
+
+  const indices = new Map(items.map((item, index) => [entryKey(item), index]));
+
+  const neighbours = [
+    ...current.items.slice(current.index),
+    ...current.items.slice(0, current.index).toReversed(),
+  ];
+
+  const index = neighbours
+    .map((item) => indices.get(entryKey(item)))
+    .find((position) => position !== undefined);
+
+  store.set({ owner, items, index: index ?? 0 });
 }
 
 /**

@@ -86,7 +86,7 @@ comments mixed people and agents with no way to read only the people.
   `src/pages/issues/components/files/`: the drop zone, the upload list,
   the drop and paste hooks, and the list entries (chosen, refused, being
   sent or failed). The New issue form's files are `NewIssueFiles.tsx` and
-  `use-new-issue-files.ts`; the editor's drawer, footer and discard
+  `use-pending-issue-files.ts`; the editor's drawer, footer and discard
   question are `editor/EditorDrawerFrame.tsx`. The panel's own parts
   (removed files, file tiles with Remove or why not, removal) stay in
   `components/detail/`, with the removal rule in `issue-files.ts`;

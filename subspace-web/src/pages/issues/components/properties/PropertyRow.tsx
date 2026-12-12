@@ -5,7 +5,7 @@ import { PropertyEditor } from "./PropertyEditor.tsx";
 import { PropertyValue } from "./PropertyValue.tsx";
 import { isPropertyField, rowLabel } from "./property-rows.ts";
 
-import type { RowId } from "./property-rows.ts";
+import type { Row } from "./property-rows.ts";
 import type { PropertyChoices } from "./use-property-choices.ts";
 import type { PropertyEditorState } from "./use-property-editor.ts";
 import type { PropertyField } from "@/pages/issues/properties.ts";
@@ -13,7 +13,7 @@ import type { IssueDetail } from "@/integrations/issues/types.ts";
 import type { Project } from "@/integrations/projects/types.ts";
 
 export interface PropertyRowProps {
-  readonly row: RowId;
+  readonly row: Row;
   readonly issue: IssueDetail;
   readonly project: Project | undefined;
   readonly editable: ReadonlySet<PropertyField>;
@@ -33,8 +33,8 @@ export function PropertyRow({
   editor,
   choices,
 }: PropertyRowProps) {
-  const label = rowLabel(row);
-  const field = isPropertyField(row) && editable.has(row) ? row : null;
+  const label = rowLabel(row.id);
+  const field = isPropertyField(row.id) && editable.has(row.id) ? row.id : null;
   const editing = field !== null && editor.editing?.field === field;
   const busy = editor.editing !== null;
 

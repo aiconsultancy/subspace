@@ -16,6 +16,7 @@ import {
   fetchAttachments,
   fetchChildren,
   fetchIssue,
+  fetchIssuePullRequests,
   fetchIssues,
   fetchLabels,
   fetchRelations,
@@ -128,6 +129,16 @@ export function useAttachments(key: string, enabled: boolean) {
   return useQuery({
     queryKey: issueKeys.attachments(key),
     queryFn: async () => fetchAttachments(api, key),
+    enabled,
+  });
+}
+
+export function useIssuePullRequests(key: string, enabled = true) {
+  const { api } = useServices();
+
+  return useQuery({
+    queryKey: issueKeys.pullRequests(key),
+    queryFn: async () => fetchIssuePullRequests(api, key),
     enabled,
   });
 }

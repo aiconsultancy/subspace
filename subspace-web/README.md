@@ -7,6 +7,18 @@ same origin, so a deployment needs no separate web server.
 Built with React 19, TanStack Router and Query, Tailwind CSS 4 and
 shadcn/ui, bundled by Vite.
 
+## Issue evidence
+
+On an issue, use **Add evidence** between To-dos and Attachments to record
+a note or screenshots. You can include a linked pull request or paste an
+HTTPS URL and enter a commit. Choose, drop or paste PNG, JPEG, GIF or WebP
+screenshots. Each entry holds up to 12 screenshots of up to 10 MiB each.
+
+Open a screenshot tile and use the viewer to move through that entry’s
+screenshots. An editor can confirm permanent removal of one screenshot
+or an entry and all of its screenshots. See the
+[issue evidence change record](docs/changes/issue-evidence/README.md).
+
 ## Requirements
 
 [mise](https://mise.jdx.dev). It installs the pinned Node (26.5.0) and pnpm

@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  attachmentPolicy,
   attachmentType,
   checkAttachment,
-  maxAttachmentBytes,
+  evidenceScreenshotPolicy,
   pastedFileName,
 } from "./attachment-rules.ts";
 
@@ -21,8 +22,11 @@ describe("attachment rules", () => {
     );
     expect(attachmentType("notes.md")).toBe("text/markdown");
     expect(attachmentType("photo.jpeg")).toBe("image/jpeg");
-    expect(attachmentType("legacy.xls")).toBeUndefined();
-    expect(attachmentType("no-extension")).toBeUndefined();
+    expect(
+      ["legacy.xls", "no-extension", "check.__proto__"].map((name) =>
+        attachmentType(name),
+      ),
+    ).toStrictEqual([undefined, undefined, undefined]);
   });
 
   it("takes a file the API takes, with the type to send it as", () => {
@@ -31,7 +35,7 @@ describe("attachment rules", () => {
       type: "application/pdf",
     });
     expect(
-      checkAttachment({ name: "big.png", size: maxAttachmentBytes }),
+      checkAttachment({ name: "big.png", size: attachmentPolicy.maxBytes }),
     ).toStrictEqual({ accepted: true, type: "image/png" });
   });
 
@@ -39,9 +43,9 @@ describe("attachment rules", () => {
     expect(refusalOf({ name: "archive.zip", size: 10 })).toMatch(
       /^Issues take images, PDF, Word, Excel/u,
     );
-    expect(refusalOf({ name: "big.png", size: maxAttachmentBytes + 1 })).toBe(
-      "This file is too big: issue files can be up to 9.5 MB.",
-    );
+    expect(
+      refusalOf({ name: "big.png", size: attachmentPolicy.maxBytes + 1 }),
+    ).toBe("This file is too big: issue files can be up to 9.5 MB.");
     expect(refusalOf({ name: "empty.txt", size: 0 })).toBe(
       "This file is empty.",
     );
@@ -51,6 +55,35 @@ describe("attachment rules", () => {
     expect(refusalOf({ name: " spaced.pdf", size: 1 })).toMatch(
       /^Rename the file first/u,
     );
+  });
+
+  it("takes only evidence image formats and applies the image size limit", () => {
+    for (const [name, type] of [
+      ["check.png", "image/png"],
+      ["check.jpeg", "image/jpeg"],
+      ["check.gif", "image/gif"],
+      ["check.webp", "image/webp"],
+    ] as const) {
+      expect(
+        checkAttachment(
+          { name, size: evidenceScreenshotPolicy.maxBytes },
+          evidenceScreenshotPolicy,
+        ),
+      ).toStrictEqual({ accepted: true, type });
+    }
+
+    expect(
+      checkAttachment(
+        { name: "check.png", size: evidenceScreenshotPolicy.maxBytes + 1 },
+        evidenceScreenshotPolicy,
+      ),
+    ).toMatchObject({ accepted: false });
+    expect(
+      checkAttachment(
+        { name: "check.pdf", size: 10 },
+        evidenceScreenshotPolicy,
+      ),
+    ).toMatchObject({ accepted: false });
   });
 
   it("dates a pasted screenshot and keeps a copied file's name", () => {

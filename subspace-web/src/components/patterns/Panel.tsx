@@ -3,11 +3,13 @@ import { useId } from "react";
 
 import { panelClass, panelHeadingClass } from "./classes.ts";
 
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 
 export interface PanelProps {
   /** The panel's `h3` heading; it also names the panel. */
   readonly title?: string;
+  /** Makes the heading a programmatic focus target. */
+  readonly headingRef?: Ref<HTMLHeadingElement>;
   /** Muted text after the title, such as "2 of 5 done". */
   readonly count?: string | undefined;
   /** The panel's name when it has no title. */
@@ -28,6 +30,7 @@ export interface PanelProps {
  */
 export function Panel({
   title,
+  headingRef,
   count,
   label,
   className,
@@ -43,8 +46,13 @@ export function Panel({
     >
       {title === undefined ? null : (
         <h3
+          ref={headingRef}
           id={id}
-          className={cn(panelHeadingClass, "flex items-baseline gap-2")}
+          tabIndex={headingRef === undefined ? undefined : -1}
+          className={cn(
+            panelHeadingClass,
+            "flex items-baseline gap-2 focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring",
+          )}
         >
           {title}
           {count === undefined ? null : (
