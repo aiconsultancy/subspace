@@ -1343,11 +1343,12 @@ do_providers() {
     fi
 }
 
-# Whether the subspace plugin is installed and enabled for this user in Claude Code or Codex ($1). Claude Code
-# lists plugins as an array of {id: "name@marketplace", scope, enabled}, Codex as {installed: [{name, enabled}]}.
+# Whether the subspace plugin is installed and enabled for this user in Claude Code or Codex ($1), checked with
+# node ($2). Claude Code lists plugins as an array of {id: "name@marketplace", scope, enabled}, Codex as
+# {installed: [{name, enabled}]}.
 has_plugin() {
     command -v "$1" >/dev/null 2>&1 || return 1
-    "$1" plugin list --json 2>/dev/null | "$node" -e '
+    "$1" plugin list --json 2>/dev/null | "$2" -e '
 const data = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
 const plugins = Array.isArray(data) ? data : data.installed ?? [];
 process.exit(plugins.some(({id, name, scope, enabled}) => enabled === true && (scope ?? "user") === "user"
@@ -1434,7 +1435,7 @@ console.log(settings.mcp_url, settings.sign_in, settings.hosted);' "$describe" 2
         esac
         # The plugin brings the same skills, so a copy here would show each of them twice.
         plugin=false
-        case $agent in claude|codex) if has_plugin "$agent"; then plugin=true; fi ;; esac
+        case $agent in claude|codex) if has_plugin "$agent" "$node"; then plugin=true; fi ;; esac
         if [ -n "$dest" ]; then
             rm -rf "$dest/subspace-irc" "$dest/subspace-tracker"
             if [ "$plugin" = false ]; then

@@ -1071,6 +1071,7 @@ function Invoke-Skills {
         }
         # The plugin brings the same skills, so a copy here would show each of them twice.
         $plugin = $agent -in 'claude', 'codex' -and (Test-SubspacePlugin $agent)
+        $registered = $true
         if ($dest) {
             foreach ($skill in 'subspace-irc', 'subspace-tracker') { Remove-Item -Recurse -Force (Join-Path $dest $skill) -ErrorAction SilentlyContinue }
             if (-not $plugin) {
@@ -1134,6 +1135,7 @@ function Invoke-Skills {
                     if ($LASTEXITCODE -ne 0) {
                         Write-Warning 'Could not add the Subspace MCP server to Codex. See agent-skills\README.md.'
                         $script:SkillsFailed = $true
+                        $registered = $false
                     }
                 }
             }
@@ -1165,7 +1167,7 @@ function Invoke-Skills {
             Say 'Claude Code has the subspace plugin, which brings the Subspace skills and MCP server.'
             Note "The plugin's server uses the plugin's API address when one is set: leave it blank, or set it to $($mcp -replace '/mcp$', '')."
         } elseif ($plugin) {
-            Say 'Codex has the subspace plugin, which brings the Subspace skills. The MCP server is registered with codex mcp, which offers all of its tools.'
+            Say "Codex has the subspace plugin, which brings the Subspace skills.$(if ($registered) { ' The MCP server is registered with codex mcp, which offers all of its tools.' })"
         } elseif ($dest) { Say "Installed the Subspace skills for $agent in $dest." }
     }
     switch ($settings.sign_in) {
