@@ -11,7 +11,11 @@ import { useProjectIssues } from "./use-project-issues.ts";
 
 const route = getRouteApi("/_shell/issues/");
 
-/** A project's issues, as a list grouped by state or as a board. */
+/**
+ * A project's issues, as a list grouped by state or as a board. Both use the
+ * page's full width, so the toolbar (views, layout switch, project, search and
+ * filters) stays put when the layout changes.
+ */
 export function IssuesPage() {
   const search = route.useSearch();
   const controls = useListControls();
@@ -23,7 +27,7 @@ export function IssuesPage() {
     <>
       <PageHeader
         title="Issues"
-        width={layout === "board" ? "full" : "wide"}
+        width="full"
         description={
           project
             ? `Every issue in ${project.name}, grouped by state.`
