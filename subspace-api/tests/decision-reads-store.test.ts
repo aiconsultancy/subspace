@@ -308,6 +308,7 @@ const decisionRows: DecisionSeed[] = [
     decidedOn: "2026-12-01",
     status: "superseded",
     decision: "Remove 50% of the old board.",
+    context: "Follow up on D-00003-NAV.",
     supersededById: ids.alpha,
     madeByType: "human",
     madeByUserId: ids.ada,
@@ -668,6 +669,19 @@ function contract(harness: Harness) {
         expect(identifiers(yield* reads.list({ q: "D-00001", project: "old" }))).toEqual([
           "D-00001-OLD",
         ]);
+      }),
+    ));
+
+  test("matches lower-case and mixed-case full references by identifier", () =>
+    harness((reads) =>
+      Effect.gen(function* () {
+        expect(identifiers(yield* reads.list({ q: "follow up on d-00003-nav" }))).toEqual([
+          "D-00004-NAV",
+        ]);
+        for (const q of ["d-00003-nav", "  D-00003-nAv  "]) {
+          expect(identifiers(yield* reads.list({ q }))).toEqual(["D-00003-NAV"]);
+          expect(yield* reads.count({ q })).toMatchObject({ total: 1 });
+        }
       }),
     ));
 

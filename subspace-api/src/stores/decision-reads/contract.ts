@@ -365,8 +365,8 @@ export function relatedDecisionIds(rows: readonly DecisionJoin[]) {
   ];
 }
 
-export function searchPlan(search: string): SearchPlan {
-  const reference = search.toUpperCase();
+export function searchPlan(term: string): SearchPlan {
+  const reference = term.toUpperCase();
   if (decisionIdentifierPattern.test(reference))
     return { kind: "identifier", identifier: reference };
   if (/^D-[0-9]{0,10}$/u.test(reference)) {
@@ -375,7 +375,8 @@ export function searchPlan(search: string): SearchPlan {
     return { kind: "prefix", prefix: reference.length >= 7 ? `${reference}-` : reference };
   }
   if (/^D-[0-9]{5,10}-(?:[A-Z])?$/u.test(reference)) return { kind: "prefix", prefix: reference };
-  return { kind: "text", needle: search };
+  // The text predicate applies the database's case mapping to the original term.
+  return { kind: "text", needle: term };
 }
 
 export function decisionFilterPlan(filters: DecisionFilters) {
