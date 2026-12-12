@@ -44,24 +44,26 @@ anything you send carries the user's authority. Therefore:
 
 ## Commands
 
-The helper is installed with these skills in `~/.subspace/bin/`. On Windows
-use `py` instead of `python3` and `%USERPROFILE%\.subspace\bin\subspace_irc.py`.
+The helper is `~/.subspace/bin/subspace_irc.mjs` and runs on Node.js 22 or
+later. The skills installer or the `subspace-setup` skill puts it there; if
+it is missing, use `subspace-setup`. On Windows run
+`node "$HOME\.subspace\bin\subspace_irc.mjs"` in PowerShell.
 
 **In a deployment repository** (one with `agent-kit/agent.json`, such as
 your organisation's own), run the repository's copy with its settings
 instead, so that you act on that deployment and no other:
-`python3 agent-kit/bin/subspace_irc.py --config agent-kit/agent.json …`
+`node agent-kit/bin/subspace_irc.mjs --config agent-kit/agent.json …`
 from the repository's root. The helper in `~/.subspace/bin/` refuses to run
 there when it is set up for a different deployment.
 
 ```sh
-python3 ~/.subspace/bin/subspace_irc.py channels
-python3 ~/.subspace/bin/subspace_irc.py history '#example-fleet-starbase' --limit 30
-python3 ~/.subspace/bin/subspace_irc.py say '#example-fleet-ouzel' --as 'Claude Opus 5.5' \
+node ~/.subspace/bin/subspace_irc.mjs channels
+node ~/.subspace/bin/subspace_irc.mjs history '#example-fleet-starbase' --limit 30
+node ~/.subspace/bin/subspace_irc.mjs say '#example-fleet-ouzel' --as 'Claude Opus 5.5' \
   --wait 180 'Ouzel, please pick up NAV-12 next and tell me what blocks it.'
-python3 ~/.subspace/bin/subspace_irc.py say '#example-fleet-ouzel' --as 'Claude Opus 5.5' \
+node ~/.subspace/bin/subspace_irc.mjs say '#example-fleet-ouzel' --as 'Claude Opus 5.5' \
   --reply-to <id> 'Thanks. Start with the API side.'
-python3 ~/.subspace/bin/subspace_irc.py wait '#example-fleet-ouzel' --thread <id> --after <last id> --timeout 180
+node ~/.subspace/bin/subspace_irc.mjs wait '#example-fleet-ouzel' --thread <id> --after <last id> --timeout 180
 ```
 
 - `channels` says who you are signed in as and lists your fleets' channels
@@ -151,22 +153,29 @@ Subspace MCP server (the `subspace-tracker` skill):
 
 ## How it signs in
 
-- **Hosted Subspace API** (`~/.subspace/agent.json` with
-  `identity_provider` set to `pairing` or `workos`): the helper reads your
-  fleets, channels and IRC server from the API. It uses the paired Subspace
-  Desktop profile or the WorkOS session to request a short-lived IRC
-  password for your account, then signs in over TLS.
+- **Hosted Subspace API** (device pairing, WorkOS or Microsoft Entra, set in
+  `~/.subspace/agent.json` or found in the API's `/config.json`): the helper
+  reads your fleets, channels and IRC server from the API. It signs in to
+  the API as you, with the paired Subspace Desktop profile, the WorkOS
+  session or the Azure CLI, to request a short-lived IRC password for your
+  account, then signs in to IRC over TLS.
 - **Development sign-in** (no `agent.json`): it uses the installed fleet's
   saved IRC password and reaches IRC through the fleet's tunnel.
 
 ## When it does not work
 
+- **Not set up** (no settings and no installed fleet): use the
+  `subspace-setup` skill.
 - **Device pairing failed**. Use the same agent configuration to run
-  `subspace_token.py --me`. Check that it points to the paired Desktop
-  profile and that the computer can reach the API and IRC server. Ask for
-  a pairing invite only if the person needs to enrol the device again.
+  `node ~/.subspace/bin/subspace_token.mjs --me`. Check that it points to
+  the paired Desktop profile and that the computer can reach the API and IRC
+  server. Ask for a pairing invite only if the person needs to enrol the
+  device again.
 - **WorkOS session expired**. Ask the person to run the `--login` command
   the helper names in their browser. Never ask for a password or a code.
+- **Entra sign-in needed**. Ask the person to run the `az login …` line the
+  helper prints (in PowerShell on Windows). Never ask for a password or a
+  code.
 - `this repository is a deployment with its own sign-in settings`: use the
   repository's own helper with `--config`, as the message says.
 - `cannot reach the Subspace API` or `IRC connection … failed`: for a hosted

@@ -1345,13 +1345,26 @@ do_providers() {
 
 do_skills() {
     # Local agents (Claude Code, Claude Desktop, Codex, OpenCode) on this computer: skills, helpers and MCP.
-    local agents='' person='' agent bin=$home/bin mcp hosted paired i=0 opencode_apps='' desktop_dir version
-    command -v python3 >/dev/null 2>&1 || die "The skills' helpers need Python 3."
-    hosted=$(python3 "$root/agent-skills/bin/subspace_token.py" --workos-mcp-url) || return 1
-    paired=$(python3 "$root/agent-skills/bin/subspace_token.py" --paired-mcp-url) || return 1
-    hosted=${hosted:-$paired}
-    mcp=${hosted:-http://127.0.0.1:3000/mcp}
-    if [ -z "$hosted" ]; then
+    local agents='' person='' agent bin=$home/bin node version major describe mcp sign_in hosted i=0 opencode_apps=''
+    local desktop_dir helper
+    # The helpers are Node.js modules with no dependencies; they need Node.js 22 or later.
+    node=$(command -v node) ||
+        die "The skills' helpers need Node.js 22 or later. Install it (https://nodejs.org, or brew install node) and run this again."
+    version=$("$node" --version 2>/dev/null) || version=
+    major=${version#v}
+    major=${major%%.*}
+    case $major in ''|*[!0-9]*) major=0 ;; esac
+    [ "$major" -ge 22 ] ||
+        die "The skills' helpers need Node.js 22 or later, and $node is ${version:-not working}. Install a current Node.js (https://nodejs.org) and run this again."
+    describe=$("$node" "$root/agent-skills/bin/subspace_token.mjs" --describe) || return 1
+    read -r mcp sign_in hosted < <("$node" -e '
+const settings = JSON.parse(process.argv[1]);
+console.log(settings.mcp_url, settings.sign_in, settings.hosted);' "$describe" 2>/dev/null) || true
+    case $hosted in
+        true|false) ;;
+        *) die "The token helper described this computer's settings in a form this installer does not know: $describe" ;;
+    esac
+    if [ "$hosted" = false ]; then
         load_target
         [ -f "$state/summary.env" ] || die "Install the fleet first."
     fi
@@ -1388,25 +1401,15 @@ do_skills() {
     if [ -z "$person" ] && [ -f "$state/summary.env" ]; then
         person=$(sed -n 's/^SUBSPACE_ADMIN_ACCOUNT=//p' "$state/summary.env")
     fi
-    [ -z "$hosted" ] || [ -n "$person" ] || die "Pass --name for the person these agents act for."
+    [ "$hosted" = false ] || [ -n "$person" ] || die "Pass --name for the person these agents act for."
     mkdir -p "$bin"
-    install -m 0755 "$root/agent-skills/bin/subspace_token.py" "$root/agent-skills/bin/subspace_irc.py" "$bin/"
+    install -m 0755 "$root"/agent-skills/bin/*.mjs "$bin/"
+    helper=$bin/subspace_token.mjs
     printf 'SUBSPACE_TARGET=%s\nSUBSPACE_HUMAN_NAME=%s\n' "$target" "$person" > "$home/agents.env"
     say "Local agents will sign in as you and mark their messages 'on behalf of $person (<model>)'."
-    local IFS_save=$IFS dest claude_config
-    # A hosted registration pins its URL, so the helper refuses to send a token after agent.json moves to
-    # another API. The development registration stays as it was.
-    claude_config=$(python3 -B - "$bin/subspace_token.py" "$mcp" "$hosted" "$paired" <<'PY'
-import json, shlex, sys
-script, url, hosted, paired = sys.argv[1:]
-if paired:
-    print(json.dumps({"type": "stdio", "command": "python3",
-                      "args": [script, "--mcp-stdio", "--mcp-endpoint", url]}))
-else:
-    helper = ["python3", script, "--header"] + (["--mcp-endpoint", url] if hosted else [])
-    print(json.dumps({"type": "http", "url": url, "headersHelper": shlex.join(helper)}))
-PY
-    )
+    local IFS_save=$IFS dest
+    # Every agent runs the helper as a local MCP server that forwards to the API with a fresh token. The
+    # registration pins the MCP URL, so the helper refuses to send a token after agent.json moves to another API.
     IFS=,
     for agent in $agents; do
         IFS=$IFS_save
@@ -1421,45 +1424,43 @@ PY
         if [ -n "$dest" ]; then
             mkdir -p "$dest"
             rm -rf "$dest/subspace-irc" "$dest/subspace-tracker"
-            cp -R "$root/agent-skills/subspace-irc" "$root/agent-skills/$agent/subspace-tracker" "$dest/"
+            cp -R "$root/agent-skills/skills/subspace-irc" "$root/agent-skills/$agent/subspace-tracker" "$dest/"
         fi
         case $agent in
             claude)
                 if command -v claude >/dev/null 2>&1; then
                     claude mcp remove --scope user subspace >/dev/null 2>&1 || true
-                    claude mcp add-json --scope user subspace "$claude_config" >/dev/null
+                    claude mcp add-json --scope user subspace "$("$node" -e '
+console.log(JSON.stringify({type: "stdio", command: process.argv[1], args: process.argv.slice(2)}));' \
+                        -- "$node" "$helper" --mcp-stdio --mcp-endpoint "$mcp")" >/dev/null
                 fi ;;
             claude-desktop)
-                # Claude Desktop starts only local servers, so it runs the stdio helper, which signs in with
-                # device pairing or WorkOS. Development sign-in has no such helper.
-                if [ -z "$hosted" ]; then
-                    note "Skipped Claude Desktop: it needs a hosted API with device pairing or WorkOS sign-in."
-                elif python3 -B - "$desktop_dir/claude_desktop_config.json" "$mcp" "$bin/subspace_token.py" <<'PY'
-import json, os, sys, tempfile
-path, url, script = sys.argv[1:]
-path = os.path.realpath(path)
-config = {}
-if os.path.exists(path):
-    with open(path, encoding="utf-8") as handle:
-        config = json.load(handle)
-servers = config.setdefault("mcpServers", {}) if isinstance(config, dict) else None
-if not isinstance(servers, dict):
-    raise SystemExit("claude_desktop_config.json needs a JSON object with an mcpServers object.")
-servers["subspace"] = {"command": "python3", "args": [script, "--mcp-stdio", "--mcp-endpoint", url]}
-directory = os.path.dirname(path)
-os.makedirs(directory, exist_ok=True)
-descriptor, tmp = tempfile.mkstemp(dir=directory, prefix=".claude_desktop_config.", suffix=".new")
-try:
-    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-        json.dump(config, handle, indent=2, ensure_ascii=False)
-        handle.write("\n")
-    if os.path.exists(path):
-        os.chmod(tmp, os.stat(path).st_mode & 0o777)
-    os.replace(tmp, path)
-finally:
-    if os.path.exists(tmp):
-        os.unlink(tmp)
-PY
+                if "$node" - "$desktop_dir/claude_desktop_config.json" "$node" "$helper" "$mcp" <<'JS'
+const fs = require("node:fs"), path = require("node:path");
+const [given, node, helper, url] = process.argv.slice(2);
+try {
+    const file = fs.existsSync(given) ? fs.realpathSync(given) : path.resolve(given);
+    const config = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
+    const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+    if (isObject(config) && !("mcpServers" in config)) config.mcpServers = {};
+    if (!isObject(config) || !isObject(config.mcpServers)) {
+        throw new Error("claude_desktop_config.json needs a JSON object with an mcpServers object.");
+    }
+    config.mcpServers.subspace = {command: node, args: [helper, "--mcp-stdio", "--mcp-endpoint", url]};
+    fs.mkdirSync(path.dirname(file), {recursive: true});
+    const tmp = path.join(path.dirname(file), `.claude_desktop_config.${process.pid}.new`);
+    try {
+        fs.writeFileSync(tmp, JSON.stringify(config, null, 2) + "\n", {mode: 0o600, flag: "wx"});
+        if (fs.existsSync(file)) fs.chmodSync(tmp, fs.statSync(file).mode & 0o777);
+        fs.renameSync(tmp, file);
+    } finally {
+        fs.rmSync(tmp, {force: true});
+    }
+} catch (error) {
+    console.error(`    ${error.message}`);
+    process.exit(1);
+}
+JS
                 then
                     say "Registered Subspace in Claude Desktop. Quit and reopen Claude Desktop to load it."
                 else
@@ -1468,64 +1469,64 @@ PY
             codex)
                 if command -v codex >/dev/null 2>&1; then
                     codex mcp remove subspace >/dev/null 2>&1 || true
-                    if [ -n "$hosted" ]; then
-                        codex mcp add subspace -- python3 "$bin/subspace_token.py" --mcp-stdio --mcp-endpoint "$mcp" >/dev/null
-                    else
-                        codex mcp add subspace --url "$mcp" --bearer-token-env-var SUBSPACE_API_TOKEN >/dev/null
-                    fi
+                    codex mcp add subspace -- "$node" "$helper" --mcp-stdio --mcp-endpoint "$mcp" >/dev/null
                 fi ;;
             opencode)
                 version=
                 if [ -n "$opencode_apps" ] && command -v opencode >/dev/null 2>&1; then
                     version=$(opencode --version 2>/dev/null | head -n 1) || version=
                 fi
-                python3 -B - "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/opencode.json" "$mcp" "$hosted" "$bin/subspace_token.py" \
-                    "$opencode_apps" "$version" <<'PY' ||
-import json, os, re, sys
-path, url, hosted, script, apps, version = sys.argv[1:]
-config = {"$schema": "https://opencode.ai/config.json"}
-if os.path.exists(path):
-    config = json.load(open(path))
-config.setdefault("mcp", {})["subspace"] = (
-    {"type": "local", "command": ["python3", script, "--mcp-stdio", "--mcp-endpoint", url], "enabled": True}
-    if hosted else
-    {"type": "remote", "url": url, "enabled": True,
-     "headers": {"Authorization": "Bearer {env:SUBSPACE_API_TOKEN}"}}
-)
-# Opt-in only: OpenCode 2.5.0 added experimental.mcp_apps; an older OpenCode may refuse a setting it does not know.
-found = re.search(r"([0-9]+)\.([0-9]+)\.([0-9]+)", version)
-if apps and found and tuple(map(int, found.groups())) < (2, 5, 0):
-    print(f"    OpenCode {found.group(0)} has no MCP Apps setting (it needs 2.5.0 or later), so it was left off.")
-elif apps:
-    experimental = config.setdefault("experimental", {})
-    if not isinstance(experimental, dict):
-        raise SystemExit("experimental in opencode.json is not an object.")
-    experimental["mcp_apps"] = True
-    print("    Turned on OpenCode's experimental MCP Apps views (experimental.mcp_apps) for its desktop app.")
-os.makedirs(os.path.dirname(path), exist_ok=True)
-tmp = path + ".new"
-with open(tmp, "w") as handle:
-    json.dump(config, handle, indent=2)
-    handle.write("\n")
-os.replace(tmp, path)
-PY
+                "$node" - "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/opencode.json" "$node" "$helper" "$mcp" \
+                    "$opencode_apps" "$version" <<'JS' ||
+const fs = require("node:fs"), path = require("node:path");
+const [file, node, helper, url, apps, version] = process.argv.slice(2);
+const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+try {
+    const config = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {$schema: "https://opencode.ai/config.json"};
+    if (isObject(config) && !("mcp" in config)) config.mcp = {};
+    if (!isObject(config) || !isObject(config.mcp)) throw new Error("opencode.json has no mcp object.");
+    config.mcp.subspace = {type: "local", command: [node, helper, "--mcp-stdio", "--mcp-endpoint", url], enabled: true};
+    // Opt-in only: OpenCode 2.5.0 added experimental.mcp_apps; an older OpenCode may refuse a setting it does not know.
+    const found = /([0-9]+)\.([0-9]+)\.([0-9]+)/.exec(version);
+    if (apps && found && (Number(found[1]) < 2 || (Number(found[1]) === 2 && Number(found[2]) < 5))) {
+        console.log(`    OpenCode ${found[0]} has no MCP Apps setting (it needs 2.5.0 or later), so it was left off.`);
+    } else if (apps) {
+        if (!("experimental" in config)) config.experimental = {};
+        if (!isObject(config.experimental)) throw new Error("experimental in opencode.json is not an object.");
+        config.experimental.mcp_apps = true;
+        console.log("    Turned on OpenCode's experimental MCP Apps views (experimental.mcp_apps) for its desktop app.");
+    }
+    fs.mkdirSync(path.dirname(file), {recursive: true});
+    const tmp = file + "." + process.pid + ".new";
+    try {
+        fs.writeFileSync(tmp, JSON.stringify(config, null, 2) + "\n", {mode: 0o600, flag: "wx"});
+        if (fs.existsSync(file)) fs.chmodSync(tmp, fs.statSync(file).mode & 0o777);
+        fs.renameSync(tmp, file);
+    } finally {
+        fs.rmSync(tmp, {force: true});
+    }
+} catch (error) {
+    console.error(`    ${error.message}`);
+    process.exit(1);
+}
+JS
                     note "Could not edit opencode.json (comments?). Add mcp.subspace by hand; see agent-skills/README.md." ;;
         esac
         [ -z "$dest" ] || say "Installed the Subspace skills for $agent in $dest."
         IFS=,
     done
     IFS=$IFS_save
-    if [ -n "$paired" ]; then
-        note "Complete device pairing in Subspace Desktop, then check: python3 \"$bin/subspace_token.py\" --me"
-        return
-    fi
-    if [ -n "$hosted" ]; then
-        note "Sign in once: python3 \"$bin/subspace_token.py\" --login"
-        return
-    fi
-    note "Claude Code refreshes its API token by itself. For Codex and OpenCode, start them with:"
-    note "  export SUBSPACE_API_TOKEN=\"\$(python3 $bin/subspace_token.py)\""
-    note "Keep the tunnel running: ./install.sh tunnel --target $target --background"
+    case $sign_in in
+        pairing) note "Complete device pairing in Subspace Desktop, then check: node \"$helper\" --me" ;;
+        workos) note "Sign in once: node \"$helper\" --login" ;;
+        entra) note "Check your sign-in: node \"$helper\" --me (it names the az login command if the Azure CLI needs one)" ;;
+        dev)
+            if [ "$hosted" = false ]; then
+                note "Keep the tunnel running: ./install.sh tunnel --target $target --background"
+            else
+                note "Check your sign-in: node \"$helper\" --me"
+            fi ;;
+    esac
 }
 
 case $command in

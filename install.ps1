@@ -968,6 +968,23 @@ function Invoke-IrcServer {
     Say "Shared IRC server '$Target' is ready. Add fleets with: .\install.ps1 --irc-server $Target ..."
 }
 
+function Update-AgentConfig([string]$Path, [string]$Json) {
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Path) | Out-Null
+    $tmp = "$Path.$([Guid]::NewGuid().ToString('N')).new"
+    [IO.File]::Open($tmp, [IO.FileMode]::CreateNew).Dispose()
+    try {
+        # Restrict the empty copy before it receives any credentials. Replace keeps the original ACL.
+        Write-Private $tmp $Json
+        if (Test-Path -LiteralPath $Path) {
+            [IO.File]::Replace($tmp, $Path, [NullString]::Value)
+        } else {
+            [IO.File]::Move($tmp, $Path)
+        }
+    } finally {
+        if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force }
+    }
+}
+
 function Invoke-Skills {
     # Local agents (Claude Code, Claude Desktop, Codex, OpenCode) on this PC: skills, helpers and MCP.
     $agents = @(); $person = ''; $openCodeMcpApps = $false
@@ -988,16 +1005,23 @@ function Invoke-Skills {
     if (-not $agents.Count) { Die 'No Claude Code, Claude Desktop, Codex or OpenCode found. Pass --agents to choose.' }
     if ($openCodeMcpApps -and $agents -notcontains 'opencode') { Die '--opencode-mcp-apps goes with the opencode agent.' }
     if ($agents -contains 'claude-desktop' -and -not $desktopDir) { Die 'Claude Desktop needs APPDATA to find its settings.' }
-    # Windows ships a python.exe alias that only opens the Store, so check that it really runs.
-    $python = @('py', 'python', 'python3') | Where-Object {
-        (Get-Command $_ -ErrorAction SilentlyContinue) -and ((Invoke-Quiet { & $_ -c 'import sys; print(sys.version_info[0])' }) -contains '3')
-    } | Select-Object -First 1
-    if (-not $python) { Die "The skills' helpers need Python 3 (winget install Python.Python.3.12)." }
-    $hosted = & $python (Join-Path $Root 'agent-skills\bin\subspace_token.py') --workos-mcp-url
+    # The helpers are Node.js modules with no dependencies; they need Node.js 22 or later. Agents get
+    # node's full path, as they may start servers without this shell's PATH.
+    $node = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $node) { Die "The skills' helpers need Node.js 22 or later (winget install OpenJS.NodeJS.LTS)." }
+    $nodeExe = $node.Source
+    $version = (@(Invoke-Quiet { & $nodeExe --version }) -join '').Trim()
+    if (-not ($version -match '^v([0-9]+)\.' -and [int]$Matches[1] -ge 22)) {
+        Die "The skills' helpers need Node.js 22 or later, and $nodeExe is $(if ($version) { $version } else { 'not working' }) (winget install OpenJS.NodeJS.LTS)."
+    }
+    $describe = & $nodeExe (Join-Path $Root 'agent-skills\bin\subspace_token.mjs') --describe
     if ($LASTEXITCODE -ne 0) { Die 'Check the local agent configuration.' }
-    $paired = & $python (Join-Path $Root 'agent-skills\bin\subspace_token.py') --paired-mcp-url
-    if ($LASTEXITCODE -ne 0) { Die 'Check the local agent configuration.' }
-    if ($paired) { $hosted = $paired }
+    try { $settings = ($describe -join '') | ConvertFrom-Json } catch { $settings = $null }
+    if (-not $settings -or $settings.hosted -isnot [bool] -or -not $settings.mcp_url) {
+        Die "The token helper described this computer's settings in a form this installer does not know: $describe"
+    }
+    $hosted = $settings.hosted
+    $mcp = [string]$settings.mcp_url
     if (-not $hosted) {
         Get-TargetEnv | Out-Null
         if (-not (Test-Path (Join-Path $State 'summary.env'))) { Die 'Install the fleet first.' }
@@ -1008,17 +1032,13 @@ function Invoke-Skills {
     if (-not $person) { $person = (Read-Env (Join-Path $State 'summary.env')).SUBSPACE_ADMIN_ACCOUNT }
     if ($hosted -and -not $person) { Die 'Pass --name for the person these agents act for.' }
     New-Item -ItemType Directory -Force -Path $bin | Out-Null
-    Copy-Item -Force (Join-Path $Root 'agent-skills\bin\subspace_token.py'), (Join-Path $Root 'agent-skills\bin\subspace_irc.py') $bin
+    Copy-Item -Force (Join-Path $Root 'agent-skills\bin\*.mjs') $bin
     [IO.File]::WriteAllText($agentsEnv, "SUBSPACE_TARGET=$Target`nSUBSPACE_HUMAN_NAME=$person`n")
     Say "Local agents will sign in as you and mark their messages 'on behalf of $person (<model>)'."
-    $mcp = if ($hosted) { $hosted } else { 'http://127.0.0.1:3000/mcp' }
-    $token = (Join-Path $bin 'subspace_token.py') -replace '\\', '/'
-    # Claude Code runs headersHelper through a shell, so quote both paths: they may contain spaces.
-    $pythonExe = (@(Invoke-Quiet { & $python -c 'import sys; print(sys.executable)' }) -join '').Trim()
-    if (-not $pythonExe) { $pythonExe = $python }
-    $helper = '"' + ($pythonExe -replace '\\', '/') + '" "' + $token + '" --header'
-    # A hosted registration pins its URL; the development registration stays as it was.
-    if ($hosted) { $helper += ' --mcp-endpoint "' + $mcp + '"' }
+    $token = (Join-Path $bin 'subspace_token.mjs') -replace '\\', '/'
+    # Every agent runs the helper as a local MCP server that forwards to the API with a fresh token. The
+    # registration pins the MCP URL, so the helper refuses to send a token after agent.json moves to another API.
+    $server = @($token, '--mcp-stdio', '--mcp-endpoint', $mcp)
     foreach ($agent in $agents) {
         $dest = switch ($agent) {
             'claude' { Join-Path $HOME '.claude\skills' }
@@ -1031,18 +1051,13 @@ function Invoke-Skills {
         if ($dest) {
             New-Item -ItemType Directory -Force -Path $dest | Out-Null
             foreach ($skill in 'subspace-irc', 'subspace-tracker') { Remove-Item -Recurse -Force (Join-Path $dest $skill) -ErrorAction SilentlyContinue }
-            Copy-Item -Recurse (Join-Path $Root 'agent-skills\subspace-irc') $dest
+            Copy-Item -Recurse (Join-Path $Root 'agent-skills\skills\subspace-irc') $dest
             Copy-Item -Recurse (Join-Path $Root "agent-skills\$agent\subspace-tracker") $dest
         }
         switch ($agent) {
             'claude' {
                 if (Get-Command claude -ErrorAction SilentlyContinue) {
-                    $registration = if ($paired) {
-                        [ordered]@{ type = 'stdio'; command = $pythonExe; args = @($token, '--mcp-stdio', '--mcp-endpoint', $mcp) }
-                    } else {
-                        [ordered]@{ type = 'http'; url = $mcp; headersHelper = $helper }
-                    }
-                    $json = $registration | ConvertTo-Json -Compress
+                    $json = [ordered]@{ type = 'stdio'; command = $nodeExe; args = $server } | ConvertTo-Json -Compress
                     # Windows PowerShell 5.1 (and .cmd shims) drop unescaped double quotes from native
                     # arguments, so find the form that works under a scratch name before replacing the
                     # existing entry: as is, or escaped as the Microsoft C runtime expects.
@@ -1067,41 +1082,27 @@ function Invoke-Skills {
                 }
             }
             'claude-desktop' {
-                # Claude Desktop starts only local servers, so it runs the stdio helper, which signs in with
-                # device pairing or WorkOS. Development sign-in has no such helper.
-                if (-not $hosted) {
-                    Note 'Skipped Claude Desktop: it needs a hosted API with device pairing or WorkOS sign-in.'
-                } else {
-                    $file = Join-Path $desktopDir 'claude_desktop_config.json'
-                    $tmp = "$file.$([Guid]::NewGuid().ToString('N')).new"
-                    try {
-                        # ReadAllText reads UTF-8 without a byte order mark, as Claude Desktop writes it.
-                        $config = if (Test-Path -LiteralPath $file) { [IO.File]::ReadAllText($file) | ConvertFrom-Json } else { [pscustomobject]@{} }
-                        if ($config -isnot [Management.Automation.PSCustomObject]) { throw 'claude_desktop_config.json is not a JSON object.' }
-                        if (-not $config.PSObject.Properties['mcpServers']) { $config | Add-Member mcpServers ([pscustomobject]@{}) }
-                        if ($config.mcpServers -isnot [Management.Automation.PSCustomObject]) { throw 'mcpServers is not a JSON object.' }
-                        $config.mcpServers | Add-Member -Force subspace ([pscustomobject][ordered]@{
-                            command = $pythonExe; args = @($token, '--mcp-stdio', '--mcp-endpoint', $mcp) })
-                        New-Item -ItemType Directory -Force -Path $desktopDir | Out-Null
-                        [IO.File]::WriteAllText($tmp, ($config | ConvertTo-Json -Depth 32), (New-Object Text.UTF8Encoding $false))
-                        if (Test-Path -LiteralPath $file) { [IO.File]::Replace($tmp, $file, [NullString]::Value) } else { [IO.File]::Move($tmp, $file) }
-                        Say 'Registered Subspace in Claude Desktop. Quit and reopen Claude Desktop to load it.'
-                    } catch {
-                        Note 'Could not edit claude_desktop_config.json. Add mcpServers.subspace by hand; see agent-skills\README.md.'
-                    } finally {
-                        if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force }
-                    }
+                # Claude Desktop starts only local servers, so it runs the stdio helper.
+                $file = Join-Path $desktopDir 'claude_desktop_config.json'
+                try {
+                    # ReadAllText reads UTF-8 without a byte order mark, as Claude Desktop writes it.
+                    $config = if (Test-Path -LiteralPath $file) { [IO.File]::ReadAllText($file) | ConvertFrom-Json } else { [pscustomobject]@{} }
+                    if ($config -isnot [Management.Automation.PSCustomObject]) { throw 'claude_desktop_config.json is not a JSON object.' }
+                    if (-not $config.PSObject.Properties['mcpServers']) { $config | Add-Member mcpServers ([pscustomobject]@{}) }
+                    if ($config.mcpServers -isnot [Management.Automation.PSCustomObject]) { throw 'mcpServers is not a JSON object.' }
+                    $config.mcpServers | Add-Member -Force subspace ([pscustomobject][ordered]@{
+                        command = $nodeExe; args = $server })
+                    Update-AgentConfig $file ($config | ConvertTo-Json -Depth 32)
+                    Say 'Registered Subspace in Claude Desktop. Quit and reopen Claude Desktop to load it.'
+                } catch {
+                    Note 'Could not edit claude_desktop_config.json. Add mcpServers.subspace by hand; see agent-skills\README.md.'
                 }
             }
             'codex' {
                 if (Get-Command codex -ErrorAction SilentlyContinue) {
                     # Removing fails harmlessly when there is no entry yet.
                     Invoke-Quiet { & codex mcp remove subspace } | Out-Null
-                    if ($hosted) {
-                        Invoke-Quiet { & codex mcp add subspace -- $pythonExe $token --mcp-stdio --mcp-endpoint $mcp } | Out-Null
-                    } else {
-                        Invoke-Quiet { & codex mcp add subspace --url $mcp --bearer-token-env-var SUBSPACE_API_TOKEN } | Out-Null
-                    }
+                    Invoke-Quiet { & codex mcp add subspace -- $nodeExe @server } | Out-Null
                     if ($LASTEXITCODE -ne 0) {
                         Write-Warning 'Could not add the Subspace MCP server to Codex. See agent-skills\README.md.'
                         $script:SkillsFailed = $true
@@ -1113,13 +1114,8 @@ function Invoke-Skills {
                 try {
                     $config = if (Test-Path $file) { Get-Content $file -Raw | ConvertFrom-Json } else { [pscustomobject]@{ '$schema' = 'https://opencode.ai/config.json' } }
                     if (-not ($config.PSObject.Properties.Name -contains 'mcp')) { $config | Add-Member mcp ([pscustomobject]@{}) }
-                    $server = if ($hosted) {
-                        @{ type = 'local'; command = @($pythonExe, $token, '--mcp-stdio', '--mcp-endpoint', $mcp); enabled = $true }
-                    } else {
-                        @{ type = 'remote'; url = $mcp; enabled = $true
-                           headers = [pscustomobject]@{ Authorization = 'Bearer {env:SUBSPACE_API_TOKEN}' } }
-                    }
-                    $config.mcp | Add-Member -Force subspace ([pscustomobject]$server)
+                    $config.mcp | Add-Member -Force subspace ([pscustomobject][ordered]@{
+                        type = 'local'; command = @(@($nodeExe) + $server); enabled = $true })
                     # Opt-in only: OpenCode 2.5.0 added experimental.mcp_apps; an older OpenCode may refuse a setting it does not know.
                     $appsNote = ''
                     if ($openCodeMcpApps) {
@@ -1132,21 +1128,21 @@ function Invoke-Skills {
                             $appsNote = "Turned on OpenCode's experimental MCP Apps views (experimental.mcp_apps) for its desktop app."
                         }
                     }
-                    [IO.File]::WriteAllText($file, ($config | ConvertTo-Json -Depth 12))
+                    Update-AgentConfig $file ($config | ConvertTo-Json -Depth 12)
                     if ($appsNote) { Note $appsNote }
                 } catch { Note "Could not edit opencode.json (comments?). Add mcp.subspace by hand; see agent-skills\README.md." }
             }
         }
         if ($dest) { Say "Installed the Subspace skills for $agent in $dest." }
     }
-    if ($paired) {
-        Note "Complete device pairing in Subspace Desktop, then check: & $python `"$token`" --me"
-    } elseif ($hosted) {
-        Note "Sign in once: & $python `"$token`" --login"
-    } else {
-        Note 'Claude Code refreshes its API token by itself. For Codex and OpenCode, start them with:'
-        Note "  `$env:SUBSPACE_API_TOKEN = (& $python $token)"
-        Note "Keep the tunnel running: .\install.ps1 tunnel --target $Target --background"
+    switch ($settings.sign_in) {
+        'pairing' { Note "Complete device pairing in Subspace Desktop, then check: node `"$token`" --me" }
+        'workos' { Note "Sign in once: node `"$token`" --login" }
+        'entra' { Note "Check your sign-in: node `"$token`" --me (it names the az login command if the Azure CLI needs one)" }
+        'dev' {
+            if ($hosted) { Note "Check your sign-in: node `"$token`" --me" }
+            else { Note "Keep the tunnel running: .\install.ps1 tunnel --target $Target --background" }
+        }
     }
     if ($SkillsFailed) { Die 'The skills are installed, but an MCP registration failed (see the warnings above).' }
 }

@@ -15,7 +15,7 @@ repository never holds a secret.
 | `runbooks/` | How to operate, upgrade and recover this deployment |
 | `.claude/skills/`, `.agents/skills/`, `agent-kit/bin/` | The Subspace skills and helpers for local agents, copied from the Subspace pin |
 | `.mcp.json`, `.codex/config.toml`, `opencode.json` | The Subspace API's MCP server for Claude Code, Codex and OpenCode in this repository |
-| `agent-kit/agent.json` | The API's address and sign-in client ID (public settings, not secrets) |
+| `agent-kit/agent.json` | The API's address (a public setting, not a secret); the helpers read its sign-in settings from the API |
 | `scripts/` | `update-pins.py`, `agent-kit.py` and its tests |
 
 ## Working with the fleet from your own machine
@@ -29,15 +29,21 @@ your own sign-in, and say so on everything they write:
 agents take orders from people's accounts, so your agents send only what you
 asked them to send.
 
-Set up once per computer (macOS or Linux, Python 3.9 or later, on the
-private network that reaches the API and IRC):
+Set up once per computer (macOS or Linux, Python 3.9 or later for the
+scripts and Node.js 22 or later for the helpers, on the private network that
+reaches the API and IRC):
 
 ```sh
 python3 scripts/agent-kit.py setup --name "Your Name" --dry-run
 python3 scripts/agent-kit.py setup --name "Your Name"
-python3 agent-kit/bin/subspace_token.py --config agent-kit/agent.json --login   # once, in your browser
-python3 agent-kit/bin/subspace_token.py --config agent-kit/agent.json --me      # check who you are
+node agent-kit/bin/subspace_token.mjs --config agent-kit/agent.json --login   # once
+node agent-kit/bin/subspace_token.mjs --config agent-kit/agent.json --me      # check who you are
 ```
+
+The helpers sign in the way the API offers: device pairing with Subspace
+Desktop, WorkOS in your browser, Microsoft Entra through the Azure CLI, or
+development sign-in. `--login` opens the browser for WorkOS and says what to
+do for the others.
 
 Then start Claude Code here and allow the `subspace` server from `.mcp.json`
 when it asks; in Codex, trust this repository when it asks. Sessions that

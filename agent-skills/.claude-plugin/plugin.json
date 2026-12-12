@@ -1,0 +1,42 @@
+{
+  "name": "subspace",
+  "description": "The Subspace issue tracker and your fleet's IRC for your local agent: the tracker's MCP server with its cards, the tracker and IRC skills, and a setup skill that connects this computer to your Subspace API.",
+  "author": {
+    "name": "The Subspace Authors",
+    "url": "https://github.com/aiconsultancy/subspace"
+  },
+  "homepage": "https://github.com/aiconsultancy/subspace/tree/main/agent-skills",
+  "repository": "https://github.com/aiconsultancy/subspace",
+  "license": "Apache-2.0",
+  "keywords": ["subspace", "issue tracker", "mcp", "irc", "agent fleet"],
+  "skills": "./skills/",
+  "userConfig": {
+    "api_url": {
+      "type": "string",
+      "title": "Subspace API address",
+      "description": "The address of your Subspace API, which is also your Subspace web app's address, for example https://subspace.example.com.",
+      "required": true
+    },
+    "sign_in": {
+      "type": "string",
+      "title": "Sign-in method",
+      "description": "How this computer signs in to the API. auto reads the API's /config.json and uses this computer's paired Subspace Desktop when there is one, otherwise the first method the API offers that works here. pairing uses Subspace Desktop's paired device, workos opens your browser, entra uses the Azure CLI and dev is a development API's sign-in.",
+      "default": "auto",
+      "options": ["auto", "pairing", "workos", "entra", "dev"]
+    }
+  },
+  "mcpServers": {
+    "subspace": {
+      "type": "stdio",
+      "command": "node",
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT}/bin/subspace_token.mjs",
+        "--mcp-stdio",
+        "--api-url",
+        "${user_config.api_url}",
+        "--sign-in",
+        "${user_config.sign_in}"
+      ]
+    }
+  }
+}
