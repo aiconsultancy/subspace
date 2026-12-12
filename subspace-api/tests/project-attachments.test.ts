@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ProjectAttachment } from "../src/media-contract";
 import { projectAttachmentId, projectAttachmentReference } from "../src/project-media";
+import { maxMcpFileBytes } from "../src/mcp-limits";
 import { projectAttachmentReferencePrefix } from "../src/short-reference";
 import { storage } from "../src/storage";
 import { isolatedDatabase, startApi, testDatabase } from "./entra-stack";
@@ -476,6 +477,22 @@ for (const engine of ["sqlite", "postgres"] as const) {
           base64: text("# Brief\n\nAgent upload.\n").toString("base64"),
         });
         expect(retried.structuredContent).toEqual(created.structuredContent);
+        // The largest file the tool takes fits in one MCP request.
+        const largest = await tool<Attachment>("captain", "subspace_create_project_attachment", {
+          project: "PAF",
+          fileName: "largest.txt",
+          contentType: "text/plain",
+          base64: Buffer.alloc(maxMcpFileBytes, 97).toString("base64"),
+        });
+        expect(largest.isError).toBeFalsy();
+        expect(largest.structuredContent.sizeBytes).toBe(maxMcpFileBytes);
+        expect(
+          (
+            await tool<boolean>("captain", "subspace_delete_project_attachment", {
+              attachment: largest.structuredContent.reference,
+            })
+          ).isError,
+        ).toBeFalsy();
         // A file too large for one MCP request is refused by /mcp itself.
         const oversized = await api.call(
           "/mcp",

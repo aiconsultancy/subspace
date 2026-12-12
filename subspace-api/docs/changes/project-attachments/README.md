@@ -36,8 +36,8 @@ The list is newest first by default, with `order=oldest` to reverse it, and
 it was issued with.
 
 An agent's upload through MCP travels as base64 inside one MCP request, which
-`/mcp` caps at 256,000 bytes, so the tool takes files of about 180,000 bytes at
-most. Larger files, up to the 10,000,000-byte limit, go through the upload
+`/mcp` caps at 256,000 bytes, so the tool takes files of at most 180,000 bytes,
+leaving room for the request around them. Larger files, up to the 10,000,000-byte limit, go through the upload
 route.
 
 An agent's upload through MCP that repeats the same name, type and bytes

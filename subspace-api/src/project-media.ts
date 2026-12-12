@@ -230,8 +230,9 @@ export const addProjectAttachment = (member: Member, reference: string, file: Up
   withStores(({ writes }) => addProjectAttachmentWith(writes, member, reference, file));
 
 /**
- * Adds a file an MCP client sent. The schema allows its type; its decoded size is checked here. A
- * retry of the same file by the same member returns the file it already added.
+ * Adds a file an MCP client sent. The schema allows its type and bounds its base64 well below the
+ * upload limit; the decoded size check keeps the store's limit whatever the schema allows. A retry
+ * of the same file by the same member returns the file it already added.
  */
 export const createProjectAttachmentWith = (
   writes: MediaWriteStore,

@@ -15,7 +15,7 @@ import {
   viewToolMeta,
 } from "./mcp-apps";
 import { isSession, newSession, sessionHeader } from "./mcp-sessions";
-import { maxMcpRequestBytes } from "./media-contract";
+import { maxMcpRequestBytes } from "./mcp-limits";
 import { mcpInstructions, mcpTools, ToolName } from "./mcp-tools";
 import { BearerAuth } from "./middleware";
 import { endpointErrors, problem } from "./problems";
