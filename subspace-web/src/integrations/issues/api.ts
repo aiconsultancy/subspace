@@ -135,7 +135,10 @@ export async function fetchRemovedAttachments(
 }
 
 /** Multipart upload options with the media type the API expects for the name. */
-function fileUploadOptions(upload: CheckedFile, onProgress?: UploadProgress) {
+export function fileUploadOptions(
+  upload: CheckedFile,
+  onProgress?: UploadProgress,
+) {
   const form = new FormData();
 
   form.append(

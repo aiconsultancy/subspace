@@ -35,7 +35,7 @@ export function AttachmentsPanel({
   const attachments = useAttachments(issueKey, true);
 
   const { drop, ...uploads } = useAttachmentUploads(
-    issueKey,
+    { key: issueKey, kind: "attachment" },
     canEdit,
     pasteEnabled,
   );

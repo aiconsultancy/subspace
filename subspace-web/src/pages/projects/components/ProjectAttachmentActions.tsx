@@ -1,0 +1,61 @@
+import { toast } from "sonner";
+
+import { Button } from "@/components/ui/button.tsx";
+
+import type { ProjectAttachment } from "@/integrations/projects/types.ts";
+
+export interface ProjectAttachmentActionsProps {
+  readonly file: ProjectAttachment;
+  /** Offers Delete, which `onDelete` confirms first. */
+  readonly canDelete: boolean;
+  readonly deleting: boolean;
+  readonly onDelete: (file: ProjectAttachment) => void;
+}
+
+async function copyReference(file: ProjectAttachment) {
+  try {
+    await globalThis.navigator.clipboard.writeText(file.reference);
+    toast.success(`Reference for ${file.fileName} copied.`);
+  } catch {
+    toast.error(`The reference could not be copied. It is ${file.reference}.`);
+  }
+}
+
+/**
+ * Under a project file's tile: Copy reference, for a chat with an agent,
+ * and Delete for those who may change the project's files.
+ */
+export function ProjectAttachmentActions({
+  file,
+  canDelete,
+  deleting,
+  onDelete,
+}: ProjectAttachmentActionsProps) {
+  return (
+    <div className="flex flex-wrap gap-1">
+      <Button
+        variant="ghost"
+        size="xs"
+        aria-label={`Copy reference for ${file.fileName}`}
+        onClick={() => {
+          void copyReference(file);
+        }}
+      >
+        Copy reference
+      </Button>
+      {canDelete ? (
+        <Button
+          variant="ghost"
+          size="xs"
+          disabled={deleting}
+          aria-label={`Delete ${file.fileName}`}
+          onClick={() => {
+            onDelete(file);
+          }}
+        >
+          Delete
+        </Button>
+      ) : null}
+    </div>
+  );
+}

@@ -70,8 +70,13 @@ export type AddIssueEvidence =
 export type EditIssueEvidence =
   operations["issueEvidence.editIssueEvidence"]["requestBody"]["content"]["application/json"];
 
+/**
+ * Where a file is sent: an issue's attachments, an evidence entry, or a
+ * project's own attachments (`key` is then the project key).
+ */
 export type IssueUploadTarget =
   | { readonly key: string; readonly kind: "attachment" }
+  | { readonly key: string; readonly kind: "project" }
   | {
       readonly key: string;
       readonly kind: "evidence";
