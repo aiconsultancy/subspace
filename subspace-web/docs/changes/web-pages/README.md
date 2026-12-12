@@ -30,9 +30,9 @@ viewer for everything they show.
 - Text, Markdown and documents fill the viewer's stage rather than a centred 860px column. Table
   cells keep words whole, so a wide table scrolls inside the text instead of squeezing its columns
   to a letter or two; on a phone the project overview's latest update scrolls its tables and code
-  inside its panel. Tables and code blocks take keyboard focus, and the arrow keys scroll them
-  rather than moving the viewer to another file. Before and after: `evidence/document-viewer-*.png` and
-  `evidence/document-table-phone-*.png`.
+  inside its panel. Tables and code blocks take keyboard focus. In the viewer the arrow keys
+  scroll a block that is wider than the text, rather than moving to another file. Before and
+  after: `evidence/document-viewer-*.png` and `evidence/document-table-phone-*.png`.
 - Writes send the record's `version`. On a conflict the person's input stays: their edits are
   rebased onto the newer record and the fields both people changed are named. Drawers ask before
   a filled-in draft is discarded.

@@ -54,7 +54,7 @@ const BOOLEAN_ATTRIBUTES: ReadonlySet<string> = new Set([
 /**
  * Blocks that scroll sideways when wider than the text. They take focus so
  * the arrow keys can scroll them (WCAG 2.1.1), and the viewer leaves the
- * arrow keys to them.
+ * arrow keys to one that is scrolling.
  */
 const SCROLLING_BLOCKS: ReadonlySet<string> = new Set(["pre", "table"]);
 

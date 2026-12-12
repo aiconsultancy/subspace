@@ -21,6 +21,19 @@ function element(html: string, selector: string) {
   return host.querySelector(selector);
 }
 
+/** A cell in a Markdown table 320px wide whose content is `scrollWidth` wide. */
+function tableCell(scrollWidth: number) {
+  const table = document.createElement("table");
+
+  table.dataset["scrolls"] = "";
+  Object.defineProperties(table, {
+    clientWidth: { value: 320 },
+    scrollWidth: { value: scrollWidth },
+  });
+
+  return table.insertRow().insertCell();
+}
+
 describe("viewerKeyAction", () => {
   it("moves with the arrows", () => {
     expect(viewerKeyAction(key("ArrowLeft"), null, false)).toBe("previous");
@@ -53,17 +66,11 @@ describe("viewerKeyAction", () => {
     ).toBeNull();
   });
 
-  it("leaves the arrows to a Markdown table or code block, which they scroll", () => {
-    expect(
-      viewerKeyAction(
-        key("ArrowLeft"),
-        element(
-          '<table data-scrolls tabindex="0"><tr><td>A</td></tr></table>',
-          "td",
-        ),
-        false,
-      ),
-    ).toBeNull();
+  it("leaves the arrows to a Markdown table or code block only while it scrolls sideways", () => {
+    expect(viewerKeyAction(key("ArrowLeft"), tableCell(320), false)).toBe(
+      "previous",
+    );
+    expect(viewerKeyAction(key("ArrowLeft"), tableCell(640), false)).toBeNull();
   });
 
   it("zooms with + = - and 0 on images only", () => {
