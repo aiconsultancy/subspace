@@ -14,8 +14,8 @@
     "api_url": {
       "type": "string",
       "title": "Subspace API address",
-      "description": "The address of your Subspace API, which is also your Subspace web app's address, for example https://subspace.example.com.",
-      "required": true
+      "description": "The address of your Subspace API, which is also your Subspace web app's address, for example https://subspace.example.com. Leave it blank to install a new Subspace, or to use the address this computer was set up with.",
+      "required": false
     },
     "sign_in": {
       "type": "string",

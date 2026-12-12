@@ -36,7 +36,7 @@ const defaultWorkos = 'https://api.workos.com';
 const workosAuth = workosFlow({ requestJson, jwtClaims, TokenError });
 const windows = process.platform === 'win32';
 const scriptPath = fileURLToPath(import.meta.url);
-const notSetUp = 'Subspace is not set up on this computer yet. Use the subspace-setup skill: it asks for your Subspace API address and connects this agent.';
+const notSetUp = 'Subspace is not set up on this computer yet. Use the subspace-setup skill: it installs a new Subspace with you, or asks for the address of the one you use, and connects this agent.';
 const routeFailure = "Subspace MCP request failed. Check this computer's route to the Subspace API.";
 const runFile = promisify(execFile);
 // A new connection for each request, as the Python helper made: a pooled one can be dead after the

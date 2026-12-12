@@ -777,20 +777,23 @@ test('a failed MCP request is reported and never sent again', async t => {
 
 test('unconfigured bridge lets clients initialise locally and points to the setup skill', async t => {
   const f = fixture(t);
-  const args = ['--mcp-stdio', '--api-url', missing, '--sign-in', missing];
   const input = lines(rpc(1, 'initialize', { protocolVersion: '2024-11-05' }), rpc(2, 'initialize'),
     rpc(undefined, 'notifications/initialized'), rpc(3), rpc(4, 'ping'), rpc(5, 'tools/call'));
-  const replies = readLines(success(await run(f, args, { input, env: {
-    SUBSPACE_API_URL: missing, SUBSPACE_IDENTITY_PROVIDER: ' ',
-  } })));
-  const instructions = 'Subspace is not set up on this computer yet. Use the subspace-setup skill: it asks for your Subspace API address and connects this agent.';
+  const instructions = 'Subspace is not set up on this computer yet. Use the subspace-setup skill: it installs a new Subspace with you, or asks for the address of the one you use, and connects this agent.';
   const init = { capabilities: { tools: {} }, serverInfo: { name: 'subspace', version: '0.0.0' }, instructions };
-  assert.deepEqual(replies, [
-    { jsonrpc: '2.0', id: 1, result: { ...init, protocolVersion: '2024-11-05' } },
-    { jsonrpc: '2.0', id: 2, result: { ...init, protocolVersion: '2025-06-18' } },
-    { jsonrpc: '2.0', id: 3, result: { tools: [] } }, { jsonrpc: '2.0', id: 4, result: {} },
-    { jsonrpc: '2.0', id: 5, error: { code: -32000, message: instructions } },
-  ]);
+  // Claude Code passes an unset optional setting as an empty string; other clients may leave it unsubstituted.
+  for (const unset of [missing, '']) {
+    const args = ['--mcp-stdio', '--api-url', unset, '--sign-in', unset];
+    const replies = readLines(success(await run(f, args, { input, env: {
+      SUBSPACE_API_URL: unset, SUBSPACE_IDENTITY_PROVIDER: ' ',
+    } })));
+    assert.deepEqual(replies, [
+      { jsonrpc: '2.0', id: 1, result: { ...init, protocolVersion: '2024-11-05' } },
+      { jsonrpc: '2.0', id: 2, result: { ...init, protocolVersion: '2025-06-18' } },
+      { jsonrpc: '2.0', id: 3, result: { tools: [] } }, { jsonrpc: '2.0', id: 4, result: {} },
+      { jsonrpc: '2.0', id: 5, error: { code: -32000, message: instructions } },
+    ]);
+  }
   assert.equal(success(await moduleRun(f, 'console.log(helper.isConfigured());')), 'false');
 });
 
@@ -895,6 +898,9 @@ test('empty and unsubstituted flag and file values are treated as unset', async 
   const description = JSON.parse(success(await run(f, ['--api-url', missing, '--config', '',
     '--sign-in', missing, '--target', missing, '--mcp-endpoint', missing, '--describe'])));
   assert.equal(description.sign_in, 'workos');
+  // The plugin's blank address setting falls back to the saved API.
+  const blank = JSON.parse(success(await run(f, ['--api-url', '', '--sign-in', 'auto', '--describe'])));
+  assert.deepEqual([blank.api_url, blank.sign_in], [base.url, 'workos']);
   f.config({ api_url: missing, identity_provider: '', dev_email: missing, dev_organisation: '' });
   assert.equal(JSON.parse(success(await run(f, ['--describe']))).sign_in, 'dev');
 });

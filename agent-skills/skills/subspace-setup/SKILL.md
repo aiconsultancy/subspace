@@ -1,13 +1,17 @@
 ---
 name: subspace-setup
-description: Connect this agent to the person's Subspace API, in Claude Code or Codex (and optionally OpenCode or Claude Desktop) - check Node.js, ask for the Subspace address, sign in with device pairing, WorkOS, Microsoft Entra or development sign-in, and connect the subspace MCP server. Use when the subspace tools are missing, when the subspace server says Subspace is not set up on this computer, when sign-in fails, or when the person asks to set up, connect or repair Subspace.
+description: Install a new Subspace, or connect this agent to one that is already running, in Claude Code or Codex (and optionally OpenCode or Claude Desktop) - check Node.js, fetch the Subspace repository and run its installer with the person, or ask for the Subspace address, then sign in with device pairing, WorkOS, Microsoft Entra or development sign-in and connect the subspace MCP server. Use when the person asks to install, set up, connect or repair Subspace, when the subspace tools are missing, when the subspace server says Subspace is not set up on this computer, or when sign-in fails.
 ---
 
 # Set up Subspace
 
-Follow these steps in order. They connect this computer to the person's
-Subspace API, signed in as the person, for the `subspace-tracker` and
-`subspace-irc` skills.
+Follow these steps in order. They install a new Subspace or join one that is
+already running, then connect this computer to its API, signed in as the
+person, for the `subspace-tracker` and `subspace-irc` skills.
+
+The plugin's folder, `<plugin>` below, is two folders above this skill's
+folder (this file is `<plugin>/skills/subspace-setup/SKILL.md`). In Claude
+Code it is `${CLAUDE_PLUGIN_ROOT}`.
 
 Never put a token in chat, in a file or on a command line: the helper keeps
 sign-in to itself. Never ask the person for a password or a one-time code.
@@ -29,29 +33,64 @@ Then the person quits and starts a new session, so that the client finds
 `node`: the plugin's MCP server runs with it. A desktop app must be quit and
 reopened.
 
-## 2. The Subspace address
+## 2. Join a Subspace, or install one
 
-The address of the Subspace API is the address of the person's Subspace web
-app, such as `https://subspace.example.com`.
-
-In Claude Code the plugin asked for it when it was enabled, and it is:
+In Claude Code, the plugin's address setting is:
 `${user_config.api_url}`
 
-If that line shows a placeholder or nothing in place of an address, as it
-does in Codex, ask the person for their Subspace address.
+If that line shows an address, the person is joining the Subspace at that
+address: go to step 3. If it shows a placeholder or nothing, as it does in
+Codex, ask the person which they want, unless they have already said:
 
-In Claude Code the plugin's server uses the plugin's address, so it must be
-set and must match the address you use below. If it is unset or wrong, the
-person sets it with `/plugin configure subspace@subspace`, or, with their
-agreement, run
-`echo '{"api_url": "<address>"}' | claude plugin configure subspace@subspace --values-stdin`.
-Claude Code then asks to be restarted.
+- **Join a Subspace that is already running**, such as their team's. Ask for
+  its address, which is the address of its web app, such as
+  `https://subspace.example.com`, and go to step 3.
+- **Install a new Subspace**: a fleet of coding agents on a VM, in their
+  cloud or on this computer, with the fleet's IRC server and the Subspace
+  API, connected to the Subspace desktop app. Go to step 2a.
+
+To repair a computer that was set up before,
+`node "<plugin>/bin/subspace_token.mjs" --describe` shows the API it uses;
+go to step 3 with that address.
+
+### 2a. Install a new Subspace
+
+The installer and its guide, `INSTALL.md`, are in the Subspace repository,
+not in this plugin.
+
+1. **Get the repository.** If the current folder is a Subspace checkout (it
+   has `INSTALL.md` and `install.sh`), use it. Otherwise check that `git`
+   works, ask the person where to keep the repository (suggest a `subspace`
+   folder in the current folder), and clone it there:
+
+   ```sh
+   git clone https://github.com/aiconsultancy/subspace.git <folder>
+   ```
+
+   If the folder already holds a Subspace checkout, ask before updating it
+   with `git -C <folder> pull --ff-only`.
+2. **Follow `INSTALL.md`.** Read `<folder>/INSTALL.md` from start to end
+   before you run anything, then follow it, starting with its note for
+   coding agents: ask every question at once, confirm the plan once, then
+   run the installer to the end. Run its commands from `<folder>`, with
+   `install.ps1` in PowerShell on Windows. In Codex, the clone and the
+   installer need the network and change files outside the current folder,
+   so Codex may ask the person to approve them.
+3. **Include this agent in the local agent skills.** This plugin is the
+   form those skills take in this agent, so its answer to `INSTALL.md`'s
+   question about local agent skills includes this agent; ask about the
+   person's other agents as usual. `install.sh skills` finds the plugin: it
+   leaves the skills, and in Claude Code the MCP server too, to the plugin,
+   and saves which fleet to use and the person's name, which the plugin's
+   server reads. In Codex it registers the server with `codex mcp`.
+   `INSTALL.md` says when this computer also needs step 3's `--setup`
+   first, such as for a hosted API.
+4. **Then connect.** When the installer and the steps `INSTALL.md` lists
+   after it are done, go to step 4.
 
 ## 3. Sign in and save the settings
 
-The plugin's folder is two folders above this skill's folder (this file is
-`<plugin>/skills/subspace-setup/SKILL.md`). In Claude Code it is
-`${CLAUDE_PLUGIN_ROOT}`. Run, with the address from step 2:
+Run, with the address from step 2:
 
 ```sh
 node "<plugin>/bin/subspace_token.mjs" --setup --api-url <address>
@@ -65,6 +104,13 @@ checks the account, saves `~/.subspace/agent.json` and copies the helpers to
 when the person wants that method; in Claude Code, the plugin's sign-in
 option is `${user_config.sign_in}`, and a method other than `auto` there
 must be passed here too.
+
+In Claude Code, the plugin's server uses the plugin's address when one is
+set, and otherwise the address this step saves. If the plugin's address is
+set to another API, the person changes or clears it with
+`/plugin configure subspace@subspace`, or, with their agreement, run
+`echo '{"api_url": "<address>"}' | claude plugin configure subspace@subspace --values-stdin`
+(an empty string clears it). Claude Code then asks to be restarted.
 
 What each method may need:
 
@@ -97,7 +143,8 @@ method.
   `subspace` server, or starts a new session. After changing the plugin's
   address, restart Claude Code.
 - **Codex**: register the server with `codex mcp`, using the `helper` and
-  `mcp_url` the helper printed:
+  `mcp_url` the helper printed. After step 2a, `install.sh skills` has done
+  this already.
 
   ```sh
   codex mcp add subspace -- node "<helper>" --mcp-stdio --mcp-endpoint <mcp_url>
