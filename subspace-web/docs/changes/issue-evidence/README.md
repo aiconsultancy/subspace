@@ -63,7 +63,9 @@ and after:
 - [Adding evidence](evidence/evidence-add-dark-after.png), with a title and
   a note filled in.
 - [An entry's screenshots in the viewer](evidence/evidence-viewer-dark-after.png).
+- [The confirmation before a screenshot is removed](evidence/evidence-remove-screenshot-dark-after.png).
 
 Review cards made with Capn from those captures:
 [dark](evidence/card-issue-dark.png), [light](evidence/card-issue-light.png),
-[adding](evidence/card-add-form.png) and [viewer](evidence/card-viewer.png).
+[adding](evidence/card-add-form.png), [viewer](evidence/card-viewer.png) and
+[removing a screenshot](evidence/card-remove-screenshot.png).
