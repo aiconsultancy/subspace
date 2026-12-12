@@ -477,3 +477,5 @@ In the Desktop network profile for this fleet, set `cli_proxy_api` to
 allowlist. A paired fleet administrator can then open the Space.
 Browser administration at the standard management URL still uses
 CLIProxyAPI's own sign-in.
+
+<!-- scratch: iOS gate no-op check, not for merging -->
