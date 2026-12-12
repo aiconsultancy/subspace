@@ -167,6 +167,7 @@ class LockdownMetadataKernelTests(unittest.TestCase):
         self.script.parent.mkdir(parents=True)
         self.renderer.parent.mkdir()
         shutil.copyfile(installer / "lib/network.py", self.renderer)
+        shutil.copyfile(installer / "vm/private_network.py", self.script.with_name("private_network.py"))
 
         # Exercise the command with real nftables. Keep its files and service calls in the fixture.
         systemctl = work / "systemctl"
@@ -197,6 +198,7 @@ class LockdownMetadataKernelTests(unittest.TestCase):
     def test_bad_renderer_keeps_saved_and_live_rules(self):
         saved = self.state / "isolation.nft"
         previous = saved.read_text(), self.live_rules()
+        installed = self.installed.resolve(strict=True)
         renderer = self.renderer.read_text()
         for output in ("", "# Missing metadata rules\n"):
             with self.subTest(output=output):
@@ -208,6 +210,52 @@ class LockdownMetadataKernelTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn("cloud metadata rules", result.stderr)
                 self.assertEqual((saved.read_text(), self.live_rules()), previous)
+                self.assertEqual(self.installed.resolve(strict=True), installed)
+
+    def test_failed_isolation_load_keeps_saved_rules_and_command(self):
+        saved = self.state / "isolation.nft"
+        previous = saved.read_text(), self.live_rules(), self.installed.resolve(strict=True)
+        nft = self.installed.parent / "nft"
+        nft.write_text(f'#!/bin/sh\n[ "$1" != -f ] || exit 1\nexec {shutil.which("nft")} "$@"\n')
+        nft.chmod(0o755)
+        result = self.isolate(self.script, "--metadata-user", "daemon")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual((saved.read_text(), self.live_rules(), self.installed.resolve(strict=True)), previous)
+
+    def test_replaced_bootstrap_keeps_the_staged_renderer_and_command(self):
+        bootstrap = self.script.parents[1]
+        replacement = bootstrap.with_suffix(".new")
+        previous = self.installed.resolve(strict=True)
+        rendered = bootstrap.parent / "rendered"
+        script = self.script.read_text() + "\n# Updated command\n"
+        renderer = f"from pathlib import Path\nPath({str(rendered)!r}).touch()\n" + self.renderer.read_text()
+        self.script.write_text(script)
+        self.renderer.write_text(renderer)
+        shutil.copytree(bootstrap, replacement)
+        (replacement / "lib/network.py").write_text("raise SystemExit(1)\n")
+        (replacement / "vm/lockdown.sh").write_text("#!/bin/bash\nexit 1\n")
+
+        # UID lookup runs after staging and before the first renderer call.
+        lookup = bootstrap.parent / "id"
+        lookup.write_text(f"""#!/bin/sh
+set -e
+if [ -d "{replacement}" ]; then
+    mv "{bootstrap}" "{bootstrap.with_suffix('.old')}"
+    mv "{replacement}" "{bootstrap}"
+fi
+exec /usr/bin/id "$@"
+""")
+        lookup.chmod(0o755)
+        result = self.isolate(self.script, "--metadata-user", "daemon")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(replacement.exists())
+        self.assertTrue(rendered.exists())
+        self.assertEqual(network.metadata_uids(self.live_rules()),
+                         sorted({ROOT, pwd.getpwnam("nobody").pw_uid, pwd.getpwnam("daemon").pw_uid}))
+        installed = self.installed.resolve(strict=True)
+        self.assertNotEqual(installed, previous)
+        self.assertEqual(installed.read_text(), script)
+        self.assertEqual((installed.parents[1] / "lib/network.py").read_text(), renderer)
 
     def test_installed_command_uses_its_own_renderer(self):
         work = self.installed.parent

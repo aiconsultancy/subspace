@@ -310,8 +310,8 @@ render_lockdown() {
 }
 
 change_id() {
-    # A short ID for the contents of two staged files.
-    cat -- "$1" "$2" | sha256sum | cut -c1-16
+    # A short ID for the contents of the staged files.
+    cat -- "$@" | sha256sum | cut -c1-16
 }
 
 reload_sshd() {
@@ -361,15 +361,35 @@ start_private_ingress() {
     fi
 }
 
-install_boot_unit() (
-    local bundle version installed
+run_change() (
+    local action=$1 source=${self%/vm/lockdown.sh} staging bundle version
+    shift
+    # Run both the shell and Python renderers from the bundle we will install.
+    if [[ $source == "$state"/run.*/installer-* ]]; then
+        "$action" "${source%/*}" "$@"
+        return
+    fi
+    install -d -m 0700 "$state"
+    staging=$(mktemp -d "$state/run.XXXXXX")
+    trap 'rm -rf -- "$staging"' EXIT
+    bundle=$staging/bundle
+    mkdir -- "$bundle"
+    # Pin the source directory for all copies. A missing file aborts staging.
+    (
+        cd -- "$source" &&
+            install -D -m 0755 -- vm/lockdown.sh "$bundle/vm/lockdown.sh" &&
+            install -D -m 0644 -- lib/network.py "$bundle/lib/network.py" &&
+            install -D -m 0644 -- vm/private_network.py "$bundle/vm/private_network.py"
+    ) || die 'Could not stage the lockdown bundle.'
+    version=$(change_id "$bundle/vm/lockdown.sh" "$bundle/lib/network.py" "$bundle/vm/private_network.py")
+    mv -T -- "$bundle" "$staging/installer-$version"
+    "$staging/installer-$version/vm/lockdown.sh" "$action" "$@"
+)
+
+install_boot_unit() {
+    local bundle=${self%/vm/lockdown.sh} installed
     # Keep boot and rollback independent of the bootstrap payload. Publish the command and renderer together.
-    bundle=$(mktemp -d "$state/installer.XXXXXX") || return 1
-    trap 'rm -rf -- "$bundle"' EXIT
-    install -D -m 0755 -- "$self" "$bundle/vm/lockdown.sh" &&
-        install -D -m 0644 -- "${self%/*}/../lib/network.py" "$bundle/lib/network.py" || return 1
-    version=$(change_id "$bundle/vm/lockdown.sh" "$bundle/lib/network.py") || return 1
-    installed=$state/installer-$version
+    installed=$state/${bundle##*/}
     if [[ ! -d $installed ]]; then
         mv -T -- "$bundle" "$installed" || return 1
     fi
@@ -393,25 +413,23 @@ WantedBy=sysinit.target
 UNIT
     mv -f -- "$boot_unit.new" "$boot_unit" &&
         systemctl daemon-reload && systemctl enable --quiet subspace-lockdown.service
-)
+}
 
 load_isolation() {
     # load_isolation STAGED: check, keep and load agent isolation. It never blocks root or the operators.
     nft -c -f "$1" || die 'The generated agent isolation rules are invalid; nothing changed.'
     lock_state
+    nft -f "$1"
     mv -f -- "$1" "$isolation"
-    nft -f "$isolation"
     install_boot_unit || die 'Could not install the boot unit.'
     sync
 }
 
-isolate() (
-    local staging
+isolate() {
+    local staging=$1
+    shift
     command -v nft >/dev/null || { apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends nftables; }
     parse "$@"
-    install -d -m 0700 "$state"
-    staging=$(mktemp -d "$state/isolate.XXXXXX")
-    trap 'rm -rf -- "$staging"' EXIT
     render_isolation "$staging/isolation.nft"
     load_isolation "$staging/isolation.nft"
     if isolation_wanted; then
@@ -419,10 +437,11 @@ isolate() (
     else
         say 'agent isolation is off.'
     fi
-)
+}
 
-apply() (
-    local timeout=180 confirm_now=false staging id
+apply() {
+    local timeout=180 confirm_now=false staging=$1 id
+    shift
     local -a args=()
     while (( $# )); do
         case $1 in
@@ -434,9 +453,6 @@ apply() (
     done
     command -v nft >/dev/null || { apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends nftables; }
     parse "${args[@]}"
-    install -d -m 0700 "$state"
-    staging=$(mktemp -d "$state/apply.XXXXXX")
-    trap 'rm -rf -- "$staging"' EXIT
     render_lockdown "$staging/rules.nft.new" "$staging/sshd.conf.new"
     nft -c -f "$staging/rules.nft.new" || die 'The generated firewall rules are invalid; nothing changed.'
     id=$(change_id "$staging/rules.nft.new" "$staging/sshd.conf.new")
@@ -494,7 +510,7 @@ apply() (
     else
         say "applied change $id. Rolls back automatically in ${timeout}s unless you run 'sudo $stable confirm $id' from a NEW SSH session."
     fi
-)
+}
 
 restore_pending() {
     [[ -f $backup ]] || die 'Could not find the previous sshd settings for this pending change.'
@@ -603,8 +619,7 @@ status() {
 }
 
 case ${1:-} in
-    isolate) shift; isolate "$@" ;;
-    apply) shift; apply "$@" ;;
+    isolate|apply) run_change "$@" ;;
     confirm) confirm "${2:-}" ;;
     rollback) rollback "${2:-}" ;;
     status) status ;;
