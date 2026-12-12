@@ -13,6 +13,8 @@ export interface UploadListProps {
   readonly onDismiss: (id: number) => void;
   /** Sends a failed file again, where that may work. */
   readonly onRetry?: ((id: number) => void) | undefined;
+  /** The files can no longer change (they are being handed over). */
+  readonly disabled?: boolean | undefined;
 }
 
 /** Why a file was refused or failed, or null while it is fine. */
@@ -32,6 +34,7 @@ export function UploadList({
   label,
   onDismiss,
   onRetry,
+  disabled = false,
 }: UploadListProps) {
   if (entries.length === 0) return null;
 
@@ -64,6 +67,7 @@ export function UploadList({
             {entry.state === "failed" && entry.canRetry && onRetry ? (
               <Button
                 type="button"
+                disabled={disabled}
                 variant="ghost"
                 size="xs"
                 aria-label={`Retry ${entry.name}`}
@@ -77,6 +81,7 @@ export function UploadList({
             {entry.state === "sending" ? null : (
               <Button
                 type="button"
+                disabled={disabled}
                 variant="ghost"
                 size="xs"
                 aria-label={`${entry.state === "chosen" ? "Remove" : "Dismiss"} ${entry.name}`}

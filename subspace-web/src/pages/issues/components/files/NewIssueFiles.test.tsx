@@ -111,6 +111,29 @@ async function create(
   );
 }
 
+/** Holds the next create until `refuse` is called, then answers 503. */
+function holdCreateThenRefuse() {
+  const { promise, resolve } = Promise.withResolvers<undefined>();
+
+  server.use(
+    http.post(
+      "*/api/v1/issues",
+      async () => {
+        await promise;
+
+        return HttpResponse.json({}, { status: 503 });
+      },
+      { once: true },
+    ),
+  );
+
+  return {
+    refuse: () => {
+      resolve(undefined);
+    },
+  };
+}
+
 /** Counts requests to create an issue, letting each through. */
 function countCreates() {
   const creates = vi.fn<() => void>();
@@ -268,6 +291,37 @@ describe("files on a new issue", () => {
       within(drawer).getByRole("button", { name: "Create issue" }),
     ).toBeEnabled();
     expect(creates).not.toHaveBeenCalled();
+  });
+
+  it("locks the files while the issue is created, and frees them if it fails", async () => {
+    const held = holdCreateThenRefuse();
+    const { user, drawer } = await openDrawer();
+    const late = { files: [file("second.md")], types: ["Files"] };
+
+    await user.upload(
+      within(drawer).getByLabelText("Add files"),
+      file("first.md"),
+    );
+    await create(user, drawer);
+    expect(
+      within(drawer).getByRole("button", { name: "Remove first.md" }),
+    ).toBeDisabled();
+
+    const heading = within(drawer).getByRole("heading", { name: "Files" });
+
+    fireEvent.drop(heading, { dataTransfer: late });
+    fireEvent.paste(heading, { clipboardData: late });
+    expect(
+      within(drawer).getByRole("list", { name: "Files to add" }),
+    ).toHaveTextContent(/^first\.md[^.]*$/u);
+
+    held.refuse();
+    await expect(
+      within(drawer).findByRole("alert"),
+    ).resolves.toBeInTheDocument();
+    expect(
+      within(drawer).getByRole("button", { name: "Remove first.md" }),
+    ).toBeEnabled();
   });
 
   it("asks before discarding a draft with files chosen", async () => {
