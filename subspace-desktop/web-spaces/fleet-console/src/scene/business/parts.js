@@ -15,19 +15,18 @@ const DOT_STEP = 20;
 const FADE_MS = 400;
 const FADES_KEPT = 600;
 
-let paperKey = "";
-let paperItems = [];
-
-/** The dotted paper under every Business tier, cached per stage size. */
+/**
+ * The dotted paper under every Business tier, kept in the board's memory
+ * (`ctx.memory.paper`) per stage size when there is one.
+ */
 export function paper(ctx) {
   const key = `${ctx.W}x${ctx.H}`;
-  if (key !== paperKey) {
-    const list = createList();
-    for (let y = DOT_STEP / 2; y < ctx.H; y += DOT_STEP) for (let x = DOT_STEP / 2; x < ctx.W; x += DOT_STEP) list.disk(x, y, 1, { fill: ["line", 1] });
-    paperKey = key;
-    paperItems = list.items;
-  }
-  return paperItems;
+  const kept = ctx.memory?.paper;
+  if (kept?.key === key) return kept.items;
+  const list = createList();
+  for (let y = DOT_STEP / 2; y < ctx.H; y += DOT_STEP) for (let x = DOT_STEP / 2; x < ctx.W; x += DOT_STEP) list.disk(x, y, 1, { fill: ["line", 1] });
+  if (kept) Object.assign(kept, { key, items: list.items });
+  return list.items;
 }
 
 /**
@@ -56,8 +55,6 @@ export function createFades() {
   };
 }
 
-const fades = createFades();
-
 /** The pill's colours for a state: running on the selection tone, the rest tinted by their own. */
 function pillColours(state) {
   const tone = state === "idle" || state === "unprovisioned" ? "muted" : toneOf(state);
@@ -65,11 +62,19 @@ function pillColours(state) {
 }
 
 /**
+ * What the Business board remembers between frames, made by the page and
+ * passed in as `ctx.memory`: the status fades and the paper for the stage's
+ * size. A new universe starts a new memory.
+ */
+export const createBusinessMemory = () => ({ fades: createFades(), paper: { key: "", items: [] } });
+
+/**
  * A status pill, "● In progress · 6m", fading in when the status of `id`
- * changes. `align` anchors it at x. Returns nothing; the overlay measures it.
+ * changes (with the board's memory; without it, shown at once). `align`
+ * anchors it at x. Returns nothing; the overlay measures it.
  */
 export function statusPill(list, ctx, x, y, id, state, { since = null, align = "right", max = 200, size = 11 } = {}) {
-  const alpha = fades.alpha(id, state, ctx.anim, ctx.reduced);
+  const alpha = ctx.memory?.fades.alpha(id, state, ctx.anim, ctx.reduced) ?? 1;
   if (alpha < 1) list.animate();
   const { tone, bg } = pillColours(state);
   const text = `${statusWord("business", state)}${since === null ? "" : ` · ${formatDuration(ctx.now - since)}`}`;

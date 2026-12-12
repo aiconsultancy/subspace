@@ -465,7 +465,7 @@ cancellation and source changes), and the package rules.
 | `src/layout.js`, `src/camera.js`, `src/stars.js`, `src/geometry.js` | Tier layouts, navigation and warp camera, star field, point lists |
 | `src/scene/` | Builds each tier as a draw list both renderers read |
 | `src/universe.js`, `src/outcomes.js` | The universe registry: each universe's words, statuses, role marks, inspector panels and board timing; finished work over time for Dailies, Delivery, the standup and today's counts |
-| `src/scene/board.js`, `src/scene/movies/`, `src/scene/business/`, `src/board-scroll.js` | The Movies and Business boards: shared layout and cards, each universe's tiers and transition, and scrolling a tall board |
+| `src/scene/board.js`, `src/scene/movies/`, `src/scene/business/`, `src/board-scroll.js`, `src/board-host.js` | The Movies and Business boards: shared layout and cards, each universe's tiers and transition, scrolling a tall board, and the page's board wiring (footer band, scroll, the board's memory) |
 | `src/gl/` | WebGL2 renderer, instance batching, shaders and helpers |
 | `src/canvas2d.js`, `src/overlay.js` | Canvas 2D fallback renderer, text overlay with dirty tracking |
 | `src/renderers.js` | Choosing WebGL2 or Canvas 2D, and switching to Canvas 2D on a fresh canvas when WebGL2 fails |

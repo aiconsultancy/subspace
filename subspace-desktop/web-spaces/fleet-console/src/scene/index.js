@@ -27,6 +27,9 @@ export const boardRenderers = (universe) => {
   return board ? RENDERERS[key] : null;
 };
 
+/** A fresh memory for a universe's board between frames (Business keeps its fades and paper), or null. */
+export const boardMemory = (universe) => boardRenderers(universe)?.memory?.() ?? null;
+
 /** Draw one tier into a fresh list. `extra` overrides context fields (bracket, focus, hover). */
 export function buildTier(selection, ctx, extra = {}) {
   const list = createList();
@@ -52,8 +55,11 @@ export function buildTier(selection, ctx, extra = {}) {
 
 const IDENTITY = Object.freeze({ s: 1, tx: 0, ty: 0 });
 
-/** How far a board tier is scrolled: what the person asked for, kept within its content. */
-const scrollOf = (ctx, selection, list) => Math.max(0, Math.min(ctx.scroll?.(selection) ?? 0, list.extent - boardView(ctx)));
+/** How far a board tier can scroll: its height less the board's view. */
+const roomOf = (ctx, list) => Math.max(0, list.extent - boardView(ctx));
+
+/** How far a board tier is scrolled, as `ctx.scroll(selection, room)` keeps it within its room. */
+const scrollOf = (ctx, selection, list) => ctx.scroll?.(selection, roomOf(ctx, list)) ?? 0;
 
 /** Hit regions moved with a layer. */
 const offsetHits = (hits, dx, dy) =>
@@ -71,10 +77,11 @@ function scrollThumb(ctx, extent, scroll) {
 /**
  * A board's frame: its still background, then either the transition between
  * two tiers (each at its own scroll) or the tier at rest, scrolled, with its
- * hit regions and whether it moves by itself.
+ * hit regions, whether it moves by itself, how tall its view is and how far
+ * it can scroll (`room`, 0 during a transition).
  */
 function composeBoard(board, nav, ctx, t) {
-  const frame = { space: false, layers: [], gate: null, vp: { x: ctx.W / 2, y: ctx.H / 2 }, tunnel: 0, velocity: 0, interactive: false, hits: [], animated: false, extent: 0 };
+  const frame = { space: false, layers: [], gate: null, vp: { x: ctx.W / 2, y: ctx.H / 2 }, tunnel: 0, velocity: 0, interactive: false, hits: [], animated: false, extent: 0, view: boardView(ctx), room: 0 };
   const background = board.background?.(ctx);
   if (background) frame.layers.push({ transform: IDENTITY, alpha: 1, items: background });
   if (nav.warp) {
@@ -90,11 +97,12 @@ function composeBoard(board, nav, ctx, t) {
   const list = buildTier(nav.sel, ctx);
   const scroll = scrollOf(ctx, nav.sel, list);
   frame.layers.push({ transform: { s: 1, tx: 0, ty: -scroll }, alpha: 1, items: list.items });
-  if (list.extent > boardView(ctx)) frame.layers.push({ transform: IDENTITY, alpha: 1, items: scrollThumb(ctx, list.extent, scroll) });
+  if (list.extent > frame.view) frame.layers.push({ transform: IDENTITY, alpha: 1, items: scrollThumb(ctx, list.extent, scroll) });
   frame.interactive = true;
   frame.hits = offsetHits(list.hits, 0, -scroll);
   frame.animated = list.animated;
   frame.extent = list.extent;
+  frame.room = roomOf(ctx, list);
   return frame;
 }
 

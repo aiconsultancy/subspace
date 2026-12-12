@@ -14,7 +14,8 @@ import { wrapText } from "../src/overlay.js";
 import { fleetBusy, officerLine, shipCounts } from "../src/model.js";
 import { answering, boardTier, columnsFor, gridLayout, landscapeEntry, memberWhat, tookAgo, tookParts } from "../src/scene/board.js";
 import { createFades } from "../src/scene/business/parts.js";
-import { buildTier, composeFrame } from "../src/scene/index.js";
+import { boardMemory, buildTier, composeFrame } from "../src/scene/index.js";
+import { createBoardHost } from "../src/board-host.js";
 import { statusWord, universeOf } from "../src/universe.js";
 import { loadedState, NOW } from "./fixtures.js";
 
@@ -289,19 +290,24 @@ test("board scrolling keeps an offset per tier, within the tier's height, and br
   assert.equal(keyDelta("ArrowLeft", 600), null, "nothing scrolls sideways");
   assert.equal(wheelDelta({ deltaY: 3, deltaMode: 1 }, 600), 48);
   const scroll = createBoardScroll();
-  const tall = { extent: 1000, interactive: true, hits: [{ id: "ship:far", rect: [0, 900, 100, 80] }] };
-  scroll.afterFrame(tall, set, 600, null);
+  const tall = { extent: 1000, view: 600, room: 400, interactive: true, hits: [{ id: "ship:far", rect: [0, 900, 100, 80] }] };
+  scroll.afterFrame(tall, set, null);
+  assert.equal(scroll.overflows(), true);
   assert.equal(scroll.by(set, -10), false, "cannot scroll above the top");
   assert.equal(scroll.by(set, 100), true);
-  assert.equal(scroll.get(set), 100);
-  assert.equal(scroll.get(runner), 0, "each tier keeps its own offset");
+  assert.equal(scroll.offset(set, 400), 100);
+  assert.equal(scroll.offset(set, 60), 60, "a read stays within the room the scene gives");
+  assert.equal(scroll.offset(runner, 400), 0, "each tier keeps its own offset");
   scroll.by(set, Infinity);
-  assert.equal(scroll.get(set), 400, "stops at the tier's foot");
+  assert.equal(scroll.offset(set, Infinity), 400, "stops at the tier's foot");
   scroll.by(set, -Infinity);
-  assert.equal(scroll.afterFrame(tall, set, 600, "ship:far"), true);
-  assert.equal(scroll.get(set), 396, "the focused card sits a margin above the stage's foot");
+  assert.equal(scroll.afterFrame(tall, set, "ship:far"), true);
+  assert.equal(scroll.offset(set, 400), 396, "the focused card sits a margin above the view's foot");
+  scroll.afterFrame({ ...tall, room: 0 }, set, null);
+  assert.equal(scroll.overflows(), false, "a tier that fits has nothing to scroll");
+  assert.equal(scroll.by(set, 100), false);
   scroll.reset();
-  assert.equal(scroll.get(set), 0);
+  assert.equal(scroll.offset(set, 400), 0);
 });
 
 test("status fades start on a change, not on first sight, and never under reduced motion", () => {
@@ -313,6 +319,47 @@ test("status fades start on a change, not on first sight, and never under reduce
   assert.equal(fades.alpha("a", "running", 2400, false), 1);
   assert.equal(fades.alpha("b", "idle", 0, true), 1);
   assert.equal(fades.alpha("a", "queued", 3000, true), 1);
+});
+
+test("a status fade lives in the board's memory: none leaks between memories, and none without one", async () => {
+  const state = await loadedState();
+  assert.equal(boardMemory("space"), null);
+  assert.equal(boardMemory("movies"), null);
+  const first = boardMemory("business");
+  assert.notEqual(first.fades, boardMemory("business").fades, "a new memory each time");
+  const ctx = (memory, ships) => ({ ...state, ships, universe: "business", W: 1200, H: 700, now: NOW, reduced: false, anim: 5000, memory });
+  const busy = state.ships;
+  const calm = Object.fromEntries(Object.entries(state.ships).map(([id, detail]) => [id, { ...detail, crewMembers: detail.crewMembers.map((member) => ({ ...member, activity: "idle", contexts: (member.contexts ?? []).map((context) => ({ ...context, activity: "idle", current: null })) })) }]));
+  buildTier(set, ctx(first, busy));
+  assert.equal(buildTier(set, ctx(first, calm)).animated, true, "a status that changed fades in with the memory that saw it");
+  assert.equal(buildTier(set, ctx(boardMemory("business"), calm)).animated, false, "a fresh memory sees it for the first time");
+  assert.equal(buildTier(set, ctx(undefined, calm)).animated, false, "no memory, no fade");
+  assert.equal(composeFrame({ sel: set, warp: null }, ctx(first, busy), 0, 0.016).layers[0].items, composeFrame({ sel: set, warp: null }, ctx(first, busy), 0, 0.016).layers[0].items, "the paper is kept per stage size");
+});
+
+test("the board host takes the wheel only when the board scrolls or overflows, never in Space", () => {
+  const stage = { style: { setProperty: (name, value) => (stage.foot = value) }, getBoundingClientRect: () => ({ bottom: 600 }) };
+  const footer = [{ getBoundingClientRect: () => ({ top: 560, height: 30 }) }, { getBoundingClientRect: () => ({ top: 570, height: 0 }) }];
+  let universe = "movies";
+  let renders = 0;
+  const host = createBoardHost({ stage, footer, universe: () => universe, selection: () => set, busy: () => false, requestRender: () => (renders += 1) });
+  host.measure();
+  assert.equal(stage.foot, "48px", "from the highest footer element to the stage's foot, with room above");
+  assert.equal(host.context().foot, 48);
+  assert.equal(host.scrollBy(40), false, "nothing to scroll yet");
+  host.afterFrame({ space: false, extent: 900, view: 552, room: 348, interactive: true, hits: [] }, null);
+  assert.equal(host.scrollBy(40), true);
+  assert.equal(renders, 1);
+  assert.equal(host.context().scroll(set, 348), 40);
+  assert.equal(host.scrollBy(-100), true, "at the top of a tier that overflows, the board still takes the gesture");
+  host.afterFrame({ space: false, extent: 400, view: 552, room: 0, interactive: true, hits: [] }, null);
+  assert.equal(host.scrollBy(40), false, "a tier that fits leaves the page its wheel");
+  universe = "space";
+  host.reset();
+  host.measure();
+  assert.equal(host.context().foot, 0);
+  assert.equal(host.context().memory, null);
+  assert.equal(host.scrollBy(40), false);
 });
 
 test("Movies frames keep animating only while a lamp is rolling; Business frames rest", async () => {
@@ -363,9 +410,11 @@ test("a board's content ends above its footer band for the tier stack and hints,
         for (const scroll of [0, Infinity]) {
           const nav = createNavigator({ board: () => universeOf(universe).board, reduced: () => true });
           nav.jump(selection, 0);
-          const ctx = { ...state, universe, W, H, foot, now: NOW, reduced: true, fleets: fleetsOf(state), scroll: () => scroll };
+          const ctx = { ...state, universe, W, H, foot, now: NOW, reduced: true, fleets: fleetsOf(state), scroll: (selected, room) => Math.min(scroll, room) };
           const frame = composeFrame(nav.state, ctx, 1000, 0.016);
           const view = H - foot;
+          assert.equal(frame.view, view);
+          assert.equal(frame.room, Math.max(0, frame.extent - view), `${universe}: the room the scene gives the scroll`);
           const where = `${universe} level ${selection.level} at ${W}x${H}, scrolled ${scroll ? "to the end" : "to the top"}`;
           const tier = frame.layers.find((layer) => layer.items.some((item) => item.k === "text"));
           const fits = frame.extent <= view;

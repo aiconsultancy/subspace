@@ -32,7 +32,7 @@ import { crewContext, describeLandscape, describeTier } from "./effects.js";
 import { createChrome } from "./chrome.js";
 import { isSpace, lower, universeOf } from "./universe.js";
 import { bindStage } from "./stage-input.js";
-import { createBoardScroll } from "./board-scroll.js";
+import { createBoardHost } from "./board-host.js";
 import { crewPanel, fleetPanel, shipPanel, tooltip } from "./inspector.js";
 import { createInspectorView, selectionSignature, waitingPanel } from "./panel.js";
 import { ambientFps, createGovernor, LEVELS } from "./quality.js";
@@ -55,8 +55,6 @@ const root = document.documentElement;
 const chrome = createChrome(() => app.universe);
 const stage = document.getElementById("stage");
 const hintBox = stage.querySelector(".hint");
-/** Space in a board's footer band above the tier stack and hints. */
-const FOOT_PAD = 8;
 const labels = document.getElementById("labels");
 const reducedQuery = matchMedia("(prefers-reduced-motion: reduce)");
 const darkQuery = matchMedia("(prefers-color-scheme: dark)");
@@ -83,8 +81,6 @@ const app = {
   animated: false,
   /** A node to scroll into view on a board, when its inspector row takes focus. */
   reveal: null,
-  /** The height of a board's footer band: the tier stack and hints. 0 in Space. */
-  foot: 0,
   hits: [],
   W: 800,
   H: 560,
@@ -105,7 +101,14 @@ const landscape = () => (app.manager?.list().length ?? 0) >= 2;
 const inSpace = () => isSpace(app.universe);
 const nav = createNavigator({ reduced, start: clock(), landscape, board: () => universeOf(app.universe).board });
 const governor = createGovernor({ pinned: pinnedLevel });
-const boardScroll = createBoardScroll();
+const boardHost = createBoardHost({
+  stage,
+  footer: [chrome.el.depth, hintBox],
+  universe: () => app.universe,
+  selection: () => nav.state.sel,
+  busy: () => nav.busy(),
+  requestRender: () => requestRender(),
+});
 const stats = createFrameStats();
 const perfToggle = createPerfToggle({ forced: preview.perf });
 /** Ambient motion slows down after this long without pointer or keyboard input. */
@@ -134,8 +137,8 @@ function applyUniverse(theme) {
   root.dataset.universe = universe;
   if (app.universe === universe) return;
   app.universe = universe;
+  boardHost.reset();
   measureAvoid();
-  boardScroll.reset();
   if (nav.state.warp) nav.jump(nav.target(), clock());
   if (!inSpace()) nav.state.intro = null;
   chrome.hideTip();
@@ -195,8 +198,8 @@ function fallbackToCanvas() {
 /**
  * The tier stack's box on the stage, and the frame-time readout's when shown:
  * the Fleets tier's labels keep clear of them. On a board, the tier stack and
- * hints sit in a footer band along the stage's foot: its height is `app.foot`,
- * and the board scrolls in the stage above it.
+ * hints sit in a footer band along the stage's foot, which the board host
+ * measures; the board scrolls in the stage above it.
  */
 function measureAvoid() {
   const box = stage.getBoundingClientRect();
@@ -204,9 +207,7 @@ function measureAvoid() {
     const rect = element?.getBoundingClientRect();
     return rect?.width && rect.height ? [{ x0: rect.left - box.left - 8, y0: rect.top - box.top - 8, x1: rect.right - box.left + 8, y1: rect.bottom - box.top + 8 }] : [];
   });
-  const tops = inSpace() ? [] : [chrome.el.depth, hintBox].map((element) => element.getBoundingClientRect()).filter((rect) => rect.height).map((rect) => rect.top);
-  app.foot = tops.length ? Math.ceil(box.bottom - Math.min(...tops)) + FOOT_PAD : 0;
-  stage.style.setProperty("--board-foot", `${app.foot}px`);
+  boardHost.measure(box);
 }
 
 new ResizeObserver(() => {
@@ -404,14 +405,13 @@ function sceneContext(t) {
     unavailableSince: app.state.unavailableSince,
     fleets: fleetsView(),
     avoid: app.avoid ?? [],
-    foot: app.foot,
     stateFor: app.manager ? stateFor : null,
     sample: app.sample,
     hover: app.hover ?? app.focusHover,
     focus: null,
     bracket: 0,
     issues: sceneIssues,
-    scroll: boardScroll.get,
+    ...boardHost.context(),
     emptyTitle: "Fleet Console",
     emptyDetail: activeEndpoint() ? `Stargate API · ${activeEndpoint()}` : "",
     emptyMessage: description.banner ? description.banner.title : "Connecting to Stargate…",
@@ -455,7 +455,7 @@ function frame() {
   if (overlay.render(composed)) stats.overlay();
   app.hits = composed.interactive ? composed.hits : [];
   app.animated = composed.animated;
-  if (!composed.space && boardScroll.afterFrame(composed, nav.state.sel, app.H - app.foot, app.reveal)) requestRender();
+  boardHost.afterFrame(composed, app.reveal);
   app.reveal = null;
   const work = performance.now() - now;
   if (continuous && !textOnly) {
@@ -579,11 +579,7 @@ bindStage({
     ? landscapeTooltip(hit, fleetsView(), app.universe)
     : app.state.fleet ? tooltip(inspectorModel(), hit) : "",
   chrome, go, fleet: currentFleetId,
-  scroll: (dy) => {
-    if (inSpace()) return false;
-    if (!nav.busy() && boardScroll.by(nav.state.sel, dy)) requestRender();
-    return true;
-  },
+  scroll: (dy) => boardHost.scrollBy(dy),
 });
 
 document.addEventListener("keydown", (event) => {

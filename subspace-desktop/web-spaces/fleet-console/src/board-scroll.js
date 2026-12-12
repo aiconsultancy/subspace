@@ -2,7 +2,9 @@
 // up and down (never sideways). Each tier keeps its own offset while the
 // universe stays the same. The wheel, the arrow, page, Home and End keys on
 // the stage, and focusing an inspector row whose card is out of view move
-// it. Pure state: main.js tells it how tall the tier on show is.
+// it. Pure state that owns the clamping: the scene says how much room each
+// tier has to scroll (its height less the board's view) and how tall that
+// view is, and every offset read or set stays within the room.
 
 const KEPT = 200;
 const LINE_PX = 16;
@@ -28,39 +30,45 @@ export const wheelDelta = (event, height) => event.deltaY * (event.deltaMode ===
 
 export function createBoardScroll() {
   const offsets = new Map();
+  // The room of the tier on show, as the last board frame said.
   let room = 0;
-  const get = (selection) => Math.min(offsets.get(keyOf(selection)) ?? 0, room);
+  const clamp = (value, within) => Math.max(0, Math.min(within, value));
+  const stored = (selection) => offsets.get(keyOf(selection)) ?? 0;
+  const current = (selection) => clamp(stored(selection), room);
   const set = (selection, value) => {
-    const next = Math.max(0, Math.min(room, value));
-    if (next === get(selection)) return false;
+    const next = clamp(value, room);
+    if (next === current(selection)) return false;
     if (offsets.size >= KEPT) offsets.clear();
     offsets.set(keyOf(selection), next);
     return true;
   };
-  /** Scroll so `rect`, in stage coordinates, is in view on a stage `height` tall. */
+  /** Scroll so `rect`, in stage coordinates, is in a view `height` tall. */
   const reveal = (selection, [, y, , h], height) => {
-    if (y < MARGIN) return set(selection, get(selection) + y - MARGIN);
-    if (y + h > height - MARGIN) return set(selection, get(selection) + Math.min(y + h - height + MARGIN, y - MARGIN));
+    if (y < MARGIN) return set(selection, current(selection) + y - MARGIN);
+    if (y + h > height - MARGIN) return set(selection, current(selection) + Math.min(y + h - height + MARGIN, y - MARGIN));
     return false;
   };
   return {
-    /** The offset for `selection`, as last set. */
-    get: (selection) => offsets.get(keyOf(selection)) ?? 0,
-    /** Scroll by `dy`; true when the offset moved. */
-    by: (selection, dy) => set(selection, get(selection) + dy),
+    /** How far `selection` is scrolled on a tier with `within` pixels of room. */
+    offset: (selection, within) => clamp(stored(selection), within),
+    /** Scroll the tier on show by `dy`; true when the offset moved. */
+    by: (selection, dy) => set(selection, current(selection) + dy),
+    /** Whether the tier on show is taller than the board's view. */
+    overflows: () => room > 0,
     /**
-     * After a board frame for `selection` on a stage `height` tall: note how
-     * tall its tier is, and bring the node `revealId` into view. True when
-     * the offset moved, so the stage needs another frame.
+     * After a board frame for `selection`: note its tier's room (`frame.room`)
+     * and bring the node `revealId` into its view (`frame.view` tall). True
+     * when the offset moved, so the stage needs another frame.
      */
-    afterFrame(frame, selection, height, revealId) {
-      room = Math.max(0, frame.extent - height);
+    afterFrame(frame, selection, revealId) {
+      room = frame.room;
       const hit = revealId && frame.interactive ? frame.hits.find((entry) => entry.id === revealId && entry.rect) : null;
-      return hit ? reveal(selection, hit.rect, height) : false;
+      return hit ? reveal(selection, hit.rect, frame.view) : false;
     },
     /** Forget every offset, as when the universe changes. */
     reset() {
       offsets.clear();
+      room = 0;
     },
   };
 }

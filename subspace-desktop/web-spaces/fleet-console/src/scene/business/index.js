@@ -9,7 +9,7 @@ import { createList } from "../list.js";
 import { engineerTier } from "./engineer.js";
 import { groupTier } from "./group.js";
 import { officeTier } from "./office.js";
-import { paper } from "./parts.js";
+import { createBusinessMemory, paper } from "./parts.js";
 import { teamTier } from "./team.js";
 
 const SLIDE_PX = 32;
@@ -57,4 +57,5 @@ export const businessBoard = Object.freeze({
   landscape: officeTier,
   tier: boardTier({ fleet: groupTier, ship: teamTier, member: engineerTier, reading: "Reading the team…" }),
   transition: panelSlide,
+  memory: createBusinessMemory,
 });
