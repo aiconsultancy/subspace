@@ -5,7 +5,7 @@
 import { formatClock, formatDuration, formatUptime } from "./format.js";
 import { crewView, fleetStats, lookup, shipCounts } from "./model.js";
 import { esc, goAttrs, since } from "./html.js";
-import { DAY_MS, countSince, countText, startOfDay } from "./outcomes.js";
+import { DAY_MS, countText, doneSince, startOfDay } from "./outcomes.js";
 import { article, isSpace, statusWord, universeOf } from "./universe.js";
 
 const $ = (id) => document.getElementById(id);
@@ -35,7 +35,7 @@ function shipStatsHtml(ship, detail, now, universe) {
   return [
     stat(universeOf(universe).words.busy, `${counts.busy}/${counts.people}`),
     stat(universeOf(universe).terms.waiting, counts.queued, true),
-    stat(universeOf(universe).terms.today, countText(countSince(members, startOfDay(now), now)), true),
+    stat(universeOf(universe).terms.today, countText(doneSince(universe, members, startOfDay(now), now)), true),
     idle.length ? stat("Longest idle", since(Math.min(...idle), now), true) : "",
   ].join("");
 }
@@ -47,7 +47,7 @@ function memberStatsHtml(member, now, universe) {
   return [
     stat(statusWord(universe, view.state), since(view.since, now)),
     stat(terms.queued, view.queuedCount, true),
-    stat(terms.day, countText(countSince([member], now - DAY_MS, now)), true),
+    stat(terms.day, countText(doneSince(universe, [member], now - DAY_MS, now)), true),
     stat(terms.subagents, view.subagents.length, true),
   ].join("");
 }

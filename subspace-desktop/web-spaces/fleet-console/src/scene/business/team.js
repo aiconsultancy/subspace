@@ -48,10 +48,11 @@ function standupBoard(list, ctx, x, y, w, members) {
   const terms = BUSINESS.terms;
   const board = standup(members, ctx.now, HALF_DAY_MS);
   const columns = [
-    { word: terms.done, tone: "green", items: board.done },
+    // Done and look count outcomes, so retention may hide some: "4+".
+    { word: terms.done, tone: "green", items: board.done, count: `${board.done.length}${board.more ? "+" : ""}` },
     { word: terms.doing, tone: "accent", items: board.doing },
     { word: terms.next, tone: "yellow", items: board.next, count: board.queued },
-    { word: terms.look, tone: "red", items: board.look, note: "Failed and unconfirmed tasks from the last 12 hours." },
+    { word: terms.look, tone: "red", items: board.look, count: `${board.look.length}${board.more ? "+" : ""}`, note: "Failed and unconfirmed tasks from the last 12 hours." },
   ];
   const cols = columnsFor(w - 32, STANDUP_COLUMNS);
   const heightOf = (i) => 30 + Math.max(1, Math.min(SHOWN, columns[i].items.length)) * (ITEM_H + 8) + (columns[i].items.length > SHOWN ? 18 : 0) + (columns[i].note ? 34 : 0);

@@ -4,7 +4,7 @@
 
 import { formatPercent, formatUptime } from "../../format.js";
 import { captainLine, crewView, fleetBusy, officerLine, shipCounts, shipState } from "../../model.js";
-import { countSince, countText, startOfDay } from "../../outcomes.js";
+import { countText, doneSince, startOfDay } from "../../outcomes.js";
 import { crewCount, UNIVERSES } from "../../universe.js";
 import { END_PAD, GAP, card, columnsFor, contentBox, eyebrow, glyphBox, gridLayout, meter, tally, unansweredCard } from "../board.js";
 import { delivery, engineerRow, segments, statusPill } from "./parts.js";
@@ -70,8 +70,8 @@ function hostCard(list, rect, host) {
 /** How tall a team card is with `people` engineers. */
 export const teamCardHeight = (ship, people) => (ship.available ? 152 + people * ROW_H + 26 : 110);
 
-/** Done today across `members`, as shown: "23", or "23+" when older outcomes may be missing. */
-export const doneToday = (members, now) => countText(countSince(members, startOfDay(now), now));
+/** Completed work today across `members`, as shown: "23", or "23+" when older outcomes may be missing. */
+export const doneToday = (members, now) => countText(doneSince("business", members, startOfDay(now), now));
 
 function teamCard(list, ctx, rect, ship, detail) {
   const [x, y, w, h] = rect;

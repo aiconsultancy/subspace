@@ -1,0 +1,66 @@
+// What the Movies and Business boards count: done work in each board's
+// words, and totals that retention may cut short.
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { shipPanel } from "../src/inspector.js";
+import { HOUR_MS, countSince, doneSince, moreSince, standup } from "../src/outcomes.js";
+import { delivery } from "../src/scene/business/parts.js";
+import { buildTier } from "../src/scene/index.js";
+import { createList } from "../src/scene/list.js";
+import { context, production, runner, set, task, texts, withContexts } from "./board-helpers.js";
+import { NOW } from "./fixtures.js";
+
+test("Business done counters count completed work only; Movies takes count every outcome", async () => {
+  const failed = [context("a", [task("x", "abandoned", NOW - 60e3), task("y", "uncertain", NOW - 120e3)])];
+  const state = await withContexts([failed]);
+  const members = state.ships.galactica.crewMembers;
+  const from = NOW - HOUR_MS;
+  assert.deepEqual(doneSince("business", members, from, NOW), { count: 0, more: false });
+  assert.deepEqual(doneSince("movies", members, from, NOW), { count: 2, more: false });
+  assert.deepEqual(countSince(members, from, NOW, "abandoned"), { count: 1, more: false });
+
+  const { statsHtml } = await import("../src/chrome.js");
+  const text = (selection, universe) => statsHtml(state.fleet, state.ships, selection, NOW, universe).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+  assert.match(text(set, "business"), /Done today 0 /);
+  assert.match(text(set, "movies"), /Takes today 2 /);
+  assert.match(text(runner, "business"), /Done, 24h 0 /);
+  assert.match(text(runner, "movies"), /Takes, 24h 2 /);
+
+  const tally = (universe) => shipPanel({ ...state, now: NOW, universe, issues: { enabled: false, idsFor: () => [] } }, "galactica").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+  assert.match(tally("business"), / 0 Done today /);
+  assert.match(tally("movies"), / 2 Takes today /);
+
+  const fleetTexts = texts(buildTier(production, { ...state, universe: "business", W: 1200, H: 700, now: NOW }));
+  assert.ok(fleetTexts.some((s) => /waiting · 0 done today$/.test(s)), "the team card");
+  const teamTexts = texts(buildTier(set, { ...state, universe: "business", W: 1200, H: 700, now: NOW }));
+  assert.ok(teamTexts.includes("Done 0"), "the standup's Done column agrees");
+});
+
+test("Delivery totals and standup counts are lower bounds when retention may hide outcomes", async () => {
+  const recent = Array.from({ length: 8 }, (_, i) => task(`t${i}`, "completed", NOW - (i + 1) * HOUR_MS));
+  const cut = [context("a", recent, { recentCount: 12 })];
+  const members = [{ contexts: cut }];
+  assert.equal(moreSince(members, NOW - 12 * HOUR_MS), true);
+  assert.equal(moreSince(members, NOW - 3.5 * HOUR_MS), false, "the hidden ones are older than the window");
+  assert.equal(standup(members, NOW).more, true);
+  assert.equal(standup([{ contexts: [context("a", recent)] }], NOW).more, false, "everything is retained");
+
+  const list = createList();
+  delivery(list, { now: NOW }, 0, 0, 900, [{ label: "Team", members }]);
+  assert.ok(texts(list).includes("8+"), "the Delivery total");
+  const failing = [{ contexts: [context("a", [...recent.slice(0, 7), task("f", "abandoned", NOW - 8.5 * HOUR_MS)], { recentCount: 12 })] }];
+  const withFailed = createList();
+  delivery(withFailed, { now: NOW }, 0, 0, 900, [{ label: "Team", members: failing }]);
+  assert.ok(texts(withFailed).includes("7+ · 1+ failed"));
+  const exact = createList();
+  delivery(exact, { now: NOW }, 0, 0, 900, [{ label: "Team", members: [{ contexts: [context("a", recent)] }] }]);
+  assert.ok(texts(exact).includes("8"), "an exact total stays exact");
+
+  const state = await withContexts([cut]);
+  const team = texts(buildTier(set, { ...state, universe: "business", W: 1200, H: 700, now: NOW }));
+  assert.ok(team.includes("Done 8+"), "the standup's Done column");
+  assert.ok(team.includes("Needs a look 0+"), "and its Needs a look column");
+  assert.ok(team.includes("In progress 0"), "work in flight is never cut short");
+});

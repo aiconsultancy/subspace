@@ -6,7 +6,7 @@ import { allCrew, captainLine, crewView, featureRows, idleWatch, labelOf, lookup
 import { avatar, BRANCH_ICON, chip, esc, goAttrs, issueTiles, since } from "./html.js";
 import { canViewDiff, diffsEnabled } from "./diff.js";
 import { taskText, taskTooltip } from "./task-text.js";
-import { countSince, countText, startOfDay } from "./outcomes.js";
+import { countText, doneSince, startOfDay } from "./outcomes.js";
 import { isSpace, statusWord, universeOf } from "./universe.js";
 
 /** A panel section: its heading (none when `title` is null) and count, with `cls` added to its class. Empty without a body. */
@@ -195,7 +195,7 @@ export function shipPanel(model, shipId) {
       "Queue",
       `<div class="cells"><div><b>${q.queued ?? 0}</b><span>Queued</span></div><div><b>${(q.running ?? 0) + (q.responding ?? 0)}</b><span>Running</span></div><div><b>${q.done ?? 0}</b><span>Done</span></div></div>${q.failed ? `<p class="prog">${plural(q.failed, "failed job")}.</p>` : ""}`,
     ),
-    tally: () => section(null, `<div class="cells">${cell(counts.queued, terms.waiting)}${cell(counts.busy, statusWord(model.universe, "running"))}${cell(countText(countSince(members, startOfDay(model.now), model.now)), terms.today)}</div>`),
+    tally: () => section(null, `<div class="cells">${cell(counts.queued, terms.waiting)}${cell(counts.busy, statusWord(model.universe, "running"))}${cell(countText(doneSince(model.universe, members, startOfDay(model.now), model.now)), terms.today)}</div>`),
     crew: () => detail
       ? section(words.crew, `<ul class="rows">${members.map((member) => crewRow(model, ship, member)).join("")}</ul>`, members.length)
       : section(words.crew, `<p class="prog">Reading ${words.crew.toLowerCase()}…</p>`),

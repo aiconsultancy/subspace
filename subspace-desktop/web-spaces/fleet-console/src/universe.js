@@ -107,6 +107,8 @@ const BOARD_PANELS = Object.freeze({
 
 // A board's transitions: how long one runs going in and coming back out.
 // Movies snaps the slate's clapstick shut (`clapMs`) before the film rolls.
+// `done` is the outcome status a board's done counters count: every take
+// counts in Movies, only completed work in Business.
 const CLAP_MS = 120;
 const FILM_ROLL_MS = 520;
 const PANEL_SLIDE_MS = 320;
@@ -126,7 +128,7 @@ export const UNIVERSES = Object.freeze({
   business: Object.freeze({
     key: "business", words: BUSINESS, terms: BUSINESS_TERMS, status: BUSINESS_STATUS, glyphs: businessGlyphs,
     panels: Object.freeze({ ...BOARD_PANELS, fleet: ["admiral", "ships", "look", "host", "system", "issues", "idle", "features"], crew: MAP_PANELS.crew }),
-    board: Object.freeze({ duration: () => PANEL_SLIDE_MS }),
+    board: Object.freeze({ duration: () => PANEL_SLIDE_MS, done: "completed" }),
   }),
 });
 

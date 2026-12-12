@@ -5,6 +5,7 @@
 // a count over a window says when older outcomes may be missing. Pure.
 
 import { taskEnd } from "./model.js";
+import { universeOf } from "./universe.js";
 
 export const HOUR_MS = 3600e3;
 export const HALF_DAY_MS = 12 * HOUR_MS;
@@ -41,22 +42,38 @@ export function outcomesOf(member) {
 export const outcomesBetween = (member, from, to) => outcomesOf(member).filter(({ task }) => taskEnd(task) >= from && taskEnd(task) <= to);
 
 /**
- * How many outcomes ended since `from`, across `members`. `more` is true when
- * a context's retained eight all fall in the window and it counts others, so
- * the real number may be higher.
+ * Whether retention may hide outcomes that ended since `from`: a context's
+ * retained eight all fall in the window and it counts others.
  */
-export function countSince(members, from, to) {
-  let count = 0;
-  let more = false;
-  for (const member of members) {
-    count += outcomesBetween(member, from, to).length;
-    for (const context of member.contexts ?? []) {
+export function moreSince(members, from) {
+  return members.some((member) =>
+    (member.contexts ?? []).some((context) => {
       const oldest = context.recent.at(-1);
-      if (context.recentCount > context.recent.length && oldest && taskEnd(oldest) >= from) more = true;
-    }
-  }
-  return { count, more };
+      return context.recentCount > context.recent.length && Boolean(oldest) && taskEnd(oldest) >= from;
+    }),
+  );
 }
+
+/**
+ * How many outcomes ended since `from`, across `members`; only those with
+ * `status` when it is given. `more` is true when retention may hide some
+ * (`moreSince`), so the real number may be higher.
+ */
+export function countSince(members, from, to, status = null) {
+  let count = 0;
+  for (const member of members) {
+    const outcomes = outcomesBetween(member, from, to);
+    count += status === null ? outcomes.length : outcomes.filter(({ task }) => task.status === status).length;
+  }
+  return { count, more: moreSince(members, from) };
+}
+
+/**
+ * What a universe's "done" counters count since `from`: every outcome in
+ * Movies (a take is a take, failed or not) and completed work only in
+ * Business. Space has no such counter and counts every outcome.
+ */
+export const doneSince = (universe, members, from, to) => countSince(members, from, to, universeOf(universe).board?.done ?? null);
 
 /** A count as shown: "8", or "8+" when older outcomes may be missing. */
 export const countText = ({ count, more }) => `${count}${more ? "+" : ""}`;
@@ -118,6 +135,8 @@ export function hourly(members, now, hours = 12) {
  * doing (tasks in flight), next (queued tasks, and how many the queues hold)
  * and look (uncertain tasks in flight and failed or unconfirmed outcomes).
  * Each entry is {task, member}; lists are newest first, the queue in order.
+ * `more` is true when retention may hide outcomes in the window, so done
+ * and look may hold more than they list.
  */
 export function standup(members, now, window = HALF_DAY_MS) {
   const from = now - window;
@@ -139,5 +158,5 @@ export function standup(members, now, window = HALF_DAY_MS) {
     }
   }
   const newest = (a, b) => taskEnd(b.task) - taskEnd(a.task);
-  return { done: done.sort(newest), doing: doing.sort(newest), next, look: look.sort(newest), queued };
+  return { done: done.sort(newest), doing: doing.sort(newest), next, look: look.sort(newest), queued, more: moreSince(members, from) };
 }

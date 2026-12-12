@@ -4,7 +4,7 @@
 
 import { formatDuration } from "../../format.js";
 import { toneOf } from "../../model.js";
-import { hourly } from "../../outcomes.js";
+import { HOUR_MS, hourly, moreSince } from "../../outcomes.js";
 import { statusWord, UNIVERSES } from "../../universe.js";
 import { axis, card, glyph, memberWhat, monoWidth, sectionHead } from "../board.js";
 import { createList } from "../list.js";
@@ -159,7 +159,9 @@ export function delivery(list, ctx, x, y, w, rows) {
     });
     const done = buckets.reduce((sum, bucket) => sum + bucket.done, 0);
     const failed = buckets.reduce((sum, bucket) => sum + bucket.abandoned, 0);
-    list.text(`${done}${failed ? ` · ${failed} failed` : ""}`, x + w - 16, ry + 9, { size: 11, mono: true, color: ["muted", 1], align: "right", base: "middle", max: totalW });
+    // Totals are lower bounds when retention may hide older outcomes in the window.
+    const more = moreSince(row.members, ctx.now - 12 * HOUR_MS) ? "+" : "";
+    list.text(`${done}${more}${failed ? ` · ${failed}${more} failed` : ""}`, x + w - 16, ry + 9, { size: 11, mono: true, color: ["muted", 1], align: "right", base: "middle", max: totalW });
   });
   axis(list, gx, y + 40 + rows.length * DELIVERY_ROW + 12, gw, ["−12h", "−9h", "−6h", "−3h", "now"]);
   return y + deliveryHeight(rows.length);
