@@ -2380,7 +2380,9 @@ in the fleet inputs. Use an API and Stargate revision with initiative daily upda
 The installer uses the rear admiral's signing socket. The gateway checks for work
 at 08:30 in that time zone and publishes to the initiative's feed. Use the same
 time zone on all fleets assigned to a shared initiative so the reporting windows line up.
-Leave the setting out or set it to `false` to switch it off.
+Leave the setting out or set it to `false` to switch it off. Stargate v0.55.0 and later
+post their own Starbase briefing when the setting is absent, so the installer writes
+`false` for them when you leave it out.
 
 **Bearer credential for direct API connections.** The dispatcher calls the API as the rear admiral, so
 assignments, comments and flag changes are recorded as the rear admiral's.

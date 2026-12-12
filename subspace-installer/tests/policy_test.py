@@ -1963,6 +1963,26 @@ class AgentDispatchTests(unittest.TestCase):
             block, _ = runtime.agent_dispatch_settings(validate(self.config, self.secrets))
             self.assertFalse(block["morningSummary"])
 
+    def test_a_morning_summary_left_out_stays_off_when_stargate_would_turn_it_on(self):
+        # Stargate v0.55.0 and later post a Starbase briefing when the setting is absent.
+        self.enable()
+        cfg = validate(self.config, self.secrets)
+        for supported in (True, False):
+            with patch.object(runtime, "stargate_has_assignment_requests", return_value=True), \
+                    patch.object(runtime, "stargate_has_morning_summary", return_value=supported):
+                block, _ = runtime.agent_dispatch_settings(cfg)
+            if supported:
+                self.assertIs(block["morningSummary"], False)
+            else:
+                self.assertNotIn("morningSummary", block)
+        with tempfile.TemporaryDirectory() as checkout:
+            schema = Path(checkout) / "src/config/composition.ts"
+            schema.parent.mkdir(parents=True)
+            with patch.object(runtime, "stargate_checkout", return_value=Path(checkout)):
+                self.assertFalse(runtime.stargate_has_morning_summary(cfg))
+                schema.write_text("  morningSummary: Schema.optional(morningSummarySchema),\n")
+                self.assertTrue(runtime.stargate_has_morning_summary(cfg))
+
     def test_issue_reply_wakes_require_assignment_requests_and_fleet_audit(self):
         self.enable(commentReplyWake=True, assignmentRequests=False)
         with self.assertRaisesRegex(Invalid, "Reply dispatch needs agentDispatch.assignmentRequests"):

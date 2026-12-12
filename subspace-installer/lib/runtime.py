@@ -2472,6 +2472,16 @@ def stargate_has_officer_model(cfg):
         return False
 
 
+def stargate_has_morning_summary(cfg):
+    """Whether the installed gateway takes agentDispatch.morningSummary. From v0.55.0 Stargate posts a Starbase
+    briefing when the setting is absent, so the installer writes false to keep its documented default, off."""
+    schema = stargate_checkout(cfg["stargate"]["ref"]) / "src/config/composition.ts"
+    try:
+        return "morningSummary: Schema.optional" in schema.read_text()
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
 def stargate_has_pull_request_repositories(cfg):
     """Whether the installed Stargate checkout's Fleet API takes api.pullRequestRepositories. Releases from v0.42.0
     do; v0.40 and v0.41 refuse the key in their config check, so their gateway would not start. The Fleet API's
@@ -4514,6 +4524,8 @@ def agent_dispatch_settings(cfg):
         block["morningSummary"] = summary
         if summary and not signed:
             block["morningSummary"] = {**summary, "socketPath": str(agent_socket(rear["id"]))}
+    elif stargate_has_morning_summary(cfg):
+        block["morningSummary"] = False
     if supports_assignment_requests and dispatch["enabled"]:
         block["readyOffers"] = dispatch["readyOffers"]
         block["assignmentRequests"] = {
