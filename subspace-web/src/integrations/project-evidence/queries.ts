@@ -1,4 +1,5 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
+import { useEffect, useMemo } from "react";
 
 import { useServices } from "@/app/services-context.ts";
 
@@ -13,11 +14,17 @@ export function useProjectEvidence(
   project: string | null,
   filters: ProjectEvidenceFilters,
 ) {
-  const { api } = useServices();
+  const { api, queryClient } = useServices();
   const key = project ?? "";
+  const { state, groupBy, addedBy, q } = filters;
 
-  return useInfiniteQuery({
-    queryKey: [...projectEvidenceKeys.project(key), filters],
+  const queryKey = useMemo(
+    () => [...projectEvidenceKeys.project(key), { state, groupBy, addedBy, q }],
+    [key, state, groupBy, addedBy, q],
+  );
+
+  const list = useInfiniteQuery({
+    queryKey,
     enabled: project !== null,
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (page: ProjectEvidence) => page.nextCursor ?? undefined,
@@ -25,4 +32,13 @@ export function useProjectEvidence(
     queryFn: async ({ pageParam, signal }) =>
       fetchProjectEvidence(api, key, filters, pageParam, signal),
   });
+
+  const snapshotChanged = list.data?.snapshotChanged;
+
+  useEffect(() => {
+    if (project !== null && snapshotChanged)
+      void queryClient.resetQueries({ queryKey, exact: true });
+  }, [project, snapshotChanged, queryClient, queryKey]);
+
+  return list;
 }

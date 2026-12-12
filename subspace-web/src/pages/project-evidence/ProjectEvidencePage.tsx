@@ -1,4 +1,5 @@
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
+import { NotFoundPage } from "@/pages/not-found/NotFoundPage.tsx";
 
 import { ProjectEvidenceContent } from "./ProjectEvidenceContent.tsx";
 import { ProjectEvidenceFilters } from "./ProjectEvidenceFilters.tsx";
@@ -9,7 +10,7 @@ export function ProjectEvidencePage() {
   const page = useProjectEvidencePage();
   const { selection } = page.directory;
 
-  if (page.support !== "available") return <PageHeader title="Subspace" />;
+  if (!page.supported) return <NotFoundPage />;
 
   return (
     <>

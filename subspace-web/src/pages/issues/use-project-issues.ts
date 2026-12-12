@@ -3,7 +3,6 @@ import { editableProjects } from "@/integrations/issues/access.ts";
 import { useWorkflow } from "@/integrations/issues/queries.ts";
 import {
   allFilterFields,
-  applicableFilters,
   isFiltered,
   issueViews,
   projectIssuesQuery,
@@ -21,7 +20,6 @@ export function useProjectIssues(
   search: {
     readonly project?: string | undefined;
     readonly view?: string | undefined;
-    readonly hasEvidence?: boolean | undefined;
   },
   controls: ListControls,
 ) {
@@ -34,12 +32,10 @@ export function useProjectIssues(
 
   const workflow = useWorkflow(project?.key ?? null);
 
-  const applied = applicableFilters(controls.filters, allFilterFields);
+  const applied = controls.filters;
 
   const list = useIssueListView(
-    project
-      ? projectIssuesQuery(project.key, view, applied, search.hasEvidence)
-      : null,
+    project ? projectIssuesQuery(project.key, view, applied) : null,
     {
       showSubIssues: controls.subIssues,
       groupBy: "state",
@@ -64,7 +60,7 @@ export function useProjectIssues(
     view,
     fields: allFilterFields,
     applied,
-    filtered: search.hasEvidence !== undefined || isFiltered(applied),
+    filtered: isFiltered(applied),
     ownerProjects: project ? [project.key] : [],
     emptyText: issueViews.find((item) => item.id === view)?.empty ?? "",
     project,

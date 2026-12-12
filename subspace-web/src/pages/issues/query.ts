@@ -41,6 +41,7 @@ export function readView(value: unknown): IssueView {
 export interface IssueFilters {
   readonly q: string;
   readonly type: IssueType | "";
+  readonly hasEvidence?: boolean | undefined;
   /** "0" to "4", or "" for any. */
   readonly priority: string;
   readonly assignee: "me" | "none" | "";
@@ -97,13 +98,16 @@ export const maxSearchLength = 200;
 
 /** How many filters (not the search) apply, for the Filters button's badge. */
 export function activeFilterCount(filters: IssueFilters) {
-  return [
-    filters.type,
-    filters.priority,
-    filters.assignee,
-    filters.owner,
-    filters.label,
-  ].filter((value) => value !== "").length;
+  return (
+    [
+      filters.type,
+      filters.priority,
+      filters.assignee,
+      filters.owner,
+      filters.label,
+    ].filter((value) => value !== "").length +
+    Number(filters.hasEvidence !== undefined)
+  );
 }
 
 /** True when a search or any filter narrows the list. */
@@ -118,6 +122,9 @@ function filterQuery(filters: IssueFilters) {
   if (search !== "") query.q = search;
 
   if (filters.type !== "") query.type = filters.type;
+
+  if (filters.hasEvidence !== undefined)
+    query.hasEvidence = filters.hasEvidence ? "true" : "false";
 
   if (filters.priority !== "") query.priority = [filters.priority];
 
@@ -158,16 +165,12 @@ export function projectIssuesQuery(
   projectKey: string,
   view: IssueView,
   applied: IssueFilters,
-  hasEvidence?: boolean,
 ): IssueQuery {
   const query: IssueQuery = {
     ...filterQuery(applied),
     project: projectKey,
     order: view === "backlog" ? "manual" : "priority",
   };
-
-  if (hasEvidence !== undefined)
-    query.hasEvidence = hasEvidence ? "true" : "false";
 
   const stateTypes = viewStateTypes[view];
 

@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { Input } from "@/components/ui/input.tsx";
 
@@ -22,6 +22,7 @@ export function UrlSearchBox({
 }: UrlSearchBoxProps) {
   const [text, setText] = useState(value);
   const [previous, setPrevious] = useState(value);
+  const pendingSearch = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   if (value !== previous) {
     setPrevious(value);
@@ -40,6 +41,8 @@ export function UrlSearchBox({
     const timer = setTimeout(() => {
       applyLater();
     }, searchDelayMs);
+
+    pendingSearch.current = timer;
 
     return () => {
       clearTimeout(timer);
@@ -61,6 +64,7 @@ export function UrlSearchBox({
         if (event.key !== "Enter") return;
 
         event.preventDefault();
+        clearTimeout(pendingSearch.current);
 
         if (search !== value) onSearch(search);
       }}

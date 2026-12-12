@@ -189,9 +189,8 @@ describe("Project evidence", () => {
       }),
     );
     await content().findByRole("link", { name: /MOB-7/u });
-    expect(rowKeys()).toHaveLength(2);
     expect(rowKeys().toSorted()).toStrictEqual(["MOB-12", "MOB-7"]);
-    await user.click(content().getByRole("button", { name: /^Filters/u }));
+    await user.click(content().getByRole("button", { name: /^Filters\s*2$/u }));
 
     const type = content().getByRole("combobox", { name: "Type" });
 
@@ -200,6 +199,43 @@ describe("Project evidence", () => {
     await content().findByRole("link", { name: /MOB-13/u });
     expect(type).toHaveDisplayValue("Issues and trackers");
     expect(router.state.location.search).not.toHaveProperty("type");
+    expect(
+      content().getByRole("button", { name: /^Filters\s*1$/u }),
+    ).toBeVisible();
+  });
+
+  it("clears the gap link's Type and evidence filters together", async () => {
+    const user = userEvent.setup();
+    const { router } = await openPage("/project-evidence?project=MOB");
+
+    await user.click(
+      await content().findByRole("link", {
+        name: "2 completed issues have no evidence",
+      }),
+    );
+    await user.click(
+      await content().findByRole("button", { name: /^Filters\s*2$/u }),
+    );
+    await user.click(content().getByRole("button", { name: "Clear filters" }));
+
+    await expect(
+      content().findByRole("link", {
+        name: /Cache the last lists for reading offline/u,
+      }),
+    ).resolves.toBeInTheDocument();
+    expect(
+      content().getByRole("combobox", { name: "Type" }),
+    ).toHaveDisplayValue("Issues and trackers");
+    expect(
+      content().queryByRole("button", { name: "Remove No evidence filter" }),
+    ).not.toBeInTheDocument();
+    expect(content().getByRole("button", { name: "Filters" })).toBeVisible();
+    const urlSearch = new URLSearchParams(router.state.location.searchStr);
+
+    expect(Object.fromEntries(urlSearch)).toStrictEqual({
+      project: "MOB",
+      view: "done",
+    });
   });
 
   it("shows a removable Has evidence chip for the true URL filter", async () => {

@@ -38,17 +38,36 @@ describe("project selection", () => {
     });
   });
 
-  it("reports an archived requested or unreadable remembered project as missing", () => {
-    const open = projects.filter(({ archived }) => !archived);
+  it.each(["LEG", "UNKNOWN"])(
+    "reports an explicit unavailable project %s as missing",
+    (key) => {
+      const open = projects.filter(({ archived }) => !archived);
 
-    expect(resolveProjectSelection("LEG", projects, null)).toStrictEqual({
-      status: "missing",
-      projects: open,
-    });
-    rememberProject("UNKNOWN");
-    expect(resolveProjectSelection(undefined, projects, null)).toStrictEqual({
-      status: "missing",
-      projects: open,
-    });
-  });
+      expect(resolveProjectSelection(key, projects, null)).toStrictEqual({
+        status: "missing",
+        projects: open,
+      });
+    },
+  );
+
+  it.each(["LEG", "UNKNOWN"])(
+    "falls back when the remembered project %s is unavailable",
+    (key) => {
+      rememberProject(key);
+      expect(resolveProjectSelection(undefined, projects, null)).toMatchObject({
+        status: "selected",
+        project: { key: "PLAT" },
+      });
+      expect(
+        resolveProjectSelection(
+          undefined,
+          projects.filter(({ archived }) => archived),
+          null,
+        ),
+      ).toStrictEqual({
+        status: "empty",
+        projects: [],
+      });
+    },
+  );
 });

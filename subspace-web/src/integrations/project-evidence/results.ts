@@ -1,63 +1,41 @@
-import type { ProjectEvidence, ProjectEvidenceGroup } from "./types.ts";
+import { replaceEqualDeep } from "@tanstack/react-query";
 
-/** Place runs of new groups using their neighbours in the later directory. */
-function addGroups(
-  groups: ProjectEvidenceGroup[],
-  incoming: readonly ProjectEvidenceGroup[],
-) {
-  const known = new Set(groups.map(({ key }) => key));
-  let additions: ProjectEvidenceGroup[] = [];
-  let previous: string | undefined;
+import type { ProjectEvidence, ProjectEvidenceRow } from "./types.ts";
 
-  for (const group of incoming) {
-    if (!known.has(group.key)) {
-      additions.push(group);
-      continue;
-    }
-
-    if (additions.length > 0) {
-      const previousKey = previous;
-      const after = groups.findIndex(({ key }) => key === previousKey);
-      const before = groups.findIndex(({ key }) => key === group.key);
-
-      groups.splice(after < before ? before : groups.length, 0, ...additions);
-      additions = [];
-    }
-
-    previous = group.key;
-  }
-
-  if (additions.length > 0) {
-    const position =
-      previous === undefined
-        ? groups.length
-        : groups.findIndex(({ key }) => key === previous) + 1;
-
-    groups.splice(position, 0, ...additions);
-  }
-}
-
-/** The first page's totals and all loaded rows, with their merged group directory. */
+/** Present rows only from pages that agree with the first page's snapshot. */
 export function projectEvidenceResults({
   pages,
 }: {
   readonly pages: readonly ProjectEvidence[];
 }) {
-  const first = pages[0];
+  const [first, ...later] = pages;
 
   if (first === undefined) return;
 
-  const groups = [...first.groups];
+  const snapshotChanged = later.some(
+    (page) =>
+      replaceEqualDeep(first.summary, page.summary) !== first.summary ||
+      replaceEqualDeep(first.groups, page.groups) !== first.groups,
+  );
 
-  for (const page of pages.slice(1)) addGroups(groups, page.groups);
+  const byIssue = new Map<string, ProjectEvidenceRow>();
 
-  const rows = pages.flatMap((page) => page.items);
+  for (const page of snapshotChanged ? [first] : pages) {
+    for (const row of page.items) {
+      // Keep the later copy in its new position if an issue moved past the cursor.
+      byIssue.delete(row.id);
+      byIssue.set(row.id, row);
+    }
+  }
+
+  const rows = [...byIssue.values()];
   const byGroup = Map.groupBy(rows, (row) => row.groupKey);
 
   return {
+    snapshotChanged,
     summary: first.summary,
     rows,
-    groups: groups.map((group) => ({
+    groups: first.groups.map((group) => ({
       group,
       rows: byGroup.get(group.key) ?? [],
     })),

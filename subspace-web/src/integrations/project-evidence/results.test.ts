@@ -20,37 +20,27 @@ function page(...keys: string[]): ProjectEvidence {
 }
 
 describe("the project evidence result directory", () => {
-  it("places new groups around and between known neighbours", () => {
+  it("keeps the first page's directory and summary when a later directory differs", () => {
+    const first = page("b", "d", "f");
+
     const result = projectEvidenceResults({
-      pages: [
-        page("b", "d", "f"),
-        page("a", "b", "c", "d", "e"),
-        page("g", "h"),
-      ],
+      pages: [first, page("a", "b", "d")],
     });
 
+    expect(result?.snapshotChanged).toBe(true);
+    expect(result?.summary).toBe(first.summary);
     expect(result?.groups.map(({ group }) => group.key)).toStrictEqual([
-      "a",
       "b",
-      "c",
       "d",
-      "e",
       "f",
-      "g",
-      "h",
     ]);
   });
 
-  it("appends groups when later neighbours disagree with the known order", () => {
+  it("accepts separately decoded copies of the same snapshot", () => {
     const result = projectEvidenceResults({
-      pages: [page("a", "b"), page("b", "c", "d", "a")],
+      pages: [page("a", "b"), page("a", "b")],
     });
 
-    expect(result?.groups.map(({ group }) => group.key)).toStrictEqual([
-      "a",
-      "b",
-      "c",
-      "d",
-    ]);
+    expect(result?.snapshotChanged).toBe(false);
   });
 });

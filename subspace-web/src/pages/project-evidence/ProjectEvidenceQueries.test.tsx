@@ -1,4 +1,4 @@
-import { act, screen, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
@@ -34,7 +34,6 @@ function pagedResponse(
   releasePage: Promise<void>,
 ) {
   const firstItems = full.items.slice(0, 1);
-  const firstGroup = firstItems[0]?.groupKey;
 
   return http.get(endpoint, async ({ request }) => {
     const params = new URL(request.url).searchParams;
@@ -46,7 +45,6 @@ function pagedResponse(
     if (cursor === null)
       return HttpResponse.json({
         ...full,
-        groups: full.groups.filter(({ key }) => key === firstGroup),
         items: firstItems,
         nextCursor: "second-page",
       });
@@ -80,8 +78,42 @@ async function openPagedEvidence(releasePage = Promise.resolve()) {
   return { cursors, initiallyShown, services };
 }
 
+function changedPages(...pages: readonly ProjectEvidence[]) {
+  const requests: (string | null)[] = [];
+
+  server.use(
+    http.get(endpoint, ({ request }) => {
+      const response = pages[requests.length];
+
+      requests.push(new URL(request.url).searchParams.get("cursor"));
+
+      if (response === undefined)
+        throw new Error("Unexpected evidence request.");
+
+      return HttpResponse.json(response);
+    }),
+  );
+
+  return requests;
+}
+
+async function showMoreMilestoneEvidence() {
+  await renderApp(`${page}&groupBy=milestone`);
+  await screen.findByRole("main");
+  await content().findByRole("link", { name: streamIssue });
+  await userEvent.click(content().getByRole("button", { name: "Show more" }));
+}
+
+function laterCopy(full: ProjectEvidence) {
+  const [moved] = full.items;
+
+  if (moved === undefined) throw new Error("Missing evidence issue.");
+
+  return { ...moved, title: "Evidence after the cursor" };
+}
+
 describe("the project evidence queries", () => {
-  it("loads the next cursor once and adds its new group without reopening the first group", async () => {
+  it("loads the next cursor once, fills the existing groups and preserves their disclosure state", async () => {
     const user = userEvent.setup();
     const { promise, resolve } = Promise.withResolvers<void>();
     const { cursors, initiallyShown } = await openPagedEvidence(promise);
@@ -122,5 +154,77 @@ describe("the project evidence queries", () => {
       }),
     );
     expect(cursors).toStrictEqual(["second-page", "second-page"]);
+  });
+
+  it.each([
+    [
+      "summary",
+      (full: ProjectEvidence) => ({
+        summary: { ...full.summary, entries: 98 },
+      }),
+    ],
+    [
+      "directory",
+      (full: ProjectEvidence) => ({ groups: full.groups.toReversed() }),
+    ],
+  ] as const)(
+    "starts over once when a later page changes the %s",
+    async (_changed, change) => {
+      const { body: full } = await call<ProjectEvidence>(
+        "/projects/PLAT/evidence?groupBy=milestone",
+      );
+
+      const remaining = full.items.slice(1);
+
+      const requests = changedPages(
+        { ...full, items: full.items.slice(0, 1), nextCursor: "second-page" },
+        { ...full, ...change(full), items: remaining, nextCursor: null },
+        {
+          ...full,
+          summary: { ...full.summary, entries: 99 },
+          items: remaining,
+          nextCursor: null,
+        },
+      );
+
+      await showMoreMilestoneEvidence();
+      await waitFor(() => {
+        expect(
+          content().getByRole("status", { name: "Evidence totals" }),
+        ).toHaveTextContent("99 items");
+      });
+      expect(
+        content().queryByRole("link", { name: streamIssue }),
+      ).not.toBeInTheDocument();
+      expect(
+        content().queryByRole("button", { name: "Show more" }),
+      ).not.toBeInTheDocument();
+      expect(requests).toStrictEqual([null, "second-page", null]);
+    },
+  );
+
+  it("shows a moved issue once, using the copy from after the cursor", async () => {
+    const { body: full } = await call<ProjectEvidence>(
+      "/projects/PLAT/evidence?groupBy=milestone",
+    );
+
+    changedPages(
+      { ...full, items: full.items.slice(0, 1), nextCursor: "second-page" },
+      {
+        ...full,
+        items: [...full.items.slice(1), laterCopy(full)],
+        nextCursor: null,
+      },
+    );
+    await showMoreMilestoneEvidence();
+
+    await expect(
+      content().findByRole("link", {
+        name: "PLAT-31 Evidence after the cursor",
+      }),
+    ).resolves.toBeVisible();
+    expect(content().getAllByRole("link", { name: streamIssue })).toHaveLength(
+      1,
+    );
   });
 });

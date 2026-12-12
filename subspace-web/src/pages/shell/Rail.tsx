@@ -2,8 +2,8 @@ import { useLocation } from "@tanstack/react-router";
 import { cn } from "cn";
 
 import { useIdentity } from "@/integrations/identity/queries.ts";
-import { useProjectEvidenceSupport } from "@/integrations/project-evidence/support.ts";
 import { usePendingAccess } from "@/integrations/people/queries.ts";
+import { useProjectEvidenceSupport } from "@/integrations/project-evidence/support.ts";
 
 import { RailBrand } from "./RailBrand.tsx";
 import { RailFoot } from "./RailFoot.tsx";
@@ -119,7 +119,7 @@ export function Rail({
           icon="projects"
           active={active === "projects"}
         />
-        {projectEvidence === "available" ? (
+        {projectEvidence ? (
           <RailItem
             collapsed={collapsed}
             onNavigate={onNavigate}

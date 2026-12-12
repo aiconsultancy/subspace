@@ -11,26 +11,29 @@ work, and see which completed issues still need evidence.
   **Projects** and **Project evidence**. The project overview offers **Project
   evidence** beside **View issues**.
 - Project evidence shares the last project chosen in the Issues picker.
+  When that project is archived or no longer readable, a menu visit opens
+  the first open project or shows the empty state.
   The address keeps state, grouping, author and search. Groups fold and
   show how many of their issues match. **Show more** continues from the
-  last loaded page, keeping the order of groups already shown and adding
-  newly returned groups where the API places them.
+  last loaded page using the first page's ordered group directory and totals.
+  A later page that reports a different directory or summary starts a
+  fresh load from the first page. When an issue crosses the cursor within
+  the same snapshot, its later row replaces its earlier row.
 - A row opens the issue and shows the latest evidence titles, author, date
   and pull request. Each screenshot tile opens the viewer for that issue's
   evidence screenshots. The thumbnails and viewer use the evidence
   entry's own image URLs.
 - When the API counts completed work without evidence, the summary links
   to the project's **Done** view in Issues with **Type** set to **Issues**
-  and the **No evidence** chip. Remove the chip to include completed
-  issues that have evidence. Done shows all completed workflow states
-  and accepts the same Type filter as the other views.
-- APIs without the endpoint hide the menu item, the overview action and
-  the page content. A single session probe sends an invalid grouping for
-  a dummy project reference so query validation runs before project lookup.
-  A 400 with the `urn:subspace:problem:invalid-request` type confirms the
-  endpoint. A 404, 405 or 501 hides it. Inconclusive replies, including the
-  shared validator's `about:blank` 400, leave it visible. Reads of a real
-  project's evidence report failures on the page.
+  and the **No evidence** chip. Issues applies one filter record to its
+  query, panel, badge and chip. Type and evidence are in the address, and
+  the search and other filters stay local to the page. The badge counts
+  both filters from the gap link. **Clear filters** clears both, and
+  removing the chip on its own keeps Type. Done shows all completed
+  workflow states and accepts the same Type filter as the other views.
+- The `projectEvidence` capability in `/me.features` enables the menu item,
+  the overview action and the page. Without it, the route shows the usual
+  page-not-found state. A failed project evidence read is shown on that page.
 
 ## Delivery
 
@@ -57,9 +60,8 @@ themes.
 ## Captures
 
 Playwright captures of the Platform API project (PLAT) with mock data at
-1,440 × 900 and 390 × 844. The baseline uses main (`d2b97b23d`) and the
-updated views use `c08d1974a`. The current Issues toolbar shows one active
-Type filter when opened from the completion gap link.
+1,440 × 900 and 390 × 844. The baseline uses main (`d2b97b23d`). The
+Issues capture shows the two active filters applied by the completion gap link.
 
 - [Project evidence grouped by tracker in dark mode](evidence/project-evidence-dark-after.png).
 - [Project evidence grouped by tracker in light mode](evidence/project-evidence-light-after.png).

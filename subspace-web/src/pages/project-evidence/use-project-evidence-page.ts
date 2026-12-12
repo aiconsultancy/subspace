@@ -17,7 +17,7 @@ const route = getRouteApi("/_shell/project-evidence/");
 export function useProjectEvidencePage() {
   const search = route.useSearch();
   const navigate = route.useNavigate();
-  const support = useProjectEvidenceSupport();
+  const supported = useProjectEvidenceSupport();
   const directory = useProjectSelection(search.project);
   const { selection } = directory;
   const { queryClient } = useServices();
@@ -30,9 +30,7 @@ export function useProjectEvidencePage() {
   };
 
   const projectKey =
-    support === "available" && selection.status === "selected"
-      ? selection.project.key
-      : null;
+    supported && selection.status === "selected" ? selection.project.key : null;
 
   const list = useProjectEvidence(projectKey, filters);
 
@@ -61,7 +59,7 @@ export function useProjectEvidencePage() {
   }
 
   return {
-    support,
+    supported,
     directory,
     filters,
     list,

@@ -40,7 +40,7 @@ function readAssignee(value: string): IssueFilters["assignee"] {
 
 export interface FiltersPanelProps {
   readonly filters: IssueFilters;
-  readonly onChange: (filters: IssueFilters) => void;
+  readonly onChange: (filters: Partial<IssueFilters>) => void;
   /** The label catalogue, by name. */
   readonly labels: readonly Label[];
   /** The people other than the viewer who may own issues, by name. */
@@ -75,7 +75,7 @@ export function FiltersPanel({
         value={filters.type}
         options={typeOptions}
         onChange={(value) => {
-          onChange({ ...filters, type: readIssueType(value) ?? "" });
+          onChange({ type: readIssueType(value) ?? "" });
         }}
       />
       <FilterSelect
@@ -83,7 +83,7 @@ export function FiltersPanel({
         value={filters.priority}
         options={priorityOptions}
         onChange={(value) => {
-          onChange({ ...filters, priority: value });
+          onChange({ priority: value });
         }}
       />
       {fields.assignee ? (
@@ -92,7 +92,7 @@ export function FiltersPanel({
           value={filters.assignee}
           options={assigneeOptions}
           onChange={(value) => {
-            onChange({ ...filters, assignee: readAssignee(value) });
+            onChange({ assignee: readAssignee(value) });
           }}
         />
       ) : null}
@@ -103,7 +103,7 @@ export function FiltersPanel({
           options={ownerOptions}
           group={{ label: "People", options: owners }}
           onChange={(value) => {
-            onChange({ ...filters, owner: value });
+            onChange({ owner: value });
           }}
         />
       ) : null}
@@ -112,7 +112,7 @@ export function FiltersPanel({
         value={filters.label}
         options={labelOptions}
         onChange={(value) => {
-          onChange({ ...filters, label: value });
+          onChange({ label: value });
         }}
       />
       <Button
@@ -121,8 +121,8 @@ export function FiltersPanel({
         disabled={activeCount === 0}
         onClick={() => {
           onChange({
-            ...filters,
             type: "",
+            hasEvidence: undefined,
             priority: "",
             assignee: "",
             owner: "",

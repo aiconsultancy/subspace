@@ -11,7 +11,7 @@ export function ProjectOverviewActions({
 }: {
   readonly project: Project;
 }) {
-  const support = useProjectEvidenceSupport();
+  const supported = useProjectEvidenceSupport();
 
   return (
     <>
@@ -20,7 +20,7 @@ export function ProjectOverviewActions({
           View issues
         </Link>
       </Button>
-      {support === "available" && !project.archived ? (
+      {supported && !project.archived ? (
         <Button asChild size="sm" variant="outline">
           <Link to="/project-evidence" search={{ project: project.key }}>
             Project evidence

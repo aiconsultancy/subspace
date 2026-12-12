@@ -49,17 +49,21 @@ export function resolveProjectSelection(
 
   const projects = directory.filter(({ archived }) => !archived);
   const key = fromUrl?.trim() ?? "";
-  const requested = key === "" ? readLastProject() : key;
 
-  if (requested) {
-    const project = projectByKey(projects, requested);
+  if (key !== "") {
+    const project = projectByKey(projects, key);
 
     return project === undefined
       ? { status: "missing", projects }
       : { status: "selected", project, projects };
   }
 
-  const project = projects[0];
+  const remembered = readLastProject();
+
+  const preferred =
+    remembered === null ? undefined : projectByKey(projects, remembered);
+
+  const project = preferred ?? projects[0];
 
   return project === undefined
     ? { status: "empty", projects }

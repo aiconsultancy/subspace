@@ -11,21 +11,50 @@ export interface NewIssueStart {
   readonly stateId?: string;
 }
 
+type AddressFilters = Pick<IssueFilters, "type" | "hasEvidence">;
+
 /**
- * A list page's own state: search and filters (not in the URL), the Filters
- * panel, the sub-issues preference and the New issue drawer.
+ * The applied filters, panel, sub-issues preference and New issue drawer.
+ * Project Issues supplies the filters it takes from the address.
  */
-export function useListControls() {
-  const [filters, setFilters] = useState(noFilters);
+export function useListControls(address?: {
+  readonly filters: AddressFilters;
+  readonly onChange: (filters: AddressFilters) => void;
+}) {
+  const [localFilters, setLocalFilters] = useState(noFilters);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [creating, setCreating] = useState<NewIssueStart | null>(null);
   const [subIssues, setSubIssues] = useSubIssues();
 
+  const filters =
+    address === undefined
+      ? localFilters
+      : { ...localFilters, ...address.filters };
+
+  function handleFiltersChange(changes: Partial<IssueFilters>) {
+    if (address === undefined) {
+      setLocalFilters((previous) => ({ ...previous, ...changes }));
+
+      return;
+    }
+
+    const { type, hasEvidence, ...local } = changes;
+
+    const next = {
+      type: type ?? filters.type,
+      hasEvidence: "hasEvidence" in changes ? hasEvidence : filters.hasEvidence,
+    };
+
+    if (Object.keys(local).length > 0)
+      setLocalFilters((previous) => ({ ...previous, ...local }));
+
+    if (next.type !== filters.type || next.hasEvidence !== filters.hasEvidence)
+      address.onChange(next);
+  }
+
   return {
     filters,
-    handleFiltersChange: (next: IssueFilters) => {
-      setFilters(next);
-    },
+    handleFiltersChange,
     filtersOpen,
     handleToggleFilters: () => {
       setFiltersOpen((open) => !open);
@@ -43,7 +72,7 @@ export function useListControls() {
       setCreating({ stateId });
     },
     handleSearch: (q: string) => {
-      setFilters((previous) => ({ ...previous, q }));
+      setLocalFilters((previous) => ({ ...previous, q }));
     },
   };
 }
