@@ -397,7 +397,12 @@ class Irc {
   async open({ host, port, tls, ca }) {
     const options = { host, port: Number(port) };
     this.socket = tls
-      ? connectTls({ ...options, servername: isIP(host) ? undefined : host, ca: ca ? readFileSync(ca) : undefined })
+      ? connectTls({
+        ...options,
+        servername: isIP(host) ? undefined : host,
+        ca: ca ? readFileSync(ca) : undefined,
+        rejectUnauthorized: true,
+      })
       : connect(options);
     this.socket.setEncoding("utf8");
     this.socket.on("data", chunk => {

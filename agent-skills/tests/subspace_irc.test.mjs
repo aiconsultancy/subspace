@@ -693,7 +693,8 @@ describe("Subspace IRC helper", { concurrency: 6 }, () => {
     }
 
     const { api, server } = await scenario(t, workspace, { credentials: tlsCredentials() });
-    refused(await workspace.run(["history", OUZEL]), /the IRC server's certificate could not be verified/);
+    refused(await workspace.run(["history", OUZEL], { env: { NODE_TLS_REJECT_UNAUTHORIZED: "0" } }),
+      /the IRC server's certificate could not be verified/);
     assert.equal(server.connections, 0);
     assert.equal(hasCredential(api), false);
   });
