@@ -15,6 +15,8 @@ export interface MoveMenuProps {
   readonly issue: IssueSummary;
   /** The states the issue may move to, in the workflow's order. */
   readonly targets: readonly StateSummary[];
+  /** Its last move has not settled: the menu does not open. */
+  readonly busy: boolean;
   /** Where the menu renders: inside the page's landmarks. */
   readonly container: Element | null;
   readonly onMove: (state: StateSummary) => void;
@@ -23,21 +25,35 @@ export interface MoveMenuProps {
 /**
  * A card's Move to… menu: the keyboard and screen-reader way to change an
  * issue's state, equal to dragging the card to another column. Arrow keys
- * move through the states and Enter picks one. No issue preview opens
- * while it is open.
+ * move through the states and Enter picks one. No issue preview
+ * opens while it is open.
  */
-export function MoveMenu({ issue, targets, container, onMove }: MoveMenuProps) {
+export function MoveMenu({
+  issue,
+  targets,
+  busy,
+  container,
+  onMove,
+}: MoveMenuProps) {
   const [open, setOpen] = useState(false);
 
   usePreviewHold(open);
 
   return (
-    <DropdownMenu.Root modal={false} open={open} onOpenChange={setOpen}>
+    <DropdownMenu.Root
+      modal={false}
+      open={open}
+      onOpenChange={(next) => {
+        if (!next || !busy) setOpen(next);
+      }}
+    >
       <DropdownMenu.Trigger asChild>
         <Button
           variant="ghost"
           size="icon-sm"
           aria-label={`Move ${issue.identifier} to…`}
+          aria-disabled={busy || undefined}
+          data-move-for={issue.id}
           className="relative z-10 text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring pointer-coarse:size-10"
         >
           <EllipsisIcon aria-hidden="true" />

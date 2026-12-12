@@ -256,6 +256,33 @@ describe("the issue board", () => {
     });
   });
 
+  it("holds a card still until its move settles", async () => {
+    // Slow writes, which then reach the mock API.
+    server.use(
+      http.patch("*/api/v1/issues/:reference", async () => {
+        await delay(500);
+      }),
+    );
+    await board();
+    await moveByMenu("PLAT-21", "Todo");
+
+    const button = screen.getByRole("button", { name: "Move PLAT-21 to…" });
+
+    expect(button).toHaveAttribute("aria-disabled", "true");
+
+    await userEvent.setup().click(button);
+
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(button.closest("[draggable]")).toHaveAttribute("draggable", "false");
+
+    await screen.findByText("PLAT-21 moved to Todo.");
+    await moveByMenu("PLAT-21", "In progress");
+
+    await waitFor(() => {
+      expect(stateName("PLAT-21")).toBe("In progress");
+    });
+  });
+
   it("puts a card back when the move fails", async () => {
     server.use(
       http.patch("*/api/v1/issues/:reference", async () => {

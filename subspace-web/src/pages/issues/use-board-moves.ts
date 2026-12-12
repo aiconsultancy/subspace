@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { useServices } from "@/app/services-context.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
@@ -57,7 +57,9 @@ export function conflictText(
  * Moves board cards between states. The card moves at once and goes back
  * if the write fails. A 409 reads the issue again and says who changed it
  * and where it is; a refusal shows the API's words. Screen readers hear
- * each move, and each failure through its notice.
+ * each move, and each failure through its notice. A card does not move
+ * again until its write settles: a second move would send the version the
+ * first one replaces.
  */
 export function useBoardMoves() {
   const { api, queryClient } = useServices();
@@ -65,6 +67,17 @@ export function useBoardMoves() {
   const mutation = useMoveIssue();
   const [notice, setNotice] = useState<MoveNotice | null>(null);
   const [announcement, setAnnouncement] = useState("");
+  // The cards with a write in flight: a ref to refuse a second move at
+  // Once, and state to render them as busy.
+  const inFlight = useRef(new Set<string>());
+  const [pending, setPending] = useState<ReadonlySet<string>>(new Set());
+
+  function settle(id: string, busy: boolean) {
+    if (busy) inFlight.current.add(id);
+    else inFlight.current.delete(id);
+
+    setPending(new Set(inFlight.current));
+  }
 
   /** The issue as it is now, or null when it cannot be read. */
   async function readIssue(key: string) {
@@ -76,6 +89,13 @@ export function useBoardMoves() {
   }
 
   async function move(issue: IssueSummary, state: StateSummary) {
+    settle(issue.id, true);
+    await write(issue, state);
+    settle(issue.id, false);
+  }
+
+  /** Sends the move and reports how it went; never throws. */
+  async function write(issue: IssueSummary, state: StateSummary) {
     setNotice(null);
     setAnnouncement(`Moving ${issue.identifier} to ${state.name}.`);
 
@@ -107,8 +127,11 @@ export function useBoardMoves() {
   return {
     /** Moves the card; a move the board does not allow is ignored. */
     handleMove: (issue: IssueSummary, state: StateSummary) => {
-      if (canMoveTo(issue, state)) void move(issue, state);
+      if (canMoveTo(issue, state) && !inFlight.current.has(issue.id))
+        void move(issue, state);
     },
+    /** The cards whose move has not settled yet. */
+    pending,
     notice,
     announcement,
     handleDismiss: () => {

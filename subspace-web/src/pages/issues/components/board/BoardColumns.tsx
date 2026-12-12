@@ -16,6 +16,8 @@ export interface BoardColumnsProps {
   readonly columns: readonly BoardColumnModel[];
   /** The states an issue may move to; empty for no move controls. */
   readonly targetsFor: (issue: IssueSummary) => readonly StateSummary[];
+  /** Cards whose move has not settled: they neither drag nor open their menu. */
+  readonly pending: ReadonlySet<string>;
   readonly onMove: (issue: IssueSummary, state: StateSummary) => void;
   readonly onCreate: ((state: StateSummary) => void) | null;
 }
@@ -29,6 +31,7 @@ export interface BoardColumnsProps {
 export function BoardColumns({
   columns,
   targetsFor,
+  pending,
   onMove,
   onCreate,
 }: BoardColumnsProps) {
@@ -91,6 +94,7 @@ export function BoardColumns({
                 card={card}
                 targets={targetsFor(card.issue)}
                 dragging={dragged?.id === card.issue.id}
+                busy={pending.has(card.issue.id)}
                 menuContainer={menuHost}
                 onMove={(target) => {
                   onMove(card.issue, target);

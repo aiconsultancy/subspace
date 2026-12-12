@@ -18,6 +18,8 @@ export interface BoardCardProps {
   readonly targets: readonly StateSummary[];
   /** This card is being dragged. */
   readonly dragging: boolean;
+  /** Its last move has not settled: it neither drags nor opens its menu. */
+  readonly busy: boolean;
   /** Where the Move menu renders. */
   readonly menuContainer: Element | null;
   readonly onMove: (state: StateSummary) => void;
@@ -35,6 +37,7 @@ export function BoardCard({
   card,
   targets,
   dragging,
+  busy,
   menuContainer,
   onMove,
   onDragStart,
@@ -51,7 +54,7 @@ export function BoardCard({
     <li className="min-w-0">
       <div
         ref={triggerRef}
-        draggable={movable}
+        draggable={movable && !busy}
         onDragStart={(event) => {
           event.dataTransfer.effectAllowed = "move";
           // The key, so a drop outside the board reads as text.
@@ -61,7 +64,7 @@ export function BoardCard({
         onDragEnd={onDragEnd}
         className={cn(
           "relative flex min-w-0 flex-col gap-1.5 rounded-lg border border-line bg-popover px-2.5 py-2 text-popover-foreground hover:border-muted-foreground/50 has-[a[data-row-link]:focus-visible]:-outline-offset-2 has-[a[data-row-link]:focus-visible]:outline-2 has-[a[data-row-link]:focus-visible]:outline-solid has-[a[data-row-link]:focus-visible]:outline-ring",
-          movable && "cursor-grab",
+          movable && !busy && "cursor-grab",
           dragging && "opacity-55",
         )}
       >
@@ -74,6 +77,7 @@ export function BoardCard({
             <MoveMenu
               issue={issue}
               targets={targets}
+              busy={busy}
               container={menuContainer}
               onMove={onMove}
             />

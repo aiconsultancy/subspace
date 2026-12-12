@@ -60,6 +60,7 @@ export function IssueBoard({ page, controls }: IssueBoardProps) {
       <BoardColumns
         columns={board.columns}
         targetsFor={view.targetsFor}
+        pending={moves.pending}
         onMove={moves.handleMove}
         onCreate={view.handleCreate}
       />
