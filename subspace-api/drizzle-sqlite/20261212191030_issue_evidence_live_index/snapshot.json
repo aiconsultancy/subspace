@@ -1,9 +1,10 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "53a054c2-f559-42c6-b16b-3bff3e05574d",
+  "id": "72a06038-2c31-4172-b2d1-c4915700d886",
   "prevIds": [
-    "a88506af-9b38-47fc-b343-1c5cf7104e0a"
+    "7f0c0131-c4a2-4691-a13b-92e0e9152f4e",
+    "8e2890f5-c30b-4d97-b9f8-e552af1b7f39"
   ],
   "ddl": [
     {
@@ -704,6 +705,16 @@
       "table": "issue_comments",
       "name": "resolved_by_id",
       "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "issue_comments",
+      "name": "archived_at",
+      "type": "integer",
       "notNull": false,
       "autoincrement": false,
       "default": null,
@@ -6022,6 +6033,16 @@
     },
     {
       "table": "uploads",
+      "name": "project_id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "uploads",
       "name": "evidence_id",
       "type": "text",
       "notNull": false,
@@ -7302,6 +7323,28 @@
         },
         {
           "value": "evidence_id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "uploads",
+      "name": "uploads_organisation_id_project_id_state_index",
+      "columns": [
+        {
+          "value": "organisation_id",
+          "isExpression": false
+        },
+        {
+          "value": "project_id",
+          "isExpression": false
+        },
+        {
+          "value": "state",
           "isExpression": false
         }
       ],
@@ -10274,6 +10317,23 @@
         "source_issue_id"
       ],
       "tableTo": "issues",
+      "columnsTo": [
+        "organisation_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
+      "table": "uploads",
+      "name": "fk_uploads_organisation_id_project_id_projects_organisation_id_id_fk",
+      "columns": [
+        "organisation_id",
+        "project_id"
+      ],
+      "tableTo": "projects",
       "columnsTo": [
         "organisation_id",
         "id"
@@ -13377,6 +13437,12 @@
     },
     {
       "table": "uploads",
+      "name": "uploads_project_id_uuid",
+      "value": "\"project_id\" glob '[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'",
+      "entityType": "checks"
+    },
+    {
+      "table": "uploads",
       "name": "uploads_evidence_id_uuid",
       "value": "\"evidence_id\" glob '[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'",
       "entityType": "checks"
@@ -13402,7 +13468,7 @@
     {
       "table": "uploads",
       "name": "uploads_kind_enum",
-      "value": "\"kind\" in ('chat', 'image', 'file', 'evidence')",
+      "value": "\"kind\" in ('chat', 'image', 'file', 'evidence', 'project')",
       "entityType": "checks"
     },
     {
@@ -13420,7 +13486,7 @@
     {
       "table": "uploads",
       "name": "upload_ownership",
-      "value": "(\n    (\"kind\" = 'chat' and \"issue_id\" is null and \"client_id\" is not null and \"expires_at\" is not null and \"evidence_id\" is null)\n    or\n    (\"kind\" in ('image', 'file') and \"issue_id\" is not null and \"client_id\" is null and \"expires_at\" is null and \"evidence_id\" is null)\n    or\n    (\"kind\" = 'evidence' and \"issue_id\" is not null and \"evidence_id\" is not null and \"client_id\" is null and \"expires_at\" is null)\n  )",
+      "value": "(\n    (\"kind\" = 'chat' and \"issue_id\" is null and \"project_id\" is null and \"client_id\" is not null and \"expires_at\" is not null and \"evidence_id\" is null)\n    or\n    (\"kind\" in ('image', 'file') and \"issue_id\" is not null and \"project_id\" is null and \"client_id\" is null and \"expires_at\" is null and \"evidence_id\" is null)\n    or\n    (\"kind\" = 'project' and \"issue_id\" is null and \"project_id\" is not null and \"client_id\" is null and \"expires_at\" is null and \"evidence_id\" is null)\n    or\n    (\"kind\" = 'evidence' and \"issue_id\" is not null and \"project_id\" is null and \"evidence_id\" is not null and \"client_id\" is null and \"expires_at\" is null)\n  )",
       "entityType": "checks"
     },
     {
