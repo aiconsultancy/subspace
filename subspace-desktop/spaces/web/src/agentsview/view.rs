@@ -39,7 +39,7 @@ impl Render for AgentsView {
                 &tokens,
                 Self::ID,
                 "Cannot open AgentsView",
-                *error,
+                error.clone(),
                 cx.listener(|board, _, window, cx| board.open(window, cx)),
             )
             .into_any_element(),

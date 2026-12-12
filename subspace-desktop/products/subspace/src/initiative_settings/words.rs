@@ -26,9 +26,14 @@ pub(super) fn too_many(universe: FleetUniverse, most: usize) -> String {
     )
 }
 
+/// An assigned fleet the catalogue does not list.
+pub(super) fn unavailable(universe: FleetUniverse) -> String {
+    format!("Unavailable {}", universe.fleet().one_lower)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{assigned, none_assigned, save, too_many};
+    use super::{assigned, none_assigned, save, too_many, unavailable};
     use subspace_framework::dashboard::avatar::FleetUniverse;
 
     #[test]
@@ -44,6 +49,12 @@ mod tests {
         assert_eq!(
             too_many(FleetUniverse::Business, 100),
             "An initiative can have up to 100 directly assigned engineering groups."
+        );
+        assert_eq!(unavailable(FleetUniverse::Space), "Unavailable fleet");
+        assert_eq!(unavailable(FleetUniverse::Movies), "Unavailable production");
+        assert_eq!(
+            unavailable(FleetUniverse::Business),
+            "Unavailable engineering group"
         );
     }
 }

@@ -80,11 +80,12 @@ fn configured_registration(board: &WebBoard) -> BoardRegistration {
     let settings = board.clone();
     surfaces::order(registration)
         .with_configuration(subspace_web_board::configuration(board))
-        .with_field_source(move || {
+        .with_app_field_source(move |cx| {
             if fleet_console {
                 subspace_web_board::fleet_console_settings_fields(
                     &settings,
                     subspace_client_fleet::headscale_service_auth_configured(),
+                    subspace_framework::dashboard::avatar::FleetUniverse::current(cx),
                 )
             } else {
                 subspace_web_board::settings_fields(&settings)

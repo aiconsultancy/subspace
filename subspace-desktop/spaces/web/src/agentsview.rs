@@ -13,6 +13,7 @@ use gpui_kit::{
 use subspace_api_client::initiatives::Catalog;
 use subspace_framework::dashboard::{
     Dashboard, DashboardEvent, Modal, PaletteCommand, Services, ThemeId,
+    avatar::FleetUniverse,
     settings::{BoardSettings, SettingsEditorFactory},
 };
 
@@ -20,6 +21,7 @@ use crate::page::PageEvent;
 use crate::{
     fleet_picker::{OpenMenu, Picks},
     fleet_sites::Service,
+    fleet_words,
 };
 pub(crate) use connection::Connection;
 pub(crate) use state::ConnectionEvent;
@@ -84,7 +86,7 @@ impl AgentsView {
                     // Any remaining events came from the discarded view.
                     return;
                 }
-                self.connection_event(event);
+                self.connection_event(event, FleetUniverse::current(cx));
                 self.sync_shown(cx);
                 cx.notify();
             }
@@ -92,9 +94,7 @@ impl AgentsView {
         if matches!(&self.state, State::Opening { started, .. } if started.elapsed() >= CONNECT_TIMEOUT)
             && !self.retry(window, cx)
         {
-            self.state = State::Failed(
-                "The server did not answer. Check the address and your connection to the fleet.",
-            );
+            self.state = State::Failed(fleet_words::no_answer(FleetUniverse::current(cx)).into());
             cx.notify();
         }
         if self.active
@@ -106,7 +106,7 @@ impl AgentsView {
         }
     }
 
-    fn connection_event(&mut self, event: ConnectionEvent) {
+    fn connection_event(&mut self, event: ConnectionEvent, universe: FleetUniverse) {
         match event {
             ConnectionEvent::Ready if matches!(self.state, State::Opening { .. }) => {
                 if let State::Opening { page, .. } =
@@ -122,16 +122,15 @@ impl AgentsView {
                             &connection.address,
                         ) =>
                     {
-                        State::Failed(
-                            "The fleet refused this connection. Check your device’s fleet access.",
-                        )
+                        State::Failed(fleet_words::refused(universe).into())
                     }
                     _ => State::KeyRequired,
                 };
             }
             ConnectionEvent::Unavailable if matches!(self.state, State::Opening { .. }) => {
                 self.state = State::Failed(
-                    "The server did not return AgentsView settings. Check the address and try again.",
+                    "The server did not return AgentsView settings. Check the address and try again."
+                        .into(),
                 );
             }
             _ => {}

@@ -265,7 +265,8 @@ impl WebBoard {
         };
         self.start = self.source.start(&self.config);
         if managed.is_some() && self.source.session().is_none() {
-            self.error = Some("The paired fleet session is unavailable.".into());
+            let universe = subspace_framework::dashboard::avatar::FleetUniverse::current(cx);
+            self.error = Some(fleet_words::session_unavailable(universe).into());
         }
         if self.active {
             self.open_configured(window, cx);

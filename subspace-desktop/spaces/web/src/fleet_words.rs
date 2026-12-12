@@ -72,11 +72,46 @@ pub(crate) fn agentsview_setup(universe: FleetUniverse) -> (String, String) {
     )
 }
 
+/// Fleet Console's Settings note when the selected initiative supplies its
+/// connection, naming the Settings page as the sidebar does.
+pub(crate) fn managed_connection(universe: FleetUniverse) -> String {
+    let fleet = universe.fleet();
+    format!(
+        "The selected initiative provides the {} connection. See Settings › {}.",
+        fleet.one_lower, fleet.many
+    )
+}
+
+/// Why a paired page has nothing to show: no session from the fleet.
+#[cfg(any(test, target_os = "macos"))]
+pub(crate) fn session_unavailable(universe: FleetUniverse) -> String {
+    format!(
+        "The paired {} session is unavailable.",
+        universe.fleet().one_lower
+    )
+}
+
+/// AgentsView's page gave no answer in time.
+#[cfg(any(test, all(feature = "agentsview", any(target_os = "macos", windows))))]
+pub(crate) fn no_answer(universe: FleetUniverse) -> String {
+    format!(
+        "The server did not answer. Check the address and your connection to the {}.",
+        universe.fleet().one_lower
+    )
+}
+
+/// The fleet's private network turned this device away.
+#[cfg(any(test, all(feature = "agentsview", any(target_os = "macos", windows))))]
+pub(crate) fn refused(universe: FleetUniverse) -> String {
+    let fleet = universe.fleet().one_lower;
+    format!("The {fleet} refused this connection. Check your device’s {fleet} access.")
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        agentsview_setup, copy_links, crew_menu, fleet_named, no_service, ship_named, switch_to,
-        with_crew,
+        agentsview_setup, copy_links, crew_menu, fleet_named, managed_connection, no_answer,
+        no_service, refused, session_unavailable, ship_named, switch_to, with_crew,
     };
     use subspace_framework::dashboard::avatar::FleetUniverse;
 
@@ -94,6 +129,19 @@ mod tests {
         assert_eq!(with_crew(space, "Lark", 0), "Lark");
         assert_eq!(no_service(space, true), "No OpenCode ships are configured.");
         assert_eq!(agentsview_setup(space).0, "Connect to your fleet");
+        assert_eq!(
+            managed_connection(space),
+            "The selected initiative provides the fleet connection. See Settings › Fleets."
+        );
+        assert_eq!(
+            session_unavailable(space),
+            "The paired fleet session is unavailable."
+        );
+        assert!(no_answer(space).ends_with("your connection to the fleet."));
+        assert_eq!(
+            refused(space),
+            "The fleet refused this connection. Check your device’s fleet access."
+        );
     }
 
     #[test]
@@ -116,6 +164,19 @@ mod tests {
                 .1
                 .starts_with("Your production requires")
         );
+        assert_eq!(
+            managed_connection(movies),
+            "The selected initiative provides the production connection. See Settings › Productions."
+        );
+        assert_eq!(
+            session_unavailable(movies),
+            "The paired production session is unavailable."
+        );
+        assert!(no_answer(movies).ends_with("your connection to the production."));
+        assert_eq!(
+            refused(movies),
+            "The production refused this connection. Check your device’s production access."
+        );
     }
 
     #[test]
@@ -127,6 +188,19 @@ mod tests {
         assert_eq!(
             no_service(business, false),
             "Select an initiative whose engineering group offers this service."
+        );
+        assert_eq!(
+            managed_connection(business),
+            "The selected initiative provides the engineering group connection. See Settings › Engineering groups."
+        );
+        assert_eq!(
+            session_unavailable(business),
+            "The paired engineering group session is unavailable."
+        );
+        assert!(no_answer(business).ends_with("your connection to the engineering group."));
+        assert_eq!(
+            refused(business),
+            "The engineering group refused this connection. Check your device’s engineering group access."
         );
     }
 }

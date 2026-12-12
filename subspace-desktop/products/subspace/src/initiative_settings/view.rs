@@ -244,7 +244,7 @@ fn fleet_summary(
     if effective.is_empty() {
         super::words::none_assigned(universe)
     } else {
-        let names = catalogue.fleet_names(effective);
+        let names = catalogue.fleet_names(effective, universe);
         if initiative.assigned_fleets().is_empty() {
             format!("{names} (inherited)")
         } else {
