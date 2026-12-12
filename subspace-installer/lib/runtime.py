@@ -1329,7 +1329,7 @@ def require_officer_tool_sources(cfg, installed_only=False):
     if "morningSummary" in dispatch:
         ref, repo = cfg["stargate"]["ref"], cfg["stargate"]["repo"]
         if dispatch["morningSummary"] is False:
-            path, marker = "src/config/composition.ts", "morningSummary: Schema.optional"
+            path, marker = MORNING_SUMMARY_SOURCE, MORNING_SUMMARY_MARKER
         else:
             path = "src/app/morning-summary.ts"
             active = dispatch.get("enabled") or dispatch.get("decisionOutcomeDms")
@@ -2472,16 +2472,6 @@ def stargate_has_officer_model(cfg):
         return False
 
 
-def stargate_has_morning_summary(cfg):
-    """Whether the installed gateway takes agentDispatch.morningSummary. From v0.55.0 Stargate posts a Starbase
-    briefing when the setting is absent, so the installer writes false to keep its documented default, off."""
-    schema = stargate_checkout(cfg["stargate"]["ref"]) / "src/config/composition.ts"
-    try:
-        return "morningSummary: Schema.optional" in schema.read_text()
-    except (OSError, UnicodeDecodeError):
-        return False
-
-
 def stargate_has_pull_request_repositories(cfg):
     """Whether the installed Stargate checkout's Fleet API takes api.pullRequestRepositories. Releases from v0.42.0
     do; v0.40 and v0.41 refuse the key in their config check, so their gateway would not start. The Fleet API's
@@ -2502,6 +2492,17 @@ ASSIGNMENT_REQUESTS_MARKER = "assignmentRequests: Schema.optional"
 def stargate_has_assignment_requests(cfg):
     schema = stargate_checkout(cfg["stargate"]["ref"]) / ASSIGNMENT_REQUESTS_SOURCE
     return schema.is_file() and ASSIGNMENT_REQUESTS_MARKER in schema.read_text()
+
+
+MORNING_SUMMARY_SOURCE = "src/config/composition.ts"
+MORNING_SUMMARY_MARKER = "morningSummary: Schema.optional"
+
+
+def stargate_has_morning_summary(cfg):
+    """Whether the installed gateway takes agentDispatch.morningSummary. From v0.55.0 Stargate posts a Starbase
+    briefing when the setting is absent, so the installer writes false to keep its documented default, off."""
+    schema = stargate_checkout(cfg["stargate"]["ref"]) / MORNING_SUMMARY_SOURCE
+    return schema.is_file() and MORNING_SUMMARY_MARKER in schema.read_text()
 
 
 def require_assignment_requests_source(ref, repo):
