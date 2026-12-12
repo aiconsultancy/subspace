@@ -1108,6 +1108,29 @@ class FleetPolicyTests(unittest.TestCase):
                                     capture_output=True, text=True)
             self.assertNotIn("subspace-tracker", result.stderr)
 
+    def test_the_installer_runs_from_the_root_directory_with_its_paths_made_absolute(self):
+        # Officers' git commands run in the installer's directory, which they may not reach (Azure run-command's
+        # root-only work folder, a subdirectory of a private home), so it moves to / once it knows its files.
+        config = example_config()
+        config["api"] = {"url": "http://127.0.0.1:3000", "agentUrl": "http://127.0.0.1:3001"}
+        with tempfile.TemporaryDirectory() as directory:
+            copy = Path(directory) / "subspace-installer"
+            copy.mkdir()
+            script = copy / "install.sh"
+            script.write_text((Path(__file__).resolve().parents[1] / "install.sh").read_text())
+            (Path(directory) / "fleet.json").write_text(json.dumps(config))
+            result = subprocess.run(["bash", "-x", str(script), "--config", "fleet.json", "--dry-run"],
+                                    cwd=directory, capture_output=True, text=True)
+            trace = result.stderr.splitlines()
+            moved = trace.index("+ cd /")
+            commands = [line for line in trace if line.startswith("+ python3")]
+            self.assertTrue(commands)
+            self.assertFalse([line for line in trace[:moved] if line.startswith("+ python3")])
+            # The relative --config still names the fleet's file after the move, so its agent listener is seen.
+            self.assertIn(f"{os.path.realpath(directory)}/fleet.json", commands[0])
+            self.assertIn(f"subspace-fleet: {roles.API_SKILL_MISSING}", trace)
+            self.assertNotEqual(result.returncode, 0)
+
     def test_the_agent_listener_must_be_on_loopback(self):
         for agent_url in ("https://api.example.com", "http://192.0.2.10:3001", "http://127.0.0.1:3001/api"):
             config = example_config()
