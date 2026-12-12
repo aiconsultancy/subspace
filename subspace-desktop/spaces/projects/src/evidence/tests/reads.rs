@@ -15,7 +15,7 @@ use crate::{
 #[test]
 fn project_evidence_requests_ten_issues_per_page() {
     let mock = Mock::new(|_| (501, String::new()));
-    let client = Client::loopback(&mock.base_url(), None).unwrap();
+    let client = Client::loopback(mock.base_url(), None).unwrap();
     let query = Filters::default().query(None);
     assert!(matches!(
         client.project_evidence("TST", &query),
