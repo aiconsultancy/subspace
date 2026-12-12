@@ -627,4 +627,34 @@ test.describe("the file viewer", () => {
       dialog.getByRole("article", { name: "Platform API architecture" }),
     ).toContainText("The API keeps its state in one database");
   });
+
+  test("a document fills the viewer's stage on a wide screen", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    await openGallery(page);
+    await page
+      .getByRole("list", { name: "Documents" })
+      .getByRole("button", { name: /^Platform API architecture,/u })
+      .click();
+
+    const dialog = viewer(page);
+
+    const article = dialog.getByRole("article", {
+      name: "Platform API architecture",
+    });
+
+    await expect(article).toContainText(
+      "The API keeps its state in one database",
+    );
+
+    const [sheet, frame] = await Promise.all([
+      article.boundingBox(),
+      dialog.boundingBox(),
+    ]);
+
+    // Only the stage's padding, the Previous and Next lanes and the sheet's own
+    // padding lie between the dialog's edges and the text.
+    expect((sheet?.width ?? 0) + 300).toBeGreaterThan(frame?.width ?? Infinity);
+  });
 });

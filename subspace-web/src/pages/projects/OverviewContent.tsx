@@ -29,7 +29,7 @@ export function OverviewContent({ project, overview }: OverviewContentProps) {
   return (
     <>
       {overview.readOnly ? <ReadOnlyNotice initiative={project.name} /> : null}
-      <div className="grid items-start gap-6 min-[981px]:grid-cols-[minmax(0,1fr)_300px]">
+      <div className="grid grid-cols-1 items-start gap-6 min-[981px]:grid-cols-[minmax(0,1fr)_300px]">
         <div className="min-w-0">
           <h2 className="text-[26px] leading-tight font-semibold text-strong">
             {project.name}
