@@ -44,8 +44,6 @@ export function IssueEvidencePanel({
     null,
   );
 
-  const [orphanedEditor, setOrphanedEditor] = useState<IssueEvidenceEditor>();
-
   const { data: linked } = useIssuePullRequests(
     issueKey,
     evidence.status === "ready" &&
@@ -108,21 +106,14 @@ export function IssueEvidencePanel({
     }
   }
 
-  const { entries, more, refreshFailed, wasRemoved } = evidence;
+  const { entries, refreshFailed, removedEntries } = evidence;
   const edited = editor?.kind === "edit" ? editor : undefined;
 
   // Keep the keyed form in place if a refresh no longer lists its entry.
   const missing =
     edited !== undefined && !entries.some(({ id }) => id === edited.entry.id);
 
-  const orphaned =
-    edited !== undefined &&
-    (orphanedEditor === edited ||
-      (missing && !more && wasRemoved(edited.entry)));
-
-  const confirmedOrphan = orphaned ? edited : undefined;
-
-  if (orphanedEditor !== confirmedOrphan) setOrphanedEditor(confirmedOrphan);
+  const orphaned = edited !== undefined && removedEntries.has(edited.entry.id);
 
   const rows = missing
     ? entries.toSpliced(edited.index, 0, edited.entry)
@@ -141,7 +132,13 @@ export function IssueEvidencePanel({
       ...entries.slice(0, index).toReversed(),
     ].map(({ id }) => entryHeadings.current.get(id));
 
-    setConfirmation({ entry, opener: button, neighbours, status: "open" });
+    setConfirmation({
+      entry,
+      targetId: entry.id,
+      opener: button,
+      neighbours,
+      status: "open",
+    });
   }
 
   return (
@@ -180,11 +177,7 @@ export function IssueEvidencePanel({
               const editing = edited?.entry.id === entry.id;
 
               // Keep the draft mounted when recovery changes the entry ID.
-              let rowKey = entry.id;
-
-              if (editing) rowKey = edited.originalId;
-              else if (entry.id === edited?.originalId)
-                rowKey = `previous-${entry.id}`;
+              const rowKey = editing ? edited.originalId : entry.id;
 
               return (
                 <IssueEvidenceEntry

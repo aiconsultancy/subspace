@@ -1,4 +1,5 @@
 import { queryOptions, useQuery } from "@tanstack/react-query";
+import { useCallback, useSyncExternalStore } from "react";
 
 import { useServices } from "@/app/services-context.ts";
 import { contentKeys } from "@/integrations/files/keys.ts";
@@ -62,14 +63,22 @@ function evictRemovedEvidenceImages(
 
 type EvidenceList = Awaited<ReturnType<typeof fetchIssueEvidence>>;
 
+interface EvidenceQuery {
+  readonly queryKey: QueryKey;
+  readonly state: { readonly data: unknown };
+}
+
 interface EvidenceListSnapshot {
   readonly entries: readonly IssueEvidence[];
   readonly fetched: EvidenceList | undefined;
   readonly removedMedia: Set<string>;
+  readonly seenEntries: Set<string>;
+  readonly removedEntries: ReadonlySet<string>;
 }
 
-const snapshots = new WeakMap<object, EvidenceListSnapshot>();
+const snapshots = new WeakMap<EvidenceQuery, EvidenceListSnapshot>();
 const watched = new WeakSet<Services>();
+const noRemovedEntries: ReadonlySet<string> = new Set();
 
 function evidenceList(queryClient: QueryClient, key: string) {
   return queryClient.getQueryCache().find<EvidenceList>({
@@ -90,27 +99,81 @@ export function evidenceImageWasRemoved(
   );
 }
 
+function removedEvidenceEntries(queryClient: QueryClient, key: string) {
+  const query = evidenceList(queryClient, key);
+
+  return (
+    (query === undefined ? undefined : snapshots.get(query)?.removedEntries) ??
+    noRemovedEntries
+  );
+}
+
+/** A removal succeeded or a complete read confirmed that the entry was gone. */
+export function evidenceEntryWasRemoved(
+  queryClient: QueryClient,
+  key: string,
+  id: string,
+) {
+  return removedEvidenceEntries(queryClient, key).has(id);
+}
+
+export function useRemovedEvidenceEntries(key: string) {
+  const services = useServices();
+  const { queryClient } = services;
+
+  const subscribe = useCallback(
+    (onChange: () => void) => {
+      watchIssueEvidence(services);
+
+      return queryClient.getQueryCache().subscribe(onChange);
+    },
+    [queryClient, services],
+  );
+
+  const read = () => removedEvidenceEntries(queryClient, key);
+
+  return useSyncExternalStore(subscribe, read, read);
+}
+
 /** Uses the saved entry as a fallback unless a complete read confirmed its removal. */
 export function evidenceEntryAfterSave(
   queryClient: QueryClient,
   key: string,
   saved: IssueEvidence,
 ) {
-  const query = evidenceList(queryClient, key);
-  const latest = query?.state.data?.items.find(({ id }) => id === saved.id);
+  if (evidenceEntryWasRemoved(queryClient, key, saved.id)) return null;
 
-  if (latest !== undefined) return latest;
+  const entries = evidenceList(queryClient, key)?.state.data?.items;
 
-  const fetched =
-    query === undefined ? undefined : snapshots.get(query)?.fetched;
+  return entries?.find(({ id }) => id === saved.id) ?? saved;
+}
 
-  if (
-    fetched?.more === false &&
-    fetched.items.every(({ id }) => id !== saved.id)
-  )
-    return null;
+function trackRemovedEntries(
+  { items, more }: EvidenceList,
+  seen: Set<string>,
+  removed: ReadonlySet<string>,
+) {
+  if (more) {
+    for (const { id } of items) seen.add(id);
 
-  return saved;
+    return removed;
+  }
+
+  const present = new Set(items.map(({ id }) => id));
+  const next = new Set(removed);
+
+  for (const id of seen) if (!present.has(id)) next.add(id);
+
+  seen.clear();
+
+  for (const id of present) {
+    seen.add(id);
+    next.delete(id);
+  }
+
+  return next.size === removed.size && [...next].every((id) => removed.has(id))
+    ? removed
+    : next;
 }
 
 function trackRemovedMedia(
@@ -143,11 +206,7 @@ function watchIssueEvidence(services: Services) {
   const [area, detail, , evidence] = issueKeys.issueEvidence("");
 
   queryClient.getQueryCache().subscribe((event) => {
-    const query: {
-      readonly queryKey: QueryKey;
-      readonly state: { readonly data: unknown };
-    } = event.query;
-
+    const query: EvidenceQuery = event.query;
     const key = query.queryKey;
 
     if (
@@ -170,21 +229,35 @@ function watchIssueEvidence(services: Services) {
 
     if (after === undefined) return;
 
-    const previous = snapshots.get(query);
-    const removedMedia = previous?.removedMedia ?? new Set<string>();
-
-    if (!event.action.manual)
-      trackRemovedMedia(previous?.fetched?.items, after, removedMedia);
-
-    snapshots.set(query, {
-      entries: after.items,
-      fetched: event.action.manual ? previous?.fetched : after,
-      removedMedia,
-    });
-
-    if (previous !== undefined && previous.entries !== after.items)
-      evictRemovedEvidenceImages(services, previous.entries, after.items);
+    recordEvidenceList(services, query, after, event.action.manual === true);
   });
+}
+
+function recordEvidenceList(
+  services: Services,
+  query: EvidenceQuery,
+  after: EvidenceList,
+  manual: boolean,
+) {
+  const previous = snapshots.get(query);
+  const removedMedia = previous?.removedMedia ?? new Set<string>();
+  const seenEntries = previous?.seenEntries ?? new Set<string>();
+  const removedEntries = previous?.removedEntries ?? noRemovedEntries;
+
+  if (!manual) trackRemovedMedia(previous?.fetched?.items, after, removedMedia);
+
+  snapshots.set(query, {
+    entries: after.items,
+    fetched: manual ? previous?.fetched : after,
+    removedMedia,
+    seenEntries,
+    removedEntries: manual
+      ? removedEntries
+      : trackRemovedEntries(after, seenEntries, removedEntries),
+  });
+
+  if (previous !== undefined && previous.entries !== after.items)
+    evictRemovedEvidenceImages(services, previous.entries, after.items);
 }
 
 export function updateIssueEvidence(
@@ -198,6 +271,40 @@ export function updateIssueEvidence(
       before === undefined
         ? undefined
         : { ...before, items: update(before.items) },
+  );
+}
+
+/** A successful creation counts as seen even before the next list read. */
+export function addCachedEvidenceEntry(
+  services: Services,
+  key: string,
+  entry: IssueEvidence,
+) {
+  const query = evidenceList(services.queryClient, key);
+
+  if (query !== undefined) snapshots.get(query)?.seenEntries.add(entry.id);
+
+  updateIssueEvidence(services, key, (entries) =>
+    entries.some(({ id }) => id === entry.id) ? entries : [entry, ...entries],
+  );
+}
+
+export function removeCachedEvidenceEntry(
+  services: Services,
+  key: string,
+  id: string,
+) {
+  const query = evidenceList(services.queryClient, key);
+  const snapshot = query === undefined ? undefined : snapshots.get(query);
+
+  if (query !== undefined && snapshot !== undefined)
+    snapshots.set(query, {
+      ...snapshot,
+      removedEntries: new Set([...snapshot.removedEntries, id]),
+    });
+
+  updateIssueEvidence(services, key, (entries) =>
+    entries.filter((entry) => entry.id !== id),
   );
 }
 

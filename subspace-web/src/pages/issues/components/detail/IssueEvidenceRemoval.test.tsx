@@ -3,7 +3,6 @@ import { HttpResponse, http } from "msw";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { issueEvidenceEntry } from "@/mocks/fixtures/issues-evidence.ts";
-import { server } from "@/test/msw-server.ts";
 import {
   editNote,
   entryRoute,
@@ -19,13 +18,14 @@ import {
   queryKey,
   remove,
   withoutImage,
-} from "./issue-evidence-write-test.ts";
+} from "@/test/issue-evidence-writes.ts";
+import { server } from "@/test/msw-server.ts";
 
-import type { OpenIssue } from "./issue-evidence-write-test.ts";
+import type { OpenIssue } from "@/test/issue-evidence-writes.ts";
 import type { IssueEvidence } from "@/integrations/issues/types.ts";
 
 describe("evidence removal", { timeout: 15_000 }, () => {
-  it.each([
+  describe.each([
     {
       kind: "entry",
       label: "Remove evidence",
@@ -34,6 +34,7 @@ describe("evidence removal", { timeout: 15_000 }, () => {
       response: issueEvidenceEntry,
       remaining: [],
       fallback: "Add evidence",
+      announcement: "Evidence removed",
     },
     {
       kind: "screenshot",
@@ -43,44 +44,115 @@ describe("evidence removal", { timeout: 15_000 }, () => {
       response: withoutImage,
       remaining: [withoutImage],
       fallback: `Remove ${neighbour.fileName}`,
+      announcement: "Screenshot removed",
     },
   ])(
-    "moves focus to the fallback when a dismissed $kind removal succeeds",
-    async ({ label, openerName, route, response, remaining, fallback }) => {
-      const { article, user } = await openIssue();
-      const started = Promise.withResolvers<void>();
-      const release = Promise.withResolvers<void>();
-      const opener = within(article).getByRole("button", { name: openerName });
+    "late $kind removal",
+    ({
+      label,
+      openerName,
+      route,
+      response,
+      remaining,
+      fallback,
+      announcement,
+    }) => {
+      async function dismissPendingRemoval() {
+        const { article, user } = await openIssue();
+        const started = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
 
-      onTestFinished(() => {
-        release.resolve();
-      });
-      server.use(
-        http.post(route, async () => {
+        const opener = within(article).getByRole("button", {
+          name: openerName,
+        });
+
+        const request = vi.fn<() => Promise<Response>>(async () => {
           started.resolve();
           await release.promise;
 
           return HttpResponse.json(response);
-        }),
-        http.get(listRoute, () => evidenceList(...remaining)),
-      );
-      await user.click(opener);
+        });
 
-      const dialog = screen.getByRole("alertdialog", { name: `${label}?` });
+        onTestFinished(() => {
+          release.resolve();
+        });
+        server.use(
+          http.post(route, request),
+          http.get(listRoute, () => evidenceList(...remaining)),
+        );
+        await user.click(opener);
 
-      await user.click(within(dialog).getByRole("button", { name: label }));
-      await started.promise;
-      await user.keyboard("{Escape}");
-      await waitFor(() => {
-        expect(dialog).not.toBeInTheDocument();
-        expect(opener).toHaveFocus();
+        const dialog = screen.getByRole("alertdialog", { name: `${label}?` });
+
+        await user.click(within(dialog).getByRole("button", { name: label }));
+        await started.promise;
+        await user.keyboard("{Escape}");
+        await waitFor(() => {
+          expect(dialog).not.toBeInTheDocument();
+          expect(opener).toHaveFocus();
+        });
+
+        return { user, opener, release: release.resolve, request };
+      }
+
+      it("moves focus to the fallback when the opener still has focus", async () => {
+        const { opener, release } = await dismissPendingRemoval();
+
+        release();
+        await waitFor(() => {
+          expect(opener).not.toBeInTheDocument();
+          expect(screen.getByRole("button", { name: fallback })).toHaveFocus();
+        });
       });
 
-      release.resolve();
-      await waitFor(() => {
+      it("keeps focus on the page after a click outside the opener", async () => {
+        const { user, opener, release } = await dismissPendingRemoval();
+
+        await user.click(document.body);
+        expect(document.activeElement).toBe(document.body);
+
+        failListReads();
+        release();
+        await expectFailedRefresh();
         expect(opener).not.toBeInTheDocument();
-        expect(screen.getByRole("button", { name: fallback })).toHaveFocus();
-        expect(document.body).not.toHaveFocus();
+        expect(document.activeElement).toBe(document.body);
+      });
+
+      it("closes a reopened confirmation for the same target", async () => {
+        const { user, opener, release, request } =
+          await dismissPendingRemoval();
+
+        await user.click(opener);
+        const dialog = screen.getByRole("alertdialog", { name: `${label}?` });
+
+        release();
+        await waitFor(() => {
+          expect(dialog).not.toBeInTheDocument();
+          expect(screen.getByRole("button", { name: fallback })).toHaveFocus();
+        });
+        expect(request).toHaveBeenCalledTimes(1);
+      });
+
+      it("announces success politely after dismissal", async () => {
+        const { release } = await dismissPendingRemoval();
+
+        const notifications = await screen.findByRole("region", {
+          name: /^Notifications/u,
+        });
+
+        expect(notifications).toHaveAttribute("aria-live", "polite");
+
+        const messages = within(notifications);
+        const earlier = messages.queryAllByText(announcement);
+
+        release();
+        await waitFor(() => {
+          expect(
+            messages
+              .getAllByText(announcement)
+              .find((item) => !earlier.includes(item)),
+          ).toBeVisible();
+        });
       });
     },
   );
@@ -103,7 +175,7 @@ describe("evidence removal", { timeout: 15_000 }, () => {
       label: "Remove evidence",
       openerName: "Remove",
       route: `${entryRoute}/remove`,
-      dismiss: "Cancel",
+      dismiss: "Close",
       keys: "{Shift>}{Tab}{/Shift}{Enter}",
       response: HttpResponse.json(issueEvidenceEntry),
       notice: /the latest could not be read/u,
@@ -146,10 +218,11 @@ describe("evidence removal", { timeout: 15_000 }, () => {
       });
 
       const confirm = within(dialog).getByRole("button", { name: label });
-
+      const cancel = within(dialog).getByRole("button", { name: "Cancel" });
       await user.click(confirm);
       await started.promise;
       expect(confirm).toHaveAttribute("aria-disabled", "true");
+      expect(cancel).toHaveAccessibleName("Close");
       const restored = vi.fn<() => void>();
       opener.addEventListener("focus", restored);
 

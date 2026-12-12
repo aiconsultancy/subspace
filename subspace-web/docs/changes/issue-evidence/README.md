@@ -25,6 +25,8 @@ screenshots alongside the notes, pull request and commit.
 - People with permission to change an entry can edit it or confirm permanent
   removal of an individual screenshot or the whole entry. A stale edit
   refreshes the entry and keeps the editor's draft for a second save.
+  If the entry is removed while it is being edited, **Add as new evidence**
+  saves the draft and any newly selected screenshots to a new entry.
 - The Activity panel includes entries for evidence additions, edits and
   removals, including screenshot changes.
 

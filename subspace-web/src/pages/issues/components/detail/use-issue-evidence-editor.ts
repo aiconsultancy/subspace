@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useState } from "react";
 
 import { useServices } from "@/app/services-context.ts";
 import {
@@ -49,15 +49,9 @@ export function useIssueEvidenceEditor(
 ) {
   const { sessionResets } = useServices();
   const [base, setBase] = useState(entry);
-  const [removedAfterSave, setRemovedAfterSave] = useState(false);
-  const orphaned = missing || removedAfterSave;
+  const [createdThenRemoved, setCreatedThenRemoved] = useState(false);
+  const orphaned = entry === undefined ? createdThenRemoved : missing;
   const current = orphaned ? undefined : (entry ?? base);
-  const latestOrphaned = useRef(orphaned);
-
-  // A refresh can confirm removal while a save is in flight.
-  useLayoutEffect(() => {
-    latestOrphaned.current = orphaned;
-  }, [orphaned]);
 
   const [draft, setDraft] = useState<
     Partial<Record<IssueEvidenceField, string>>
@@ -142,13 +136,10 @@ export function useIssueEvidenceEditor(
 
       if (!scope.current || saved === undefined) return;
 
-      const available =
-        current !== undefined && latestOrphaned.current
-          ? null
-          : spacesAfterSave(saved);
+      const available = spacesAfterSave(saved);
 
       if (available === null) {
-        setRemovedAfterSave(true);
+        if (entry === undefined) setCreatedThenRemoved(true);
 
         return;
       }
@@ -162,7 +153,8 @@ export function useIssueEvidenceEditor(
         setProblem(lateProblem);
 
         if (current === undefined) {
-          setRemovedAfterSave(false);
+          if (entry === undefined) setCreatedThenRemoved(false);
+          // Only a late capacity problem keeps the draft open on the saved entry.
           onRecover?.(saved);
         }
 

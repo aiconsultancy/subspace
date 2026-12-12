@@ -1,28 +1,44 @@
-import { useEffectEvent, useLayoutEffect, useState } from "react";
+import { useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { toast } from "sonner";
 
 import { useServices } from "@/app/services-context.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 import { writeProblem } from "@/lib/api/messages.ts";
 
 export interface EvidenceRemovalConfirmation {
+  readonly targetId: string;
   readonly opener: HTMLButtonElement;
-  readonly status: "open" | "dismissed" | "removed" | "removedAfterDismissal";
+  readonly status:
+    | "open"
+    | "dismissed"
+    | "removed"
+    | "removedWithFocusedOpener";
 }
 
 export function closeEvidenceRemoval<T extends EvidenceRemovalConfirmation>(
   current: T | null,
   selected: T,
-  removed: boolean,
+  result: "dismissed" | { readonly openerHadFocus: boolean },
 ): T | null {
-  if (current === selected && current.status === "open")
-    return { ...current, status: removed ? "removed" : "dismissed" };
+  if (result === "dismissed")
+    return current === selected && current.status === "open"
+      ? { ...current, status: "dismissed" }
+      : current;
 
   if (
-    removed &&
-    current?.status === "dismissed" &&
-    current.opener === selected.opener
+    current === null ||
+    (current.opener !== selected.opener &&
+      current.targetId !== selected.targetId)
   )
-    return { ...current, status: "removedAfterDismissal" };
+    return current;
+
+  if (current.status === "open") return { ...current, status: "removed" };
+
+  if (current.status === "dismissed")
+    return {
+      ...current,
+      status: result.openerHadFocus ? "removedWithFocusedOpener" : "removed",
+    };
 
   return current;
 }
@@ -36,7 +52,7 @@ export function useEvidenceRemovalFocus(
   const focusFallback = useEffectEvent(fallback);
 
   const removedOpener =
-    selection?.status === "removedAfterDismissal" && !present
+    selection?.status === "removedWithFocusedOpener" && !present
       ? selection.opener
       : undefined;
 
@@ -65,15 +81,21 @@ export function useEvidenceRemovalFocus(
   };
 }
 
-/** Keeps a confirmation busy until the write settles and reports failures. */
-export function useIssueEvidenceRemoval() {
+/** Keeps a confirmation busy until the write settles and reports its result. */
+export function useIssueEvidenceRemoval(successMessage: string) {
   const { sessionResets } = useServices();
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const dismissed = useRef(false);
+
+  function setDismissed(value: boolean) {
+    dismissed.current = value;
+  }
 
   async function remove(write: () => Promise<unknown>) {
     const scope = sessionResets.scope();
 
+    setDismissed(false);
     setProblem(null);
     setBusy(true);
 
@@ -92,12 +114,12 @@ export function useIssueEvidenceRemoval() {
 
     setBusy(false);
 
-    if (!scope.current) return false;
+    if (!scope.current) return;
 
     setProblem(message);
 
-    return message === null;
+    if (message === null && dismissed.current) toast.success(successMessage);
   }
 
-  return { busy, problem, remove };
+  return { busy, problem, remove, setDismissed };
 }

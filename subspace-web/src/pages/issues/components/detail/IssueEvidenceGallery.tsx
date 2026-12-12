@@ -49,15 +49,31 @@ export function IssueEvidenceGallery({
 
   const removeButtons = useRef(new Map<string, HTMLButtonElement>());
   const mutation = useRemoveIssueEvidenceImage(issueKey, entry.id);
-  const { busy, problem, remove } = useIssueEvidenceRemoval();
+
+  const { busy, problem, remove, setDismissed } =
+    useIssueEvidenceRemoval("Screenshot removed");
+
+  function dismiss() {
+    if (confirmation?.status !== "open") return;
+
+    setDismissed(true);
+    setConfirmation((current) =>
+      closeEvidenceRemoval(current, confirmation, "dismissed"),
+    );
+  }
 
   async function confirmRemoval(selected: ScreenshotConfirmation) {
-    const removed = await remove(async () =>
-      mutation.mutateAsync(selected.image.id),
-    );
+    await remove(async () =>
+      mutation.mutateAsync({
+        mediaId: selected.targetId,
+        onRemoved: () => {
+          const openerHadFocus = document.activeElement === selected.opener;
 
-    setConfirmation((current) =>
-      closeEvidenceRemoval(current, selected, removed),
+          setConfirmation((current) =>
+            closeEvidenceRemoval(current, selected, { openerHadFocus }),
+          );
+        },
+      }),
     );
   }
 
@@ -112,6 +128,7 @@ export function IssueEvidenceGallery({
               onClick={(event) => {
                 setConfirmation({
                   image,
+                  targetId: image.id,
                   earlier: new Set(
                     entry.media.slice(0, index).map(({ id }) => id),
                   ),
@@ -134,10 +151,7 @@ export function IssueEvidenceGallery({
         }
         cancel="Cancel"
         confirm="Remove screenshot"
-        onCancel={() => {
-          if (confirmation !== null)
-            setConfirmation({ ...confirmation, status: "dismissed" });
-        }}
+        onCancel={dismiss}
         onConfirm={(event) => {
           event.preventDefault();
 

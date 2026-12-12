@@ -9,7 +9,6 @@ import { HttpResponse, http } from "msw";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { issueEvidenceEntry } from "@/mocks/fixtures/issues-evidence.ts";
-import { server } from "@/test/msw-server.ts";
 import {
   entryRoute,
   evidenceList,
@@ -24,7 +23,8 @@ import {
   queryKey,
   screenshot,
   withoutImage,
-} from "./issue-evidence-write-test.ts";
+} from "@/test/issue-evidence-writes.ts";
+import { server } from "@/test/msw-server.ts";
 
 import type { IssueEvidence } from "@/integrations/issues/types.ts";
 

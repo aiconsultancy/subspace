@@ -5,7 +5,6 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { evidenceEntryAfterSave } from "@/integrations/issues/evidence-cache.ts";
 import { pageCap } from "@/lib/api/pages.ts";
 import { issueEvidenceEntry } from "@/mocks/fixtures/issues-evidence.ts";
-import { server } from "@/test/msw-server.ts";
 import {
   entryRoute,
   evidenceList,
@@ -18,7 +17,8 @@ import {
   openIssue,
   queryKey,
   screenshot,
-} from "./issue-evidence-write-test.ts";
+} from "@/test/issue-evidence-writes.ts";
+import { server } from "@/test/msw-server.ts";
 
 import type { IssueEvidence } from "@/integrations/issues/types.ts";
 

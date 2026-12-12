@@ -50,7 +50,7 @@ export function ConfirmDialog({
           <div className="flex justify-end gap-2">
             <AlertDialog.Cancel asChild>
               <Button size="sm" variant="ghost">
-                {cancel}
+                {busy ? "Close" : cancel}
               </Button>
             </AlertDialog.Cancel>
             <AlertDialog.Action asChild>

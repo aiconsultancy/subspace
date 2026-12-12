@@ -37,7 +37,9 @@ export function IssueEvidenceEntryRemoval({
   onSelectionChange,
 }: IssueEvidenceEntryRemovalProps) {
   const mutation = useRemoveIssueEvidence(issueKey);
-  const { busy, problem, remove } = useIssueEvidenceRemoval();
+
+  const { busy, problem, remove, setDismissed } =
+    useIssueEvidenceRemoval("Evidence removed");
 
   function focusAfterRemoval() {
     const neighbour = selection?.neighbours.find(
@@ -54,20 +56,31 @@ export function IssueEvidenceEntryRemoval({
     focusAfterRemoval,
   );
 
-  function close(removed = false) {
+  function dismiss() {
     if (selection?.status !== "open") return;
 
+    setDismissed(true);
     onSelectionChange((current) =>
-      closeEvidenceRemoval(current, selection, removed),
+      closeEvidenceRemoval(current, selection, "dismissed"),
     );
   }
 
-  async function confirmRemoval({ id, version }: IssueEvidence) {
-    const removed = await remove(async () =>
-      mutation.mutateAsync({ evidenceId: id, version }),
-    );
+  async function confirmRemoval(selected: EntryConfirmation) {
+    const { entry, opener } = selected;
 
-    close(removed);
+    await remove(async () =>
+      mutation.mutateAsync({
+        evidenceId: entry.id,
+        version: entry.version,
+        onRemoved: () => {
+          const openerHadFocus = document.activeElement === opener;
+
+          onSelectionChange((current) =>
+            closeEvidenceRemoval(current, selected, { openerHadFocus }),
+          );
+        },
+      }),
+    );
   }
 
   return (
@@ -89,11 +102,11 @@ export function IssueEvidenceEntryRemoval({
         }
         cancel="Cancel"
         confirm="Remove evidence"
-        onCancel={close}
+        onCancel={dismiss}
         onConfirm={(event) => {
           event.preventDefault();
 
-          if (selection !== null) void confirmRemoval(selection.entry);
+          if (selection !== null) void confirmRemoval(selection);
         }}
         onCloseAutoFocus={restoreFocus}
       />

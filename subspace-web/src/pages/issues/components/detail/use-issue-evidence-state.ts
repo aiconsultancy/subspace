@@ -1,7 +1,6 @@
-import { useServices } from "@/app/services-context.ts";
 import {
-  evidenceEntryAfterSave,
   useIssueEvidence,
+  useRemovedEvidenceEntries,
 } from "@/integrations/issues/evidence-cache.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 
@@ -28,9 +27,8 @@ export type IssueEvidenceState =
   | {
       readonly status: "ready";
       readonly entries: readonly IssueEvidence[];
-      readonly more: boolean;
       readonly refreshFailed: boolean;
-      readonly wasRemoved: (entry: IssueEvidence) => boolean;
+      readonly removedEntries: ReadonlySet<string>;
     };
 
 /**
@@ -39,8 +37,8 @@ export type IssueEvidenceState =
  * entries and show a notice. Only ready evidence has a count.
  */
 export function useIssueEvidenceState(key: string): IssueEvidenceState {
-  const { queryClient } = useServices();
   const { data, error, isRefetchError, refetch } = useIssueEvidence(key);
+  const removedEntries = useRemovedEvidenceEntries(key);
   const failure = error === null ? null : toApiError(error);
 
   if (failure?.kind === "notFound") return { status: "unsupported" };
@@ -49,10 +47,8 @@ export function useIssueEvidenceState(key: string): IssueEvidenceState {
     return {
       status: "ready",
       entries: data.items,
-      more: data.more,
       refreshFailed: isRefetchError,
-      wasRemoved: (entry) =>
-        evidenceEntryAfterSave(queryClient, key, entry) === null,
+      removedEntries,
     };
 
   if (failure === null) return { status: "loading" };

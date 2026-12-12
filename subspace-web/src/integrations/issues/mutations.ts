@@ -23,8 +23,10 @@ import {
   setTodoDone,
 } from "./api.ts";
 import {
+  addCachedEvidenceEntry,
   issueEvidenceQuery,
   refreshIssueEvidence,
+  removeCachedEvidenceEntry,
   removeCachedEvidenceImage,
   updateIssueEvidence,
 } from "./evidence-cache.ts";
@@ -65,22 +67,20 @@ export function useSaveIssueEvidence(key: string) {
         ? addIssueEvidence(api, key, change.fields)
         : editIssueEvidence(api, key, change.evidenceId, change.fields),
     onSuccess: async (entry, change, previousMedia) => {
-      updateIssueEvidence(services, key, (entries) => {
-        if (change.evidenceId === undefined)
-          return entries.some(({ id }) => id === entry.id)
-            ? entries
-            : [entry, ...entries];
+      if (change.evidenceId === undefined)
+        addCachedEvidenceEntry(services, key, entry);
+      else
+        updateIssueEvidence(services, key, (entries) =>
+          entries.map((current) => {
+            if (current.id !== entry.id || current.version > entry.version)
+              return current;
 
-        return entries.map((current) => {
-          if (current.id !== entry.id || current.version > entry.version)
-            return current;
-
-          // Keep any screenshots that changed in the cache while the edit was in flight.
-          return current.media === previousMedia
-            ? entry
-            : { ...entry, media: current.media };
-        });
-      });
+            // Keep any screenshots that changed in the cache while the edit was in flight.
+            return current.media === previousMedia
+              ? entry
+              : { ...entry, media: current.media };
+          }),
+        );
 
       await refreshIssueEvidence(queryClient, key);
     },
@@ -102,11 +102,11 @@ export function useRemoveIssueEvidence(key: string) {
     }: {
       evidenceId: string;
       version: number;
+      onRemoved: () => void;
     }) => removeIssueEvidence(api, key, evidenceId, version),
-    onSuccess: (_removed, { evidenceId }) => {
-      updateIssueEvidence(services, key, (entries) =>
-        entries.filter(({ id }) => id !== evidenceId),
-      );
+    onSuccess: (_removed, { evidenceId, onRemoved }) => {
+      onRemoved();
+      removeCachedEvidenceEntry(services, key, evidenceId);
       issueUploadsFor(services).clearTarget({
         kind: "evidence",
         key,
@@ -126,9 +126,14 @@ export function useRemoveIssueEvidenceImage(key: string, evidenceId: string) {
   const { api, queryClient, sessionResets } = services;
 
   return useSessionMutation(sessionResets, {
-    mutationFn: async (mediaId: string) =>
-      removeIssueEvidenceImage(api, key, evidenceId, mediaId),
-    onSuccess: (_saved, mediaId) => {
+    mutationFn: async ({
+      mediaId,
+    }: {
+      mediaId: string;
+      onRemoved: () => void;
+    }) => removeIssueEvidenceImage(api, key, evidenceId, mediaId),
+    onSuccess: (_saved, { mediaId, onRemoved }) => {
+      onRemoved();
       removeCachedEvidenceImage(services, key, evidenceId, mediaId);
       void refreshIssueEvidence(queryClient, key);
     },

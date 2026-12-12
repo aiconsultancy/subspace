@@ -5,8 +5,8 @@ import { expect } from "vitest";
 
 import { issueKeys } from "@/integrations/issues/keys.ts";
 import { issueEvidenceEntry } from "@/mocks/fixtures/issues-evidence.ts";
-import { server } from "@/test/msw-server.ts";
-import { renderApp } from "@/test/render.tsx";
+import { server } from "./msw-server.ts";
+import { renderApp } from "./render.tsx";
 
 import type { IssueEvidence } from "@/integrations/issues/types.ts";
 
