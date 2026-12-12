@@ -195,6 +195,12 @@ class LockdownMetadataKernelTests(unittest.TestCase):
     def live_rules(self):
         return subprocess.check_output(["nft", "-n", "list", "table", "inet", "subspace_isolation"], text=True)
 
+    def diverge_live_rules(self):
+        # Simulate an operator's live-only change to both the metadata UIDs and the protected ports.
+        live = network.isolation_rules([], metadata_users=[WEB], protected=[ALLOWED])
+        subprocess.run(["nft", "-f", "-"], input=live, text=True, check=True)
+        return self.live_rules()
+
     def test_bad_renderer_keeps_saved_and_live_rules(self):
         saved = self.state / "isolation.nft"
         previous = saved.read_text(), self.live_rules()
@@ -214,19 +220,15 @@ class LockdownMetadataKernelTests(unittest.TestCase):
 
     def test_failed_isolation_load_keeps_saved_rules_and_command(self):
         saved = self.state / "isolation.nft"
-        previous = saved.read_text(), self.live_rules(), self.installed.resolve(strict=True)
+        previous = saved.read_text(), self.diverge_live_rules(), self.installed.resolve(strict=True)
         work = self.installed.parent
         nft = work / "nft"
         failed = work / "failed-load.nft"
-        restored = work / "reloaded.nft"
         nft.write_text(f"""#!/bin/sh
 set -e
-if [ "$1" = -f ]; then
-    if [ ! -f "{failed}" ]; then
-        cat "{saved}" > "{failed}"
-        exit 1
-    fi
-    cat "$2" > "{restored}"
+if [ "$1" = -f ] && [ ! -f "{failed}" ]; then
+    cat "{saved}" > "{failed}"
+    exit 1
 fi
 exec {shutil.which("nft")} "$@"
 """)
@@ -234,42 +236,71 @@ exec {shutil.which("nft")} "$@"
         result = self.isolate(self.script, "--metadata-user", "daemon")
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertNotEqual(failed.read_text(), previous[0])
-        self.assertEqual(restored.read_text(), previous[0])
         self.assertEqual((saved.read_text(), self.live_rules(), self.installed.resolve(strict=True)), previous)
         self.assertIn("Could not load agent isolation", result.stderr)
 
-    def test_failed_boot_unit_install_restores_saved_and_live_rules(self):
+    def test_failed_boot_unit_enable_restores_unit_bundle_and_rules(self):
         work = self.installed.parent
         saved = self.state / "isolation.nft"
-        previous = saved.read_text(), self.live_rules()
+        previous = saved.read_text(), self.diverge_live_rules()
+        unit = work / "subspace-lockdown.service"
+        previous_unit = "# Previous boot unit\n" + unit.read_text()
+        unit.write_text(previous_unit)
+        previous_command = self.installed.resolve(strict=True)
+        previous_renderer = previous_command.parents[1] / "lib/network.py"
+        previous_bundle = previous_command.read_text(), previous_renderer.read_text()
+        self.script.write_text(previous_bundle[0] + "\n# Updated command\n")
+        self.renderer.write_text(previous_bundle[1] + "\n# Updated renderer\n")
+
         systemctl = work / "systemctl"
+        enabled = work / "enabled"
+        enabled.touch()
         failed = work / "boot-unit-failure.nft"
+        active = work / "bundle-during-enable"
+        attempted_unit = work / "unit-during-enable"
         systemctl.write_text(f"""#!/bin/sh
 set -e
-if [ "$1" = enable ]; then
-    {shutil.which("nft")} -n list table inet subspace_isolation > "{failed}"
-    exit 1
-fi
+case "$1" in
+    is-enabled) test -f "{enabled}" ;;
+    enable)
+        {shutil.which("nft")} -n list table inet subspace_isolation > "{failed}"
+        readlink "{self.installed}" > "{active}" || :
+        cat "{unit}" > "{attempted_unit}"
+        touch "{enabled}"
+        exit 1
+        ;;
+    disable) rm -f "{enabled}" ;;
+esac
 """)
         for initial in (False, True):
             with self.subTest(initial=initial):
                 if initial:
                     saved.unlink()
                     self.installed.unlink()
-                    (work / "subspace-lockdown.service").unlink()
+                    unit.unlink()
                     failed.unlink()
+                    enabled.unlink()
                     subprocess.run(["nft", "delete", "table", "inet", "subspace_isolation"], check=True)
                 result = self.isolate(self.script, "--metadata-user", "daemon")
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn("Could not install the boot unit", result.stderr)
                 self.assertEqual(network.metadata_uids(failed.read_text()),
                                  sorted({ROOT, pwd.getpwnam("nobody").pw_uid, pwd.getpwnam("daemon").pw_uid}))
+                self.assertIn(f"ExecStart={self.installed} boot\n", attempted_unit.read_text())
+                self.assertNotEqual(attempted_unit.read_text(), previous_unit)
+                self.assertEqual(active.read_text().strip(), "" if initial else str(previous_command))
+                self.assertEqual(enabled.exists(), not initial)
                 if initial:
                     self.assertFalse(saved.exists())
+                    self.assertFalse(unit.exists())
+                    self.assertFalse(self.installed.is_symlink())
                     live = subprocess.run(["nft", "list", "table", "inet", "subspace_isolation"], capture_output=True)
                     self.assertNotEqual(live.returncode, 0)
                 else:
                     self.assertEqual((saved.read_text(), self.live_rules()), previous)
+                    self.assertEqual(unit.read_text(), previous_unit)
+                    self.assertEqual(self.installed.resolve(strict=True), previous_command)
+                    self.assertEqual((previous_command.read_text(), previous_renderer.read_text()), previous_bundle)
 
     def test_replaced_bootstrap_keeps_the_staged_renderer_and_command(self):
         bootstrap = self.script.parents[1]

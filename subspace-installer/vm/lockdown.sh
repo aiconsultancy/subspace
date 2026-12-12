@@ -358,16 +358,25 @@ run_change() (
     "$staging/installer-$version/vm/lockdown.sh" "$action" "$@"
 )
 
-install_boot_unit() {
+publish_bundle() {
     local bundle=${self%/vm/lockdown.sh} installed
-    # Keep boot and rollback independent of the bootstrap payload. Publish the command and renderer together.
+    # Keep boot and rollback independent of bootstrap. Switch the command and renderer together.
     installed=$state/${bundle##*/}
     if [[ ! -d $installed ]]; then
         mv -T -- "$bundle" "$installed" || return 1
     fi
-    ln -sfnT -- "$installed/vm/lockdown.sh" "$stable.new" &&
-        mv -fT -- "$stable.new" "$stable" || return 1
-    cat > "$boot_unit.new" <<UNIT || return 1
+    ln -sfnT -- "$installed/vm/lockdown.sh" "$stable.new" || return 1
+    if ! mv -fT -- "$stable.new" "$stable"; then
+        rm -f -- "$stable.new"
+        return 1
+    fi
+}
+
+install_boot_unit() (
+    local work was_enabled=false
+    work=$(mktemp -d "$boot_unit.XXXXXX") || return 1
+    trap 'rm -rf -- "$work"' EXIT
+    cat > "$work/next" <<UNIT || return 1
 [Unit]
 Description=Subspace fleet VM lockdown firewall
 DefaultDependencies=no
@@ -383,18 +392,67 @@ ExecStart=$stable boot
 [Install]
 WantedBy=sysinit.target
 UNIT
-    mv -f -- "$boot_unit.new" "$boot_unit" &&
-        systemctl daemon-reload && systemctl enable --quiet subspace-lockdown.service
+    if [[ -e $boot_unit || -L $boot_unit ]]; then
+        cp -aT -- "$boot_unit" "$work/previous" || return 1
+    fi
+    if systemctl is-enabled --quiet subspace-lockdown.service 2>/dev/null; then was_enabled=true; fi
+    mv -fT -- "$work/next" "$boot_unit" || return 1
+    if systemctl daemon-reload; then
+        if systemctl enable --quiet subspace-lockdown.service && publish_bundle; then
+            return 0
+        fi
+        if ! "$was_enabled"; then
+            systemctl disable --quiet --no-reload subspace-lockdown.service ||
+                say 'could not undo boot-unit enablement.' >&2
+        fi
+    fi
+
+    if [[ -e $work/previous || -L $work/previous ]]; then
+        if ! mv -fT -- "$work/previous" "$boot_unit"; then
+            trap - EXIT
+            say "could not restore the boot unit from $work/previous." >&2
+        fi
+    else
+        rm -f -- "$boot_unit" || say 'could not remove the new boot unit.' >&2
+    fi
+    systemctl daemon-reload || say 'could not reload the restored boot-unit configuration.' >&2
+    return 1
+)
+
+snapshot_isolation() {
+    local tables
+    tables=$(nft list tables) || return 1
+    # JSON keeps details such as an inet reject type that nft's text listing can omit.
+    {
+        if grep -Fxq 'table inet subspace_isolation' <<< "$tables"; then
+            nft -j list table inet subspace_isolation
+        else
+            printf '%s\n' '{"nftables":[]}'
+        fi
+    } | python3 -B -c '
+import json
+import sys
+
+snapshot = json.load(sys.stdin)["nftables"]
+table = {"table": {"family": "inet", "name": "subspace_isolation"}}
+# Replace the current table in one transaction, even if it is absent.
+json.dump({"nftables": [{"add": table}, {"delete": table}, *snapshot]}, sys.stdout)
+'
 }
 
 load_isolation() (
-    local next previous error='Could not load agent isolation.' loaded=false
+    local next previous live error
     lock_state
     next=$(mktemp "$isolation.XXXXXX")
-    trap 'rm -f -- "$next"' EXIT
+    live=$next.live
+    trap 'rm -f -- "$next" "$live"' EXIT
     render_isolation > "$next" || die 'Could not generate the agent isolation rules.'
     if [[ ! -s $next ]] || ! nft -c -f "$next"; then
         die 'The generated agent isolation rules are invalid; nothing changed.'
+    fi
+
+    if ! snapshot_isolation > "$live" || ! nft -j -c -f "$live"; then
+        die 'Could not prepare live agent isolation recovery.'
     fi
 
     previous=$next.previous
@@ -406,24 +464,25 @@ load_isolation() (
         rm -f -- "$previous"
         die 'Could not save the agent isolation rules.'
     fi
-    if nft -f "$isolation"; then
-        loaded=true
+    # A rejected nftables transaction leaves the live table intact.
+    if ! nft -f "$isolation"; then
+        error='Could not load agent isolation.'
+    elif install_boot_unit; then
+        rm -f -- "$previous"
+        sync
+        return
+    else
         error='Could not install the boot unit.'
-        if install_boot_unit; then
-            rm -f -- "$previous"
-            sync
-            return
+        if ! nft -j -f "$live"; then
+            trap - EXIT
+            error+=" Could not restore the live policy from $live."
         fi
     fi
 
     if [[ -f $previous ]]; then
         mv -fT -- "$previous" "$isolation" || die "$error Could not restore the saved policy from $previous."
-        nft -f "$isolation" || die "$error Could not reload the previous policy."
     else
         rm -f -- "$isolation" || die "$error Could not remove the saved policy."
-        if "$loaded"; then
-            delete_table subspace_isolation || die "$error Could not remove the live policy."
-        fi
     fi
     sync
     die "$error"
