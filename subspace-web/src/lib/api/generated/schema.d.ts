@@ -9244,7 +9244,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem404"];
                 };
             };
-            /** @description Problem409 */
+            /** @description The ordered results changed after the cursor was issued (urn:subspace:problem:stale-cursor). Load the results again from the first page. */
             409: {
                 headers: {
                     [name: string]: unknown;
