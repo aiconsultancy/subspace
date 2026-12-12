@@ -298,6 +298,21 @@ impl Client {
         transport::get(&self.agent, &url, self.access_jwt.as_ref())
     }
 
+    fn get_pages<T: DeserializeOwned>(
+        &self,
+        path: &[&str],
+        extra: &[(String, String)],
+    ) -> Result<Vec<T>, Error> {
+        transport::collect_pages(|request| {
+            self.current()?;
+            let mut query = request.parameters(transport::PAGE_SIZE)?;
+            query.extend_from_slice(extra);
+            let result = self.get(path, &query);
+            self.current()?;
+            result
+        })
+    }
+
     /// A tracker route's URL: as given for Subspace API, inside the selected
     /// organisation for NETT.
     pub(crate) fn endpoint(&self, path: &[&str], query: &[(String, String)]) -> Result<Url, Error> {

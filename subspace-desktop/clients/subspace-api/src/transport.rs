@@ -3,7 +3,7 @@ mod post;
 pub(crate) use post::post_json_bytes;
 pub(super) use post::{post_json, put_json};
 use serde::de::DeserializeOwned;
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 use subspace_framework::core::Secret;
 use ureq::{
     Body,
@@ -12,6 +12,7 @@ use ureq::{
 use url::Url;
 
 pub(crate) const MAX_JSON_BYTES: u64 = 8 * 1024 * 1024;
+pub(crate) const PAGE_SIZE: u32 = 50;
 const MAX_SEGMENT_BYTES: usize = 256;
 pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(45);
 pub(crate) const USER_AGENT: &str = concat!("Subspace/", env!("CARGO_PKG_VERSION"));
@@ -53,6 +54,32 @@ impl Error {
     /// network's proxy that refused the route. Either way nothing was read.
     pub fn is_unreachable(&self) -> bool {
         matches!(self, Self::Network | Self::ProxyRefused)
+    }
+}
+
+pub(crate) fn hidden_endpoint(error: Error) -> bool {
+    matches!(error, Error::NotFound | Error::UnexpectedStatus(405 | 501))
+}
+
+pub(super) fn collect_pages<T>(
+    mut read: impl FnMut(&crate::PageRequest) -> Result<crate::model::Page<T>, Error>,
+) -> Result<Vec<T>, Error> {
+    let mut request = crate::PageRequest {
+        limit: PAGE_SIZE,
+        cursor: None,
+    };
+    let mut items = Vec::new();
+    let mut cursors = HashSet::new();
+    loop {
+        let page = read(&request)?;
+        items.extend(page.items);
+        let Some(cursor) = page.next_cursor.filter(|cursor| !cursor.is_empty()) else {
+            return Ok(items);
+        };
+        if !cursors.insert(cursor.clone()) {
+            return Err(Error::InvalidResponse);
+        }
+        request.cursor = Some(cursor);
     }
 }
 

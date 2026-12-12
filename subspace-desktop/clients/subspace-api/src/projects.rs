@@ -7,8 +7,6 @@ mod payloads;
 mod project;
 mod retained;
 
-use std::collections::HashSet;
-
 pub use configuration::{
     CycleSettings, HumanApprovalRule, ProjectApprovalCandidate, ProjectApprovalSettings,
     ProjectFields, ProjectInitiativeChoice, ProjectLeadChoice, ReviewRequirements,
@@ -19,17 +17,15 @@ use payloads::change_body;
 pub use project::{PlanningProject, ProjectInitiative};
 pub use retained::ProjectCacheUpdate;
 
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use ureq::http::StatusCode;
 
 use crate::{
-    Backend, Client, Error, PageRequest,
+    Backend, Client, Error,
     model::{IssueListItem, Page},
-    transport,
+    transport::{self, PAGE_SIZE},
 };
-
-const PAGE_SIZE: u32 = 50;
 
 #[derive(Clone, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -155,7 +151,7 @@ impl Client {
 
     pub fn milestone_issues(&self, id: &str) -> Result<Vec<IssueListItem>, Error> {
         transport::validate_segments(std::iter::once(id))?;
-        let mut rows = self.planning_pages(&["issues"], &milestone_issue_query(id))?;
+        let mut rows = self.get_pages(&["issues"], &milestone_issue_query(id))?;
         retain_milestone(&mut rows, id);
         Ok(rows)
     }
@@ -177,33 +173,6 @@ impl Client {
             &[("limit".into(), "1".into())],
         )?;
         Ok(page.items.into_iter().next())
-    }
-
-    fn planning_pages<T: DeserializeOwned>(
-        &self,
-        path: &[&str],
-        extra: &[(String, String)],
-    ) -> Result<Vec<T>, Error> {
-        let mut request = PageRequest {
-            limit: PAGE_SIZE,
-            cursor: None,
-        };
-        let mut items = Vec::new();
-        let mut cursors = HashSet::new();
-        loop {
-            self.current()?;
-            let mut query = request.parameters(PAGE_SIZE)?;
-            query.extend_from_slice(extra);
-            let page: Page<T> = self.get(path, &query)?;
-            items.extend(page.items);
-            let Some(cursor) = page.next_cursor.filter(|cursor| !cursor.is_empty()) else {
-                return Ok(items);
-            };
-            if !cursors.insert(cursor.clone()) {
-                return Err(Error::InvalidResponse);
-            }
-            request.cursor = Some(cursor);
-        }
     }
 
     pub fn add_milestone(
