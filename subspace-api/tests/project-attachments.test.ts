@@ -476,6 +476,28 @@ for (const engine of ["sqlite", "postgres"] as const) {
           base64: text("# Brief\n\nAgent upload.\n").toString("base64"),
         });
         expect(retried.structuredContent).toEqual(created.structuredContent);
+        // A file too large for one MCP request is refused by /mcp itself.
+        const oversized = await api.call(
+          "/mcp",
+          who("captain").token,
+          "POST",
+          {
+            jsonrpc: "2.0",
+            id: 2,
+            method: "tools/call",
+            params: {
+              name: "subspace_create_project_attachment",
+              arguments: {
+                project: "PAF",
+                fileName: "large.txt",
+                contentType: "text/plain",
+                base64: Buffer.alloc(200_000, 97).toString("base64"),
+              },
+            },
+          },
+          { Accept: "application/json, text/event-stream" },
+        );
+        expect(oversized.status).toBe(413);
         const latest = await tool<Page<Attachment>>(
           "captain",
           "subspace_list_project_attachments",

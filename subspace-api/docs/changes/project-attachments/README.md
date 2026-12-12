@@ -35,6 +35,11 @@ The list is newest first by default, with `order=oldest` to reverse it, and
 `uploadedBy` filters by a user UUID or `me`. A cursor is bound to the filters
 it was issued with.
 
+An agent's upload through MCP travels as base64 inside one MCP request, which
+`/mcp` caps at 256,000 bytes, so the tool takes files of about 180,000 bytes at
+most. Larger files, up to the 10,000,000-byte limit, go through the upload
+route.
+
 An agent's upload through MCP that repeats the same name, type and bytes
 returns the file it already added, so a retry after a lost response makes no
 copy. While the first copy is still saving, the retry answers 409 and can be

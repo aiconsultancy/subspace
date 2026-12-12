@@ -73,10 +73,13 @@ export const ProjectAttachmentQuery = Schema.Struct({
   order: Schema.optional(Schema.Literals(["newest", "oldest"])),
 });
 /** A project attachment sent as base64, as MCP clients send files. */
+/** The largest MCP request `/mcp` accepts, so the largest base64 a tool can receive. */
+export const maxMcpRequestBytes = 256_000;
+/** A project file sent through MCP, which must fit in one MCP request. */
 export const ProjectAttachmentInput = Schema.Struct({
   fileName: Line(200),
   contentType: Schema.Literals(issueFileTypes),
-  base64: Schema.String.check(Schema.isMinLength(4), Schema.isMaxLength(13_333_336)),
+  base64: Schema.String.check(Schema.isMinLength(4), Schema.isMaxLength(maxMcpRequestBytes)),
 });
 export const ResolveInput = Schema.Struct({
   references: Schema.Array(Schema.String.check(Schema.isMaxLength(100))).check(
