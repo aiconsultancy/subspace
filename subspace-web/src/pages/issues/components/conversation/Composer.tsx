@@ -1,20 +1,23 @@
 import { Textarea } from "@/components/ui/input.tsx";
-import { useState } from "react";
 
 import { Button } from "@/components/ui/button.tsx";
 
 import type { Conversation } from "./use-conversation.ts";
 
-/** The new comment box under the threads. */
+/**
+ * The new comment box. Its text is kept by the conversation, so it
+ * survives the box moving when the comment order changes.
+ */
 export function Composer({
   conversation,
 }: {
   readonly conversation: Conversation;
 }) {
-  const [body, setBody] = useState("");
+  const body = conversation.newComment;
 
   const post = async () => {
-    if (await conversation.comment(body)) setBody("");
+    if (await conversation.comment(body))
+      conversation.handleNewCommentChange("");
   };
 
   return (
@@ -33,7 +36,7 @@ export function Composer({
         placeholder="Write a comment."
         value={body}
         onChange={(event) => {
-          setBody(event.target.value);
+          conversation.handleNewCommentChange(event.target.value);
         }}
         className="min-h-22"
       />

@@ -1,11 +1,11 @@
-import { Callout } from "@/components/patterns/Callout.tsx";
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
 import { Panel } from "@/components/patterns/Panel.tsx";
 
 import { ActivityList } from "./ActivityList.tsx";
 import { CommentThreads } from "./CommentThreads.tsx";
+import { CommentWriter } from "./CommentWriter.tsx";
 import { useCommentFilter } from "./comment-filter.ts";
-import { Composer } from "./Composer.tsx";
+import { useThreadOrder } from "./thread-order.ts";
 import { useConversation } from "./use-conversation.ts";
 
 import type {
@@ -21,7 +21,11 @@ export interface ActivityPanelProps {
   readonly userId: string;
 }
 
-/** What happened to the issue, its comment threads and the composer. */
+/**
+ * What happened to the issue, its comment threads and the comment box:
+ * above the threads when the newest come first, under them when the
+ * oldest do.
+ */
 export function ActivityPanel({
   issue,
   states,
@@ -29,6 +33,7 @@ export function ActivityPanel({
   userId,
 }: ActivityPanelProps) {
   const comments = useCommentFilter();
+  const { order, handleOrderChange } = useThreadOrder();
   const conversation = useConversation(issue, states, comments.handlePosted);
   const { lines, threads, problem } = conversation;
 
@@ -53,6 +58,10 @@ export function ActivityPanel({
       </Panel>
     );
 
+  const writer = (
+    <CommentWriter conversation={conversation} canDiscuss={canDiscuss} />
+  );
+
   return (
     <Panel title="Activity">
       <ActivityList lines={lines} more={conversation.moreActivity} />
@@ -60,20 +69,14 @@ export function ActivityPanel({
         threads={threads}
         filter={comments.filter}
         onFilterChange={comments.handleFilterChange}
+        order={order}
+        onOrderChange={handleOrderChange}
+        writer={writer}
         conversation={conversation}
         canDiscuss={canDiscuss}
         userId={userId}
       />
-      {conversation.notice === null ? null : (
-        <Callout tone="warning">{conversation.notice}</Callout>
-      )}
-      {canDiscuss ? (
-        <Composer conversation={conversation} />
-      ) : (
-        <p className="text-[13px] text-muted-foreground">
-          Viewers can read comments but not add them.
-        </p>
-      )}
+      {order === "oldest" ? writer : null}
     </Panel>
   );
 }
