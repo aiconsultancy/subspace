@@ -143,14 +143,16 @@ codex plugin marketplace add aiconsultancy/subspace --sparse .agents/plugins --s
 codex plugin add subspace@subspace
 ```
 
-Codex has no plugin settings, so its server reads `~/.subspace/agent.json`.
-Until that exists it says that Subspace is not set up: ask Codex to set up
-Subspace, and the `subspace-setup` skill asks for your address, signs you in
-and writes the file. Codex starts the server with each new session.
+Codex has no plugin settings, so the plugin's server says that Subspace is
+not set up until you ask Codex to set up Subspace. The `subspace-setup`
+skill asks for your address, signs you in, writes `~/.subspace/agent.json`
+and registers the server with `codex mcp add`. That registration replaces
+the plugin's server, and it is needed: Codex 0.170 offers only some of a
+plugin server's tools (38 of the tracker's 114 when checked in December
+2026), while a server registered with `codex mcp` offers all of them.
 
-Use the plugin or the skills installer, not both. Codex lets a `subspace`
-server registered with `codex mcp` take the plugin's server's place, but
-Claude Code runs both, so every tool appears twice; remove the installer's
+In Claude Code, use the plugin or the skills installer, not both: Claude
+Code runs both servers, so every tool appears twice. Remove the installer's
 with `claude mcp remove --scope user subspace` and its skills from
 `~/.claude/skills/`.
 

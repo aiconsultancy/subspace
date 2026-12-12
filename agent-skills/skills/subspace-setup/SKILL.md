@@ -96,13 +96,19 @@ method.
 - **Claude Code**: the person types `/mcp` and reconnects the plugin's
   `subspace` server, or starts a new session. After changing the plugin's
   address, restart Claude Code.
-- **Codex**: start a new session. Codex starts the plugin's `subspace`
-  server with each session, and it reads the settings saved in step 3. A
-  `subspace` server registered with `codex mcp` (by the skills installer, for
-  example) takes its place: `codex mcp get subspace` shows it. Keep it if
-  `subspace_whoami` works through it. If it does not, or it runs an old
-  `subspace_token.py`, ask the person, then run `codex mcp remove subspace`
-  so that Codex uses the plugin's server.
+- **Codex**: register the server with `codex mcp`, using the `helper` and
+  `mcp_url` the helper printed:
+
+  ```sh
+  codex mcp add subspace -- node "<helper>" --mcp-stdio --mcp-endpoint <mcp_url>
+  ```
+
+  The registration replaces the plugin's own `subspace` server, which Codex
+  limits to some of the tools. If `codex mcp get subspace` already shows a
+  registration (from the skills installer, for example) that runs another
+  helper or address, ask the person before replacing it with
+  `codex mcp remove subspace` and the command above. Then the person starts
+  a new Codex session.
 - **OpenCode** (optional): add the server to `mcp` in
   `~/.config/opencode/opencode.json`, keeping every other setting, with the
   `helper` and `mcp_url` the helper printed:
