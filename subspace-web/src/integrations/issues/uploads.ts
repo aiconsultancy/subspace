@@ -3,6 +3,8 @@
  * outside any one component, so files chosen in the New issue form keep
  * going, and show with their progress, on the new issue's page. A failed
  * file keeps the API's error, and whether a second try may get past it.
+ * They last until the page is reloaded or the session ends: an access
+ * change, which the API announces to the whole organisation, keeps them.
  */
 import { useSyncExternalStore } from "react";
 
@@ -175,7 +177,7 @@ function createIssueUploads(services: Services) {
 
 const sessions = new WeakMap<Services, IssueUploads>();
 
-/** The uploads for these services, forgotten with their access resets. */
+/** The uploads for these services, forgotten when the session ends. */
 export function issueUploadsFor(services: Services): IssueUploads {
   const existing = sessions.get(services);
 
@@ -184,7 +186,7 @@ export function issueUploadsFor(services: Services): IssueUploads {
   const { uploads, clear } = createIssueUploads(services);
 
   sessions.set(services, uploads);
-  services.accessResets.register(clear);
+  services.sessionResets.register(clear);
 
   return uploads;
 }

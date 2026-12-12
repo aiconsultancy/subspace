@@ -160,12 +160,15 @@ describe("services", () => {
     it("forgets the person's data on sign-out", async () => {
       const services = await signedIn("admin");
       const reset = vi.fn<() => void>();
+      const sessionReset = vi.fn<() => void>();
 
       services.accessResets.register(reset);
+      services.sessionResets.register(sessionReset);
       await services.auth.signOut();
 
       expect(services.queryClient.getQueryCache().getAll()).toHaveLength(0);
       expect(reset).toHaveBeenCalledTimes(1);
+      expect(sessionReset).toHaveBeenCalledTimes(1);
     });
 
     it("forgets the data when a different account signs in", async () => {
@@ -181,6 +184,34 @@ describe("services", () => {
       expect(services.queryClient.getQueryCache().getAll()).toHaveLength(0);
       expect(reset).toHaveBeenCalledTimes(1);
     });
+  });
+
+  it("keeps the session's own data when access changes", async () => {
+    const { transport, streams } = readyTransport();
+    const services = createTestServices({ transport });
+    const reset = vi.fn<() => void>();
+    const sessionReset = vi.fn<() => void>();
+
+    // Scoped access opens a stream once identity has loaded.
+    await signInAs(services, "contributor");
+    await services.queryClient.query(identityQuery(services.api));
+    services.accessResets.register(reset);
+    services.sessionResets.register(sessionReset);
+    services.live.start();
+    await vi.waitFor(() => {
+      expect(services.live.getStatus()).toBe("live");
+    });
+    streams[0]?.request.onEvent({
+      event: "accessChanged",
+      data: "null",
+      id: null,
+    });
+
+    // The access resets run once identity has reloaded.
+    await vi.waitFor(() => {
+      expect(reset).toHaveBeenCalledTimes(1);
+    });
+    expect(sessionReset).not.toHaveBeenCalled();
   });
 
   it("sends a removed paired browser to sign in, forgetting its key and data", async () => {

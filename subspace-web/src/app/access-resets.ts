@@ -2,6 +2,7 @@
  * Callbacks that forget data held under the person's old access, such as
  * a cache of downloaded files. They run on sign-out, when the session
  * expires, and on every access change, before anything is fetched again.
+ * The same shape serves the session resets, which skip access changes.
  */
 export interface AccessResets {
   /** Adds a callback; the returned function removes it. */
