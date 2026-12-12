@@ -108,7 +108,9 @@ const BOARD_PANELS = Object.freeze({
 // A board's transitions: how long one runs going in and coming back out.
 // Movies snaps the slate's clapstick shut (`clapMs`) before the film rolls.
 // `done` is the outcome status a board's done counters count: every take
-// counts in Movies, only completed work in Business.
+// counts in Movies, only completed work in Business. `crewMark` is the size
+// of one crew member's mark in an inspector ship row's crew bar (CSS px):
+// film frames in Movies, segments in Business.
 const CLAP_MS = 120;
 const FILM_ROLL_MS = 520;
 const PANEL_SLIDE_MS = 320;
@@ -123,12 +125,12 @@ export const UNIVERSES = Object.freeze({
   movies: Object.freeze({
     key: "movies", words: MOVIES, terms: MOVIES_TERMS, status: MOVIE_STATUS, glyphs: movieGlyphs,
     panels: Object.freeze({ ...BOARD_PANELS, fleet: ["admiral", "ships", "host", "system", "issues", "idle", "features"], crew: ["live", "current", "outcome", "queued", "recent", "subagents", "issues", "git", "pr", "projects"] }),
-    board: Object.freeze({ clapMs: CLAP_MS, duration: (dir) => (dir > 0 ? CLAP_MS + FILM_ROLL_MS : FILM_ROLL_MS) }),
+    board: Object.freeze({ clapMs: CLAP_MS, duration: (dir) => (dir > 0 ? CLAP_MS + FILM_ROLL_MS : FILM_ROLL_MS), crewMark: Object.freeze({ w: 7, h: 10, gap: 2, r: 1 }) }),
   }),
   business: Object.freeze({
     key: "business", words: BUSINESS, terms: BUSINESS_TERMS, status: BUSINESS_STATUS, glyphs: businessGlyphs,
     panels: Object.freeze({ ...BOARD_PANELS, fleet: ["admiral", "ships", "look", "host", "system", "issues", "idle", "features"], crew: MAP_PANELS.crew }),
-    board: Object.freeze({ duration: () => PANEL_SLIDE_MS, done: "completed" }),
+    board: Object.freeze({ duration: () => PANEL_SLIDE_MS, done: "completed", crewMark: Object.freeze({ w: 11, h: 6, gap: 3, r: 2 }) }),
   }),
 });
 

@@ -355,18 +355,15 @@ button.tile:hover { border-color: var(--accent); }
 [data-universe]:not([data-universe="space"]) .hint { top: auto; bottom: 8px; right: 14px; max-width: calc(45% - 28px); }
 [data-universe]:not([data-universe="space"]) .hint span { background: var(--pane); }
 /* A ship row's crew on a board, one mark per member: film frames in Movies, segments in Business.
-   The bar stays within 84px (CREWBAR_BUDGET in inspector.js, with the same mark sizes); a
-   bigger crew shows as one bar that wide, split by state. It never pushes the name out. */
-.crewbar { display: inline-flex; gap: 2px; flex: 0 1 auto; max-width: 84px; min-width: 0; overflow: hidden; }
-.crewbar i { width: 7px; height: 10px; border-radius: 1px; box-sizing: border-box; border: 1px solid var(--tone, var(--hair)); flex: none; }
+   inspector.js sets the bar's budget (--bar) and its board's mark size on the element; a bigger
+   crew shows as one bar the budget wide, split by state. It never pushes the name out. */
+.crewbar { display: inline-flex; gap: var(--mark-gap); flex: 0 1 auto; max-width: var(--bar); min-width: 0; overflow: hidden; }
+.crewbar i { width: var(--mark-w); height: var(--mark-h); border-radius: var(--mark-r); box-sizing: border-box; border: 1px solid var(--tone, var(--hair)); flex: none; }
 .crewbar i.s-running { background: var(--tone); }
 .crewbar i.s-idle { background: var(--line); border-color: var(--line); }
-.crewbar.sum { width: 84px; }
+.crewbar.sum { width: var(--bar); }
 .crewbar.sum i { width: auto; min-width: 3px; flex-basis: 0; flex-shrink: 1; background: var(--tone, var(--line)); }
 .crewbar.sum i.s-idle { background: var(--line); }
-[data-universe="business"] .crewbar { gap: 3px; }
-[data-universe="business"] .crewbar i { width: 11px; height: 6px; border-radius: 2px; }
-[data-universe="business"] .crewbar.sum i { width: auto; }
 /* Business: who needs a look, with an even orange border. */
 .sec.look { border: 1px solid var(--orange); border-radius: 8px; padding: 10px 12px; }
 .sec.look h3 { color: var(--orange); }

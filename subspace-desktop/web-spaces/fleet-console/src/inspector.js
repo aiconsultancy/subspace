@@ -23,19 +23,19 @@ function header(eyebrow, title, meta) {
 }
 
 /**
- * The width a ship row's crew bar may take, in CSS pixels, and each board's
- * mark: its width and the gap after it. styles.css draws the same sizes.
- * Within the budget a ship row keeps room for its name at the inspector's
- * narrowest, so it never scrolls sideways.
+ * The width a ship row's crew bar may take, in CSS pixels. Within it a ship
+ * row keeps room for its name at the inspector's narrowest, so it never
+ * scrolls sideways. The bar carries it, and its board's mark size
+ * (`crewMark` in the universe registry), as custom properties the
+ * stylesheet reads.
  */
 export const CREWBAR_BUDGET = 84;
-export const CREW_MARKS = Object.freeze({ movies: Object.freeze({ w: 7, gap: 2 }), business: Object.freeze({ w: 11, gap: 3 }) });
 
-/** How many of a board's crew marks fit the crew bar's budget. */
-export const marksThatFit = (universe) => {
-  const { w, gap } = CREW_MARKS[universeOf(universe).key] ?? CREW_MARKS.movies;
-  return Math.floor((CREWBAR_BUDGET + gap) / (w + gap));
-};
+/** How many marks of a board's `crewMark` size fit the crew bar's budget. */
+export const marksThatFit = ({ w, gap }) => Math.floor((CREWBAR_BUDGET + gap) / (w + gap));
+
+/** The crew bar's sizes as inline custom properties. */
+const barStyle = ({ w, h, gap, r }) => `--bar:${CREWBAR_BUDGET}px;--mark-w:${w}px;--mark-h:${h}px;--mark-gap:${gap}px;--mark-r:${r}px`;
 
 const BAR_ORDER = ["running", "uncertain", "queued", "idle"];
 
@@ -44,8 +44,9 @@ const BAR_ORDER = ["running", "uncertain", "queued", "idle"];
  * budget, else one bar the budget wide, split by state in proportion.
  */
 export function crewBar(universe, members) {
-  if (members.length <= marksThatFit(universe)) {
-    return `<span class="crewbar" aria-hidden="true">${members.map((member) => `<i class="s-${esc(member.activity)}"></i>`).join("")}</span>`;
+  const mark = universeOf(universe).board.crewMark;
+  if (members.length <= marksThatFit(mark)) {
+    return `<span class="crewbar" style="${barStyle(mark)}" aria-hidden="true">${members.map((member) => `<i class="s-${esc(member.activity)}"></i>`).join("")}</span>`;
   }
   const counts = new Map();
   for (const member of members) {
@@ -53,7 +54,7 @@ export function crewBar(universe, members) {
     counts.set(state, (counts.get(state) ?? 0) + 1);
   }
   const parts = [...BAR_ORDER, "other"].filter((state) => counts.get(state)).map((state) => `<i class="s-${state}" style="flex-grow:${counts.get(state)}"></i>`);
-  return `<span class="crewbar sum" aria-hidden="true">${parts.join("")}</span>`;
+  return `<span class="crewbar sum" style="${barStyle(mark)}" aria-hidden="true">${parts.join("")}</span>`;
 }
 
 /** A ship's row: on the map its state dot and a busy meter; on a board its captain and its crew bar. */
