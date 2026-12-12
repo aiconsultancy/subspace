@@ -248,7 +248,10 @@ export const issueGroup = HttpApiGroup.make("issues")
     }),
     HttpApiEndpoint.get("comments", "/issues/:reference/comments", {
       params,
-      query: PageQuery,
+      query: Schema.Struct({
+        ...PageQuery,
+        archived: Schema.optional(Schema.Literals(["true", "false"])),
+      }),
       success: pageOf(Comment),
       error: endpointErrors,
     }),
@@ -436,7 +439,12 @@ export const issuesHandlers = (
     )
     .handle("comments", ({ params, query }) =>
       handleDb(
-        Effect.flatMap(CurrentMember, (member) => issueComments(member, params.reference, query)),
+        Effect.flatMap(CurrentMember, (member) =>
+          issueComments(member, params.reference, {
+            ...query,
+            archived: query.archived === "true",
+          }),
+        ),
       ),
     )
     .handle("createComment", ({ params, payload }) =>

@@ -1198,6 +1198,20 @@ Overlap polling windows and deduplicate by reply ID. A transaction can commit
 after a poll with an event timestamp inside the window that poll just read.
 See the [issue reply audit change record](docs/changes/issue-reply-audit/README.md).
 
+### Archive and restore issue threads
+
+People who can contribute to an issue can archive or restore a thread by its root
+comment. Use `PATCH /api/v1/issues/{reference}/comments/{commentId}`
+or `subspace_set_comment_archive` with `archived` and the root's current
+`version`. The current state and version are returned. Archived threads are
+read-only and excluded from the default discussion, comment count and comment
+activity. The issue's activity still shows who archived or restored a thread.
+
+Use `archived=true` when listing comments over REST or MCP to find archived
+roots. Read replies with the usual endpoint or tool. Restoring a thread brings
+back the original root and replies with their authors, timestamps and IDs.
+Clients can check for `issueThreadArchive` in the `/api/v1/me` feature list.
+
 ### MCP Apps
 
 The MCP endpoint supports the MCP Apps extension
