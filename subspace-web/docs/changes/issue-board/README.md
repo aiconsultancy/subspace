@@ -38,8 +38,10 @@ is about.
 - The board reads the same rows as the list: the same issues query, page
   cap, filters (Owner too), search, Hide sub-issues and live refresh. It
   groups them by state; cards keep the list's order, and there is no
-  ordering within a column. Right after a project switch the board waits
-  for the new project's rows rather than showing the last project's.
+  ordering within a column. Right after a project switch the list and the
+  board wait for the new project's rows: the issues query keeps its last
+  answer on screen only within one project, so neither the last project's
+  rows nor its empty answer stand in (`src/integrations/issues/queries.ts`).
   "No issues match" shows only when nothing matches, the Closed strip's
   folded issues included.
 - A card has the list row's pieces: key, Tracker tag and progress, title,
@@ -100,7 +102,8 @@ is about.
 - The description comes from the issue detail query (same key and owner
   as the issue page), so it is read once per issue, and read again when
   the row shows a newer version after a live change. The excerpt drops
-  emphasis marks only at word edges, so `user_id` stays whole.
+  `*`, `~` and backticks anywhere and underscores only at word edges, so
+  `re**run**` reads "rerun" and `user_id` stays whole.
 
 ## Delivery
 
@@ -139,13 +142,17 @@ is about.
   trigger hook that puts the DOM's pointer and focus listeners on the
   trigger through a ref (`use-hover-card-trigger.ts`). Each trigger reads
   only its own mode, so one card opening does not re-render every row.
+  The card is portaled elsewhere, so the hook is given the card's id: the
+  pointer moving from a trigger straight onto its card does not count as
+  leaving. Each family types its own modes; only the reference cards open
+  as a sheet.
 - **Preview.** `src/pages/issues/components/preview/`: the issue
   previews' family (`preview-store.ts`, gated, so rows preview only on a
   page that mounts `use-preview-guards.ts`, which also holds the
   page-wide closing rules; My issues does not), placement
   (`preview-position.ts`), and the preview itself, loaded the first time
   one opens.
-- **Size.** Entry bundle 118,085 of 119,000 Brotli bytes (117,874 before).
+- **Size.** Entry bundle 118,075 of 119,000 Brotli bytes (117,874 before).
 
 ## Verification
 
@@ -171,17 +178,20 @@ after a menu move (landing, put back, out of view), a card held still
 until its move settles, putting a card back after a failed move, the 409
 notice with and without a name, a refusal's words, no move for trackers
 and duplicates, no move controls without edit access, a project switch
-(no rows or **+** from the last project, `layout` kept), the empty text
+(no rows, **+** or "No issues match" from the last project, `layout`
+kept), the empty text
 with closed matches, the hover-card store (own-trigger close, holds,
 gating), the preview's opening (hover delay, focus), closing (leave,
 blur, Escape, Escape during the delay, crossing another card, scrolling
 out of view), no preview for touch, drag or an open menu, focus winning
 over hover, placement (flipping, a height limit in a short window), the
-excerpt (Markdown, snake_case), the description following a live change,
+excerpt (Markdown, snake_case, emphasis inside a word), the description following a live change,
 and axe checks. Browser
 tests switch to the board and reload, open a `layout=list` link without
 changing the saved choice, move a card from the keyboard menu and check
-the issue's state, hover a card for its preview, and check a phone-width
+the issue's state, hover a card for its preview, move the pointer from a
+reference tile and from a board card straight onto its card and find it
+still open half a second later, and check a phone-width
 board for sideways overflow, with axe checks in both themes.
 
 ## Not done
