@@ -19,7 +19,8 @@ is about.
   later visits open the saved one. A missing, unknown or unreadable value
   means the list; if storage is blocked, the choice lasts for the page.
 - A `layout` search parameter (`list` or `board`) wins for that visit and
-  is not saved. Choosing a layout then saves it and drops the parameter.
+  is not saved; the view tabs and the project select keep it. Choosing a
+  layout then saves it and drops the parameter.
 - The board uses the page's full width; the list keeps its width.
 
 ### The board
@@ -27,8 +28,9 @@ is about.
 - One column per workflow state, in the workflow's order (a state an issue
   is in that the workflow does not list gets a column after them). Each
   header has the state's icon, name and count, and a **+** that opens New
-  issue with that state chosen. Cancelled and duplicate columns have no
-  **+**; new work does not start closed.
+  issue with that state chosen. Only the workflow's own states have a
+  **+**, and not cancelled or duplicate ones; new work does not start
+  closed.
 - Active, Backlog and All choose the columns as they filter the list.
   Cancelled and duplicate work folds into a **Closed** strip under the
   board with each state's count, and **Show closed columns** shows them as
@@ -36,7 +38,10 @@ is about.
 - The board reads the same rows as the list: the same issues query, page
   cap, filters (Owner too), search, Hide sub-issues and live refresh. It
   groups them by state; cards keep the list's order, and there is no
-  ordering within a column.
+  ordering within a column. Right after a project switch the board waits
+  for the new project's rows rather than showing the last project's.
+  "No issues match" shows only when nothing matches, the Closed strip's
+  folded issues included.
 - A card has the list row's pieces: key, Tracker tag and progress, title,
   the parent of a sub-issue, labels, priority, owner then assignee (agents
   distinct), and the date the list row shows. The whole card opens the
@@ -46,14 +51,23 @@ is about.
   background), or use the card's **Move to…** menu from the
   keyboard or a screen reader. The card moves at once and goes back if the
   write fails:
-  - on a 409 the card goes back, a notice says who changed the issue first
-    (from the issue's latest activity, read again) and where it is now, and
-    the issue is read again;
+  - on a 409 the card goes back, the issue is read again, and a notice
+    says where it is now and who changed it first, naming them only when
+    the issue's latest activity is a change to the issue (a later comment
+    would name someone else);
   - a refusal shows the API's own words.
     A polite live region says each move.
+- Until its move settles, a card does not drag and its Move menu does not
+  open: a second move would send the version the first one replaces.
+- After a move from the Move menu, focus stays on the card's Move button
+  where the card lands (and when a failed move puts it back), or goes to
+  the heading of the column it went to, else came from, when the card has
+  left the view.
 - Trackers do not move: the API derives a tracker's state from its
   sub-issues. Nothing moves into a duplicate state; the API marks a
-  duplicate by linking it. Without edit access to the project there is no
+  duplicate by linking it. Duplicates do not move either: a state change
+  would leave the Duplicate of link, so reopening one belongs on the issue
+  page. Without edit access to the project there is no
   drag, no Move menu and no **+**.
 - The board never scrolls sideways: columns share the width at 11.5rem or
   more each, wrap onto more rows in a narrower window, and stack one to a
@@ -69,36 +83,40 @@ is about.
   agents, linked pull requests, assignee and owner, and when it last
   changed.
 - It closes about 200 ms after the pointer leaves both the card and the
-  preview, on blur and on Escape. It never opens for touch, while a card is
+  preview, on blur and on Escape. Only coming back to that card or the
+  preview stops the close; passing over another card does not. It never opens for touch, while a card is
   dragged or while a Move menu is open. Escape, scrolling and resizing
   cancel a pending preview. It closes on navigation, after an access
   change and when its card leaves the viewport.
 - A preview opened by focus stays until blur or Escape; hovering another
   card does not replace it.
-- It stays inside the viewport, flipping to the card's left or below, and
-  is placed again after each render.
+- It stays inside the viewport, flipping to the card's left, below or
+  above. Where it fits whole nowhere, it takes the larger room above or
+  below with its height limited and scrolls inside, so it never covers its
+  card. It is placed again after each render and when its own size
+  changes, as when the description arrives.
 - It has the same 2px strong border on all four sides, a real shadow and
   its own surface, in both themes.
 - The description comes from the issue detail query (same key and owner
   as the issue page), so it is read once per issue, and read again when
-  the row shows a newer version after a live change.
+  the row shows a newer version after a live change. The excerpt drops
+  emphasis marks only at word edges, so `user_id` stays whole.
 
 ## Delivery
 
 - **The move.** `PATCH /api/v1/issues/{reference}` with `{ stateId,
   version }`, the API's `issues.editIssue`
-  (`subspace-api/src/issues-http.ts:213`). Its rules, in order, are in
+  (`subspace-api/src/issues-http.ts`). Its rules, in order, are in
   `editIssueWith` (`subspace-api/src/stores/issue-edits/policy.ts`): 403
   without edit access, 409 "Unarchive the issue and project before
-  editing." (line 161), 409 "The issue version is stale." with
-  `currentVersion` (line 163), 400 "Tracker state is derived. Confirm
-  moving its open children." (line 196), and 400 "Select a writable state
-  from this project." for a duplicate state or another project's
-  (`subspace-api/src/stores/issue-create/policy.ts:103`). The web call is
-  `editIssue` (`src/integrations/issues/api.ts:296`) through
-  `useMoveIssue` (`src/integrations/issues/mutations.ts:240`), which moves
-  the row in the cached lists at once, puts it back on failure, and reads
-  the issue and the lists again when it settles.
+  editing.", 409 "The issue version is stale." with `currentVersion`, 400
+  "Tracker state is derived. Confirm moving its open children.", and 400
+  "Select a writable state from this project." for a duplicate state or
+  another project's (`subspace-api/src/stores/issue-create/policy.ts`).
+  The web call is `editIssue` (`src/integrations/issues/api.ts`) through
+  `useMoveIssue` (`src/integrations/issues/mutations.ts`), which moves the
+  row in the cached lists at once, puts it back on failure, and reads the
+  issue and the lists again when it settles.
 - **Mock API.** The issue mock refuses state changes as the API does (the
   rules above, in the API's order) and gives rows their latest activity
   and linked pull-request counts (`src/mocks/handlers/issues-rules.ts`,
@@ -106,18 +124,28 @@ is about.
 - **Layout.** `src/lib/issue-layout.ts` (the stored-choice reader), the
   route's `layout` parameter (`src/routes/_shell/issues/index.tsx`), and
   `src/pages/issues/use-issue-layout.ts`.
-- **Board.** The model in `src/pages/issues/board.ts`, moves and notices
-  in `use-board-moves.ts`, and the parts in
+- **Board.** The model in `src/pages/issues/board.ts` (sharing visible
+  rows, parent names and the state rank with the list's `tree.ts` and
+  `workflow.ts`), the page's board state in `use-board.ts`, moves, notices
+  and moves in flight in `use-board-moves.ts`, and the parts in
   `src/pages/issues/components/board/`. The board is its own chunk, loaded
-  the first time it opens. New issue takes a starting state
-  (`editor-mode.ts`, `editor-model.ts`); a column's **+** opens the same
-  form, files included.
-- **Preview.** `src/pages/issues/components/preview/`: one preview at a
-  time (`preview-store.ts`), placement (`preview-position.ts`), the
-  page-wide closing rules (`use-preview-guards.ts`), and the preview
-  itself, loaded the first time one opens. It builds on the reference
-  card's store and viewport helpers.
-- **Size.** Entry bundle 117,997 of 119,000 Brotli bytes (117,874 before).
+  the first time it opens, and takes the page and its list controls. New
+  issue takes a starting state (`editor-mode.ts`, `editor-model.ts`), kept
+  in the list controls as `creating: { stateId? } | null`; a column's
+  **+** opens the same form, files included.
+- **Hover cards.** The reference cards and the issue preview share one
+  store factory, `hoverCardStore({ openDelayMs, closeDelayMs, gated })`
+  with holds (`src/components/content/hover-card-store.ts`), and one
+  trigger hook that puts the DOM's pointer and focus listeners on the
+  trigger through a ref (`use-hover-card-trigger.ts`). Each trigger reads
+  only its own mode, so one card opening does not re-render every row.
+- **Preview.** `src/pages/issues/components/preview/`: the issue
+  previews' family (`preview-store.ts`, gated, so rows preview only on a
+  page that mounts `use-preview-guards.ts`, which also holds the
+  page-wide closing rules; My issues does not), placement
+  (`preview-position.ts`), and the preview itself, loaded the first time
+  one opens.
+- **Size.** Entry bundle 118,080 of 119,000 Brotli bytes (117,874 before).
 
 ## Verification
 
@@ -129,7 +157,8 @@ Captures of the mock API at 1440 wide unless named:
   [light](board-after-light.png).
 - [900 wide, columns wrapping](board-900-wide.png) and
   [a phone, one column to a row](board-phone.png).
-- [Closed columns shown](board-closed-columns.png).
+- [Closed columns shown](board-closed-columns.png): the duplicate has no
+  Move menu.
 - [The Move to… menu opened from the keyboard](board-move-menu.png).
 - [New issue from the Todo column's **+**](new-issue-from-column.png):
   the state starts at Todo, and Files is there.
@@ -137,12 +166,19 @@ Captures of the mock API at 1440 wide unless named:
 
 Unit and component tests cover the stored-layout reader, the `layout`
 parameter, grouping and the columns of each view, the Closed strip, the
-column **+**, moving by drag and by the menu, putting a card back after a
-failed move, the 409 notice, a refusal's words, no move controls without
-edit access, the preview's opening (hover delay, focus), closing (leave,
-blur, Escape, Escape during the delay, scrolling out of view), no preview
-for touch, drag or an open menu, focus winning over hover, viewport
-flipping, the description following a live change, and axe checks. Browser
+column **+** and where it may show, moving by drag and by the menu, focus
+after a menu move (landing, put back, out of view), a card held still
+until its move settles, putting a card back after a failed move, the 409
+notice with and without a name, a refusal's words, no move for trackers
+and duplicates, no move controls without edit access, a project switch
+(no rows or **+** from the last project, `layout` kept), the empty text
+with closed matches, the hover-card store (own-trigger close, holds,
+gating), the preview's opening (hover delay, focus), closing (leave,
+blur, Escape, Escape during the delay, crossing another card, scrolling
+out of view), no preview for touch, drag or an open menu, focus winning
+over hover, placement (flipping, a height limit in a short window), the
+excerpt (Markdown, snake_case), the description following a live change,
+and axe checks. Browser
 tests switch to the board and reload, open a `layout=list` link without
 changing the saved choice, move a card from the keyboard menu and check
 the issue's state, hover a card for its preview, and check a phone-width
