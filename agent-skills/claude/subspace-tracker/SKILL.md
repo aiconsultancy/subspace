@@ -602,6 +602,14 @@ a person, and its rules for decisions that need a person are unchanged.
   reference in the intended message. Active members can read the copy for
   30 days. For a new file, use `subspace_create_chat_upload` or the
   authenticated upload HTTP endpoint.
+- **Project files**: a project can hold files of its own. When available,
+  use `subspace_list_project_attachments` (newest first; `uploadedBy: "me"`
+  or a user UUID filters by uploader) and `subspace_get_project_attachment`.
+  `subspace_read_project_attachment` returns a page of text, or the image
+  itself, for an `ATT-…` reference or attachment UUID that a person pasted;
+  the reference never grants access on its own. Upload with
+  `subspace_create_project_attachment` only when asked. Viewers cannot upload
+  or delete.
 
 ## Fleets and IRC
 
