@@ -4,7 +4,7 @@ import { useAttachments } from "@/integrations/issues/queries.ts";
 import { AttachmentDropZone } from "@/pages/issues/components/files/AttachmentDropZone.tsx";
 import { UploadList } from "@/pages/issues/components/files/UploadList.tsx";
 import { useFileDrop } from "@/pages/issues/components/files/use-file-drop.ts";
-import { useIssueUploads } from "@/pages/issues/components/files/use-issue-uploads.ts";
+import { useAttachmentUploads } from "@/pages/issues/components/files/use-issue-uploads.ts";
 import { usePastedFiles } from "@/pages/issues/components/files/use-pasted-files.ts";
 
 import { AttachmentTiles } from "./AttachmentTiles.tsx";
@@ -15,6 +15,8 @@ export interface AttachmentsPanelProps {
   readonly issueKey: string;
   /** The person may add and remove files. */
   readonly canEdit: boolean;
+  readonly pasteEnabled?: boolean;
+  readonly showEvidence: boolean;
 }
 
 /**
@@ -23,14 +25,19 @@ export interface AttachmentsPanelProps {
  * progress, and Retry if sending failed) and remove them, with Undo and a list of removed files to
  * restore from. Without files or rights to add them, the panel is hidden.
  */
-export function AttachmentsPanel({ issueKey, canEdit }: AttachmentsPanelProps) {
+export function AttachmentsPanel({
+  issueKey,
+  canEdit,
+  pasteEnabled = true,
+  showEvidence,
+}: AttachmentsPanelProps) {
   const attachments = useAttachments(issueKey, true);
-  const uploads = useIssueUploads(issueKey);
+  const uploads = useAttachmentUploads(issueKey);
   const removal = useAttachmentRemoval(issueKey);
   const drop = useFileDrop(canEdit, uploads.handleFiles);
   const items = attachments.data ?? [];
 
-  usePastedFiles(canEdit, uploads.handleFiles);
+  usePastedFiles(canEdit && pasteEnabled, uploads.handleFiles);
 
   if (items.length === 0 && !canEdit) return null;
 
@@ -47,13 +54,30 @@ export function AttachmentsPanel({ issueKey, canEdit }: AttachmentsPanelProps) {
         onDragLeave={drop.handleDragLeave}
         onDrop={drop.handleDrop}
       >
-        {items.length > 0 ? (
-          <AttachmentTiles
-            items={items}
-            canEdit={canEdit}
-            busy={removal.busy}
-            onRemove={removal.handleRemove}
-          />
+        {items.length > 0 || showEvidence ? (
+          <div className="flex flex-wrap items-center gap-x-3.5 gap-y-2.5">
+            {items.length > 0 ? (
+              <div
+                className={
+                  showEvidence && items.length === 1
+                    ? "w-[176px] max-w-full"
+                    : "w-full"
+                }
+              >
+                <AttachmentTiles
+                  items={items}
+                  canEdit={canEdit}
+                  busy={removal.busy}
+                  onRemove={removal.handleRemove}
+                />
+              </div>
+            ) : null}
+            {showEvidence ? (
+              <p className="text-[13px] text-muted-foreground">
+                Working files stay here. Evidence is kept apart, above.
+              </p>
+            ) : null}
+          </div>
         ) : null}
         {canEdit ? (
           <>

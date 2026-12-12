@@ -1,8 +1,8 @@
 import { ActivityPanel } from "@/pages/issues/components/conversation/ActivityPanel.tsx";
 
-import { AttachmentsPanel } from "./AttachmentsPanel.tsx";
 import { DescriptionPanel } from "./DescriptionPanel.tsx";
 import { IssueHeading } from "./IssueHeading.tsx";
+import { IssueEvidenceAndAttachments } from "./IssueEvidenceAndAttachments.tsx";
 import { RelationsPanel } from "./RelationsPanel.tsx";
 import { StateStepper } from "./StateStepper.tsx";
 import { SubIssuesPanel } from "./SubIssuesPanel.tsx";
@@ -37,7 +37,10 @@ export function IssueMain({ issue, states, canEdit, userId }: IssueMainProps) {
       <SubIssuesPanel issue={issue} />
       <RelationsPanel issue={issue} />
       <TodosPanel issue={issue} canEdit={canEdit} />
-      <AttachmentsPanel issueKey={issue.identifier} canEdit={canEdit} />
+      <IssueEvidenceAndAttachments
+        issueKey={issue.identifier}
+        canEdit={canEdit}
+      />
       <ActivityPanel
         issue={issue}
         states={states}

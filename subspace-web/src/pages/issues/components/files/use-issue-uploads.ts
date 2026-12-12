@@ -4,16 +4,36 @@ import { useIssueUploadList } from "@/integrations/issues/uploads.ts";
 
 import { chooseFile } from "./upload-entry.ts";
 
+import type { IssueUploadTarget } from "@/integrations/issues/types.ts";
 import type { UploadEntry } from "./upload-entry.ts";
 
+/** Progress and retry actions for a single upload target. */
+export function useIssueUploads(target: IssueUploadTarget) {
+  const { uploads, entries } = useIssueUploadList(target);
+
+  return {
+    uploads,
+    entries,
+    handleRetry: (id: number) => {
+      uploads.retry(target, id);
+    },
+    handleDismiss: (id: number) => {
+      uploads.dismiss(target, id);
+    },
+  };
+}
+
 /**
- * The files being sent to one issue, or failed, and what can be done with
- * them: add more, send a failed one again, or take it off the list. A file
- * the attachment rules refuse is not sent; it says why until dismissed or
- * until the person leaves the issue, as it is held by this page alone.
+ * Files refused by the attachment rules stay on this issue page until
+ * dismissed or until the person leaves the issue. Only checked files
+ * enter the session's upload queue.
  */
-export function useIssueUploads(key: string) {
-  const { uploads, entries } = useIssueUploadList(key);
+export function useAttachmentUploads(key: string) {
+  const target = { key, kind: "attachment" } as const;
+
+  const { uploads, entries, handleRetry, handleDismiss } =
+    useIssueUploads(target);
+
   const [refused, setRefused] = useState<readonly UploadEntry[]>([]);
 
   return {
@@ -28,16 +48,14 @@ export function useIssueUploads(key: string) {
         ),
       ]);
       uploads.send(
-        key,
+        target,
         chosen.flatMap(({ checked }) => (checked === null ? [] : [checked])),
       );
     },
-    handleRetry: (id: number) => {
-      uploads.retry(key, id);
-    },
+    handleRetry,
     handleDismiss: (id: number) => {
       setRefused((list) => list.filter((entry) => entry.id !== id));
-      uploads.dismiss(key, id);
+      handleDismiss(id);
     },
   };
 }

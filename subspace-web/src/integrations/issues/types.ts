@@ -58,6 +58,26 @@ export type IssueTodo = IssueDetail["todos"][number];
 export type Attachment =
   Get<"/api/v1/issues/{reference}/attachments">["items"][number];
 
+export type IssueEvidence = components["schemas"]["IssueEvidence"];
+
+export type IssueEvidenceImage = components["schemas"]["IssueEvidenceImage"];
+
+export type IssuePullRequest = components["schemas"]["IssuePullRequest"];
+
+export type AddIssueEvidence =
+  operations["issueEvidence.addIssueEvidence"]["requestBody"]["content"]["application/json"];
+
+export type EditIssueEvidence =
+  operations["issueEvidence.editIssueEvidence"]["requestBody"]["content"]["application/json"];
+
+export type IssueUploadTarget =
+  | { readonly key: string; readonly kind: "attachment" }
+  | {
+      readonly key: string;
+      readonly kind: "evidence";
+      readonly evidenceId: string;
+    };
+
 /** The query of `GET /issues`, writable for building. */
 export type IssueQuery = NonNullable<
   operations["issues.issues"]["parameters"]["query"]

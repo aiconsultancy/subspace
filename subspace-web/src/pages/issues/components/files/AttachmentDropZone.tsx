@@ -8,12 +8,16 @@ import {
 } from "@/lib/files/attachment-rules.ts";
 import { formatFileSize } from "@/lib/files/file-kind.ts";
 
+const defaultHint = `Or drop files here, or paste a screenshot. Up to ${formatFileSize(maxAttachmentBytes)} each: ${attachmentKinds}.`;
+
 export interface AttachmentDropZoneProps {
   /** A file is being dragged over the area that takes it. */
   readonly dragging: boolean;
   readonly onFiles: (files: readonly File[]) => void;
   /** No files can be added for now. */
   readonly disabled?: boolean | undefined;
+  readonly label?: string;
+  readonly hint?: string;
 }
 
 /**
@@ -24,6 +28,8 @@ export function AttachmentDropZone({
   dragging,
   onFiles,
   disabled = false,
+  label = "Add files",
+  hint = defaultHint,
 }: AttachmentDropZoneProps) {
   const picker = useRef<HTMLInputElement>(null);
 
@@ -43,7 +49,7 @@ export function AttachmentDropZone({
           picker.current?.click();
         }}
       >
-        Add files
+        {label}
       </Button>
       <input
         ref={picker}
@@ -51,7 +57,7 @@ export function AttachmentDropZone({
         multiple
         hidden
         disabled={disabled}
-        aria-label="Add files"
+        aria-label={label}
         onChange={(event) => {
           onFiles([...(event.target.files ?? [])]);
           // Choosing the same file again later is a new choice.
@@ -59,9 +65,7 @@ export function AttachmentDropZone({
         }}
       />
       <p className="min-w-0 flex-1 text-[13px] text-muted-foreground">
-        {dragging
-          ? "Drop to add the files."
-          : `Or drop files here, or paste a screenshot. Up to ${formatFileSize(maxAttachmentBytes)} each: ${attachmentKinds}.`}
+        {dragging ? "Drop to add the files." : hint}
       </p>
     </div>
   );

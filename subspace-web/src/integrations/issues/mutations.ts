@@ -5,13 +5,18 @@
 import { useMutation } from "@tanstack/react-query";
 
 import { useServices } from "@/app/services-context.ts";
+import { isApiError } from "@/lib/api/errors.ts";
 
 import {
+  addIssueEvidence,
   createIssue,
   editComment,
   editIssue,
+  editIssueEvidence,
   postComment,
   removeAttachment,
+  removeIssueEvidence,
+  removeIssueEvidenceImage,
   resolveThread,
   restoreAttachment,
   setFollowing,
@@ -21,14 +26,76 @@ import { issueKeys } from "./keys.ts";
 
 import type { QueryClient } from "@tanstack/react-query";
 import type {
+  AddIssueEvidence,
   Comment,
   CreateIssueBody,
   EditIssueBody,
+  EditIssueEvidence,
   IssueDetail,
+  IssueEvidence,
   IssueSummary,
   IssueTodo,
   StateSummary,
 } from "./types.ts";
+
+export async function refreshIssueEvidence(
+  queryClient: QueryClient,
+  key: string,
+) {
+  await Promise.all([
+    queryClient.invalidateQueries({ queryKey: issueKeys.issueEvidence(key) }),
+    queryClient.invalidateQueries({ queryKey: issueKeys.activity(key) }),
+  ]);
+}
+
+export function useSaveIssueEvidence(key: string) {
+  const { api, queryClient } = useServices();
+
+  return useMutation({
+    mutationFn: async (
+      change:
+        | { readonly fields: AddIssueEvidence; readonly evidenceId?: never }
+        | { readonly fields: EditIssueEvidence; readonly evidenceId: string },
+    ) =>
+      change.evidenceId === undefined
+        ? addIssueEvidence(api, key, change.fields)
+        : editIssueEvidence(api, key, change.evidenceId, change.fields),
+    onSuccess: async (entry, change) => {
+      if (change.evidenceId === undefined)
+        queryClient.setQueryData<readonly IssueEvidence[]>(
+          issueKeys.issueEvidence(key),
+          (entries) =>
+            entries?.some(({ id }) => id === entry.id) === false
+              ? [entry, ...entries]
+              : entries,
+        );
+
+      await refreshIssueEvidence(queryClient, key);
+    },
+    onError: async (error) => {
+      if (isApiError(error, "versionConflict"))
+        await refreshIssueEvidence(queryClient, key);
+    },
+  });
+}
+
+export function useRemoveIssueEvidence(key: string, evidenceId: string) {
+  const { api, queryClient } = useServices();
+
+  return useMutation({
+    mutationFn: async (
+      removal: { readonly version: number } | { readonly mediaId: string },
+    ) =>
+      "version" in removal
+        ? removeIssueEvidence(api, key, evidenceId, removal.version)
+        : removeIssueEvidenceImage(api, key, evidenceId, removal.mediaId),
+    onSuccess: async () => refreshIssueEvidence(queryClient, key),
+    onError: async (error) => {
+      if (isApiError(error, "versionConflict"))
+        await refreshIssueEvidence(queryClient, key);
+    },
+  });
+}
 
 /** Lists, counts and tracker lists may show the issue: read them again. */
 async function refreshLists(queryClient: QueryClient) {

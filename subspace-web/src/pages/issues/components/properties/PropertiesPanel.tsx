@@ -1,5 +1,5 @@
 import { panelClass } from "@/components/patterns/classes.ts";
-import { useEffect } from "react";
+import { Fragment, useEffect } from "react";
 
 import { editableFields } from "@/pages/issues/properties.ts";
 
@@ -20,6 +20,7 @@ export interface PropertiesPanelProps {
   readonly project: Project | undefined;
   readonly states: readonly WorkflowState[] | undefined;
   readonly canEdit: boolean;
+  readonly evidenceCount?: number | undefined;
   /** Whether a property's draft differs from where it started, for the leave guard. */
   readonly onDirtyChange: (dirty: boolean) => void;
   /** A failed follow or unfollow, for the page's notice; null clears it. */
@@ -32,6 +33,7 @@ export function PropertiesPanel({
   project,
   states,
   canEdit,
+  evidenceCount,
   onDirtyChange,
   onNotice,
 }: PropertiesPanelProps) {
@@ -69,15 +71,33 @@ export function PropertiesPanel({
       )}
       <dl className="flex flex-col text-[13px]">
         {rowsFor(issue, editable).map((row) => (
-          <PropertyRow
-            key={row}
-            row={row}
-            issue={issue}
-            project={project}
-            editable={editable}
-            editor={editor}
-            choices={choices}
-          />
+          <Fragment key={row}>
+            <PropertyRow
+              row={row}
+              issue={issue}
+              project={project}
+              editable={editable}
+              editor={editor}
+              choices={choices}
+            />
+            {row === "parent" && evidenceCount !== undefined ? (
+              <div className="grid grid-cols-[110px_minmax(0,1fr)] items-start gap-2 rounded-md px-1.5 py-1">
+                <dt className="pt-1 text-muted-foreground">Evidence</dt>
+                <dd className="min-h-7 pt-1">
+                  {evidenceCount === 0 && !canEdit ? (
+                    "0 items"
+                  ) : (
+                    <a
+                      href="#issue-evidence"
+                      className="text-primary underline focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
+                    >
+                      {`${evidenceCount} ${evidenceCount === 1 ? "item" : "items"}`}
+                    </a>
+                  )}
+                </dd>
+              </div>
+            ) : null}
+          </Fragment>
         ))}
       </dl>
       <FollowBlock issue={issue} onNotice={onNotice} />

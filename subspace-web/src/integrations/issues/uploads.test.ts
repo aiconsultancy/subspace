@@ -6,6 +6,8 @@ import { createTestServices, signInAs } from "@/test/services.ts";
 
 import { issueUploadsFor } from "./uploads.ts";
 
+const attachment = { key: "PLAT-4", kind: "attachment" } as const;
+
 /** An issue file the rules take; jsdom never sends its bytes. */
 const notes = {
   file: new File(["# Notes\n"], "notes.md", { type: "text/markdown" }),
@@ -26,9 +28,9 @@ async function failedUpload() {
 
   const uploads = issueUploadsFor(services);
 
-  uploads.send("PLAT-4", [notes]);
+  uploads.send(attachment, [notes]);
   await expect
-    .poll(() => uploads.entries("PLAT-4").map((entry) => entry.state))
+    .poll(() => uploads.entries(attachment).map((entry) => entry.state))
     .toStrictEqual(["failed"]);
 
   return { services, uploads };
@@ -40,7 +42,7 @@ describe("issue uploads", () => {
 
     services.accessResets.run();
 
-    expect(uploads.entries("PLAT-4")).toMatchObject([
+    expect(uploads.entries(attachment)).toMatchObject([
       { name: "notes.md", state: "failed", canRetry: true },
     ]);
   });
@@ -50,6 +52,49 @@ describe("issue uploads", () => {
 
     await services.auth.signOut();
 
-    expect(uploads.entries("PLAT-4")).toHaveLength(0);
+    expect(uploads.entries(attachment)).toHaveLength(0);
+  });
+
+  it("clears one evidence entry's uploads and keeps the issue's other uploads", async () => {
+    const { uploads } = await failedUpload();
+
+    const evidence = {
+      key: "PLAT-4",
+      kind: "evidence",
+      evidenceId: "first",
+    } as const;
+
+    const otherEvidence = { ...evidence, evidenceId: "second" };
+
+    const screenshot = {
+      file: new File(["sample"], "screenshot.png", { type: "image/png" }),
+      type: "image/png",
+    };
+
+    server.use(
+      http.post("*/api/v1/issues/PLAT-4/evidence/:evidenceId/images", () =>
+        HttpResponse.json({}, { status: 503 }),
+      ),
+    );
+
+    uploads.send(evidence, [screenshot]);
+    uploads.send(otherEvidence, [screenshot]);
+    await expect
+      .poll(() =>
+        [evidence, otherEvidence].map((target) =>
+          uploads.entries(target).map((entry) => entry.state),
+        ),
+      )
+      .toStrictEqual([["failed"], ["failed"]]);
+
+    uploads.clearTarget(evidence);
+
+    expect(uploads.entries(evidence)).toHaveLength(0);
+    expect(uploads.entries(otherEvidence)).toMatchObject([
+      { name: "screenshot.png", state: "failed", canRetry: true },
+    ]);
+    expect(uploads.entries(attachment)).toMatchObject([
+      { name: "notes.md", state: "failed", canRetry: true },
+    ]);
   });
 });

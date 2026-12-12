@@ -1,5 +1,5 @@
 import { NewIssueFiles } from "@/pages/issues/components/files/NewIssueFiles.tsx";
-import { useNewIssueFiles } from "@/pages/issues/components/files/use-new-issue-files.ts";
+import { usePendingIssueFiles } from "@/pages/issues/components/files/use-pending-issue-files.ts";
 
 import { EditorDrawerFrame } from "./EditorDrawerFrame.tsx";
 import { EditorProblemCallout } from "./EditorProblemCallout.tsx";
@@ -34,7 +34,7 @@ export function OpenEditor({
   );
 
   const choices = useEditorChoices(mode, values);
-  const files = useNewIssueFiles(open && !edit);
+  const files = usePendingIssueFiles(open && !edit, { scope: "dialog" });
 
   const save = useEditorSave({
     edit,

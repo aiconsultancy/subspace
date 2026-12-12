@@ -45,7 +45,7 @@ export function NewIssueDrawer({
           createBody(values, effective.stateId, effective.assigneeId),
         );
 
-        uploads.send(issue.identifier, files);
+        uploads.send({ key: issue.identifier, kind: "attachment" }, files);
         onOpenChange(false);
         await navigate({
           to: "/issues/$issueKey",

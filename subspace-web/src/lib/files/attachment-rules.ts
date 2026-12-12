@@ -15,6 +15,9 @@ import {
 
 /** The API's limit for one issue file. */
 export const maxAttachmentBytes = 10_000_000;
+export const maxIssueEvidenceImageBytes = 10 * 1024 * 1024;
+export const maxIssueEvidenceImages = 12;
+export const issueEvidenceImageKinds = "PNG, JPEG, GIF or WebP";
 
 /** The API's limit for a file name. */
 const maxNameLength = 200;
@@ -41,7 +44,11 @@ export const attachmentKinds =
 
 /** The type the API expects for a file name, or undefined when it takes none. */
 export function attachmentType(name: string): string | undefined {
-  return attachmentTypes[fileExtension(name)];
+  const extension = fileExtension(name);
+
+  return Object.hasOwn(attachmentTypes, extension)
+    ? attachmentTypes[extension]
+    : undefined;
 }
 
 /** A file the API takes, with the type to send it as (see `checkAttachment`). */
@@ -60,20 +67,26 @@ function refused(refusal: string): AttachmentCheck {
 }
 
 /** Whether the API takes a file, and with which type, before it is sent. */
-export function checkAttachment(file: {
-  readonly name: string;
-  readonly size: number;
-}): AttachmentCheck {
+export function checkAttachment(
+  file: {
+    readonly name: string;
+    readonly size: number;
+  },
+  { imagesOnly = false }: { readonly imagesOnly?: boolean } = {},
+): AttachmentCheck {
   const type = attachmentType(file.name);
+  const maxBytes = imagesOnly ? maxIssueEvidenceImageBytes : maxAttachmentBytes;
 
-  if (type === undefined)
+  if (type === undefined || (imagesOnly && !type.startsWith("image/")))
     return refused(
-      `Issues take ${attachmentKinds} files (PNG, JPEG, GIF, WebP, PDF, DOCX, XLSX, PPTX, TXT, MD), not this type.`,
+      imagesOnly
+        ? `Choose a ${issueEvidenceImageKinds} screenshot.`
+        : `Issues take ${attachmentKinds} files (PNG, JPEG, GIF, WebP, PDF, DOCX, XLSX, PPTX, TXT, MD), not this type.`,
     );
 
-  if (file.size > maxAttachmentBytes)
+  if (file.size > maxBytes)
     return refused(
-      `This file is too big: issue files can be up to ${formatFileSize(maxAttachmentBytes)}.`,
+      `This file is too big: ${imagesOnly ? "screenshots" : "issue files"} can be up to ${formatFileSize(maxBytes)}.`,
     );
 
   if (file.size === 0) return refused("This file is empty.");

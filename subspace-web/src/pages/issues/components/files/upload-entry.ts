@@ -25,20 +25,34 @@ export type UploadEntry =
  * A file joining a list: its entry, chosen or refused with why, and the
  * file to send when the rules take it.
  */
-export function chooseFile(file: File): {
+export function chooseFile(
+  file: File,
+  {
+    imagesOnly = false,
+    limitProblem,
+  }: {
+    readonly imagesOnly?: boolean;
+    readonly limitProblem?: string | undefined;
+  } = {},
+): {
   readonly entry: UploadEntry;
   readonly checked: CheckedFile | null;
 } {
-  const check = checkAttachment(file);
+  const check = checkAttachment(file, { imagesOnly });
   const named = { id: nextUploadId(), name: file.name, size: file.size };
 
-  return check.accepted
+  const result =
+    check.accepted && limitProblem !== undefined
+      ? { accepted: false as const, refusal: limitProblem }
+      : check;
+
+  return result.accepted
     ? {
         entry: { ...named, state: "chosen" },
-        checked: { file, type: check.type },
+        checked: { file, type: result.type },
       }
     : {
-        entry: { ...named, state: "refused", refusal: check.refusal },
+        entry: { ...named, state: "refused", refusal: result.refusal },
         checked: null,
       };
 }

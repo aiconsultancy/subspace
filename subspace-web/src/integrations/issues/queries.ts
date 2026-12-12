@@ -16,6 +16,8 @@ import {
   fetchAttachments,
   fetchChildren,
   fetchIssue,
+  fetchIssueEvidence,
+  fetchIssuePullRequests,
   fetchIssues,
   fetchLabels,
   fetchRelations,
@@ -129,6 +131,24 @@ export function useAttachments(key: string, enabled: boolean) {
     queryKey: issueKeys.attachments(key),
     queryFn: async () => fetchAttachments(api, key),
     enabled,
+  });
+}
+
+export function useIssueEvidence(key: string) {
+  const { api } = useServices();
+
+  return useQuery({
+    queryKey: issueKeys.issueEvidence(key),
+    queryFn: async () => fetchIssueEvidence(api, key),
+  });
+}
+
+export function useIssuePullRequests(key: string) {
+  const { api } = useServices();
+
+  return useQuery({
+    queryKey: issueKeys.pullRequests(key),
+    queryFn: async () => fetchIssuePullRequests(api, key),
   });
 }
 

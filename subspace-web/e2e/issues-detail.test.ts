@@ -72,6 +72,180 @@ for (const theme of ["dark", "light"] as const) {
       await expectNoViolations(page);
     });
 
+    test("adds, views, edits and removes evidence by keyboard", async ({
+      page,
+    }) => {
+      test.setTimeout(60_000);
+      await openIssue(page);
+
+      const evidence = page.getByRole("region", { name: /^Evidence/u });
+      const add = evidence.getByRole("button", { name: "Add evidence" });
+
+      await expect(
+        evidence.getByRole("article").first().locator(".."),
+      ).toHaveCSS("border-top-width", "1px");
+      await add.focus();
+      await page.keyboard.press("Enter");
+
+      const form = evidence.getByRole("form", { name: "Add evidence" });
+      const title = form.getByRole("textbox", { name: "What does it show?" });
+      const pull = form.getByRole("combobox", { name: "Pull request" });
+      const commit = form.getByRole("textbox", { name: "Commit" });
+      const cancel = form.getByRole("button", { name: "Cancel" });
+      const submit = form.getByRole("button", { name: "Add evidence" });
+
+      await expect(title).toBeFocused();
+      await expect(
+        pull.getByRole("option", { name: "marsh/tracker#42 · merged" }),
+      ).toBeAttached();
+      await expect(commit).toHaveCSS("width", "120px");
+
+      const [pullBox, commitBox, cancelBox, submitBox] = await Promise.all(
+        [pull, commit, cancel, submit].map((control) => control.boundingBox()),
+      );
+
+      if (!pullBox || !commitBox || !cancelBox || !submitBox)
+        throw new Error("Missing evidence footer controls.");
+
+      expect(pullBox.y).toBeCloseTo(commitBox.y, 0);
+      expect(cancelBox.y).toBeCloseTo(commitBox.y, 0);
+      expect(submitBox.y).toBeCloseTo(commitBox.y, 0);
+      expect(pullBox.x).toBeLessThan(commitBox.x);
+      expect(commitBox.x).toBeLessThan(cancelBox.x);
+      expect(cancelBox.x).toBeLessThan(submitBox.x);
+
+      const viewport = page.viewportSize();
+
+      if (viewport === null) throw new Error("Missing viewport size.");
+
+      await page.setViewportSize({ width: 390, height: viewport.height });
+
+      const [narrowPull, narrowSubmit] = await Promise.all([
+        pull.boundingBox(),
+        submit.boundingBox(),
+      ]);
+
+      if (!narrowPull || !narrowSubmit)
+        throw new Error("Missing narrow evidence footer controls.");
+
+      expect(narrowSubmit.y).toBeGreaterThan(narrowPull.y);
+      expect(narrowSubmit.x + narrowSubmit.width).toBeLessThanOrEqual(390);
+      await page.setViewportSize(viewport);
+
+      await page.keyboard.type("Keyboard verification");
+      await page.keyboard.press("Tab");
+      await expect(form.getByRole("textbox", { name: "Notes" })).toBeFocused();
+      await page.keyboard.type("Verified in **this theme**.");
+      await pull.selectOption({ label: "Paste a URL" });
+      await form
+        .getByRole("textbox", { name: "Pull request URL" })
+        .fill("https://example.com/marsh/tracker/pull/57");
+      await commit.fill("abc1234");
+
+      const image = Buffer.from(
+        "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
+        "base64",
+      );
+
+      await form.getByLabel("Add screenshots").setInputFiles([
+        { name: "keyboard-first.gif", mimeType: "image/gif", buffer: image },
+        { name: "keyboard-second.gif", mimeType: "image/gif", buffer: image },
+      ]);
+      await expectNoViolations(page);
+      await submit.focus();
+      await page.keyboard.press("Enter");
+
+      const added = evidence.getByRole("article", {
+        name: "Keyboard verification",
+      });
+
+      const first = added.getByRole("button", {
+        name: /^keyboard-first\.gif/u,
+      });
+
+      const second = added.getByRole("button", {
+        name: /^keyboard-second\.gif/u,
+      });
+
+      await expect(first).toBeVisible();
+      await expect(second).toBeVisible();
+      await expect(
+        added.getByRole("link", { name: "marsh/tracker#57" }),
+      ).toBeVisible();
+      await expect(
+        properties(page).getByRole("link", { name: "2 items" }),
+      ).toBeVisible();
+      await expect(
+        page
+          .getByRole("region", { name: /^Attachments/u })
+          .getByRole("button", { name: /^keyboard-/u }),
+      ).toHaveCount(0);
+
+      const screenshots = added
+        .getByRole("list", { name: "Screenshots" })
+        .getByRole("button", { name: /^keyboard-/u });
+
+      const opener = screenshots.first();
+      const firstName = await opener.getAttribute("title");
+      const nextName = await screenshots.last().getAttribute("title");
+
+      if (firstName === null || nextName === null)
+        throw new Error("Missing screenshot titles.");
+
+      await opener.focus();
+      await page.keyboard.press("Enter");
+      const viewer = page.getByRole("dialog", { name: firstName });
+
+      await expect(viewer.getByRole("img", { name: firstName })).toBeVisible();
+      await page.keyboard.press("ArrowRight");
+      await expect(page.getByRole("dialog", { name: nextName })).toBeVisible();
+      await expect(
+        page.getByRole("dialog").getByRole("button", { name: "Next" }),
+      ).toBeDisabled();
+      await page.keyboard.press("Escape");
+      await expect(opener).toBeFocused();
+
+      await added
+        .getByRole("button", { name: "Remove keyboard-first.gif" })
+        .focus();
+      await page.keyboard.press("Enter");
+      await expect(first).toHaveCount(0);
+
+      await added.getByRole("button", { name: "Edit" }).focus();
+      await page.keyboard.press("Enter");
+      const edit = added.getByRole("form", { name: "Edit evidence" });
+
+      const editTitle = edit.getByRole("textbox", {
+        name: "What does it show?",
+      });
+
+      await expect(editTitle).toBeFocused();
+      await editTitle.fill("Verified by keyboard");
+      await edit.getByRole("button", { name: "Save" }).focus();
+      await page.keyboard.press("Enter");
+
+      const edited = evidence.getByRole("article", {
+        name: "Verified by keyboard",
+      });
+
+      await edited.getByRole("button", { name: "Remove", exact: true }).focus();
+      await page.keyboard.press("Enter");
+
+      const confirm = page.getByRole("alertdialog", {
+        name: "Remove evidence?",
+      });
+
+      await expect(
+        confirm.getByRole("button", { name: "Cancel" }),
+      ).toBeFocused();
+      await page.keyboard.press("Tab");
+      await page.keyboard.press("Enter");
+      await expect(edited).toHaveCount(0);
+      await expect(
+        properties(page).getByRole("link", { name: "1 item" }),
+      ).toBeVisible();
+    });
+
     test("has no violations when the issue isn't available", async ({
       page,
     }) => {

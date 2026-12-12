@@ -6,30 +6,47 @@ import type { FileBytes } from "@/lib/files/blob-cache.ts";
 
 /**
  * Issue files need the bearer token, so they are fetched as bytes and shown
- * through object URLs. Only the API's two issue file paths are fetched.
+ * through object URLs. Each kind is fetched from its own API route.
  */
 
 const ISSUE_FILE = /^\/api\/v1\/issues\/(attachments|media)\/([\w-]+)$/u;
+
+const ISSUE_EVIDENCE_IMAGE =
+  /^\/api\/v1\/issues\/([\w-]+)\/evidence\/([\w-]+)\/images\/([\w-]+)$/u;
+
+async function fileRequest(api: ApiClient, url: string) {
+  const [, reference, evidenceId, mediaId] =
+    ISSUE_EVIDENCE_IMAGE.exec(url) ?? [];
+
+  if (reference && evidenceId && mediaId)
+    return api.client.GET(
+      "/api/v1/issues/{reference}/evidence/{evidenceId}/images/{mediaId}",
+      {
+        params: { path: { reference, evidenceId, mediaId } },
+        parseAs: "blob",
+      },
+    );
+
+  const [, area, id = ""] = ISSUE_FILE.exec(url) ?? [];
+
+  if (area === undefined) return api.fail(apiErrorFor(404, null));
+
+  const options = { params: { path: { id } }, parseAs: "blob" } as const;
+
+  return area === "media"
+    ? api.client.GET("/api/v1/issues/media/{id}", options)
+    : api.client.GET("/api/v1/issues/attachments/{id}", options);
+}
 
 /** The bytes of an issue file and the name the API serves it under. */
 export async function fetchIssueFile(
   api: ApiClient,
   url: string,
 ): Promise<FileBytes> {
-  const [, area, id = ""] = ISSUE_FILE.exec(url) ?? [];
   const served: { headers?: Headers } = {};
 
-  if (area === undefined) return api.fail(apiErrorFor(404, null));
-
-  const options = { params: { path: { id } }, parseAs: "blob" } as const;
-
-  const pending =
-    area === "media"
-      ? api.client.GET("/api/v1/issues/media/{id}", options)
-      : api.client.GET("/api/v1/issues/attachments/{id}", options);
-
   const data: unknown = await api.unwrap(
-    pending.then((outcome) => {
+    fileRequest(api, url).then((outcome) => {
       served.headers = outcome.response.headers;
 
       return outcome;

@@ -5,6 +5,7 @@
  */
 import { HttpResponse, http } from "msw";
 
+import { issuePullRequestFixtures } from "@/mocks/fixtures/issues-evidence.ts";
 import { issueLabels, workflows } from "@/mocks/fixtures/issues.ts";
 import { mockRoute, pageResponse, problem } from "@/mocks/http.ts";
 import { readableProjects, signedInPerson } from "@/mocks/scope.ts";
@@ -293,6 +294,22 @@ export const handlers = [
       liveChange(issue, "issueUpdated");
 
       return HttpResponse.json(detailOf(issue));
+    }),
+  ),
+
+  http.get(
+    "*/api/v1/issues/:reference/pull-requests",
+    mockRoute(({ params, request }) => {
+      const issue = readIssue(params["reference"]);
+
+      if (!issue) return notFound();
+
+      const pullRequest = issuePullRequestFixtures.get(issue.id);
+
+      return pageResponse(
+        pullRequest === undefined ? [] : [pullRequest],
+        new URL(request.url),
+      );
     }),
   ),
 
