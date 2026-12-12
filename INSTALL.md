@@ -405,7 +405,10 @@ answer it now.
     folder; these are for working from any folder. An agent with the
     `subspace` plugin, such as one installing Subspace from it, is one of
     these agents: the installer leaves its skills, and in Claude Code its
-    MCP server, to the plugin. **Default: no.**
+    MCP server, to the plugin. Local agents cannot reach the local demo
+    (`--local-demo`), whose services are only on Subspace Desktop's own
+    network: for them, a VM on this computer uses `--local` (with `--demo`
+    for the demo data) and the tunnel. **Default: no.**
 14. **Slack or Teams** (optional). Should stakeholders reach the rear admiral
     in Slack or Microsoft Teams? Slack works with a private VM as is
     ([Slack](docs/slack.md)). Teams needs an Azure VM and one public callback
