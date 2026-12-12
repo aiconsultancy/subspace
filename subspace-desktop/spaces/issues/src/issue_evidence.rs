@@ -117,14 +117,20 @@ impl Cache {
 
 // qual:allow(coupling, oi) reason: "The read follows the board's open issue, scoped hub and retained display."
 impl Issues {
-    pub(crate) fn follow_issue_evidence(&mut self, snapshot: &HubSnapshot, cx: &mut Context<Self>) {
+    /// `shown` says whether the snapshot's issue is this Space's to show.
+    pub(crate) fn follow_issue_evidence(
+        &mut self,
+        snapshot: &HubSnapshot,
+        shown: bool,
+        cx: &mut Context<Self>,
+    ) {
         let generation = Some(snapshot.generation());
         if self.issue_evidence.cache.generation != generation || access_lost(snapshot) {
             self.reset_issue_evidence(cx);
             self.issue_evidence.cache.generation = generation;
         }
         let read = &mut self.issue_view.issue_evidence;
-        let Some(key) = read_key(snapshot) else {
+        let Some(key) = read_key(snapshot).filter(|_| shown) else {
             *read = Read::default();
             return;
         };
@@ -193,15 +199,9 @@ impl Issues {
                 self.issue_evidence.cache.endpoint = Endpoint::Supported;
                 self.issue_evidence.cache.store(&key.issue, entries)
             }
-            Ok(None) | Err(Error::SignInNeeded | Error::Forbidden | Error::DeviceRevoked) => {
-                self.issue_evidence.cache.endpoint = if error.is_some() {
-                    Endpoint::Unknown
-                } else {
-                    Endpoint::Unsupported
-                };
-                self.issue_evidence.cache.rows.clear();
-                self.clear_evidence_previews();
-                true
+            Ok(None) => self.forget_issue_evidence(Endpoint::Unsupported),
+            Err(Error::SignInNeeded | Error::Forbidden | Error::DeviceRevoked) => {
+                self.forget_issue_evidence(Endpoint::Unknown)
             }
             Err(_) => false,
         };
@@ -212,6 +212,13 @@ impl Issues {
             self.follow_evidence_viewer(cx);
             cx.notify();
         }
+    }
+
+    fn forget_issue_evidence(&mut self, endpoint: Endpoint) -> bool {
+        self.issue_evidence.cache.endpoint = endpoint;
+        self.issue_evidence.cache.rows.clear();
+        self.clear_evidence_previews();
+        true
     }
 
     pub(crate) fn issue_evidence_count(&self) -> Option<usize> {

@@ -295,3 +295,19 @@ fn a_pending_issue_read_cannot_populate_a_different_issue(cx: &mut TestAppContex
     assert!(!has(cx, ENTRY));
     assert_eq!(label(cx, COUNT).as_deref(), Some("Evidence: 0 items"));
 }
+
+#[gpui_kit::test]
+fn an_issue_from_another_profile_starts_no_evidence_read(cx: &mut TestAppContext) {
+    let state = Arc::new(AtomicU16::new(200));
+    let fixture = controlled(&state);
+    let (board, cx) = open(&fixture, cx);
+    wait_for_evidence(&board, cx);
+    board.update(cx, |board, cx| {
+        board.profile = "another-profile".into();
+        let snapshot = board.hub.as_ref().unwrap().snapshot();
+        board.follow_issue(&snapshot, cx);
+        let read = &board.issue_view.issue_evidence;
+        assert!(read.key.is_none());
+        assert!(read.task.is_none());
+    });
+}

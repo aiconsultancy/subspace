@@ -208,11 +208,11 @@ impl Issues {
     }
 
     pub(crate) fn follow_issue(&mut self, snapshot: &HubSnapshot, cx: &mut Context<Self>) {
-        self.follow_issue_evidence(snapshot, cx);
-        let Some(issue) = snapshot
+        let issue = snapshot
             .issue()
-            .filter(|issue| issue.profile_id() == self.profile)
-        else {
+            .filter(|issue| issue.profile_id() == self.profile);
+        self.follow_issue_evidence(snapshot, issue.is_some(), cx);
+        let Some(issue) = issue else {
             self.decision = None;
             self.issue_view = IssueView::default();
             self.follow_comments(snapshot, cx);
