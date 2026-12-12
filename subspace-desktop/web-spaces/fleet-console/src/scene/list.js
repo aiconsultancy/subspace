@@ -19,6 +19,13 @@ export function createList() {
   return {
     items,
     hits,
+    /** How tall the drawn content is, for a tier that can be taller than the stage. */
+    extent: 0,
+    /** Set when something on the tier moves by itself (a pulse or a fade), so frames keep coming. */
+    animated: false,
+    animate() {
+      this.animated = true;
+    },
     hit(region) {
       hits.push(region);
     },
@@ -95,6 +102,8 @@ export function createList() {
         align: o.align ?? "left",
         base: o.base ?? "alphabetic",
         max: o.max ?? null,
+        lines: o.lines ?? 1,
+        lh: o.lh ?? Math.round((o.size ?? 12) * 1.35),
       });
     },
     /** Text parts drawn one after another on a baseline, each with its own style. */
@@ -113,6 +122,7 @@ export function createList() {
         color: o.color ?? ["accent", 1],
         bg: o.bg ?? ["select", 1],
         max: o.max ?? 200,
+        /** "left" and "right" anchor that edge at x; "center" centres on it. */
         align: o.align ?? "center",
         dot: o.dot ?? null,
       });

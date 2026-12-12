@@ -20,7 +20,7 @@ export function overlaySignature(frame) {
       if (item.k === "run") {
         parts.push(`R${item.x},${item.y},${item.max},${item.parts.map((p) => `${p.s}|${p.size}|${p.weight}|${p.mono}|${p.color}`).join("/")}`);
       } else {
-        parts.push(`${item.k}${item.s}|${item.x},${item.y}|${item.size}|${item.weight}|${item.mono}|${item.color}|${item.align}|${item.base}|${item.max}|${item.bg}|${item.dot}|${item.h}`);
+        parts.push(`${item.k}${item.s}|${item.x},${item.y}|${item.size}|${item.weight}|${item.mono}|${item.color}|${item.align}|${item.base}|${item.max}|${item.bg}|${item.dot}|${item.h}|${item.lines}|${item.lh}`);
       }
     }
   }
@@ -35,6 +35,28 @@ export function camerasDiffer(a, b) {
     if (x.s !== y.s || x.tx !== y.tx || x.ty !== y.ty || x.alpha !== y.alpha) return true;
   }
   return false;
+}
+
+/**
+ * `text` broken at spaces into at most `lines` lines no wider than `max`, as
+ * `width(line)` measures them. The last line keeps whatever is left over, so
+ * the caller's fit cuts it with an ellipsis; so is a word wider than a line.
+ */
+export function wrapText(text, max, lines, width) {
+  const words = String(text).split(/\s+/).filter(Boolean);
+  const result = [];
+  let line = "";
+  for (let i = 0; i < words.length; i += 1) {
+    const next = line ? `${line} ${words[i]}` : words[i];
+    if (!line || width(next) <= max) {
+      line = next;
+      continue;
+    }
+    if (result.length === lines - 1) return [...result, `${line} ${words.slice(i).join(" ")}`];
+    result.push(line);
+    line = words[i];
+  }
+  return line ? [...result, line] : result;
 }
 
 const cameraOf = (frame) => frame.layers.map((layer) => ({ ...layer.transform, alpha: layer.textAlpha ?? layer.alpha }));
@@ -120,12 +142,17 @@ export function createOverlay(canvas) {
   }
 
   function drawText(item) {
-    if (offscreen(item.x, item.y, (item.max ?? 400) + item.size)) return;
+    if (offscreen(item.x, item.y, (item.max ?? 400) + item.size + item.lh * (item.lines - 1))) return;
     setFont(item.weight, item.size, item.mono);
     g.textAlign = item.align;
     g.textBaseline = item.base;
     g.fillStyle = col(item.color);
-    g.fillText(fit(item.s, item.max), item.x, item.y);
+    if (item.lines <= 1 || !item.max) {
+      g.fillText(fit(item.s, item.max), item.x, item.y);
+      return;
+    }
+    // The last line keeps what did not fit and is cut with an ellipsis.
+    wrapText(item.s, item.max, item.lines, width).forEach((line, i) => g.fillText(fit(line, item.max), item.x, item.y + i * item.lh));
   }
 
   function drawRun(item) {
@@ -151,7 +178,7 @@ export function createOverlay(canvas) {
     const text = fit(item.s, item.max - 14 - dotSpace);
     const w = width(text) + 14 + dotSpace;
     const h = item.h;
-    const x0 = item.align === "left" ? item.x : item.x - w / 2;
+    const x0 = item.align === "left" ? item.x : item.align === "right" ? item.x - w : item.x - w / 2;
     g.beginPath();
     if (g.roundRect) g.roundRect(x0, item.y - h / 2, w, h, h / 2);
     else g.rect(x0, item.y - h / 2, w, h);
@@ -160,7 +187,8 @@ export function createOverlay(canvas) {
     if (item.dot) {
       g.beginPath();
       g.arc(x0 + 9, item.y, 3, 0, Math.PI * 2);
-      g.fillStyle = col([item.dot, 1]);
+      // The dot fades with the pill's text.
+      g.fillStyle = col([item.dot, item.color[1]]);
       g.fill();
     }
     g.fillStyle = col(item.color);
