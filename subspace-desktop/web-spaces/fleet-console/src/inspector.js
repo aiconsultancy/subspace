@@ -22,14 +22,47 @@ function header(eyebrow, title, meta) {
   return `<header class="ihead"><p class="eyebrow">${esc(eyebrow)}</p><h2 tabindex="-1">${esc(title)}</h2>${meta ? `<p class="meta mono">${esc(meta)}</p>` : ""}</header>`;
 }
 
-/** A ship's row: on the map its state dot and a busy meter; on a board its captain and a mark per crew member. */
+/**
+ * The width a ship row's crew bar may take, in CSS pixels, and each board's
+ * mark: its width and the gap after it. styles.css draws the same sizes.
+ * Within the budget a ship row keeps room for its name at the inspector's
+ * narrowest, so it never scrolls sideways.
+ */
+export const CREWBAR_BUDGET = 84;
+export const CREW_MARKS = Object.freeze({ movies: Object.freeze({ w: 7, gap: 2 }), business: Object.freeze({ w: 11, gap: 3 }) });
+
+/** How many of a board's crew marks fit the crew bar's budget. */
+export const marksThatFit = (universe) => {
+  const { w, gap } = CREW_MARKS[universeOf(universe).key] ?? CREW_MARKS.movies;
+  return Math.floor((CREWBAR_BUDGET + gap) / (w + gap));
+};
+
+const BAR_ORDER = ["running", "uncertain", "queued", "idle"];
+
+/**
+ * A ship row's crew on a board: a mark per member while they fit the
+ * budget, else one bar the budget wide, split by state in proportion.
+ */
+export function crewBar(universe, members) {
+  if (members.length <= marksThatFit(universe)) {
+    return `<span class="crewbar" aria-hidden="true">${members.map((member) => `<i class="s-${esc(member.activity)}"></i>`).join("")}</span>`;
+  }
+  const counts = new Map();
+  for (const member of members) {
+    const state = BAR_ORDER.includes(member.activity) ? member.activity : "other";
+    counts.set(state, (counts.get(state) ?? 0) + 1);
+  }
+  const parts = [...BAR_ORDER, "other"].filter((state) => counts.get(state)).map((state) => `<i class="s-${state}" style="flex-grow:${counts.get(state)}"></i>`);
+  return `<span class="crewbar sum" aria-hidden="true">${parts.join("")}</span>`;
+}
+
+/** A ship's row: on the map its state dot and a busy meter; on a board its captain and its crew bar. */
 function shipRow(model, ship) {
   const detail = model.ships[ship.id];
   const state = shipState(ship, detail);
   const counts = shipCounts(ship, detail);
-  const crewMarks = () => `<span class="crewbar" aria-hidden="true">${(detail?.crewMembers ?? []).map((member) => `<i class="s-${esc(member.activity)}"></i>`).join("")}</span>`;
   const right = ship.available
-    ? `${isSpace(model.universe) ? meter(counts.people ? counts.busy / counts.people : 0) : crewMarks()}<span class="tl">${counts.busy}/${counts.people}<em>busy</em></span>`
+    ? `${isSpace(model.universe) ? meter(counts.people ? counts.busy / counts.people : 0) : crewBar(model.universe, detail?.crewMembers ?? [])}<span class="tl">${counts.busy}/${counts.people}<em>busy</em></span>`
     : chip("unreachable", model.unavailableSince[ship.id], model.now, model.universe);
   const captain = ship.captain.name === ship.name ? "" : `<span class="sub">${universeOf(model.universe).words.captain} ${esc(ship.captain.name)}</span>`;
   const icon = isSpace(model.universe) ? `<span class="dot s-${esc(state)}"></span>` : avatar(ship.captain.name, state, "captain", model.universe);

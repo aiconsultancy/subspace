@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { crewPanel, fleetPanel, shipPanel, tooltip } from "../src/inspector.js";
+import { CREWBAR_BUDGET, CREW_MARKS, crewBar, crewPanel, fleetPanel, marksThatFit, shipPanel, tooltip } from "../src/inspector.js";
 import { esc, issueTiles } from "../src/html.js";
 import { crewContext, describeTier } from "../src/effects.js";
 import { sampleResolve } from "../src/sample.js";
@@ -195,4 +196,35 @@ test("the admiral and captain sections open Activity by registration ID, escaped
   const html = fleetPanel(model(hostile));
   assert.ok(!html.includes(EVIL));
   assert.ok(html.includes(`data-activity="${esc(EVIL)}"`));
+});
+
+test("a ship row's crew bar stays within its budget at any crew size", async () => {
+  const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
+  assert.match(css, new RegExp(`\\.crewbar \\{[^}]*max-width: ${CREWBAR_BUDGET}px`), "the stylesheet holds the bar to the budget");
+  assert.match(css, new RegExp(`\\.crewbar\\.sum \\{ width: ${CREWBAR_BUDGET}px`));
+  assert.match(css, new RegExp(`\\.crewbar \\{[^}]*gap: ${CREW_MARKS.movies.gap}px`));
+  assert.match(css, new RegExp(`\\.crewbar i \\{ width: ${CREW_MARKS.movies.w}px`));
+  assert.match(css, new RegExp(`"business"\\] \\.crewbar \\{ gap: ${CREW_MARKS.business.gap}px`));
+  assert.match(css, new RegExp(`"business"\\] \\.crewbar i \\{ width: ${CREW_MARKS.business.w}px`));
+  for (const universe of ["movies", "business"]) {
+    const { w, gap } = CREW_MARKS[universe];
+    const fit = marksThatFit(universe);
+    assert.ok(fit * w + (fit - 1) * gap <= CREWBAR_BUDGET, `${universe}: ${fit} marks fit`);
+    assert.ok((fit + 1) * w + fit * gap > CREWBAR_BUDGET, `${universe}: one more would not`);
+  }
+  const state = await loadedState();
+  const crew = state.ships.galactica.crewMembers;
+  const team = (n) => Array.from({ length: n }, (_, i) => ({ ...crew[i % crew.length], id: `m${i}` }));
+  for (const universe of ["movies", "business"]) {
+    const fit = marksThatFit(universe);
+    assert.equal((crewBar(universe, team(fit)).match(/<i /g) ?? []).length, fit, `${universe}: a mark each while they fit`);
+    const big = crewBar(universe, team(20));
+    assert.match(big, /class="crewbar sum"/, `${universe}: a summary for 20`);
+    const shares = [...big.matchAll(/class="s-(\w+)" style="flex-grow:(\d+)"/g)].map(([, state, n]) => [state, Number(n)]);
+    assert.equal(shares.reduce((sum, [, n]) => sum + n, 0), 20, "every member counted once");
+    assert.deepEqual(shares.map(([state]) => state), ["running", "uncertain", "queued", "idle"], "in a fixed order");
+    const ships = { ...state.ships, galactica: { ...state.ships.galactica, crewMembers: team(20) } };
+    const html = fleetPanel({ ...state, ships, now: NOW, universe, issues: { enabled: false, idsFor: () => [] } });
+    assert.match(html, /class="crewbar sum"/, `${universe}: the fleet panel's row uses it`);
+  }
 });
