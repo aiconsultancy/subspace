@@ -34,6 +34,22 @@ loopback_address() {
     return 1
 }
 
+# Read one generated socket UID rule, normalising the spacing and UID order in nft output.
+firewall_rule_uids() {
+    awk -v prefix="$1 meta skuid != " '
+        { $1 = $1 }
+        index($0, prefix) == 1 {
+            if (++rules != 1 || !sub(/ reject with tcp reset$/, "")) exit 1
+            uids = substr($0, length(prefix) + 1)
+            if (uids !~ /^\{ *[0-9]+( *, *[0-9]+)* *\}$/) exit 1
+            gsub(/[{},]/, " ", uids)
+            count = split(uids, ids, " ")
+            for (i = 1; i <= count; i++) print ids[i]
+        }
+        END { if (rules != 1) exit 1 }
+    ' | sort -n
+}
+
 # Other private listeners (for example a shared Ergo) must have an explicit --allow-port rule in
 # the live prerouting chain, not merely a private-looking address.
 allowed_ports=$(nft -n list chain inet subspace_lockdown prerouting 2>/dev/null | awk '
@@ -207,6 +223,8 @@ if [[ -f /etc/subspace-fleet/fleet.json ]]; then
         fail 'Fleet service firewall output chain is not loaded. Re-run the installer.'
     elif [[ ! -r /etc/subspace-fleet/units ]]; then
         fail 'Could not read the fleet service list for the engine firewall audit.'
+    elif ! fleet_policy=$(cat /etc/subspace-fleet/firewall.nft 2>/dev/null); then
+        fail 'Could not read the generated fleet firewall policy. Re-run the installer.'
     else
         pass 'Fleet service firewall output chain is loaded.'
         while IFS= read -r unit; do
@@ -216,10 +234,16 @@ if [[ -f /etc/subspace-fleet/fleet.json ]]; then
             if ! port=$(jq -er '.port | numbers' "/etc/subspace-fleet/$engine.json" 2>/dev/null) ||
                     [[ ! $port =~ ^[0-9]+$ ]]; then
                 fail "Could not read the port for $unit. Re-run the installer."
-            elif ! grep -Eq "oifname \"lo\" ip daddr 127\\.0\\.0\\.1 tcp dport $port meta skuid != .+ reject with tcp reset$" <<<"$fleet_output" ||
-                    ! grep -Eq "oifname \"lo\" ip6 daddr ::1 tcp dport $port meta skuid != .+ reject with tcp reset$" <<<"$fleet_output"; then
-                fail "Loopback firewall rules are missing for $unit (TCP port $port). Re-run the installer."
+                continue
             fi
+            for destination in 'ip daddr 127.0.0.1' 'ip6 daddr ::1'; do
+                rule="oifname \"lo\" $destination tcp dport $port"
+                if ! expected_uids=$(firewall_rule_uids "$rule" <<<"$fleet_policy") ||
+                        ! live_uids=$(firewall_rule_uids "$rule" <<<"$fleet_output") ||
+                        [[ $live_uids != "$expected_uids" ]]; then
+                    fail "Loopback firewall rule for $unit (TCP port $port, $destination) is missing or differs from the generated UID policy. Re-run the installer."
+                fi
+            done
         done < /etc/subspace-fleet/units
     fi
     hook=$(nft -n list chain inet subspace_fleet private_egress 2>/dev/null) || hook=

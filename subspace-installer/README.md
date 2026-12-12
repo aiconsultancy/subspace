@@ -3340,10 +3340,11 @@ operator accounts cannot connect directly. These rules cover `127.0.0.1`
 and `::1`, and the engine still requires its server password. With service
 activation enabled, the installer reloads the table on an unchanged re-run
 and replaces it on an update. Saved ports for inactive engines remain
-reserved for those engines. The VM audit checks that both loopback rules are
-loaded for each configured engine. Keep this table when reloading a
-site-managed firewall. Apply your site's SSH and deliberate IRC listener
-policy separately, including Docker-published ports.
+reserved for those engines. The VM audit checks that both loopback rules for
+each configured engine have the UID sets in the generated firewall policy.
+Keep this table when reloading a site-managed firewall. Apply your site's
+SSH and deliberate IRC listener policy separately, including Docker-published
+ports.
 
 Guided setup also restricts private egress for each officer's Linux user,
 including its crew. The rules cover RFC 1918, carrier-grade NAT and IPv4

@@ -747,7 +747,7 @@ class RenderTests(unittest.TestCase):
 
 class AuditTests(unittest.TestCase):
     def audit(self, sockets, published="", *, choice=CHOICE, guard=True, near_expiry=False, web_listeners=None,
-              fleet_output=None):
+              fleet_output=None, fleet_policy=None):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             bin_dir = root / "bin"
@@ -795,6 +795,8 @@ esac
                 (fleet / "units").write_text("subspace-fleet-engine-atlas.service\nsubspace-fleet-engine-ouzel.service\n")
                 for member, port in (("atlas", 4096), ("ouzel", 4097), ("retired", 4098)):
                     (fleet / f"engine-{member}.json").write_text(json.dumps({"port": port}))
+            if fleet_policy is not None:
+                (fleet / "firewall.nft").write_text(fleet_policy)
             program = (VM / "audit.sh").read_text().replace("export PATH=", f'export PATH="{bin_dir}":', 1)
             program = re.sub(r"^\(\( EUID == 0 \)\).*$", "", program, flags=re.M)
             # Use only fixtures, never live host files or firewall. The fixture owns its answers, not root.
@@ -802,7 +804,9 @@ esac
                                                                          '[[ $owner != "$(id -un)" ]]')
             for path in ("/etc/subspace-lockdown", "/etc/subspace-fleet", "/etc/subspace-private-network", "/root/irc"):
                 program = program.replace(path, str(root / Path(path).name))
-            return subprocess.run(["bash", "-c", program], text=True, capture_output=True, env={
+            script = root / "audit.sh"
+            script.write_text(program)
+            return subprocess.run(["bash", str(script)], text=True, capture_output=True, env={
                 **os.environ, "AUDIT_CHOICE": choice, "AUDIT_GUARD": "yes" if guard else "no",
                 "AUDIT_HELPER": str(VM / "private_network.py"),
                 "AUDIT_SOCKETS": sockets, "AUDIT_PUBLISHED": published or "{}",
@@ -810,17 +814,34 @@ esac
                 "AUDIT_FLEET_OUTPUT": fleet_output or "",
             })
 
-    def test_engine_firewall_audit_requires_both_loopback_rules_for_each_configured_engine(self):
+    def test_engine_firewall_audit_matches_both_loopback_uid_sets_to_the_generated_policy(self):
         hook = "type filter hook output priority filter; policy accept;"
-        rules = [f'oifname "lo" {address} tcp dport {port} meta skuid != {{ 0, {uid}, 710 }} reject with tcp reset'
-                 for port, uid in ((4096, 701), (4097, 702)) for address in ("ip daddr 127.0.0.1", "ip6 daddr ::1")]
-        complete = self.audit("", choice="", fleet_output="\n".join([hook, *rules]))
+        uid_sets = ((4096, "0, 701, 710, 711"), (4097, "0, 702, 710"))
+        rules = [f'oifname "lo" {address} tcp dport {port} meta skuid != {{ {uids} }} reject with tcp reset'
+                 for port, uids in uid_sets for address in ("ip daddr 127.0.0.1", "ip6 daddr ::1")]
+        policy = "\n".join(["table inet subspace_fleet {", "    chain output {",
+                            *("        " + line for line in [hook, *rules]), "    }", "}", ""])
+
+        def audit_rules(live_rules, generated=policy):
+            return self.audit("", choice="", fleet_output="\n".join([hook, *live_rules]), fleet_policy=generated)
+
+        reordered = [rule.replace("0, 701, 710, 711", "711, 710, 701, 0").replace("0, 702, 710", "710, 702, 0")
+                     for rule in rules]
+        complete = audit_rules(reordered)
         self.assertEqual(complete.returncode, 0, complete.stdout + complete.stderr)
-        for missing in range(len(rules)):
-            with self.subTest(rule=rules[missing]):
-                incomplete = self.audit("", choice="", fleet_output="\n".join([hook, *rules[:missing], *rules[missing + 1:]]))
-                self.assertEqual(incomplete.returncode, 1, incomplete.stdout + incomplete.stderr)
-                self.assertIn(f"(TCP port {4096 + missing // 2})", incomplete.stdout)
+        for index, rule in enumerate(rules):
+            for change, replacement in (("missing rule", ""),
+                                        ("extra UID", rule.replace(" }", ", 799 }")),
+                                        ("missing gateway", rule.replace(", 710", "")),
+                                        ("wrong officer", re.sub(r"70[12]", "799", rule))):
+                with self.subTest(rule=rule, change=change):
+                    result = audit_rules([*rules[:index], replacement, *rules[index + 1:]])
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertIn(f"TCP port {uid_sets[index // 2][0]}", result.stdout)
+
+        missing_policy = audit_rules(rules, generated=None)
+        self.assertEqual(missing_policy.returncode, 1, missing_policy.stdout + missing_policy.stderr)
+        self.assertIn("generated fleet firewall policy", missing_policy.stdout)
 
     def test_recorded_listener_pair_passes_and_an_unexpected_listener_or_publish_fails(self):
         allowed = ('tcp LISTEN 0 20 10.20.1.4:443 0.0.0.0:* users:(("haproxy",pid=123,fd=6))\n'
