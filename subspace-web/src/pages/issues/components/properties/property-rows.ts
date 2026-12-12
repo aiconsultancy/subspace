@@ -7,6 +7,7 @@ import type { IssueDetail } from "@/integrations/issues/types.ts";
 /** Rows the API keeps itself: never edited here. */
 export type RecordRow =
   | "project"
+  | "evidence"
   | "cycle"
   | "created"
   | "started"
@@ -17,8 +18,13 @@ export type RecordRow =
 
 export type RowId = PropertyField | RecordRow;
 
+export type Row =
+  | { readonly id: Exclude<RowId, "evidence"> }
+  | { readonly id: "evidence"; readonly count: number; readonly link: boolean };
+
 const recordLabels: Readonly<Record<RecordRow, string>> = {
   project: "Project",
+  evidence: "Evidence",
   cycle: "Cycle",
   created: "Created",
   started: "Started",
@@ -38,32 +44,39 @@ export function rowLabel(row: RowId) {
 
 /**
  * The rows for the issue: Ready for agents on issues only, Estimate when set
- * or editable, and the cycle and dates only when the issue has them.
+ * or editable, Evidence once counted, and the cycle and dates when set.
  */
 export function rowsFor(
   issue: IssueDetail,
   editable: ReadonlySet<PropertyField>,
-): RowId[] {
-  const rows: (RowId | false)[] = [
-    "state",
-    "priority",
-    "owner",
-    "assignee",
-    issue.type === "issue" && "readyForAgents",
-    "labels",
-    "dueDate",
-    "project",
-    "milestone",
-    "parent",
-    "type",
-    (issue.estimate !== null || editable.has("estimate")) && "estimate",
-    issue.cycle !== null && "cycle",
-    "created",
-    issue.startedAt !== null && "started",
-    issue.completedAt !== null && "completed",
-    issue.canceledAt !== null && "cancelled",
-    issue.archivedAt !== null && "archived",
-    "updated",
+  evidenceCount: number | undefined,
+  canEdit: boolean,
+): Row[] {
+  const rows: (Row | false)[] = [
+    { id: "state" },
+    { id: "priority" },
+    { id: "owner" },
+    { id: "assignee" },
+    issue.type === "issue" && { id: "readyForAgents" },
+    { id: "labels" },
+    { id: "dueDate" },
+    { id: "project" },
+    { id: "milestone" },
+    { id: "parent" },
+    evidenceCount !== undefined && {
+      id: "evidence",
+      count: evidenceCount,
+      link: canEdit || evidenceCount > 0,
+    },
+    { id: "type" },
+    (issue.estimate !== null || editable.has("estimate")) && { id: "estimate" },
+    issue.cycle !== null && { id: "cycle" },
+    { id: "created" },
+    issue.startedAt !== null && { id: "started" },
+    issue.completedAt !== null && { id: "completed" },
+    issue.canceledAt !== null && { id: "cancelled" },
+    issue.archivedAt !== null && { id: "archived" },
+    { id: "updated" },
   ];
 
   return rows.filter((row) => row !== false);

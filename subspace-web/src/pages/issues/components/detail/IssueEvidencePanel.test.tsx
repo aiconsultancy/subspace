@@ -537,31 +537,35 @@ describe("the issue evidence panel", { timeout: 15_000 }, () => {
     expect(screen.queryByText(attachmentsHint)).not.toBeInTheDocument();
   });
 
-  it("uses the inline load error and lets an editor retry a first-load failure", async () => {
-    server.use(
-      http.get(listRoute, () => new HttpResponse(null, { status: 500 })),
-    );
-    const { user } = await openIssue();
-    const panel = within(screen.getByRole("region", { name: "Evidence" }));
+  it.each([
+    [403, "Not allowed"],
+    [500, "This evidence did not load"],
+  ])(
+    "lets an editor retry an evidence load that returned %i",
+    async (status, heading) => {
+      server.use(http.get(listRoute, () => new HttpResponse(null, { status })));
+      const { user } = await openIssue();
+      const panel = within(screen.getByRole("region", { name: "Evidence" }));
 
-    await expect(panel.findByRole("alert")).resolves.toHaveTextContent(
-      "This evidence did not load",
-    );
-    expect(
-      panel.queryByRole("button", { name: "Add evidence" }),
-    ).not.toBeInTheDocument();
-    expect(properties().queryByText("Evidence")).not.toBeInTheDocument();
-    server.use(
-      http.get(listRoute, () =>
-        HttpResponse.json({ items: [issueEvidenceEntry], nextCursor: null }),
-      ),
-    );
+      await expect(panel.findByRole("alert")).resolves.toHaveTextContent(
+        heading,
+      );
+      expect(
+        panel.queryByRole("button", { name: "Add evidence" }),
+      ).not.toBeInTheDocument();
+      expect(properties().queryByText("Evidence")).not.toBeInTheDocument();
+      server.use(
+        http.get(listRoute, () =>
+          HttpResponse.json({ items: [issueEvidenceEntry], nextCursor: null }),
+        ),
+      );
 
-    await user.click(panel.getByRole("button", { name: "Try again" }));
-    expect(
-      (await evidencePanel()).getByRole("article", { name: seededTitle }),
-    ).toBeVisible();
-  });
+      await user.click(panel.getByRole("button", { name: "Try again" }));
+      expect(
+        (await evidencePanel()).getByRole("article", { name: seededTitle }),
+      ).toBeVisible();
+    },
+  );
 
   it("places Evidence between Parent and Completed", async () => {
     await openIssue("PLAT-2");

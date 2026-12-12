@@ -8,36 +8,35 @@ import { Button } from "@/components/ui/button.tsx";
 import { IssueEvidenceEntry } from "./IssueEvidenceEntry.tsx";
 import { IssueEvidenceForm } from "./IssueEvidenceForm.tsx";
 
-import type { IssueEvidence } from "@/integrations/issues/types.ts";
-import type { ApiError } from "@/lib/api/errors.ts";
+import type { IssueEvidenceState } from "./use-issue-evidence-state.ts";
+
+export type IssueEvidenceEditor =
+  | { readonly kind: "new" }
+  | { readonly kind: "edit"; readonly id: string };
 
 interface IssueEvidencePanelProps {
   readonly issueKey: string;
-  readonly entries: readonly IssueEvidence[] | undefined;
+  readonly evidence: Exclude<
+    IssueEvidenceState,
+    { readonly status: "unsupported" }
+  >;
   readonly canEdit: boolean;
-  /** "new", an entry's ID, or null while all forms are closed. */
-  readonly editor: string | null;
-  readonly onEditorChange: (editor: string | null) => void;
-  readonly refreshFailed: boolean;
-  readonly loadError: ApiError | null;
-  readonly onRetry: () => void;
+  readonly editor: IssueEvidenceEditor | null;
+  readonly onEditorChange: (editor: IssueEvidenceEditor | null) => void;
 }
 
 /** The issue's evidence entries, their screenshots and the inline editor. */
 export function IssueEvidencePanel({
   issueKey,
-  entries,
+  evidence,
   canEdit,
   editor,
   onEditorChange,
-  refreshFailed,
-  loadError,
-  onRetry,
 }: IssueEvidencePanelProps) {
   const addButton = useRef<HTMLButtonElement>(null);
   const opener = useRef<HTMLButtonElement>(null);
 
-  function openForm(mode: string, button: HTMLButtonElement) {
+  function openForm(mode: IssueEvidenceEditor, button: HTMLButtonElement) {
     opener.current = button;
     onEditorChange(mode);
   }
@@ -47,23 +46,45 @@ export function IssueEvidencePanel({
     opener.current?.focus();
   }
 
-  if (entries === undefined)
-    return (
-      <Panel title="Evidence">
-        {loadError === null ? (
+  switch (evidence.status) {
+    case "loading": {
+      return (
+        <Panel title="Evidence">
           <output className="text-[13px] text-muted-foreground">
             Loading evidence…
           </output>
-        ) : (
+        </Panel>
+      );
+    }
+
+    case "failed": {
+      const { retry: handleRetry } = evidence;
+
+      return (
+        <Panel title="Evidence">
           <ProblemState
             level={3}
-            error={loadError}
+            error={evidence.error}
             what="evidence"
-            onRetry={onRetry}
+            onRetry={handleRetry}
+            actions={
+              evidence.error.kind === "forbidden" ? (
+                <Button size="sm" variant="outline" onClick={handleRetry}>
+                  Try again
+                </Button>
+              ) : undefined
+            }
           />
-        )}
-      </Panel>
-    );
+        </Panel>
+      );
+    }
+
+    case "ready": {
+      break;
+    }
+  }
+
+  const { entries, refreshFailed } = evidence;
 
   return (
     <div id="issue-evidence" className="scroll-mt-20">
@@ -77,10 +98,10 @@ export function IssueEvidencePanel({
               ref={addButton}
               size="sm"
               variant="outline"
-              disabled={editor !== null && editor !== "new"}
-              aria-expanded={editor === "new"}
+              disabled={editor?.kind === "edit"}
+              aria-expanded={editor?.kind === "new"}
               onClick={(event) => {
-                openForm("new", event.currentTarget);
+                openForm({ kind: "new" }, event.currentTarget);
               }}
             >
               Add evidence
@@ -99,10 +120,10 @@ export function IssueEvidencePanel({
                 issueKey={issueKey}
                 entry={entry}
                 canEdit={canEdit && entry.canEdit}
-                editing={editor === entry.id}
+                editing={editor?.kind === "edit" && editor.id === entry.id}
                 editorOpen={editor !== null}
                 onEdit={(button) => {
-                  openForm(entry.id, button);
+                  openForm({ kind: "edit", id: entry.id }, button);
                 }}
                 onClose={closeForm}
                 onRemoved={() => {
@@ -113,7 +134,7 @@ export function IssueEvidencePanel({
             ))}
           </div>
         ) : null}
-        {editor === "new" ? (
+        {editor?.kind === "new" ? (
           <IssueEvidenceForm issueKey={issueKey} onClose={closeForm} />
         ) : null}
       </Panel>

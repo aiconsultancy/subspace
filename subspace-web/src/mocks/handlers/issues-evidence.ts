@@ -1,8 +1,10 @@
 /** Issue evidence and its screenshot bytes, scoped separately from issue files. */
 import { HttpResponse, http } from "msw";
 
+import { issueEvidenceFieldNames } from "@/integrations/issues/evidence-fields.ts";
 import {
   checkAttachment,
+  evidenceScreenshotPolicy,
   maxIssueEvidenceImages,
 } from "@/lib/files/attachment-rules.ts";
 import { mockRoute, pageResponse, problem } from "@/mocks/http.ts";
@@ -47,19 +49,12 @@ function imageMissing() {
   return problem(404, "Evidence screenshot not found.");
 }
 
-async function saveEntry(
-  request: Request,
+function saveEntry(
+  body: Record<string, unknown> | null,
   issue: IssueRecord,
-  evidenceId?: string,
+  entry?: IssueEvidence,
 ) {
-  const body = await objectBody(request);
-
   if (!body) return problem(400, "Send a JSON object.");
-
-  const entry =
-    evidenceId === undefined ? undefined : entryOn(issue, evidenceId);
-
-  if (evidenceId !== undefined && entry === undefined) return entryMissing();
 
   const refusal = writeRefusal(issue, entry);
 
@@ -70,17 +65,19 @@ async function saveEntry(
 
     if (stale) return stale;
 
-    if (
-      !["title", "note", "pullRequestUrl", "commitSha"].some(
-        (key) => key in body,
-      )
-    )
+    if (!issueEvidenceFieldNames.some((key) => key in body))
       return problem(400, "Supply a field to change.");
   }
 
   const fields = issueEvidenceFields(body, entry);
 
   if (fields instanceof Response) return fields;
+
+  if (
+    entry &&
+    issueEvidenceFieldNames.every((field) => entry[field] === fields[field])
+  )
+    return HttpResponse.json(evidenceDto(issue, entry));
 
   const now = new Date().toISOString();
   const person = evidenceAuthor();
@@ -108,15 +105,6 @@ async function saveEntry(
         canEdit: true,
       };
 
-  if (
-    entry &&
-    entry.title === fields.title &&
-    entry.note === fields.note &&
-    entry.pullRequestUrl === fields.pullRequestUrl &&
-    entry.commitSha === fields.commitSha
-  )
-    return HttpResponse.json(evidenceDto(issue, entry));
-
   entries.set(saved.id, saved);
   recordChange(issue, saved, entry ? "evidence.edited" : "evidence.added");
 
@@ -136,7 +124,7 @@ async function uploadImage(
   if (file === undefined || file === null || typeof file === "string")
     return problem(400, "Choose a file to upload.");
 
-  const checked = checkAttachment(file, { imagesOnly: true });
+  const checked = checkAttachment(file, evidenceScreenshotPolicy);
 
   if (!checked.accepted || checked.type !== file.type)
     return problem(400, "This file type or size is not supported.");
@@ -193,20 +181,20 @@ export const handlers = [
   http.post(
     listPath,
     mockRoute(async ({ params, request }) => {
+      const body = await objectBody(request);
       const issue = findIssue(String(params["reference"]));
 
-      return issue ? saveEntry(request, issue) : issueMissing();
+      return issue ? saveEntry(body, issue) : issueMissing();
     }),
   ),
   http.patch(
     entryPath,
     mockRoute(async ({ params, request }) => {
+      const body = await objectBody(request);
       const issue = findIssue(String(params["reference"]));
       const entry = issue && entryOn(issue, String(params["evidenceId"]));
 
-      return issue && entry
-        ? saveEntry(request, issue, entry.id)
-        : entryMissing();
+      return issue && entry ? saveEntry(body, issue, entry) : entryMissing();
     }),
   ),
   http.post(
@@ -243,13 +231,10 @@ export const handlers = [
     imagesPath,
     mockRoute(async ({ params, request }) => {
       const issue = findIssue(String(params["reference"]));
-      const entry = issue && entryOn(issue, String(params["evidenceId"]));
 
-      if (!issue || !entry) return entryMissing();
-
-      return (
-        writeRefusal(issue, entry) ?? uploadImage(issue, entry.id, request)
-      );
+      return issue
+        ? uploadImage(issue, String(params["evidenceId"]), request)
+        : entryMissing();
     }),
   ),
   http.get(

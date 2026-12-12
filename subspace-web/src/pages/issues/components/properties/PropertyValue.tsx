@@ -6,13 +6,13 @@ import { LinkValue } from "./LinkValue.tsx";
 import { ListValue } from "./ListValue.tsx";
 import { RecordedValue } from "./RecordedValue.tsx";
 
-import type { RowId } from "./property-rows.ts";
+import type { Row } from "./property-rows.ts";
 import type { PropertyChoices } from "./use-property-choices.ts";
 import type { IssueDetail } from "@/integrations/issues/types.ts";
 import type { Project } from "@/integrations/projects/types.ts";
 
 export interface PropertyValueProps {
-  readonly row: RowId;
+  readonly row: Row;
   readonly issue: IssueDetail;
   readonly project: Project | undefined;
   readonly milestones: PropertyChoices["milestones"];
@@ -33,12 +33,12 @@ export function PropertyValue({
   project,
   milestones,
 }: PropertyValueProps) {
-  switch (row) {
+  switch (row.id) {
     case "state":
     case "priority":
     case "owner":
     case "assignee": {
-      return <ChipValue row={row} issue={issue} />;
+      return <ChipValue row={row.id} issue={issue} />;
     }
 
     case "readyForAgents": {
@@ -67,16 +67,32 @@ export function PropertyValue({
 
     case "project":
     case "parent": {
-      return <LinkValue row={row} issue={issue} project={project} />;
+      return <LinkValue row={row.id} issue={issue} project={project} />;
+    }
+
+    case "evidence": {
+      const { count, link } = row;
+      const text = `${count} ${count === 1 ? "item" : "items"}`;
+
+      return link ? (
+        <a
+          href="#issue-evidence"
+          className="text-primary underline focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
+        >
+          {text}
+        </a>
+      ) : (
+        text
+      );
     }
 
     case "labels":
     case "milestone": {
-      return <ListValue row={row} issue={issue} milestones={milestones} />;
+      return <ListValue row={row.id} issue={issue} milestones={milestones} />;
     }
 
     default: {
-      return <RecordedValue row={row} issue={issue} />;
+      return <RecordedValue row={row.id} issue={issue} />;
     }
   }
 }

@@ -83,12 +83,22 @@ export function useRemoveIssueEvidence(key: string, evidenceId: string) {
   const { api, queryClient } = useServices();
 
   return useMutation({
-    mutationFn: async (
-      removal: { readonly version: number } | { readonly mediaId: string },
-    ) =>
-      "version" in removal
-        ? removeIssueEvidence(api, key, evidenceId, removal.version)
-        : removeIssueEvidenceImage(api, key, evidenceId, removal.mediaId),
+    mutationFn: async (version: number) =>
+      removeIssueEvidence(api, key, evidenceId, version),
+    onSuccess: async () => refreshIssueEvidence(queryClient, key),
+    onError: async (error) => {
+      if (isApiError(error, "versionConflict"))
+        await refreshIssueEvidence(queryClient, key);
+    },
+  });
+}
+
+export function useRemoveIssueEvidenceImage(key: string, evidenceId: string) {
+  const { api, queryClient } = useServices();
+
+  return useMutation({
+    mutationFn: async (mediaId: string) =>
+      removeIssueEvidenceImage(api, key, evidenceId, mediaId),
     onSuccess: async () => refreshIssueEvidence(queryClient, key),
     onError: async (error) => {
       if (isApiError(error, "versionConflict"))

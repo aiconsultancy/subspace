@@ -11,13 +11,18 @@ import { useSyncExternalStore } from "react";
 import { useServices } from "@/app/services-context.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 
-import { uploadIssueFile } from "./api.ts";
+import { uploadAttachment, uploadIssueEvidenceImage } from "./api.ts";
 import { issueKeys } from "./keys.ts";
 import { refreshIssueEvidence } from "./mutations.ts";
 
-import type { IssueUploadTarget } from "./types.ts";
+import type {
+  Attachment,
+  IssueEvidenceImage,
+  IssueUploadTarget,
+} from "./types.ts";
 import type { Services } from "@/app/services.ts";
 import type { ApiError, ApiErrorKind } from "@/lib/api/errors.ts";
+import type { UploadProgress } from "@/lib/api/progress-fetch.ts";
 import type { CheckedFile } from "@/lib/files/attachment-rules.ts";
 
 export type IssueUpload = {
@@ -58,6 +63,35 @@ export interface IssueUploads {
 interface QueuedFile {
   readonly target: IssueUploadTarget;
   readonly file: CheckedFile;
+}
+
+interface UploadDestination {
+  readonly upload: (
+    file: CheckedFile,
+    progress: UploadProgress,
+  ) => Promise<Attachment | IssueEvidenceImage>;
+  readonly refresh: () => Promise<void>;
+}
+
+function uploadDestination(
+  { api, queryClient }: Services,
+  target: IssueUploadTarget,
+): UploadDestination {
+  const { key } = target;
+
+  if (target.kind === "evidence")
+    return {
+      upload: async (file, progress) =>
+        uploadIssueEvidenceImage(api, key, target.evidenceId, file, progress),
+      refresh: async () => refreshIssueEvidence(queryClient, key),
+    };
+
+  return {
+    upload: async (file, progress) =>
+      uploadAttachment(api, key, file, progress),
+    refresh: async () =>
+      queryClient.invalidateQueries({ queryKey: issueKeys.attachments(key) }),
+  };
 }
 
 let lastId = 0;
@@ -133,20 +167,17 @@ function createIssueUploads(services: Services) {
     if (!files.has(id)) return;
 
     const key = targetKey(target);
+    const destination = uploadDestination(services, target);
 
     try {
-      await uploadIssueFile(services.api, target, file, (sent, total) => {
+      await destination.upload(file, (sent, total) => {
         replace(key, id, sending(file, id, Math.round((sent / total) * 100)));
       });
 
       if (!files.has(id)) return;
 
       // The file leaves the list once it appears at its destination.
-      await (target.kind === "evidence"
-        ? refreshIssueEvidence(services.queryClient, target.key)
-        : services.queryClient.invalidateQueries({
-            queryKey: issueKeys.attachments(target.key),
-          }));
+      await destination.refresh();
 
       dismiss(key, id);
     } catch (error_) {

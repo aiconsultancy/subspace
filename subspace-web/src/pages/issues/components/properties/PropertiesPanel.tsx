@@ -1,5 +1,5 @@
 import { panelClass } from "@/components/patterns/classes.ts";
-import { Fragment, useEffect } from "react";
+import { useEffect } from "react";
 
 import { editableFields } from "@/pages/issues/properties.ts";
 
@@ -70,34 +70,16 @@ export function PropertiesPanel({
         </output>
       )}
       <dl className="flex flex-col text-[13px]">
-        {rowsFor(issue, editable).map((row) => (
-          <Fragment key={row}>
-            <PropertyRow
-              row={row}
-              issue={issue}
-              project={project}
-              editable={editable}
-              editor={editor}
-              choices={choices}
-            />
-            {row === "parent" && evidenceCount !== undefined ? (
-              <div className="grid grid-cols-[110px_minmax(0,1fr)] items-start gap-2 rounded-md px-1.5 py-1">
-                <dt className="pt-1 text-muted-foreground">Evidence</dt>
-                <dd className="min-h-7 pt-1">
-                  {evidenceCount === 0 && !canEdit ? (
-                    "0 items"
-                  ) : (
-                    <a
-                      href="#issue-evidence"
-                      className="text-primary underline focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
-                    >
-                      {`${evidenceCount} ${evidenceCount === 1 ? "item" : "items"}`}
-                    </a>
-                  )}
-                </dd>
-              </div>
-            ) : null}
-          </Fragment>
+        {rowsFor(issue, editable, evidenceCount, canEdit).map((row) => (
+          <PropertyRow
+            key={row.id}
+            row={row}
+            issue={issue}
+            project={project}
+            editable={editable}
+            editor={editor}
+            choices={choices}
+          />
         ))}
       </dl>
       <FollowBlock issue={issue} onNotice={onNotice} />

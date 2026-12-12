@@ -2,13 +2,10 @@ import { cn } from "cn";
 import { useRef } from "react";
 
 import { Button } from "@/components/ui/button.tsx";
-import {
-  attachmentKinds,
-  maxAttachmentBytes,
-} from "@/lib/files/attachment-rules.ts";
+import { attachmentPolicy } from "@/lib/files/attachment-rules.ts";
 import { formatFileSize } from "@/lib/files/file-kind.ts";
 
-const defaultHint = `Or drop files here, or paste a screenshot. Up to ${formatFileSize(maxAttachmentBytes)} each: ${attachmentKinds}.`;
+const defaultHint = `Or drop files here, or paste a screenshot. Up to ${formatFileSize(attachmentPolicy.maxBytes)} each: ${attachmentPolicy.kindsLabel}.`;
 
 export interface AttachmentDropZoneProps {
   /** A file is being dragged over the area that takes it. */

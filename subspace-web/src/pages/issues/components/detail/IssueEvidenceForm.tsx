@@ -4,6 +4,7 @@ import { describedBy, invalidWith } from "@/components/patterns/field-aria.ts";
 import { FormField } from "@/components/patterns/FormField.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { Input, Textarea } from "@/components/ui/input.tsx";
+import { issueEvidenceFieldLimits } from "@/integrations/issues/evidence-fields.ts";
 import { AttachmentDropZone } from "@/pages/issues/components/files/AttachmentDropZone.tsx";
 import { UploadList } from "@/pages/issues/components/files/UploadList.tsx";
 
@@ -13,27 +14,18 @@ import {
   useIssueEvidenceEditor,
 } from "./use-issue-evidence-editor.ts";
 
-import type { IssueEvidence } from "@/integrations/issues/types.ts";
-import type { IssueEvidenceField } from "./use-issue-evidence-editor.ts";
-
-interface IssueEvidenceFormProps {
-  readonly issueKey: string;
-  readonly entry?: IssueEvidence;
-  readonly onClose: () => void;
-}
+import type { IssueEvidenceField } from "@/integrations/issues/evidence-fields.ts";
+import type { IssueEvidenceDraftProps } from "./use-issue-evidence-editor.ts";
 
 /** Creates or edits an entry, then sends its staged screenshots. */
-export function IssueEvidenceForm({
-  issueKey,
-  entry,
-  onClose,
-}: IssueEvidenceFormProps) {
+export function IssueEvidenceForm(props: IssueEvidenceDraftProps) {
+  const { issueKey, entry, onClose } = props;
   const id = useId();
   const form = useRef<HTMLFormElement>(null);
   const titleInput = useRef<HTMLInputElement>(null);
 
   const { errors, valueOf, change, submit, pending, files, problem } =
-    useIssueEvidenceEditor(issueKey, entry, form, onClose);
+    useIssueEvidenceEditor(props, form);
 
   const heading = entry === undefined ? "Add evidence" : "Edit evidence";
 
@@ -77,7 +69,7 @@ export function IssueEvidenceForm({
             ref={titleInput}
             id={fieldId("title")}
             required
-            maxLength={200}
+            maxLength={issueEvidenceFieldLimits.title}
             value={valueOf("title")}
             aria-invalid={invalidWith(errors.title)}
             aria-describedby={errorDescription("title")}
@@ -90,7 +82,7 @@ export function IssueEvidenceForm({
           <Textarea
             id={fieldId("note")}
             rows={3}
-            maxLength={10_000}
+            maxLength={issueEvidenceFieldLimits.note}
             placeholder="How you checked it, or paste the output. Markdown."
             value={valueOf("note")}
             aria-invalid={invalidWith(errors.note)}
@@ -130,7 +122,7 @@ export function IssueEvidenceForm({
             <Input
               id={fieldId("commitSha")}
               className="font-mono"
-              maxLength={64}
+              maxLength={issueEvidenceFieldLimits.commitSha}
               value={valueOf("commitSha")}
               aria-invalid={invalidWith(errors.commitSha)}
               aria-describedby={errorDescription("commitSha")}

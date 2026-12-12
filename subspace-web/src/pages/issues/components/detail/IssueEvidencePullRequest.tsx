@@ -3,6 +3,7 @@ import { useState } from "react";
 import { describedBy, invalidWith } from "@/components/patterns/field-aria.ts";
 import { FormField } from "@/components/patterns/FormField.tsx";
 import { Input, NativeSelect } from "@/components/ui/input.tsx";
+import { issueEvidenceFieldLimits } from "@/integrations/issues/evidence-fields.ts";
 import { useIssuePullRequests } from "@/integrations/issues/queries.ts";
 
 const customUrl = "custom";
@@ -57,7 +58,7 @@ export function IssueEvidencePullRequest({
             id={urlId}
             type="url"
             value={value}
-            maxLength={2048}
+            maxLength={issueEvidenceFieldLimits.pullRequestUrl}
             placeholder="https://"
             aria-invalid={invalidWith(error)}
             aria-describedby={describedBy(error && `${urlId}-error`)}

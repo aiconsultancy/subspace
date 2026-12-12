@@ -8,7 +8,10 @@ import { nextUploadId } from "@/integrations/issues/uploads.ts";
 import { checkAttachment } from "@/lib/files/attachment-rules.ts";
 
 import type { IssueUpload } from "@/integrations/issues/uploads.ts";
-import type { CheckedFile } from "@/lib/files/attachment-rules.ts";
+import type {
+  CheckedFile,
+  UploadPolicy,
+} from "@/lib/files/attachment-rules.ts";
 
 interface Named {
   readonly id: number;
@@ -28,17 +31,17 @@ export type UploadEntry =
 export function chooseFile(
   file: File,
   {
-    imagesOnly = false,
+    policy,
     limitProblem,
   }: {
-    readonly imagesOnly?: boolean;
+    readonly policy?: UploadPolicy;
     readonly limitProblem?: string | undefined;
   } = {},
 ): {
   readonly entry: UploadEntry;
   readonly checked: CheckedFile | null;
 } {
-  const check = checkAttachment(file, { imagesOnly });
+  const check = checkAttachment(file, policy);
   const named = { id: nextUploadId(), name: file.name, size: file.size };
 
   const result =

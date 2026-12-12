@@ -3,20 +3,21 @@ import { useAttachments } from "@/integrations/issues/queries.ts";
 
 import { AttachmentDropZone } from "@/pages/issues/components/files/AttachmentDropZone.tsx";
 import { UploadList } from "@/pages/issues/components/files/UploadList.tsx";
-import { useFileDrop } from "@/pages/issues/components/files/use-file-drop.ts";
-import { useAttachmentUploads } from "@/pages/issues/components/files/use-issue-uploads.ts";
-import { usePastedFiles } from "@/pages/issues/components/files/use-pasted-files.ts";
+import { useAttachmentUploads } from "@/pages/issues/components/files/use-target-uploads.ts";
 
 import { AttachmentTiles } from "./AttachmentTiles.tsx";
 import { RemovedAttachments } from "./RemovedAttachments.tsx";
 import { useAttachmentRemoval } from "./use-attachment-removal.ts";
 
+import type { ReactNode } from "react";
+
 export interface AttachmentsPanelProps {
   readonly issueKey: string;
   /** The person may add and remove files. */
   readonly canEdit: boolean;
+  /** Whether this panel owns file pastes on the page. */
   readonly pasteEnabled?: boolean;
-  readonly showEvidence: boolean;
+  readonly note?: ReactNode;
 }
 
 /**
@@ -29,15 +30,18 @@ export function AttachmentsPanel({
   issueKey,
   canEdit,
   pasteEnabled = true,
-  showEvidence,
+  note,
 }: AttachmentsPanelProps) {
   const attachments = useAttachments(issueKey, true);
-  const uploads = useAttachmentUploads(issueKey);
-  const removal = useAttachmentRemoval(issueKey);
-  const drop = useFileDrop(canEdit, uploads.handleFiles);
-  const items = attachments.data ?? [];
 
-  usePastedFiles(canEdit && pasteEnabled, uploads.handleFiles);
+  const { drop, ...uploads } = useAttachmentUploads(
+    issueKey,
+    canEdit,
+    pasteEnabled,
+  );
+
+  const removal = useAttachmentRemoval(issueKey);
+  const items = attachments.data ?? [];
 
   if (items.length === 0 && !canEdit) return null;
 
@@ -54,13 +58,13 @@ export function AttachmentsPanel({
         onDragLeave={drop.handleDragLeave}
         onDrop={drop.handleDrop}
       >
-        {items.length > 0 || showEvidence ? (
+        {items.length > 0 || (note !== undefined && note !== null) ? (
           <div className="flex flex-wrap items-center gap-x-3.5 gap-y-2.5">
             {items.length > 0 ? (
               <div
                 className={
-                  showEvidence && items.length === 1
-                    ? "w-[176px] max-w-full"
+                  items.length === 1
+                    ? "w-[176px] max-w-full only:w-full"
                     : "w-full"
                 }
               >
@@ -72,11 +76,7 @@ export function AttachmentsPanel({
                 />
               </div>
             ) : null}
-            {showEvidence ? (
-              <p className="text-[13px] text-muted-foreground">
-                Working files stay here. Evidence is kept apart, above.
-              </p>
-            ) : null}
+            {note}
           </div>
         ) : null}
         {canEdit ? (

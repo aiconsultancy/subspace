@@ -1,5 +1,5 @@
 import { DateText } from "@/components/patterns/DateText.tsx";
-import { issueEvidencePullRequestUrl } from "@/lib/issue-evidence-fields.ts";
+import { issueEvidencePullRequestUrl } from "@/integrations/issues/evidence-fields.ts";
 
 import type { IssueEvidence } from "@/integrations/issues/types.ts";
 

@@ -1,7 +1,7 @@
 import { FileTiles } from "@/components/content/index.ts";
 import { Button } from "@/components/ui/button.tsx";
 import { UploadList } from "@/pages/issues/components/files/UploadList.tsx";
-import { useIssueUploads } from "@/pages/issues/components/files/use-issue-uploads.ts";
+import { useTargetUploads } from "@/pages/issues/components/files/use-target-uploads.ts";
 
 import type { IssueEvidence } from "@/integrations/issues/types.ts";
 
@@ -21,7 +21,7 @@ export function IssueEvidenceGallery({
   busy,
   onRemoveImage,
 }: IssueEvidenceGalleryProps) {
-  const uploads = useIssueUploads({
+  const uploads = useTargetUploads({
     key: issueKey,
     kind: "evidence",
     evidenceId: entry.id,

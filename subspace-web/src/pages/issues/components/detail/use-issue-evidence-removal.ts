@@ -1,6 +1,9 @@
 import { useState } from "react";
 
-import { useRemoveIssueEvidence } from "@/integrations/issues/mutations.ts";
+import {
+  useRemoveIssueEvidence,
+  useRemoveIssueEvidenceImage,
+} from "@/integrations/issues/mutations.ts";
 import { useIssueUploads } from "@/integrations/issues/uploads.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 import { writeProblem } from "@/lib/api/messages.ts";
@@ -18,21 +21,15 @@ export function useIssueEvidenceRemoval(
   } as const;
 
   const queue = useIssueUploads();
-  const remove = useRemoveIssueEvidence(issueKey, evidenceId);
+  const entry = useRemoveIssueEvidence(issueKey, evidenceId);
+  const image = useRemoveIssueEvidenceImage(issueKey, evidenceId);
   const [problem, setProblem] = useState<string | null>(null);
 
-  async function removeEvidence(
-    removal: { readonly version: number } | { readonly mediaId: string },
-  ) {
+  async function remove(write: () => Promise<unknown>) {
     setProblem(null);
 
     try {
-      await remove.mutateAsync(removal);
-
-      if ("version" in removal) {
-        queue.clearTarget(target);
-        onRemoved();
-      }
+      await write();
     } catch (error) {
       const failure = toApiError(error);
 
@@ -44,5 +41,16 @@ export function useIssueEvidenceRemoval(
     }
   }
 
-  return { busy: remove.isPending, problem, removeEvidence };
+  return {
+    busy: entry.isPending || image.isPending,
+    problem,
+    removeEntry: async (version: number) =>
+      remove(async () => {
+        await entry.mutateAsync(version);
+        queue.clearTarget(target);
+        onRemoved();
+      }),
+    removeImage: async (mediaId: string) =>
+      remove(async () => image.mutateAsync(mediaId)),
+  };
 }

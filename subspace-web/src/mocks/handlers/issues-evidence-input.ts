@@ -1,7 +1,4 @@
-import {
-  issueEvidenceCommitPattern,
-  issueEvidencePullRequestUrl,
-} from "@/lib/issue-evidence-fields.ts";
+import { issueEvidenceFieldRules } from "@/integrations/issues/evidence-fields.ts";
 import { isRecord } from "@/lib/is-record.ts";
 import { problem } from "@/mocks/http.ts";
 
@@ -51,32 +48,20 @@ export function issueEvidenceFields(
 
   const errors: Record<string, string[]> = {};
 
-  if (
-    typeof title !== "string" ||
-    !title.trim() ||
-    title.trim().length > 200 ||
-    /[\r\n]/u.test(title.trim())
-  )
+  const rules = issueEvidenceFieldRules;
+
+  if (!rules.title.accepts(title))
     return problem(400, "Check the highlighted fields.", {
-      errors: { title: ["Enter a one-line title of up to 200 characters."] },
+      errors: { title: [rules.title.message] },
     });
 
-  if (note !== null && (typeof note !== "string" || note.length > 10_000))
-    errors["note"] = ["Keep the note to 10,000 characters or fewer."];
+  if (!rules.note.accepts(note)) errors["note"] = [rules.note.message];
 
-  if (
-    pull !== null &&
-    (typeof pull !== "string" ||
-      pull.length > 2048 ||
-      issueEvidencePullRequestUrl(pull) === null)
-  )
-    errors["pullRequestUrl"] = ["Enter an HTTPS pull request URL."];
+  if (!rules.pullRequestUrl.accepts(pull))
+    errors["pullRequestUrl"] = [rules.pullRequestUrl.message];
 
-  if (
-    commit !== null &&
-    (typeof commit !== "string" || !issueEvidenceCommitPattern.test(commit))
-  )
-    errors["commitSha"] = ["Enter 7 to 64 hexadecimal characters."];
+  if (!rules.commitSha.accepts(commit))
+    errors["commitSha"] = [rules.commitSha.message];
 
   if (Object.keys(errors).length > 0)
     return problem(400, "Check the highlighted fields.", { errors });

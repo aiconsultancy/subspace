@@ -7,8 +7,8 @@
 import { HttpResponse, http } from "msw";
 
 import {
+  attachmentPolicy,
   attachmentType,
-  maxAttachmentBytes,
 } from "@/lib/files/attachment-rules.ts";
 import {
   sampleAttachment,
@@ -157,7 +157,7 @@ function writeRefusal(issue: IssueRecord, whenArchived: string) {
 function attachmentFrom(file: File, bytes: Uint8Array): Attachment | Response {
   const type = attachmentType(file.name);
 
-  if (type === undefined || file.size > maxAttachmentBytes)
+  if (type === undefined || file.size > attachmentPolicy.maxBytes)
     return problem(400, "This file type or size is not supported.");
 
   if (file.type !== type || bytes.length === 0)

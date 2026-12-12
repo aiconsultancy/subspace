@@ -268,6 +268,25 @@ describe("files on a new issue", () => {
     ).toHaveTextContent(/screenshot-\d{4}-\d{2}-\d{2}-\d{6}\.png/u);
   });
 
+  it("takes a paste sent to the document while a drawer button has focus", async () => {
+    const { drawer } = await openDrawer();
+    const form = within(drawer);
+    const addFiles = form.getByRole("button", { name: "Add files" });
+
+    addFiles.focus();
+    expect(addFiles).toHaveFocus();
+
+    fireEvent.paste(document, {
+      clipboardData: {
+        files: [file("dialog-paste.png", "image/png")],
+        types: ["Files"],
+      },
+    });
+    expect(form.getByRole("list", { name: "Files to add" })).toHaveTextContent(
+      "dialog-paste.png",
+    );
+  });
+
   it("does not create the issue when Add files or Remove is pressed", async () => {
     const creates = countCreates();
     const { user, drawer } = await openDrawer();

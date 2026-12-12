@@ -1,56 +1,56 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 
+import {
+  issueEvidenceFieldNames,
+  issueEvidenceFieldRules,
+} from "@/integrations/issues/evidence-fields.ts";
 import { useSaveIssueEvidence } from "@/integrations/issues/mutations.ts";
 import { useIssueUploadList } from "@/integrations/issues/uploads.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 import { splitFieldErrors, writeProblem } from "@/lib/api/messages.ts";
 import {
-  issueEvidenceImageKinds,
-  maxIssueEvidenceImageBytes,
+  evidenceScreenshotPolicy,
   maxIssueEvidenceImages,
 } from "@/lib/files/attachment-rules.ts";
-import {
-  issueEvidenceCommitPattern,
-  issueEvidencePullRequestUrl,
-} from "@/lib/issue-evidence-fields.ts";
+import { formatFileSize } from "@/lib/files/file-kind.ts";
 import { usePendingIssueFiles } from "@/pages/issues/components/files/use-pending-issue-files.ts";
 
+import type { IssueEvidenceField } from "@/integrations/issues/evidence-fields.ts";
 import type {
   EditIssueEvidence,
   IssueEvidence,
 } from "@/integrations/issues/types.ts";
 import type { RefObject } from "react";
 
-const issueEvidenceFields = [
-  "title",
-  "note",
-  "pullRequestUrl",
-  "commitSha",
-] as const;
-
-export type IssueEvidenceField = (typeof issueEvidenceFields)[number];
-
 const fieldMap = Object.fromEntries(
-  issueEvidenceFields.map((field) => [field, field] as const),
+  issueEvidenceFieldNames.map((field) => [field, field] as const),
 );
 
 type FieldMessages = Partial<Record<IssueEvidenceField, string | undefined>>;
 
-export const screenshotHint = `Or drop images here, or paste a screenshot. ${issueEvidenceImageKinds}, up to ${maxIssueEvidenceImageBytes / (1024 * 1024)} MB each.`;
+const screenshotSize = formatFileSize(
+  evidenceScreenshotPolicy.maxBytes,
+).replace(".0 MB", " MB");
+
+export const screenshotHint = `Or drop images here, or paste a screenshot. ${evidenceScreenshotPolicy.kindsLabel}, up to ${screenshotSize} each.`;
+
+export interface IssueEvidenceDraftProps {
+  readonly issueKey: string;
+  readonly entry?: IssueEvidence;
+  readonly onClose: () => void;
+}
 
 /** Holds an evidence draft and keeps it through a failed write. */
 export function useIssueEvidenceEditor(
-  issueKey: string,
-  entry: IssueEvidence | undefined,
+  { issueKey, entry, onClose }: IssueEvidenceDraftProps,
   form: RefObject<HTMLFormElement | null>,
-  onClose: () => void,
 ) {
-  const [editor, setEditor] = useState<{
-    readonly base: IssueEvidence | undefined;
-    readonly draft: Partial<Record<IssueEvidenceField, string>>;
-  }>({ base: entry, draft: {} });
+  const base = useRef(entry);
 
-  const { base, draft } = editor;
+  const [draft, setDraft] = useState<
+    Partial<Record<IssueEvidenceField, string>>
+  >({});
+
   const [conflictVersion, setConflictVersion] = useState<number | null>(null);
   const [errors, setErrors] = useState<FieldMessages>({});
   const [problem, setProblem] = useState<string | null>(null);
@@ -64,7 +64,7 @@ export function useIssueEvidenceEditor(
 
   const files = usePendingIssueFiles(!save.isPending, {
     scope: "page",
-    imagesOnly: true,
+    policy: evidenceScreenshotPolicy,
     filesInFields: form,
     limit: {
       spaces:
@@ -75,15 +75,14 @@ export function useIssueEvidenceEditor(
 
   function valueOf(field: IssueEvidenceField) {
     return (
-      draft[field] ?? (conflictVersion === null ? base : entry)?.[field] ?? ""
+      draft[field] ??
+      (conflictVersion === null ? base.current : entry)?.[field] ??
+      ""
     );
   }
 
   function change(field: IssueEvidenceField, value: string) {
-    setEditor((previous) => ({
-      ...previous,
-      draft: { ...previous.draft, [field]: value },
-    }));
+    setDraft((previous) => ({ ...previous, [field]: value }));
     setErrors((previous) => ({ ...previous, [field]: undefined }));
   }
 
@@ -100,14 +99,11 @@ export function useIssueEvidenceEditor(
     if (note === null && files.accepted.length === 0 && !entry?.media.length)
       invalid.note = "Add a note or at least one screenshot.";
 
-    if (
-      pullRequestUrl !== null &&
-      issueEvidencePullRequestUrl(pullRequestUrl) === null
-    )
-      invalid.pullRequestUrl = "Enter an HTTPS pull request URL.";
+    if (!issueEvidenceFieldRules.pullRequestUrl.accepts(pullRequestUrl))
+      invalid.pullRequestUrl = issueEvidenceFieldRules.pullRequestUrl.message;
 
-    if (commitSha !== null && !issueEvidenceCommitPattern.test(commitSha))
-      invalid.commitSha = "Enter 7 to 64 hexadecimal characters.";
+    if (!issueEvidenceFieldRules.commitSha.accepts(commitSha))
+      invalid.commitSha = issueEvidenceFieldRules.commitSha.message;
 
     setErrors(invalid);
     setProblem(null);
@@ -123,10 +119,10 @@ export function useIssueEvidenceEditor(
         saved = await save.mutateAsync({ fields: body });
       } else if (Object.keys(draft).length > 0) {
         const edits: EditIssueEvidence = {
-          version: conflictVersion ?? base?.version ?? entry.version,
+          version: conflictVersion ?? base.current?.version ?? entry.version,
         };
 
-        for (const field of issueEvidenceFields)
+        for (const field of issueEvidenceFieldNames)
           if (draft[field] !== undefined) edits[field] = body[field];
 
         saved = await save.mutateAsync({

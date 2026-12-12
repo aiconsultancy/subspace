@@ -17,8 +17,8 @@ screenshots alongside the notes, pull request and commit.
 - Editors can add evidence with a title and either a note or a screenshot.
   They can select a linked pull request or paste an HTTPS URL. The form
   takes up to 12 PNG, JPEG, GIF or WebP screenshots of up to 10 MiB each.
-  An open evidence form receives pasted files and lets text paste into
-  fields as usual.
+  File pastes on the issue page intentionally go to the open evidence form,
+  or to Attachments when the form is closed. Text pastes in fields work as usual.
 - The entry saves before screenshots are sent. Upload progress and
   retryable failures appear on the saved entry. Editors can also add
   screenshots when editing a saved entry.

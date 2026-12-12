@@ -261,6 +261,32 @@ describe("adding files to an issue", () => {
       within(panel).queryByRole("button", { name: /^Remove/u }),
     ).not.toBeInTheDocument();
   });
+
+  it("adds a page paste to Attachments when the evidence editor is closed", async () => {
+    const name = "page-paste.png";
+
+    acceptUploads([attachment(name, "image/png")]);
+
+    const { user, panel } = await attachmentsOf("PLAT-4");
+
+    const evidence = within(
+      await screen.findByRole("region", { name: /^Evidence\s*0$/u }),
+    );
+
+    fireEvent.paste(document.body, {
+      clipboardData: { files: [file(name, "image/png")], types: ["Files"] },
+    });
+
+    await expect(
+      within(panel).findByRole("button", { name: /^page-paste\.png/u }),
+    ).resolves.toBeVisible();
+    expect(evidence.getByText("No evidence yet.")).toBeVisible();
+
+    await user.click(evidence.getByRole("button", { name: "Add evidence" }));
+    expect(
+      evidence.queryByRole("list", { name: "Screenshots to add" }),
+    ).not.toBeInTheDocument();
+  });
 });
 
 describe("removing files from an issue", () => {

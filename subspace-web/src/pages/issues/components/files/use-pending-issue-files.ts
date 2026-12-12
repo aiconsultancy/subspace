@@ -1,16 +1,21 @@
 import { useState } from "react";
 
+import { attachmentPolicy } from "@/lib/files/attachment-rules.ts";
+
 import { chooseFile } from "./upload-entry.ts";
 import { useFileDrop } from "./use-file-drop.ts";
 import { usePastedFiles } from "./use-pasted-files.ts";
 
-import type { CheckedFile } from "@/lib/files/attachment-rules.ts";
+import type {
+  CheckedFile,
+  UploadPolicy,
+} from "@/lib/files/attachment-rules.ts";
 import type { PasteScope } from "./use-pasted-files.ts";
 import type { RefObject } from "react";
 
 interface PendingIssueFilesOptions {
   readonly scope: PasteScope;
-  readonly imagesOnly?: boolean;
+  readonly policy?: UploadPolicy;
   readonly filesInFields?: RefObject<HTMLElement | null>;
   readonly limit?: { readonly spaces: number; readonly message: string };
 }
@@ -22,7 +27,12 @@ interface PendingIssueFilesOptions {
  */
 export function usePendingIssueFiles(
   enabled: boolean,
-  { scope, imagesOnly = false, filesInFields, limit }: PendingIssueFilesOptions,
+  {
+    scope,
+    policy = attachmentPolicy,
+    filesInFields,
+    limit,
+  }: PendingIssueFilesOptions,
 ) {
   const [chosen, setChosen] = useState<
     readonly ReturnType<typeof chooseFile>[]
@@ -40,7 +50,7 @@ export function usePendingIssueFiles(
 
       const additions = files.map((file) => {
         const entered = chooseFile(file, {
-          imagesOnly,
+          policy,
           limitProblem: spaces <= 0 ? limit?.message : undefined,
         });
 

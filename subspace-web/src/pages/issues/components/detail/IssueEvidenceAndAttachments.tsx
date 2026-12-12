@@ -1,64 +1,66 @@
-import { useState } from "react";
-
-import { useIssueEvidence } from "@/integrations/issues/queries.ts";
-import { isApiError, toApiError, unlessGone } from "@/lib/api/errors.ts";
+import { useEffect, useState } from "react";
 
 import { AttachmentsPanel } from "./AttachmentsPanel.tsx";
 import { IssueEvidencePanel } from "./IssueEvidencePanel.tsx";
 
+import type { IssueEvidenceEditor } from "./IssueEvidencePanel.tsx";
+import type { IssueEvidenceState } from "./use-issue-evidence-state.ts";
+
 interface IssueEvidenceAndAttachmentsProps {
   readonly issueKey: string;
   readonly canEdit: boolean;
+  readonly evidence: IssueEvidenceState;
 }
 
 /** Evidence and attachments share the issue's page-level paste target. */
 export function IssueEvidenceAndAttachments({
   issueKey,
   canEdit,
+  evidence,
 }: IssueEvidenceAndAttachmentsProps) {
-  const [editor, setEditor] = useState<string | null>(null);
-  const evidenceQuery = useIssueEvidence(issueKey);
-  const evidence = unlessGone(evidenceQuery.data, evidenceQuery.error);
+  const [editor, setEditor] = useState<IssueEvidenceEditor | null>(null);
 
-  const showEvidence =
-    !isApiError(evidenceQuery.error, "notFound") &&
-    (evidence === undefined || canEdit || evidence.length > 0);
+  const panelVisible =
+    evidence.status !== "unsupported" &&
+    (evidence.status !== "ready" || canEdit || evidence.entries.length > 0);
 
   const editorAvailable =
+    editor !== null &&
     canEdit &&
-    evidence !== undefined &&
-    (editor === "new" ||
-      evidence.some(
-        ({ id, canEdit: canChange }) => canChange && id === editor,
+    evidence.status === "ready" &&
+    (editor.kind === "new" ||
+      evidence.entries.some(
+        ({ id, canEdit: canChange }) => canChange && id === editor.id,
       ));
 
-  if (editor !== null && !editorAvailable) setEditor(null);
+  useEffect(() => {
+    // Discard the selection so a later permission change cannot reopen it.
+    // oxlint-disable-next-line react/set-state-in-effect
+    if (editor !== null && !editorAvailable) setEditor(null);
+  }, [editor, editorAvailable]);
 
   return (
     <>
-      {showEvidence ? (
+      {panelVisible ? (
         <IssueEvidencePanel
           issueKey={issueKey}
-          entries={evidence}
+          evidence={evidence}
           canEdit={canEdit}
           editor={editorAvailable ? editor : null}
           onEditorChange={setEditor}
-          refreshFailed={evidenceQuery.isRefetchError}
-          loadError={
-            evidenceQuery.error === null
-              ? null
-              : toApiError(evidenceQuery.error)
-          }
-          onRetry={() => {
-            void evidenceQuery.refetch();
-          }}
         />
       ) : null}
       <AttachmentsPanel
         issueKey={issueKey}
         canEdit={canEdit}
-        pasteEnabled={editor === null}
-        showEvidence={showEvidence}
+        pasteEnabled={!editorAvailable}
+        note={
+          panelVisible ? (
+            <p className="text-[13px] text-muted-foreground">
+              Working files stay here. Evidence is kept apart, above.
+            </p>
+          ) : null
+        }
       />
     </>
   );

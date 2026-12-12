@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  attachmentPolicy,
   attachmentType,
   checkAttachment,
-  maxAttachmentBytes,
-  maxIssueEvidenceImageBytes,
+  evidenceScreenshotPolicy,
   pastedFileName,
 } from "./attachment-rules.ts";
 
@@ -23,7 +23,9 @@ describe("attachment rules", () => {
     expect(attachmentType("notes.md")).toBe("text/markdown");
     expect(attachmentType("photo.jpeg")).toBe("image/jpeg");
     expect(
-      ["legacy.xls", "no-extension", "check.__proto__"].map(attachmentType),
+      ["legacy.xls", "no-extension", "check.__proto__"].map((name) =>
+        attachmentType(name),
+      ),
     ).toStrictEqual([undefined, undefined, undefined]);
   });
 
@@ -33,7 +35,7 @@ describe("attachment rules", () => {
       type: "application/pdf",
     });
     expect(
-      checkAttachment({ name: "big.png", size: maxAttachmentBytes }),
+      checkAttachment({ name: "big.png", size: attachmentPolicy.maxBytes }),
     ).toStrictEqual({ accepted: true, type: "image/png" });
   });
 
@@ -41,9 +43,9 @@ describe("attachment rules", () => {
     expect(refusalOf({ name: "archive.zip", size: 10 })).toMatch(
       /^Issues take images, PDF, Word, Excel/u,
     );
-    expect(refusalOf({ name: "big.png", size: maxAttachmentBytes + 1 })).toBe(
-      "This file is too big: issue files can be up to 9.5 MB.",
-    );
+    expect(
+      refusalOf({ name: "big.png", size: attachmentPolicy.maxBytes + 1 }),
+    ).toBe("This file is too big: issue files can be up to 9.5 MB.");
     expect(refusalOf({ name: "empty.txt", size: 0 })).toBe(
       "This file is empty.",
     );
@@ -64,20 +66,23 @@ describe("attachment rules", () => {
     ] as const) {
       expect(
         checkAttachment(
-          { name, size: maxIssueEvidenceImageBytes },
-          { imagesOnly: true },
+          { name, size: evidenceScreenshotPolicy.maxBytes },
+          evidenceScreenshotPolicy,
         ),
       ).toStrictEqual({ accepted: true, type });
     }
 
     expect(
       checkAttachment(
-        { name: "check.png", size: maxIssueEvidenceImageBytes + 1 },
-        { imagesOnly: true },
+        { name: "check.png", size: evidenceScreenshotPolicy.maxBytes + 1 },
+        evidenceScreenshotPolicy,
       ),
     ).toMatchObject({ accepted: false });
     expect(
-      checkAttachment({ name: "check.pdf", size: 10 }, { imagesOnly: true }),
+      checkAttachment(
+        { name: "check.pdf", size: 10 },
+        evidenceScreenshotPolicy,
+      ),
     ).toMatchObject({ accepted: false });
   });
 

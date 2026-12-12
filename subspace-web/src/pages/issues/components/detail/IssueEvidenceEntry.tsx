@@ -38,7 +38,7 @@ export function IssueEvidenceEntry({
 
   const [confirmVersion, setConfirmVersion] = useState<number | null>(null);
 
-  const { busy, problem, removeEvidence } = useIssueEvidenceRemoval(
+  const { busy, problem, removeEntry, removeImage } = useIssueEvidenceRemoval(
     issueKey,
     entry.id,
     onRemoved,
@@ -91,7 +91,7 @@ export function IssueEvidenceEntry({
         canEdit={canEdit}
         busy={busy}
         onRemoveImage={(mediaId) => {
-          void removeEvidence({ mediaId });
+          void removeImage(mediaId);
         }}
       />
       {problem ? (
@@ -121,8 +121,7 @@ export function IssueEvidenceEntry({
             setConfirmVersion(null);
           }}
           onConfirm={() => {
-            if (confirmVersion !== null)
-              void removeEvidence({ version: confirmVersion });
+            if (confirmVersion !== null) void removeEntry(confirmVersion);
           }}
           onCloseAutoFocus={(event) => {
             event.preventDefault();

@@ -13,11 +13,7 @@ import {
   formatFileSize,
 } from "./file-kind.ts";
 
-/** The API's limit for one issue file. */
-export const maxAttachmentBytes = 10_000_000;
-export const maxIssueEvidenceImageBytes = 10 * 1024 * 1024;
 export const maxIssueEvidenceImages = 12;
-export const issueEvidenceImageKinds = "PNG, JPEG, GIF or WebP";
 
 /** The API's limit for a file name. */
 const maxNameLength = 200;
@@ -38,17 +34,47 @@ const attachmentTypes: Readonly<Record<string, string>> = {
   pptx: PPTX_TYPE,
 };
 
-/** The kinds of file an issue takes, for the drop zone's hint. */
-export const attachmentKinds =
+const attachmentKinds =
   "images, PDF, Word, Excel, PowerPoint, text and Markdown";
 
+const screenshotKinds = "PNG, JPEG, GIF or WebP";
+
+export interface UploadPolicy {
+  readonly types: Readonly<Record<string, string>>;
+  readonly maxBytes: number;
+  readonly kindsLabel: string;
+  readonly noun: string;
+  readonly typeRefusal: string;
+}
+
+export const attachmentPolicy: UploadPolicy = {
+  types: attachmentTypes,
+  maxBytes: 10_000_000,
+  kindsLabel: attachmentKinds,
+  noun: "issue files",
+  typeRefusal: `Issues take ${attachmentKinds} files (PNG, JPEG, GIF, WebP, PDF, DOCX, XLSX, PPTX, TXT, MD), not this type.`,
+};
+
+export const evidenceScreenshotPolicy: UploadPolicy = {
+  types: Object.fromEntries(
+    Object.entries(attachmentTypes).filter(([, type]) =>
+      type.startsWith("image/"),
+    ),
+  ),
+  maxBytes: 10 * 1024 * 1024,
+  kindsLabel: screenshotKinds,
+  noun: "screenshots",
+  typeRefusal: `Choose a ${screenshotKinds} screenshot.`,
+};
+
 /** The type the API expects for a file name, or undefined when it takes none. */
-export function attachmentType(name: string): string | undefined {
+export function attachmentType(
+  name: string,
+  { types }: UploadPolicy = attachmentPolicy,
+): string | undefined {
   const extension = fileExtension(name);
 
-  return Object.hasOwn(attachmentTypes, extension)
-    ? attachmentTypes[extension]
-    : undefined;
+  return Object.hasOwn(types, extension) ? types[extension] : undefined;
 }
 
 /** A file the API takes, with the type to send it as (see `checkAttachment`). */
@@ -72,21 +98,16 @@ export function checkAttachment(
     readonly name: string;
     readonly size: number;
   },
-  { imagesOnly = false }: { readonly imagesOnly?: boolean } = {},
+  policy: UploadPolicy = attachmentPolicy,
 ): AttachmentCheck {
-  const type = attachmentType(file.name);
-  const maxBytes = imagesOnly ? maxIssueEvidenceImageBytes : maxAttachmentBytes;
+  const type = attachmentType(file.name, policy);
+  const { maxBytes, noun, typeRefusal } = policy;
 
-  if (type === undefined || (imagesOnly && !type.startsWith("image/")))
-    return refused(
-      imagesOnly
-        ? `Choose a ${issueEvidenceImageKinds} screenshot.`
-        : `Issues take ${attachmentKinds} files (PNG, JPEG, GIF, WebP, PDF, DOCX, XLSX, PPTX, TXT, MD), not this type.`,
-    );
+  if (type === undefined) return refused(typeRefusal);
 
   if (file.size > maxBytes)
     return refused(
-      `This file is too big: ${imagesOnly ? "screenshots" : "issue files"} can be up to ${formatFileSize(maxBytes)}.`,
+      `This file is too big: ${noun} can be up to ${formatFileSize(maxBytes)}.`,
     );
 
   if (file.size === 0) return refused("This file is empty.");

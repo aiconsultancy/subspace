@@ -19,7 +19,6 @@ import type {
   IssueQuery,
   IssueSummary,
   IssueTodo,
-  IssueUploadTarget,
   Label,
   WorkflowState,
 } from "./types.ts";
@@ -135,16 +134,8 @@ export async function fetchRemovedAttachments(
   return items;
 }
 
-/**
- * Uploads an attachment or evidence screenshot, reporting the bytes sent.
- * The API checks the supplied type against the file name (see `checkAttachment`).
- */
-export async function uploadIssueFile(
-  api: ApiClient,
-  target: IssueUploadTarget,
-  upload: CheckedFile,
-  onProgress?: UploadProgress,
-) {
+/** Multipart upload options with the media type the API expects for the name. */
+function fileUploadOptions(upload: CheckedFile, onProgress?: UploadProgress) {
   const form = new FormData();
 
   form.append(
@@ -153,29 +144,38 @@ export async function uploadIssueFile(
   );
 
   // The schema types the file part as a string; the form carries the file.
-  const options = {
+  return {
     body: { file: upload.file.name },
     bodySerializer: () => form,
     fetch: progressFetch(onProgress),
   };
+}
 
-  const reference = target.key;
-
-  if (target.kind === "evidence")
-    return api.unwrap(
-      api.client.POST(
-        "/api/v1/issues/{reference}/evidence/{evidenceId}/images",
-        {
-          ...options,
-          params: { path: { reference, evidenceId: target.evidenceId } },
-        },
-      ),
-    );
-
+export async function uploadAttachment(
+  api: ApiClient,
+  reference: string,
+  upload: CheckedFile,
+  onProgress?: UploadProgress,
+) {
   return api.unwrap(
     api.client.POST("/api/v1/issues/{reference}/attachments", {
-      ...options,
+      ...fileUploadOptions(upload, onProgress),
       params: { path: { reference } },
+    }),
+  );
+}
+
+export async function uploadIssueEvidenceImage(
+  api: ApiClient,
+  reference: string,
+  evidenceId: string,
+  upload: CheckedFile,
+  onProgress?: UploadProgress,
+) {
+  return api.unwrap(
+    api.client.POST("/api/v1/issues/{reference}/evidence/{evidenceId}/images", {
+      ...fileUploadOptions(upload, onProgress),
+      params: { path: { reference, evidenceId } },
     }),
   );
 }
