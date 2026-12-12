@@ -45,17 +45,19 @@ export type ProjectEvidenceRow = Result["summary"] & {
 /** SQLite returns the newest entry's time as epoch milliseconds; its store converts it. */
 export type ProjectEvidenceSqliteRow = Omit<ProjectEvidenceRow, "latest"> & { latest: number };
 
+export const unassignedGroupPosition = 2147483647;
+
 const groupDimensions = {
   tracker: {
     key: sql`case when p.type = 'tracker' then cast(p.id as text) end`,
     // Trackers follow their issue number, so EVC-9 comes before EVC-10; `none` comes last.
-    position: sql`case when p.type = 'tracker' then p.number else 2147483647 end`,
+    position: sql`case when p.type = 'tracker' then p.number else ${unassignedGroupPosition} end`,
     label: sql`case when p.type = 'tracker' then p.identifier else '' end`,
     title: sql`case when p.type = 'tracker' then p.title end`,
   },
   milestone: {
     key: sql`cast(m.id as text)`,
-    position: sql`coalesce(m.sort_order, 2147483647)`,
+    position: sql`coalesce(m.sort_order, ${unassignedGroupPosition})`,
     label: sql`''`,
     title: sql`m.name`,
   },

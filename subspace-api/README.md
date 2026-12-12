@@ -370,7 +370,9 @@ upload cleanup deletes its bytes. See the
 `GET /api/v1/projects/{reference}/evidence` takes a project key or UUID.
 Anyone who can read the project can read its evidence. The response includes
 `summary`, the full list of matching `groups`, one page of issue `items`
-and `nextCursor`. Use the same filters and the returned cursor to continue.
+and `nextCursor`. Use the same filters, including the same search text after
+trimming, and the returned cursor to continue. A cursor whose group position
+does not match the requested grouping returns 400.
 `limit` defaults to 50 and accepts 1 to 200.
 
 - `groupBy` defaults to `tracker`. Tracker groups follow their issue

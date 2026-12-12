@@ -13,7 +13,12 @@ import type { ProjectEvidence, ProjectEvidenceQuery } from "../../project-eviden
 import { readProjectWith } from "../project-access/policy";
 import type { IssueEvidenceReadStore } from "./contract";
 import { issueEvidenceDtos, mayWriteEvidenceInProject } from "./policy";
-import type { ProjectEvidencePosition, ProjectEvidenceRow } from "./project-query";
+import {
+  type ProjectEvidenceFilters,
+  type ProjectEvidencePosition,
+  type ProjectEvidenceRow,
+  unassignedGroupPosition,
+} from "./project-query";
 
 type Result = typeof ProjectEvidence.Type;
 type Group = Result["groups"][number];
@@ -31,22 +36,32 @@ const decodePosition = Schema.decodeUnknownOption(
   ),
 );
 const invalidPosition = () => problem(400, "The cursor position is invalid.");
-/** A group key is a tracker or milestone UUID, or the `none` or `all` group. */
-const isGroupKey = (key: string) => key === "none" || key === "all" || isUuid(key);
 
-const readPosition = (scope: object, cursor?: string) =>
+function validGroupPosition(
+  groupBy: ProjectEvidenceFilters["groupBy"],
+  [position, label, key]: ProjectEvidencePosition["group"],
+) {
+  if (groupBy === "none") return key === "all" && position === 0 && label === "";
+  if (key === "none") return position === unassignedGroupPosition && label === "";
+  if (!isUuid(key)) return false;
+  if (groupBy === "milestone") return label === "";
+  // A tracker identifier ends in the same issue number used as its group position.
+  const match = /^[A-Z][A-Z0-9]{1,9}-([1-9][0-9]*)$/u.exec(label);
+  return match?.[1] === String(position);
+}
+
+const readPosition = (scope: { groupBy: ProjectEvidenceFilters["groupBy"] }, cursor?: string) =>
   Effect.gen(function* () {
     const anchor = yield* cursorAnchor(scope, cursor);
     if (anchor === undefined) return undefined;
     const parsed = decodePosition(anchor);
     if (Option.isNone(parsed)) return yield* Effect.fail(invalidPosition());
     const [position, label, key, timeAndId] = parsed.value;
-    // PostgreSQL refuses a NUL in a text parameter, so a forged label would fail as a 500.
-    if (!isGroupKey(key) || label.length > 200 || label.includes("\0"))
-      return yield* Effect.fail(invalidPosition());
+    const group: ProjectEvidencePosition["group"] = [position, label, key];
+    if (!validGroupPosition(scope.groupBy, group)) return yield* Effect.fail(invalidPosition());
     const entry = yield* readCursor(timeAndId);
     if (!entry) return yield* Effect.fail(invalidPosition());
-    return { group: [position, label, key], entry } satisfies ProjectEvidencePosition;
+    return { group, entry } satisfies ProjectEvidencePosition;
   });
 
 const groupDto = (
