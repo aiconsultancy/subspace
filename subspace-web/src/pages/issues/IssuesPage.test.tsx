@@ -163,6 +163,40 @@ describe("project issues", () => {
     expect(owner).toHaveValue("");
   });
 
+  it("keeps showing an owner who is not in the next project chosen", async () => {
+    const user = userEvent.setup();
+
+    await projectIssues("/issues?project=PLAT");
+    await loaded("Live updates for the web app");
+    await user.click(screen.getByRole("button", { name: /^Filters/u }));
+
+    const owner = screen.getByRole("combobox", { name: "Owner" });
+
+    await within(owner).findByRole("option", { name: "Noor Haddad" });
+    await user.selectOptions(owner, "Noor Haddad");
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: "Project" }),
+      "MOB · Mobile app",
+    );
+
+    // Noor reaches Platform API alone, yet the filter still applies.
+    await expect(
+      within(screen.getByRole("combobox", { name: "Owner" })).findByRole(
+        "option",
+        { name: "Rui Barros" },
+      ),
+    ).resolves.toBeInTheDocument();
+    expect(
+      within(screen.getByRole("combobox", { name: "Owner" })).getByRole(
+        "option",
+        { name: "Noor Haddad", selected: true },
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Filters/u })).toHaveTextContent(
+      "1",
+    );
+  });
+
   it("offers the project's people as owners to a member of the project alone", async () => {
     const user = userEvent.setup();
 
