@@ -394,6 +394,13 @@ for (const engine of ["sqlite", "postgres"] as const) {
           completedWithoutEvidence: 2,
         });
       }
+      // When the text matches the issue, every entry by the chosen authors counts.
+      const key = encodeURIComponent(first.identifier);
+      const byAgents = await read(`q=${key}&addedBy=agents`);
+      expect(identifiers(byAgents.items)).toEqual([first.identifier]);
+      expect(byAgents.items[0]?.evidenceCount).toBe(1);
+      const byPeople = await read(`q=${key}&addedBy=people`);
+      expect(byPeople.items[0]?.evidenceCount).toBe(6);
       for (const query of ["q=Discarded", "q=Archived", "q=ñandú&addedBy=people"]) {
         const result = await read(query);
         expect(result.items).toEqual([]);
@@ -431,6 +438,19 @@ for (const engine of ["sqlite", "postgres"] as const) {
           .reverse()
           .map(({ id }) => id),
       );
+      // Milestone groups page in project order, with the `none` group last.
+      const byMilestone = await read("groupBy=milestone");
+      let milestoneCursor: string | null = null;
+      const milestoneIds: string[] = [];
+      do {
+        const encoded = milestoneCursor ? `&cursor=${encodeURIComponent(milestoneCursor)}` : "";
+        const page = await read(`groupBy=milestone&limit=1${encoded}`);
+        expect(page.groups).toEqual(byMilestone.groups);
+        milestoneIds.push(...page.items.map(({ id }) => id));
+        milestoneCursor = page.nextCursor;
+      } while (milestoneCursor);
+      expect(milestoneIds).toEqual(byMilestone.items.map(({ id }) => id));
+      expect(byMilestone.items.at(-1)?.groupKey).toBe("none");
       const anchor = (await read("limit=1")).nextCursor!;
       await request(`${projectPath}?state=open&cursor=${encodeURIComponent(anchor)}`, 400);
       // A cursor whose group fields were changed is refused before it reaches the database.
