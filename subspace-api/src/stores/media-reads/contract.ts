@@ -27,8 +27,10 @@ export type IssueMediaScope = {
   readonly removal: RemovalCheck;
 };
 
-/** A project's ready files, optionally only one file or only those one person uploaded. */
-export type ProjectMediaFilter = { readonly id?: string; readonly uploadedById?: string };
+/** A project's ready files, optionally only those one person uploaded. */
+export type ProjectMediaFilter = { readonly uploadedById?: string };
+
+export type ProjectFile = MediaRow & { readonly project: ProjectRow };
 
 export type ProjectMediaScope = {
   readonly project: ProjectRow | undefined;
@@ -52,11 +54,14 @@ export type MediaReadStore = {
     filter: ProjectMediaFilter,
     read: (scope: ProjectMediaScope) => Effect.Effect<A, E>,
   ) => Effect.Effect<A, E | StoreError>;
-  /** The project the member can read under its initiative scope, or nothing. */
-  readonly readableProject: (
+  /**
+   * A ready project file by its ID, with its uploader and its project. A file whose project the
+   * member cannot read under their initiative scope is not found.
+   */
+  readonly projectFile: (
     member: Member,
-    reference: string,
-  ) => Effect.Effect<ProjectRow | undefined, StoreError>;
+    id: string,
+  ) => Effect.Effect<ProjectFile | undefined, StoreError>;
   readonly readyMedia: (
     organisationId: string,
     id: string,

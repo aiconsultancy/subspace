@@ -34,7 +34,7 @@ CREATE TABLE `__new_uploads` (
 	CONSTRAINT "uploads_source_issue_id_uuid" CHECK("source_issue_id" glob '[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'),
 	CONSTRAINT "uploads_client_id_uuid" CHECK("client_id" glob '[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'),
 	CONSTRAINT "uploads_uploaded_by_id_uuid" CHECK("uploaded_by_id" glob '[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'),
-	CONSTRAINT "uploads_kind_enum" CHECK("kind" in ('chat', 'image', 'file', 'evidence')),
+	CONSTRAINT "uploads_kind_enum" CHECK("kind" in ('chat', 'image', 'file', 'evidence', 'project')),
 	CONSTRAINT "uploads_state_enum" CHECK("state" in ('pending', 'ready', 'removed', 'deleted')),
 	CONSTRAINT "uploads_chat_source_verified_bool" CHECK("chat_source_verified" in (0, 1)),
 	CONSTRAINT "upload_ownership" CHECK((
@@ -42,7 +42,7 @@ CREATE TABLE `__new_uploads` (
     or
     ("kind" in ('image', 'file') and "issue_id" is not null and "project_id" is null and "client_id" is null and "expires_at" is null and "evidence_id" is null)
     or
-    ("kind" = 'file' and "issue_id" is null and "project_id" is not null and "client_id" is null and "expires_at" is null and "evidence_id" is null)
+    ("kind" = 'project' and "issue_id" is null and "project_id" is not null and "client_id" is null and "expires_at" is null and "evidence_id" is null)
     or
     ("kind" = 'evidence' and "issue_id" is not null and "project_id" is null and "evidence_id" is not null and "client_id" is null and "expires_at" is null)
   )),

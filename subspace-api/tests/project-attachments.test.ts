@@ -482,10 +482,15 @@ for (const engine of ["sqlite", "postgres"] as const) {
           attachment: reference,
         });
         expect(got.structuredContent).toMatchObject({ id, fileName: "brief.md" });
+        // A pasted reference alone resolves; the file's own project still decides access.
+        const pasted = await tool<Attachment>("viewer", "subspace_get_project_attachment", {
+          attachment: reference,
+        });
+        expect(pasted.structuredContent).toEqual(got.structuredContent);
         const read = await tool<{ text: string; nextOffset: number | null }>(
           "viewer",
           "subspace_read_project_attachment",
-          { project: "PAF", attachment: id },
+          { attachment: id },
         );
         expect(read.structuredContent).toMatchObject({
           text: "# Brief\n\nAgent upload.\n",
@@ -509,12 +514,26 @@ for (const engine of ["sqlite", "postgres"] as const) {
           }),
         ).toMatchObject({ isError: true, structuredContent: { status: 403 } });
         for (const role of ["otherCaptain", "outsider"] as const)
-          expect(
-            await tool(role, "subspace_get_project_attachment", {
-              project: "PAF",
-              attachment: reference,
-            }),
-          ).toMatchObject({ isError: true, structuredContent: { status: 404 } });
+          for (const name of [
+            "subspace_get_project_attachment",
+            "subspace_read_project_attachment",
+          ])
+            for (const scope of [{ project: "PAF" }, {}])
+              expect(await tool(role, name, { ...scope, attachment: reference })).toMatchObject({
+                isError: true,
+                structuredContent: { status: 404 },
+              });
+        expect(
+          await tool("admin", "subspace_get_project_attachment", {
+            project: siblingId,
+            attachment: reference,
+          }),
+        ).toMatchObject({ isError: true, structuredContent: { status: 404 } });
+        expect(
+          await tool("otherCaptain", "subspace_delete_project_attachment", {
+            attachment: reference,
+          }),
+        ).toMatchObject({ isError: true, structuredContent: { status: 404 } });
         expect(
           await tool("viewer", "subspace_delete_project_attachment", {
             project: "PAF",
@@ -522,7 +541,6 @@ for (const engine of ["sqlite", "postgres"] as const) {
           }),
         ).toMatchObject({ isError: true, structuredContent: { status: 403 } });
         const deleted = await tool<boolean>("captain", "subspace_delete_project_attachment", {
-          project: "PAF",
           attachment: reference,
         });
         expect(deleted.isError).toBeFalsy();

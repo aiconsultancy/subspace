@@ -7,9 +7,10 @@ import type { AuditFields } from "../audit/contract";
 import type { ChatUploadStore, UploadIdentity } from "../chat-uploads/contract";
 import type { IssueRow, ProjectRow, RemovalCheck, UploadRow } from "../media-reads/contract";
 import type { ProjectLookup } from "../project-lookup/lookup";
-import type { MediaOwnerType } from "../uploads/query";
 
 export type MediaKind = "image" | "file";
+/** The kinds this store writes: an issue's images and files, and a project's own files. */
+type StoredKind = MediaKind | "project";
 
 type Problem = ReturnType<typeof problem>;
 type StoreError = EffectDrizzleQueryError | SqlError;
@@ -22,20 +23,18 @@ export type ReservedFile = {
   readonly sha256: string;
 };
 
-/** A pending or ready upload, found by its organisation, ID, kind and owner, and optionally its issue or project. */
+/** A pending or ready upload, found by its organisation, ID and kind, and optionally its issue. */
 export type UploadScope = {
   readonly organisationId: string;
   readonly id: string;
-  readonly kind: MediaKind;
-  readonly owner: MediaOwnerType;
+  readonly kind: StoredKind;
   readonly issueId?: string;
-  readonly projectId?: string;
 };
 
-/** A new image or file. Exactly one of `issueId` and `projectId` names its owner. */
+/** A new image or file. An issue's have an `issueId`; a project's own have a `projectId`. */
 export type NewUpload = {
   readonly organisationId: string;
-  readonly kind: MediaKind;
+  readonly kind: StoredKind;
   readonly uploadedById: string;
   readonly issueId: string | null;
   readonly projectId: string | null;
@@ -101,10 +100,15 @@ export type MediaWriteStore = {
     file: ReservedFile,
   ) => Effect.Effect<UploadRow, StoreError | Problem>;
   /**
-   * Makes a reserved issue or project file ready. The owner's checks run in the same transaction as
+   * Makes a reserved issue file ready. The issue and project checks run in the same transaction as
    * the change, so an archive or access change after the reservation is refused.
    */
   readonly publish: (
+    member: Member,
+    row: UploadRow,
+  ) => Effect.Effect<UploadRow | undefined, StoreError | Problem>;
+  /** Makes a reserved project file ready, with the project's checks in the same transaction. */
+  readonly publishProject: (
     member: Member,
     row: UploadRow,
   ) => Effect.Effect<UploadRow | undefined, StoreError | Problem>;
@@ -116,11 +120,14 @@ export type MediaWriteStore = {
     kind: MediaKind,
     recoverable: boolean,
   ) => Effect.Effect<boolean, StoreError | Problem>;
-  /** Deletes a project's file. Its bytes go with the next upload cleanup. */
+  /**
+   * Deletes a project's file by ID, within the named project if one is given. Its bytes go with the
+   * next upload cleanup.
+   */
   readonly removeProject: (
     member: Member,
-    reference: string,
     id: string,
+    reference?: string,
   ) => Effect.Effect<boolean, StoreError | Problem>;
   readonly restore: (
     member: Member,

@@ -11,9 +11,10 @@ person can hand a file to an agent by pasting its short reference into a chat.
 Project attachments reuse the issue attachment pipeline: the same file types,
 10 MB limit, content checks against the file's name and type, storage,
 download headers and text extraction for Markdown, plain text, Word, Excel and
-PDF. An upload is a file upload owned by a project instead of an issue, and
-each route checks that owner, so issue routes and tools never reach a project
-file and project routes never reach an issue file.
+PDF. A project's file is an upload of its own kind, `project`, owned by a
+project instead of an issue. Issue routes and tools read only issue kinds, so
+they never reach a project file, and project routes never reach an issue
+file.
 
 Access follows the project. Anyone who can read the project can list, read and
 download its files. Uploading and deleting need Contributor access to the
@@ -25,8 +26,10 @@ write.
 Each attachment has a short reference: `ATT-` followed by the 16 bytes of its
 UUID in unpadded base64url, 22 characters in all. It is stable, URL-safe and
 unique, and as hard to guess as the UUID. The routes and MCP tools accept the
-reference or the UUID, and the API still checks access to the project: the
-reference never grants it.
+reference or the UUID. A file is found by its ID first and then authorised by
+its own project, so the reference never grants access. The MCP get, read and
+delete tools need only the reference; when a project is named, by a route or
+a tool, it must own the file or the file is not found.
 
 The list is newest first by default, with `order=oldest` to reverse it, and
 `uploadedBy` filters by a user UUID or `me`. A cursor is bound to the filters
@@ -45,8 +48,9 @@ is not part of this change.
 
 ## Delivery
 
-Both stores gain a nullable `project_id` on uploads, with its index, foreign
-key and ownership check, through the PostgreSQL and SQLite migrations. Existing
+Both stores gain the `project` upload kind and a nullable `project_id` on
+uploads, with its index, foreign key and ownership check, through the
+PostgreSQL and SQLite migrations. Existing
 uploads are unchanged. The MCP tools appear for every client of an updated
 server.
 
@@ -56,7 +60,7 @@ The API tests run on PostgreSQL and SQLite and cover the access matrix for
 administrators, contributors, viewers, fleet agents, other fleets' agents and
 other organisations; reads by UUID and by reference; uploader filters, order
 and cursors; refused types, contents and sizes; deletion and its audit
-entries; archived projects; the MCP tools; and that issue and project routes
-never reach each other's files. The existing issue attachment tests pass
+entries; archived projects; the MCP tools, with and without a project named;
+and that issue and project routes never reach each other's files. The existing issue attachment tests pass
 unchanged. The web tests cover the panel for editors and viewers, adding,
 copying a reference, deleting and a failed load.

@@ -159,7 +159,7 @@ const cycleOutcomes = ["completed", "canceled", "carriedOver", "notCompleted"] a
 const activitySources = ["rest", "mcp", "github"] as const;
 const auditSources = ["rest", "mcp", "github", "cli"] as const;
 const actorTypes = ["human", "agent", "integration"] as const;
-const uploadKinds = ["chat", "image", "file", "evidence"] as const;
+const uploadKinds = ["chat", "image", "file", "evidence", "project"] as const;
 const uploadStates = ["pending", "ready", "removed", "deleted"] as const;
 const relationKinds = ["blocks", "relatedTo", "duplicateOf"] as const;
 export const decisionStatuses = [
@@ -1359,7 +1359,7 @@ export const uploads = sqliteTable(
     or
     (${t.kind} in ('image', 'file') and ${t.issueId} is not null and ${t.projectId} is null and ${t.clientId} is null and ${t.expiresAt} is null and ${t.evidenceId} is null)
     or
-    (${t.kind} = 'file' and ${t.issueId} is null and ${t.projectId} is not null and ${t.clientId} is null and ${t.expiresAt} is null and ${t.evidenceId} is null)
+    (${t.kind} = 'project' and ${t.issueId} is null and ${t.projectId} is not null and ${t.clientId} is null and ${t.expiresAt} is null and ${t.evidenceId} is null)
     or
     (${t.kind} = 'evidence' and ${t.issueId} is not null and ${t.projectId} is null and ${t.evidenceId} is not null and ${t.clientId} is null and ${t.expiresAt} is null)
   )`,

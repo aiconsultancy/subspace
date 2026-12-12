@@ -10,6 +10,7 @@ import type { MediaReadStore, MediaRow } from "./contract";
 import {
   issueMediaFilter,
   mediaProjectVisibilityFilter,
+  projectFileFilter,
   projectMediaFilter,
   readyMediaFilter,
   uploaderJoin,
@@ -55,7 +56,17 @@ export function mediaReadStorePostgres(db: EffectPgDatabase): MediaReadStore {
           : [];
         return yield* read({ project, rows });
       }),
-    readableProject: (member, reference) => readableProjectPostgres(db, member, reference),
+    projectFile: (member, id) =>
+      Effect.gen(function* () {
+        const [found] = yield* db
+          .select({ upload: uploads, uploader: users })
+          .from(uploads)
+          .innerJoin(users, uploaderJoin(uploads, users))
+          .where(projectFileFilter(uploads, member.organisationId, id));
+        if (!found?.upload.projectId) return undefined;
+        const project = yield* readableProjectPostgres(db, member, found.upload.projectId);
+        return project ? { ...found, project } : undefined;
+      }),
     issueMedia: (member, reference, filter, read) =>
       Effect.gen(function* () {
         const issue = yield* readableIssuePostgres(db, member, reference);

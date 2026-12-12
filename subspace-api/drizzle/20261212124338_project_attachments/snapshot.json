@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "9",
   "dialect": "postgres",
-  "id": "7db54065-284c-41c5-9ebf-0fd9607336a0",
+  "id": "72050cf5-2cd0-4d9f-82b1-14437002e95f",
   "prevIds": [
     "f87f83d6-007e-4fc3-a4a8-3cd16e1171e0"
   ],
@@ -97,7 +97,7 @@
         "e|col|public.uploads.expires_at",
         "e|col|public.uploads.evidence_id"
       ],
-      "sqlHash": "085b1c9764cdc91c"
+      "sqlHash": "837be551da4cf763"
     }
   ],
   "deltas": [
@@ -181,7 +181,7 @@
       "op": "alter",
       "key": "checks\u0000[\"public\",\"uploads\",\"upload_ownership\"]",
       "set": {
-        "value": "(\n    (\"kind\" = 'chat' and \"issue_id\" is null and \"project_id\" is null and \"client_id\" is not null and \"expires_at\" is not null and \"evidence_id\" is null)\n    or\n    (\"kind\" in ('image', 'file') and \"issue_id\" is not null and \"project_id\" is null and \"client_id\" is null and \"expires_at\" is null and \"evidence_id\" is null)\n    or\n    (\"kind\" = 'file' and \"issue_id\" is null and \"project_id\" is not null and \"client_id\" is null and \"expires_at\" is null and \"evidence_id\" is null)\n    or\n    (\"kind\" = 'evidence' and \"issue_id\" is not null and \"project_id\" is null and \"evidence_id\" is not null and \"client_id\" is null and \"expires_at\" is null)\n  )"
+        "value": "(\n    (\"kind\" = 'chat' and \"issue_id\" is null and \"project_id\" is null and \"client_id\" is not null and \"expires_at\" is not null and \"evidence_id\" is null)\n    or\n    (\"kind\" in ('image', 'file') and \"issue_id\" is not null and \"project_id\" is null and \"client_id\" is null and \"expires_at\" is null and \"evidence_id\" is null)\n    or\n    (\"kind\" = 'project' and \"issue_id\" is null and \"project_id\" is not null and \"client_id\" is null and \"expires_at\" is null and \"evidence_id\" is null)\n    or\n    (\"kind\" = 'evidence' and \"issue_id\" is not null and \"project_id\" is null and \"evidence_id\" is not null and \"client_id\" is null and \"expires_at\" is null)\n  )"
       }
     }
   ]

@@ -1,7 +1,7 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "0606297d-0e1d-4517-8287-e539226ebff7",
+  "id": "8e2890f5-c30b-4d97-b9f8-e552af1b7f39",
   "prevIds": [
     "a88506af-9b38-47fc-b343-1c5cf7104e0a"
   ],
@@ -13431,7 +13431,7 @@
     {
       "table": "uploads",
       "name": "uploads_kind_enum",
-      "value": "\"kind\" in ('chat', 'image', 'file', 'evidence')",
+      "value": "\"kind\" in ('chat', 'image', 'file', 'evidence', 'project')",
       "entityType": "checks"
     },
     {
@@ -13449,7 +13449,7 @@
     {
       "table": "uploads",
       "name": "upload_ownership",
-      "value": "(\n    (\"kind\" = 'chat' and \"issue_id\" is null and \"project_id\" is null and \"client_id\" is not null and \"expires_at\" is not null and \"evidence_id\" is null)\n    or\n    (\"kind\" in ('image', 'file') and \"issue_id\" is not null and \"project_id\" is null and \"client_id\" is null and \"expires_at\" is null and \"evidence_id\" is null)\n    or\n    (\"kind\" = 'file' and \"issue_id\" is null and \"project_id\" is not null and \"client_id\" is null and \"expires_at\" is null and \"evidence_id\" is null)\n    or\n    (\"kind\" = 'evidence' and \"issue_id\" is not null and \"project_id\" is null and \"evidence_id\" is not null and \"client_id\" is null and \"expires_at\" is null)\n  )",
+      "value": "(\n    (\"kind\" = 'chat' and \"issue_id\" is null and \"project_id\" is null and \"client_id\" is not null and \"expires_at\" is not null and \"evidence_id\" is null)\n    or\n    (\"kind\" in ('image', 'file') and \"issue_id\" is not null and \"project_id\" is null and \"client_id\" is null and \"expires_at\" is null and \"evidence_id\" is null)\n    or\n    (\"kind\" = 'project' and \"issue_id\" is null and \"project_id\" is not null and \"client_id\" is null and \"expires_at\" is null and \"evidence_id\" is null)\n    or\n    (\"kind\" = 'evidence' and \"issue_id\" is not null and \"project_id\" is null and \"evidence_id\" is not null and \"client_id\" is null and \"expires_at\" is null)\n  )",
       "entityType": "checks"
     },
     {

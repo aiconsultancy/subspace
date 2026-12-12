@@ -33,7 +33,6 @@ import {
   mediaBody,
   ProjectAttachment,
   ProjectAttachmentQuery,
-  ProjectAttachmentRef,
   ReferenceCards,
   ResolveInput,
 } from "./media-contract";
@@ -45,7 +44,7 @@ const chatParams = { reference: ChatUploadId };
 const issueParams = { reference: Ref };
 const mediaParams = { id: Uuid };
 const projectParams = { reference: Ref };
-const projectAttachmentParams = { ...projectParams, attachment: ProjectAttachmentRef };
+const projectAttachmentParams = { ...projectParams, attachment: Ref };
 /** One image file, as the issue and evidence image routes take it. */
 export const imageFile = Schema.Struct({ file: Multipart.SingleFileSchema }).pipe(
   HttpApiSchema.asMultipart({ maxParts: 1, maxFileSize: "10 MiB" }),
@@ -260,21 +259,21 @@ export const mediaHandlers = (
     .handle("projectAttachment", ({ params }) =>
       handleDb(
         Effect.flatMap(CurrentMember, (member) =>
-          projectAttachment(member, params.reference, params.attachment),
+          projectAttachment(member, params.attachment, params.reference),
         ),
       ),
     )
     .handle("projectAttachmentBytes", ({ params }) =>
       handleDb(
         Effect.flatMap(CurrentMember, (member) =>
-          projectAttachmentBytes(member, params.reference, params.attachment),
+          projectAttachmentBytes(member, params.attachment, params.reference),
         ),
       ),
     )
     .handle("deleteProjectAttachment", ({ params }) =>
       handleDb(
         Effect.flatMap(CurrentMember, (member) =>
-          deleteProjectAttachment(member, params.reference, params.attachment),
+          deleteProjectAttachment(member, params.attachment, params.reference),
         ),
       ),
     );

@@ -1102,7 +1102,7 @@ export const uploads = pgTable(
     id: id(),
     organisationId: organisationId(),
     issueId: uuid("issue_id"),
-    /** The project a project attachment belongs to. An issue's files and every other kind have none. */
+    /** The project a `project` upload belongs to. Every other kind has none. */
     projectId: uuid("project_id"),
     /** The evidence entry an `evidence` upload belongs to. Every other kind has none. */
     evidenceId: uuid("evidence_id"),
@@ -1110,7 +1110,7 @@ export const uploads = pgTable(
     chatSourceVerified: boolean("chat_source_verified").notNull().default(false),
     clientId: uuid("client_id"),
     uploadedById: uuid("uploaded_by_id").notNull(),
-    kind: text({ enum: ["chat", "image", "file", "evidence"] }).notNull(),
+    kind: text({ enum: ["chat", "image", "file", "evidence", "project"] }).notNull(),
     state: text({ enum: ["pending", "ready", "removed", "deleted"] })
       .notNull()
       .default("pending"),
@@ -1154,7 +1154,7 @@ export const uploads = pgTable(
     or
     (${table.kind} in ('image', 'file') and ${table.issueId} is not null and ${table.projectId} is null and ${table.clientId} is null and ${table.expiresAt} is null and ${table.evidenceId} is null)
     or
-    (${table.kind} = 'file' and ${table.issueId} is null and ${table.projectId} is not null and ${table.clientId} is null and ${table.expiresAt} is null and ${table.evidenceId} is null)
+    (${table.kind} = 'project' and ${table.issueId} is null and ${table.projectId} is not null and ${table.clientId} is null and ${table.expiresAt} is null and ${table.evidenceId} is null)
     or
     (${table.kind} = 'evidence' and ${table.issueId} is not null and ${table.projectId} is null and ${table.evidenceId} is not null and ${table.clientId} is null and ${table.expiresAt} is null)
   )`,

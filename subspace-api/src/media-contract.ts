@@ -1,8 +1,9 @@
 import { Schema } from "effect";
 import { HttpApiSchema } from "effect/http-api";
-import { chatTypes, fileTypes, imageTypes } from "./file-validation";
+import { chatTypes, fileTypes, imageTypes, issueFileTypes } from "./file-validation";
 import { Person } from "./projects";
-import { Line, PageQuery, Ref, Timestamp, Uuid } from "./validation";
+import { shortReferencePattern } from "./short-reference";
+import { Line, PageQuery, Timestamp, Uuid } from "./validation";
 
 export const ChatUploadId = Schema.String.check(Schema.isPattern(/^UPL-[A-Za-z0-9_-]{22}$/u));
 export const ChatUploadInput = Schema.Struct({
@@ -47,7 +48,7 @@ export const Attachment = Schema.Struct({
 }).annotate({ identifier: "Attachment" });
 /** A project attachment's short reference, for example to paste into chat. */
 export const ProjectAttachmentReference = Schema.String.check(
-  Schema.isPattern(/^ATT-[A-Za-z0-9_-]{22}$/u),
+  Schema.isPattern(shortReferencePattern("ATT-")),
 );
 export const ProjectAttachment = Schema.Struct({
   id: Uuid,
@@ -68,11 +69,9 @@ export const ProjectAttachmentQuery = Schema.Struct({
 /** A project attachment sent as base64, as MCP clients send files. */
 export const ProjectAttachmentInput = Schema.Struct({
   fileName: Line(200),
-  contentType: Schema.Literals([...new Set([...fileTypes, ...imageTypes])]),
+  contentType: Schema.Literals(issueFileTypes),
   base64: Schema.String.check(Schema.isMinLength(4), Schema.isMaxLength(13_333_336)),
 });
-/** An attachment named by its UUID or its short reference. */
-export const ProjectAttachmentRef = Ref;
 export const ResolveInput = Schema.Struct({
   references: Schema.Array(Schema.String.check(Schema.isMaxLength(100))).check(
     Schema.isMinLength(1),

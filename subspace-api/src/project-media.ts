@@ -1,30 +1,30 @@
 import { Effect } from "effect";
-import { imageTypes } from "./file-validation";
+import { imageTypes, issueFileTypes } from "./file-validation";
 import { type Member } from "./identity";
 import {
-  issueFileTypes,
+  canonicalBase64,
   maxIssueBytes,
   readBytes,
-  shortReference,
   storeReservedFile,
-  textRange,
   type UploadedFile,
   uploadedBytes,
-  uuidFromShortReference,
   viewableImage,
   withStores,
 } from "./media";
 import type { ProjectAttachmentInput, ProjectAttachmentQuery } from "./media-contract";
-import { byKey, page } from "./paging";
+import { ascendingTimeKey, byKey, descendingTimeKey, page } from "./paging";
 import { problem } from "./problems";
 import { person } from "./projects";
 import type { uploads } from "./schema";
+import { shortReference, uuidFromShortReference } from "./short-reference";
 import type { MediaReadStore, ProjectRow } from "./stores/media-reads/contract";
 import type { MediaWriteStore } from "./stores/media-writes/contract";
-import { pageBytes, textPage } from "./text-page";
+import { namesProject } from "./stores/project-lookup/lookup";
+import { storedFilePage } from "./text-page";
 import { dateTime, isUuid } from "./validation";
 
 type Row = typeof uploads.$inferSelect;
+type Removal = "available" | "archived";
 
 /** The prefix of a project attachment's short reference, such as `ATT-AAECAwQFBgcICQoLDA0ODw`. */
 export const projectAttachmentReferencePrefix = "ATT-";
@@ -39,10 +39,11 @@ export function projectAttachmentId(value: string) {
   return uuidFromShortReference(projectAttachmentReferencePrefix, value);
 }
 
-const projectAttachmentUrl = (row: Row) =>
-  `/api/v1/projects/${row.projectId}/attachments/${row.id}/content`;
+/** Whether the project's files can be deleted now: only while the project is active. */
+const removalOf = (project: Pick<ProjectRow, "archivedAt">): Removal =>
+  project.archivedAt ? "archived" : "available";
 
-function projectAttachmentDto(row: Row, uploader: Member, project: Pick<ProjectRow, "archivedAt">) {
+function projectAttachmentDto(row: Row, uploader: Member, removal: Removal) {
   return {
     id: row.id,
     reference: projectAttachmentReference(row.id),
@@ -51,17 +52,14 @@ function projectAttachmentDto(row: Row, uploader: Member, project: Pick<ProjectR
     contentType: row.contentType,
     sizeBytes: row.sizeBytes,
     sha256: row.sha256,
-    url: projectAttachmentUrl(row),
+    url: `/api/v1/projects/${row.projectId}/attachments/${row.id}/content`,
     uploadedBy: person(uploader)!,
     createdAt: dateTime(row.createdAt),
-    removal: project.archivedAt ? ("archived" as const) : ("available" as const),
+    removal,
   };
 }
 
-/** Newest first sorts by the time remaining to the latest representable instant, then by ID. */
-const newestKey = (row: Row) =>
-  `${String(Number.MAX_SAFE_INTEGER - row.createdAt.valueOf()).padStart(16, "0")}:${row.id}`;
-const oldestKey = (row: Row) => `${dateTime(row.createdAt)}:${row.id}`;
+const notFound = Effect.fail(problem(404, "Project attachment not found."));
 
 export const listProjectAttachmentsWith = (
   media: MediaReadStore,
@@ -77,21 +75,22 @@ export const listProjectAttachmentsWith = (
           ? member.id
           : query.uploadedBy.toLowerCase();
     const order = query.order ?? "newest";
-    const key = order === "newest" ? newestKey : oldestKey;
+    const timeKey = order === "newest" ? descendingTimeKey : ascendingTimeKey;
+    const key = ({ upload }: { upload: Row }) => timeKey(upload.createdAt, upload.id);
     return yield* media.projectMedia(member, reference, { uploadedById }, ({ project, rows }) =>
       Effect.gen(function* () {
         if (!project) return yield* Effect.fail(problem(404, "Project not found."));
-        const sorted = [...rows].sort(byKey(({ upload }) => key(upload)));
         const { items, nextCursor } = yield* page(
-          sorted,
+          [...rows].sort(byKey(key)),
           { org: member.organisationId, project: project.id, uploadedById, order },
-          ({ upload }) => key(upload),
+          key,
           query.limit,
           query.cursor,
         );
+        const removal = removalOf(project);
         return {
           items: items.map(({ upload, uploader }) =>
-            projectAttachmentDto(upload, uploader, project),
+            projectAttachmentDto(upload, uploader, removal),
           ),
           nextCursor,
         };
@@ -106,44 +105,41 @@ export const listProjectAttachments = (
 ) => withStores(({ reads }) => listProjectAttachmentsWith(reads, member, reference, query));
 
 /**
- * One ready attachment of a project the member can read, by attachment UUID or short reference.
- * The project is resolved first, so neither form reveals a file in a project the member cannot see.
+ * One ready project file, found by its UUID or short reference and then authorised by its own
+ * project. A named project must own the file. Neither form reveals a file in a project the member
+ * cannot read.
  */
-function readProjectAttachment(
+function readProjectFile(
   media: MediaReadStore,
   member: Member,
-  reference: string,
   attachment: string,
+  reference?: string,
 ) {
-  const id = projectAttachmentId(attachment);
-  if (!id)
-    return Effect.flatMap(media.readableProject(member, reference), (project) =>
-      Effect.fail(problem(404, project ? "Project attachment not found." : "Project not found.")),
-    );
-  return media.projectMedia(member, reference, { id }, ({ project, rows }) => {
-    if (!project) return Effect.fail(problem(404, "Project not found."));
-    const [row] = rows;
-    if (!row) return Effect.fail(problem(404, "Project attachment not found."));
-    return Effect.succeed({ ...row, project });
+  return Effect.gen(function* () {
+    const id = projectAttachmentId(attachment);
+    const found = id ? yield* media.projectFile(member, id) : undefined;
+    if (!found || (reference !== undefined && !namesProject(reference, found.project)))
+      return yield* notFound;
+    return found;
   });
 }
 
 export const projectAttachmentWith = (
   media: MediaReadStore,
   member: Member,
-  reference: string,
   attachment: string,
+  reference?: string,
 ) =>
-  Effect.map(readProjectAttachment(media, member, reference, attachment), (found) =>
-    projectAttachmentDto(found.upload, found.uploader, found.project),
+  Effect.map(readProjectFile(media, member, attachment, reference), (found) =>
+    projectAttachmentDto(found.upload, found.uploader, removalOf(found.project)),
   );
 
-export const projectAttachment = (member: Member, reference: string, attachment: string) =>
-  withStores(({ reads }) => projectAttachmentWith(reads, member, reference, attachment));
+export const projectAttachment = (member: Member, attachment: string, reference?: string) =>
+  withStores(({ reads }) => projectAttachmentWith(reads, member, attachment, reference));
 
-export const projectAttachmentBytes = (member: Member, reference: string, attachment: string) =>
+export const projectAttachmentBytes = (member: Member, attachment: string, reference?: string) =>
   withStores(({ reads }) =>
-    Effect.flatMap(readProjectAttachment(reads, member, reference, attachment), ({ upload }) =>
+    Effect.flatMap(readProjectFile(reads, member, attachment, reference), ({ upload }) =>
       readBytes(upload),
     ),
   );
@@ -155,63 +151,57 @@ export const projectAttachmentBytes = (member: Member, reference: string, attach
 export const readProjectAttachmentContentWith = (
   media: MediaReadStore,
   member: Member,
-  reference: string,
   attachment: string,
   offset: number,
+  reference?: string,
 ) =>
   Effect.gen(function* () {
-    const { upload } = yield* readProjectAttachment(media, member, reference, attachment);
+    const { upload } = yield* readProjectFile(media, member, attachment, reference);
     if (imageTypes.some((type) => type === upload.contentType)) {
       if (offset) return yield* Effect.fail(problem(400, "An image is read whole, from offset 0."));
       return yield* viewableImage(upload);
     }
-    const { bytes, size, truncated } = yield* textRange(upload, offset, pageBytes + 1);
-    const text = yield* textPage(bytes, size, offset, null);
+    const { fileName, contentType, sizeBytes, sha256 } = upload;
     return {
       attachment: {
         id: upload.id,
         reference: projectAttachmentReference(upload.id),
-        fileName: upload.fileName,
-        contentType: upload.contentType,
-        sizeBytes: upload.sizeBytes,
-        sha256: upload.sha256,
+        fileName,
+        contentType,
+        sizeBytes,
+        sha256,
       },
-      text: text.text,
-      offset: text.offset,
-      nextOffset: text.nextOffset,
-      ...(truncated === undefined ? {} : { truncated }),
+      ...(yield* storedFilePage(upload, offset)),
     };
   });
 
 export const readProjectAttachmentContent = (
   member: Member,
-  reference: string,
   attachment: string,
   offset: number,
+  reference?: string,
 ) =>
   withStores(({ reads }) =>
-    readProjectAttachmentContentWith(reads, member, reference, attachment, offset),
+    readProjectAttachmentContentWith(reads, member, attachment, offset, reference),
   );
 
 /**
- * The one way a file becomes a project attachment, whichever client sent its bytes: the issue
- * file types and size limit, the content check against its name and type, then the reservation,
- * blob write and publication under the project's write rules.
+ * The one way a file becomes a project attachment, whichever client sent its bytes: the content
+ * check against its name and type, then the reservation, blob write and publication under the
+ * project's write rules. Each entry point has already checked the type and size.
  */
-export function storeProjectAttachment(
+function storeProjectAttachment(
   writes: MediaWriteStore,
   member: Member,
   reference: string,
   file: { readonly name: string; readonly contentType: string },
   bytes: Buffer,
 ) {
-  return Effect.gen(function* () {
-    if (bytes.length > maxIssueBytes || !issueFileTypes.includes(file.contentType))
-      return yield* Effect.fail(problem(400, "This file type or size is not supported."));
-    return yield* storeReservedFile(
+  return Effect.map(
+    storeReservedFile(
       {
         reserve: (reserved) => writes.reserveProject(member, reference, reserved),
-        publish: (row) => writes.publish(member, row),
+        publish: (row) => writes.publishProject(member, row),
         stateOf: writes.stateOf,
         discardPending: writes.discardPending,
       },
@@ -219,13 +209,11 @@ export function storeProjectAttachment(
       bytes,
       // Finish or release the reservation if the caller disconnects during the blob write.
       { settle: true },
-    );
-  });
+    ),
+    // Publication checked that the project is active, so a new attachment can be deleted.
+    (row) => projectAttachmentDto(row, member, "available"),
+  );
 }
-
-/** Publication checked that the project is active, so a new attachment is available for removal. */
-const uploadedAttachment = (member: Member, row: Row) =>
-  projectAttachmentDto(row, member, { archivedAt: null });
 
 export const addProjectAttachmentWith = (
   writes: MediaWriteStore,
@@ -233,15 +221,14 @@ export const addProjectAttachmentWith = (
   reference: string,
   file: UploadedFile,
 ) =>
-  Effect.gen(function* () {
-    const bytes = yield* uploadedBytes(file, issueFileTypes, maxIssueBytes);
-    const row = yield* storeProjectAttachment(writes, member, reference, file, bytes);
-    return uploadedAttachment(member, row);
-  });
+  Effect.flatMap(uploadedBytes(file, issueFileTypes, maxIssueBytes), (bytes) =>
+    storeProjectAttachment(writes, member, reference, file, bytes),
+  );
 
 export const addProjectAttachment = (member: Member, reference: string, file: UploadedFile) =>
   withStores(({ writes }) => addProjectAttachmentWith(writes, member, reference, file));
 
+/** Adds a file an MCP client sent. The schema allows its type; its decoded size is checked here. */
 export const createProjectAttachmentWith = (
   writes: MediaWriteStore,
   member: Member,
@@ -249,12 +236,11 @@ export const createProjectAttachmentWith = (
   input: typeof ProjectAttachmentInput.Type,
 ) =>
   Effect.gen(function* () {
-    const bytes = Buffer.from(input.base64, "base64");
-    if (bytes.toString("base64") !== input.base64)
-      return yield* Effect.fail(problem(400, "Supply canonical base64 file bytes."));
+    const bytes = yield* canonicalBase64(input.base64);
+    if (bytes.length > maxIssueBytes)
+      return yield* Effect.fail(problem(400, "This file type or size is not supported."));
     const file = { name: input.fileName, contentType: input.contentType };
-    const row = yield* storeProjectAttachment(writes, member, reference, file, bytes);
-    return uploadedAttachment(member, row);
+    return yield* storeProjectAttachment(writes, member, reference, file, bytes);
   });
 
 export const createProjectAttachment = (
@@ -266,14 +252,12 @@ export const createProjectAttachment = (
 export const deleteProjectAttachmentWith = (
   writes: MediaWriteStore,
   member: Member,
-  reference: string,
   attachment: string,
+  reference?: string,
 ) => {
   const id = projectAttachmentId(attachment);
-  return id
-    ? writes.removeProject(member, reference, id)
-    : Effect.fail(problem(404, "Project attachment not found."));
+  return id ? writes.removeProject(member, id, reference) : notFound;
 };
 
-export const deleteProjectAttachment = (member: Member, reference: string, attachment: string) =>
-  withStores(({ writes }) => deleteProjectAttachmentWith(writes, member, reference, attachment));
+export const deleteProjectAttachment = (member: Member, attachment: string, reference?: string) =>
+  withStores(({ writes }) => deleteProjectAttachmentWith(writes, member, attachment, reference));

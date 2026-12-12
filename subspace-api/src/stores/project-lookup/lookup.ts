@@ -17,3 +17,9 @@ export function projectReference(reference: string): ProjectReference {
     ? { kind: "id", id: reference.toLowerCase() }
     : { kind: "key", key: reference.toUpperCase() };
 }
+
+/** Whether a project UUID or key names this project, as the project lookups match it. */
+export function namesProject(reference: string, project: { id: string; key: string }) {
+  const named = projectReference(reference);
+  return named.kind === "id" ? named.id === project.id : named.key === project.key;
+}

@@ -289,13 +289,17 @@ issue attachments and are read in the same ways. Anyone who can read the
 project can list, read and download them. Uploading and deleting need
 Contributor access to the project, so a viewer can never change them, and an
 archived project refuses both with 409. A project the caller cannot read
-returns 404, and the issue attachment routes and tools never reach a project
-file, nor the project routes an issue file.
+returns 404, as does a file in one. Project files are an upload kind of their
+own, so the issue attachment routes and tools never reach a project file, nor
+the project routes an issue file.
 
 Each file has a short reference, `ATT-` followed by 22 URL-safe characters,
 that a person can paste into a chat. The reference names the file but never
-grants access: the API still checks the caller's access to the project.
-Every route and tool below accepts the reference or the attachment UUID.
+grants access: the API still checks the caller's access to the file's own
+project. Every route and tool below accepts the reference or the attachment
+UUID. A route that names the project returns 404 for a file of another
+project. The MCP get, read and delete tools take the reference alone, with the
+project optional.
 
 | Route under `/api/v1`                                        | What it does                                                                                                                                                        |
 | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

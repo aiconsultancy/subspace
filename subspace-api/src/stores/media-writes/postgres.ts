@@ -16,13 +16,12 @@ import {
 } from "../uploads/query";
 import type { MediaWriteOps, MediaWriteStore } from "./contract";
 import {
-  publishMedia,
+  publishIssueMedia,
   removeIssueMedia,
-  removeProjectMedia,
   reserveIssueMedia,
-  reserveProjectMedia,
   restoreIssueMedia,
 } from "./policy";
+import { publishProjectMedia, removeProjectMedia, reserveProjectMedia } from "./project-policy";
 
 function mediaWriteOpsPostgres(db: EffectPgDatabase): MediaWriteOps {
   return {
@@ -75,15 +74,17 @@ export function mediaWriteStorePostgres(db: EffectPgDatabase): MediaWriteStore {
         reserveProjectMedia(mediaWriteOpsPostgres(tx), member, reference, file),
       ),
     publish: (member, row) =>
-      db.transaction((tx) => publishMedia(mediaWriteOpsPostgres(tx), member, row)),
+      db.transaction((tx) => publishIssueMedia(mediaWriteOpsPostgres(tx), member, row)),
+    publishProject: (member, row) =>
+      db.transaction((tx) => publishProjectMedia(mediaWriteOpsPostgres(tx), member, row)),
     stateOf: (row) => uploadStatePostgres(db, row),
     discardPending: (row) => db.execute(discardPendingUpload(uploads, row)).pipe(Effect.asVoid),
     remove: (member, id, kind, recoverable) =>
       db.transaction((tx) =>
         removeIssueMedia(mediaWriteOpsPostgres(tx), member, id, kind, recoverable),
       ),
-    removeProject: (member, reference, id) =>
-      db.transaction((tx) => removeProjectMedia(mediaWriteOpsPostgres(tx), member, reference, id)),
+    removeProject: (member, id, reference) =>
+      db.transaction((tx) => removeProjectMedia(mediaWriteOpsPostgres(tx), member, id, reference)),
     restore: (member, reference, id) =>
       db.transaction((tx) => restoreIssueMedia(mediaWriteOpsPostgres(tx), member, reference, id)),
   };

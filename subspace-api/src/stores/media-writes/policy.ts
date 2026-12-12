@@ -37,11 +37,11 @@ export function reserveIssueMedia(
 }
 
 /** Registers the pending row of a file its owner's checks have already allowed. */
-function insertReserved(
+export function insertReserved(
   ops: MediaWriteOps,
   member: Member,
   owner: Pick<NewUpload, "issueId" | "projectId">,
-  kind: MediaKind,
+  kind: NewUpload["kind"],
   file: ReservedFile,
   reuseOriginal: boolean,
 ) {
@@ -69,108 +69,10 @@ function insertReserved(
 }
 
 /**
- * The project the member may write: readable under their initiative scope, and Contributor access
- * or more where a scope applies. Call it inside the caller's write transaction.
+ * Publishes a reserved issue file. The row's own issue is re-checked, so the upload cannot outlive
+ * an archive or a loss of access.
  */
-function writableProject(ops: MediaWriteOps, member: Member, reference: string) {
-  return Effect.gen(function* () {
-    const project = yield* ops.readableProject(member, reference);
-    if (!project) return yield* Effect.fail(problem(404, "Project not found."));
-    yield* ops.requireProjectWrite(member, project);
-    return project;
-  });
-}
-
-const unarchiveProject = (action: string) =>
-  Effect.fail(problem(409, `Unarchive the project before ${action} its files.`));
-
-export function reserveProjectMedia(
-  ops: MediaWriteOps,
-  member: Member,
-  reference: string,
-  file: ReservedFile,
-) {
-  return Effect.gen(function* () {
-    yield* ops.lockIssues(member.organisationId);
-    const project = yield* writableProject(ops, member, reference);
-    if (project.archivedAt) return yield* unarchiveProject("uploading");
-    const owner = { issueId: null, projectId: project.id };
-    return yield* insertReserved(ops, member, owner, "file", file, false);
-  });
-}
-
-/** Publishes a reserved project file and audits it. The project is re-checked in the same transaction. */
-function publishProjectMedia(ops: MediaWriteOps, member: Member, row: UploadRow) {
-  return Effect.gen(function* () {
-    yield* ops.lockIssues(member.organisationId);
-    const project = yield* writableProject(ops, member, row.projectId!);
-    if (project.archivedAt) return yield* unarchiveProject("uploading");
-    const ready = yield* ops.markReady(row);
-    if (ready) yield* ops.audit(member, projectFileAudit("project.attachmentAdded", ready));
-    return ready;
-  });
-}
-
-const projectFileSummaries = {
-  "project.attachmentAdded": "Project attachment added.",
-  "project.attachmentDeleted": "Project attachment deleted.",
-} as const;
-
-function projectFileAudit(action: keyof typeof projectFileSummaries, row: UploadRow) {
-  return {
-    action,
-    entityType: "ProjectAttachment",
-    entityId: row.id,
-    projectId: row.projectId,
-    summary: projectFileSummaries[action],
-    changes: {
-      fileName: row.fileName,
-      contentType: row.contentType,
-      sizeBytes: row.sizeBytes,
-      sha256: row.sha256,
-    },
-  };
-}
-
-/** Deletes a project's ready file. A file already deleted gives false; any other file is not found. */
-export function removeProjectMedia(
-  ops: MediaWriteOps,
-  member: Member,
-  reference: string,
-  id: string,
-) {
-  return Effect.gen(function* () {
-    yield* ops.lockIssues(member.organisationId);
-    const project = yield* writableProject(ops, member, reference);
-    const scope: UploadScope = {
-      organisationId: member.organisationId,
-      id,
-      kind: "file",
-      owner: "project",
-      projectId: project.id,
-    };
-    const row = yield* ops.lockUpload(scope);
-    if (row?.state === "deleted") return false;
-    if (row?.state !== "ready")
-      return yield* Effect.fail(problem(404, "Project attachment not found."));
-    if (project.archivedAt) return yield* unarchiveProject("deleting");
-    yield* ops.setState(scope, "deleted");
-    yield* ops.audit(member, projectFileAudit("project.attachmentDeleted", row));
-    return true;
-  });
-}
-
-/**
- * Publishes a reserved file. The row's own issue or project is re-checked, so the upload cannot
- * outlive an archive or a loss of access.
- */
-export function publishMedia(ops: MediaWriteOps, member: Member, row: UploadRow) {
-  return row.projectId
-    ? publishProjectMedia(ops, member, row)
-    : publishIssueMedia(ops, member, row);
-}
-
-function publishIssueMedia(ops: MediaWriteOps, member: Member, row: UploadRow) {
+export function publishIssueMedia(ops: MediaWriteOps, member: Member, row: UploadRow) {
   return Effect.gen(function* () {
     yield* ops.lockIssues(member.organisationId);
     const { issue, project } = yield* writableIssue(ops, member, row.issueId!);
@@ -191,7 +93,7 @@ export function removeIssueMedia(
 ) {
   return Effect.gen(function* () {
     yield* ops.lockIssues(member.organisationId);
-    const scope: UploadScope = { organisationId: member.organisationId, id, kind, owner: "issue" };
+    const scope: UploadScope = { organisationId: member.organisationId, id, kind };
     const row = yield* ops.lockUpload(scope);
     if (!row || row.state === "pending")
       return yield* Effect.fail(problem(404, "Issue file not found."));
@@ -222,7 +124,6 @@ export function restoreIssueMedia(
       organisationId: member.organisationId,
       id,
       kind: "file",
-      owner: "issue",
       issueId: issue.id,
     };
     const row = yield* ops.lockUpload(scope);

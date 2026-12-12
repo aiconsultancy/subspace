@@ -5,8 +5,8 @@ import { DocumentTextUnavailable, documentText } from "./document-text";
 import {
   chatTypes,
   excel,
-  fileTypes,
   imageTypes,
+  issueFileTypes,
   pdf,
   validContent,
   word,
@@ -14,7 +14,7 @@ import {
 import { type Member } from "./identity";
 import { issueMediaReference, mediaDescriptor, mediaUrl } from "./issue-media";
 import { type ChatUploadInput } from "./media-contract";
-import { byKey, page } from "./paging";
+import { ascendingTimeKey, byKey, page } from "./paging";
 import { problem } from "./problems";
 import { person } from "./projects";
 import type { uploads } from "./schema";
@@ -35,6 +35,7 @@ import { mediaWriteStorePostgres } from "./stores/media-writes/postgres";
 import { mediaWriteStoreSqlite } from "./stores/media-writes/sqlite";
 import { purgeUploadsPostgres } from "./stores/upload-cleanup/postgres";
 import { purgeUploadsSqlite } from "./stores/upload-cleanup/sqlite";
+import { shortReference, uuidFromShortReference } from "./short-reference";
 import { dateTime, isUuid } from "./validation";
 
 type Row = typeof uploads.$inferSelect;
@@ -65,30 +66,11 @@ export const withStores = <A, E, R>(use: (stores: Stores) => Effect.Effect<A, E,
 const maxChatBytes = 25_000_000;
 /** The largest file an issue or a project takes. */
 export const maxIssueBytes = 10_000_000;
-/** The types an issue's or a project's files may have: documents and images. */
-export const issueFileTypes: readonly string[] = [...fileTypes, ...imageTypes];
 const chatExpiration = 30 * 86_400_000;
 const chatUploadChunkBytes = 32_768;
 
 export const digest = (data: Uint8Array) =>
   new Bun.CryptoHasher("sha256").update(data).digest("hex");
-
-/**
- * A short, URL-safe reference to a UUID: a fixed prefix of three capitals and a hyphen, then the
- * UUID's 16 bytes in base64url. It names a record without granting access to it.
- */
-export function shortReference(prefix: string, id: string) {
-  return `${prefix}${Buffer.from(id.replaceAll("-", ""), "hex").toString("base64url")}`;
-}
-
-/** The UUID a short reference with this prefix names, or null for anything else. */
-export function uuidFromShortReference(prefix: string, value: string) {
-  if (value.length !== prefix.length + 22 || !value.startsWith(prefix)) return null;
-  if (!/^[A-Za-z0-9_-]{22}$/u.test(value.slice(prefix.length))) return null;
-  const hex = Buffer.from(value.slice(prefix.length), "base64url").toString("hex");
-  const id = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-  return isUuid(id) && shortReference(prefix, id) === value ? id : null;
-}
 
 const chatReferencePrefix = "UPL-";
 const reference = (id: string) => shortReference(chatReferencePrefix, id);
@@ -197,18 +179,23 @@ function commitBlob<E, R>(
   });
 }
 
+/** The bytes of a file an MCP client sent as base64, refusing any but the canonical encoding. */
+export function canonicalBase64(base64: string) {
+  const bytes = Buffer.from(base64, "base64");
+  return bytes.toString("base64") === base64
+    ? Effect.succeed(bytes)
+    : Effect.fail(problem(400, "Supply canonical base64 file bytes."));
+}
+
 export const createChatUploadWith = (
   media: MediaReadStore,
   chats: ChatUploadStore,
   member: Member,
   input: typeof ChatUploadInput.Type,
 ) =>
-  Effect.gen(function* () {
-    const bytes = Buffer.from(input.base64, "base64");
-    if (bytes.toString("base64") !== input.base64)
-      return yield* Effect.fail(problem(400, "Supply canonical base64 file bytes."));
-    return yield* storeChatUpload(media, chats, member, input, bytes);
-  });
+  Effect.flatMap(canonicalBase64(input.base64), (bytes) =>
+    storeChatUpload(media, chats, member, input, bytes),
+  );
 
 export const createChatUpload = (member: Member, input: typeof ChatUploadInput.Type) =>
   withStores(({ chats, reads }) => createChatUploadWith(reads, chats, member, input));
@@ -285,7 +272,7 @@ export const chatUploadWith = (
 export const chatUpload = (member: Member, ref: string) =>
   withStores(({ chats, reads }) => chatUploadWith(reads, chats, member, ref));
 
-export function verifiedBytes(row: Row) {
+function verifiedBytes(row: Row) {
   return Effect.gen(function* () {
     const store = yield* Storage;
     const bytes = yield* storageOperation(() => store.get(objectKey(row))).pipe(
@@ -421,7 +408,7 @@ function issueMediaPage(
   return Effect.gen(function* () {
     const { issue } = mediaScope;
     if (!issue) return yield* Effect.fail(problem(404, "Issue not found."));
-    const key = ({ upload }: MediaRow) => `${dateTime(upload.createdAt)}:${upload.id}`;
+    const key = ({ upload }: MediaRow) => ascendingTimeKey(upload.createdAt, upload.id);
     const result = yield* page(
       [...mediaScope.rows].sort(byKey(key)),
       {
@@ -731,7 +718,7 @@ export const attachChatUpload = (member: Member, issue: string, ref: string) =>
   withStores(({ reads, chats, writes }) =>
     Effect.gen(function* () {
       const row = yield* readChat(reads, chats, member, isUuid(ref) ? reference(ref) : ref);
-      if (row.sizeBytes > maxIssueBytes || !issueFileTypes.includes(row.contentType))
+      if (row.sizeBytes > maxIssueBytes || !issueFileTypes.some((type) => type === row.contentType))
         return yield* Effect.fail(
           problem(400, "This file type or size cannot be attached to an issue."),
         );

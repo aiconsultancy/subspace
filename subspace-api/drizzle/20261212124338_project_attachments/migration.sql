@@ -6,7 +6,7 @@ ALTER TABLE "uploads" DROP CONSTRAINT "upload_ownership", ADD CONSTRAINT "upload
     or
     ("kind" in ('image', 'file') and "issue_id" is not null and "project_id" is null and "client_id" is null and "expires_at" is null and "evidence_id" is null)
     or
-    ("kind" = 'file' and "issue_id" is null and "project_id" is not null and "client_id" is null and "expires_at" is null and "evidence_id" is null)
+    ("kind" = 'project' and "issue_id" is null and "project_id" is not null and "client_id" is null and "expires_at" is null and "evidence_id" is null)
     or
     ("kind" = 'evidence' and "issue_id" is not null and "project_id" is null and "evidence_id" is not null and "client_id" is null and "expires_at" is null)
   ));

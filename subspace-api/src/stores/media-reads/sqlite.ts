@@ -10,6 +10,7 @@ import type { MediaReadStore, MediaRow } from "./contract";
 import {
   issueMediaFilter,
   mediaProjectVisibilityFilter,
+  projectFileFilter,
   projectMediaFilter,
   readyMediaFilter,
   uploaderJoin,
@@ -67,8 +68,21 @@ export function mediaReadStoreSqlite(db: SqliteDatabase): MediaReadStore {
           }),
         ),
       ),
-    readableProject: (member, reference) =>
-      sqliteReadSnapshot(db.transaction((tx) => readableProjectSqlite(tx, member, reference))),
+    projectFile: (member, id) =>
+      sqliteReadSnapshot(
+        db.transaction((tx) =>
+          Effect.gen(function* () {
+            const [found] = yield* tx
+              .select({ upload: uploads, uploader: users })
+              .from(uploads)
+              .innerJoin(users, uploaderJoin(uploads, users))
+              .where(projectFileFilter(uploads, member.organisationId, id));
+            if (!found?.upload.projectId) return undefined;
+            const project = yield* readableProjectSqlite(tx, member, found.upload.projectId);
+            return project ? { ...found, project } : undefined;
+          }),
+        ),
+      ),
     issueMedia: (member, reference, filter, read) =>
       sqliteReadSnapshot(
         db.transaction((tx) =>

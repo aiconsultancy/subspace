@@ -4,7 +4,7 @@ import type * as postgres from "../../schema";
 import type { InitiativePolicy } from "../initiative-access/policy";
 import { visibleProjectFilter } from "../initiative-access/query";
 import { projectIdScope } from "../project-lookup/query";
-import { attachmentKinds, ownerFilter, uploadRowFilter } from "../uploads/query";
+import { attachmentKinds, uploadRowFilter } from "../uploads/query";
 import type { MediaFilter, ProjectMediaFilter } from "./contract";
 
 type Uploads = typeof postgres.uploads | typeof sqlite.uploads;
@@ -44,16 +44,21 @@ export const projectMediaFilter = (
   uploads: Uploads,
   organisationId: string,
   projectId: string,
-  { id, uploadedById }: ProjectMediaFilter,
+  { uploadedById }: ProjectMediaFilter,
 ) =>
   and(
     eq(uploads.organisationId, organisationId),
-    id === undefined ? undefined : eq(uploads.id, id),
     eq(uploads.projectId, projectId),
-    ownerFilter(uploads, "project"),
-    eq(uploads.kind, "file"),
+    eq(uploads.kind, "project"),
     eq(uploads.state, "ready"),
     uploadedById === undefined ? undefined : eq(uploads.uploadedById, uploadedById),
+  );
+
+/** One ready project file by its ID, whichever project owns it. */
+export const projectFileFilter = (uploads: Uploads, organisationId: string, id: string) =>
+  and(
+    uploadRowFilter(uploads, { organisationId, id, kind: "project" }),
+    eq(uploads.state, "ready"),
   );
 
 export const readyMediaFilter = (
