@@ -194,6 +194,10 @@ describe("the issue board", () => {
     ]);
   });
 
+  it("does not move a duplicate, which the issue page reopens", () => {
+    expect(moveTargets(issue("PLAT-16"), states)).toStrictEqual([]);
+  });
+
   it("does not move a tracker, whose state follows its sub-issues", () => {
     expect(moveTargets(issue("PLAT-20"), states)).toStrictEqual([]);
     expect(canMoveTo(issue("PLAT-20"), state("Done"))).toBe(false);

@@ -148,10 +148,15 @@ export function buildBoard(
 
 /**
  * True when the issue may be moved: not a tracker (its state follows its
- * sub-issues) and not archived.
+ * sub-issues), not archived, and not a duplicate (reopening one also
+ * unlinks it, which belongs on the issue page).
  */
 export function canMoveIssue(issue: IssueSummary) {
-  return issue.type !== "tracker" && issue.archivedAt === null;
+  return (
+    issue.type !== "tracker" &&
+    issue.archivedAt === null &&
+    issue.state.type !== "duplicate"
+  );
 }
 
 /**

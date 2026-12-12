@@ -421,6 +421,20 @@ describe("the issue board", () => {
     expect(cardsIn("Backlog")).toContain("PLAT-21");
   });
 
+  it("offers no move for a duplicate", async () => {
+    const user = userEvent.setup();
+
+    await board("&view=all");
+    await user.click(
+      screen.getByRole("button", { name: "Show closed columns" }),
+    );
+
+    expect(cardsIn("Duplicate")).toStrictEqual(["PLAT-16"]);
+    expect(
+      screen.queryByRole("button", { name: "Move PLAT-16 to…" }),
+    ).toBeNull();
+  });
+
   it("offers no move for a tracker", async () => {
     await board();
 
