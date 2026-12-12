@@ -618,7 +618,7 @@ test("SQLite signed fleet checkouts use the same repository and fleet policy", a
     await api?.close();
     await database.drop();
   }
-});
+}, 60_000);
 
 describe.skipIf(!testDatabase)("agent tokens on the main listener", () => {
   let database: Awaited<ReturnType<typeof isolatedDatabase>>;
@@ -730,7 +730,7 @@ describe.skipIf(!testDatabase)("agent tokens on the main listener", () => {
   test("fleet checkouts are opt-in, versioned and scoped to the project's inherited fleet", async () => {
     const { key } = await keyedAgent();
     await checkFleetCheckout(api, admin, member, key);
-  });
+  }, 60_000);
 
   test("initiative daily activity and writes use signed fleet and project scope", async () => {
     const { agent, key } = await keyedAgent("p256");

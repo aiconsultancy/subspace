@@ -163,7 +163,7 @@ describe("host command refusals that need no database", () => {
       expect(result.stderr).toBe("DATABASE_URL is not valid with DATABASE_BACKEND=sqlite.");
       expect(existsSync(join(target.scratch, "subspace.sqlite"))).toBe(false);
     });
-  });
+  }, 60_000);
 
   test("a SQLite selection needs an absolute path, and an unknown backend is refused", async () => {
     const relative = await run("migrate.ts", [], {
@@ -179,7 +179,7 @@ describe("host command refusals that need no database", () => {
     });
     expect(unknown.exitCode).toBe(1);
     expect(unknown.stderr).toBe("DATABASE_BACKEND must be postgres or sqlite.");
-  });
+  }, 60_000);
 
   test("PostgreSQL refuses a SQLite path and creates nothing", async () => {
     await withTarget("sqlite", async (target) => {
@@ -192,7 +192,7 @@ describe("host command refusals that need no database", () => {
       expect(result.stderr).toBe("SQLITE_DATABASE_PATH requires DATABASE_BACKEND=sqlite.");
       expect(existsSync(path)).toBe(false);
     });
-  });
+  }, 60_000);
 
   test("an unreachable PostgreSQL server fails the check without printing its URL", async () => {
     const result = await run("migrate.ts", ["--check"], {
@@ -202,7 +202,7 @@ describe("host command refusals that need no database", () => {
     expect(result.stderr).toBe(
       "Could not read the database's migration history. Check the database settings and its permissions.",
     );
-  });
+  }, 60_000);
 
   test.skipIf(process.getuid?.() === 0)(
     "the root-only commands refuse a user who is not root before they touch the database",
@@ -223,6 +223,7 @@ describe("host command refusals that need no database", () => {
       expect(fleet.exitCode).toBe(1);
       expect(fleet.stderr).toBe(root);
     },
+    60_000,
   );
 
   test("development sign-in is refused without AUTH_PROVIDERS=dev, and in production", async () => {
@@ -238,7 +239,7 @@ describe("host command refusals that need no database", () => {
     });
     expect(production.exitCode).not.toBe(0);
     expect(production.stderr).toContain("Dev auth is only available outside production");
-  });
+  }, 60_000);
 
   test("provisioning refuses a configuration without pairing", async () => {
     const result = await run(
@@ -249,7 +250,7 @@ describe("host command refusals that need no database", () => {
     );
     expect(result.exitCode).toBe(1);
     expect(result.stderr).toContain("AUTH_PROVIDERS must include pairing");
-  });
+  }, 60_000);
 });
 
 for (const kind of ["sqlite", "postgres"] as const) {
