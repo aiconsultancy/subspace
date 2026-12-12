@@ -1343,10 +1343,22 @@ do_providers() {
     fi
 }
 
+# Whether the subspace plugin is installed and enabled for this user in Claude Code or Codex ($1), checked with
+# node ($2). Claude Code lists plugins as an array of {id: "name@marketplace", scope, enabled}, Codex as
+# {installed: [{name, enabled}]}.
+has_plugin() {
+    command -v "$1" >/dev/null 2>&1 || return 1
+    "$1" plugin list --json 2>/dev/null | "$2" -e '
+const data = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+const plugins = Array.isArray(data) ? data : data.installed ?? [];
+process.exit(plugins.some(({id, name, scope, enabled}) => enabled === true && (scope ?? "user") === "user"
+    && (name ?? String(id).split("@")[0]) === "subspace") ? 0 : 1);' 2>/dev/null
+}
+
 do_skills() {
     # Local agents (Claude Code, Claude Desktop, Codex, OpenCode) on this computer: skills, helpers and MCP.
     local agents='' person='' agent bin=$home/bin node version major describe mcp sign_in hosted i=0 opencode_apps=''
-    local desktop_dir helper
+    local desktop_dir helper plugin
     # The helpers are Node.js modules with no dependencies; they need Node.js 22 or later.
     node=$(command -v node) ||
         die "The skills' helpers need Node.js 22 or later. Install it (https://nodejs.org, or brew install node) and run this again."
@@ -1421,16 +1433,22 @@ console.log(settings.mcp_url, settings.sign_in, settings.hosted);' "$describe" 2
             opencode) dest=${XDG_CONFIG_HOME:-$HOME/.config}/opencode/skills ;;
             *) die "Unknown agent $agent (use claude, claude-desktop, codex or opencode)." ;;
         esac
+        # The plugin brings the same skills, so a copy here would show each of them twice.
+        plugin=false
+        case $agent in claude|codex) if has_plugin "$agent" "$node"; then plugin=true; fi ;; esac
         if [ -n "$dest" ]; then
-            mkdir -p "$dest"
             rm -rf "$dest/subspace-irc" "$dest/subspace-tracker"
-            cp -R "$root/agent-skills/skills/subspace-irc" "$root/agent-skills/$agent/subspace-tracker" "$dest/"
+            if [ "$plugin" = false ]; then
+                mkdir -p "$dest"
+                cp -R "$root/agent-skills/skills/subspace-irc" "$root/agent-skills/$agent/subspace-tracker" "$dest/"
+            fi
         fi
         case $agent in
             claude)
                 if command -v claude >/dev/null 2>&1; then
                     claude mcp remove --scope user subspace >/dev/null 2>&1 || true
-                    claude mcp add-json --scope user subspace "$("$node" -e '
+                    # The plugin runs its own server, which reads the settings this command saves.
+                    [ "$plugin" = true ] || claude mcp add-json --scope user subspace "$("$node" -e '
 console.log(JSON.stringify({type: "stdio", command: process.argv[1], args: process.argv.slice(2)}));' \
                         -- "$node" "$helper" --mcp-stdio --mcp-endpoint "$mcp")" >/dev/null
                 fi ;;
@@ -1512,7 +1530,12 @@ try {
 JS
                     note "Could not edit opencode.json (comments?). Add mcp.subspace by hand; see agent-skills/README.md." ;;
         esac
-        [ -z "$dest" ] || say "Installed the Subspace skills for $agent in $dest."
+        case $plugin,$agent in
+            true,claude) say "Claude Code has the subspace plugin, which brings the Subspace skills and MCP server."
+                note "The plugin's server uses the plugin's API address when one is set: leave it blank, or set it to ${mcp%/mcp}." ;;
+            true,codex) say "Codex has the subspace plugin, which brings the Subspace skills. The MCP server is registered with codex mcp, which offers all of its tools." ;;
+            *) [ -z "$dest" ] || say "Installed the Subspace skills for $agent in $dest." ;;
+        esac
         IFS=,
     done
     IFS=$IFS_save

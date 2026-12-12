@@ -12,6 +12,11 @@ use the tracker or the fleet's IRC, see [agent-skills/](agent-skills/README.md).
 When you act through those skills you use the user's login, so always say you
 are an agent acting for them, with your model and version.
 
+Skills that people's local agents need to work with Subspace belong in the
+`subspace` plugin, under `agent-skills/skills/`: see
+[Adding a skill](agent-skills/README.md#adding-a-skill). A project's
+`.agents/skills/` holds skills for working on this repository's code.
+
 ## Repository layout
 
 Each folder is a self-contained project with its own toolchain, checks and

@@ -985,6 +985,27 @@ function Update-AgentConfig([string]$Path, [string]$Json) {
     }
 }
 
+function Test-SubspacePlugin([string]$Client) {
+    # Whether the subspace plugin is installed and enabled for this user in Claude Code or Codex. Claude Code
+    # lists plugins as an array of {id: 'name@marketplace', scope, enabled}, Codex as {installed: [{name, enabled}]}.
+    if (-not (Get-Command $Client -ErrorAction SilentlyContinue)) { return $false }
+    $listed = @(Invoke-Quiet { & $Client plugin list --json }) -join "`n"
+    if ($LASTEXITCODE -ne 0) { return $false }
+    try {
+        $data = $listed | ConvertFrom-Json
+        # Windows PowerShell returns a JSON array as one array; PowerShell 7 enumerates it, as one object for one entry.
+        $plugins = if ($data -isnot [array] -and $data -and $data.PSObject.Properties['installed']) { $data.installed } else { $data }
+        foreach ($entry in @($plugins | Where-Object { $_ })) {
+            $fields = @{}
+            foreach ($property in $entry.PSObject.Properties) { $fields[$property.Name] = $property.Value }
+            $name = if ($fields['name']) { $fields['name'] } else { ([string]$fields['id']).Split('@')[0] }
+            $scope = $fields['scope']
+            if ($fields['enabled'] -eq $true -and $name -eq 'subspace' -and (-not $scope -or $scope -eq 'user')) { return $true }
+        }
+    } catch { }
+    return $false
+}
+
 function Invoke-Skills {
     # Local agents (Claude Code, Claude Desktop, Codex, OpenCode) on this PC: skills, helpers and MCP.
     $agents = @(); $person = ''; $openCodeMcpApps = $false
@@ -1048,15 +1069,23 @@ function Invoke-Skills {
             'opencode' { Join-Path $HOME '.config\opencode\skills' }
             default { Die "Unknown agent $agent (use claude, claude-desktop, codex or opencode)." }
         }
+        # The plugin brings the same skills, so a copy here would show each of them twice.
+        $plugin = $agent -in 'claude', 'codex' -and (Test-SubspacePlugin $agent)
+        $registered = $true
         if ($dest) {
-            New-Item -ItemType Directory -Force -Path $dest | Out-Null
             foreach ($skill in 'subspace-irc', 'subspace-tracker') { Remove-Item -Recurse -Force (Join-Path $dest $skill) -ErrorAction SilentlyContinue }
-            Copy-Item -Recurse (Join-Path $Root 'agent-skills\skills\subspace-irc') $dest
-            Copy-Item -Recurse (Join-Path $Root "agent-skills\$agent\subspace-tracker") $dest
+            if (-not $plugin) {
+                New-Item -ItemType Directory -Force -Path $dest | Out-Null
+                Copy-Item -Recurse (Join-Path $Root 'agent-skills\skills\subspace-irc') $dest
+                Copy-Item -Recurse (Join-Path $Root "agent-skills\$agent\subspace-tracker") $dest
+            }
         }
         switch ($agent) {
             'claude' {
-                if (Get-Command claude -ErrorAction SilentlyContinue) {
+                if ($plugin) {
+                    # The plugin runs its own server, which reads the settings this command saves.
+                    Invoke-Quiet { & claude mcp remove --scope user subspace } | Out-Null
+                } elseif (Get-Command claude -ErrorAction SilentlyContinue) {
                     $json = [ordered]@{ type = 'stdio'; command = $nodeExe; args = $server } | ConvertTo-Json -Compress
                     # Windows PowerShell 5.1 (and .cmd shims) drop unescaped double quotes from native
                     # arguments, so find the form that works under a scratch name before replacing the
@@ -1106,6 +1135,7 @@ function Invoke-Skills {
                     if ($LASTEXITCODE -ne 0) {
                         Write-Warning 'Could not add the Subspace MCP server to Codex. See agent-skills\README.md.'
                         $script:SkillsFailed = $true
+                        $registered = $false
                     }
                 }
             }
@@ -1133,7 +1163,12 @@ function Invoke-Skills {
                 } catch { Note "Could not edit opencode.json (comments?). Add mcp.subspace by hand; see agent-skills\README.md." }
             }
         }
-        if ($dest) { Say "Installed the Subspace skills for $agent in $dest." }
+        if ($plugin -and $agent -eq 'claude') {
+            Say 'Claude Code has the subspace plugin, which brings the Subspace skills and MCP server.'
+            Note "The plugin's server uses the plugin's API address when one is set: leave it blank, or set it to $($mcp -replace '/mcp$', '')."
+        } elseif ($plugin) {
+            Say "Codex has the subspace plugin, which brings the Subspace skills.$(if ($registered) { ' The MCP server is registered with codex mcp, which offers all of its tools.' })"
+        } elseif ($dest) { Say "Installed the Subspace skills for $agent in $dest." }
     }
     switch ($settings.sign_in) {
         'pairing' { Note "Complete device pairing in Subspace Desktop, then check: node `"$token`" --me" }

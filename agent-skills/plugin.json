@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "subspace",
-  "description": "The Subspace issue tracker and your fleet's IRC for your local agent: the tracker's MCP server with its cards, the tracker and IRC skills, and a setup skill that connects this computer to your Subspace API.",
+  "description": "The Subspace issue tracker and your fleet's IRC for your local agent: the tracker's MCP server with its cards, the tracker and IRC skills, and a setup skill that installs a new Subspace with you or connects this computer to yours.",
   "author": {
     "name": "The Subspace Authors",
     "url": "https://github.com/aiconsultancy/subspace"
@@ -15,13 +15,13 @@
       "interface": {
         "displayName": "Subspace",
         "shortDescription": "Subspace tracker and fleet IRC",
-        "longDescription": "Work with your Subspace issue tracker, decisions, documents and projects through the Subspace API's MCP server, and talk to your fleet's rear admiral and captains on IRC. Every text your agent writes is marked as written on your behalf. The setup skill asks for your Subspace address and connects this computer with device pairing, WorkOS, Microsoft Entra or development sign-in.",
+        "longDescription": "Work with your Subspace issue tracker, decisions, documents and projects through the Subspace API's MCP server, and talk to your fleet's rear admiral and captains on IRC. Every text your agent writes is marked as written on your behalf. The setup skill installs a new Subspace with you, or asks for the address of the one you use and connects this computer with device pairing, WorkOS, Microsoft Entra or development sign-in.",
         "developerName": "The Subspace Authors",
         "category": "Developer Tools",
         "capabilities": ["Interactive", "Read", "Write"],
         "websiteURL": "https://github.com/aiconsultancy/subspace",
         "defaultPrompt": [
-          "Set up Subspace on this computer",
+          "Install or connect Subspace",
           "Show my Subspace queue",
           "What is the fleet working on?"
         ]

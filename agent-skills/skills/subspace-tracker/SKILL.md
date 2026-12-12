@@ -30,8 +30,9 @@ if your client loads tools on demand), if tools this skill names, such as
 `subspace_whoami`, are missing (Codex offers only some of a plugin server's
 tools until the server is registered with `codex mcp`), or the server says
 that Subspace is not set up on this computer, say so and use the
-`subspace-setup` skill. It asks the person for their Subspace address,
-signs in and connects this agent.
+`subspace-setup` skill. It installs a new Subspace with the person, or
+asks for the address of the one they use, then signs in and connects this
+agent.
 
 Do not reach the tracker another way in its place, such as `curl` with the
 helper's token: this skill's rules are written for the MCP tools.

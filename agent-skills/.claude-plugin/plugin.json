@@ -1,6 +1,6 @@
 {
   "name": "subspace",
-  "description": "The Subspace issue tracker and your fleet's IRC for your local agent: the tracker's MCP server with its cards, the tracker and IRC skills, and a setup skill that connects this computer to your Subspace API.",
+  "description": "The Subspace issue tracker and your fleet's IRC for your local agent: the tracker's MCP server with its cards, the tracker and IRC skills, and a setup skill that installs a new Subspace with you or connects this computer to yours.",
   "author": {
     "name": "The Subspace Authors",
     "url": "https://github.com/aiconsultancy/subspace"
@@ -14,8 +14,8 @@
     "api_url": {
       "type": "string",
       "title": "Subspace API address",
-      "description": "The address of your Subspace API, which is also your Subspace web app's address, for example https://subspace.example.com.",
-      "required": true
+      "description": "The address of your Subspace API, which is also your Subspace web app's address, for example https://subspace.example.com. Leave it blank to install a new Subspace, or to use the address this computer was set up with.",
+      "required": false
     },
     "sign_in": {
       "type": "string",

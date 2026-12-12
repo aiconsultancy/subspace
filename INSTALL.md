@@ -1,8 +1,25 @@
 # Install Subspace
 
 This page gets a Subspace fleet running and connects the desktop app to it.
-Clone the repository, open your coding agent (Claude Code, Codex or another)
-in it, and ask it to set Subspace up. The agent reads this page, asks you a few
+Your coding agent can do it with you. The quickest way is the `subspace`
+plugin, which needs Node.js 22 or later. Add it to Claude Code:
+
+```sh
+claude plugin marketplace add aiconsultancy/subspace --sparse .claude-plugin agent-skills
+claude plugin install subspace@subspace
+```
+
+Or to Codex:
+
+```sh
+codex plugin marketplace add aiconsultancy/subspace --sparse .agents/plugins --sparse agent-skills
+codex plugin add subspace@subspace
+```
+
+Then start a new session and ask it to install Subspace. It clones this
+repository and follows this page. Without the plugin, clone the repository,
+open your coding agent (Claude Code, Codex or another) in it, and ask it to
+set Subspace up. Either way the agent reads this page, asks you a few
 questions and runs the installer for you. You can also follow it yourself.
 
 We recommend a fleet VM in your cloud, reached over a private network
@@ -385,7 +402,13 @@ answer it now.
     install them at the end. See
     [Use your local agents with the fleet](#use-your-local-agents-with-the-fleet).
     A deployment repository (question 20) carries the skills for its own
-    folder; these are for working from any folder. **Default: no.**
+    folder; these are for working from any folder. An agent with the
+    `subspace` plugin, such as one installing Subspace from it, is one of
+    these agents: the installer leaves its skills, and in Claude Code its
+    MCP server, to the plugin. Local agents cannot reach the local demo
+    (`--local-demo`), whose services are only on Subspace Desktop's own
+    network: for them, a VM on this computer uses `--local` (with `--demo`
+    for the demo data) and the tunnel. **Default: no.**
 14. **Slack or Teams** (optional). Should stakeholders reach the rear admiral
     in Slack or Microsoft Teams? Slack works with a private VM as is
     ([Slack](docs/slack.md)). Teams needs an Azure VM and one public callback
@@ -1456,8 +1479,9 @@ development sign-in), checks who you are and saves the address in
 `~/.subspace/agent.json`. The agents then share the sign-in and refresh it
 as needed. Check it with `node ~/.subspace/bin/subspace_token.mjs --me`;
 `--login` signs in to WorkOS again, or says what to do for the other
-methods. Claude Code and Codex can instead install the Subspace plugin,
-which asks for the API's address; see [agent-skills/](agent-skills/README.md).
+methods. Claude Code and Codex can use the `subspace` plugin instead (see
+[agent-skills/](agent-skills/README.md)): the installer finds it and leaves
+the skills, and in Claude Code the MCP server, to the plugin.
 
 On Windows, use `.\install.ps1 skills ...` and
 `node "$HOME/.subspace/bin/subspace_token.mjs" --me`.

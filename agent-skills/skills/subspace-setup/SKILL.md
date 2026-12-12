@@ -1,13 +1,17 @@
 ---
 name: subspace-setup
-description: Connect this agent to the person's Subspace API, in Claude Code or Codex (and optionally OpenCode or Claude Desktop) - check Node.js, ask for the Subspace address, sign in with device pairing, WorkOS, Microsoft Entra or development sign-in, and connect the subspace MCP server. Use when the subspace tools are missing, when the subspace server says Subspace is not set up on this computer, when sign-in fails, or when the person asks to set up, connect or repair Subspace.
+description: Install a new Subspace, or connect this agent to one that is already running, in Claude Code or Codex (and optionally OpenCode or Claude Desktop) - check Node.js, fetch the Subspace repository and run its installer with the person, or ask for the Subspace address, then sign in with device pairing, WorkOS, Microsoft Entra or development sign-in and connect the subspace MCP server. Use when the person asks to install, set up, connect or repair Subspace, when the subspace tools are missing, when the subspace server says Subspace is not set up on this computer, or when sign-in fails.
 ---
 
 # Set up Subspace
 
-Follow these steps in order. They connect this computer to the person's
-Subspace API, signed in as the person, for the `subspace-tracker` and
-`subspace-irc` skills.
+Follow these steps in order. They install a new Subspace or join one that is
+already running, then connect this computer to its API, signed in as the
+person, for the `subspace-tracker` and `subspace-irc` skills.
+
+The plugin's folder, `<plugin>` below, is two folders above this skill's
+folder (this file is `<plugin>/skills/subspace-setup/SKILL.md`). In Claude
+Code it is `${CLAUDE_PLUGIN_ROOT}`.
 
 Never put a token in chat, in a file or on a command line: the helper keeps
 sign-in to itself. Never ask the person for a password or a one-time code.
@@ -29,29 +33,97 @@ Then the person quits and starts a new session, so that the client finds
 `node`: the plugin's MCP server runs with it. A desktop app must be quit and
 reopened.
 
-## 2. The Subspace address
+## 2. Join a Subspace, or install one
 
-The address of the Subspace API is the address of the person's Subspace web
-app, such as `https://subspace.example.com`.
-
-In Claude Code the plugin asked for it when it was enabled, and it is:
+In Claude Code, the plugin's address setting is:
 `${user_config.api_url}`
 
-If that line shows a placeholder or nothing in place of an address, as it
-does in Codex, ask the person for their Subspace address.
+If that line shows an address and the person has neither asked to install
+a new Subspace nor named another address, they are joining the Subspace at
+that address: go to step 3. Otherwise, as in Codex, where the line shows a
+placeholder, ask the person which they want, unless they have already said:
 
-In Claude Code the plugin's server uses the plugin's address, so it must be
-set and must match the address you use below. If it is unset or wrong, the
-person sets it with `/plugin configure subspace@subspace`, or, with their
-agreement, run
-`echo '{"api_url": "<address>"}' | claude plugin configure subspace@subspace --values-stdin`.
-Claude Code then asks to be restarted.
+- **Join a Subspace that is already running**, such as their team's. Ask for
+  its address, which is the address of its web app, such as
+  `https://subspace.example.com`, and go to step 3.
+- **Install a new Subspace**: a fleet of coding agents on a VM, in their
+  cloud or on this computer, with the fleet's IRC server and the Subspace
+  API, connected to the Subspace desktop app. Go to step 2a.
+
+To repair a computer that was set up before,
+`node "<plugin>/bin/subspace_token.mjs" --describe` shows the API it uses;
+go to step 3 with that address.
+
+### 2a. Install a new Subspace
+
+The installer and its guide, `INSTALL.md`, are in the Subspace repository,
+not in this plugin.
+
+1. **Check what this computer uses now.** If `~/.subspace/agent.json`
+   exists, or in Claude Code the plugin's address setting above shows an
+   address, this computer's agents already use that API (`api_url` in the
+   file), and the installer keeps them there rather than moving them to the
+   new fleet. If instead `~/.subspace/agents.env` names a fleet
+   (`SUBSPACE_TARGET`), they use that installed fleet's API. Tell the
+   person, and ask whether their agents should move to the new fleet or
+   stay where they are.
+2. **Get the repository.** If the current folder is a Subspace checkout (it
+   has `INSTALL.md` and `install.sh`), use it. Otherwise check that `git`
+   works, ask the person where to keep the repository (suggest a `subspace`
+   folder in the current folder), and clone it there:
+
+   ```sh
+   git clone https://github.com/aiconsultancy/subspace.git <folder>
+   ```
+
+   If the folder already holds a Subspace checkout, ask before updating it
+   with `git -C <folder> pull --ff-only`.
+3. **Follow `INSTALL.md`.** Read `<folder>/INSTALL.md` from start to end
+   before you run anything, then follow it, starting with its note for
+   coding agents: ask every question at once, confirm the plan once, then
+   run the installer to the end. Run its commands from `<folder>`, with
+   `install.ps1` in PowerShell on Windows. In Codex, the clone and the
+   installer need the network and change files outside the current folder,
+   so Codex may ask the person to approve them. For a VM on this computer,
+   use `--local` (with `--demo` for the demo data), not the local demo
+   (`--local-demo`): the local demo's services are reachable only through
+   Subspace Desktop's own network, so this agent could not connect to it.
+4. **Answer the question about local agent skills.** This plugin is the
+   form those skills take in this agent, so the answer to `INSTALL.md`'s
+   question includes this agent; ask about the person's other agents as
+   usual. If the person moves their agents, it also includes every agent
+   that was set up for the previous API: one left out stays pinned to that
+   API and stops with "The Subspace MCP URL changed". If they kept their
+   agents where they are, the answer is no instead.
+
+   If they move their agents, then once the fleet is installed, rename
+   `~/.subspace/agent.json`, if there is one, to `agent.json.previous`:
+   before the `--setup` that `INSTALL.md` asks for with a hosted API, or
+   otherwise just before you run `install.sh skills`. In Claude Code, also
+   reset the plugin's settings, so that its server uses the new fleet:
+   `echo '{"api_url": "", "sign_in": "auto"}' | claude plugin configure subspace@subspace --values-stdin`
+   (or `/plugin configure subspace@subspace`).
+
+   `<target>` below is the fleet whose API the agents use: the install's
+   `--target` (`subspace-fleet` if it had none), or, if the install used
+   `--api-target <name>`, that `<name>`: the fleet that runs the API. Run
+   `install.sh skills` with `--target <target>`. It finds the plugin: it
+   leaves the skills, and in Claude Code the MCP server too, to the plugin,
+   and saves which fleet to use and the person's name, which the plugin's
+   server reads. In Codex it registers the server with `codex mcp`.
+   `INSTALL.md` says when this computer also needs the `--setup` from "Sign
+   in and save the settings" first, such as for a hosted API.
+5. **Then connect.** If the person kept their agents where they are, this
+   agent stays connected to that API: stop here. Otherwise, when the
+   installer and the steps `INSTALL.md` lists after it are done, go to
+   "Connect the client". Unless the fleet uses a hosted API, start the
+   tunnel first, if it is not running already:
+   `./install.sh tunnel --target <target> --background`, or
+   `.\install.ps1 tunnel --target <target> --background` on Windows.
 
 ## 3. Sign in and save the settings
 
-The plugin's folder is two folders above this skill's folder (this file is
-`<plugin>/skills/subspace-setup/SKILL.md`). In Claude Code it is
-`${CLAUDE_PLUGIN_ROOT}`. Run, with the address from step 2:
+Run, with the address from step 2:
 
 ```sh
 node "<plugin>/bin/subspace_token.mjs" --setup --api-url <address>
@@ -62,9 +134,17 @@ On Windows run the same in PowerShell. The helper reads the API's public
 otherwise the first method the API offers that works here), signs in,
 checks the account, saves `~/.subspace/agent.json` and copies the helpers to
 `~/.subspace/bin/`. Add `--sign-in pairing`, `workos`, `entra` or `dev` only
-when the person wants that method; in Claude Code, the plugin's sign-in
-option is `${user_config.sign_in}`, and a method other than `auto` there
-must be passed here too.
+when the person wants that method. In Claude Code, the plugin's sign-in
+option is `${user_config.sign_in}`: if it is not `auto` and this is the API
+the person used it with, pass that method, unless they want another.
+
+In Claude Code, the plugin's own settings win over what this step saves.
+If its address, `${user_config.api_url}`, is not blank, or its sign-in
+option, `${user_config.sign_in}`, is not `auto`, ask the person, then reset
+both, so that its server uses what this step saved: with
+`/plugin configure subspace@subspace`, or by running
+`echo '{"api_url": "", "sign_in": "auto"}' | claude plugin configure subspace@subspace --values-stdin`.
+Claude Code then asks to be restarted.
 
 What each method may need:
 
@@ -95,9 +175,16 @@ method.
 
 - **Claude Code**: the person types `/mcp` and reconnects the plugin's
   `subspace` server, or starts a new session. After changing the plugin's
-  address, restart Claude Code.
+  address, restart Claude Code. If `claude mcp get subspace` shows a server
+  registered earlier, by the skills installer for example, it runs beside
+  the plugin's and every tool shows twice; so do skills copied earlier to
+  `~/.claude/skills/subspace-tracker` and `~/.claude/skills/subspace-irc`.
+  Ask the person, then remove the server with
+  `claude mcp remove --scope <scope> subspace`, using the scope
+  `claude mcp get subspace` shows, and delete those two folders.
 - **Codex**: register the server with `codex mcp`, using the `helper` and
-  `mcp_url` the helper printed:
+  `mcp_url` the helper printed. After step 2a, `install.sh skills` has done
+  this already.
 
   ```sh
   codex mcp add subspace -- node "<helper>" --mcp-stdio --mcp-endpoint <mcp_url>
@@ -139,9 +226,13 @@ From a Subspace checkout,
 ## 5. Check
 
 Call `subspace_whoami`. It should show the person's account with
-`kind: "human"`. You are their local agent: start every text you write in
-the tracker with `**On behalf of <Name> (<your exact model and version>):**`,
-and pass `--as "<your exact model and version>"` to the IRC helper. The
+`kind: "human"`, on the Subspace they meant:
+`node "<plugin>/bin/subspace_token.mjs" --describe --api-url '${user_config.api_url}'`
+shows the API in use (in Codex the last value stays as written, and the
+helper ignores it).
+You are their local agent: start every text you write in the tracker with
+`**On behalf of <Name> (<your exact model and version>):**`, and pass
+`--as "<your exact model and version>"` to the IRC helper. The
 `subspace-tracker` and `subspace-irc` skills hold the rest of the rules.
 
 ## Troubleshooting
@@ -153,7 +244,7 @@ and pass `--as "<your exact model and version>"` to the IRC helper. The
 | 401 with device pairing | Check that Desktop is paired with the same API address and that the device is still active. If it was revoked, enrol again in Desktop. |
 | 401 with WorkOS | Ask the person to run `node ~/.subspace/bin/subspace_token.mjs --login` and sign in in the browser. |
 | 401 with Entra | Ask the person to run the `az login …` line the helper prints. If it still fails, the API's Entra app registration may not let the Azure CLI request its scope: that is for the API's administrator. |
-| 401 with development sign-in | Check that the API offers development sign-in and, for an installed fleet, that its tunnel runs (`./install.sh tunnel --background`). |
+| 401 with development sign-in | Check that the API offers development sign-in and, for an installed fleet, that its tunnel runs (`./install.sh tunnel --target <target> --background`). |
 | 403 | The account may not do that, or is not a member yet. Tell the person. |
-| Two `subspace` servers, or every tool twice | In Claude Code the plugin's server runs beside one registered with `claude mcp` (`claude mcp get subspace`). Keep one: ask the person, then run `claude mcp remove --scope user subspace` or disable the plugin. |
+| Two `subspace` servers, or every tool twice | In Claude Code the plugin's server runs beside one registered with `claude mcp` (`claude mcp get subspace`). Keep one: ask the person, then remove the registered server as "Connect the client" describes, or disable the plugin. |
 | Answers as text, not cards | Cards show only in hosts that render MCP Apps. See [Cards and answers](../../README.md#cards-and-answers). |

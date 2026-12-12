@@ -1,6 +1,6 @@
 interface:
   display_name: "Subspace setup"
-  short_description: "Connect this agent to your Subspace API"
-  default_prompt: "Set up Subspace on this computer."
+  short_description: "Install Subspace, or connect this agent to it"
+  default_prompt: "Install or connect Subspace."
 policy:
   allow_implicit_invocation: true
