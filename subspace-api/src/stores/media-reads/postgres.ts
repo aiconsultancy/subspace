@@ -5,10 +5,12 @@ import { scopedInitiativePolicy } from "../../initiative-policy";
 import { mediaRemoval } from "../../issue-media";
 import { projects, uploads, users } from "../../schema";
 import { lookupIssuePostgres } from "../issue-lookup/postgres";
+import { lookupProjectPostgres } from "../project-lookup/postgres";
 import type { MediaReadStore, MediaRow } from "./contract";
 import {
   issueMediaFilter,
   mediaProjectVisibilityFilter,
+  projectMediaFilter,
   readyMediaFilter,
   uploaderJoin,
 } from "./query";
@@ -30,8 +32,30 @@ export function readableIssuePostgres(db: EffectPgDatabase, member: Member, refe
   });
 }
 
+/** The project under the member's initiative scope, as the project reads resolve it. */
+export function readableProjectPostgres(db: EffectPgDatabase, member: Member, reference: string) {
+  return Effect.gen(function* () {
+    const policy = yield* scopedInitiativePolicy(db, member);
+    const found = yield* lookupProjectPostgres(db, member.organisationId, reference, policy);
+    return found?.project;
+  });
+}
+
 export function mediaReadStorePostgres(db: EffectPgDatabase): MediaReadStore {
   return {
+    projectMedia: (member, reference, filter, read) =>
+      Effect.gen(function* () {
+        const project = yield* readableProjectPostgres(db, member, reference);
+        const rows: readonly MediaRow[] = project
+          ? yield* db
+              .select({ upload: uploads, uploader: users })
+              .from(uploads)
+              .innerJoin(users, uploaderJoin(uploads, users))
+              .where(projectMediaFilter(uploads, member.organisationId, project.id, filter))
+          : [];
+        return yield* read({ project, rows });
+      }),
+    readableProject: (member, reference) => readableProjectPostgres(db, member, reference),
     issueMedia: (member, reference, filter, read) =>
       Effect.gen(function* () {
         const issue = yield* readableIssuePostgres(db, member, reference);

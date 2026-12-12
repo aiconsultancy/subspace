@@ -4,8 +4,9 @@ import { requireProjectWrite } from "../../initiative-policy";
 import { mediaRemoval } from "../../issue-media";
 import { lockInitiativeWrites } from "../../organisation-lock";
 import { uploads } from "../../schema";
+import { recordAuditPostgres } from "../audit/postgres";
 import { markUploadReadyPostgres, uploadStatePostgres } from "../chat-uploads/postgres";
-import { readableIssuePostgres } from "../media-reads/postgres";
+import { readableIssuePostgres, readableProjectPostgres } from "../media-reads/postgres";
 import { lookupProjectPostgres } from "../project-lookup/postgres";
 import {
   discardPendingUpload,
@@ -15,9 +16,11 @@ import {
 } from "../uploads/query";
 import type { MediaWriteOps, MediaWriteStore } from "./contract";
 import {
-  publishIssueMedia,
+  publishMedia,
   removeIssueMedia,
+  removeProjectMedia,
   reserveIssueMedia,
+  reserveProjectMedia,
   restoreIssueMedia,
 } from "./policy";
 
@@ -25,6 +28,7 @@ function mediaWriteOpsPostgres(db: EffectPgDatabase): MediaWriteOps {
   return {
     lockIssues: (organisationId) => lockInitiativeWrites(db, organisationId).pipe(Effect.asVoid),
     readableIssue: (member, reference) => readableIssuePostgres(db, member, reference),
+    readableProject: (member, reference) => readableProjectPostgres(db, member, reference),
     projectByReference: (organisationId, reference) =>
       lookupProjectPostgres(db, organisationId, reference),
     requireProjectWrite: (member, project) =>
@@ -56,6 +60,7 @@ function mediaWriteOpsPostgres(db: EffectPgDatabase): MediaWriteOps {
     setState: (scope, state) =>
       db.execute(setUploadState(uploads, scope, state)).pipe(Effect.asVoid),
     removal: (issue, ids) => mediaRemoval(db, issue, ids),
+    audit: (member, fields) => recordAuditPostgres(db, member, fields).pipe(Effect.asVoid),
   };
 }
 
@@ -65,14 +70,20 @@ export function mediaWriteStorePostgres(db: EffectPgDatabase): MediaWriteStore {
       db.transaction((tx) =>
         reserveIssueMedia(mediaWriteOpsPostgres(tx), member, reference, kind, file, reuseOriginal),
       ),
+    reserveProject: (member, reference, file) =>
+      db.transaction((tx) =>
+        reserveProjectMedia(mediaWriteOpsPostgres(tx), member, reference, file),
+      ),
     publish: (member, row) =>
-      db.transaction((tx) => publishIssueMedia(mediaWriteOpsPostgres(tx), member, row)),
+      db.transaction((tx) => publishMedia(mediaWriteOpsPostgres(tx), member, row)),
     stateOf: (row) => uploadStatePostgres(db, row),
     discardPending: (row) => db.execute(discardPendingUpload(uploads, row)).pipe(Effect.asVoid),
     remove: (member, id, kind, recoverable) =>
       db.transaction((tx) =>
         removeIssueMedia(mediaWriteOpsPostgres(tx), member, id, kind, recoverable),
       ),
+    removeProject: (member, reference, id) =>
+      db.transaction((tx) => removeProjectMedia(mediaWriteOpsPostgres(tx), member, reference, id)),
     restore: (member, reference, id) =>
       db.transaction((tx) => restoreIssueMedia(mediaWriteOpsPostgres(tx), member, reference, id)),
   };

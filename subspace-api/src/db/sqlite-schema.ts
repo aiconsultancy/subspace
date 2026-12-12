@@ -1292,6 +1292,7 @@ export const uploads = sqliteTable(
     id: id(),
     organisationId: organisationId(),
     issueId: uuid("issue_id"),
+    projectId: uuid("project_id"),
     evidenceId: uuid("evidence_id"),
     sourceIssueId: uuid("source_issue_id"),
     chatSourceVerified: bool("chat_source_verified").notNull().default(false),
@@ -1314,6 +1315,7 @@ export const uploads = sqliteTable(
       t.id,
       t.organisationId,
       t.issueId,
+      t.projectId,
       t.evidenceId,
       t.sourceIssueId,
       t.clientId,
@@ -1322,6 +1324,11 @@ export const uploads = sqliteTable(
     unique().on(t.organisationId, t.clientId),
     index("uploads_organisation_id_issue_id_kind_index").on(t.organisationId, t.issueId, t.kind),
     index("uploads_organisation_id_evidence_id_index").on(t.organisationId, t.evidenceId),
+    index("uploads_organisation_id_project_id_state_index").on(
+      t.organisationId,
+      t.projectId,
+      t.state,
+    ),
     foreignKey({
       columns: [t.organisationId, t.issueId],
       foreignColumns: [issues.organisationId, issues.id],
@@ -1335,6 +1342,10 @@ export const uploads = sqliteTable(
       foreignColumns: [issues.organisationId, issues.id],
     }),
     foreignKey({
+      columns: [t.organisationId, t.projectId],
+      foreignColumns: [projects.organisationId, projects.id],
+    }),
+    foreignKey({
       columns: [t.organisationId, t.uploadedById],
       foreignColumns: [users.organisationId, users.id],
     }),
@@ -1344,11 +1355,13 @@ export const uploads = sqliteTable(
     check(
       "upload_ownership",
       sql`(
-    (${t.kind} = 'chat' and ${t.issueId} is null and ${t.clientId} is not null and ${t.expiresAt} is not null and ${t.evidenceId} is null)
+    (${t.kind} = 'chat' and ${t.issueId} is null and ${t.projectId} is null and ${t.clientId} is not null and ${t.expiresAt} is not null and ${t.evidenceId} is null)
     or
-    (${t.kind} in ('image', 'file') and ${t.issueId} is not null and ${t.clientId} is null and ${t.expiresAt} is null and ${t.evidenceId} is null)
+    (${t.kind} in ('image', 'file') and ${t.issueId} is not null and ${t.projectId} is null and ${t.clientId} is null and ${t.expiresAt} is null and ${t.evidenceId} is null)
     or
-    (${t.kind} = 'evidence' and ${t.issueId} is not null and ${t.evidenceId} is not null and ${t.clientId} is null and ${t.expiresAt} is null)
+    (${t.kind} = 'file' and ${t.issueId} is null and ${t.projectId} is not null and ${t.clientId} is null and ${t.expiresAt} is null and ${t.evidenceId} is null)
+    or
+    (${t.kind} = 'evidence' and ${t.issueId} is not null and ${t.projectId} is null and ${t.evidenceId} is not null and ${t.clientId} is null and ${t.expiresAt} is null)
   )`,
     ),
     check("upload_size", sql`${t.sizeBytes} between 1 and 25000000`),

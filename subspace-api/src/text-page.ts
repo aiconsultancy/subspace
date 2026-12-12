@@ -14,7 +14,7 @@ export const TextPageInput = Schema.Struct({
 });
 
 // Even entirely newline-filled pages fit within a 2,000-line tool output budget.
-const pageBytes = 1536;
+export const pageBytes = 1536;
 
 export function textPage(bytes: Uint8Array, size: number, offset: number, revision: number | null) {
   let length = Math.min(bytes.length, pageBytes);

@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, isNull, lt, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, or, sql, type SQL } from "drizzle-orm";
 import type * as sqlite from "../../db/sqlite-schema";
 import type * as postgres from "../../schema";
 import type { UploadIdentity } from "../chat-uploads/contract";
@@ -9,18 +9,34 @@ type UploadKind = (typeof postgres.uploads.$inferSelect)["kind"];
 
 /** The upload kinds an issue's attachment routes see: its images and files, never evidence. */
 export const attachmentKinds = ["image", "file"] as const satisfies readonly UploadKind[];
+/** What an image or file belongs to: an issue, or a project without any issue. */
+export type MediaOwnerType = "issue" | "project";
 type Scope = UploadIdentity & {
   readonly kind?: UploadKind;
   readonly issueId?: string | null;
+  readonly projectId?: string | null;
+  /** Limits the row to one owner type, so an issue route never reaches a project's file or the reverse. */
+  readonly owner?: MediaOwnerType;
 };
 
-export const uploadRowFilter = (table: UploadTable, { organisationId, id, kind, issueId }: Scope) =>
+export const uploadRowFilter = (
+  table: UploadTable,
+  { organisationId, id, kind, issueId, projectId, owner }: Scope,
+) =>
   and(
     eq(table.organisationId, organisationId),
     eq(table.id, id.toLowerCase()),
     kind === undefined ? undefined : eq(table.kind, kind),
     issueId ? eq(table.issueId, issueId) : undefined,
+    projectId ? eq(table.projectId, projectId) : undefined,
+    owner === undefined ? undefined : ownerFilter(table, owner),
   );
+
+/** The rows of one owner type. An issue's files have an issue; a project's files have only a project. */
+export const ownerFilter = (table: UploadTable, owner: MediaOwnerType) =>
+  owner === "issue"
+    ? and(isNotNull(table.issueId), isNull(table.projectId))
+    : and(isNotNull(table.projectId), isNull(table.issueId));
 
 export const uploadPurgeEligible = (table: UploadTable, expiration: Date, pendingCutoff: Date) =>
   and(
@@ -36,7 +52,8 @@ export const uploadPurgeEligible = (table: UploadTable, expiration: Date, pendin
 export const originalAttachment = (table: UploadTable, upload: NewUpload) => ({
   where: and(
     eq(table.organisationId, upload.organisationId),
-    eq(table.issueId, upload.issueId),
+    upload.issueId === null ? isNull(table.issueId) : eq(table.issueId, upload.issueId),
+    upload.projectId === null ? isNull(table.projectId) : eq(table.projectId, upload.projectId),
     eq(table.kind, upload.kind),
     eq(table.uploadedById, upload.uploadedById),
     eq(table.fileName, upload.fileName),

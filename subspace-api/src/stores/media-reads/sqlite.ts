@@ -4,11 +4,13 @@ import { projects, uploads, users } from "../../db/sqlite-schema";
 import type { Member } from "../../identity";
 import { sqliteInitiativeAuthorisation } from "../initiative-access/sqlite";
 import { lookupIssueSqlite } from "../issue-lookup/sqlite";
+import { lookupProjectSqlite } from "../project-lookup/sqlite";
 import { mediaRemovalSqlite } from "../issue-media/sqlite";
 import type { MediaReadStore, MediaRow } from "./contract";
 import {
   issueMediaFilter,
   mediaProjectVisibilityFilter,
+  projectMediaFilter,
   readyMediaFilter,
   uploaderJoin,
 } from "./query";
@@ -34,8 +36,39 @@ export function readableIssueSqlite(
   });
 }
 
+/** The project under the member's initiative scope, as the project reads resolve it. */
+export function readableProjectSqlite(
+  db: Pick<SqliteDatabase, "select">,
+  member: Member,
+  reference: string,
+) {
+  return Effect.gen(function* () {
+    const policy = yield* sqliteInitiativeAuthorisation(db).scoped(member);
+    const found = yield* lookupProjectSqlite(db, member.organisationId, reference, policy);
+    return found?.project;
+  });
+}
+
 export function mediaReadStoreSqlite(db: SqliteDatabase): MediaReadStore {
   return {
+    projectMedia: (member, reference, filter, read) =>
+      sqliteReadSnapshot(
+        db.transaction((tx) =>
+          Effect.gen(function* () {
+            const project = yield* readableProjectSqlite(tx, member, reference);
+            const rows: readonly MediaRow[] = project
+              ? yield* tx
+                  .select({ upload: uploads, uploader: users })
+                  .from(uploads)
+                  .innerJoin(users, uploaderJoin(uploads, users))
+                  .where(projectMediaFilter(uploads, member.organisationId, project.id, filter))
+              : [];
+            return yield* read({ project, rows });
+          }),
+        ),
+      ),
+    readableProject: (member, reference) =>
+      sqliteReadSnapshot(db.transaction((tx) => readableProjectSqlite(tx, member, reference))),
     issueMedia: (member, reference, filter, read) =>
       sqliteReadSnapshot(
         db.transaction((tx) =>

@@ -1,0 +1,188 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "7db54065-284c-41c5-9ebf-0fd9607336a0",
+  "prevIds": [
+    "f87f83d6-007e-4fc3-a4a8-3cd16e1171e0"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "uploads",
+        "project_id"
+      ],
+      "writes": [
+        "s|col|public.uploads.project_id",
+        "n|col|public.uploads.project_id",
+        "e|col|public.uploads.project_id"
+      ],
+      "reads": [
+        "n|tbl|public.uploads",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "uploads",
+        "uploads_organisation_id_project_id_state_index"
+      ],
+      "writes": [
+        "s|idx|public.uploads_organisation_id_project_id_state_index",
+        "n|idx|public.uploads_organisation_id_project_id_state_index",
+        "e|idx|public.uploads_organisation_id_project_id_state_index",
+        "n|rel|public.uploads_organisation_id_project_id_state_index"
+      ],
+      "reads": [
+        "n|tbl|public.uploads",
+        "n|sch|public",
+        "n|col|public.uploads.organisation_id",
+        "n|col|public.uploads.project_id",
+        "n|col|public.uploads.state"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "uploads"
+      ],
+      "writes": [
+        "s|fk|public.uploads.uploads_8eIl1WdfKRhZ_fkey",
+        "n|fk|public.uploads.uploads_8eIl1WdfKRhZ_fkey",
+        "e|fk|public.uploads.uploads_8eIl1WdfKRhZ_fkey",
+        "n|con|public.uploads.uploads_8eIl1WdfKRhZ_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.uploads",
+        "n|sch|public",
+        "n|tbl|public.projects",
+        "n|sch|public",
+        "n|col|public.uploads.organisation_id",
+        "n|col|public.uploads.project_id",
+        "n|col|public.projects.organisation_id",
+        "n|col|public.projects.id",
+        "e|uniqueness|public.projects.id.organisation_id"
+      ]
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "uploads"
+      ],
+      "writes": [
+        "s|ck|public.uploads.upload_ownership"
+      ],
+      "reads": [
+        "n|tbl|public.uploads",
+        "n|sch|public",
+        "n|col|public.uploads.kind",
+        "n|col|public.uploads.issue_id",
+        "n|col|public.uploads.project_id",
+        "n|col|public.uploads.client_id",
+        "n|col|public.uploads.expires_at",
+        "n|col|public.uploads.evidence_id",
+        "e|col|public.uploads.kind",
+        "e|col|public.uploads.issue_id",
+        "e|col|public.uploads.client_id",
+        "e|col|public.uploads.expires_at",
+        "e|col|public.uploads.evidence_id"
+      ],
+      "sqlHash": "085b1c9764cdc91c"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "uploads",
+        "name": "project_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "uploads",
+        "name": "uploads_organisation_id_project_id_state_index",
+        "nameExplicit": false,
+        "columns": [
+          {
+            "value": "organisation_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "project_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "state",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "uploads",
+        "name": "uploads_8eIl1WdfKRhZ_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id",
+          "project_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "projects",
+        "columnsTo": [
+          "organisation_id",
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"uploads\",\"upload_ownership\"]",
+      "set": {
+        "value": "(\n    (\"kind\" = 'chat' and \"issue_id\" is null and \"project_id\" is null and \"client_id\" is not null and \"expires_at\" is not null and \"evidence_id\" is null)\n    or\n    (\"kind\" in ('image', 'file') and \"issue_id\" is not null and \"project_id\" is null and \"client_id\" is null and \"expires_at\" is null and \"evidence_id\" is null)\n    or\n    (\"kind\" = 'file' and \"issue_id\" is null and \"project_id\" is not null and \"client_id\" is null and \"expires_at\" is null and \"evidence_id\" is null)\n    or\n    (\"kind\" = 'evidence' and \"issue_id\" is not null and \"project_id\" is null and \"evidence_id\" is not null and \"client_id\" is null and \"expires_at\" is null)\n  )"
+      }
+    }
+  ]
+}

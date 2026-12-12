@@ -1,0 +1,62 @@
+# Project attachments
+
+## Intent
+
+A project can keep files that belong to the whole project rather than to one
+issue, and the people and agents working on it can find and read them. A
+person can hand a file to an agent by pasting its short reference into a chat.
+
+## Specification
+
+Project attachments reuse the issue attachment pipeline: the same file types,
+10 MB limit, content checks against the file's name and type, storage,
+download headers and text extraction for Markdown, plain text, Word, Excel and
+PDF. An upload is a file upload owned by a project instead of an issue, and
+each route checks that owner, so issue routes and tools never reach a project
+file and project routes never reach an issue file.
+
+Access follows the project. Anyone who can read the project can list, read and
+download its files. Uploading and deleting need Contributor access to the
+project; viewers are refused with 403, a project the caller cannot read
+returns 404, and an archived project refuses changes with 409. Fleet agents
+have the access their fleet's initiatives give them, like any other project
+write.
+
+Each attachment has a short reference: `ATT-` followed by the 16 bytes of its
+UUID in unpadded base64url, 22 characters in all. It is stable, URL-safe and
+unique, and as hard to guess as the UUID. The routes and MCP tools accept the
+reference or the UUID, and the API still checks access to the project: the
+reference never grants it.
+
+The list is newest first by default, with `order=oldest` to reverse it, and
+`uploadedBy` filters by a user UUID or `me`. A cursor is bound to the filters
+it was issued with.
+
+Deleting is permanent: the record is marked deleted and the upload cleanup
+removes the bytes. Uploads and deletions record `project.attachmentAdded` and
+`project.attachmentDeleted` audit entries.
+
+The web app shows a project's files on its overview, newest first, with the
+issue file viewer, a Copy reference action, and Add files and Delete for those
+who may edit the project.
+
+Embedding a project attachment in a project document with `subspace-media:`
+is not part of this change.
+
+## Delivery
+
+Both stores gain a nullable `project_id` on uploads, with its index, foreign
+key and ownership check, through the PostgreSQL and SQLite migrations. Existing
+uploads are unchanged. The MCP tools appear for every client of an updated
+server.
+
+## Verification
+
+The API tests run on PostgreSQL and SQLite and cover the access matrix for
+administrators, contributors, viewers, fleet agents, other fleets' agents and
+other organisations; reads by UUID and by reference; uploader filters, order
+and cursors; refused types, contents and sizes; deletion and its audit
+entries; archived projects; the MCP tools; and that issue and project routes
+never reach each other's files. The existing issue attachment tests pass
+unchanged. The web tests cover the panel for editors and viewers, adding,
+copying a reference, deleting and a failed load.

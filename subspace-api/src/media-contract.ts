@@ -2,7 +2,7 @@ import { Schema } from "effect";
 import { HttpApiSchema } from "effect/http-api";
 import { chatTypes, fileTypes, imageTypes } from "./file-validation";
 import { Person } from "./projects";
-import { Line, Timestamp, Uuid } from "./validation";
+import { Line, PageQuery, Ref, Timestamp, Uuid } from "./validation";
 
 export const ChatUploadId = Schema.String.check(Schema.isPattern(/^UPL-[A-Za-z0-9_-]{22}$/u));
 export const ChatUploadInput = Schema.Struct({
@@ -45,6 +45,34 @@ export const Attachment = Schema.Struct({
   publicFileId: Schema.String,
   removal: Schema.optionalKey(Schema.Literals(["available", "linked", "archived"])),
 }).annotate({ identifier: "Attachment" });
+/** A project attachment's short reference, for example to paste into chat. */
+export const ProjectAttachmentReference = Schema.String.check(
+  Schema.isPattern(/^ATT-[A-Za-z0-9_-]{22}$/u),
+);
+export const ProjectAttachment = Schema.Struct({
+  id: Uuid,
+  reference: ProjectAttachmentReference,
+  projectId: Uuid,
+  ...fields,
+  uploadedBy: Person,
+  createdAt: Timestamp,
+  removal: Schema.Literals(["available", "archived"]),
+}).annotate({ identifier: "ProjectAttachment" });
+export const ProjectAttachmentQuery = Schema.Struct({
+  ...PageQuery,
+  /** Only the files one person uploaded: their user UUID, or `me` for the caller. */
+  uploadedBy: Schema.optional(Schema.Union([Uuid, Schema.Literal("me")])),
+  /** Newest first unless `oldest`. */
+  order: Schema.optional(Schema.Literals(["newest", "oldest"])),
+});
+/** A project attachment sent as base64, as MCP clients send files. */
+export const ProjectAttachmentInput = Schema.Struct({
+  fileName: Line(200),
+  contentType: Schema.Literals([...new Set([...fileTypes, ...imageTypes])]),
+  base64: Schema.String.check(Schema.isMinLength(4), Schema.isMaxLength(13_333_336)),
+});
+/** An attachment named by its UUID or its short reference. */
+export const ProjectAttachmentRef = Ref;
 export const ResolveInput = Schema.Struct({
   references: Schema.Array(Schema.String.check(Schema.isMaxLength(100))).check(
     Schema.isMinLength(1),
