@@ -1032,8 +1032,7 @@ function Invoke-Skills {
     if (-not $person) { $person = (Read-Env (Join-Path $State 'summary.env')).SUBSPACE_ADMIN_ACCOUNT }
     if ($hosted -and -not $person) { Die 'Pass --name for the person these agents act for.' }
     New-Item -ItemType Directory -Force -Path $bin | Out-Null
-    Copy-Item -Force (Join-Path $Root 'agent-skills\bin\subspace_token.mjs'), (Join-Path $Root 'agent-skills\bin\subspace_irc.mjs') $bin
-    foreach ($old in 'subspace_token.py', 'subspace_irc.py') { Remove-Item -Force (Join-Path $bin $old) -ErrorAction SilentlyContinue }
+    Copy-Item -Force (Join-Path $Root 'agent-skills\bin\*.mjs') $bin
     [IO.File]::WriteAllText($agentsEnv, "SUBSPACE_TARGET=$Target`nSUBSPACE_HUMAN_NAME=$person`n")
     Say "Local agents will sign in as you and mark their messages 'on behalf of $person (<model>)'."
     $token = (Join-Path $bin 'subspace_token.mjs') -replace '\\', '/'
@@ -1140,7 +1139,10 @@ function Invoke-Skills {
         'pairing' { Note "Complete device pairing in Subspace Desktop, then check: node `"$token`" --me" }
         'workos' { Note "Sign in once: node `"$token`" --login" }
         'entra' { Note "Check your sign-in: node `"$token`" --me (it names the az login command if the Azure CLI needs one)" }
-        default { Note "Keep the tunnel running: .\install.ps1 tunnel --target $Target --background" }
+        'dev' {
+            if ($hosted) { Note "Check your sign-in: node `"$token`" --me" }
+            else { Note "Keep the tunnel running: .\install.ps1 tunnel --target $Target --background" }
+        }
     }
     if ($SkillsFailed) { Die 'The skills are installed, but an MCP registration failed (see the warnings above).' }
 }

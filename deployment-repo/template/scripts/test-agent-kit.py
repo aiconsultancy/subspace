@@ -19,6 +19,7 @@ spec = importlib.util.spec_from_file_location("agent_kit", SCRIPT)
 kit = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(kit)
 SETTINGS = {"api_url": "https://api.example.com"}
+HELPERS = ("subspace_token.mjs", "subspace_irc.mjs", "subspace_workos.mjs")
 
 
 def git(*args, cwd):
@@ -32,7 +33,7 @@ class AgentKitTest(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         base = Path(temporary.name)
         self.upstream, self.root, self.home = base / "upstream", base / "repo", base / "home"
-        for source in kit.FILES.values():
+        for source in (*kit.FILES.values(), *(f"agent-skills/bin/{name}" for name in HELPERS)):
             path = self.upstream / source
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(f"upstream {source}\n")
@@ -74,6 +75,8 @@ class AgentKitTest(unittest.TestCase):
         self.assertEqual(self.run_kit("sync", "--source", str(self.upstream))[0], 0)
         for destination, source in kit.FILES.items():
             self.assertEqual((self.root / destination).read_text(), f"upstream {source}\n")
+        for name in HELPERS:
+            self.assertEqual((self.root / "agent-kit/bin" / name).read_text(), f"upstream agent-skills/bin/{name}\n")
         helper = self.root / "agent-kit/bin/subspace_irc.mjs"
         if os.name != "nt":
             self.assertTrue(helper.stat().st_mode & stat.S_IXUSR)
@@ -99,7 +102,8 @@ class AgentKitTest(unittest.TestCase):
         self.assertFalse((self.home / "agent.json").exists())
         self.assertEqual(self.run_kit("setup", "--name", "George")[0], 0)
         self.assertEqual(json.loads((self.home / "agent.json").read_text()), SETTINGS)
-        self.assertEqual((self.home / "bin/subspace_token.mjs").read_text(), "upstream agent-skills/bin/subspace_token.mjs\n")
+        for name in HELPERS:
+            self.assertEqual((self.home / "bin" / name).read_text(), f"upstream agent-skills/bin/{name}\n")
         self.assertEqual((self.home / "agents.env").read_text(), "SUBSPACE_TARGET=example-fleet\nSUBSPACE_HUMAN_NAME=George\n")
         if os.name != "nt":
             self.assertEqual(stat.S_IMODE((self.home / "agent.json").stat().st_mode), 0o600)

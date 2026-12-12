@@ -34,10 +34,6 @@ TEMPLATE = HERE / "template"
 UPSTREAM = HERE.parent  # this Subspace checkout, which may already have the pinned commit
 HOSTED_ONLY = {".mcp.json", ".codex/config.toml", "opencode.json"}
 PLACEHOLDER = re.compile(r"@@[A-Z_]+@@")
-# What local agents need from a hosted API, by a marker in the pinned helpers' source.
-HOSTED_FEATURES = (("agent-skills/bin/subspace_token.mjs", "workos", "WorkOS sign-in for local agents"),
-                   ("agent-skills/bin/subspace_irc.mjs", "irc-credential", "IRC sign-in through the API"),
-                   ("agent-skills/bin/subspace_token.mjs", "--config", "settings bound to the repository"))
 
 
 def die(message):
@@ -62,16 +58,6 @@ def missing_kit(commit, paths):
     if subprocess.run(["git", "cat-file", "-e", commit + "^{commit}"], cwd=UPSTREAM, capture_output=True).returncode:
         return []  # sync fetches it and says what it lacks
     return [path for path in paths if upstream_file(commit, path) is None]
-
-
-def hosted_gaps(commit):
-    """What a hosted API's agent kit needs that the pinned Subspace commit lacks, when this checkout has it."""
-    gaps = []
-    for path, marker, what in HOSTED_FEATURES:
-        text = upstream_file(commit, path)
-        if text is not None and marker not in text:
-            gaps.append(what)
-    return gaps
 
 
 def template_files(hosted):
@@ -136,14 +122,11 @@ def main():
         print(f"{project}: {pins[project]['repository']} {resolved['release'] or '(commit)'} {resolved['commit']}")
 
     kit = load("agent_kit", TEMPLATE / "scripts" / "agent-kit.py")
-    missing = missing_kit(values["SUBSPACE_COMMIT"], sorted(set(kit.FILES.values())))
+    kit_paths = kit.pinned_paths(UPSTREAM, values["SUBSPACE_COMMIT"])
+    missing = missing_kit(values["SUBSPACE_COMMIT"], sorted(set(kit_paths.values())))
     if missing:
         die(f"that Subspace commit has no {', '.join(missing)}, which the agent kit copies. Pin a later commit on "
             "main with --subspace <commit> until a release has them.")
-    gaps = hosted_gaps(values["SUBSPACE_COMMIT"]) if api_url else []
-    if gaps:
-        print(f"warning: that Subspace commit has no {' and no '.join(gaps)}, so local agents cannot use your hosted "
-              "API with it. Pin a later commit on main with --subspace <commit> until a release has it.")
     rendered = {}
     for relative, path in template_files(bool(api_url)):
         text = path.read_text()
@@ -161,7 +144,7 @@ def main():
         print(f"would create {target}:")
         for relative in rendered:
             print(f"  {relative}")
-        for relative in kit.FILES:
+        for relative in kit_paths:
             print(f"  {relative}  (copied from Subspace {values['SUBSPACE_COMMIT'][:12]})")
         if not api_url:
             print("no hosted API: no MCP registration or agent.json; people use ./install.sh skills with the tunnel")

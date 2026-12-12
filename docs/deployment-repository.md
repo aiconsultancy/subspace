@@ -118,6 +118,11 @@ pin without them. When you move the pin past them, copy
 `scripts/agent-kit.py`, `scripts/test-agent-kit.py`, `.mcp.json`,
 `.codex/config.toml` and `opencode.json` from `deployment-repo/template/` at
 the new pin (with `@@API_URL@@` replaced by your API's address), change the
-helper command in `AGENTS.md` to `node agent-kit/bin/subspace_irc.mjs`,
-delete `agent-kit/bin/*.py`, then sync and commit. `agent-kit/agent.json`
-keeps working as it is.
+helper command in `AGENTS.md` to `node agent-kit/bin/subspace_irc.mjs`, then
+sync and commit. Existing Python helpers can stay in place for older
+configurations. `agent-kit/agent.json` keeps working as it is.
+
+If your repository already uses Node helpers but its `agent-kit.py` lists
+only the two entry scripts, update the script from the template before
+syncing a pin that includes additional modules. The current script copies
+all the Node modules under the pin's `agent-skills/bin/`.

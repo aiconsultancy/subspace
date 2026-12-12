@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer } from "node:http";
 import { createServer as createNetServer } from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
@@ -79,9 +79,9 @@ async function fixture(t) {
   env.SUBSPACE_HOME = home;
   return {
     home,
-    async run(args, options = {}) {
+    async run(args, { script = SCRIPT, ...options } = {}) {
       try {
-        const output = await runFile(process.execPath, [SCRIPT, ...args], {
+        const output = await runFile(process.execPath, [script, ...args], {
           // A silent IRC server alone takes 20 seconds to time out, before allowing for process startup.
           cwd: home, timeout: 60_000, ...options, env: { ...env, ...options.env },
         });
@@ -97,6 +97,7 @@ async function fixture(t) {
 async function hosted(t, { home }, {
   irc = { host: "irc.example.com", port: 6697, tls: false },
   credentialStatus = 200, settings = join(home, "agent.json"), signIn = "entra", signedIn = true, extraFleets = [],
+  malformedMe = false,
 } = {}) {
   const requests = [];
   const fleet = { ...FLEET, irc };
@@ -115,6 +116,8 @@ async function hosted(t, { home }, {
         providers: [{ kind: "entra", tenantId: TENANT, scope: SCOPE, clientId: TENANT },
           { kind: "workos", clientId: "client_EXAMPLE", apiHostname: null }],
       };
+    } else if (signIn === "dev" && path === "/api/v1/auth/dev/token") {
+      payload = { accessToken: ACCESS_TOKEN };
     } else if (!signedIn || auth !== AUTH) {
       status = 401;
       payload = { detail: "fixture sign-in required" };
@@ -132,7 +135,7 @@ async function hosted(t, { home }, {
       payload = { displayName: DISPLAY_NAME, username: ACCOUNT, email: "person@example.com" };
     }
     response.writeHead(status, { "Content-Type": "application/json" });
-    response.end(JSON.stringify(payload));
+    response.end(malformedMe && path === "/api/v1/me" ? "malformed fixture" : JSON.stringify(payload));
   });
   const url = `http://127.0.0.1:${await listen(t, server)}`;
   if (settings) {
@@ -373,6 +376,28 @@ describe("Subspace IRC helper", { concurrency: 6 }, () => {
     const authenticated = api.requests.filter(({ path }) => path.startsWith("/api/v1/"));
     assert.deepEqual(authenticated.map(({ path }) => path), ["/api/v1/me", "/api/v1/me/initiatives"]);
     assert.ok(authenticated.every(({ auth }) => auth === AUTH));
+  });
+
+  test("runs through a symlink and uses the API for development sign-in away from the tunnel", async t => {
+    const workspace = await fixture(t);
+    const script = join(workspace.home, "linked-irc.mjs");
+    try {
+      await symlink(SCRIPT, script);
+    } catch (error) {
+      if (process.platform !== "win32" || !["EPERM", "EACCES"].includes(error.code)) throw error;
+      t.skip("Creating symlinks requires elevated permissions on this Windows host.");
+      return;
+    }
+    const api = await hosted(t, workspace, { signIn: "dev" });
+    assert.match(said(await workspace.run(["channels"], { script })), /You are Example Person/);
+    assert.deepEqual(api.requests.map(({ path }) => path),
+      ["/api/v1/auth/dev/token", "/api/v1/me", "/api/v1/me/initiatives"]);
+  });
+
+  test("reports a malformed API response distinctly from an HTTP status or connection failure", async t => {
+    const workspace = await fixture(t);
+    await hosted(t, workspace, { malformedMe: true });
+    refused(await workspace.run(["channels"]), /Could not read the Subspace API response for \/me/);
   });
 
   test("signs in with an API credential for the connected server and posts one attributed threaded message", async t => {
@@ -660,7 +685,7 @@ describe("Subspace IRC helper", { concurrency: 6 }, () => {
     const workspace = await fixture(t);
     await hosted(t, workspace, { signIn: "workos", signedIn: false });
     const unauthenticated = await workspace.run(["history", OUZEL]);
-    refused(unauthenticated, /not signed in to Subspace/);
+    refused(unauthenticated, /WorkOS session unavailable/);
     assert.match(unauthenticated.stderr, /subspace_token\.mjs --login/);
 
     const missing = await irc(t);

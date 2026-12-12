@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { execFile, spawnSync } from 'node:child_process';
 import {
-  createHash, createPrivateKey, randomBytes, randomUUID, sign, X509Certificate,
+  createHash, createPrivateKey, randomUUID, sign, X509Certificate,
 } from 'node:crypto';
 import { once } from 'node:events';
 import {
@@ -9,30 +9,43 @@ import {
   mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, rmSync,
   statSync, writeFileSync,
 } from 'node:fs';
-import { createServer, request as httpRequest } from 'node:http';
+import { request as httpRequest } from 'node:http';
 import { Agent as HttpsAgent, request as httpsRequest } from 'node:https';
 import { homedir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
+import * as tls from 'node:tls';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
+import { workosFlow } from './subspace_workos.mjs';
 
 export class TokenError extends Error {}
+export class ApiError extends TokenError {
+  constructor(status, path) {
+    super(`the Subspace API answered HTTP ${status} for ${path}.`);
+    this.status = status;
+  }
+}
+class JsonResponseError extends Error {}
 
 export const HOME = resolve(settingValue(process.env.SUBSPACE_HOME) ?? join(homedir(), '.subspace'));
 const settingsPath = join(HOME, 'agent.json');
 const defaultApi = 'http://127.0.0.1:3000';
 const defaultWorkos = 'https://api.workos.com';
+const workosAuth = workosFlow({ requestJson, jwtClaims, TokenError });
 const windows = process.platform === 'win32';
 const scriptPath = fileURLToPath(import.meta.url);
-const providers = ['pairing', 'workos', 'entra', 'dev'];
 const notSetUp = 'Subspace is not set up on this computer yet. Use the subspace-setup skill: it asks for your Subspace API address and connects this agent.';
 const routeFailure = "Subspace MCP request failed. Check this computer's route to the Subspace API.";
 const runFile = promisify(execFile);
 const hostedAgent = new HttpsAgent({ proxyEnv: process.env, keepAlive: true, timeout: 5000 });
 
-function settingValue(value) {
+if (['linux', 'win32'].includes(process.platform) && tls.getCACertificates && tls.setDefaultCACertificates) {
+  tls.setDefaultCACertificates([...tls.getCACertificates('default'), ...tls.getCACertificates('system')]);
+}
+
+export function settingValue(value) {
   const trimmed = value?.trim();
   return trimmed && !/^\$\{[^{}]+\}$/.test(trimmed) ? trimmed : undefined;
 }
@@ -54,9 +67,8 @@ function readSettings(path, required = false) {
   return values;
 }
 
-function getSetting(values, name, useEnv) {
-  const local = Object.hasOwn(values, name) ? values[name] : undefined;
-  const value = (useEnv ? process.env[`SUBSPACE_${name.toUpperCase()}`] : undefined) ?? local;
+function getSetting(values, name) {
+  const value = Object.hasOwn(values, name) ? values[name] : undefined;
   if (value === undefined || typeof value === 'string') return settingValue(value);
   if (name === 'workos_redirect_port' && Number.isInteger(value)) return String(value);
   throw new TokenError(`Invalid ${name} in agent.json.`);
@@ -154,26 +166,34 @@ async function json(response, limit = Infinity) {
   }
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
+
+async function requestJson(url, options, limit) {
+  const response = await request(url, options);
+  const status = response.statusCode;
+  try {
+    return { status, body: status >= 200 && status < 300 ? await json(response, limit) : undefined };
+  } catch (error) {
+    if (error instanceof TokenError) throw error;
+    throw new JsonResponseError('Could not read the HTTP response as JSON.');
+  } finally {
+    response.destroy();
+  }
+}
 const discoveries = new Map();
 
 async function discover(apiUrl) {
-  let response;
+  let reply;
   try {
-    response = await request(`${apiUrl}/config.json`);
-  } catch {
+    reply = await requestJson(`${apiUrl}/config.json`, undefined, 64 * 1024);
+  } catch (error) {
+    if (error instanceof JsonResponseError) throw new TokenError('Cannot read the Subspace sign-in settings from /config.json.');
+    if (error instanceof TokenError) throw error;
     throw new TokenError(`Cannot reach the Subspace API at ${apiUrl} to discover sign-in settings.`);
   }
-  if (response.statusCode !== 200) {
-    response.destroy();
-    if (response.statusCode === 404) return null;
-    throw new TokenError(`The Subspace API answered HTTP ${response.statusCode} for /config.json.`);
-  }
-  try {
-    const config = await json(response, 64 * 1024);
-    if (config?.version === 1 && Array.isArray(config.providers)) return config;
-  } catch (error) {
-    if (error instanceof TokenError) throw error;
-  }
+  const { status, body } = reply;
+  if (status === 404) return null;
+  if (status !== 200) throw new TokenError(`The Subspace API answered HTTP ${status} for /config.json.`);
+  if (body?.version === 1 && Array.isArray(body.providers)) return body;
   throw new TokenError('Cannot read the Subspace sign-in settings from /config.json.');
 }
 
@@ -337,21 +357,73 @@ function workosSettings(clientId, apiUrl, port = '0') {
   return { clientId, apiUrl: origin(apiUrl, 'workos_api_url'), redirectPort: Number(port) };
 }
 
-function resolveProvider(requested, config, profile) {
-  if (requested === 'auto') {
-    if (profile && config?.pairing) return 'pairing';
-    const available = config?.providers.filter(entry => providers.includes(entry?.kind) && entry.kind !== 'pairing') ?? [];
-    const usable = available.find(({ kind }) => kind !== 'entra' || findAz());
-    if (usable) return usable.kind;
-    if (available[0]?.kind === 'entra') throw new TokenError('Install the Azure CLI to sign in to this Subspace API.');
-    if (config?.pairing) throw new TokenError(`Pair this computer in Subspace Desktop. ${pairingHint()}`);
-    throw new TokenError('No Subspace sign-in method was discovered. Check the API address or pass --sign-in.');
-  }
-  const offered = requested === 'pairing' ? config?.pairing : config?.providers.some(entry => entry?.kind === requested);
-  if (config && !offered) throw new TokenError(`This Subspace API does not offer ${requested} sign-in.`);
-  return requested;
-}
-const signInOptions = new WeakMap();
+const signInMethods = {
+  pairing: {
+    discoveryKeys: ['paired_profile'],
+    configure(settings, setting, _offered, auto = false) {
+      const configured = setting('paired_profile');
+      const pairedProfile = configured ? expandHome(configured) : findProfile(settings.apiUrl);
+      if (pairedProfile && !isAbsolute(pairedProfile)) {
+        throw new TokenError('Set paired_profile to the absolute path of the paired Subspace Desktop profile.');
+      }
+      if (!pairedProfile && !auto) {
+        throw new TokenError(`Cannot find a paired Desktop profile for this API. ${pairingHint()}`);
+      }
+      return { pairedProfile, discoveredProfile: configured ? undefined : pairedProfile };
+    },
+    usable: ({ apiUrl, pairedProfile }) => pairedProfile && readDevice(pairedProfile, apiUrl),
+    token: pairingToken,
+    login() { throw new TokenError(`This deployment uses device pairing. ${pairingHint()}`); },
+    logout() { throw new TokenError('Remove or revoke this device using Subspace Desktop or your fleet administrator.'); },
+    hint: pairingHint,
+  },
+  workos: {
+    discoveryKeys: ['workos_client_id', 'workos_api_url'],
+    configure(_settings, setting, offered) {
+      const authority = offered?.apiHostname ? `https://${offered.apiHostname}` : defaultWorkos;
+      return { workos: workosSettings(setting('workos_client_id') ?? offered?.clientId,
+        setting('workos_api_url') ?? authority, setting('workos_redirect_port')) };
+    },
+    usable: () => true,
+    token: workosToken,
+    async login(settings) {
+      await workosLogin(settings);
+      return 'Signed in to WorkOS.';
+    },
+    async logout(settings) {
+      await withWorkosSession(settings, store => store.clear());
+      return 'Signed out.';
+    },
+    hint: workosHint,
+  },
+  entra: {
+    discoveryKeys: ['entra_tenant_id', 'entra_scope'],
+    configure: (_settings, setting, offered) => ({
+      entra: entraSettings(setting('entra_tenant_id') ?? offered?.tenantId, setting('entra_scope') ?? offered?.scope),
+    }),
+    usable: () => Boolean(findAz()),
+    unavailable: 'Install the Azure CLI to sign in to this Subspace API.',
+    token: entraToken,
+    login: settings => entraLogin(settings.entra),
+    logout: () => 'Run az logout to sign out of the Azure CLI.',
+    hint: settings => `Run ${entraLogin(settings.entra)}.`,
+  },
+  dev: {
+    discoveryKeys: [],
+    configure: (_settings, setting) => ({
+      dev: { email: setting('dev_email') ?? 'developer@example.com', organisation: setting('dev_organisation') ?? 'local' },
+    }),
+    usable: () => true,
+    token: devToken,
+    login: () => signInMethods.dev.hint(),
+    logout(settings, target) {
+      rmSync(devSession(settings, target).file, { force: true });
+      return 'Cleared the development token cache.';
+    },
+    hint: () => 'Development sign-in needs no login.',
+  },
+};
+const providers = Object.keys(signInMethods);
 
 function settingsInput({ configFile, apiUrl, signIn } = {}) {
   configFile = settingValue(configFile) ?? null;
@@ -359,12 +431,12 @@ function settingsInput({ configFile, apiUrl, signIn } = {}) {
   signIn = settingValue(signIn);
   if (configFile && apiUrl) throw new TokenError('--config and --api-url cannot be used together.');
   const values = readSettings(configFile ?? settingsPath, Boolean(configFile));
-  const savedApi = getSetting(values, 'api_url', !configFile);
-  const address = apiUrl ? origin(apiUrl, 'api_url', true)
-    : savedApi ? origin(savedApi, 'api_url', true) : defaultApi;
-  const useSaved = !apiUrl || sameOrigin(savedApi, address);
-  const setting = name => useSaved ? getSetting(values, name, !configFile) : undefined;
-  return { address, apiUrl, configFile, savedApi, signIn, setting };
+  const environment = name => configFile ? undefined : settingValue(process.env[`SUBSPACE_${name.toUpperCase()}`]);
+  const savedApi = environment('api_url') ?? getSetting(values, 'api_url');
+  const address = apiUrl || savedApi ? origin(apiUrl ?? savedApi, 'api_url', true) : defaultApi;
+  const useSaved = typeof values.api_url === 'string' && sameOrigin(settingValue(values.api_url), address);
+  const setting = name => environment(name) ?? (useSaved ? getSetting(values, name) : undefined);
+  return { address, apiUrl, configFile, savedApi, signIn: signIn === 'auto' ? undefined : signIn, setting };
 }
 
 export async function loadSettings(options = {}) {
@@ -376,41 +448,33 @@ async function resolveSettings({ address, apiUrl, configFile, savedApi, signIn, 
   if (requested !== 'auto' && !providers.includes(requested)) {
     throw new TokenError('identity_provider must be auto, pairing, workos, entra or dev.');
   }
-  const needsDiscovery = requested === 'auto'
-    || (requested === 'pairing' && !setting('paired_profile'))
-    || (requested === 'workos' && (!setting('workos_client_id') || !setting('workos_api_url')))
-    || (requested === 'entra' && (!setting('entra_tenant_id') || !setting('entra_scope')));
+  const needsDiscovery = requested === 'auto' || signInMethods[requested].discoveryKeys.some(key => !setting(key));
   const config = needsDiscovery ? await discovery(address) : undefined;
-  let profile;
-  let discoveredProfile;
-  if (requested === 'pairing' || (requested === 'auto' && config?.pairing)) {
-    const configured = setting('paired_profile');
-    profile = configured ? expandHome(configured) : findProfile(address);
-    if (profile && !isAbsolute(profile)) {
-      throw new TokenError('Set paired_profile to the absolute path of the paired Subspace Desktop profile.');
+  const available = config?.providers.filter(entry => providers.includes(entry?.kind) && entry.kind !== 'pairing') ?? [];
+  const settings = { apiUrl: address, mcpUrl: `${address}/mcp`, configFile,
+    requested: { apiUrl: apiUrl && address, signIn } };
+  let provider = requested;
+  let offered;
+  if (requested === 'auto') {
+    if (config?.pairing) {
+      const paired = { ...settings, provider: 'pairing', ...signInMethods.pairing.configure(settings, setting, undefined, true) };
+      if (signInMethods.pairing.usable(paired)) return paired;
     }
-    if (!configured) discoveredProfile = profile;
-    else if (requested === 'auto' && !readDevice(profile, address)) profile = undefined;
-  }
-  const provider = resolveProvider(requested, config, profile);
-  const settings = { apiUrl: address, mcpUrl: `${address}/mcp`, provider, configFile };
-  signInOptions.set(settings, { apiUrl: apiUrl && address, signIn, discoveredProfile });
-  if (provider === 'pairing') {
-    if (!profile) throw new TokenError(`Cannot find a paired Desktop profile for this API. ${pairingHint()}`);
-    settings.pairedProfile = profile;
-  } else if (provider === 'workos') {
-    const offered = config?.providers.find(entry => entry?.kind === 'workos');
-    const authority = offered?.apiHostname ? `https://${offered.apiHostname}` : defaultWorkos;
-    settings.workos = workosSettings(setting('workos_client_id') ?? offered?.clientId,
-      setting('workos_api_url') ?? authority, setting('workos_redirect_port'));
-  } else if (provider === 'entra') {
-    const offered = config?.providers.find(entry => entry?.kind === 'entra');
-    settings.entra = entraSettings(setting('entra_tenant_id') ?? offered?.tenantId, setting('entra_scope') ?? offered?.scope);
+    offered = available.find(({ kind }) => signInMethods[kind].usable());
+    if (!offered) {
+      const unavailable = signInMethods[available[0]?.kind]?.unavailable;
+      if (unavailable) throw new TokenError(unavailable);
+      if (config?.pairing) throw new TokenError(`Pair this computer in Subspace Desktop. ${pairingHint()}`);
+      throw new TokenError('No Subspace sign-in method was discovered. Check the API address or pass --sign-in.');
+    }
+    provider = offered.kind;
   } else {
-    settings.dev = { email: setting('dev_email') ?? 'developer@example.com',
-      organisation: setting('dev_organisation') ?? 'local' };
+    offered = available.find(({ kind }) => kind === provider);
+    if (config && !(provider === 'pairing' ? config.pairing : offered)) {
+      throw new TokenError(`This Subspace API does not offer ${provider} sign-in.`);
+    }
   }
-  return settings;
+  return { ...settings, provider, ...signInMethods[provider].configure(settings, setting, offered) };
 }
 
 export function readEnv(path) {
@@ -430,11 +494,11 @@ export function readEnv(path) {
   return Object.fromEntries(entries);
 }
 
-function isFile(path) {
+export function isFile(path) {
   return statSync(path, { throwIfNoEntry: false })?.isFile() ?? false;
 }
 
-function installedTarget(name) {
+export function installedTarget(name) {
   name = settingValue(name) ?? settingValue(readEnv(join(HOME, 'agents.env')).SUBSPACE_TARGET) ?? 'subspace-fleet';
   const targets = join(HOME, 'targets');
   const path = join(targets, name);
@@ -444,13 +508,15 @@ function installedTarget(name) {
   return path;
 }
 
-export function targetDir(name) {
-  try {
-    return installedTarget(name);
-  } catch (error) {
-    console.error(`subspace: ${oneLine(error)}`);
-    process.exit(1);
-  }
+export function usesInstalledFleet(settings) {
+  return settings.provider === 'dev' && settings.apiUrl === defaultApi;
+}
+
+export function deploymentKey(settings) {
+  if (!settings) return null;
+  const { provider, apiUrl, workos, pairedProfile, entra, dev } = settings;
+  return JSON.stringify([provider, apiUrl, workos?.clientId, workos?.apiUrl, pairedProfile,
+    entra?.tenantId, entra?.scope, ...(dev && !usesInstalledFleet(settings) ? [dev.email, dev.organisation] : [])]);
 }
 
 export function isConfigured() {
@@ -462,25 +528,19 @@ const jsonHeaders = { Accept: 'application/json', 'Content-Type': 'application/j
 
 export async function apiRequest(settings, method, path, { token, body } = {}) {
   const headers = token ? { ...jsonHeaders, Authorization: `Bearer ${token}` } : jsonHeaders;
-  let response;
+  let reply;
   try {
-    response = await request(`${settings.apiUrl}/api/v1${path}`, {
+    reply = await requestJson(`${settings.apiUrl}/api/v1${path}`, {
       method, headers, body: body === undefined ? undefined : JSON.stringify(body),
       redirects: settings.provider === 'dev',
     });
-  } catch {
-    const hint = settings.provider === 'dev' ? ' Start the tunnel: ./install.sh tunnel --background' : '';
+  } catch (error) {
+    if (error instanceof JsonResponseError) throw new TokenError(`Could not read the Subspace API response for ${path}.`);
+    const hint = usesInstalledFleet(settings) ? ' Start the tunnel: ./install.sh tunnel --background' : '';
     throw new TokenError(`cannot reach the Subspace API at ${settings.apiUrl}.${hint}`);
   }
-  if (response.statusCode < 200 || response.statusCode >= 300) {
-    response.destroy();
-    throw new TokenError(`the Subspace API answered HTTP ${response.statusCode} for ${path}.`);
-  }
-  try {
-    return await json(response);
-  } catch {
-    throw new TokenError(`Could not read the Subspace API response for ${path}.`);
-  }
+  if (reply.status < 200 || reply.status >= 300) throw new ApiError(reply.status, path);
+  return reply.body;
 }
 
 function windowsAcl(path, action) {
@@ -532,9 +592,10 @@ function atomicWrite(path, data, mode = 0o600, protect = false) {
 }
 
 function devSession(settings, name) {
-  if (settings.apiUrl !== defaultApi) {
+  if (!usesInstalledFleet(settings)) {
     const directory = join(HOME, 'dev-tokens');
-    const key = createHash('sha256').update(settings.apiUrl).digest('hex').slice(0, 16);
+    const key = createHash('sha256').update(JSON.stringify([settings.apiUrl, settings.dev.email, settings.dev.organisation]))
+      .digest('hex').slice(0, 16);
     return { directory, file: join(directory, `${key}.json`), identity: settings.dev };
   }
   const directory = installedTarget(name);
@@ -557,100 +618,11 @@ async function devToken(settings, name) {
   if (typeof minted?.accessToken !== 'string' || !minted.accessToken) {
     throw new TokenError('The Subspace API did not return a development access token.');
   }
-  if (settings.apiUrl !== defaultApi) privateDirectory(directory);
+  if (!usesInstalledFleet(settings)) privateDirectory(directory);
   atomicWrite(file, JSON.stringify({
     token: minted.accessToken, expires: Date.now() / 1000 + Number(minted.expiresIn ?? 3600),
   }));
   return minted.accessToken;
-}
-
-function browserUrl(settings, redirectUri, verifier, state) {
-  const query = new URLSearchParams({
-    client_id: settings.workos.clientId, redirect_uri: redirectUri, response_type: 'code', provider: 'authkit',
-    state, code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256',
-  });
-  return `${settings.workos.apiUrl}/user_management/authorize?${query}`;
-}
-
-async function browserCode(settings, verifier) {
-  const state = randomBytes(32).toString('base64url');
-  let finish;
-  const code = new Promise(fulfil => { finish = fulfil; });
-  const server = createServer((incoming, response) => {
-    const url = new URL(incoming.url, 'http://127.0.0.1');
-    const states = url.searchParams.getAll('state');
-    const codes = url.searchParams.getAll('code');
-    const reply = (status, message) => {
-      response.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8',
-        'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
-      response.end(message);
-    };
-    if (incoming.method !== 'GET' || url.pathname !== '/callback') return reply(404, 'Unknown callback path.');
-    if (states.length !== 1 || states[0] !== state) return reply(400, 'Invalid sign-in state.');
-    if (url.searchParams.has('error')) {
-      reply(400, 'Sign-in was refused. Return to your terminal.');
-      finish('');
-    } else if (codes.length === 1 && codes[0]) {
-      reply(200, 'Return to your terminal to finish signing in.');
-      finish(codes[0]);
-    } else {
-      reply(400, 'Missing authorisation code.');
-    }
-  });
-  let timer;
-  try {
-    server.listen(settings.workos.redirectPort, '127.0.0.1');
-    await once(server, 'listening');
-    const url = browserUrl(settings, `http://127.0.0.1:${server.address().port}/callback`, verifier, state);
-    const [command, ...args] = windows ? ['rundll32.exe', 'url.dll,FileProtocolHandler']
-      : [process.platform === 'darwin' ? 'open' : 'xdg-open'];
-    try {
-      await runFile(command, [...args, url], { timeout: 15_000, windowsHide: true });
-    } catch {
-      throw new TokenError('Could not open a browser for WorkOS sign-in.');
-    }
-    const result = await Promise.race([code, new Promise(fulfil => { timer = setTimeout(fulfil, 180_000); })]);
-    if (result === undefined) throw new TokenError('WorkOS sign-in timed out.');
-    if (!result) throw new TokenError('WorkOS sign-in was refused.');
-    return result;
-  } finally {
-    clearTimeout(timer);
-    server.close();
-    server.closeAllConnections();
-  }
-}
-
-async function authenticate(settings, grant, previous) {
-  let reply;
-  try {
-    const response = await request(`${settings.workos.apiUrl}/user_management/authenticate`, {
-      method: 'POST', headers: jsonHeaders, body: JSON.stringify({ client_id: settings.workos.clientId, ...grant }),
-    });
-    if (response.statusCode < 200 || response.statusCode >= 300) {
-      response.destroy();
-      throw new TokenError(`WorkOS authentication returned HTTP ${response.statusCode}.`);
-    }
-    reply = await json(response, 1024 * 1024);
-  } catch (error) {
-    if (error instanceof TokenError) throw error;
-    throw new TokenError('Could not read the WorkOS authentication response.');
-  }
-  let claims;
-  const { access_token, refresh_token } = reply ?? {};
-  try {
-    claims = jwtClaims(access_token);
-  } catch {
-    // Report invalid token contents with the rest of the session validation.
-  }
-  const { exp: expires, sub: subject, org_id: organisation } = claims ?? {};
-  if (!Number.isInteger(expires) || expires <= Date.now() / 1000
-      || ![refresh_token, subject, organisation].every(value => typeof value === 'string' && value)) {
-    throw new TokenError('WorkOS did not return a usable session for a Subspace organisation.');
-  }
-  if (previous && (previous.subject !== subject || previous.organisation !== organisation)) {
-    throw new TokenError('WorkOS returned a different account or organisation.');
-  }
-  return { access_token, refresh_token, expires, subject, organisation };
 }
 
 function removeEmptyLock(path) {
@@ -769,10 +741,11 @@ function quoteArg(value) {
 }
 
 export function signInHint(settings) {
-  if (settings.provider === 'pairing') return pairingHint();
-  if (settings.provider === 'entra') return `Run ${entraLogin(settings.entra)}.`;
-  if (settings.provider === 'dev') return 'Development sign-in needs no login.';
-  const { apiUrl, signIn } = signInOptions.get(settings) ?? {};
+  return signInMethods[settings.provider].hint(settings);
+}
+
+function workosHint(settings) {
+  const { apiUrl, signIn } = settings.requested ?? {};
   const config = settings.configFile ? ` --config ${quoteArg(settings.configFile)}` : '';
   const address = apiUrl ? ` --api-url ${quoteArg(apiUrl)}` : '';
   const method = signIn ? ` --sign-in ${signIn}` : '';
@@ -785,9 +758,7 @@ async function workosToken(settings) {
       const session = store.read();
       if (typeof session?.access_token !== 'string' || !session.access_token) throw new TokenError('No WorkOS session.');
       if (session.expires - Date.now() / 1000 > 60) return session.access_token;
-      const rotated = await authenticate(settings, {
-        grant_type: 'refresh_token', refresh_token: session.refresh_token, organization_id: session.organisation,
-      }, session);
+      const rotated = await workosAuth.refresh(settings, session);
       store.save(rotated);
       return rotated.access_token;
     });
@@ -797,20 +768,17 @@ async function workosToken(settings) {
 }
 
 async function workosLogin(settings) {
-  const verifier = randomBytes(32).toString('base64url');
-  const code = await browserCode(settings, verifier);
+  const grant = await workosAuth.authorisationGrant(settings);
   return withWorkosSession(settings, async store => {
-    const session = await authenticate(settings, { grant_type: 'authorization_code', code, code_verifier: verifier });
+    const session = await workosAuth.authenticate(settings, grant);
     store.save(session);
     return session.access_token;
   });
 }
 
-const tokenMethods = { pairing: pairingToken, workos: workosToken, entra: entraToken, dev: devToken };
-
 export async function accessToken(settings, { target } = {}) {
-  if (!Object.hasOwn(tokenMethods, settings.provider)) throw new TokenError('Unknown Subspace sign-in method.');
-  return tokenMethods[settings.provider](settings, target);
+  if (!providers.includes(settings.provider)) throw new TokenError('Unknown Subspace sign-in method.');
+  return signInMethods[settings.provider].token(settings, target);
 }
 function oneLine(error) {
   return String(error.message).replace(/\s*\r?\n\s*/g, ' ');
@@ -876,8 +844,7 @@ function localMcp(message) {
   }
 }
 
-async function mcpStdio(settings, target, settingsError) {
-  const forward = settings && mcpForwarder(settings, target);
+async function mcpStdio(respond) {
   for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
     let message;
     try {
@@ -888,9 +855,7 @@ async function mcpStdio(settings, target, settingsError) {
     if (!message || typeof message !== 'object' || Array.isArray(message)) continue;
     const hasId = Object.hasOwn(message, 'id');
     try {
-      if (settingsError) throw settingsError;
-      if (forward) await forward(message, line);
-      else if (hasId) await writeMessage({ jsonrpc: '2.0', id: message.id, result: localMcp(message) });
+      await respond(message, line);
     } catch (error) {
       if (hasId) await writeMessage({ jsonrpc: '2.0', id: message.id, error: {
         code: -32000, message: error instanceof TokenError ? oneLine(error) : routeFailure,
@@ -905,12 +870,12 @@ function description(settings) {
 
 function setupValues(settings, replace) {
   const saved = readSettings(settingsPath);
-  const oldApi = getSetting(saved, 'api_url', false);
+  const oldApi = getSetting(saved, 'api_url');
   const same = sameOrigin(oldApi, settings.apiUrl);
   if (oldApi && !same && !replace) {
     throw new TokenError('agent.json names another Subspace API. Pass --replace to change it.');
   }
-  const profile = signInOptions.get(settings)?.discoveredProfile;
+  const profile = settings.discoveredProfile;
   return { ...(same ? saved : {}), api_url: settings.apiUrl, identity_provider: settings.provider,
     ...(profile ? { paired_profile: profile } : {}) };
 }
@@ -931,37 +896,18 @@ async function setup(settings, target, replace) {
   const bin = join(HOME, 'bin');
   mkdirSync(bin, { recursive: true });
   const source = dirname(scriptPath);
-  const copies = realpathSync(bin) === realpathSync(source) ? [] : ['subspace_token.mjs', 'subspace_irc.mjs']
-    .map(name => [name, readFileSync(join(source, name))]);
+  const copies = realpathSync(bin) === realpathSync(source) ? [] : directoryEntries(source)
+    .filter(entry => entry.isFile() && entry.name.endsWith('.mjs'))
+    .map(({ name }) => [name, readFileSync(join(source, name))]);
   await withLock(join(HOME, 'setup.lock.d'), 'Subspace setup', () => {
     const values = setupValues(settings, replace);
     atomicWrite(settingsPath, `${JSON.stringify(values, null, 2)}\n`, 0o600, true);
     for (const [name, contents] of copies) atomicWrite(join(bin, name), contents, 0o755);
-    for (const name of ['subspace_token.py', 'subspace_irc.py']) rmSync(join(bin, name), { force: true });
   });
   console.log(JSON.stringify({ ...description(settings), account: { displayName, email },
     helper: join(bin, 'subspace_token.mjs'), settings: settingsPath }));
 }
 
-async function sessionCommand(settings, target, login) {
-  switch (settings.provider) {
-    case 'workos':
-      if (login) {
-        await workosLogin(settings);
-        return 'Signed in to WorkOS.';
-      }
-      await withWorkosSession(settings, store => store.clear());
-      return 'Signed out.';
-    case 'entra': return login ? entraLogin(settings.entra) : 'Run az logout to sign out of the Azure CLI.';
-    case 'dev':
-      if (login) return signInHint(settings);
-      rmSync(devSession(settings, target).file, { force: true });
-      return 'Cleared the development token cache.';
-    case 'pairing':
-      throw new TokenError(login ? `This deployment uses device pairing. ${pairingHint()}`
-        : 'Remove or revoke this device using Subspace Desktop or your fleet administrator.');
-  }
-}
 const modes = ['header', 'me', 'login', 'logout', 'mcp-stdio', 'describe', 'setup'];
 const stringOptions = ['config', 'api-url', 'sign-in', 'target', 'mcp-endpoint'];
 
@@ -985,40 +931,43 @@ async function main() {
   const endpoint = settingValue(values['mcp-endpoint']);
   if (configFile && apiUrl) throw new TokenError('--config and --api-url cannot be used together.');
   if (values.replace && mode !== 'setup') throw new TokenError('--replace requires --setup.');
-  if (mode === 'setup') {
-    if (configFile) throw new TokenError('--setup and --config cannot be used together.');
-    if (!apiUrl && !getSetting(readSettings(settingsPath), 'api_url', true)) {
-      throw new TokenError('Pass --api-url with your Subspace API address.');
-    }
-  }
-  const bridge = mode === 'mcp-stdio';
-  let input;
-  let settingsError;
-  if (!bridge || configFile || apiUrl || isConfigured()) {
-    try {
-      input = settingsInput({ configFile, apiUrl, signIn });
-    } catch (error) {
-      if (!bridge) throw error;
-      settingsError = error;
-    }
-  }
-  if (!settingsError && endpoint && (bridge || mode === 'header')
-      && !matchesEndpoint(endpoint, input?.address ?? defaultApi)) {
+  if (mode === 'setup' && configFile) throw new TokenError('--setup and --config cannot be used together.');
+  const checkPin = address => {
+    if (!endpoint || matchesEndpoint(endpoint, address)) return;
     throw new TokenError(configFile ? `The Subspace MCP URL is not the one in ${configFile}.`
       : 'The Subspace MCP URL changed. Run the local skills installer again.');
+  };
+  const options = { configFile, apiUrl, signIn };
+  if (mode === 'mcp-stdio') {
+    let input;
+    let respond;
+    try {
+      if (configFile || apiUrl || isConfigured()) input = settingsInput(options);
+    } catch (error) {
+      respond = () => { throw error; };
+    }
+    if (!respond) {
+      checkPin(input?.address ?? defaultApi);
+      try {
+        respond = input ? mcpForwarder(await resolveSettings(input), target) : message => {
+          if (Object.hasOwn(message, 'id')) return writeMessage({ jsonrpc: '2.0', id: message.id, result: localMcp(message) });
+        };
+      } catch (error) {
+        respond = () => { throw error; };
+      }
+    }
+    return mcpStdio(respond);
   }
-  if (bridge) {
-    const settings = input && await resolveSettings(input).catch(error => { settingsError = error; });
-    return mcpStdio(settings, target, settingsError);
+  const input = settingsInput(options);
+  if (mode === 'setup' && !input.apiUrl && !input.savedApi) {
+    throw new TokenError('Pass --api-url with your Subspace API address.');
   }
+  if (mode === 'header') checkPin(input.address);
   const settings = await resolveSettings(input);
-  if (mode === 'describe') {
-    console.log(JSON.stringify({ ...description(settings), hosted: settings.provider !== 'dev' }));
-    return;
-  }
+  if (mode === 'describe') return console.log(JSON.stringify({ ...description(settings), hosted: !usesInstalledFleet(settings) }));
   if (mode === 'setup') return setup(settings, target, values.replace);
   if (mode === 'login' || mode === 'logout') {
-    console.log(await sessionCommand(settings, target, mode === 'login'));
+    console.log(await signInMethods[settings.provider][mode](settings, target));
     return;
   }
   if (settings.provider === 'pairing' && mode !== 'me') {

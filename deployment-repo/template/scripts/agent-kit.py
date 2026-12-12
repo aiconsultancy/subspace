@@ -42,11 +42,8 @@ FILES = {
     ".claude/skills/subspace-tracker/SKILL.md": "agent-skills/claude/subspace-tracker/SKILL.md",
     ".agents/skills/subspace-irc/SKILL.md": "agent-skills/skills/subspace-irc/SKILL.md",
     ".agents/skills/subspace-tracker/SKILL.md": "agent-skills/codex/subspace-tracker/SKILL.md",
-    "agent-kit/bin/subspace_token.mjs": "agent-skills/bin/subspace_token.mjs",
-    "agent-kit/bin/subspace_irc.mjs": "agent-skills/bin/subspace_irc.mjs",
 }
-# The helpers run on Node.js 22 or later.
-HELPERS = ("subspace_token.mjs", "subspace_irc.mjs")
+ENTRY_POINTS = ("subspace_irc.mjs", "subspace_token.mjs")
 
 
 def die(message):
@@ -93,21 +90,28 @@ def clone_with(repository, commit, source):
     return cache
 
 
+def pinned_paths(clone, commit):
+    tree = git("ls-tree", "-z", "--name-only", f"{commit}:agent-skills/bin", cwd=clone)
+    # Always require the commands that the kit registers, even when the pin lacks the bin directory.
+    helpers = {*ENTRY_POINTS, *(name for name in tree.stdout.decode().split("\0") if name.endswith(".mjs"))}
+    return {**FILES, **{f"agent-kit/bin/{name}": f"agent-skills/bin/{name}" for name in sorted(helpers)}}
+
+
 def pinned_files(source=None):
     repository, commit = load_pin()
     clone = clone_with(repository, commit, source)
     files = {}
-    for destination, path in FILES.items():
+    for destination, path in pinned_paths(clone, commit).items():
         shown = git("show", f"{commit}:{path}", cwd=clone)
         if shown.returncode:
             die(f"{repository} {commit[:12]} has no {path}.")
-        files[destination] = shown.stdout
+        files[destination] = path, shown.stdout
     return repository, commit, files
 
 
 def sync(source):
     repository, commit, files = pinned_files(source)
-    for destination, data in files.items():
+    for destination, (_, data) in files.items():
         path = ROOT / destination
         path.parent.mkdir(parents=True, exist_ok=True)
         if not path.is_file() or path.read_bytes() != data:
@@ -120,11 +124,11 @@ def sync(source):
 
 def check(source):
     repository, commit, files = pinned_files(source)
-    differ = [destination for destination, data in files.items()
-              if not (ROOT / destination).is_file() or (ROOT / destination).read_bytes() != data]
-    for destination in differ:
-        print(f"{destination} differs from {FILES[destination]} at {repository} {commit[:12]}", file=sys.stderr)
-    if differ:
+    differences = [(destination, upstream) for destination, (upstream, data) in files.items()
+                   if not (ROOT / destination).is_file() or (ROOT / destination).read_bytes() != data]
+    for destination, upstream in differences:
+        print(f"{destination} differs from {upstream} at {repository} {commit[:12]}", file=sys.stderr)
+    if differences:
         die("the agent kit does not match the pin. Run scripts/agent-kit.py sync and commit the result.")
     print(f"The agent kit matches {repository} {commit[:12]}.")
 
@@ -174,8 +178,8 @@ def setup(name, dry_run, force):
             steps.append(("replace", settings_file, f"keeping a copy; {changes}"))
         else:
             kept.append((settings_file, f"is set up for another API or sign-in: {changes}"))
-    for helper in HELPERS:
-        pinned, target = ROOT / "agent-kit" / "bin" / helper, home / "bin" / helper
+    for pinned in sorted((ROOT / "agent-kit" / "bin").glob("*.mjs")):
+        target = home / "bin" / pinned.name
         if not target.is_file():
             steps.append(("helper", target, "the pinned helper the skills run"))
         elif not filecmp.cmp(pinned, target, shallow=False):

@@ -47,18 +47,31 @@ function mode(path, expected) {
 // Replace only the OS integrations. WorkOS and browser callbacks still use real loopback HTTP.
 const preload = 'data:text/javascript;base64,' + Buffer.from('await (' + async function () {
   const { default: child } = await import('node:child_process');
+  const { EventEmitter } = await import('node:events');
   const { existsSync, readFileSync, rmSync, writeFileSync } = await import('node:fs');
   const { syncBuiltinESMExports } = await import('node:module');
-  const { promisify } = await import('node:util');
   const { default: http } = await import('node:http');
+  const { default: https } = await import('node:https');
   const { FIXTURE_HOME: home, FIXTURE_KEYCHAIN: keychain, FIXTURE_BROWSER: browser } = process.env;
-  const { execFile, spawnSync } = child;
+  const { spawn, spawnSync } = child;
   if (keychain) Object.defineProperty(process, 'platform', { value: 'darwin' });
   if (process.env.FIXTURE_TUNNEL) {
     const request = http.request;
     http.request = (url, options, callback) => {
       const actual = url.origin === 'http://127.0.0.1:3000' ? new URL(url.pathname, process.env.FIXTURE_TUNNEL) : url;
       return request(actual, options, callback);
+    };
+  }
+  if (process.env.FIXTURE_STALE_SOCKET) {
+    let remainingFailures = Number(process.env.FIXTURE_STALE_SOCKET_FAILURES);
+    https.request = (url, options, callback) => {
+      if (url.pathname === '/mcp' && remainingFailures-- > 0) {
+        const request = new EventEmitter();
+        request.reusedSocket = true;
+        request.end = () => queueMicrotask(() => request.emit('error', new Error('Socket closed')));
+        return request;
+      }
+      return http.request(new URL(url.pathname, process.env.FIXTURE_STALE_SOCKET), { ...options, agent: false }, callback);
     };
   }
   child.spawnSync = (file, args, options) => {
@@ -79,10 +92,17 @@ const preload = 'data:text/javascript;base64,' + Buffer.from('await (' + async f
     }
     return { status: 44, stdout: '' };
   };
-  child.execFile = (file, args, options, callback) => {
-    if (!['open', 'xdg-open', 'rundll32.exe'].includes(file)) return execFile(file, args, options, callback);
+  child.spawn = (file, args, options) => {
+    if (!['open', 'xdg-open', 'rundll32.exe'].includes(file)) return spawn(file, args, options);
+    const opener = new EventEmitter();
+    opener.unref = () => writeFileSync(home + '/browser-options', JSON.stringify(options));
     writeFileSync(home + '/browser-url', args.at(-1));
-    if (!browser) return callback(new Error('Unexpected browser launch'));
+    if (!browser) {
+      queueMicrotask(() => opener.emit('error', new Error('Unexpected browser launch')));
+      return opener;
+    }
+    // A browser can stay in the foreground. This opener never emits an exit event.
+    queueMicrotask(() => opener.emit('spawn'));
     const url = new URL(args.at(-1));
     const redirect = new URL(url.searchParams.get('redirect_uri'));
     const state = url.searchParams.get('state');
@@ -99,17 +119,11 @@ const preload = 'data:text/javascript;base64,' + Buffer.from('await (' + async f
       await send('/callback', { state });
       await send('/callback', browser === 'refuse' ? { state, error: 'refused' } : { state, code: 'fixture-code' });
       writeFileSync(home + '/callback-results', JSON.stringify(results));
-      callback(null, '', '');
-    })().catch(callback);
-  };
-  child.execFile[promisify.custom] = (file, args, options) => {
-    if (!['open', 'xdg-open', 'rundll32.exe'].includes(file)) return promisify(execFile)(file, args, options);
-    return new Promise((resolve, reject) => {
-      child.execFile(file, args, options, (error, stdout, stderr) => {
-        if (error) reject(error);
-        else resolve({ stdout, stderr });
-      });
+    })().catch(error => {
+      console.error(error);
+      process.exitCode = 1;
     });
+    return opener;
   };
   syncBuiltinESMExports();
 }.toString() + ')()').toString('base64');
@@ -249,10 +263,10 @@ const load = 'console.log(JSON.stringify(await helper.loadSettings()));';
 test('settings default to the installed development API and accept environment overrides', async t => {
   const f = fixture(t);
   const base = await api(t, null);
-  const other = await api(t, null);
+  const other = await api(t, [{ ...workos, clientId: 'client_OTHER' }]);
   assert.deepEqual(JSON.parse(success(await moduleRun(f, load))), {
     apiUrl: 'http://127.0.0.1:3000', mcpUrl: 'http://127.0.0.1:3000/mcp', provider: 'dev',
-    configFile: null, dev: { email: 'developer@example.com', organisation: 'local' },
+    configFile: null, requested: {}, dev: { email: 'developer@example.com', organisation: 'local' },
   });
   f.config({ ...workosConfig(base.url + '/api/', base.url + '/'), workos_redirect_port: 8787 });
   const settings = JSON.parse(success(await moduleRun(f, load)));
@@ -263,7 +277,7 @@ test('settings default to the installed development API and accept environment o
     SUBSPACE_API_URL: other.url + '/', SUBSPACE_WORKOS_API_URL: '', SUBSPACE_WORKOS_REDIRECT_PORT: '0',
   } })));
   assert.equal(overridden.apiUrl, other.url);
-  assert.deepEqual(overridden.workos, { clientId: workos.clientId, apiUrl: 'https://api.workos.com', redirectPort: 0 });
+  assert.deepEqual(overridden.workos, { clientId: 'client_OTHER', apiUrl: 'https://api.workos.com', redirectPort: 0 });
   assert.equal(other.requests.length, 1);
   failure(await run(f, ['--describe'], { env: { SUBSPACE_API_URL: 'http://api.example.com' } }), /api_url must be/);
 });
@@ -304,7 +318,9 @@ test('WorkOS PKCE validates the callback, then two processes rotate once and for
   const behaviour = { short: true };
   const authority = await workosFixture(t, behaviour);
   f.config(workosConfig(base.url, authority.url));
+  failure(await run(f, ['--login']), /Could not open a browser for WorkOS sign-in/);
   assert.equal(success(await run(f, ['--login'], { env: { FIXTURE_BROWSER: 'open' } })), 'Signed in to WorkOS.');
+  assert.deepEqual(readJson(join(f.path, 'browser-options')), { detached: true, stdio: 'ignore', windowsHide: true });
   const url = new URL(readFileSync(join(f.path, 'browser-url'), 'utf8'));
   const exchange = authority.requests[0];
   const verifier = exchange.body.code_verifier;
@@ -468,16 +484,20 @@ test('discovery is unauthenticated, chooses in API order, and runs once per orig
   failure(await run(f, ['--api-url', onlyEntra.url, '--sign-in', 'workos', '--describe']), /does not offer workos/);
 });
 
-test('explicit API only keeps settings for the same origin, and sign-in overrides provider', async t => {
+test('explicit API keeps matching file settings and environment overrides, and auto keeps the saved method', async t => {
   const f = fixture(t);
-  const base = await api(t, [dev]);
+  const base = await api(t, [workos, dev]);
   const other = await api(t, [workos, dev]);
   f.config({ api_url: base.url, identity_provider: 'dev', dev_organisation: 'example' });
-  assert.equal(JSON.parse(success(await run(f, ['--api-url', base.url + '/api', '--describe']))).sign_in, 'dev');
+  assert.equal(JSON.parse(success(await run(f, ['--api-url', base.url + '/api', '--sign-in', 'auto', '--describe']))).sign_in, 'dev');
   assert.deepEqual(base.requests, []);
   assert.equal(JSON.parse(success(await run(f, ['--api-url', other.url, '--describe']))).sign_in, 'workos');
   assert.equal(JSON.parse(success(await run(f, ['--api-url', other.url, '--sign-in', 'dev', '--describe']))).sign_in, 'dev');
   assert.equal(other.requests.length, 1);
+  const env = { SUBSPACE_IDENTITY_PROVIDER: 'dev', SUBSPACE_DEV_EMAIL: 'agent@example.com' };
+  const selected = `console.log(JSON.stringify(await helper.loadSettings({ apiUrl: ${JSON.stringify(other.url)} })));`;
+  const overridden = JSON.parse(success(await moduleRun(f, selected, { env })));
+  assert.deepEqual(overridden.dev, { email: 'agent@example.com', organisation: 'local' });
 });
 
 test('discovery refuses redirects, large or malformed responses, and permits complete legacy settings', async t => {
@@ -497,7 +517,8 @@ test('discovery refuses redirects, large or malformed responses, and permits com
   f.config({ api_url: legacy.url, identity_provider: 'workos', workos_client_id: workos.clientId });
   assert.equal(JSON.parse(success(await run(f, ['--describe']))).sign_in, 'workos');
   assert.equal(legacy.requests[0].path, '/config.json');
-  failure(await run(f, ['--api-url', legacy.url, '--sign-in', 'auto', '--describe']), /No Subspace sign-in method/);
+  f.config({ api_url: legacy.url });
+  failure(await run(f, ['--describe']), /No Subspace sign-in method/);
 });
 
 test('Entra invokes az with validated arguments, caches until within five minutes and prints login commands', async t => {
@@ -545,6 +566,7 @@ function setupKit(f) {
   const dir = join(f.path, 'kit');
   mkdirSync(dir, { recursive: true });
   copyFileSync(script, join(dir, 'subspace_token.mjs'));
+  copyFileSync(fileURLToPath(new URL('../bin/subspace_workos.mjs', import.meta.url)), join(dir, 'subspace_workos.mjs'));
   writeFileSync(join(dir, 'subspace_irc.mjs'), '// Fixture for the independently built IRC helper.\n');
   return join(dir, 'subspace_token.mjs');
 }
@@ -637,7 +659,7 @@ test('installed development target retains its old token cache, summary and miss
   assert.equal(existsSync(join(target, 'api-token.json')), false);
   failure(await run(f, ['--target', 'missing']), /no installed fleet 'missing'.*Run the installer first/);
   assert.deepEqual(JSON.parse(success(await moduleRun(f,
-    'console.log(JSON.stringify(helper.readEnv(helper.targetDir() + "/summary.env")));'))),
+    'console.log(JSON.stringify(helper.readEnv(helper.installedTarget() + "/summary.env")));'))),
   { SUBSPACE_ADMIN_EMAIL: 'developer@example.com', SUBSPACE_ORGANISATION: 'example' });
   const base = await api(t, [dev]);
   const env = { FIXTURE_TUNNEL: base.url };
@@ -680,7 +702,8 @@ test('development stdio forwards JSON and SSE, drops 202 and failed notification
     assert.equal(entry.accept, 'application/json, text/event-stream');
     assert.equal(entry.type, 'application/json');
   }
-  const fingerprint = createHash('sha256').update(base.url).digest('hex').slice(0, 16);
+  const fingerprint = createHash('sha256').update(JSON.stringify([base.url, 'agent@example.com', 'example']))
+    .digest('hex').slice(0, 16);
   const cache = join(f.path, 'dev-tokens', fingerprint + '.json');
   mode(cache, 0o600);
   assert.equal(readJson(cache).token, 'fixture-dev');
@@ -688,6 +711,25 @@ test('development stdio forwards JSON and SSE, drops 202 and failed notification
   assert.equal(base.requests.filter(entry => entry.path === '/api/v1/auth/dev/token').length, 1);
   assert.equal(success(await run(f, ['--logout'])), 'Cleared the development token cache.');
   assert.equal(existsSync(cache), false);
+});
+
+test('development sessions at another API are cached by email and organisation', async t => {
+  const f = fixture(t);
+  const base = await api(t, [dev], { handler(entry, send) {
+    if (entry.path !== '/api/v1/auth/dev/token') return false;
+    send({ accessToken: `fixture-${entry.body.email}-${entry.body.organisation}` });
+    return true;
+  } });
+  const settings = { api_url: base.url, identity_provider: 'dev', dev_email: 'agent@example.com', dev_organisation: 'first' };
+  f.config(settings);
+  assert.equal(success(await run(f)), 'fixture-agent@example.com-first');
+  f.config({ ...settings, dev_email: 'other@example.com' });
+  assert.equal(success(await run(f)), 'fixture-other@example.com-first');
+  f.config({ ...settings, dev_organisation: 'second' });
+  assert.equal(success(await run(f)), 'fixture-agent@example.com-second');
+  f.config(settings);
+  assert.equal(success(await run(f)), 'fixture-agent@example.com-first');
+  assert.equal(base.requests.length, 3);
 });
 
 test('the bridge keeps the initialised MCP session for notifications, tool listing and card answers', async t => {
@@ -721,6 +763,19 @@ test('the bridge keeps the initialised MCP session for notifications, tool listi
   assert.deepEqual(nextBridge.result.tools, []);
   assert.deepEqual(base.requests.filter(entry => entry.path === '/mcp').map(entry => entry.sessionId),
     [undefined, sessionId, sessionId, sessionId, undefined]);
+});
+
+test('a request on a stale pooled connection retries once before any response', async t => {
+  const f = fixture(t);
+  const base = await api(t, [dev]);
+  const args = ['--api-url', 'https://api.example.com', '--sign-in', 'dev', '--mcp-stdio'];
+  const input = lines(rpc(1));
+  const env = { FIXTURE_STALE_SOCKET: base.url, FIXTURE_STALE_SOCKET_FAILURES: '1' };
+  const [retried] = readLines(success(await run(f, args, { input, env })));
+  assert.deepEqual(retried.result, {});
+  const [failed] = readLines(success(await run(f, args, { input, env: { ...env, FIXTURE_STALE_SOCKET_FAILURES: '2' } })));
+  assert.match(failed.error.message, /MCP request failed/);
+  assert.equal(base.requests.filter(entry => entry.path === '/mcp').length, 1);
 });
 
 test('unconfigured bridge lets clients initialise locally and points to the setup skill', async t => {
@@ -784,7 +839,10 @@ test('setup writes private settings, installs executable helpers and requires --
     helper: join(bin, 'subspace_token.mjs'), settings: join(f.path, 'agent.json') });
   assert.deepEqual(readJson(first.settings), { api_url: base.url, identity_provider: 'dev' });
   mode(first.settings, 0o600);
-  assert.deepEqual(readdirSync(bin).sort(), ['subspace_irc.mjs', 'subspace_token.mjs']);
+  assert.deepEqual(readdirSync(bin).sort(), [
+    'subspace_irc.mjs', 'subspace_irc.py', 'subspace_token.mjs', 'subspace_token.py', 'subspace_workos.mjs',
+  ]);
+  for (const name of ['subspace_token.py', 'subspace_irc.py']) assert.equal(readFileSync(join(bin, name), 'utf8'), 'old');
   assert.deepEqual(readFileSync(first.helper), readFileSync(kit));
   assert.match(readFileSync(join(bin, 'subspace_irc.mjs'), 'utf8'), /independently built IRC helper/);
   mode(first.helper, 0o755);
@@ -823,6 +881,8 @@ test('describe prints the selected URL and provider without signing in', async t
     { api_url: base.url, mcp_url: base.url + '/mcp', sign_in: 'workos', hosted: true });
   assert.deepEqual(JSON.parse(success(await run(f, ['--describe']))),
     { api_url: 'http://127.0.0.1:3000', mcp_url: 'http://127.0.0.1:3000/mcp', sign_in: 'dev', hosted: false });
+  assert.deepEqual(JSON.parse(success(await run(f, ['--api-url', base.url, '--sign-in', 'dev', '--describe']))),
+    { api_url: base.url, mcp_url: base.url + '/mcp', sign_in: 'dev', hosted: true });
   assert.deepEqual(base.requests.map(entry => entry.path), ['/config.json']);
   assert.equal(existsSync(join(f.path, 'browser-url')), false);
 });

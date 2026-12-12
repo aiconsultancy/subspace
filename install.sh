@@ -1403,8 +1403,7 @@ console.log(settings.mcp_url, settings.sign_in, settings.hosted);' "$describe" 2
     fi
     [ "$hosted" = false ] || [ -n "$person" ] || die "Pass --name for the person these agents act for."
     mkdir -p "$bin"
-    install -m 0755 "$root/agent-skills/bin/subspace_token.mjs" "$root/agent-skills/bin/subspace_irc.mjs" "$bin/"
-    rm -f "$bin/subspace_token.py" "$bin/subspace_irc.py"
+    install -m 0755 "$root"/agent-skills/bin/*.mjs "$bin/"
     helper=$bin/subspace_token.mjs
     printf 'SUBSPACE_TARGET=%s\nSUBSPACE_HUMAN_NAME=%s\n' "$target" "$person" > "$home/agents.env"
     say "Local agents will sign in as you and mark their messages 'on behalf of $person (<model>)'."
@@ -1521,7 +1520,12 @@ JS
         pairing) note "Complete device pairing in Subspace Desktop, then check: node \"$helper\" --me" ;;
         workos) note "Sign in once: node \"$helper\" --login" ;;
         entra) note "Check your sign-in: node \"$helper\" --me (it names the az login command if the Azure CLI needs one)" ;;
-        *) note "Keep the tunnel running: ./install.sh tunnel --target $target --background" ;;
+        dev)
+            if [ "$hosted" = false ]; then
+                note "Keep the tunnel running: ./install.sh tunnel --target $target --background"
+            else
+                note "Check your sign-in: node \"$helper\" --me"
+            fi ;;
     esac
 }
 

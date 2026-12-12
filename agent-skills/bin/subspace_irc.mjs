@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 import { once } from "node:events";
-import { readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { connect, isIP } from "node:net";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { connect as connectTls } from "node:tls";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import {
-  HOME, TokenError, accessToken, apiRequest, isConfigured, loadSettings, readEnv, signInHint,
+  HOME, TokenError, accessToken, apiRequest, deploymentKey, installedTarget, isConfigured, isFile,
+  loadSettings, readEnv, settingValue, signInHint, usesInstalledFleet,
 } from "./subspace_token.mjs";
 
 const SCRIPT = fileURLToPath(import.meta.url);
@@ -41,19 +42,13 @@ function fold(name) {
   }).toLowerCase();
 }
 
-function isFile(path) {
-  return statSync(path, { throwIfNoEntry: false })?.isFile() ?? false;
-}
-
 class Development {
   hint = "Is the tunnel running? ./install.sh tunnel --background";
 
   constructor(name) {
     const agents = readEnv(join(HOME, "agents.env"));
-    name ||= agents.SUBSPACE_TARGET || "subspace-fleet";
-    const target = join(HOME, "targets", name);
+    const target = installedTarget(name);
     const summary = readEnv(join(target, "summary.env"));
-    if (!Object.keys(summary).length) fail(`no installed fleet '${name}'. Run the installer first.`);
 
     this.account = summary.SUBSPACE_ADMIN_ACCOUNT;
     this.passwordFile = join(target, "irc.password");
@@ -98,13 +93,6 @@ class Development {
   }
 }
 
-class ApiStatus extends Error {
-  constructor(status) {
-    super(`HTTP ${status}`);
-    this.status = status;
-  }
-}
-
 function fleetChannels({ fleet, extra }) {
   return [fleet.starbaseChannel, fleet.commandChannel, ...(fleet.ships ?? []).map(ship => ship.channel), ...extra]
     .filter(Boolean);
@@ -121,46 +109,22 @@ class Hosted {
   hint = "Check your connection to the private network the fleet is on.";
   fleetEntries;
 
-  constructor(settings, { configFile, apiUrl, signIn }) {
+  constructor(settings) {
     this.settings = settings;
-    this.configFile = configFile && (settings.configFile ?? configFile);
-    this.apiUrlOverride = apiUrl;
-    this.signInOverride = signIn;
     this.human = readEnv(join(HOME, "agents.env")).SUBSPACE_HUMAN_NAME;
   }
 
-  signInRequired() {
-    const { provider } = this.settings;
-    if (provider === "pairing") {
-      fail(`the Subspace API rejected this device. ${signInHint(this.settings)}`);
-    }
-    const reason = "you are not signed in to Subspace on this computer, or the session ended.";
-    if (provider !== "workos") fail(`${reason} ${signInHint(this.settings)}`);
-
-    const bound = this.configFile ? ` --config ${this.configFile}`
-      : this.apiUrlOverride ? ` --api-url ${this.settings.apiUrl}` : "";
-    const method = this.signInOverride ? ` --sign-in ${provider}` : "";
-    const helper = join(dirname(SCRIPT), "subspace_token.mjs");
-    fail(`${reason} Ask the person to run: node ${helper}${bound}${method} --login`);
-  }
-
   async api(method, path, body) {
-    let token;
-    try {
-      token = await accessToken(this.settings);
-    } catch (error) {
-      if (error instanceof TokenError && this.settings.provider === "workos") this.signInRequired();
-      throw error;
-    }
+    const token = await accessToken(this.settings);
     try {
       return await apiRequest(this.settings, method, path, { token, body });
     } catch (error) {
-      if (!(error instanceof TokenError)) throw error;
-      // The token helper reports the HTTP status in the TokenError message.
-      const status = Number(error.message.match(/\bHTTP (\d{3})\b/)?.[1]);
-      if (status === 401) this.signInRequired();
-      if (status) throw new ApiStatus(status);
-      fail(`cannot reach the Subspace API at ${this.settings.apiUrl}. ${this.hint}`);
+      if (error.status === 401) {
+        const reason = this.settings.provider === "pairing" ? "the Subspace API rejected this device."
+          : "you are not signed in to Subspace on this computer, or the session ended.";
+        fail(`${reason} ${signInHint(this.settings)}`);
+      }
+      throw error;
     }
   }
 
@@ -170,7 +134,7 @@ class Hosted {
     try {
       ({ items = [] } = await this.api("GET", "/me/initiatives"));
     } catch (error) {
-      if (error instanceof ApiStatus) fail(`the Subspace API answered HTTP ${error.status} for your initiatives.`);
+      if (error.status) fail(`the Subspace API answered HTTP ${error.status} for your initiatives.`);
       throw error;
     }
 
@@ -192,7 +156,7 @@ class Hosted {
       const me = await this.api("GET", "/me");
       console.log(`You are ${me.displayName}, IRC account ${me.username || "(none yet)"}.`);
     } catch (error) {
-      if (!(error instanceof ApiStatus)) throw error;
+      if (!error.status) throw error;
     }
     const fleets = await this.fleets();
     if (!fleets.length) console.log("None of your initiatives has a fleet.");
@@ -255,7 +219,7 @@ class Hosted {
     try {
       issued = await this.api("POST", "/me/irc-credential", { host, port });
     } catch (error) {
-      if (!(error instanceof ApiStatus)) throw error;
+      if (!error.status) throw error;
       if (error.status === 404) {
         fail(`the Subspace API issues no IRC sign-in for ${host}:${port}: that IRC server `
           + "does not check sign-ins with this API. Use the desktop app, or ask an administrator.");
@@ -276,17 +240,10 @@ class Hosted {
     try {
       return (await this.api("GET", "/me")).displayName || "";
     } catch (error) {
-      if (error instanceof ApiStatus) return "";
+      if (error.status) return "";
       throw error;
     }
   }
-}
-
-function deployment(settings) {
-  if (!settings) return null;
-  const { provider, apiUrl, workos, pairedProfile, entra } = settings;
-  return JSON.stringify([provider, apiUrl, workos?.clientId, workos?.apiUrl, pairedProfile,
-    entra?.tenantId, entra?.scope]);
 }
 
 function repositorySettings() {
@@ -305,13 +262,13 @@ async function connectionMode(options) {
   const settings = configFile || apiUrl || signIn || isConfigured()
     ? await loadSettings({ configFile, apiUrl, signIn }) : null;
   const repository = configFile ? null : repositorySettings();
-  if (repository && deployment(await loadSettings({ configFile: repository })) !== deployment(settings)) {
+  if (repository && deploymentKey(await loadSettings({ configFile: repository })) !== deploymentKey(settings)) {
     const own = join(dirname(repository), "bin", "subspace_irc.mjs");
-    const here = settings && settings.provider !== "dev" ? settings.apiUrl : "development sign-in";
+    const here = settings && !usesInstalledFleet(settings) ? settings.apiUrl : "development sign-in";
     fail(`this repository is a deployment with its own sign-in settings (${repository}), and this helper is `
       + `set up for ${here}. Use the repository's own: node ${own} --config ${repository} ...`);
   }
-  return !settings || settings.provider === "dev" ? new Development(target) : new Hosted(settings, options);
+  return !settings || usesInstalledFleet(settings) ? new Development(target) : new Hosted(settings);
 }
 
 const TAG_ESCAPES = { ":": ";", s: " ", "\\": "\\", r: "\r", n: "\n" };
@@ -862,10 +819,6 @@ const COMMAND_OPTIONS = {
 const COMMON_OPTIONS = ["target", "fleet", "config", "api-url", "sign-in"];
 const NUMBER_OPTIONS = new Set(["--limit", "--wait", "--timeout"]);
 
-function optionValue(value) {
-  return value?.trim() && !/^\$\{[^}]+\}$/.test(value.trim()) ? value : undefined;
-}
-
 function parseCommand(args) {
   const options = Object.fromEntries([...COMMON_OPTIONS, ...Object.values(COMMAND_OPTIONS).flat()]
     .map(name => [name, { type: "string", multiple: ["thread", "from"].includes(name) }]));
@@ -902,22 +855,22 @@ function parseCommand(args) {
   if (command === "channels" ? channel !== undefined : channel === undefined) {
     usageError(command === "channels" ? "channels takes no positional arguments." : `${command} requires a channel.`);
   }
-  if (command === "say" && (!optionValue(values.as) || !message.length)) usageError("say requires --as and a message.");
+  if (command === "say" && (!settingValue(values.as) || !message.length)) usageError("say requires --as and a message.");
   if (command !== "say" && message.length) usageError(`unexpected positional arguments for ${command}.`);
 
   const integer = (name, fallback) => {
-    const value = optionValue(values[name]);
+    const value = settingValue(values[name]);
     if (value === undefined) return fallback;
     if (!/^[+-]?\d+$/.test(value.trim())) usageError(`--${name} takes an integer.`);
     return Number(value);
   };
   return {
-    command, channel, message: message.join(" "), model: optionValue(values.as), human: optionValue(values.for),
-    threads: (values.thread ?? []).map(optionValue).filter(Boolean),
-    senders: (values.from ?? []).map(optionValue).filter(Boolean),
-    after: optionValue(values.after), replyTo: optionValue(values["reply-to"]),
-    target: optionValue(values.target), fleet: optionValue(values.fleet), configFile: optionValue(values.config),
-    apiUrl: optionValue(values["api-url"]), signIn: optionValue(values["sign-in"]),
+    command, channel, message: message.join(" "), model: settingValue(values.as), human: settingValue(values.for),
+    threads: (values.thread ?? []).map(settingValue).filter(Boolean),
+    senders: (values.from ?? []).map(settingValue).filter(Boolean),
+    after: settingValue(values.after), replyTo: settingValue(values["reply-to"]),
+    target: settingValue(values.target), fleet: settingValue(values.fleet), configFile: settingValue(values.config),
+    apiUrl: settingValue(values["api-url"]), signIn: settingValue(values["sign-in"]),
     limit: integer("limit", 30), wait: integer("wait", 0), timeout: integer("timeout", 240),
   };
 }
@@ -974,7 +927,7 @@ async function main(args) {
   }
 }
 
-if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === SCRIPT) {
   try {
     await main(process.argv.slice(2));
   } catch (error) {

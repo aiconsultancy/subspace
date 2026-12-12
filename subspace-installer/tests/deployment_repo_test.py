@@ -138,7 +138,6 @@ class ScaffoldTest(unittest.TestCase):
         for path in ("pins.json", ".mcp.json", ".codex/config.toml", ".gitignore", "AGENTS.md", "agent-kit/agent.json",
                      ".claude/skills/subspace-irc/SKILL.md", "agent-kit/bin/subspace_irc.mjs", "would run git init"):
             self.assertIn(path, output)
-        self.assertIn("warning: that Subspace commit has no WorkOS sign-in for local agents and no IRC sign-in", output)
         self.assertFalse(target.exists())
 
     def test_scaffold_writes_a_repository_whose_kit_matches_its_pin_and_whose_scripts_work(self):
@@ -201,7 +200,8 @@ class ScaffoldTest(unittest.TestCase):
         self.assertEqual(json.loads((target / "agent-kit/agent.json").read_text()), {"api_url": "https://api.example.com"})
         # The real helper in place of the fixture's copy, this repository's API at a local stub, and a computer
         # set up for another deployment.
-        shutil.copyfile(ROOT / "agent-skills/bin/subspace_token.mjs", target / "agent-kit/bin/subspace_token.mjs")
+        for module in (ROOT / "agent-skills/bin").glob("*.mjs"):
+            shutil.copyfile(module, target / "agent-kit/bin" / module.name)
         api = stub_api(self)
         for path in ("agent-kit/agent.json", ".mcp.json", ".codex/config.toml", "opencode.json"):
             (target / path).write_text((target / path).read_text().replace("https://api.example.com", api))

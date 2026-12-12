@@ -177,8 +177,9 @@ configure the corresponding sign-in below first.
 On Windows, use `.\install.ps1 skills ...`. The command needs Python 3.9
 or later, and Node.js 22 or later for the helpers, and does the following.
 
-- copies the helpers to `~/.subspace/bin/` and saves your name and fleet in
-  `~/.subspace/agents.env`;
+- copies the Node helpers to `~/.subspace/bin/` and saves your name and fleet
+  in `~/.subspace/agents.env`. Both the installer and `--setup` keep any
+  existing Python helpers so older registrations and skills still work;
 - copies the skills into each agent's user profile: `~/.claude/skills/`,
   `~/.codex/skills/` (or `$CODEX_HOME/skills/`) and
   `~/.config/opencode/skills/`, replacing only `subspace-irc` and
@@ -190,6 +191,8 @@ or later, and Node.js 22 or later for the helpers, and does the following.
 
 The helper reads `~/.subspace/agent.json` (under `SUBSPACE_HOME` if set) and
 the matching `SUBSPACE_*` environment variables, which override the file.
+If `SUBSPACE_API_URL` or `--api-url` selects a different API, the file's
+sign-in values apply only to its own API. Environment values still apply.
 Every setting is optional: with only `api_url`, the helper reads the API's
 `/config.json` to choose the sign-in method and fill in the rest, using a
 paired Subspace Desktop first, otherwise the first method the API offers
@@ -386,7 +389,9 @@ tunnel running (`./install.sh tunnel --background`). Every agent runs the
 helper as a stdio server, which mints and refreshes the development token
 itself. For another API that offers development sign-in, set its `api_url`
 and `"identity_provider": "dev"`; `dev_email` and `dev_organisation` set the
-identity (default `developer@example.com` in `local`).
+identity (default `developer@example.com` in `local`). The helper caches a
+separate token for each API, email address and organisation. IRC uses
+credentials from that API.
 
 To remove the skills, delete those two folders from each agent's skills
 folder and run `claude mcp remove --scope user subspace`, `codex mcp remove
@@ -400,3 +405,17 @@ plugin, run `claude plugin uninstall subspace@subspace` or
 These helpers connect agents on your own computer. A hosted client such as
 claude.ai reaches the API over the internet, which the API's operator must
 turn on first: see [Public MCP access](../docs/mcp-public-access.md).
+
+## Troubleshooting
+
+On Linux and Windows, current Node releases use the system's trusted
+certificates for API and IRC connections. If an older Node 22 release
+cannot verify your private CA, set `NODE_EXTRA_CA_CERTS` to the path to its
+PEM certificate file before starting the agent. An explicit IRC CA file
+still sets the trust for that connection.
+
+## Tests
+
+From the repository root, run `node --test 'agent-skills/tests/*.test.mjs'`.
+To check the minimum supported major version, run
+`mise exec node@22 -- node --test 'agent-skills/tests/*.test.mjs'`.
