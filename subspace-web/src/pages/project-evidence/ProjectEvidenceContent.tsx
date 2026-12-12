@@ -46,9 +46,7 @@ export function ProjectEvidenceContent({ page }: { readonly page: Page }) {
       <ProblemState
         error={error}
         what="project evidence"
-        onRetry={() => {
-          void list.restart();
-        }}
+        onRetry={list.handleRestart}
       />
     );
   }
@@ -62,9 +60,7 @@ export function ProjectEvidenceContent({ page }: { readonly page: Page }) {
           size="sm"
           className="self-start"
           disabled={list.isFetching}
-          onClick={() => {
-            void list.restart();
-          }}
+          onClick={list.handleRestart}
         >
           Retry
         </Button>

@@ -108,7 +108,7 @@ export function ProjectEvidenceResults({
     if (!list.isFetchNextPageError) return null;
 
     return isApiError(list.error, "invalid")
-      ? "The list changed. Reload the page to see the latest evidence."
+      ? "This evidence page could not be opened. Reload the page to continue."
       : "More evidence did not load. Try again.";
   }
 

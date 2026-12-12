@@ -101,6 +101,9 @@ export type EditIssueBody = NonNullable<
   operations["issues.editIssue"]["requestBody"]
 >["content"]["application/json"];
 
+export type MoveIssueBody =
+  operations["issues.moveIssue"]["requestBody"]["content"]["application/json"];
+
 /** The fields of an edit, without the version. */
 export type IssueChange = Omit<EditIssueBody, "version">;
 

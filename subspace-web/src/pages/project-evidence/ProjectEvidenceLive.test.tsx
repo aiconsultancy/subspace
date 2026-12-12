@@ -161,6 +161,54 @@ describe("live project evidence", () => {
     expect(cursors).toStrictEqual([null, "new-cursor"]);
   });
 
+  it("reads a new page one after leaving a pending live reload and returning to the filter", async () => {
+    const user = userEvent.setup();
+    const { full, first, second } = await newestEvidence();
+
+    serveTwoPages(full, [first, second], "old-cursor");
+    const { live } = await renderLive(`${page}&groupBy=none`);
+
+    await screen.findByRole("main");
+    await content().findByRole("link", { name: streamIssue });
+    await waitFor(() => {
+      expect(live.watched()).toContain("PLAT");
+    });
+
+    const { promise: held, resolve: release } = Promise.withResolvers<void>();
+
+    const { promise: firstRead, resolve: started } =
+      Promise.withResolvers<AbortSignal>();
+
+    onTestFinished(() => {
+      release();
+    });
+
+    server.use(
+      http.get(pageEndpoint, async ({ request }) => {
+        started(request.signal);
+        await held;
+
+        return HttpResponse.json(full);
+      }),
+    );
+
+    act(() => {
+      live.change("PLAT", first.id, first.identifier);
+    });
+    const signal = await firstRead;
+    const cursors = serveTwoPages(full, [second, first], "new-cursor");
+
+    await user.click(content().getByRole("button", { name: "Done" }));
+    await content().findByRole("link", { name: /^PLAT-2 /u });
+    expect(signal.aborted).toBe(true);
+
+    await user.click(content().getByRole("button", { name: "All" }));
+    await content().findByRole("link", { name: /^PLAT-2 /u });
+    expect(content().getByRole("button", { name: "Show more" })).toBeEnabled();
+    expect(content().queryByRole("link", { name: streamIssue })).toBeNull();
+    expect(cursors).toStrictEqual([null, null]);
+  });
+
   it("refreshes on an issue update, retains rows through a failure and clears revoked data", async () => {
     const { live, services } = await renderLive(page);
 

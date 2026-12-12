@@ -1,6 +1,6 @@
 import { getRouteApi } from "@tanstack/react-router";
 
-import { useSearchDraft } from "@/components/patterns/use-search-draft.ts";
+import { useUrlSearchDraft } from "@/components/patterns/use-search-draft.ts";
 
 import { readFilters, searchFor } from "./filters.ts";
 
@@ -20,7 +20,7 @@ export function useDecisionFilters() {
     void navigate({ search: searchFor({ ...filters, ...next }), replace });
   }
 
-  const search = useSearchDraft(filters.q, (q) => {
+  const search = useUrlSearchDraft(filters.q, (q) => {
     change({ q }, { replace: true });
   });
 

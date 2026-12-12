@@ -1,6 +1,6 @@
 import { getRouteApi } from "@tanstack/react-router";
 
-import { useSearchDraft } from "@/components/patterns/use-search-draft.ts";
+import { useUrlSearchDraft } from "@/components/patterns/use-search-draft.ts";
 import { useProjectEvidence } from "@/integrations/project-evidence/queries.ts";
 import { useProjectSelection } from "@/integrations/projects/selection.ts";
 
@@ -45,7 +45,7 @@ export function useProjectEvidencePage() {
     });
   }
 
-  const search = useSearchDraft(filters.q, (q) => {
+  const search = useUrlSearchDraft(filters.q, (q) => {
     handleFiltersChange({ q }, true);
   });
 

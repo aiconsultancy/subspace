@@ -3,6 +3,9 @@ import type { ProjectEvidenceFilters, ProjectEvidenceQuery } from "./types.ts";
 
 const pageSize = "50";
 
+/** The problem returned when a continuation's result has changed. */
+export const staleCursorType = "urn:subspace:problem:stale-cursor";
+
 /** One page of evidence, with the project-wide summary and group directory. */
 export async function fetchProjectEvidence(
   api: ApiClient,

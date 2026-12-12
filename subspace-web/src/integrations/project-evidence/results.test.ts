@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { sameEvidenceSnapshot } from "./results.ts";
+import { projectEvidenceResults } from "./results.ts";
 
 import type { ProjectEvidence } from "./types.ts";
 
@@ -19,14 +19,15 @@ function page(...keys: string[]): ProjectEvidence {
   };
 }
 
-describe("the project evidence snapshot", () => {
-  it("rejects a different directory", () => {
-    expect(sameEvidenceSnapshot(page("b", "d", "f"), page("a", "b", "d"))).toBe(
-      false,
-    );
-  });
+describe("project evidence results", () => {
+  it("uses the first page's summary and group directory", () => {
+    const first = page("a", "b");
+    const later = { ...page("c"), summary: { ...first.summary, entries: 9 } };
 
-  it("accepts separately decoded copies of the same snapshot", () => {
-    expect(sameEvidenceSnapshot(page("a", "b"), page("a", "b"))).toBe(true);
+    expect(projectEvidenceResults({ pages: [first, later] })).toStrictEqual({
+      summary: first.summary,
+      rows: [],
+      groups: first.groups.map((group) => ({ group, rows: [] })),
+    });
   });
 });

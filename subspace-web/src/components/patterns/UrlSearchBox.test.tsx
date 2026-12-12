@@ -9,7 +9,7 @@ import { axe } from "jest-axe";
 import { describe, expect, it, vi } from "vitest";
 
 import { UrlSearchBox } from "./UrlSearchBox.tsx";
-import { useSearchDraft } from "./use-search-draft.ts";
+import { useUrlSearchDraft } from "./use-search-draft.ts";
 
 import type { ReactElement } from "react";
 
@@ -35,7 +35,7 @@ function SearchBox({
   readonly onSearch: (text: string) => void;
   readonly visible?: boolean;
 }) {
-  const search = useSearchDraft(value, onSearch);
+  const search = useUrlSearchDraft(value, onSearch);
 
   return visible ? (
     <UrlSearchBox label="Search evidence" search={search} />

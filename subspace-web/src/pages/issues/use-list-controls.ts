@@ -1,17 +1,30 @@
 import { useState } from "react";
 
-import { useSearchDraft } from "@/components/patterns/use-search-draft.ts";
+import {
+  useSearchDraft,
+  useUrlSearchDraft,
+} from "@/components/patterns/use-search-draft.ts";
 
 import { useSubIssues } from "./use-sub-issues.ts";
 
 import type { IssueFilters } from "./filters.ts";
 
-/** Search for either issue list, with blank text clearing its applied filter. */
+/** Search for My issues, whose filters stay local to the page. */
 export function useIssueSearch(
   q: string | undefined,
   changeFilters: (patch: IssueFilters) => void,
 ) {
   return useSearchDraft(q ?? "", (text) => {
+    changeFilters({ q: text || undefined });
+  });
+}
+
+/** Search the project issue list and keep the term in the address. */
+export function useUrlIssueSearch(
+  q: string | undefined,
+  changeFilters: (patch: IssueFilters) => void,
+) {
+  return useUrlSearchDraft(q ?? "", (text) => {
     changeFilters({ q: text || undefined });
   });
 }

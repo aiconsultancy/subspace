@@ -230,6 +230,53 @@ describe("Project evidence", () => {
     }
   });
 
+  it("keeps a link navigation when its destination is pending past the search debounce", async () => {
+    const { router } = await openPage(page);
+    const issue = await content().findByRole("link", { name: streamIssue });
+
+    const search = content().getByRole("searchbox", {
+      name: "Search evidence",
+    });
+
+    const route = router.routesById["/_shell/issues/$issueKey"];
+    const { promise: held, resolve: release } = Promise.withResolvers<void>();
+
+    const { promise: pending, resolve: started } =
+      Promise.withResolvers<void>();
+
+    const navigated = vi.fn<() => void>();
+    const unsubscribe = router.history.subscribe(navigated);
+
+    route.options.loader = async () => {
+      started();
+      await held;
+    };
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+    try {
+      fireEvent.change(search, { target: { value: "queued draft" } });
+      fireEvent.click(issue);
+      await pending;
+      expect(search).toBeVisible();
+      expect(router.history.location.pathname).toBe("/issues/PLAT-31");
+
+      await act(async () => vi.advanceTimersByTimeAsync(300));
+
+      expect(navigated).toHaveBeenCalledTimes(1);
+      expect(router.history.location.pathname).toBe("/issues/PLAT-31");
+    } finally {
+      release();
+      delete route.options.loader;
+      unsubscribe();
+      vi.useRealTimers();
+    }
+
+    await screen.findByRole("heading", {
+      name: "Stream issue changes to the web app over server-sent events",
+    });
+  });
+
   it("shares the remembered project with Issues and links back with the completed gap filter", async () => {
     const user = userEvent.setup();
     const { router } = await openPage(page);
@@ -304,7 +351,7 @@ describe("Project evidence", () => {
     ).toBeVisible();
   });
 
-  it("updates the gap list and reloads Project evidence from page one after adding evidence without live updates", async () => {
+  it("reloads Project evidence from page one after adding evidence without live updates", async () => {
     const cursors = readOneEvidenceRowPerPage();
 
     // RenderApp's idle transport delivers no live events.
@@ -331,14 +378,10 @@ describe("Project evidence", () => {
     const form = within(content().getByRole("form", { name: "Add evidence" }));
     const title = "Cursor paging verification";
 
-    await user.type(
-      form.getByRole("textbox", { name: "What does it show?" }),
-      title,
-    );
-    await user.type(
-      form.getByRole("textbox", { name: "Notes" }),
-      "The list continued correctly.",
-    );
+    await user.click(form.getByRole("textbox", { name: "What does it show?" }));
+    await user.paste(title);
+    await user.click(form.getByRole("textbox", { name: "Notes" }));
+    await user.paste("The list continued correctly.");
     await user.click(form.getByRole("button", { name: "Add evidence" }));
     await content().findByRole("article", { name: title });
 
@@ -366,6 +409,32 @@ describe("Project evidence", () => {
     ).toBeVisible();
     expect(content().getByRole("button", { name: "Show more" })).toBeEnabled();
     expect(cursors).toStrictEqual([null, expect.any(String), null]);
+  });
+
+  it("drops a completed issue from Open on return without live updates", async () => {
+    const cursors = readOneEvidenceRowPerPage();
+    const { router } = await openPage(`${page}&groupBy=none&state=open`);
+    const user = userEvent.setup();
+
+    await user.click(await content().findByRole("link", { name: streamIssue }));
+
+    const properties = within(
+      await screen.findByRole("complementary", { name: "Properties" }),
+    );
+
+    await user.click(properties.getByRole("button", { name: "Edit state" }));
+    await user.selectOptions(
+      properties.getByRole("combobox", { name: "State" }),
+      "Done",
+    );
+    await user.click(properties.getByRole("button", { name: "Save state" }));
+    await properties.findByRole("button", { name: "Edit state" });
+
+    await act(async () => {
+      router.history.back();
+    });
+    await content().findByRole("heading", { name: "No evidence matches" });
+    expect(cursors).toStrictEqual([null, null]);
   });
 
   it("clears every Issues filter together after following the gap link", async () => {

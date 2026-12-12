@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { issueEvidenceEntry } from "@/mocks/fixtures/issues-evidence.ts";
 import { sampleFiles } from "@/mocks/fixtures/files.ts";
 import { setPersona } from "@/mocks/state.ts";
-import { call, get } from "@/test/mock-requests.ts";
+import { call, get, send } from "@/test/mock-requests.ts";
 
 import type { Attachment, IssueSummary } from "@/integrations/issues/types.ts";
 import type { ProjectEvidence } from "@/integrations/project-evidence/types.ts";
@@ -60,8 +60,38 @@ describe("the project evidence mock", () => {
     "groupBy=state",
     "state=done",
     "addedBy=me",
+    "cursor=1",
+    "cursor=garbage",
+    "cursor=",
   ])("rejects %s", async (query) => {
     expect((await get(`${list}?${query}`)).status).toBe(400);
+  });
+
+  it("rejects a continuation after a change that preserves counts and groups", async () => {
+    const path = `${list}?groupBy=milestone&limit=1`;
+    const { body: first } = await call<ProjectEvidence>(path);
+    const issuePath = "/issues/PLAT-2";
+    const { body: issue } = await call<IssueSummary>(issuePath);
+
+    expect(first.nextCursor).not.toBeNull();
+    expect(
+      (
+        await send("PATCH", issuePath, {
+          version: issue.version,
+          title: "An updated issue title",
+        })
+      ).status,
+    ).toBe(200);
+    await expect(
+      call(`${path}&cursor=${String(first.nextCursor)}`),
+    ).resolves.toMatchObject({
+      status: 409,
+      body: { type: "urn:subspace:problem:stale-cursor" },
+    });
+    await expect(call(path)).resolves.toMatchObject({
+      status: 200,
+      body: { summary: first.summary, groups: first.groups },
+    });
   });
 
   it("applies state, author and note filters while keeping the completed gap count", async () => {

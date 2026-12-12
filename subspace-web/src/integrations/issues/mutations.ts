@@ -5,14 +5,17 @@
 import { useMutation } from "@tanstack/react-query";
 
 import { useServices } from "@/app/services-context.ts";
+import { invalidateProjectEvidence } from "@/integrations/project-evidence/invalidation.ts";
 import { isApiError } from "@/lib/api/errors.ts";
 
 import {
   addIssueEvidence,
+  archiveIssue,
   createIssue,
   editComment,
   editIssue,
   editIssueEvidence,
+  moveIssueToProject,
   postComment,
   removeAttachment,
   removeIssueEvidence,
@@ -45,6 +48,7 @@ import type {
   IssueDetail,
   IssueSummary,
   IssueTodo,
+  MoveIssueBody,
   StateSummary,
 } from "./types.ts";
 
@@ -178,10 +182,49 @@ export function useEditIssue(key: string) {
     mutationFn: async (body: EditIssueBody) => editIssue(api, key, body),
     onSuccess: async (issue: IssueDetail) => {
       queryClient.setQueryData(issueKeys.detail(key), issue);
+      invalidateProjectEvidence(queryClient, issue.projectKey);
+
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: issueKeys.activity(key) }),
         queryClient.invalidateQueries({ queryKey: issueKeys.threads(key) }),
         queryClient.invalidateQueries({ queryKey: issueKeys.relations(key) }),
+        refreshLists(queryClient),
+      ]);
+    },
+  });
+}
+
+/** Archives an issue using the version the caller read. */
+export function useArchiveIssue(key: string) {
+  const { api, queryClient, sessionResets } = useServices();
+
+  return useSessionMutation(sessionResets, {
+    mutationFn: async (version: number) => archiveIssue(api, key, version),
+    onSuccess: async (issue) => {
+      queryClient.setQueryData(issueKeys.detail(key), issue);
+      invalidateProjectEvidence(queryClient, issue.projectKey);
+      await refreshLists(queryClient);
+    },
+  });
+}
+
+/** Moves an issue using the server's preview token. */
+export function useMoveIssueToProject(
+  source: Pick<IssueDetail, "identifier" | "projectKey">,
+) {
+  const { api, queryClient, sessionResets } = useServices();
+
+  return useSessionMutation(sessionResets, {
+    mutationFn: async (body: MoveIssueBody) =>
+      moveIssueToProject(api, source.identifier, body),
+    onSuccess: async ({ issue }) => {
+      queryClient.setQueryData(issueKeys.detail(issue.identifier), issue);
+      invalidateProjectEvidence(queryClient, source.projectKey);
+      invalidateProjectEvidence(queryClient, issue.projectKey);
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: issueKeys.detail(source.identifier),
+        }),
         refreshLists(queryClient),
       ]);
     },
@@ -347,6 +390,7 @@ export function useMoveIssue() {
     },
     onSuccess: (saved: IssueDetail) => {
       queryClient.setQueryData(issueKeys.detail(saved.identifier), saved);
+      invalidateProjectEvidence(queryClient, saved.projectKey);
       patchListed(queryClient, saved.id, (row) =>
         row.version < saved.version
           ? {

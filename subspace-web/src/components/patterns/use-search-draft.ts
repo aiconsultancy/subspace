@@ -14,8 +14,6 @@ export function useSearchDraft(
   value: string,
   onSearch: (text: string) => void,
 ) {
-  const { history } = useRouter();
-
   const [draft, setDraft] = useState({
     value,
     text: value,
@@ -39,14 +37,6 @@ export function useSearchDraft(
       };
     });
   }, []);
-
-  useEffect(
-    () =>
-      history.subscribe(({ action }) => {
-        if (action.type !== "PUSH" && action.type !== "REPLACE") reset();
-      }),
-    [history, reset],
-  );
 
   if (value !== draft.value) {
     // A draft that is waiting to be submitted wins over an older navigation.
@@ -101,3 +91,32 @@ export function useSearchDraft(
 }
 
 export type SearchDraft = ReturnType<typeof useSearchDraft>;
+
+/** Cancels a URL draft as soon as history leaves the page that owns it. */
+export function useUrlSearchDraft(
+  value: string,
+  onSearch: (text: string) => void,
+) {
+  const { history } = useRouter();
+  const sourcePath = useRef(history.location.pathname);
+
+  const search = useSearchDraft(value, (text) => {
+    if (history.location.pathname === sourcePath.current) onSearch(text);
+  });
+
+  const { cancel } = search;
+
+  useEffect(
+    () =>
+      history.subscribe(({ location, action }) => {
+        if (
+          location.pathname !== sourcePath.current ||
+          (action.type !== "PUSH" && action.type !== "REPLACE")
+        )
+          cancel();
+      }),
+    [history, cancel],
+  );
+
+  return search;
+}

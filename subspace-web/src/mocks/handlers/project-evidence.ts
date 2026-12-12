@@ -1,5 +1,7 @@
 import { HttpResponse, http } from "msw";
 
+import { staleCursorType } from "@/integrations/project-evidence/api.ts";
+import { sha256Hex } from "@/lib/pairing/encoding.ts";
 import { milestonesByProject } from "@/mocks/fixtures/milestones.ts";
 import { mockRoute, paginate, problem } from "@/mocks/http.ts";
 import { readableProject } from "@/mocks/scope.ts";
@@ -206,10 +208,59 @@ function readProjectEvidence(
   };
 }
 
+const cursorPattern = /^(?<offset>[1-9]\d*)\.(?<revision>[0-9a-f]{64})$/u;
+
+async function pageEvidence(
+  url: URL,
+  project: string,
+  filters: ProjectEvidenceFilters,
+) {
+  const rawCursor = url.searchParams.get("cursor");
+  const cursor = rawCursor?.match(cursorPattern)?.groups;
+  const offset = cursor?.["offset"];
+
+  if (rawCursor !== null && !Number.isSafeInteger(Number(offset)))
+    return problem(400, "The cursor is invalid.");
+
+  if (offset !== undefined) url.searchParams.set("cursor", offset);
+
+  const evidence = readProjectEvidence(project, filters);
+  const page = paginate(evidence.items, url);
+
+  if (page instanceof Response) return page;
+
+  let nextCursor: string | null = null;
+
+  if (cursor !== undefined || page.nextCursor !== null) {
+    const snapshot = new TextEncoder().encode(
+      JSON.stringify([project, filters, evidence]),
+    );
+
+    const revision = await sha256Hex(snapshot);
+
+    if (cursor !== undefined && cursor["revision"] !== revision)
+      return problem(
+        409,
+        "Project evidence changed. Start again from page one.",
+        {
+          type: staleCursorType,
+        },
+      );
+
+    if (page.nextCursor !== null) nextCursor = `${page.nextCursor}.${revision}`;
+  }
+
+  return HttpResponse.json({
+    ...evidence,
+    items: [...page.items],
+    nextCursor,
+  } satisfies ProjectEvidence);
+}
+
 export const handlers = [
   http.get(
     "*/api/v1/projects/:reference/evidence",
-    mockRoute(({ params, request }) => {
+    mockRoute(async ({ params, request }) => {
       const url = new URL(request.url);
       const filters = readFilters(url.searchParams);
 
@@ -219,17 +270,7 @@ export const handlers = [
 
       if (!project) return problem(404, "Project not found.");
 
-      const evidence = readProjectEvidence(project.key, filters);
-      const page = paginate(evidence.items, url);
-
-      return page instanceof Response
-        ? page
-        : HttpResponse.json({
-            summary: evidence.summary,
-            groups: evidence.groups,
-            items: [...page.items],
-            nextCursor: page.nextCursor,
-          } satisfies ProjectEvidence);
+      return pageEvidence(url, project.key, filters);
     }),
   ),
 ];
