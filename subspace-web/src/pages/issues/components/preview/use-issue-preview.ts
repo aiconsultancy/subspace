@@ -13,13 +13,10 @@ export function useIssuePreview(owner: string) {
     owner,
   );
 
-  // Previews never open as a sheet.
-  const open = mode === "focus" || mode === "hover" ? mode : null;
-
   return {
-    mode: open,
+    mode,
     anchor,
     triggerRef,
-    describedBy: open === null ? undefined : PREVIEW_ID,
+    describedBy: mode === null ? undefined : PREVIEW_ID,
   };
 }

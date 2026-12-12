@@ -13,8 +13,8 @@ export const HOVER_CLOSE_DELAY_MS = 250;
 /** The card's element id; the open tile points `aria-describedby` at it. */
 export const REF_CARD_ID = "ui-ref-card";
 
-/** The reference tiles' card: opens at once on hover. */
-export const refCards = hoverCardStore({
+/** The reference tiles' card: opens at once on hover, or as a sheet on touch. */
+export const refCards = hoverCardStore<"sheet">({
   openDelayMs: 0,
   closeDelayMs: HOVER_CLOSE_DELAY_MS,
 });

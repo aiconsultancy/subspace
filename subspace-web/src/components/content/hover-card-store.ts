@@ -12,12 +12,16 @@ import { externalStore } from "./external-store.ts";
  * to that trigger or that card cancels.
  */
 
-export type HoverCardMode = "focus" | "hover" | "sheet";
+/** How a card opens; a family whose card can open as a sheet adds "sheet". */
+export type HoverCardMode<Sheet extends "sheet" = never> =
+  | "focus"
+  | "hover"
+  | Sheet;
 
-export interface OpenHoverCard {
+export interface OpenHoverCard<Sheet extends "sheet" = never> {
   /** The trigger that owns the card. */
   readonly owner: string;
-  readonly mode: HoverCardMode;
+  readonly mode: HoverCardMode<Sheet>;
 }
 
 export interface HoverCardOptions {
@@ -29,15 +33,17 @@ export interface HoverCardOptions {
   readonly gated?: boolean;
 }
 
-export type HoverCardStore = ReturnType<typeof hoverCardStore>;
+export type HoverCardStore<Sheet extends "sheet" = never> = ReturnType<
+  typeof hoverCardStore<Sheet>
+>;
 
 /** A family of triggers sharing one card. */
-export function hoverCardStore({
+export function hoverCardStore<Sheet extends "sheet" = never>({
   openDelayMs,
   closeDelayMs,
   gated = false,
 }: HoverCardOptions) {
-  const store = externalStore<OpenHoverCard | null>(null);
+  const store = externalStore<OpenHoverCard<Sheet> | null>(null);
   let openTimer: ReturnType<typeof setTimeout> | undefined;
   let pendingOwner: string | null = null;
   let closeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -78,7 +84,7 @@ export function hoverCardStore({
   }
 
   /** Opens a trigger's card now. A focus card is not replaced by another trigger's hover. */
-  function open(owner: string, mode: HoverCardMode) {
+  function open(owner: string, mode: HoverCardMode<Sheet>) {
     const current = store.get();
 
     if (blocked()) return;
@@ -206,12 +212,18 @@ export function hoverCardStore({
   };
 }
 
-function modeOf(card: OpenHoverCard | null, owner: string) {
+function modeOf<Sheet extends "sheet">(
+  card: OpenHoverCard<Sheet> | null,
+  owner: string,
+) {
   return card?.owner === owner ? card.mode : null;
 }
 
 /** How `owner`'s card is open, or null; re-renders only when that changes. */
-export function useHoverCardMode(cards: HoverCardStore, owner: string) {
+export function useHoverCardMode<Sheet extends "sheet">(
+  cards: HoverCardStore<Sheet>,
+  owner: string,
+) {
   const read = () => modeOf(cards.get(), owner);
 
   return useSyncExternalStore(cards.subscribe, read, read);

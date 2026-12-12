@@ -26,7 +26,10 @@ function fromLink(event: Event) {
  * mounted. The listeners are the DOM's own, so a card portaled elsewhere
  * does not count as the trigger.
  */
-export function useHoverCardTrigger(cards: HoverCardStore, owner: string) {
+export function useHoverCardTrigger<Sheet extends "sheet">(
+  cards: HoverCardStore<Sheet>,
+  owner: string,
+) {
   const mode = useHoverCardMode(cards, owner);
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
 
