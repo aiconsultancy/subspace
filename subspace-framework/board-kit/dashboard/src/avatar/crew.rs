@@ -45,7 +45,7 @@ impl CrewMeter {
 
     /// The accessible name in the selected universe: *3 of 4 runners busy*.
     pub fn spoken_in(&self, universe: FleetUniverse) -> String {
-        let crew = universe.crew().many_lower;
+        let crew = universe.crew().counted(self.total);
         format!("{} of {} {crew} busy", self.busy, self.total)
     }
 
@@ -139,6 +139,20 @@ mod tests {
         assert_eq!(
             meter.spoken_in(FleetUniverse::Business),
             "1 of 3 engineers busy"
+        );
+    }
+
+    #[test]
+    fn a_crew_of_one_is_named_in_the_singular() {
+        let meter = crew_meter("lark", 1, 1);
+        assert_eq!(
+            meter.spoken_in(FleetUniverse::Space),
+            "1 of 1 crew member busy"
+        );
+        assert_eq!(meter.spoken_in(FleetUniverse::Movies), "1 of 1 runner busy");
+        assert_eq!(
+            meter.spoken_in(FleetUniverse::Business),
+            "1 of 1 engineer busy"
         );
     }
 }

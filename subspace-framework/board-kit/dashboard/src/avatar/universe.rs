@@ -35,7 +35,6 @@ impl Noun {
     }
 
     /// The form inside a sentence after a count: *1 runner*, *3 runners*.
-    // qual:api — Spaces name fleets, ships and crew with it.
     pub const fn counted(self, count: usize) -> &'static str {
         if count == 1 {
             self.one_lower

@@ -149,7 +149,7 @@ impl AgentAvatar {
         let rank = self.rank.title_in(universe);
         match self.crew {
             Some(Crew { busy, total }) => {
-                let roster = universe.crew().many_lower;
+                let roster = universe.crew().counted(total);
                 format!("{}, {rank}, {busy} of {total} {roster} busy", self.name)
             }
             None => format!("{}, {rank}", self.name),
@@ -305,6 +305,19 @@ mod tests {
         assert_eq!(
             ringed.spoken_in(FleetUniverse::Business),
             "aurora-lark, tech lead, 3 of 4 engineers busy"
+        );
+        let alone = agent("lark", AgentRank::Captain, "aurora-lark").crew(0, 1);
+        assert_eq!(
+            alone.spoken(),
+            "aurora-lark, captain, 0 of 1 crew member busy"
+        );
+        assert_eq!(
+            alone.spoken_in(FleetUniverse::Movies),
+            "aurora-lark, actor, 0 of 1 runner busy"
+        );
+        assert_eq!(
+            alone.spoken_in(FleetUniverse::Business),
+            "aurora-lark, tech lead, 0 of 1 engineer busy"
         );
     }
 
