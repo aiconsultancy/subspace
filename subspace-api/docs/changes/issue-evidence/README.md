@@ -177,3 +177,31 @@ advertised MCP schema.
 The evidence suite passed nine scenarios on each engine. The web
 conventions passed with the regenerated declaration at 1,050,476 bytes,
 within the 2 MiB limit for the generated types.
+
+## Search, pagination and live-entry lookups
+
+- Issue list and group search, Project evidence search, and decision list and
+  count search now use the same case rules on each side of the comparison.
+  PostgreSQL folds both sides with `lower()`. SQLite builds the search term
+  with `sqliteComparisonKey()` and uses a literal glob for evidence title and
+  note fields, which have no stored comparison keys.
+- Project evidence cursors check the group tuple against the requested
+  grouping. A tracker label includes the issue number used to sort the group.
+  Milestones have an empty label, and the `none` and `all` groups use their
+  respective fixed positions and empty labels. The cursor scope uses the
+  trimmed search text, preserving characters whose search meaning depends on
+  the database's case conversion. A cursor from before the change with a
+  search term previously altered by JavaScript case conversion needs a fresh
+  first page.
+- `issue_evidence_live_issue_created_idx` indexes live rows by organisation,
+  issue, creation time and ID. Both engines have an `EXPLAIN` regression that
+  checks the absence predicate and the Project evidence page query with 2,000
+  removed entries and a small set of live entries.
+- The SQLite and PostgreSQL suites check exact search with `İZMİR` and `ΟΣ`,
+  literal wildcard characters, malformed cursor group tuples, MCP issue
+  grouping with both `hasEvidence` values, and one-row pages across `ORD-2`
+  and `ORD-11`.
+
+## Captures
+
+TODO(captures): Add captures for the evidence follow-ups.

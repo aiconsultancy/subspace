@@ -1,5 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { Database as Sqlite } from "bun:sqlite";
+import { Database as Sqlite, type SQLQueryBindings } from "bun:sqlite";
+import { sql, type SQL } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
+import { SQLiteDialect } from "drizzle-orm/sqlite-core";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +12,7 @@ import type { Attachment, Image } from "../src/media-contract";
 import type { ProjectEvidence } from "../src/project-evidence-model";
 import type { Milestone, ProjectState } from "../src/projects";
 import { storage } from "../src/storage";
+import { projectEvidencePage } from "../src/stores/issue-evidence/project-query";
 import { isolatedDatabase, startApi, testDatabase } from "./entra-stack";
 import { isolatedSqliteDatabase } from "./local-sqlite";
 
@@ -54,6 +58,16 @@ async function openFixture(engine: "sqlite" | "postgres") {
     );
     return {
       ...api,
+      async query<T extends object = Record<string, unknown>>(statement: SQL): Promise<T[]> {
+        if ("client" in database) {
+          const query = new PgDialect().sqlToQuery(statement);
+          return (await database.client.query<T>(query.sql, query.params)).rows;
+        }
+        const query = new SQLiteDialect().sqlToQuery(statement);
+        return sqlite!
+          .query<T, SQLQueryBindings[]>(query.sql)
+          .all(...(query.params as SQLQueryBindings[]));
+      },
       async evidenceAt(id: string, time: Date) {
         // PostgreSQL continuations must retain the part of the timestamp a JS Date drops.
         if ("client" in database) {
@@ -478,24 +492,42 @@ for (const engine of ["sqlite", "postgres"] as const) {
       expect(byMilestone.items.at(-1)?.groupKey).toBe("none");
       const anchor = (await read("limit=1")).nextCursor!;
       await request(`${projectPath}?state=open&cursor=${encodeURIComponent(anchor)}`, 400);
-      // A cursor whose group fields were changed is refused before it reaches the database.
-      const [scope, position] = JSON.parse(Buffer.from(anchor, "base64url").toString("utf8")) as [
-        string,
-        string,
-      ];
-      const [order, label, key, timeAndId] = JSON.parse(position) as [
-        number,
-        string,
-        string,
-        string,
-      ];
-      for (const [badLabel, badKey] of [
-        [`${label}\0`, key],
-        [label, "not-a-group"],
-      ]) {
-        const forged = JSON.stringify([order, badLabel, badKey, timeAndId]);
-        const cursor = Buffer.from(JSON.stringify([scope, forged])).toString("base64url");
-        await request(`${projectPath}?limit=1&cursor=${encodeURIComponent(cursor)}`, 400);
+    });
+
+    test("rejects cursor group tuples that do not match the grouping", async () => {
+      const lastPosition = 2147483647;
+      const cases = [
+        ["tracker", [1, "zzz", trackerA.id]],
+        ["tracker", [1, `${trackerA.identifier}\0`, trackerA.id]],
+        ["tracker", [1, trackerA.identifier, "not-a-group"]],
+        ["tracker", [0, trackerA.identifier, trackerA.id]],
+        ["tracker", [0, "", "none"]],
+        ["tracker", [lastPosition, trackerA.identifier, "none"]],
+        ["tracker", [0, "", "all"]],
+        ["milestone", [1, "zzz", early.id]],
+        ["milestone", [0, "", "none"]],
+        ["milestone", [lastPosition, "zzz", "none"]],
+        ["milestone", [0, "", "all"]],
+        ["none", [0, "zzz", "all"]],
+        ["none", [1, "", "all"]],
+        ["none", [lastPosition, "", "none"]],
+        ["none", [0, "", trackerA.id]],
+      ] as const;
+      for (const groupBy of ["tracker", "milestone", "none"]) {
+        const query = `groupBy=${groupBy}&limit=1`;
+        const { nextCursor } = await read(query);
+        expect(nextCursor).not.toBeNull();
+        const [scope, position] = JSON.parse(Buffer.from(nextCursor!, "base64url").toString()) as [
+          string,
+          string,
+        ];
+        const [, , , timeAndId] = JSON.parse(position) as [number, string, string, string];
+        for (const [grouping, tuple] of cases) {
+          if (groupBy !== grouping) continue;
+          const forged = JSON.stringify([...tuple, timeAndId]);
+          const cursor = Buffer.from(JSON.stringify([scope, forged])).toString("base64url");
+          await request(`${projectPath}?${query}&cursor=${encodeURIComponent(cursor)}`, 400);
+        }
       }
     });
 
@@ -592,6 +624,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
         tools: { name: string; description: string; inputSchema: object }[];
       }>("tools/list");
       const list = tools.result.tools.find(({ name }) => name === "subspace_list_issues");
+      const group = tools.result.tools.find(({ name }) => name === "subspace_group_issues");
       expect(list?.description).toContain("Set hasEvidence");
       expect(list?.inputSchema).toMatchObject({
         properties: {
@@ -605,6 +638,17 @@ for (const engine of ["sqlite", "postgres"] as const) {
                 }),
               }),
             ]),
+          },
+        },
+      });
+      expect(group?.inputSchema).toMatchObject({
+        properties: {
+          filters: {
+            properties: {
+              hasEvidence: {
+                anyOf: expect.arrayContaining([expect.objectContaining({ type: "boolean" })]),
+              },
+            },
           },
         },
       });
@@ -629,6 +673,11 @@ for (const engine of ["sqlite", "postgres"] as const) {
           `/issues/groups?${query}&groupBy=stateType`,
         );
         expect(groups.groups.reduce((total, group) => total + group.count, 0)).toBe(count);
+        const grouped = await rpc("tools/call", {
+          name: "subspace_group_issues",
+          arguments: { filters: { project: "EVC", hasEvidence, groupBy: "stateType" } },
+        });
+        expect(grouped.result).toMatchObject({ structuredContent: groups, isError: false });
       }
       const withArchived = await request<Page<Issue>>(
         "/issues?project=EVC&hasEvidence=true&includeArchived=true",
@@ -636,7 +685,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
       expect(withArchived.items.map(({ id }) => id)).toContain(archived.id);
     });
 
-    test("orders tracker groups by issue number", async () => {
+    test("orders tracker groups and issue pages by tracker number", async () => {
       const ordered = await request<{ id: string }>("/projects", 201, "POST", {
         key: "ORD",
         name: "Ordered trackers",
@@ -659,9 +708,65 @@ for (const engine of ["sqlite", "postgres"] as const) {
         const child = await add(`Work under ${tracker.identifier}`, { parentId: tracker.id });
         await evidence(child, "Release check");
       }
-      expect(Number(low.identifier.split("-")[1])).toBeLessThan(10);
-      const result = await read("", admin, `/projects/${ordered.id}/evidence`);
-      expect(result.groups.map(({ key }) => key)).toEqual([low.id, high.id]);
+      expect(identifiers([low, high])).toEqual(["ORD-2", "ORD-11"]);
+      const path = `/projects/${ordered.id}/evidence`;
+      const firstPage = await read("limit=1", admin, path);
+      expect(firstPage.groups.map(({ key }) => key)).toEqual([low.id, high.id]);
+      expect(firstPage.items.map(({ groupKey }) => groupKey)).toEqual([low.id]);
+      expect(firstPage.nextCursor).not.toBeNull();
+      const secondPage = await read(
+        `limit=1&cursor=${encodeURIComponent(firstPage.nextCursor!)}`,
+        admin,
+        path,
+      );
+      expect(secondPage.items.map(({ groupKey }) => groupKey)).toEqual([high.id]);
+      expect(secondPage.nextCursor).toBeNull();
+    });
+
+    test("plans evidence counts and absence checks with the live index after a long removal history", async () => {
+      const seedId = entries[0]!.id;
+      const [seed] = await api.query<{ organisation_id: string }>(sql`
+        select organisation_id from issue_evidence where id = ${seedId}
+      `);
+      const org = seed!.organisation_id;
+      const id =
+        engine === "postgres"
+          ? sql`gen_random_uuid()`
+          : sql`printf('00000000-0000-4000-8000-%012x', n)`;
+      await api.query(sql`
+        with recursive history(n) as (select 1 union all select n + 1 from history where n < 2000)
+        insert into issue_evidence (id, organisation_id, issue_id, title, created_by_id, removed_by_id, removed_at)
+        select ${id}, organisation_id, ${removedOnly.id}, 'Retired entry', created_by_id, created_by_id, created_at
+        from issue_evidence cross join history where issue_evidence.id = ${seedId}
+      `);
+      await api.query(sql`analyze issue_evidence`);
+
+      const absence = sql`
+        select i.id from issues i
+        where i.organisation_id = ${org} and i.project_id = ${projectId}
+          and not exists (
+            select 1 from issue_evidence e
+            where e.organisation_id = i.organisation_id and e.issue_id = i.id and e.removed_at is null
+          )
+      `;
+      const page = projectEvidencePage(
+        engine,
+        org,
+        projectId,
+        null,
+        {
+          groupBy: "tracker",
+          state: "all",
+          addedBy: "anyone",
+          q: "",
+        },
+        2,
+      );
+      const explain = engine === "postgres" ? sql`explain (format json)` : sql`explain query plan`;
+      for (const statement of [absence, page]) {
+        const plan = await api.query(sql`${explain} ${statement}`);
+        expect(JSON.stringify(plan)).toContain("issue_evidence_live_issue_created_idx");
+      }
     });
 
     test("returns only evidence screenshots, serves their bytes, and records no read activity", async () => {
