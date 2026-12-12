@@ -214,6 +214,21 @@ describe("the conversation", () => {
     expect(box).toHaveValue("Looks good.");
   });
 
+  it("keeps a follow-up written while the last comment was being posted", async () => {
+    const { user, panel } = await activity();
+    const box = within(panel).getByRole("textbox", { name: "Add a comment" });
+    const held = holdNextPost("*/api/v1/issues/PLAT-31/comments");
+
+    await user.type(box, "First.");
+    await user.click(within(panel).getByRole("button", { name: "Comment" }));
+    await user.clear(box);
+    await user.type(box, "Second.");
+    held.release();
+
+    await expect(within(panel).findByText("First.")).resolves.toBeVisible();
+    expect(box).toHaveValue("Second.");
+  });
+
   it("replies to a thread and resolves it", async () => {
     const { user, panel } = await activity();
     const root = article(panel, "Should the stream share");

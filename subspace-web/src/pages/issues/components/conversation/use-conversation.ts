@@ -192,9 +192,14 @@ export function useConversation(
           : { id: comment.id, version: comment.version, newer: null },
       );
     },
-    /** Posts the new comment's text; clears it once posted, keeps it if refused. */
+    /**
+     * Posts the new comment's text. Once posted it clears the box, unless
+     * the person has since written something else there; a refused post
+     * keeps the text.
+     */
     comment: async () => {
-      const body = newComment.trim();
+      const sent = newComment;
+      const body = sent.trim();
 
       if (body === "") {
         setNotice("Write a comment first.");
@@ -206,7 +211,7 @@ export function useConversation(
         onPosted(await writes.post(body, null));
       });
 
-      if (posted) setNewComment("");
+      if (posted) setNewComment((current) => (current === sent ? "" : current));
     },
     // A reply joins a thread the comment filter shows, which stays shown.
     reply: async (root: Comment, body: string) => {
