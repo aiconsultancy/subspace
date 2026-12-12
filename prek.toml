@@ -18,7 +18,7 @@ hooks = [
     { id = "check-case-conflict" },
     { id = "check-illegal-windows-names" },
     { id = "check-symlinks" },
-    { id = "check-added-large-files", args = ["--maxkb=1024"] },
+    { id = "check-added-large-files", args = ["--maxkb=1024"], exclude = "^subspace-web/src/lib/api/generated/schema\\.d\\.ts$" },
     { id = "detect-private-key" },
     { id = "check-json" },
     { id = "check-toml" },
