@@ -113,7 +113,8 @@ Search
 
 Agent tools, MCP and CLI
 
-- [x] Agent access uses the API’s issue evidence tools.
+- [x] Agent access is inapplicable to this step: the API's MCP evidence tools
+      come with SUB-140.
 - [x] App-only tools and cloud-task subjects are inapplicable because this
       surface adds neither.
 - [x] MCP and CLI documentation is inapplicable because their interfaces
@@ -170,4 +171,28 @@ CAPTURE_THEME="Twilight Two" \
   CAPTURE_STATE='{"app.dashboard":"issues","app.window":"[40,40,1440,900]"}' \
   make capture OUT=dist/capture \
   STEPS='wait:6000;click:864,90;wait:1500;click:504,366;key:enter;wait:3500;shot:issue;click:505,648;wait:2500;shot:viewer'
+```
+
+### Adding, editing and removing evidence
+
+Captured the same way, signed in as an editor. The before capture of the
+issue page is the read-only section above, from `main`. The capture tool
+cannot use the file picker or paste, so the dialog capture adds a note and
+a pull request without screenshots; tests cover screenshots chosen and
+pasted.
+
+- Edit and Remove on entries and screenshots.
+  [Before](evidence/issue-after.png) ·
+  [After](evidence/writes-issue-after.png) ·
+  [Card](evidence/card-writes-issue.png)
+- The Add evidence dialog. [After](evidence/writes-dialog-after.png) ·
+  [Card](evidence/card-writes-dialog.png)
+- After saving. [After](evidence/writes-result-after.png) ·
+  [Card](evidence/card-writes-result.png)
+
+```sh
+CAPTURE_THEME="Twilight Two" \
+  CAPTURE_STATE='{"app.dashboard":"issues","app.window":"[40,40,1440,900]"}' \
+  make capture OUT=dist/capture \
+  STEPS='wait:6000;click:864,90;wait:1500;click:504,366;key:enter;wait:3500;shot:issue;scroll:680,600,-300;wait:1000;click:680,611;wait:1500;type:Legend stays readable at small sizes;wait:300;click:720,405;wait:300;type:Checked the chart at 320 px wide in both themes.;wait:300;click:720,538;type:https://example.com/fixture/charts/pull/43;wait:500;shot:dialog;click:966,632;wait:3000;move:1300,820;wait:1000;shot:result'
 ```
