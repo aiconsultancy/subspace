@@ -105,8 +105,8 @@ not in this plugin.
    (or `/plugin configure subspace@subspace`).
 
    `<target>` below is the fleet whose API the agents use: the install's
-   `--target` (`subspace-fleet` if it had none), or for a fleet installed
-   with `--api-target`, that fleet, which runs the API. Run
+   `--target` (`subspace-fleet` if it had none), or, if the install used
+   `--api-target <name>`, that `<name>`: the fleet that runs the API. Run
    `install.sh skills` with `--target <target>`. It finds the plugin: it
    leaves the skills, and in Claude Code the MCP server too, to the plugin,
    and saves which fleet to use and the person's name, which the plugin's
@@ -134,18 +134,15 @@ On Windows run the same in PowerShell. The helper reads the API's public
 otherwise the first method the API offers that works here), signs in,
 checks the account, saves `~/.subspace/agent.json` and copies the helpers to
 `~/.subspace/bin/`. Add `--sign-in pairing`, `workos`, `entra` or `dev` only
-when the person wants that method. In Claude Code, the plugin's sign-in
-option is `${user_config.sign_in}`. If it is not `auto` and this is the API
-at the plugin's address, pass the same method here; otherwise set the
-option back to `auto` with the plugin's address, as the next paragraph
-describes.
+when the person wants that method.
 
-In Claude Code, the plugin's server uses the plugin's address when one is
-set, and otherwise the address this step saves. If the plugin's address is
-set to another API, the person changes or clears it with
-`/plugin configure subspace@subspace`, or, with their agreement, run
-`echo '{"api_url": "<address>", "sign_in": "auto"}' | claude plugin configure subspace@subspace --values-stdin`
-(an empty address clears it). Claude Code then asks to be restarted.
+In Claude Code, the plugin's own settings win over what this step saves.
+If its address, `${user_config.api_url}`, is not blank, or its sign-in
+option, `${user_config.sign_in}`, is not `auto`, ask the person, then reset
+both, so that its server uses what this step saved: with
+`/plugin configure subspace@subspace`, or by running
+`echo '{"api_url": "", "sign_in": "auto"}' | claude plugin configure subspace@subspace --values-stdin`.
+Claude Code then asks to be restarted.
 
 What each method may need:
 
@@ -247,5 +244,5 @@ You are their local agent: start every text you write in the tracker with
 | 401 with Entra | Ask the person to run the `az login …` line the helper prints. If it still fails, the API's Entra app registration may not let the Azure CLI request its scope: that is for the API's administrator. |
 | 401 with development sign-in | Check that the API offers development sign-in and, for an installed fleet, that its tunnel runs (`./install.sh tunnel --target <target> --background`). |
 | 403 | The account may not do that, or is not a member yet. Tell the person. |
-| Two `subspace` servers, or every tool twice | In Claude Code the plugin's server runs beside one registered with `claude mcp` (`claude mcp get subspace`). Keep one: ask the person, then run `claude mcp remove --scope user subspace` or disable the plugin. |
+| Two `subspace` servers, or every tool twice | In Claude Code the plugin's server runs beside one registered with `claude mcp` (`claude mcp get subspace`). Keep one: ask the person, then remove the registered server as "Connect the client" describes, or disable the plugin. |
 | Answers as text, not cards | Cards show only in hosts that render MCP Apps. See [Cards and answers](../../README.md#cards-and-answers). |
