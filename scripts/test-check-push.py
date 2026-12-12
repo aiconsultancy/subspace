@@ -42,6 +42,18 @@ class CheckPush(unittest.TestCase):
             ("subspace-desktop", ("mise", "run", "tear")),
         ])
 
+    def test_docs_evidence_runs_only_the_documentation_checks(self):
+        self.assertEqual(self.checks(
+            "subspace-desktop/docs/changes/subspace-ios/evidence/iphone-pair.png",
+            "subspace-desktop/docs/changes/subspace-ios/evidence/review.json",
+            "subspace-framework/docs/assets/diagram.svg",
+        ), [("subspace-framework", DOCS), ("subspace-desktop", DOCS)])
+
+    def test_docs_beside_code_still_run_the_project_check(self):
+        result = self.checks("subspace-desktop/docs/changes/x/evidence/a.png", "subspace-desktop/scripts/check.py")
+        self.assertEqual(result, [("subspace-desktop", ("mise", "run", "check")),
+                                  ("subspace-desktop", ("mise", "run", "tear"))])
+
     def test_desktop_docs_run_no_tear_models(self):
         self.assertNotIn(("subspace-desktop", ("mise", "run", "tear")),
                          self.checks("subspace-desktop/docs/guide.md"))

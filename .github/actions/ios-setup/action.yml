@@ -1,0 +1,95 @@
+name: iOS setup
+description: >-
+  Select Xcode, install the iOS tools and restore the mobile core's
+  XCFramework by a hash of the core's inputs, building it only on a miss.
+inputs:
+  save-cache:
+    description: Save a newly built XCFramework under its key.
+    default: "false"
+  save-rust-cache:
+    description: Save the Rust dependency cache after building the core.
+    default: "false"
+  simulator-family:
+    description: >-
+      Start booting the newest simulator of this family (iPhone or iPad) and
+      export its SIMULATOR_ID, so the boot overlaps the build. Empty boots none.
+    default: ""
+outputs:
+  cache-hit:
+    description: Whether the XCFramework came from the cache.
+    value: ${{ steps.restore.outputs.cache-hit }}
+runs:
+  using: composite
+  steps:
+    - name: Select Xcode 26.6
+      shell: bash
+      run: |
+        sudo xcode-select --switch /Applications/Xcode_26.6.app/Contents/Developer
+        xcodebuild -version
+    # The key hashes every file Cargo reads for the core (its path
+    # dependencies and their workspace manifests, found from the manifests),
+    # the build script, the toolchain pin, the Xcode build and the deployment
+    # target. A change to any of them builds a new XCFramework.
+    - name: Key the XCFramework to the core's inputs
+      id: key
+      shell: bash
+      working-directory: subspace-ios
+      run: |
+        python3 scripts/ci-paths.py core-key >> "$GITHUB_OUTPUT"
+        xcode_build=$(xcodebuild -version | awk '/^Build version/ { print $3 }')
+        deployment_target=$(sed -n 's/^let minimumIOSVersion = "\(.*\)"$/\1/p' Project.swift)
+        echo "rust=xcode-$xcode_build-ios-$deployment_target" >> "$GITHUB_OUTPUT"
+    - name: Restore the XCFramework
+      id: restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: subspace-ios/Generated
+        key: ${{ steps.key.outputs.key }}
+    # With the XCFramework restored only Tuist is needed, so skip the Rust
+    # toolchain and stop `mise exec` from installing it.
+    - name: Install only Tuist when the XCFramework was restored
+      if: steps.restore.outputs.cache-hit == 'true'
+      shell: bash
+      run: echo "MISE_EXEC_AUTO_INSTALL=0" >> "$GITHUB_ENV"
+    - uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
+      with:
+        working_directory: subspace-ios
+        install_args: ${{ steps.restore.outputs.cache-hit == 'true' && 'tuist' || '' }}
+    # On a miss, restore the dependencies that main compiled for the iOS
+    # targets, so only the core and its path crates build. The shared key
+    # lets the presubmit and postsubmit jobs use one cache.
+    - if: steps.restore.outputs.cache-hit != 'true'
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        workspaces: subspace-ios/core -> target
+        shared-key: ios-core-${{ steps.key.outputs.rust }}
+        cache-bin: false
+        save-if: ${{ inputs.save-rust-cache }}
+    - name: Build the XCFramework
+      if: steps.restore.outputs.cache-hit != 'true'
+      shell: bash
+      working-directory: subspace-ios
+      run: make core
+    - name: Save the XCFramework
+      if: steps.restore.outputs.cache-hit != 'true' && inputs.save-cache == 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: subspace-ios/Generated
+        key: ${{ steps.key.outputs.key }}
+    # The boot carries on while the app builds; a test step waits for it
+    # with `xcrun simctl bootstatus "$SIMULATOR_ID" -b`. A boot slows
+    # everything else on the runner, so it starts after the downloads and
+    # any build of the core.
+    - name: Start booting one simulator
+      if: inputs.simulator-family != ''
+      shell: bash
+      working-directory: subspace-ios
+      env:
+        SIMULATOR_FAMILY: ${{ inputs.simulator-family }}
+      # The value written is a simulator UDID read from simctl, checked below.
+      run: | # zizmor: ignore[github-env]
+        dest=$(python3 scripts/simulator-destination.py)
+        id=${dest##*,id=}
+        [[ "$id" =~ ^[0-9A-F-]{36}$ ]] || { echo "Unexpected simulator ID: $id" >&2; exit 1; }
+        echo "SIMULATOR_ID=$id" >> "$GITHUB_ENV"
+        xcrun simctl boot "$id"

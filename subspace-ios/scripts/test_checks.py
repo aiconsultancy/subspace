@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from importlib.util import module_from_spec, spec_from_file_location
 import os
 import json
+import re
 import shutil
 import struct
 import subprocess
@@ -32,6 +33,7 @@ select_simulator = load_checker(
     "simulator_destination", "simulator-destination.py"
 ).destination_for_devices
 capture = load_checker("capture", "capture.py")
+ci_paths = load_checker("ci_paths", "ci-paths.py")
 
 
 def write_png(path: Path, width: int, height: int) -> None:
@@ -572,6 +574,238 @@ class ProjectChecks(unittest.TestCase):
         }
         with self.assertRaisesRegex(ValueError, "No available iPhone iOS simulator"):
             select_simulator(devices, sdk_version="26.5")
+
+
+class CiPathChecks(unittest.TestCase):
+    REPO = SCRIPTS.parents[1]
+
+    def areas(self, *paths):
+        return ci_paths.areas(paths, ci_paths.core_inputs(self.REPO))
+
+    def test_core_inputs_follow_path_and_workspace_dependencies(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            def manifest(path: str, text: str) -> None:
+                (root / path).mkdir(parents=True, exist_ok=True)
+                (root / path / "Cargo.toml").write_text(text)
+
+            manifest("subspace-ios/core", '[package]\nname = "core"\n[workspace]\n'
+                     '[dependencies]\nclient = { path = "../../desktop/client" }\n'
+                     '[dev-dependencies]\nfixture = { path = "../../desktop/fixture" }\n'
+                     '[patch.crates-io]\nvendored = { path = "../../shared/vendored" }\n')
+            manifest("desktop", '[workspace]\n[workspace.dependencies]\n'
+                     'shared = { path = "../shared/lib" }\nunused = { path = "unused" }\n')
+            manifest("desktop/client", '[package]\nname = "client"\n'
+                     '[dependencies]\nshared.workspace = true\n'
+                     '[dev-dependencies]\nnever-built = { path = "../never-built" }\n')
+            manifest("desktop/fixture", '[package]\nname = "fixture"\n')
+            manifest("shared/lib", '[package]\nname = "shared"\n')
+            manifest("shared/vendored", '[package]\nname = "vendored"\n')
+            self.assertEqual([str(path) for path in ci_paths.core_inputs(root)], [
+                "desktop/Cargo.toml", "desktop/client", "desktop/fixture", "shared/lib",
+                "shared/vendored", "subspace-ios/core", "subspace-ios/mise.toml",
+                "subspace-ios/scripts/build-core.sh",
+            ])
+
+    def test_core_inputs_include_the_shared_desktop_crates(self):
+        inputs = {str(path) for path in ci_paths.core_inputs(self.REPO)}
+        for shared in ("subspace-desktop/Cargo.toml", "subspace-desktop/clients/irc",
+                       "subspace-desktop/spaces/irc/crates/core", "subspace-ios/core"):
+            self.assertIn(shared, inputs)
+
+    def test_swift_change_runs_the_app_without_the_core(self):
+        self.assertEqual(self.areas("subspace-ios/Subspace/App/RootView.swift"),
+                         {"lint": True, "app": True, "core": False})
+
+    def test_shared_rust_change_runs_the_core(self):
+        for path in ("subspace-desktop/clients/irc/src/lib.rs", "subspace-ios/core/Cargo.lock",
+                     "subspace-framework/Cargo.toml", "subspace-ios/mise.toml"):
+            self.assertEqual(self.areas(path), {"lint": True, "app": True, "core": True}, path)
+
+    def test_documentation_runs_only_the_lint(self):
+        self.assertEqual(self.areas("subspace-ios/docs/network.md",
+                                    "subspace-ios/docs/changes/x/evidence/iphone-a.png"),
+                         {"lint": True, "app": False, "core": False})
+        self.assertEqual(self.areas("subspace-desktop/docs/changes/subspace-ios/evidence/a.png",
+                                    "subspace-framework/docs/guide.md",
+                                    "subspace-desktop/clients/irc/README.md"),
+                         {"lint": False, "app": False, "core": False})
+
+    def test_unrelated_change_runs_nothing(self):
+        self.assertEqual(self.areas("subspace-api/src/main.ts", "subspace-desktop/spaces/github/src/lib.rs",
+                                    "subspace-desktop/Cargo.lock", ".release-please-manifest.json"),
+                         {"lint": False, "app": False, "core": False})
+
+    def test_pipeline_change_runs_everything(self):
+        for path in (".github/workflows/ios.yml", ".github/actions/ios-setup/action.yml",
+                     "subspace-ios/Makefile"):
+            self.assertEqual(self.areas(path), {"lint": True, "app": True, "core": True}, path)
+
+    def test_postsubmit_paths_cover_every_core_input(self):
+        workflow = (self.REPO / ".github" / "workflows" / "ios-postsubmit.yml").read_text()
+        paths = workflow.split("paths:", 1)[1].split("\n\n", 1)[0]
+        patterns = re.findall(r'^\s+- "([^"!]+?)(/\*\*)?"$', paths, re.MULTILINE)
+        covered = [PurePosixPath(pattern) for pattern, _ in patterns]
+        for path in ci_paths.core_inputs(self.REPO) + list(ci_paths.PIPELINE):
+            self.assertTrue(any(path == prefix or prefix in path.parents for prefix in covered),
+                            f"{path} is missing from the postsubmit paths")
+
+
+
+def workflow_step(workflow: str, name: str) -> tuple[list[str], str]:
+    """The shell command line and script of a named step, read from the workflow."""
+    lines = (SCRIPTS.parents[1] / ".github" / "workflows" / workflow).read_text().splitlines()
+    start = next(i for i, line in enumerate(lines) if line.strip() == f"- name: {name}")
+    width = lambda line: len(line) - len(line.lstrip())
+    keys = width(lines[start]) + 2
+    # GitHub runs a step without `shell` as `bash -e`; `shell: bash` adds pipefail.
+    shell, script, i = ["bash", "-e", "-c"], "", start + 1
+    while i < len(lines) and (not lines[i].strip() or width(lines[i]) >= keys):
+        line = lines[i].strip()
+        if width(lines[i]) == keys and line == "shell: bash":
+            shell = ["bash", "-e", "-o", "pipefail", "-c"]
+        if width(lines[i]) == keys and line.startswith("run:"):
+            value = line[len("run:"):].strip()
+            if not value.startswith("|"):
+                script = value
+            else:
+                body, i = [], i + 1
+                while i < len(lines) and (not lines[i].strip() or width(lines[i]) > keys):
+                    body.append(lines[i][keys + 2:])
+                    i += 1
+                script = "\n".join(body)
+                continue
+        i += 1
+    return shell, script
+
+
+class GateChecks(unittest.TestCase):
+    def test_malformed_or_dangling_manifests_fail_the_selection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            core = root / "subspace-ios" / "core"
+            core.mkdir(parents=True)
+            (core / "Cargo.toml").write_text('[package\nname = "core"\n')
+            with self.assertRaises(Exception):
+                ci_paths.core_inputs(root)
+            (core / "Cargo.toml").write_text('[package]\nname = "core"\n[dependencies]\n'
+                                             'gone = { path = "../../missing" }\n')
+            with self.assertRaises(OSError):
+                ci_paths.core_inputs(root)
+
+    def test_a_crashing_selection_fails_its_step(self):
+        shell, script = workflow_step("ios.yml", "Compare the pull request with its base")
+        with tempfile.TemporaryDirectory() as directory:
+            fake = Path(directory) / "python3"
+            fake.write_text("#!/bin/sh\necho 'Traceback: invalid TOML' >&2\nexit 1\n")
+            fake.chmod(0o755)
+            env = {**os.environ, "PATH": f"{directory}:{os.environ['PATH']}",
+                   "GITHUB_OUTPUT": str(Path(directory) / "output")}
+            result = subprocess.run([*shell, script], env=env, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+
+    def gate(self, **outputs):
+        shell, script = workflow_step("ios.yml", "Pass when every selected job passed")
+        env = {**os.environ, "CHANGES": "success", "RESULTS": "success skipped skipped skipped",
+               "LINT": "false", "APP": "false", "CORE": "false", **outputs}
+        return subprocess.run([*shell, script], env=env, capture_output=True, text=True).returncode
+
+    def test_gate_passes_a_clean_selection(self):
+        self.assertEqual(self.gate(), 0)
+        self.assertEqual(self.gate(LINT="true", APP="true", CORE="false",
+                                   RESULTS="success success success skipped"), 0)
+
+    def test_gate_fails_without_a_selection(self):
+        for name in ("LINT", "APP", "CORE"):
+            for value in ("", "TRUE", "yes"):
+                self.assertNotEqual(self.gate(**{name: value}), 0, f"{name}={value!r}")
+
+    def test_gate_fails_on_a_failed_or_cancelled_job(self):
+        self.assertNotEqual(self.gate(RESULTS="success failure skipped skipped"), 0)
+        self.assertNotEqual(self.gate(RESULTS="success cancelled skipped skipped"), 0)
+        self.assertNotEqual(self.gate(CHANGES="failure"), 0)
+
+
+HEAD, OLDER, NEWER, GREEN = "h" * 40, "o" * 40, "n" * 40, "g" * 40
+REPO = "example/subspace"
+
+
+def commit(sha: str, parents: list[str], subject: str, login: str | None, kind: str = "User") -> dict:
+    return {"sha": sha, "parents": [{"sha": parent} for parent in parents],
+            "commit": {"message": f"{subject}\n\nbody"},
+            "author": {"login": login, "type": kind} if login else None}
+
+
+class RedMainChecks(unittest.TestCase):
+    def setUp(self):
+        self.red_main = load_checker("ci_red_main", "ci-red-main.py")
+        self.api = {
+            f"repos/{REPO}/git/ref/heads/main": {"object": {"sha": HEAD}},
+            f"repos/{REPO}/actions/workflows/ios-postsubmit.yml/runs?branch=main&per_page=20":
+                {"workflow_runs": [{"id": 100, "head_sha": HEAD}]},
+            f"repos/{REPO}/actions/workflows/ios-postsubmit.yml/runs?branch=main&status=success&per_page=1":
+                {"workflow_runs": [{"id": 90, "head_sha": GREEN}]},
+            # Side-branch commits and a merge: only the first-parent chain merged into main.
+            f"repos/{REPO}/compare/{GREEN}...{HEAD}": {"commits": [
+                commit("a" * 40, [GREEN], "feat: side work", "side-author"),
+                commit("m" * 40, [GREEN, "a" * 40], "Merge pull request #1 from x/y", "merger"),
+                commit("s" * 40, ["m" * 40], "fix: squashed change (#2)", "squasher"),
+                commit(HEAD, ["s" * 40], "chore: release 1.0 (#3)", "github-actions[bot]", "Bot"),
+            ]},
+        }
+
+    def summarise(self, **results):
+        env = {"GITHUB_REPOSITORY": REPO, "GITHUB_SERVER_URL": "https://github.com", "GITHUB_RUN_ID": "100",
+               "HEAD_SHA": HEAD, "EVENT": "push", "RUN_URL": "https://example.com/run",
+               "CORE": "success", "XCFRAMEWORK": "success", "APP": "success", "UI": "success",
+               "NIGHTLY": "skipped", **results}
+        return self.red_main.summarise(env, self.api.__getitem__)
+
+    def test_green_push_closes_the_suite_issue_and_leaves_captures_alone(self):
+        result = self.summarise()
+        self.assertEqual((result["suite"], result["captures"]), ("close", "none"))
+
+    def test_nightly_capture_results_open_and_close_only_the_captures_issue(self):
+        failed = self.summarise(EVENT="schedule", NIGHTLY="failure")
+        self.assertEqual((failed["suite"], failed["captures"]), ("close", "open"))
+        self.assertIn("Screenshot captures (failure)", failed["captures_body"])
+        passed = self.summarise(EVENT="schedule", NIGHTLY="success")
+        self.assertEqual((passed["suite"], passed["captures"]), ("close", "close"))
+
+    def test_failed_suite_opens_and_names_the_latest_human_on_the_first_parent_chain(self):
+        result = self.summarise(UI="failure", XCFRAMEWORK="success")
+        self.assertEqual((result["suite"], result["captures"]), ("open", "none"))
+        body = result["suite_body"]
+        self.assertIn("UI tests (failure)", body)
+        self.assertIn("Merge pull request #1", body)
+        self.assertIn("fix: squashed change (#2)", body)
+        self.assertNotIn("feat: side work", body)
+        self.assertIn("Build cop: @squasher", body)
+
+    def test_a_cancelled_job_counts_as_red(self):
+        self.assertEqual(self.summarise(APP="cancelled")["suite"], "open")
+
+    def test_a_run_on_a_superseded_commit_changes_nothing(self):
+        self.api[f"repos/{REPO}/git/ref/heads/main"] = {"object": {"sha": NEWER}}
+        self.api[f"repos/{REPO}/actions/workflows/ios-postsubmit.yml/runs?branch=main&per_page=20"] = {
+            "workflow_runs": [{"id": 101, "head_sha": NEWER}, {"id": 100, "head_sha": HEAD}]}
+        for results in ({}, {"UI": "failure"}, {"EVENT": "schedule", "NIGHTLY": "failure"}):
+            result = self.summarise(**results)
+            self.assertEqual((result["suite"], result["captures"]), ("none", "none"), results)
+
+    def test_a_run_behind_main_with_no_newer_run_still_reports(self):
+        # main moved on with a merge that starts no postsubmit run.
+        self.api[f"repos/{REPO}/git/ref/heads/main"] = {"object": {"sha": NEWER}}
+        self.assertEqual(self.summarise(UI="failure")["suite"], "open")
+
+    def test_without_a_green_run_the_head_commit_names_the_build_cop(self):
+        self.api[f"repos/{REPO}/actions/workflows/ios-postsubmit.yml/runs?branch=main&status=success&per_page=1"] = {
+            "workflow_runs": []}
+        self.api[f"repos/{REPO}/commits/{HEAD}"] = commit(HEAD, [OLDER], "fix: thing (#4)", "author")
+        body = self.summarise(CORE="failure")["suite_body"]
+        self.assertIn("No earlier green run", body)
+        self.assertIn("Build cop: @author", body)
 
 
 if __name__ == "__main__":

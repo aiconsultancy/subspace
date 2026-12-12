@@ -1,46 +1,78 @@
+# Presubmit for the iOS app: the `iOS gate` check, sized to report on a
+# Swift-only change in about 7 minutes. The full suite runs on main after the
+# merge (ios-postsubmit.yml), and a failure there opens a `red-main` issue.
+#
+# There is no `paths` filter: a required check that never starts blocks the
+# pull request. The `changes` job selects the work instead, so a pull request
+# that touches neither the app nor the Rust it shares passes in under a minute.
 name: iOS app
 
 on:
   pull_request:
-    paths:
-      - "subspace-ios/**"
-      - "subspace-desktop/clients/subspace-api/**"
-      - "subspace-desktop/clients/route/**"
-      - "subspace-desktop/spaces/issues/crates/core/**"
-      - "subspace-desktop/Cargo.toml"
-      - "subspace-desktop/Cargo.lock"
-      - "subspace-desktop/vendor/**"
-      - "subspace-framework/**"
-      - ".github/workflows/ios.yml"
-  push:
-    branches: [main]
-    paths:
-      - "subspace-ios/**"
-      - "subspace-desktop/clients/subspace-api/**"
-      - "subspace-desktop/clients/route/**"
-      - "subspace-desktop/spaces/issues/crates/core/**"
-      - "subspace-desktop/Cargo.toml"
-      - "subspace-desktop/Cargo.lock"
-      - "subspace-desktop/vendor/**"
-      - "subspace-framework/**"
-      - ".github/workflows/ios.yml"
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
-  group: ios-${{ github.event.pull_request.number || github.ref }}
+  group: ios-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
-  check:
-    runs-on: macos-26
-    # A cold run now needs roughly 30 to 38 minutes: the mobile core compiles
-    # from scratch and each test plan pays for its own simulator boot, and the
-    # Unit, Smoke and Acceptance tiers have all grown. The old 30-minute cap cut
-    # the job off in Smoke or Acceptance, so leave room for that variance and
-    # for the UI tiers to keep growing.
-    timeout-minutes: 60
+  changes:
+    name: Select iOS jobs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    outputs:
+      lint: ${{ steps.areas.outputs.lint }}
+      app: ${{ steps.areas.outputs.app }}
+      core: ${{ steps.areas.outputs.core }}
+    steps:
+      # The selection reads only the Cargo manifests and the script, and the
+      # diff needs no file contents, so skip the screenshots and the rest.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          filter: blob:none
+          sparse-checkout: |
+            **/Cargo.toml
+            subspace-ios/scripts/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      # The checkout is the pull request merged into its base, so the first
+      # parent is the base it will merge into.
+      # `shell: bash` adds pipefail, so a crash fails the step, not just tee.
+      - name: Compare the pull request with its base
+        id: areas
+        shell: bash
+        run: python3 subspace-ios/scripts/ci-paths.py changes HEAD^1 HEAD | tee -a "$GITHUB_OUTPUT"
+
+  lint:
+    name: iOS layout and documentation
+    needs: changes
+    if: needs.changes.outputs.lint == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check layout, links and the checkers
+        working-directory: subspace-ios
+        run: make lint-checks
+
+  core:
+    name: Mobile core
+    needs: changes
+    if: needs.changes.outputs.core == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      MISE_EXEC_AUTO_INSTALL: "0"
     defaults:
       run:
         working-directory: subspace-ios
@@ -48,35 +80,97 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Select Xcode 26.6 and report simulator runtimes
-        run: |
-          sudo xcode-select --switch /Applications/Xcode_26.6.app/Contents/Developer
-          xcodebuild -version
-          xcrun simctl list runtimes
       - uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
         with:
           working_directory: subspace-ios
-      # The iOS dependencies compile with Xcode's SDK and the app's deployment
-      # target, so a change to either starts a new cache.
-      - name: Key the Rust cache to the Xcode build and deployment target
-        id: rust-cache-key
-        run: |
-          xcode_build=$(xcodebuild -version | awk '/^Build version/ { print $3 }')
-          deployment_target=$(sed -n 's/^let minimumIOSVersion = "\(.*\)"$/\1/p' Project.swift)
-          echo "key=xcode-$xcode_build-ios-$deployment_target" >> "$GITHUB_OUTPUT"
-      # Pull requests restore the cache that main saves; only main writes it,
-      # so pull requests cannot evict it or fill the repository's cache quota.
+          install_args: rust
+      # Postsubmit on main saves this cache; pull requests only restore it.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: subspace-ios/core -> target
-          key: ${{ steps.rust-cache-key.outputs.key }}
+          shared-key: ios-core-host
           cache-bin: false
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Check layout, documentation, mobile core and build
-        run: make check
-      - name: Run Unit test plan
-        run: make test
-      - name: Run Smoke UI test plan
-        run: make smoke
-      - name: Run Acceptance UI test plan
-        run: make acceptance
+          save-if: false
+      - name: Test, lint and format-check the core
+        timeout-minutes: 12
+        run: make core-test
+      - name: Run the core's Tear models
+        timeout-minutes: 8
+        run: make core-tear
+
+  app:
+    name: iOS app build and tests
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
+    runs-on: macos-26
+    # The budget is about 10 minutes with the XCFramework restored. A core
+    # change adds its build, about 4 minutes from main's dependency cache and
+    # 9 to 13 cold. Past the budget, move a step to postsubmit, as the device
+    # build already is.
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: subspace-ios
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # A pull request saves the XCFramework it builds under the hash of the
+      # core's inputs, so its later pushes that change only Swift restore it.
+      - name: Restore or build the XCFramework
+        uses: ./.github/actions/ios-setup
+        timeout-minutes: 20
+        with:
+          save-cache: "true"
+          simulator-family: iPhone
+      - name: Build the app and test bundles once
+        timeout-minutes: 8
+        run: make build-tests SKIP_CORE=1
+      - name: Wait for the simulator, shared by every test plan
+        timeout-minutes: 5
+        run: xcrun simctl bootstatus "$SIMULATOR_ID" -b
+      - name: Run the Unit test plan
+        timeout-minutes: 6
+        run: make test-built PLAN=Unit
+      # Launch smoke only: the app starts, live and with fixtures, and shows
+      # the pairing screen. The feature smoke tests run in postsubmit.
+      - name: Run the launch smoke tests
+        timeout-minutes: 5
+        run: make test-built PLAN=Smoke TESTS=SubspaceUITests/LaunchTests
+
+  gate:
+    name: iOS gate
+    needs: [changes, lint, core, app]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Pass when every selected job passed
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+          LINT: ${{ needs.changes.outputs.lint }}
+          APP: ${{ needs.changes.outputs.app }}
+          CORE: ${{ needs.changes.outputs.core }}
+        run: |
+          echo "Results: $RESULTS"
+          if [ "$CHANGES" != success ]; then
+            echo "The job selection did not succeed." >&2
+            exit 1
+          fi
+          # Missing outputs would skip every job and pass, so fail closed.
+          for output in "lint=$LINT" "app=$APP" "core=$CORE"; do
+            case "${output#*=}" in
+              true | false) ;;
+              *) echo "The job selection gave no valid '${output%%=*}' output." >&2; exit 1 ;;
+            esac
+          done
+          for result in $RESULTS; do
+            case "$result" in
+              success | skipped) ;;
+              *) echo "A selected job ended with '$result'." >&2; exit 1 ;;
+            esac
+          done
