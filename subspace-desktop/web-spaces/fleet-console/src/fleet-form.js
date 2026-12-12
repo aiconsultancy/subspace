@@ -5,12 +5,12 @@
 
 import { describeTestError, describeTestSuccess, fleetForm, validateFleetForm } from "./fleet-panel.js";
 import { MAX_LOCAL_FLEETS, newFleetId, packToken, tokenKey } from "./fleet-store.js";
-import { lower, wordsFor } from "./universe.js";
+import { lower, universeOf } from "./universe.js";
 
 const TEST_TIMEOUT_MS = 10_000;
 /** Why the fleet list was not saved, by store status, in `universe`'s words. */
 export function storeError(status, universe) {
-  const words = wordsFor(universe);
+  const words = universeOf(universe).words;
   const [fleet, fleets] = [lower(words.fleet), lower(words.fleets)];
   const errors = {
     newer: `A newer Fleet Console saved this list; update it to change ${fleets} here.`,

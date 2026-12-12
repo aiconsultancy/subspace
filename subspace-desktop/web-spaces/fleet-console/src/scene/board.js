@@ -5,7 +5,7 @@
 
 import { formatDuration } from "../format.js";
 import { taskTook, toneOf } from "../model.js";
-import { roleGlyph } from "../universe.js";
+import { universeOf } from "../universe.js";
 import { fleetStatus } from "./landscape.js";
 
 export const GAP = 16;
@@ -70,7 +70,7 @@ export function card(list, [x, y, w, h], { stroke = ["line", 1], fill = ["pane",
 /** A role's line drawing centred at (cx, cy), `size` pixels across. */
 export function glyph(list, universe, role, cx, cy, size, color, w = 1.5) {
   const k = size / 24;
-  for (const stroke of roleGlyph(universe, role) ?? []) list.line(stroke.map((v, i) => (v - 12) * k + (i % 2 ? cy : cx)), color, w);
+  for (const stroke of universeOf(universe).glyphs[role] ?? []) list.line(stroke.map((v, i) => (v - 12) * k + (i % 2 ? cy : cx)), color, w);
 }
 
 /** A role glyph in a square box outlined in its tone. */

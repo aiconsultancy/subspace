@@ -5,9 +5,11 @@
 import { formatDuration } from "../../format.js";
 import { crewView, labelOf, taskTook, toneOf } from "../../model.js";
 import { DAY_MS, currentTasks, outcomesBetween, outcomesOf, spans } from "../../outcomes.js";
-import { termsFor, wordsFor } from "../../universe.js";
+import { UNIVERSES } from "../../universe.js";
 import { END_PAD, GAP, card, columnsFor, contentBox, eyebrow, glyphBox, gridLayout, monoWidth, prTone, subagentText, timeline, timelineHeight } from "../board.js";
 import { statusPill } from "./parts.js";
+
+const BUSINESS = UNIVERSES.business;
 
 const HEAD_H = 92;
 const TRIO_H = 132;
@@ -15,7 +17,7 @@ const ROW_H = 28;
 
 function header(list, ctx, rect, ship, view) {
   const [x, y, w, h] = rect;
-  const words = wordsFor("business");
+  const words = BUSINESS.words;
   card(list, rect, { r: 8 });
   glyphBox(list, "business", "crew", x + 16, y + 16, 44, view.state === "running" ? "accent" : "muted", 9);
   eyebrow(list, `${words.runner} · ${words.ship} ${ship.name}`, x + 72, y + 32, { max: w * 0.45 });
@@ -32,7 +34,7 @@ function header(list, ctx, rect, ship, view) {
 
 function currentCard(list, ctx, rect, ship, view) {
   const [x, y, w, h] = rect;
-  const terms = termsFor("business");
+  const terms = BUSINESS.terms;
   const id = `crew:${ship.id}:${view.id}`;
   card(list, rect, { r: 8, stroke: [view.state === "running" ? "accent" : "line", 1] });
   eyebrow(list, terms.current, x + 16, y + 26);
@@ -63,7 +65,7 @@ function prCard(list, ctx, rect, view) {
 function issueCard(list, ctx, rect, member) {
   const [x, y, w] = rect;
   card(list, rect, { r: 8 });
-  eyebrow(list, termsFor("business").scene, x + 16, y + 26);
+  eyebrow(list, BUSINESS.terms.scene, x + 16, y + 26);
   const issue = ctx.issues?.issueFor(member) ?? null;
   if (!issue) {
     list.text("No issue named in the work", x + 16, y + 52, { size: 13, color: ["muted", 1], max: w - 32 });
@@ -76,7 +78,7 @@ function issueCard(list, ctx, rect, member) {
 
 function nextCard(list, ctx, rect, view) {
   const [x, y, w] = rect;
-  const terms = termsFor("business");
+  const terms = BUSINESS.terms;
   card(list, rect, { r: 8, stroke: [view.queuedCount ? "yellow" : "line", 1], dash: view.queuedCount ? [4, 3] : null });
   eyebrow(list, terms.next, x + 16, y + 26);
   list.text(`${view.queuedCount} waiting`, x + w - 16, y + 26, { size: 11.5, mono: true, color: [view.queuedCount ? "yellow" : "muted", 1], align: "right" });
@@ -103,8 +105,8 @@ function worklog(list, ctx, x, y, w, member, view) {
   const rows = projects.map((project) => ({ label: project ?? "Default project", spans: spans(entries.filter((entry) => entry.project === project), from, ctx.now) }));
   const h = 46 + timelineHeight(rows.length);
   card(list, [x, y, w, h], { r: 8 });
-  eyebrow(list, termsFor("business").worklog, x + 16, y + 24, { color: ["fg", 1] });
-  list.text("Tasks per project, last 24 hours", x + 30 + monoWidth(termsFor("business").worklog, 10), y + 24, { size: 12.5, color: ["muted", 1], max: w - 140 });
+  eyebrow(list, BUSINESS.terms.worklog, x + 16, y + 24, { color: ["fg", 1] });
+  list.text("Tasks per project, last 24 hours", x + 30 + monoWidth(BUSINESS.terms.worklog, 10), y + 24, { size: 12.5, color: ["muted", 1], max: w - 140 });
   timeline(list, x + 16, y + 38, w - 32, rows, { from, to: ctx.now, labelW: Math.min(120, w * 0.22), quarters: true, ticks: ["−24h", "−18h", "−12h", "−6h", "now"] });
   return y + h;
 }

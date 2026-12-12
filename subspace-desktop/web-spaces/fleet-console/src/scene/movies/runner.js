@@ -4,16 +4,18 @@
 import { formatDuration } from "../../format.js";
 import { crewView, labelOf, toneOf } from "../../model.js";
 import { DAY_MS, outcomesBetween, outcomesOf, taskStart } from "../../outcomes.js";
-import { termsFor, wordsFor } from "../../universe.js";
+import { UNIVERSES } from "../../universe.js";
 import { END_PAD, GAP, card, contentBox, eyebrow, gitLine, monoWidth, subagentText, tookAgo } from "../board.js";
 import { SIDE_W, filmStrip, frame, lamp, lampWord, slate } from "./parts.js";
+
+const MOVIES = UNIVERSES.movies;
 
 const REEL_W = 330;
 const LOG_H = 98;
 
 /** The panel beside the slate: the take rolling now, else what is next or last. */
 function nowPanel(list, ctx, [x, y, w, h], view) {
-  const terms = termsFor("movies");
+  const terms = MOVIES.terms;
   const running = view.state === "running";
   list.rrect(x, y, w, h, 6, { fill: ["pane", 1], stroke: [running ? "accent" : "line", 1] });
   if (running) list.rrect(x, y, w, h, 6, { fill: ["accent", 0.09] });
@@ -92,7 +94,7 @@ function projectCard(list, ctx, [x, y, w, h], context, member) {
     const issueId = ctx.issues?.taskIssue(context.current) ?? null;
     const issue = issueId ? ctx.issues.issueFor(member) : null;
     card(list, [x + 14, boxY, taskW, 50], { fill: null });
-    list.text(issueId ?? termsFor("movies").current, x + 24, boxY + 18, { size: 11.5, mono: true, color: ["fg", 1], max: taskW * 0.5 });
+    list.text(issueId ?? MOVIES.terms.current, x + 24, boxY + 18, { size: 11.5, mono: true, color: ["fg", 1], max: taskW * 0.5 });
     if (issue?.id === issueId && issue.state) list.text(issue.state, x + 14 + taskW - 10, boxY + 18, { size: 11.5, color: [issue.tone, 1], align: "right", max: taskW * 0.45 });
     list.text(issue?.id === issueId && issue.title ? issue.title : context.current.summary, x + 24, boxY + 38, { size: 12.5, color: ["strong", 1], max: taskW - 20 });
   }
@@ -106,7 +108,7 @@ function projectCard(list, ctx, [x, y, w, h], context, member) {
 
 /** The stand-ins as chips, wrapping. Returns the bottom. */
 function standIns(list, ctx, x, y, w, subagents) {
-  const label = `${termsFor("movies").subagents} · ${subagents.length}`;
+  const label = `${MOVIES.terms.subagents} · ${subagents.length}`;
   eyebrow(list, label, x, y + 4);
   let cx = x + monoWidth(label, 10) + 14;
   let cy = y;
@@ -128,7 +130,7 @@ function standIns(list, ctx, x, y, w, subagents) {
 
 /** The take log: the last eight takes on a strip, newest first. Returns the bottom. */
 function takeLog(list, ctx, x, y, w, member) {
-  const terms = termsFor("movies");
+  const terms = MOVIES.terms;
   eyebrow(list, terms.log, x, y, { color: ["fg", 1] });
   list.text("Last 8 takes, newest first.", x + 14 + monoWidth(terms.log, 10), y, { size: 12.5, color: ["muted", 1], max: w - 100 });
   const takes = outcomesOf(member).slice(0, 8);
@@ -153,9 +155,9 @@ function takeLog(list, ctx, x, y, w, member) {
 function runnerFacts(ctx, ship, member, view) {
   const takes = (member.contexts ?? []).reduce((sum, context) => sum + context.recentCount, 0);
   return [
-    [wordsFor("movies").ship, ship.name, { mono: false }],
-    [termsFor("movies").scene, ctx.issues?.issueFor(member)?.id ?? "—"],
-    [termsFor("movies").takes, String(takes)],
+    [MOVIES.words.ship, ship.name, { mono: false }],
+    [MOVIES.terms.scene, ctx.issues?.issueFor(member)?.id ?? "—"],
+    [MOVIES.terms.takes, String(takes)],
     ["Model", view.model ?? "—"],
     ["Backend", view.backend ?? "—"],
     ["Projects", String(view.contexts.length)],
@@ -168,7 +170,7 @@ export function runnerTier(list, ctx, ship, member, clap) {
   const box = contentBox(ctx.W);
   const side = box.w >= 900;
   const slateW = side ? box.w - SIDE_W - GAP : box.w;
-  let y = slate(list, box.x, box.y, slateW, { label: wordsFor("movies").runner, title: view.name, titleSize: 22, entries: runnerFacts(ctx, ship, member, view), clap, minH: side ? 130 : 0 });
+  let y = slate(list, box.x, box.y, slateW, { label: MOVIES.words.runner, title: view.name, titleSize: 22, entries: runnerFacts(ctx, ship, member, view), clap, minH: side ? 130 : 0 });
   const panel = side ? [box.x + slateW + GAP, box.y, SIDE_W, y - box.y] : [box.x, y + GAP, box.w, 130];
   nowPanel(list, ctx, panel, view);
   if (!side) y = panel[1] + panel[3];
@@ -177,7 +179,7 @@ export function runnerTier(list, ctx, ship, member, clap) {
   const reelTop = y + GAP + 30;
   const reelX = wide ? box.x + REEL_W / 2 : box.x + box.w / 2;
   reel(list, ctx, reelX, reelTop + reelSize / 2 + 10, reelSize, member, view);
-  const caption = `${termsFor("movies").reel}: every take in the last 24 hours, newest at the top`;
+  const caption = `${MOVIES.terms.reel}: every take in the last 24 hours, newest at the top`;
   const captionY = reelTop + reelSize + 60;
   list.text(caption, reelX, captionY, { size: 12, color: ["muted", 1], align: "center", max: wide ? REEL_W : box.w, lines: 2, lh: 16 });
   const colX = wide ? box.x + REEL_W + 24 : box.x;

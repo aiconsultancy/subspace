@@ -4,7 +4,7 @@
 
 import { formatDuration, plural } from "./format.js";
 import { crewView, labelOf, lookup, shipCounts } from "./model.js";
-import { isSpace, statusWord, wordsFor } from "./universe.js";
+import { isSpace, statusWord, universeOf } from "./universe.js";
 
 const MAX_LABEL = 100;
 const MAX_CONTENT_BYTES = 8192;
@@ -33,7 +33,7 @@ export function crewContext(fleet, ships, selection, issueIds, now, fleetLabel =
   const { ship, member } = lookup(fleet, ships, selection);
   if (!ship || !member) return null;
   const view = crewView(member);
-  const words = wordsFor(universe);
+  const words = universeOf(universe).words;
   const lines = [
     ...(fleetLabel ? [`${words.fleet}: ${fleetLabel}`] : []),
     `${words.ship}: ${ship.name}, ${words.captain.toLowerCase()} ${ship.captain.name}`,
@@ -64,7 +64,7 @@ export function crewContext(fleet, ships, selection, issueIds, now, fleetLabel =
 
 /** One sentence about the Fleets tier: `fleets` are [{name, answering, bad}]. */
 export function describeLandscape(fleets, universe) {
-  const words = wordsFor(universe);
+  const words = universeOf(universe).words;
   const answering = fleets.filter((fleet) => fleet.answering).length;
   const bad = fleets.filter((fleet) => fleet.bad).map((fleet) => fleet.name);
   return `${words.fleets}: ${plural(fleets.length, words.fleet.toLowerCase())}, ${answering} answering${bad.length ? `; ${bad.join(", ")} cannot be read` : ""}. Use the inspector to move between tiers.`;
@@ -72,7 +72,7 @@ export function describeLandscape(fleets, universe) {
 
 /** One sentence about the tier now shown, for the live region and the canvas's accessible name. */
 export function describeTier(fleet, ships, selection, universe) {
-  const words = wordsFor(universe);
+  const words = universeOf(universe).words;
   const back = isSpace(universe) ? "Escape pulls out to" : "Escape goes back to";
   if (!fleet) return isSpace(universe) ? "Fleet map. Waiting for fleet data." : `${words.fleet}. Waiting for data.`;
   if (selection.level === 0) {

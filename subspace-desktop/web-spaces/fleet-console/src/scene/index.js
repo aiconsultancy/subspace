@@ -12,17 +12,25 @@ import { buildShipTier } from "./ship.js";
 import { buildCrewTier } from "./crew.js";
 import { buildLandscapeTier } from "./landscape.js";
 import { drawFrame } from "./common.js";
+import { universeOf } from "../universe.js";
 import { boardView } from "./board.js";
 import { moviesBoard } from "./movies/index.js";
 import { businessBoard } from "./business/index.js";
 
-// Movies and Business draw boards; Space, as any other universe, the map.
-const BOARDS = { movies: moviesBoard, business: businessBoard };
+// The renderers of each universe's board, attached here where the scene is
+// assembled; a universe with no board (Space) draws the map.
+const RENDERERS = Object.freeze({ movies: moviesBoard, business: businessBoard });
+
+/** The renderers of a universe's board, or null for the map. */
+export const boardRenderers = (universe) => {
+  const { key, board } = universeOf(universe);
+  return board ? RENDERERS[key] : null;
+};
 
 /** Draw one tier into a fresh list. `extra` overrides context fields (bracket, focus, hover). */
 export function buildTier(selection, ctx, extra = {}) {
   const list = createList();
-  const board = BOARDS[ctx.universe];
+  const board = boardRenderers(ctx.universe);
   if (selection.level === -1) {
     (board?.landscape ?? buildLandscapeTier)(list, { ...ctx, ...extra });
     return list;
@@ -107,7 +115,7 @@ function parentIds(parent, ctx) {
  * @param {number} dt   seconds since the last frame
  */
 export function composeFrame(nav, ctx, t, dt) {
-  const board = BOARDS[ctx.universe];
+  const board = boardRenderers(ctx.universe);
   if (board) return composeBoard(board, nav, ctx, t);
   const C = { x: ctx.W / 2, y: ctx.H / 2 };
   // The map moves all the time unless motion is reduced.

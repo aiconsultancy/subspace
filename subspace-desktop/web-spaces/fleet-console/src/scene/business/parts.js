@@ -5,9 +5,11 @@
 import { formatDuration } from "../../format.js";
 import { toneOf } from "../../model.js";
 import { hourly } from "../../outcomes.js";
-import { statusWord, termsFor } from "../../universe.js";
+import { statusWord, UNIVERSES } from "../../universe.js";
 import { card, eyebrow, glyph, monoWidth } from "../board.js";
 import { createList } from "../list.js";
+
+const BUSINESS = UNIVERSES.business;
 
 const DOT_STEP = 20;
 const FADE_MS = 400;
@@ -121,7 +123,7 @@ export const deliveryHeight = (rows) => 54 + rows * DELIVERY_ROW + 22;
  * `rows` are {label, members}. Returns the bottom.
  */
 export function delivery(list, ctx, x, y, w, rows) {
-  const terms = termsFor("business");
+  const terms = BUSINESS.terms;
   card(list, [x, y, w, deliveryHeight(rows.length)], { r: 8 });
   eyebrow(list, terms.timeline, x + 16, y + 24, { color: ["fg", 1] });
   const legend = w >= 820;

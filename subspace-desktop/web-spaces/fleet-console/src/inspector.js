@@ -7,7 +7,7 @@ import { avatar, BRANCH_ICON, chip, esc, goAttrs, issueTiles, since } from "./ht
 import { canViewDiff, diffsEnabled } from "./diff.js";
 import { taskText, taskTooltip } from "./task-text.js";
 import { countSince, countText, startOfDay } from "./outcomes.js";
-import { statusWord, termsFor, universeKey, wordsFor } from "./universe.js";
+import { isSpace, statusWord, universeOf } from "./universe.js";
 
 const section = (title, body, count) =>
   body ? `<section class="sec"><h3>${esc(title)}${count !== undefined ? ` <span class="n">${esc(count)}</span>` : ""}</h3>${body}</section>` : "";
@@ -20,16 +20,16 @@ function header(eyebrow, title, meta) {
 }
 
 /** A ship's row: on the map its state dot and a busy meter; on a board its captain and a mark per crew member. */
-function shipRow(model, ship, layout) {
+function shipRow(model, ship) {
   const detail = model.ships[ship.id];
   const state = shipState(ship, detail);
   const counts = shipCounts(ship, detail);
   const crewMarks = () => `<span class="crewbar" aria-hidden="true">${(detail?.crewMembers ?? []).map((member) => `<i class="s-${esc(member.activity)}"></i>`).join("")}</span>`;
   const right = ship.available
-    ? `${layout.map ? meter(counts.people ? counts.busy / counts.people : 0) : crewMarks()}<span class="tl">${counts.busy}/${counts.people}<em>busy</em></span>`
+    ? `${isSpace(model.universe) ? meter(counts.people ? counts.busy / counts.people : 0) : crewMarks()}<span class="tl">${counts.busy}/${counts.people}<em>busy</em></span>`
     : chip("unreachable", model.unavailableSince[ship.id], model.now, model.universe);
-  const captain = ship.captain.name === ship.name ? "" : `<span class="sub">${wordsFor(model.universe).captain} ${esc(ship.captain.name)}</span>`;
-  const icon = layout.map ? `<span class="dot s-${esc(state)}"></span>` : avatar(ship.captain.name, state, "captain", model.universe);
+  const captain = ship.captain.name === ship.name ? "" : `<span class="sub">${universeOf(model.universe).words.captain} ${esc(ship.captain.name)}</span>`;
+  const icon = isSpace(model.universe) ? `<span class="dot s-${esc(state)}"></span>` : avatar(ship.captain.name, state, "captain", model.universe);
   return `<li><button class="row" type="button" ${goAttrs({ level: 1, ship: ship.id })}>${icon}<span class="grow"><b>${esc(ship.name)}</b>${captain}</span>${right}</button></li>`;
 }
 
@@ -107,7 +107,7 @@ export function activityButton(officer, role) {
 
 function admiralSection(model) {
   const admiral = model.fleet.admiral;
-  const role = wordsFor(model.universe).admiral;
+  const role = universeOf(model.universe).words.admiral;
   if (!admiral) return section(role, `<p class="prog">No registration has the ${role.toLowerCase()} role.</p>`);
   const q = admiral.queue ?? {};
   return section(
@@ -125,59 +125,24 @@ function issuesFor(model, entries) {
   return ids;
 }
 
-// What each universe's panels show, and in what order. The map keeps its C4
-// headings; Movies and Business follow their boards, with every section the
-// map has still there. Each panel reads its universe's layout once.
-const LAYOUTS = {
-  space: {
-    map: true,
-    fleetEyebrow: () => "Fleet · L1 · context",
-    fleet: ["admiral", "host", "system", "ships", "issues", "idle", "features"],
-    shipEyebrow: () => "Ship · L2 · containers",
-    ship: ["queue", "crew", "issues", "features"],
-    crewEyebrow: (ship) => `Crew · ${esc(ship.name)} · L3`,
-    crewMeta: (view) => view.role ?? "Crew member",
-    crew: ["live", "current", "outcome", "issues", "git", "pr", "projects", "queued", "subagents", "recent"],
-  },
-  movies: {
-    map: false,
-    fleetEyebrow: (words) => words.fleet,
-    fleet: ["admiral", "ships", "host", "system", "issues", "idle", "features"],
-    shipEyebrow: (words, model) => `${words.ship} · ${model.fleet.name}`,
-    ship: ["tally", "crew", "issues", "features"],
-    crewEyebrow: (ship, words) => `${words.ship} · ${esc(ship.name)}`,
-    crewMeta: (view, words) => words.runner,
-    crew: ["live", "current", "outcome", "queued", "recent", "subagents", "issues", "git", "pr", "projects"],
-  },
-  business: {
-    map: false,
-    fleetEyebrow: (words) => words.fleet,
-    fleet: ["admiral", "ships", "look", "host", "system", "issues", "idle", "features"],
-    shipEyebrow: (words, model) => `${words.ship} · ${model.fleet.name}`,
-    ship: ["tally", "crew", "issues", "features"],
-    crewEyebrow: (ship, words) => `${words.ship} · ${esc(ship.name)}`,
-    crewMeta: (view, words) => words.runner,
-    crew: ["live", "current", "outcome", "issues", "git", "pr", "projects", "queued", "subagents", "recent"],
-  },
-};
-
-const layoutOf = (model) => LAYOUTS[universeKey(model.universe)];
+/** What the universe's panels show, and in what order. */
+const panelsOf = (model) => universeOf(model.universe).panels;
 
 /** Crew who need a person to look: uncertain ones, named with their ship. */
 function lookSection(model) {
   const uncertain = allCrew(model.fleet, model.ships).filter((entry) => entry.view.state === "uncertain");
   if (!uncertain.length) return "";
   const rows = uncertain.map(({ ship, member }) => crewRow(model, ship, member, ` <span class="sub inline">· ${esc(ship.name)}</span>`)).join("");
-  return section(termsFor(model.universe).look, `<ul class="rows">${rows}</ul>`, uncertain.length).replace('class="sec"', 'class="sec look"');
+  return section(universeOf(model.universe).terms.look, `<ul class="rows">${rows}</ul>`, uncertain.length).replace('class="sec"', 'class="sec look"');
 }
 
 export function fleetPanel(model, { title = null, after = "" } = {}) {
   const { fleet } = model;
-  const layout = layoutOf(model);
-  const words = wordsFor(model.universe);
+  const panels = panelsOf(model);
+  const words = universeOf(model.universe).words;
   const sections = {
     admiral: () => admiralSection(model),
-    ships: () => section(words.ships, `<ul class="rows">${fleet.ships.map((ship) => shipRow(model, ship, layout)).join("")}</ul>`, fleet.ships.length),
+    ships: () => section(words.ships, `<ul class="rows">${fleet.ships.map((ship) => shipRow(model, ship)).join("")}</ul>`, fleet.ships.length),
     look: () => lookSection(model),
     host: () => hostSection(model),
     system: () => systemSection(model),
@@ -195,15 +160,15 @@ export function fleetPanel(model, { title = null, after = "" } = {}) {
     },
   };
   return [
-    header(layout.fleetEyebrow(words), title ?? fleet.name, `${title && title !== fleet.name ? `${fleet.name} · ` : ""}${fleet.host.hostname} · Stargate ${fleet.gateway.version}`) + after,
-    ...layout.fleet.map((key) => sections[key]()),
+    header(panels.fleetEyebrow(words), title ?? fleet.name, `${title && title !== fleet.name ? `${fleet.name} · ` : ""}${fleet.host.hostname} · Stargate ${fleet.gateway.version}`) + after,
+    ...panels.fleet.map((key) => sections[key]()),
   ].join("");
 }
 
 export function shipPanel(model, shipId) {
-  const words = wordsFor(model.universe);
-  const layout = layoutOf(model);
-  const heading = layout.shipEyebrow(words, model);
+  const words = universeOf(model.universe).words;
+  const panels = panelsOf(model);
+  const heading = panels.shipEyebrow(words, model);
   const { ship, detail } = lookup(model.fleet, model.ships, { ship: shipId });
   if (!ship) return header(heading, `${words.ship} not found`, "");
   const state = ship.available ? ship.captain.activity : "unreachable";
@@ -218,7 +183,7 @@ export function shipPanel(model, shipId) {
   if (!ship.available) {
     return `${html}<section class="sec warn"><p><b>${words.crew} status unavailable.</b> ${esc(ship.error ?? `Stargate could not read this ${words.ship.toLowerCase()}'s ${words.crew.toLowerCase()}.`)} The console shows nothing it cannot read.</p></section>${section(`${words.ship} features`, featureList(ship.features))}`;
   }
-  const terms = termsFor(model.universe);
+  const terms = universeOf(model.universe).terms;
   const members = detail?.crewMembers ?? [];
   const cell = (value, label) => `<div><b>${esc(value)}</b><span>${esc(label)}</span></div>`;
   const sections = {
@@ -236,7 +201,7 @@ export function shipPanel(model, shipId) {
     },
     features: () => section(`${words.ship} features`, featureList(ship.features)),
   };
-  return html + layout.ship.map((key) => sections[key]()).join("");
+  return html + panels.ship.map((key) => sections[key]()).join("");
 }
 
 function gitSection(view) {
@@ -279,11 +244,11 @@ function recentList(model, view) {
 }
 
 export function crewPanel(model, shipId, memberId) {
-  const layout = layoutOf(model);
-  const words = wordsFor(model.universe);
-  const terms = termsFor(model.universe);
+  const panels = panelsOf(model);
+  const words = universeOf(model.universe).words;
+  const terms = universeOf(model.universe).terms;
   const { ship, member } = lookup(model.fleet, model.ships, { ship: shipId, crew: memberId });
-  if (!ship || !member) return layout.map ? header("Crew · L3 · components", "Crew member not found", "") : header(words.runner, `${words.runner} not found`, "");
+  if (!ship || !member) return isSpace(model.universe) ? header("Crew · L3 · components", "Crew member not found", "") : header(words.runner, `${words.runner} not found`, "");
   const view = crewView(member);
   const ids = model.issues?.enabled ? model.issues.idsFor(member) : [];
   const outcome = !view.task && view.lastOutcome;
@@ -315,16 +280,16 @@ export function crewPanel(model, shipId, memberId) {
     recent: () => section(terms.recent, recentList(model, view)),
   };
   return [
-    `<header class="ihead who-big">${avatar(view.name, view.state, "crew", model.universe)}<div><p class="eyebrow">${layout.crewEyebrow(ship, words)}</p><h2 tabindex="-1">${esc(view.name)}</h2><p class="meta">${esc(layout.crewMeta(view, words))}</p></div></header>`,
+    `<header class="ihead who-big">${avatar(view.name, view.state, "crew", model.universe)}<div><p class="eyebrow">${esc(panels.crewEyebrow(ship, words))}</p><h2 tabindex="-1">${esc(view.name)}</h2><p class="meta">${esc(panels.crewMeta(view, words))}</p></div></header>`,
     `<div class="statusline">${chip(view.state, view.since, model.now, model.universe)}<span class="sub mono">${esc(view.model ?? "default model")} · ${esc(view.backend)}</span></div>`,
-    ...layout.crew.map((key) => sections[key]()),
+    ...panels.crew.map((key) => sections[key]()),
   ].join("");
 }
 
 /** The tooltip for a hit region on the map. */
 export function tooltip(model, hit) {
-  const words = wordsFor(model.universe);
-  const terms = termsFor(model.universe);
+  const words = universeOf(model.universe).words;
+  const terms = universeOf(model.universe).terms;
   const open = terms.open;
   const now = model.now;
   if (hit.kind === "ship") {

@@ -4,9 +4,11 @@
 import { formatDuration } from "../../format.js";
 import { captainLine, crewView, shipCounts, shipState, toneOf } from "../../model.js";
 import { HALF_DAY_MS, countSince, countText, currentTasks, outcomesBetween, spans, startOfDay } from "../../outcomes.js";
-import { statusWord, termsFor, wordsFor } from "../../universe.js";
+import { statusWord, UNIVERSES } from "../../universe.js";
 import { END_PAD, GAP, card, columnsFor, contentBox, eyebrow, gitLine, glyph, gridLayout, monoWidth } from "../board.js";
 import { MONITOR_H, SIDE_W, dailies, lamp, monitor, slate } from "./parts.js";
+
+const MOVIES = UNIVERSES.movies;
 
 const SHOT_H = 282;
 const VIEWFINDER_H = 118;
@@ -54,7 +56,7 @@ function drawShot(list, ctx, [x, y, w, h], ship, member, index) {
   ly += 17;
   list.text(gitLine(view.git, view.pr) || " ", x + 12, ly, { size: 11, mono: true, color: ["muted", 1], max: w - 24 });
   ly += 24;
-  const terms = termsFor("movies");
+  const terms = MOVIES.terms;
   eyebrow(list, terms.recent, x + 12, ly);
   const squares = view.recent;
   const sx = x + 22 + monoWidth(terms.recent, 10);
@@ -77,7 +79,7 @@ export function takesToday(members, now) {
 
 /** The ship tier. */
 export function setTier(list, ctx, ship, index, clap) {
-  const words = wordsFor("movies");
+  const words = MOVIES.words;
   const box = contentBox(ctx.W);
   const detail = ctx.ships[ship.id];
   const members = ship.available ? (detail?.crewMembers ?? []) : [];
@@ -91,7 +93,7 @@ export function setTier(list, ctx, ship, index, clap) {
     ["Backend", captain.backend ?? "—"],
     [words.crew, `${counts.busy} of ${counts.people} busy`],
     ["Queue", `${counts.queued} waiting`],
-    [termsFor("movies").today, takesToday(members, ctx.now)],
+    [MOVIES.terms.today, takesToday(members, ctx.now)],
   ];
   let y = slate(list, box.x, box.y, slateW, { label: `${words.ship} · Stage ${index + 1}`, title: ship.name, entries, clap, minH: side ? MONITOR_H : 0 });
   if (!ship.available) {
@@ -106,8 +108,8 @@ export function setTier(list, ctx, ship, index, clap) {
   list.hit({ id: `captain:${ship.id}`, kind: "captain", ship: ship.id, rect });
   if (!side) y = rect[1] + rect[3];
   y += GAP + 8;
-  eyebrow(list, termsFor("movies").storyboard, box.x, y, { color: ["fg", 1] });
-  list.text(`One panel per ${words.runner.toLowerCase()}. Open a panel to see the ${words.runner.toLowerCase()}'s reel.`, box.x + 18 + monoWidth(termsFor("movies").storyboard, 10), y, { size: 12.5, color: ["muted", 1], max: box.w - 120 });
+  eyebrow(list, MOVIES.terms.storyboard, box.x, y, { color: ["fg", 1] });
+  list.text(`One panel per ${words.runner.toLowerCase()}. Open a panel to see the ${words.runner.toLowerCase()}'s reel.`, box.x + 18 + monoWidth(MOVIES.terms.storyboard, 10), y, { size: 12.5, color: ["muted", 1], max: box.w - 120 });
   const cols = columnsFor(box.w, [[880, 4], [520, 2], [0, 1]]);
   const grid = gridLayout(box.x, y + 12, box.w, members.length, cols, 12, () => SHOT_H);
   members.forEach((member, i) => drawShot(list, ctx, grid.rects[i], ship, member, i));

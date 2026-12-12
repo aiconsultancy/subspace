@@ -30,7 +30,7 @@ import { createAlertWatcher, createNotifier, createWatcherSet } from "./alerts.j
 import { coalesce } from "./coalesce.js";
 import { crewContext, describeLandscape, describeTier } from "./effects.js";
 import { createChrome } from "./chrome.js";
-import { isSpace, lower, universeKey, wordsFor } from "./universe.js";
+import { isSpace, lower, universeOf } from "./universe.js";
 import { bindStage } from "./stage-input.js";
 import { createBoardScroll } from "./board-scroll.js";
 import { crewPanel, fleetPanel, shipPanel, tooltip } from "./inspector.js";
@@ -72,7 +72,7 @@ const app = {
   /** Why fleets cannot be added here, in a universe's words, or null when they can. */
   blocker: () => null,
   motionSetting: "Full",
-  universe: universeKey(params.get("universe")),
+  universe: universeOf(params.get("universe")).key,
   // The active fleet's reducer state and connection: the fleet you are inside.
   state: initialFleetState(),
   connection: initialConnection(),
@@ -103,7 +103,7 @@ const serverNow = () => Date.now() + app.state.skew;
 /** The Fleets tier exists with two or more fleets. */
 const landscape = () => (app.manager?.list().length ?? 0) >= 2;
 const inSpace = () => isSpace(app.universe);
-const nav = createNavigator({ reduced, start: clock(), landscape, universe: () => app.universe });
+const nav = createNavigator({ reduced, start: clock(), landscape, board: () => universeOf(app.universe).board });
 const governor = createGovernor({ pinned: pinnedLevel });
 const boardScroll = createBoardScroll();
 const stats = createFrameStats();
@@ -130,7 +130,7 @@ function refreshPalette() {
 }
 
 function applyUniverse(theme) {
-  const universe = universeKey(params.get("universe") ?? theme?.fleetUniverse);
+  const universe = universeOf(params.get("universe") ?? theme?.fleetUniverse).key;
   root.dataset.universe = universe;
   if (app.universe === universe) return;
   app.universe = universe;
@@ -809,7 +809,7 @@ function shareContext() {
 
 function openIssue(id) {
   if (app.sample) {
-    chrome.toast(`Sample data. With a live ${lower(wordsFor(app.universe).fleet)} this opens ${id} in Issues.`);
+    chrome.toast(`Sample data. With a live ${lower(universeOf(app.universe).words.fleet)} this opens ${id} in Issues.`);
     return;
   }
   app.bridge.issues.open(id);
@@ -839,7 +839,7 @@ async function readConfig(retry = false) {
   const api = allowed.secrets && capabilities.fleets ? ((await bridge.fleets(retry)) ?? []) : [];
   const headscale = api.some((fleet) => fleet.headscale);
   app.blocker = (universe) => headscale
-    ? `${wordsFor(universe).fleet} access is provided through Settings › ${wordsFor(universe).fleets}.`
+    ? `${universeOf(universe).words.fleet} access is provided through Settings › ${universeOf(universe).words.fleets}.`
     : addBlocker({ present: bridge.present, capabilities, allowed, universe });
   return resolveFleets({ present: bridge.present, allowed, capabilities, settings, secrets, list: store.load(), api, normalizeEndpoint });
 }

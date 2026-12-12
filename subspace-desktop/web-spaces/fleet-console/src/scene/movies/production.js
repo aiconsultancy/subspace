@@ -5,9 +5,11 @@
 import { formatDuration, formatUptime } from "../../format.js";
 import { captainLine, crewView, shipCounts, shipState, toneOf } from "../../model.js";
 import { HALF_DAY_MS, currentTasks, outcomesBetween, spans } from "../../outcomes.js";
-import { crewCount, statusWord, termsFor, wordsFor } from "../../universe.js";
+import { crewCount, statusWord, UNIVERSES } from "../../universe.js";
 import { END_PAD, GAP, card, columnsFor, contentBox, eyebrow, glyph, gridLayout, monoWidth } from "../board.js";
 import { MONITOR_H, SIDE_W, dailies, filmStrip, frame, lamp, monitor, slate, stripLayout } from "./parts.js";
+
+const MOVIES = UNIVERSES.movies;
 
 const FRAME_H = 44;
 const FRAME_MIN_W = 92;
@@ -38,7 +40,7 @@ function setCardHeight(ship, detail, width) {
 }
 
 function drawSetCard(list, ctx, [x, y, w, h], ship, detail, index) {
-  const words = wordsFor("movies");
+  const words = MOVIES.words;
   const state = shipState(ship, detail);
   const id = `ship:${ship.id}`;
   const hot = ctx.hover === id;
@@ -98,7 +100,7 @@ export function setLanes(fleet, ships, now) {
 /** The fleet tier: the slate and monitor, the sets, then the Dailies. */
 export function productionTier(list, ctx, clap) {
   const fleet = ctx.fleet;
-  const words = wordsFor("movies");
+  const words = MOVIES.words;
   const box = contentBox(ctx.W);
   const side = box.w >= 900;
   const slateW = side ? box.w - SIDE_W - GAP : box.w;
@@ -115,7 +117,7 @@ export function productionTier(list, ctx, clap) {
   if (admiral) {
     const busy = fleet.ships.reduce((sum, ship) => sum + shipCounts(ship, ctx.ships[ship.id]).busy, 0);
     const rect = side ? [box.x + slateW + GAP, box.y, SIDE_W, y - box.y] : [box.x, y + GAP, box.w, MONITOR_H];
-    monitor(list, ctx, rect, { label: termsFor("movies").monitor, role: "admiral", person: admiral, line: [admiral.model ?? admiral.backend, admiral.transport, captainLine(admiral, busy)].filter(Boolean).join(" · "), hot: ctx.hover === "admiral" });
+    monitor(list, ctx, rect, { label: MOVIES.terms.monitor, role: "admiral", person: admiral, line: [admiral.model ?? admiral.backend, admiral.transport, captainLine(admiral, busy)].filter(Boolean).join(" · "), hot: ctx.hover === "admiral" });
     list.hit({ id: "admiral", kind: "admiral", rect });
     if (!side) y = rect[1] + rect[3];
   }

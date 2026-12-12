@@ -14,12 +14,6 @@ export const WARP_IN_MS = 1300;
 export const WARP_OUT_MS = 1050;
 export const WARP_CHAINED_MS = 780;
 export const CROSSFADE_MS = 260;
-/** Movies: the slate's clapstick snaps shut before the roll carries you in. */
-export const CLAP_MS = 120;
-const FILM_ROLL_MS = 520;
-const PANEL_SLIDE_MS = 320;
-/** How long a board's transition runs, going in and coming back out. */
-const BOARD_MS = { movies: { in: CLAP_MS + FILM_ROLL_MS, out: FILM_ROLL_MS }, business: { in: PANEL_SLIDE_MS, out: PANEL_SLIDE_MS } };
 export const INTRO_MS = 1100;
 export const LANDING_MS = 520;
 export const BRACKET_PX = 24;
@@ -72,29 +66,30 @@ export function warpDuration(dir, chained, reduced) {
 /**
  * Tracks the current selection, the warp in flight and queued steps.
  * `reduced()` says whether motion is reduced right now; `landscape()` whether
- * the Fleets tier exists (two or more fleets).
+ * the Fleets tier exists (two or more fleets); `board()` the universe's board
+ * (null on the map), which says how long its transitions run.
  */
-export function createNavigator({ reduced = () => false, start = 0, landscape = () => false, universe = () => "space" } = {}) {
+export function createNavigator({ reduced = () => false, start = 0, landscape = () => false, board = () => null } = {}) {
   const state = {
     sel: TOP,
     warp: null,
     queue: [],
     after: null,
     landedAt: start,
-    intro: reduced() || universe() !== "space" ? null : start,
+    intro: reduced() || board() ? null : start,
   };
 
   function startNext(now, chained) {
     const to = state.queue.shift();
     const from = state.sel;
     const dir = to.level > from.level ? 1 : -1;
-    const board = BOARD_MS[universe()];
+    const active = board();
     state.warp = {
       dir,
       parent: dir > 0 ? from : to,
       child: dir > 0 ? to : from,
       t0: now,
-      dur: board && !reduced() ? board[dir > 0 ? "in" : "out"] : warpDuration(dir, chained, reduced()),
+      dur: active && !reduced() ? active.duration(dir) : warpDuration(dir, chained, reduced()),
       lnPrev: null,
     };
     state.sel = to;

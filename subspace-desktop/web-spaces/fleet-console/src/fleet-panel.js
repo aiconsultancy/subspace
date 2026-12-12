@@ -6,7 +6,7 @@ import { normalizeEndpoint } from "./api.js";
 import { cleanName } from "./fleet-store.js";
 import { CORS_HELP, connectionHelp, describeConnection, initialConnection, tokenProblem } from "./connection.js";
 import { fleetStatus } from "./scene/landscape.js";
-import { isSpace, lower, shipCount, wordsFor } from "./universe.js";
+import { isSpace, lower, shipCount, universeOf } from "./universe.js";
 import { esc } from "./html.js";
 
 const SETTINGS_PATH = "Settings › Spaces › Fleet Console";
@@ -19,7 +19,7 @@ const MAX_TOKEN = 1024;
 
 export function validateFleetForm({ name, endpoint, token }, { editing = false, existing = [], universe = "space" } = {}) {
   const errors = {};
-  const words = wordsFor(universe);
+  const words = universeOf(universe).words;
   const cleanedName = cleanName(name);
   if (!cleanedName) errors.name = `Give the ${lower(words.fleet)} a name.`;
   const address = normalizeEndpoint(endpoint);
@@ -61,7 +61,7 @@ export function describeTestSuccess(fleet, universe = "space") {
 
 /** Why adding fleets is not possible here, or null when it is. */
 export function addBlocker({ present, capabilities, allowed, universe = "space" }) {
-  const words = wordsFor(universe);
+  const words = universeOf(universe).words;
   const [fleet, fleets] = [lower(words.fleet), lower(words.fleets)];
   if (!present) return `Adding ${fleets} needs Subspace: this page is not running inside it. Install Fleet Console as a web Space to add your own ${fleets}.`;
   if (!capabilities.secretsSet) return `This version of Subspace cannot store tokens for more ${fleets} yet. Update Subspace to add ${fleets} here; the ${fleet} in Settings keeps working.`;
@@ -87,7 +87,7 @@ function fleetRow(fleet, universe) {
 
 /** What the Fleets tier says under sample fleets: how to see real ones here. */
 export function sampleNote(blocker, universe = "space") {
-  const words = wordsFor(universe);
+  const words = universeOf(universe).words;
   return blocker
     ? `These are sample ${lower(words.fleets)}. ${blocker}`
     : `These are sample ${lower(words.fleets)}. Add one, or set the Stargate API address in Settings, to see your own.`;
@@ -95,7 +95,7 @@ export function sampleNote(blocker, universe = "space") {
 
 /** The Fleets (L0) panel. */
 export function landscapePanel({ fleets, sample, blocker, universe }) {
-  const words = wordsFor(universe);
+  const words = universeOf(universe).words;
   const answering = fleets.filter((fleet) => fleet.state.fleet && !fleetStatus(fleet).bad).length;
   return [
     `<header class="ihead"><p class="eyebrow">${isSpace(universe) ? "Fleets · L0 · landscape" : ""}</p><h2 tabindex="-1">${words.fleets}</h2><p class="meta mono">${fleets.length} ${lower(words.fleets)} · ${answering} answering</p></header>`,
@@ -106,7 +106,7 @@ export function landscapePanel({ fleets, sample, blocker, universe }) {
 
 /** The connection section of a fleet's panel, with Edit, Remove and Add. */
 export function fleetSection({ fleet, total, sample, confirming, now, universe = "space" }) {
-  const words = wordsFor(universe);
+  const words = universeOf(universe).words;
   const status = fleetStatus(fleet, universe);
   const description = describeConnection(fleet.connection, { endpoint: fleet.entry.endpoint, now, universe });
   const token = tokenProblem(fleet.entry.problem, fleet.entry.origin, universe);
@@ -132,17 +132,17 @@ export function fleetSection({ fleet, total, sample, confirming, now, universe =
 
 /** With a single fleet, Add fleet sits under the heading, where it is seen. */
 export function addFleetBar(total, universe) {
-  return total === 1 ? `<div class="actions add-bar"><button class="btn" type="button" data-fleet-add>Add ${lower(wordsFor(universe).fleet)}</button><span class="sub">Watch another Stargate VM beside this one.</span></div>` : "";
+  return total === 1 ? `<div class="actions add-bar"><button class="btn" type="button" data-fleet-add>Add ${lower(universeOf(universe).words.fleet)}</button><span class="sub">Watch another Stargate VM beside this one.</span></div>` : "";
 }
 
 /** A fleet that cannot be read, in place of its fleet panel. */
 export function unreadableFleetPanel({ fleet, total, sample, confirming, now, universe }) {
-  return `<header class="ihead"><p class="eyebrow">${isSpace(universe) ? "Fleet · L1 · context" : wordsFor(universe).fleet}</p><h2 tabindex="-1">${esc(fleet.name)}</h2><p class="meta mono">${esc(host(fleet.entry.endpoint))}</p></header>${addFleetBar(total, universe)}${fleetSection({ fleet, total, sample, confirming, now, universe })}`;
+  return `<header class="ihead"><p class="eyebrow">${isSpace(universe) ? "Fleet · L1 · context" : universeOf(universe).words.fleet}</p><h2 tabindex="-1">${esc(fleet.name)}</h2><p class="meta mono">${esc(host(fleet.entry.endpoint))}</p></header>${addFleetBar(total, universe)}${fleetSection({ fleet, total, sample, confirming, now, universe })}`;
 }
 
 /** The Add / Edit fleet form, or why it cannot be used. */
 export function fleetForm({ mode, entry, blocker, universe }) {
-  const words = wordsFor(universe);
+  const words = universeOf(universe).words;
   const object = lower(words.fleet);
   const add = `Add ${object}`;
   const title = mode === "edit" ? `Edit ${entry.name}` : mode === "settings" ? `The first ${object}` : add;
@@ -166,7 +166,7 @@ export function fleetForm({ mode, entry, blocker, universe }) {
 }
 
 export function landscapeTooltip(hit, fleets, universe) {
-  if (hit.kind === "hub") return `<b>Subspace</b><span>This desktop, reading ${fleets.length} ${lower(wordsFor(universe).fleets)}</span>`;
+  if (hit.kind === "hub") return `<b>Subspace</b><span>This desktop, reading ${fleets.length} ${lower(universeOf(universe).words.fleets)}</span>`;
   const fleet = fleets.find((entry) => entry.id === hit.fleet);
   if (!fleet) return "";
   return `<b>${esc(fleet.name)}</b><span>${esc(fleetStatus(fleet, universe).text)}</span><span class="mono">${esc(fleet.entry.endpoint)}</span><em>${isSpace(universe) ? "Click to warp in" : "Click to open"}</em>`;
@@ -178,7 +178,7 @@ export function fleetConnectionDisplay({ sample, reason, fleets, active, connect
   if (fleets) {
     const bad = fleets.filter((fleet) => fleetStatus(fleet, universe).bad).length;
     const live = fleets.length - bad;
-    return { label: bad ? `${live} of ${fleets.length} live` : `Live · ${fleets.length} ${lower(wordsFor(universe).fleets)}`, tone: bad === fleets.length ? "red" : bad ? "yellow" : "green", banner: null };
+    return { label: bad ? `${live} of ${fleets.length} live` : `Live · ${fleets.length} ${lower(universeOf(universe).words.fleets)}`, tone: bad === fleets.length ? "red" : bad ? "yellow" : "green", banner: null };
   }
   const fleet = active;
   if (fleet?.connection.reason === "no-token") {

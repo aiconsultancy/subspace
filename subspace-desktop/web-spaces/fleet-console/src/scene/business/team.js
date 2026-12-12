@@ -5,10 +5,12 @@
 import { formatDuration } from "../../format.js";
 import { captainLine, crewView, shipCounts, shipState, toneOf } from "../../model.js";
 import { HALF_DAY_MS, standup } from "../../outcomes.js";
-import { termsFor, wordsFor } from "../../universe.js";
+import { UNIVERSES } from "../../universe.js";
 import { END_PAD, GAP, card, columnsFor, contentBox, eyebrow, gitLine, glyph, glyphBox, gridLayout, monoWidth } from "../board.js";
 import { TEAM_COLUMNS, doneToday, officerCard } from "./group.js";
 import { statusPill } from "./parts.js";
+
+const BUSINESS = UNIVERSES.business;
 
 const ENGINEER_H = 116;
 const ITEM_H = 76;
@@ -43,7 +45,7 @@ function standupItem(list, ctx, rect, { task, member }, tone) {
 
 /** The four standup columns with their entries, as many as fit; returns the bottom. */
 function standupBoard(list, ctx, x, y, w, members) {
-  const terms = termsFor("business");
+  const terms = BUSINESS.terms;
   const board = standup(members, ctx.now, HALF_DAY_MS);
   const columns = [
     { word: terms.done, tone: "green", items: board.done },
@@ -82,7 +84,7 @@ function standupBoard(list, ctx, x, y, w, members) {
 
 /** The ship tier. */
 export function teamTier(list, ctx, ship) {
-  const words = wordsFor("business");
+  const words = BUSINESS.words;
   const box = contentBox(ctx.W);
   const detail = ctx.ships[ship.id];
   const members = ship.available ? (detail?.crewMembers ?? []) : [];
@@ -96,7 +98,7 @@ export function teamTier(list, ctx, ship) {
   glyphBox(list, "business", "captain", box.x + 16, box.y + 16, 40, "blue", 8);
   eyebrow(list, `${words.ship} · ${ctx.title ?? ctx.fleet.name}`, box.x + 68, box.y + 30, { max: teamW - 84 });
   list.text(ship.name, box.x + 68, box.y + 54, { size: 22, weight: 700, color: ["strong", 1], max: teamW - 84 });
-  const facts = [["Transport", captain.transport ?? "—"], ["Backend", captain.backend ?? "—"], [termsFor("business").today, doneToday(members, ctx.now)]];
+  const facts = [["Transport", captain.transport ?? "—"], ["Backend", captain.backend ?? "—"], [BUSINESS.terms.today, doneToday(members, ctx.now)]];
   facts.forEach(([label, value], i) => {
     const fx = box.x + 16 + i * ((teamW - 32) / 3);
     eyebrow(list, label, fx, box.y + 82, { max: (teamW - 32) / 3 - 6 });

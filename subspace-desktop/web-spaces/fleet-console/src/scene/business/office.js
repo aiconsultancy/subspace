@@ -2,9 +2,11 @@
 // a card with its status and a row per team showing its engineers.
 
 import { crewView, shipCounts } from "../../model.js";
-import { wordsFor } from "../../universe.js";
+import { UNIVERSES } from "../../universe.js";
 import { END_PAD, GAP, answering, card, columnsFor, contentBox, eyebrow, glyphBox, gridLayout, landscapeEntry } from "../board.js";
 import { segments, statusPill } from "./parts.js";
+
+const BUSINESS = UNIVERSES.business;
 
 const TEAM_ROW = 34;
 
@@ -35,7 +37,7 @@ function groupCard(list, ctx, rect, fleet, entry) {
 
 /** The Fleets tier. `ctx.fleets`: [{id, name, entry, state, connection}]. */
 export function officeTier(list, ctx) {
-  const words = wordsFor("business");
+  const words = BUSINESS.words;
   const fleets = ctx.fleets ?? [];
   const box = contentBox(ctx.W);
   const entries = fleets.map((fleet) => landscapeEntry(fleet, "business"));

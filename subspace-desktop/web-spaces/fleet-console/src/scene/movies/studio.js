@@ -2,9 +2,11 @@
 // and a card per production with its sets on a strip of film.
 
 import { shipCounts, shipState } from "../../model.js";
-import { wordsFor } from "../../universe.js";
+import { UNIVERSES } from "../../universe.js";
 import { END_PAD, GAP, answering, card, columnsFor, contentBox, gridLayout, landscapeEntry } from "../board.js";
 import { filmStrip, frame, lamp, slate, stripLayout } from "./parts.js";
+
+const MOVIES = UNIVERSES.movies;
 
 const FRAME_H = 40;
 const FRAME_MIN_W = 96;
@@ -39,7 +41,7 @@ function productionCard(list, ctx, [x, y, w, h], fleet, entry) {
 
 /** The Fleets tier. `ctx.fleets`: [{id, name, entry, state, connection}]. */
 export function studioTier(list, ctx, clap) {
-  const words = wordsFor("movies");
+  const words = MOVIES.words;
   const fleets = ctx.fleets ?? [];
   const box = contentBox(ctx.W);
   const entries = fleets.map((fleet) => landscapeEntry(fleet, "movies"));

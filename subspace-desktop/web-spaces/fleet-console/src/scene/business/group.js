@@ -5,9 +5,11 @@
 import { formatPercent, formatUptime } from "../../format.js";
 import { captainLine, crewView, shipCounts, shipState } from "../../model.js";
 import { countSince, countText, startOfDay } from "../../outcomes.js";
-import { crewCount, termsFor, wordsFor } from "../../universe.js";
+import { crewCount, UNIVERSES } from "../../universe.js";
 import { END_PAD, GAP, card, columnsFor, contentBox, eyebrow, glyphBox, gridLayout, meter, tally } from "../board.js";
 import { delivery, engineerRow, segments, statusPill } from "./parts.js";
+
+const BUSINESS = UNIVERSES.business;
 
 /** Column counts for team cards: four, then two, then one. */
 export const TEAM_COLUMNS = [[960, 4], [520, 2], [0, 1]];
@@ -18,7 +20,7 @@ export const ORG_GAP = 26;
 function groupCard(list, rect, fleet, title) {
   const [x, y, w] = rect;
   card(list, rect, { r: 8 });
-  eyebrow(list, wordsFor("business").fleet, x + 16, y + 26, { max: w - 32 });
+  eyebrow(list, BUSINESS.words.fleet, x + 16, y + 26, { max: w - 32 });
   list.text(title, x + 16, y + 54, { size: 24, weight: 700, color: ["strong", 1], max: w - 32 });
   const facts = [["Host", fleet.host.hostname], ["Up", formatUptime(fleet.host.uptimeSec)], ["Stargate", fleet.gateway.version], ["OpenCode", fleet.gateway.opencodeVersion ?? "—"]];
   const cw = (w - 44) / 2;
@@ -73,7 +75,7 @@ export const doneToday = (members, now) => countText(countSince(members, startOf
 
 function teamCard(list, ctx, rect, ship, detail) {
   const [x, y, w, h] = rect;
-  const words = wordsFor("business");
+  const words = BUSINESS.words;
   const id = `ship:${ship.id}`;
   const state = shipState(ship, detail);
   card(list, rect, { r: 8, stroke: [ctx.hover === id ? "accent" : state === "uncertain" ? "orange" : ship.available ? "line" : "red", 1] });
@@ -97,7 +99,7 @@ function teamCard(list, ctx, rect, ship, detail) {
   list.text(detail ? `${counts.busy} of ${crewCount(counts.people, "business")} busy` : "Reading the team…", x + 12, y + 118, { size: 11.5, color: ["muted", 1], max: w - 24 });
   list.segment(x + 12, y + 132, x + w - 12, y + 132, ["line", 1]);
   members.forEach((member, i) => engineerRow(list, ctx, [x + 12, y + 138 + i * ROW_H, w - 24, ROW_H - 2], ship, member, views[i]));
-  list.text(`${counts.queued} waiting · ${doneToday(members, ctx.now)} ${termsFor("business").today.toLowerCase()}`, x + 12, y + h - 12, { size: 11, mono: true, color: ["muted", 1], max: w - 24 });
+  list.text(`${counts.queued} waiting · ${doneToday(members, ctx.now)} ${BUSINESS.terms.today.toLowerCase()}`, x + 12, y + h - 12, { size: 11, mono: true, color: ["muted", 1], max: w - 24 });
 }
 
 /** The org chart: a line down from the header, a bus over the first row and a line down to each of its cards. */
@@ -115,7 +117,7 @@ function orgChart(list, top, rects, cols) {
 /** The fleet tier. */
 export function groupTier(list, ctx) {
   const fleet = ctx.fleet;
-  const words = wordsFor("business");
+  const words = BUSINESS.words;
   const box = contentBox(ctx.W);
   const admiral = fleet.admiral;
   const three = box.w >= 1000;

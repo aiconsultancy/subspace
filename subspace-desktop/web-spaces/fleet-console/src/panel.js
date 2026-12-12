@@ -1,4 +1,4 @@
-import { isSpace, lower, wordsFor } from "./universe.js";
+import { isSpace, lower, universeOf } from "./universe.js";
 // The inspector view: decides when the panel's HTML really changed, keeps the
 // scroll position within a tier, and keeps keyboard focus where the person
 // left it across re-renders and tier changes.
@@ -48,8 +48,8 @@ function findBySignature(container, signature) {
 export function waitingPanel(description, endpoint, universe) {
   const body = description.banner
     ? `<p class="prog"><b>${esc(description.banner.title)}.</b> ${esc(description.banner.body)}</p>`
-    : `<p class="prog">Reading the ${lower(wordsFor(universe).fleet)} from Stargate…</p>`;
-  return `<header class="ihead"><p class="eyebrow">${isSpace(universe) ? "Fleet · L1 · context" : wordsFor(universe).fleet}</p><h2 tabindex="-1">Fleet Console</h2>${endpoint ? `<p class="meta mono">${esc(endpoint)}</p>` : ""}</header><section class="sec">${body}</section>`;
+    : `<p class="prog">Reading the ${lower(universeOf(universe).words.fleet)} from Stargate…</p>`;
+  return `<header class="ihead"><p class="eyebrow">${isSpace(universe) ? "Fleet · L1 · context" : universeOf(universe).words.fleet}</p><h2 tabindex="-1">Fleet Console</h2>${endpoint ? `<p class="meta mono">${esc(endpoint)}</p>` : ""}</header><section class="sec">${body}</section>`;
 }
 
 /**

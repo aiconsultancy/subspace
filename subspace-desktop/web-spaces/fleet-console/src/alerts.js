@@ -4,7 +4,7 @@
 // one notification every five seconds; alerts that arrive faster are merged.
 
 import { allCrew } from "./model.js";
-import { lower, wordsFor } from "./universe.js";
+import { lower, universeOf } from "./universe.js";
 
 export const NOTIFY_SPACING_MS = 5200;
 /** Keys that left the fleet and are remembered, so a returning ship still alerts; the oldest go first. */
@@ -30,7 +30,7 @@ export function alertSnapshot(fleet, ships) {
 
 /** Alerts for keys that turned bad between two snapshots, in `universe`'s words. */
 export function diffAlerts(previous, next, universe = "space") {
-  const crew = lower(wordsFor(universe).crew);
+  const crew = lower(universeOf(universe).words.crew);
   const alerts = [];
   for (const [key, now] of next) {
     const before = previous.get(key);
@@ -58,7 +58,7 @@ const clip = (text, max) => (text.length <= max ? text : `${text.slice(0, max - 
 export function mergeAlerts(alerts, universe = "space") {
   if (alerts.length === 1) return { title: clip(alerts[0].title, 100), body: clip(alerts[0].body, 500) };
   return {
-    title: clip(`${alerts.length} ${lower(wordsFor(universe).fleet)} alerts`, 100),
+    title: clip(`${alerts.length} ${lower(universeOf(universe).words.fleet)} alerts`, 100),
     body: clip(alerts.map((alert) => alert.title).join(" · "), 500),
   };
 }

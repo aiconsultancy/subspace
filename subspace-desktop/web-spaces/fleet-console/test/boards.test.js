@@ -14,7 +14,7 @@ import { wrapText } from "../src/overlay.js";
 import { columnsFor, gridLayout } from "../src/scene/board.js";
 import { createFades } from "../src/scene/business/parts.js";
 import { buildTier, composeFrame } from "../src/scene/index.js";
-import { statusWord, termsFor } from "../src/universe.js";
+import { statusWord, universeOf } from "../src/universe.js";
 import { loadedState, NOW } from "./fixtures.js";
 
 const production = fleetTier("example");
@@ -121,14 +121,14 @@ test("status words and terms follow the universe; Space keeps its own", () => {
   assert.deepEqual(states.map((state) => statusWord("business", state)), ["In progress", "Waiting", "Idle", "Needs a look", "Unavailable"]);
   assert.deepEqual(states.map((state) => statusWord("space", state)), ["Running", "Queued", "Idle", "Uncertain", "Unavailable"]);
   assert.equal(statusWord("movies", "completed"), "Completed", "words a universe does not name fall back to the plain label");
-  assert.equal(termsFor("movies").timeline, "Dailies");
-  assert.equal(termsFor("movies").subagents, "Stand-ins");
-  assert.equal(termsFor("business").timeline, "Delivery");
-  assert.equal(termsFor("business").subagents, "Helpers");
-  assert.equal(termsFor("business").next, "Up next");
-  assert.equal(termsFor("business").look, "Needs a look");
-  assert.equal(termsFor("space").queued, "Queued");
-  assert.equal(termsFor("unknown"), termsFor("space"));
+  assert.equal(universeOf("movies").terms.timeline, "Dailies");
+  assert.equal(universeOf("movies").terms.subagents, "Stand-ins");
+  assert.equal(universeOf("business").terms.timeline, "Delivery");
+  assert.equal(universeOf("business").terms.subagents, "Helpers");
+  assert.equal(universeOf("business").terms.next, "Up next");
+  assert.equal(universeOf("business").terms.look, "Needs a look");
+  assert.equal(universeOf("space").terms.queued, "Queued");
+  assert.equal(universeOf("unknown").terms, universeOf("space").terms);
 });
 
 test("crew words reach the inspector and the screen-reader sentence in each board", async () => {
@@ -245,7 +245,7 @@ test("Movies frames keep animating only while a lamp is rolling; Business frames
   const state = await loadedState();
   for (const reduced of [false, true]) {
     const frameOf = (universe, selection) => {
-      const nav = createNavigator({ universe: () => universe, reduced: () => reduced });
+      const nav = createNavigator({ board: () => universeOf(universe).board, reduced: () => reduced });
       nav.jump(selection, 0);
       return composeFrame(nav.state, { ...state, universe, W: 1200, H: 700, now: NOW, reduced, anim: 5000 }, 5000, 0.016);
     };
@@ -259,7 +259,7 @@ test("Movies frames keep animating only while a lamp is rolling; Business frames
 test("Space frames are unchanged: no paper, no extent, and ambient motion unless reduced", async () => {
   const state = await loadedState();
   for (const reduced of [false, true]) {
-    const nav = createNavigator({ universe: () => "space", reduced: () => reduced });
+    const nav = createNavigator({ board: () => universeOf("space").board, reduced: () => reduced });
     nav.jump(production, 0);
     const frame = composeFrame(nav.state, { ...state, universe: "space", W: 900, H: 600, now: NOW, reduced }, 500, 0.016);
     assert.equal(frame.space, true);
@@ -287,7 +287,7 @@ test("a board's content ends above its footer band for the tier stack and hints,
     for (const [W, H, foot] of [[1100, 800, 44], [700, 600, 44], [360, 640, 84], [1100, 300, 44]]) {
       for (const selection of [{ ...production, level: -1 }, production, set, runner]) {
         for (const scroll of [0, Infinity]) {
-          const nav = createNavigator({ universe: () => universe, reduced: () => true });
+          const nav = createNavigator({ board: () => universeOf(universe).board, reduced: () => true });
           nav.jump(selection, 0);
           const ctx = { ...state, universe, W, H, foot, now: NOW, reduced: true, fleets: fleetsOf(state), scroll: () => scroll };
           const frame = composeFrame(nav.state, ctx, 1000, 0.016);

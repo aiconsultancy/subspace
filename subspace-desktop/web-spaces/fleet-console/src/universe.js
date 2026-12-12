@@ -19,13 +19,6 @@ const BUSINESS = Object.freeze({
   busy: "Engineers busy", runner: "Engineer", captain: "Tech lead", admiral: "Head of engineering",
 });
 
-export function wordsFor(universe) {
-  if (universe === "movies") return MOVIES;
-  return universe === "business" ? BUSINESS : SPACE;
-}
-
-export const isSpace = (universe) => wordsFor(universe) === SPACE;
-
 /** A noun as it reads inside a sentence: "Engineering group" -> "engineering group". */
 export const lower = (word) => word.charAt(0).toLowerCase() + word.slice(1);
 
@@ -36,14 +29,13 @@ export const article = (word) => `${/^[aeiou]/i.test(word) ? "an" : "a"} ${lower
 export const counted = (count, one, many) => `${count} ${lower(count === 1 ? one : many)}`;
 
 /** `count` crew members inside a sentence: "1 runner", "3 runners", "1 crew member", "3 crew". */
-export const crewCount = (count, universe) => counted(count, wordsFor(universe).runner, wordsFor(universe).crew);
+export const crewCount = (count, universe) => counted(count, universeOf(universe).words.runner, universeOf(universe).words.crew);
 
 /** `count` ships inside a sentence: "1 ship", "3 teams". */
-export const shipCount = (count, universe) => counted(count, wordsFor(universe).ship, wordsFor(universe).ships);
-export const universeKey = (universe) => isSpace(universe) ? "space" : universe;
+export const shipCount = (count, universe) => counted(count, universeOf(universe).words.ship, universeOf(universe).words.ships);
 
 export function roleLabel(role, universe) {
-  const words = wordsFor(universe);
+  const { words } = universeOf(universe);
   if (role === "rear_admiral") return words.admiral;
   if (role === "captain") return words.captain;
   return "Agent";
@@ -62,21 +54,11 @@ const businessGlyphs = Object.freeze({
   crew: [[8, 6, 2, 12, 8, 18], [16, 6, 22, 12, 16, 18], [14, 4, 10, 20]],
 });
 
-export function roleGlyph(universe, role) {
-  if (universe === "movies") return movieGlyphs[role];
-  if (universe === "business") return businessGlyphs[role];
-}
-
 // Status words: what Movies and Business call each crew, officer and ship
 // state on the stage, in the status strip and in the inspector. Space keeps
 // the model's labels. A Movies lamp is its word in capitals.
-const STATUS = Object.freeze({
-  movies: Object.freeze({ running: "Rolling", queued: "Standby", idle: "Idle", uncertain: "Uncertain", unreachable: "Unavailable" }),
-  business: Object.freeze({ running: "In progress", queued: "Waiting", idle: "Idle", uncertain: "Needs a look", unreachable: "Unavailable" }),
-});
-
-/** A state in a universe's words: "Rolling" in Movies, "In progress" in Business, "Running" in Space. */
-export const statusWord = (universe, state) => STATUS[universe]?.[state] ?? labelOf(state);
+const MOVIE_STATUS = Object.freeze({ running: "Rolling", queued: "Standby", idle: "Idle", uncertain: "Uncertain", unreachable: "Unavailable" });
+const BUSINESS_STATUS = Object.freeze({ running: "In progress", queued: "Waiting", idle: "Idle", uncertain: "Needs a look", unreachable: "Unavailable" });
 
 // Words for work in each universe: the inspector's section titles, and the
 // words only the Movies and Business boards use. Finished tasks are takes in
@@ -101,7 +83,58 @@ const BUSINESS_TERMS = Object.freeze({
   worklog: "Worklog", done: "Done", doing: "In progress", next: "Up next", look: "Needs a look",
 });
 
-const TERMS = Object.freeze({ space: SPACE_TERMS, movies: MOVIES_TERMS, business: BUSINESS_TERMS });
+// What each universe's inspector panels show, and in what order, with their
+// eyebrow and meta lines as plain text (escaped where they are written). The
+// map keeps its C4 headings; the boards follow their tiers, with every
+// section the map has still there.
+const MAP_PANELS = Object.freeze({
+  fleetEyebrow: () => "Fleet · L1 · context",
+  fleet: ["admiral", "host", "system", "ships", "issues", "idle", "features"],
+  shipEyebrow: () => "Ship · L2 · containers",
+  ship: ["queue", "crew", "issues", "features"],
+  crewEyebrow: (ship) => `Crew · ${ship.name} · L3`,
+  crewMeta: (view) => view.role ?? "Crew member",
+  crew: ["live", "current", "outcome", "issues", "git", "pr", "projects", "queued", "subagents", "recent"],
+});
 
-/** A universe's words for work; only Movies and Business have board words. */
-export const termsFor = (universe) => TERMS[universeKey(universe)];
+const BOARD_PANELS = Object.freeze({
+  fleetEyebrow: (words) => words.fleet,
+  shipEyebrow: (words, model) => `${words.ship} · ${model.fleet.name}`,
+  ship: ["tally", "crew", "issues", "features"],
+  crewEyebrow: (ship, words) => `${words.ship} · ${ship.name}`,
+  crewMeta: (view, words) => words.runner,
+});
+
+// A board's transitions: how long one runs going in and coming back out.
+// Movies snaps the slate's clapstick shut (`clapMs`) before the film rolls.
+const CLAP_MS = 120;
+const FILM_ROLL_MS = 520;
+const PANEL_SLIDE_MS = 320;
+
+/**
+ * Every universe: its nouns, words for work, status words, role glyphs,
+ * inspector panels and, for Movies and Business, the board that replaces the
+ * map. The scene attaches each board's renderers where it is assembled.
+ */
+export const UNIVERSES = Object.freeze({
+  space: Object.freeze({ key: "space", words: SPACE, terms: SPACE_TERMS, status: Object.freeze({}), glyphs: Object.freeze({}), panels: MAP_PANELS, board: null }),
+  movies: Object.freeze({
+    key: "movies", words: MOVIES, terms: MOVIES_TERMS, status: MOVIE_STATUS, glyphs: movieGlyphs,
+    panels: Object.freeze({ ...BOARD_PANELS, fleet: ["admiral", "ships", "host", "system", "issues", "idle", "features"], crew: ["live", "current", "outcome", "queued", "recent", "subagents", "issues", "git", "pr", "projects"] }),
+    board: Object.freeze({ clapMs: CLAP_MS, duration: (dir) => (dir > 0 ? CLAP_MS + FILM_ROLL_MS : FILM_ROLL_MS) }),
+  }),
+  business: Object.freeze({
+    key: "business", words: BUSINESS, terms: BUSINESS_TERMS, status: BUSINESS_STATUS, glyphs: businessGlyphs,
+    panels: Object.freeze({ ...BOARD_PANELS, fleet: ["admiral", "ships", "look", "host", "system", "issues", "idle", "features"], crew: MAP_PANELS.crew }),
+    board: Object.freeze({ duration: () => PANEL_SLIDE_MS }),
+  }),
+});
+
+/** A universe by name; anything unknown is Space. */
+export const universeOf = (name) => (Object.hasOwn(UNIVERSES, name) ? UNIVERSES[name] : UNIVERSES.space);
+
+/** Space draws the map; the other universes have a board. */
+export const isSpace = (universe) => !universeOf(universe).board;
+
+/** A state in a universe's words: "Rolling" in Movies, "In progress" in Business, the model's label ("Running") otherwise. */
+export const statusWord = (universe, state) => universeOf(universe).status[state] ?? labelOf(state);

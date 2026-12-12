@@ -3,8 +3,9 @@
 // snaps the slate's clapstick shut before the roll carries you in; going back
 // rolls the other way with no clap. Reduced motion dissolves instead.
 
-import { CLAP_MS, clamp, easeOut } from "../../camera.js";
+import { clamp, easeOut } from "../../camera.js";
 import { lookup } from "../../model.js";
+import { UNIVERSES } from "../../universe.js";
 import { emptyBoard } from "../board.js";
 import { createList } from "../list.js";
 import { productionTier } from "./production.js";
@@ -12,6 +13,7 @@ import { runnerTier } from "./runner.js";
 import { setTier } from "./set.js";
 import { studioTier } from "./studio.js";
 
+const { clapMs: CLAP_MS } = UNIVERSES.movies.board;
 const RAIL = 22;
 const HOLE_STEP = 22;
 const ROLL_PX = 48;

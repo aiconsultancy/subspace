@@ -5,8 +5,10 @@
 import { formatDuration } from "../../format.js";
 import { labelOf, toneOf } from "../../model.js";
 import { HALF_DAY_MS } from "../../outcomes.js";
-import { statusWord, termsFor } from "../../universe.js";
+import { statusWord, UNIVERSES } from "../../universe.js";
 import { card, eyebrow, facts, fitSize, glyphBox, monoWidth, tally, timeline, timelineHeight } from "../board.js";
+
+const MOVIES = UNIVERSES.movies;
 
 export const CLAP_H = 22;
 const HOLE_STEP = 19;
@@ -142,7 +144,7 @@ export const dailiesHeight = (rows) => 46 + timelineHeight(rows);
  * when there is room. `rows` are {label, spans}. Returns the bottom.
  */
 export function dailies(list, ctx, x, y, w, rows, caption, labelW = 88) {
-  const word = termsFor("movies").timeline;
+  const word = MOVIES.terms.timeline;
   card(list, [x, y, w, dailiesHeight(rows.length)]);
   eyebrow(list, word, x + 16, y + 24, { color: ["fg", 1] });
   const legend = w >= 760;
